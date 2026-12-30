@@ -77,6 +77,25 @@ class FindSeat(Sandbox):
         self.asked.assert_called_once_with(None, {"acme-watch", " other-name "})
         self.ps.assert_called_once()
 
+    def test_only_a_possible_match_or_a_kept_reading_needs_owner_tags(self):
+        def asks():
+            return sum(call.args[0] == "source-file" for call in tmux.call_args_list)
+
+        with orch.one_reading(), patch.object(orch, "tmux_out", wraps=self.tmux) as tmux:
+            cases = {"fix-api": ("fix-api", False), "fix api": ("fix-api", False),
+                     "atoll": ("atoll", False), "old-seat": ("old-seat", True), "absent": None}
+            for name, seat in cases.items():
+                self.assertEqual(self.where(orch.find(name)), seat)
+            self.assertEqual(asks(), 0)
+            self.assertIsNone(orch.find("tagged-shell"))
+            self.assertEqual(asks(), 1)
+            orch.processes()
+            self.start("new-watch", 302)
+            self.assertEqual(self.where(orch.find("atoll")), ("atoll", False))
+            self.assertEqual(asks(), 2)
+            orch.processes()
+            self.assertEqual(self.ps.call_count, 2)
+
     def test_a_possible_match_asks_about_every_untagged_session(self):
         self.start("by-hand", 301, "acme")
         self.start("by-hand", 402, "acme", socket="", mark="1")

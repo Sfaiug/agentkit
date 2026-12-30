@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from types import FunctionType
 
 from . import box, command_help, config, gitcall, hand_in, host, launch_memory, piece_activity, record
 from .harness import load as harness_plugin
@@ -122,6 +123,7 @@ BOX_START = 300     # seconds a box may take to come up before silence counts re
 AUTH_CAP = 20       # the `auth` verb reads a file; one still silent after this is not answering
 AUTH_GRACE = 60     # a turn that was over this fast and said nothing never reached the model
 STDERR_CHUNK = 64 * 1024   # how much of a turn's diagnostics is held in memory while scanning
+_POPEN = subprocess.Popen
 
 
 def run_marker(run_id):
@@ -501,6 +503,37 @@ def kill_group(proc, run_id=None):
         kill_marked(run_id, exact=True)
 
 
+def _session_class(popen, defer):
+    """Keep preparation interruptible, then hold Ctrl-C through fork and PID assignment."""
+    if not isinstance(popen, type) or not issubclass(popen, _POPEN):
+        return popen
+
+    class LastPath:
+        def __init__(self, value):
+            self.value = value
+
+        def __fspath__(self):
+            path = os.fspath(self.value)
+            signal.signal(signal.SIGINT, defer)
+            return path
+
+    def fork_exec(args, executables, close, keep, cwd, *rest):
+        # CPython converts argv then cwd inside fork_exec. At the last conversion
+        # we can still protect the PID even when a debugger suppresses profiling.
+        if cwd is None:
+            args = [*args[:-1], LastPath(args[-1])]
+        else:
+            cwd = LastPath(cwd)
+        return subprocess._fork_exec(args, executables, close, keep, cwd, *rest)
+
+    # Bind the hook to this launch alone. A global patch would affect concurrent
+    # subprocesses. Popen's public arguments and audit event stay unchanged.
+    class Session(_POPEN):
+        _execute_child = FunctionType(_POPEN._execute_child.__code__, dict(vars(subprocess), _fork_exec=fork_exec))
+
+    return Session if popen is _POPEN else type("Launch", (popen, Session), {})
+
+
 def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=None,
             on_timeout=None, abort=None, stop=None, quiet=None, declared=within_declared_timeout,
             began=None, on_spawn=None, on_child=None, **kwargs):
@@ -608,7 +641,22 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
 
     def spawn(argv, *, popen=None, **kw):
         nonlocal proc
-        proc = (popen or subprocess.Popen)(argv, start_new_session=True, **kw)
+        popen = popen or subprocess.Popen
+        handler = signal.getsignal(signal.SIGINT)
+        pending = []
+
+        def defer(*args):
+            pending.append(args)
+
+        if callable(handler) and threading.current_thread() is threading.main_thread():
+            popen = _session_class(popen, defer)
+        try:
+            proc = popen(argv, start_new_session=True, **kw)
+        finally:
+            if signal.getsignal(signal.SIGINT) is defer:
+                signal.signal(signal.SIGINT, handler)
+                for args in pending:
+                    handler(*args)
         return proc
 
     def watch_output():

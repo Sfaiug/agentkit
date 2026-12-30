@@ -124,7 +124,7 @@ class ScratchWithWorkers(Sandbox):
         self.scratch(None, "sess-gone", "b")
         root = first.parents[1]
         self.now += DAY + 3600
-        why, entries = claude.tmp_rule({})(root, self.now, set(), top=True)
+        why, entries = claude.tmp_rule({})(root, self.now, set())
         self.assertIsNone(why)
         self.assertEqual(next(entries)["path"], str(first))
 

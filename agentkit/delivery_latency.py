@@ -33,24 +33,32 @@ GIT_ID = ("typeof({0}) = 'text' AND length({0}) IN (40, 64) "
 # of its first passing `health` check of that run and merge (in either case), after the run's
 # finish and ending by `now` (so each moment finite); none without that check.  `{checks}` is the
 # table read (`proven`).
+HEALTH_PROOF = ("{checks} WHERE run_id = {run}.run_id AND kind = 'health' "
+                "AND tree = {run}.merge_sha COLLATE NOCASE AND exit = 0 "
+                f"AND {GIT_ID.format('tree')} AND {{run}}.finished_at <= started_at "
+                "AND started_at <= finished_at AND finished_at <= {limit}")
 PROVEN = (f"CASE WHEN attempts.final_state = 'pass' AND {GIT_ID.format('attempts.merge_sha')} "
           "AND abs(attempts.started_at) < 9e999 AND attempts.started_at <= attempts.finished_at "
           "AND attempts.finished_at <= attempts.live_at AND attempts.live_at <= :now "
-          "THEN MAX(attempts.live_at, (SELECT MIN(finished_at) FROM {checks} "
-          "WHERE run_id = attempts.run_id AND kind = 'health' AND tree = attempts.merge_sha COLLATE NOCASE "
-          f"AND exit = 0 AND {GIT_ID.format('tree')} AND attempts.finished_at <= started_at "
-          "AND started_at <= finished_at AND finished_at <= :now)) END")
+          "THEN MAX(attempts.live_at, "
+          f"(SELECT MIN(finished_at) FROM {HEALTH_PROOF.format(checks='{checks}', run='attempts', limit=':now')})) END")
+
+
+def proven_checks(db, extra=()):
+    """The indexed `checks` table expression when `db` holds merge and live-probe columns, else None."""
+    runs = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+    checks = {row[1] for row in db.execute("PRAGMA table_info(checks)")}
+    if {"started_at", "final_state", "live_at", "finished_at", "merge_sha", *extra} <= runs and {
+            "run_id", "kind", "tree", "exit", "started_at", "finished_at"} <= checks:
+        return history._check_tables(db)[0]
+    return None
 
 
 def proven(db):
     """`PROVEN` reading `db`'s checks by run where indexed (`history._check_tables`); None where
     its history keeps no merges or probes, so proves nothing live."""
-    runs = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
-    checks = {row[1] for row in db.execute("PRAGMA table_info(checks)")}
-    if {"started_at", "final_state", "live_at", "finished_at", "merge_sha"} <= runs and {
-            "run_id", "kind", "tree", "exit", "started_at", "finished_at"} <= checks:
-        return PROVEN.format(checks=history._check_tables(db)[0])
-    return None
+    checks = proven_checks(db)
+    return PROVEN.format(checks=checks) if checks else None
 
 
 def summary(seconds):

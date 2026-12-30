@@ -3,12 +3,13 @@
 Offline: temporary HOME and repositories, fake seats, and an injected timeout.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import base64
 import json
 import os
 from pathlib import Path
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -167,6 +168,44 @@ class HealthAfterMerge(unittest.TestCase):
             self.tick(NOW + elapsed)
         self.assertEqual(record.read_state(directory)["health_failures"], 3)
         self.launch.assert_called_once()
+
+    def test_handback_and_follower_during_the_last_merge_lookups_preserve_rollback(self):
+        self.declare(None)
+        sha = self.declare("exit 1", "exit 0")
+        directory = self.merged(sha, age=watch.AFTER_MERGE_WINDOW - 1)
+        with record.record(directory) as st:
+            del st["merge_sha"], st["handed_back"], st["reported"]
+            st["health"] = {"command": "exit 1"}
+        discover = watch.merge_record
+
+        def pr(*_args, **_kw):
+            self.assertTrue(handback.mark_delivery(directory, st, handed_back=NOW))
+            with record.record(directory) as current:
+                current["merge_sha"] = sha
+                current["health"]["output"] = "starting"
+            return {"mergeCommit": {"oid": sha}}, ""
+
+        def declaration(*args, **kw):
+            self.assertTrue(handback.mark_delivery(directory, st, reported=True))
+            with record.record(directory) as current:
+                current["health"]["output"] = "still starting"
+            return discover(*args, **kw)
+
+        def probe(_repo, _sha, command, *, attempt, **_kw):
+            self.assertEqual(attempt["health"]["output"], "still starting")
+            self.assertEqual(record.read_state(directory)["health"], attempt["health"])
+            return command == "exit 0", "unhealthy"
+
+        self.api.side_effect = pr
+        with patch.object(watch, "merge_record", declaration), patch.object(watch, "health_command", probe):
+            self.tick()
+        current = record.read_state(directory)
+        self.assertEqual((current["handed_back"], current["reported"]), (NOW, True))
+        for elapsed in (151, 302):
+            self.tick(NOW + elapsed)
+        self.assertEqual(record.read_state(directory)["health_failures"], 3)
+        self.launch.assert_called_once()
+        self.assertEqual(self.launch.call_args.kwargs["repair"]["revert"], sha)
 
     def test_a_deployment_probe_leaves_a_resumed_attempt_untouched(self):
         sha = self.declare("exit 1", "exit 0")
@@ -437,6 +476,375 @@ class HealthAfterMerge(unittest.TestCase):
         config.notify_path(SEAT).write_text(json.dumps(
             {"session": SEAT, "kind": "needs", "text": "Ship the parser today?", "time": when,
              **extra}) + "\n")
+
+    def test_notified_passes_skip_delivery_work_only_after_history_has_their_exact_proof(self):
+        first = self.merged(self.declare("exit 0"))
+        second = self.merged(self.declare("true"), "run-b")
+        monitored = self.declare("true", deployed="exit 0")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+        before = [record.read_state(d) for d in (first, second)]
+        self.assertTrue(all(st.get("live_notified") and "health" not in st for st in before))
+        self.probes.reset_mock()
+        self.api.reset_mock()
+        with patch.object(history, "_write", wraps=history._write) as writes, \
+                patch.object(handback, "delivery_lock", wraps=handback.delivery_lock) as locks, \
+                patch.object(history, "_connect", wraps=history._connect) as opens:
+            self.tick(NOW + 1)
+            self.assertEqual((writes.call_count, locks.call_count, opens.call_count), (0, 0, 1))
+        self.assertEqual([record.read_state(d) for d in (first, second)], before)
+
+        # Lost or earlier stored live_at still repairs history; default run_evidence keeps MAX semantics.
+        history.done("seat:acme", NOW, NOW - 800, [second.name])
+        for stored in (None, NOW - 30, NOW - 0.001):
+            history.update_run(second.name, live_at=stored)
+            if stored is not None:
+                self.assertEqual(history.run_evidence([second.name], now=NOW + 2)[0][second.name][1], NOW)
+                self.assertEqual(history.run_evidence([second.name], now=NOW + 2, exact_live=True)[0], {})
+            self.tick(NOW + 2, dry_run=True)
+            self.assertEqual(history.get(second.name)["live_at"], stored)
+            with patch.object(history, "update_run", wraps=history.update_run) as saves:
+                self.tick(NOW + 2)
+                self.assertEqual({call.args[0] for call in saves.call_args_list}, {second.name})
+            self.assertEqual(history.get(second.name)["live_at"], NOW)
+        receipt, = history.delivery_receipts(NOW, NOW)
+        self.assertEqual(receipt["live_at"], NOW)
+        self.probes.assert_not_called()
+        self.api.assert_not_called()
+
+        self.merged(monitored, "run-c")
+        with patch.object(history, "time", watch.time):
+            self.tick(NOW + 3)
+            self.probes.reset_mock()
+            self.tick(NOW + 4)
+        self.assertCountEqual([call.args[1:3] for call in self.probes.call_args_list],
+                              [(monitored, "true"), (monitored, "exit 0")])
+
+    def test_active_merge_with_stale_id_passes_without_touching_expired_proof(self):
+        old_sha = self.declare("true")
+        old = self.merged(old_sha, "old", age=watch.AFTER_MERGE_WINDOW - 60)
+        with patch.object(history, "time", watch.time):
+            self.tick()
+            new = self.merged(self.declare("exit 0"), "new", age=0)
+            with record.record(new) as st:
+                st["run_id"] = old.name
+            self.tick(NOW + 120)
+        active = record.read_state(new)
+        self.assertEqual(active["live_at"], NOW + 120)
+        self.assertTrue(active["live_notified"])
+        proofs, _ = history.run_evidence([old.name, new.name], now=NOW + 120, exact_live=True)
+        self.assertEqual(proofs, {old.name: (old_sha, NOW)})
+
+    def test_misplaced_pass_with_same_finish_time_proves_neither_delivery(self):
+        original = self.merged(self.declare("exit 1"))
+        with patch.object(history, "finish_run"):
+            other = self.merged(self.declare("exit 0"), "run-b")
+        with record.record(other) as st:
+            st["pr"] = PR.replace("/pull/7", "/pull/8")
+        (other / "run.json").replace(original / "run.json")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+            watch.transitions.history_agree()
+            self.tick(NOW + 1)
+        self.assertEqual(record.read_state(original)["live_at"], NOW)
+        for directory in (original, other):
+            row = history.get(directory.name)
+            self.assertEqual((row["merge_sha"], row["live_at"]), (None, None))
+        self.assertEqual(history.run_evidence([original.name, other.name], now=NOW + 2)[0], {})
+
+    def test_misplaced_fork_at_same_sha_cannot_supply_a_lost_check(self):
+        sha = self.declare("test -f up", deployed="true")
+        original = self.merged(sha)
+        (self.repo / "up").touch()
+        with patch.object(history, "time", watch.time):
+            with patch.object(history, "_changed", return_value=None):
+                self.tick()
+            self.assertEqual(history.get(original.name)["live_at"], NOW)
+            (self.repo / "up").unlink()
+            fork = self.root / "fork"
+            self.git("clone", "-q", str(self.repo), str(fork))
+            (fork / "up").touch()
+            other = self.merged(sha, "run-b")
+            with record.record(other) as st:
+                st.update(repo=str(fork), pr="https://github.com/acme/fork/pull/8")
+            (other / "run.json").replace(original / "run.json")
+            self.tick(NOW + 90)
+        state = record.read_state(original)
+        self.assertEqual((state["live_at"], state["deployed_at"]), (NOW + 90, NOW + 90))
+        self.assertEqual(history.run_evidence([original.name, other.name], now=NOW + 91)[0], {})
+        for directory in (original, other):
+            for kind in ("health", "deployed"):
+                self.assertFalse(history.check_passed(directory, kind, sha))
+
+    def test_merge_lookups_leave_a_restored_run_untouched(self):
+        bad = self.declare("exit 1")
+        directory = self.merged(bad)
+        original = record.read_state(directory)
+        good = self.declare("exit 0")
+        misplaced = dict(original, run_id="run-b", pr=PR.replace("/pull/7", "/pull/8"), pid=2099)
+        original.update(pid=1987, health={"command": "exit 1"}, deployed=None)
+
+        for lookup, sha, result in (("gh_json", None, ({"mergeCommit": {"oid": good}}, "")),
+                                    ("merge_record", good, watch.merge_record(self.repo, good))):
+            with self.subTest(lookup=lookup):
+                record.save_state(directory, dict(misplaced, merge_sha=sha))
+
+                def restore(*_args, **_kw):
+                    record.save_state(directory, original)
+                    return result
+
+                with patch.object(watch, lookup, side_effect=restore):
+                    self.tick()
+                self.assertEqual(record.read_state(directory), original)
+                self.probes.assert_not_called()
+        self.tick(NOW + 1)
+        self.assertEqual(self.probes.call_args.args[1:3], (bad, "exit 1"))
+        self.assertIsNone(history.get(directory.name)["live_at"])
+
+    def test_numeric_id_is_neither_a_matching_text_id_nor_a_missing_legacy_id(self):
+        sha = self.declare("true")
+        numeric = self.merged(sha, "0")
+        legacy = self.merged(sha, "legacy")
+        with record.record(numeric) as st:
+            st["run_id"] = 0
+        with record.record(legacy) as st:
+            del st["run_id"]
+        self.tick()
+        for directory, expected in ((numeric, (None, None)), (legacy, (sha, NOW))):
+            row = history.get(directory.name)
+            self.assertEqual((row["merge_sha"], row["live_at"]), expected)
+
+    def test_colliding_run_ids_preserve_each_delivery_proof(self):
+        with self.subTest("earlier run claims later run's id"):
+            first = self.merged(self.declare("exit 0 # earlier"), "run-a", age=700)
+            second = self.merged(self.declare("true"), "run-b", age=600)
+            with patch.object(history, "time", watch.time):
+                self.tick()
+            expected = (record.read_state(second)["merge_sha"], NOW)
+            with record.record(first) as st:
+                st["run_id"] = second.name
+            self.tick(NOW + 1)
+            self.assertEqual(history.run_evidence([second.name], now=NOW + 2)[0].get(second.name), expected)
+
+        with self.subTest("copied record keeps both rows' proofs"):
+            self.doCleanups()
+            self.setUp()
+            with patch.object(history, "time", watch.time):
+                first = self.merged(self.declare("exit 0"))
+                self.tick()
+                second = self.merged(self.declare("true"), "run-b", age=300)
+                self.tick(NOW + 30)
+            before = history.run_evidence([first.name, second.name], now=NOW + 60)[0]
+            self.assertEqual(len(before), 2)
+            (first / "run.json").write_bytes((second / "run.json").read_bytes())
+            self.tick(NOW + 60)
+            self.assertEqual(history.run_evidence([first.name, second.name], now=NOW + 60)[0], before)
+
+        for label, during, target_name, claimed_value in (
+            ("mid-tick restore during deployed probe", True, "run-main", "run-main"),
+            ("numeric json run_id matching text key", False, "202612300717", 202612300717),
+            ("mid-tick numeric run_id during deployed probe", True, "202612300717", 202612300717),
+        ):
+            with self.subTest(label):
+                self.doCleanups()
+                self.setUp()
+                old = self.merged(self.declare("true", "true" if during else None), "restored", age=800)
+                with patch.object(history, "time", watch.time):
+                    self.tick()
+                    new = self.merged(self.declare("exit 0"), target_name, age=400)
+                    self.tick(NOW + 60)
+                history.done("seat:acme", NOW + 60, NOW - 500, [target_name])
+                expected = (record.read_state(new)["merge_sha"], NOW + 60)
+
+                def restore(*_args, **_kw):
+                    with record.record(old) as st:
+                        st["run_id"] = claimed_value
+                    return True, ""
+
+                if during:
+                    self.probes.side_effect = restore
+                else:
+                    restore()
+                self.tick(NOW + 90)
+                receipt, = history.delivery_receipts(NOW + 60, NOW + 60)
+                self.assertEqual((history.get(target_name)["merge_sha"], receipt["live_at"]), expected)
+                self.assertEqual(history.run_evidence([target_name], now=NOW + 90)[0][target_name], expected)
+
+    def test_mismatched_deployed_record_preserves_rollback_monitoring(self):
+        up = self.root / "up"
+        up.touch()
+        self.declare(None)
+        first = self.merged(self.declare("exit 0"))
+        sha = self.declare(f'test -e "{up}"', "exit 0")
+        second = self.merged(sha, "run-b")
+        with record.record(second) as st:
+            st["pr"] = PR.replace("/pull/7", "/pull/8")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+            with record.record(second) as st:
+                st["run_id"] = first.name
+            up.unlink()
+            for elapsed in (1, 152, 303):
+                self.tick(NOW + elapsed)
+        self.assertTrue(self.launch.called)
+        self.assertEqual(self.launch.call_args.kwargs["repair"]["revert"], sha)
+
+    def test_expired_pass_restores_missing_live_at_once_from_its_own_proof(self):
+        directory = self.merged(self.declare("exit 0"))
+        write = history.update_run
+
+        def lose(*args, **kwargs):
+            if "live_at" not in kwargs:
+                return write(*args, **kwargs)
+
+        with patch.object(history, "time", watch.time), \
+                patch.object(history, "update_run", side_effect=lose):
+            self.tick()
+        state = record.read_state(directory)
+        self.assertEqual(state["live_at"], NOW)
+        self.assertTrue(state.get("live_notified"))
+        self.assertIsNone(history.get(directory.name)["live_at"])
+        self.probes.reset_mock()
+        self.api.reset_mock()
+        expired = NOW + watch.AFTER_MERGE_WINDOW + 10
+
+        self.tick(expired - 9, dry_run=True)
+        self.assertIsNone(history.get(directory.name)["live_at"])
+
+        connect = history._connect
+
+        def offline(*args, **kwargs):
+            if kwargs.get("readonly"):
+                raise OSError("history offline")
+            return connect(*args, **kwargs)
+
+        with patch.object(history, "_connect", side_effect=offline), \
+                patch.object(history, "_write", wraps=history._write) as writes:
+            self.tick(expired)
+            self.assertEqual(writes.call_count, 0)
+        self.assertIsNone(history.get(directory.name)["live_at"])
+
+        with patch.object(history, "_write", wraps=history._write) as writes, \
+                patch.object(history, "_connect", wraps=history._connect) as opens:
+            self.tick(expired)
+            self.assertEqual(writes.call_count, 1)
+            self.assertEqual(sum(bool(call.kwargs.get("readonly")) for call in opens.call_args_list), 1)
+        self.assertEqual(history.get(directory.name)["live_at"], NOW)
+
+        with patch.object(history, "_write", wraps=history._write) as writes, \
+                patch.object(history, "_connect", wraps=history._connect) as opens:
+            self.tick(expired + 10)
+            self.assertEqual((writes.call_count, opens.call_count), (0, 1))
+
+        history.update_run(directory.name, live_at=NOW + 1)
+        with patch.object(history, "_write", wraps=history._write) as writes:
+            self.tick(expired + 20)
+            self.assertEqual(writes.call_count, 0)
+        self.assertEqual(history.get(directory.name)["live_at"], NOW + 1)
+        self.assertEqual((self.probes.call_count, self.api.call_count, self.lines), (0, 0, []))
+        self.assertEqual(record.read_state(directory), state)
+
+        # Exact uppercase Git ID restores too when receipt, history row and check agree,
+        # and a stopped unmerged rival leaves the in-window settled shortcut free of writes.
+        upper = self.declare("true").upper()
+        second = self.merged(upper, "run-upper")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+        rival = config.RUNS / "rival"
+        rival.mkdir()
+        record.save_state(rival, {"run_id": second.name, "state": "stopped"})
+        with patch.object(history, "_write", wraps=history._write) as writes, \
+                patch.object(handback, "delivery_lock", wraps=handback.delivery_lock) as locks:
+            self.tick(NOW + 60)
+            self.tick(NOW + 120)
+            self.assertEqual((writes.call_count, locks.call_count), (0, 0))
+        shutil.rmtree(rival)
+        history.update_run(second.name, live_at=None)
+        self.tick(expired)
+        self.assertEqual(history.get(second.name)["live_at"], NOW)
+
+    def test_expired_pass_restore_refuses_mismatched_unproven_ambiguous_or_changed_rows(self):
+        good = self.declare("exit 0")
+        directory = self.merged(good)
+        write = history.update_run
+
+        def lose(*args, **kwargs):
+            if "live_at" not in kwargs:
+                return write(*args, **kwargs)
+
+        with patch.object(history, "time", watch.time), \
+                patch.object(history, "update_run", side_effect=lose):
+            self.tick()
+        state = record.read_state(directory)
+        expired = NOW + watch.AFTER_MERGE_WINDOW + 10
+        self.probes.reset_mock()
+        self.api.reset_mock()
+
+        swaps = [
+            ("merge_sha", "3" * 40), ("merge_sha", "0" * 40), ("merge_sha", good.upper()),
+            ("run_id", "other-task"), ("finished_at", state["finished_at"] - 1),
+            ("repo", "/elsewhere/else"), ("state", "fail"), ("merged", 1),
+            ("started_at", NOW + 60), ("started_at", None), ("started_at", True),
+            ("live_at", state["finished_at"] - 1), ("live_at", expired + 20), ("live_at", True),
+        ]
+        for key, bad in swaps:
+            record.save_state(directory, {**state, key: bad})
+            with patch.object(history, "_write", wraps=history._write) as writes:
+                self.tick(expired)
+                self.assertEqual(writes.call_count, 0, (key, bad))
+            self.assertIsNone(history.get(directory.name)["live_at"], (key, bad))
+        record.save_state(directory, state)
+
+        # Another directory claiming this run_id makes identity ambiguous.
+        rival = config.RUNS / "rival"
+        rival.mkdir()
+        record.save_state(rival, {"run_id": directory.name, "state": "stopped"})
+        with patch.object(history, "_write", wraps=history._write) as writes:
+            self.tick(expired)
+            self.assertEqual(writes.call_count, 0)
+        self.assertIsNone(history.get(directory.name)["live_at"])
+        shutil.rmtree(rival)
+
+        # Broken health-check proof (including a probe finishing after saved live_at) leaves history alone.
+        for field, broken in (
+            ("run_id", "other-task"), ("tree", "e" * 40), ("kind", "chosen"),
+            ("exit", 1), ("started_at", state["finished_at"] - 1), ("finished_at", NOW + 1),
+        ):
+            with closing(history._connect()) as db, db:
+                row, prior = db.execute(
+                    f"SELECT rowid, {field} FROM checks WHERE run_id=? AND kind='health'",
+                    (directory.name,)).fetchone()
+                db.execute(f"UPDATE checks SET {field}=? WHERE rowid=?", (broken, row))
+            with patch.object(history, "_write", wraps=history._write) as writes:
+                self.tick(expired)
+                self.assertEqual(writes.call_count, 0, (field, broken))
+            self.assertIsNone(history.get(directory.name)["live_at"], (field, broken))
+            with closing(history._connect()) as db, db:
+                db.execute(f"UPDATE checks SET {field}=? WHERE rowid=?", (prior, row))
+
+        # A row changed between the read and conditional UPDATE cannot inherit the proof.
+        real_write = history._write
+        for mutation, expected in (
+            (("UPDATE runs SET live_at=? WHERE run_id=?", (NOW + 5, directory.name)), NOW + 5),
+            (("UPDATE runs SET final_state='running' WHERE run_id=?", (directory.name,)), None),
+            (("UPDATE runs SET started_at=? WHERE run_id=?", (state["finished_at"] + 1, directory.name)), None),
+        ):
+            def race(fn, log=None, check=None, sql=mutation):
+                with closing(history._connect()) as db, db:
+                    db.execute(*sql)
+                return real_write(fn, log, check)
+
+            with patch.object(history, "_write", side_effect=race):
+                self.tick(expired)
+            self.assertEqual(history.get(directory.name)["live_at"], expected, mutation)
+            with closing(history._connect()) as db, db:
+                db.execute("UPDATE runs SET live_at=NULL, final_state='pass', started_at=? WHERE run_id=?",
+                           (NOW - 660, directory.name))
+
+        self.tick(expired)
+        self.assertEqual(history.get(directory.name)["live_at"], NOW)
+        self.assertEqual((self.probes.call_count, self.api.call_count, self.lines), (0, 0, []))
+        self.assertEqual(record.read_state(directory), state)
 
     def test_a_live_change_is_recorded_on_the_run_and_the_seat_is_never_told(self):
         """Whatever the seat's last notice: a change being live is nothing of its to decide."""

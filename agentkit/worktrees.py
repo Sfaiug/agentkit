@@ -218,7 +218,8 @@ def _branch_stays(told, current, run_dir):
     return None if resume_holds_tree(current, run_dir) else True
 
 
-def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None, run_dir=None):
+def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None, run_dir=None, *,
+                  only_if=None):
     """Remove a finished run's checkout, and the local branch with a merged run.
 
     A merged run's work is carried by the remote, so its branch goes with the
@@ -248,10 +249,8 @@ def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None, 
             shutil.rmtree(wt)
             return True
         return False
-    known = {"told": told} if told else {}
-    if run_dir is not None:
-        known["run_dir"] = run_dir
-    return stop_checkout(state, log, keep_branch=keep_branch, **known)
+    return stop_checkout(state, log, keep_branch=keep_branch, told=told, run_dir=run_dir,
+                         only_if=only_if)
 
 
 def settle_run(state, run_dir, log=None):

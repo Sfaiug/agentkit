@@ -262,7 +262,7 @@ class GcSweep(Sandbox):
             self.assertIn(expected, self.estimate(tree, lost))
         self.assertEqual(unsafe.lstat().st_atime, 1000)
         (bad / "other").write_bytes(b"x" * 8192)
-        scan, mount = os.scandir, file_blocks._mount
+        scan, mount = os.scandir, retention.mount_id
 
         @contextmanager
         def faulty_listing(fd):
@@ -284,9 +284,9 @@ class GcSweep(Sandbox):
             return -1 if os.path.samestat(os.fstat(fd), entry.stat()) else mount(fd)
 
         for entry in (bad, bad / "other"):
-            with patch.object(file_blocks, "_mount", bound):
+            with patch.object(retention, "mount_id", bound):
                 self.assertIn(expected, self.estimate(tree))
-        with patch.object(file_blocks, "_mount", return_value=None):
+        with patch.object(retention, "mount_id", return_value=None):
             self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(tree))
 
     def test_swapping_a_parent_for_a_symlink_cannot_redirect_a_directory_read(self):
@@ -1046,7 +1046,8 @@ class GcSweep(Sandbox):
             self.assertEqual(len(opened), 1)
             stream = opened[0]
             try:
-                self.assertEqual(scan.call_count, len(batch))
+                # The idle controls also check before removing their checkouts and branch.
+                self.assertEqual(scan.call_count, len(batch) + (3 if kind == "merged-log" else 0))
                 self.assertNotIn(expected, removed)
                 if kind == "merged-log":
                     self.assertIn(str(idle_wt), removed)
@@ -1068,6 +1069,219 @@ class GcSweep(Sandbox):
             self.assertIn(expected, removed)
             self.assertFalse(target.exists())
         self.assertEqual(gzip.decompress((logged / "log.txt.gz").read_bytes()), b"log\nlate\n")
+
+    def test_collector_keeps_checkouts_opened_during_project_cleanup(self):
+        (self.repo / "AGENTS.md").write_text("---\ncleanup: true\n---\n")
+        self.git(self.repo, "add", "AGENTS.md")
+        self.git(self.repo, "commit", "-qm", "declare cleanup")
+        busy = []
+        for name, state, merged, days in (("old", "pass", True, 35), ("merged", "pass", True, 2),
+                                          ("unmerged", "pass", False, 9), ("ended", "fail", False, 9)):
+            then = time.time() - days * DAY
+            busy.append(self.receipt(name, self.repo, state=state, merged=merged, no_merge=not merged,
+                                     started_at=then, finished_at=then))
+        _, idle, idle_branch = self.receipt("idle", self.repo)
+        cleanup, opened = worktrees._run_cleanup_line, {}
+
+        def during_cleanup(wt, *args, **kw):
+            if wt != idle:
+                stream = opened[wt] = self.stack.enter_context((wt / "tracked").open("a"))
+                stream.write("edit during cleanup\n")
+                stream.flush()
+            return cleanup(wt, *args, **kw)
+
+        with (patch.object(retention, "process_dirs", return_value=[Path("/proc") / str(os.getpid())]),
+              patch.object(worktrees, "_run_cleanup_line", during_cleanup),
+              patch.object(worktrees.worker, "kill_marked")):
+            removed = gc.gc(lambda _: None)
+        self.assertIn(str(idle), removed)
+        self.assertFalse(idle.exists())
+        self.assertFalse(self.branch_exists(self.repo, idle_branch))
+        listed = self.listed(self.repo)
+        for directory, wt, branch in busy:
+            with self.subTest(wt.name):
+                self.assertTrue(os.path.samefile(wt / "tracked", opened[wt].fileno()))
+                self.assertIn(f"worktree {wt}\n", listed)
+                self.assertTrue(self.branch_exists(self.repo, branch))
+                self.assertTrue((directory / "run.json").is_file())
+                self.assertNotIn(str(wt), removed)
+                self.assertNotIn(str(directory), removed)
+
+    def test_collector_rechecks_before_fallback_and_refuses_for_the_pass(self):
+        old = time.time() - 35 * DAY
+        directory, wt, branch = self.receipt("old", self.repo, started_at=old, finished_at=old)
+        git_out = run.git_out
+
+        def refuse(repo, *args, **kw):
+            if args[:2] == ("worktree", "remove"):
+                held.callback(os.close, os.open(wt, os.O_RDONLY | os.O_DIRECTORY))
+                return 1, "refused"
+            return git_out(repo, *args, **kw)
+
+        with (patch.object(retention, "process_dirs", return_value=[Path("/proc") / str(os.getpid())]),
+              worktrees.removal_pass() as refused):
+            with ExitStack() as held, patch.object(run, "git_out", refuse):
+                self.assertEqual(gc.gc(lambda _: None), [])
+            self.assertIn(wt, refused)
+            self.assertIn(directory, refused)
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertTrue((wt / "tracked").is_file())
+        self.assertIn(f"worktree {wt}\n", self.listed(self.repo))
+        self.assertTrue(self.branch_exists(self.repo, branch))
+        self.assertTrue((directory / "run.json").is_file())
+        self.assertIn(str(directory), gc.gc(lambda _: None))
+
+    def test_final_fallback_refusal_keeps_expiring_record_and_orphan(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        self_proc = [Path("/proc") / str(os.getpid())]
+        old = time.time() - 35 * DAY
+        directory, wt, _ = self.receipt("old", self.repo, started_at=old, finished_at=old)
+        locked = self.locked_tree(wt)
+        self.git(self.repo, "worktree", "lock", str(wt))
+        scratch_dir, work = self.scratch("old-scratch", 35 * DAY)
+        scratch_locked = self.locked_tree(work)
+        orphan = config.WT / "old-orphan"
+        orphan_locked = self.locked_tree(orphan)
+        self.aged(orphan, 2 * DAY)
+
+        git, rmtree, clear = run.git, shutil.rmtree, gc.clear_tree
+
+        def during_prune(repo, *args, **kw):
+            if args[:2] == ("worktree", "prune") and locked.exists():
+                held.enter_context((locked / "layer").open("a"))
+            return git(repo, *args, **kw)
+
+        def during_scratch_rmtree(path, *args, **kw):
+            try:
+                return rmtree(path, *args, **kw)
+            except OSError:
+                if Path(path) == work:
+                    held.enter_context((scratch_locked / "layer").open("a"))
+                raise
+
+        orphan_seen = False
+
+        def during_orphan_clear(tree, report, *, recheck=False, run_dir=None):
+            nonlocal orphan_seen
+            result = clear(tree, report, recheck=recheck, run_dir=run_dir)
+            if tree == orphan and not orphan_seen:
+                orphan_seen = True
+                held.enter_context((orphan_locked / "layer").open("a"))
+            return result
+
+        with (patch.object(retention, "process_dirs", return_value=self_proc),
+              worktrees.removal_pass() as refused):
+            with (ExitStack() as held,
+                  patch.object(run, "git", during_prune),
+                  patch.object(shutil, "rmtree", during_scratch_rmtree),
+                  patch.object(gc, "clear_tree", during_orphan_clear)):
+                self.assertEqual(gc.gc(lambda _: None), [])
+                state = run_record.read_state(scratch_dir)
+                self.assertIsNone(gc.drop_tree(state, work, lambda _: None, with_run=True))
+            self.assertTrue({wt, directory, work, scratch_dir, orphan} <= refused)
+            self.assertEqual(gc.leftovers(), {})
+            self.assertEqual(gc.gc(lambda _: None), [])
+        for record_dir in (directory, scratch_dir):
+            self.assertTrue((record_dir / "run.json").is_file())
+        self.assertTrue((orphan_locked / "layer").exists())
+        removed = gc.gc(lambda _: None)
+        self.assertCountEqual(removed, [str(directory), str(scratch_dir)])
+        for tree in (wt, work, orphan):
+            self.assertIn(str(tree), gc.leftovers())
+
+    def test_orphan_worktree_stays_if_writer_starts_during_final_git_queries(self):
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        for automatic in (False, True):
+            tag = "auto" if automatic else "manual"
+            with self.subTest(automatic=automatic):
+                (config.STATE / "gc.json").unlink(missing_ok=True)
+                status_wt = self.aged(self.seat(self.repo, f"{tag}-status"), 2 * DAY)
+                reg_wt = self.aged(self.seat(self.repo, f"{tag}-reg"), 2 * DAY)
+                idle_wt = self.aged(self.seat(self.repo, f"{tag}-idle"), 2 * DAY)
+                plan = [i for i in gc.gc_plan(automatic=automatic)
+                        if i["path"] in {str(status_wt), str(reg_wt), str(idle_wt)}]
+                self.assertEqual([i["kind"] for i in plan], ["orphan-worktree"] * 3)
+                git_in, git_dirs, left_behind = orch.git_in, orch.git_dirs, gc.left_behind
+                opened, status_seen, fallback_calls = {}, set(), []
+
+                def track_fallback(tree, *args, **kw):
+                    fallback_calls.append(Path(tree))
+                    return left_behind(tree, *args, **kw)
+
+                with worktrees.removal_pass() as refused:
+                    with ExitStack() as open_files:
+                        def after_status(path, *args, **kw):
+                            result = git_in(path, *args, **kw)
+                            if "status" in args:
+                                status_seen.add(Path(path))
+                                if Path(path) == status_wt and status_wt not in opened:
+                                    fh = opened[status_wt] = open_files.enter_context(
+                                        (status_wt / "tracked").open("a"))
+                                    fh.write("edit in progress")
+                                    fh.flush()
+                            return result
+
+                        def during_registration(path):
+                            if Path(path) == reg_wt and reg_wt in status_seen and reg_wt not in opened:
+                                opened[reg_wt] = open_files.enter_context(
+                                    (reg_wt / "tracked").open("a"))
+                            return git_dirs(path)
+
+                        with (patch.object(gc, "gc_candidates", return_value=plan),
+                              patch.object(orch, "git_in", after_status),
+                              patch.object(orch, "git_dirs", during_registration),
+                              patch.object(gc, "left_behind", track_fallback)):
+                            removed = gc.gc(lambda _: None, automatic=automatic)
+                        self.assertEqual(removed, [str(idle_wt)])
+                        self.assertFalse(idle_wt.exists())
+                        self.assertNotIn(str(idle_wt), self.listed(self.repo))
+                        self.assertTrue(self.branch_exists(self.repo, f"seat/{tag}-idle"))
+                        self.assertNotIn(status_wt, fallback_calls)
+                        self.assertNotIn(reg_wt, fallback_calls)
+                        self.assertEqual(gc.leftovers(), {})
+                        for wt in (status_wt, reg_wt):
+                            self.assertIn(wt, refused)
+                            self.assertIn(wt, opened)
+                            self.assertGreater(os.fstat(opened[wt].fileno()).st_nlink, 0)
+                            self.assertTrue(os.path.samefile(wt / "tracked", opened[wt].fileno()))
+                            self.assertIn(f"worktree {wt}\n", self.listed(self.repo))
+                            self.assertTrue(self.branch_exists(self.repo, f"seat/{wt.name}"))
+                        opened[status_wt].write(" and after\n")
+                        opened[status_wt].flush()
+                    # Refusal holds through this pass even after the clean writer closes its handle.
+                    (config.STATE / "gc.json").unlink(missing_ok=True)
+                    with patch.object(gc, "gc_candidates", return_value=plan):
+                        self.assertEqual(gc.gc(lambda _: None, automatic=automatic), [])
+                    self.assertTrue(reg_wt.is_dir())
+                    self.assertIn(f"worktree {reg_wt}\n", self.listed(self.repo))
+                # A later pass removes the now-idle clean checkout and keeps the edited one.
+                (config.STATE / "gc.json").unlink(missing_ok=True)
+                later = gc.gc(lambda _: None, automatic=automatic)
+                self.assertIn(str(reg_wt), later)
+                self.assertNotIn(str(status_wt), later)
+                self.assertFalse(reg_wt.exists())
+                self.assertNotIn(str(reg_wt), self.listed(self.repo))
+                self.assertTrue(self.branch_exists(self.repo, f"seat/{tag}-reg"))
+                self.assertIn(f"worktree {status_wt}\n", self.listed(self.repo))
+                self.assertTrue((status_wt / "tracked").read_text().endswith("edit in progress and after\n"))
+
+    def test_lost_inventory_after_git_removal_keeps_branch_and_expiring_record(self):
+        old = time.time() - 35 * DAY
+        directory, wt, branch = self.receipt("old", self.repo, started_at=old, finished_at=old)
+
+        def processes():
+            if not wt.exists():
+                raise OSError("no proc")
+            return []
+
+        with patch.object(retention, "process_dirs", processes):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertFalse(wt.exists())
+        self.assertTrue(self.branch_exists(self.repo, branch))
+        self.assertTrue((directory / "run.json").is_file())
 
     def test_recovery_lock_scan_keeps_extra_foreign_and_unreadable_inventory(self):
         old = time.time() - 9 * DAY
