@@ -1963,6 +1963,7 @@ class _Pieces:
         self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
         self.cond, self.hold = threading.Condition(), None
         self.red, self.early, self.stopped, self.held = None, None, False, False
+        self.pause_early, self.pausing = None, False
         self.green = False    # the named go passed and its whole replay can still compete
 
     def sendable(self, alias=None):
@@ -1970,10 +1971,12 @@ class _Pieces:
         return [index for index in self.waiting
                 if index != self.early and alias not in self.lost.get(index, ())]
 
-    def mine(self, there):
+    def mine(self, there, *, paused=True):
         if self.held:
             return []
         if not there:
+            if paused and self.pausing:
+                return []
             return sorted((index for index in self.waiting
                            if index == self.early or not (self.defer and self.there)),
                           key=lambda index: index != self.early)
@@ -1987,7 +1990,7 @@ class _Pieces:
             if not waiting:
                 return False
             places = [(there, set(mine)) for there in self.out.values()
-                      if (there or not self.defer) and (mine := self.mine(there))]
+                      if (there or not self.defer) and (mine := self.mine(there, paused=False))]
         try:
             first = preparations[alias] + times[alias]
             seconds = [times[history.machine_name(there)] for there, _ in places]
@@ -2025,6 +2028,10 @@ class _Pieces:
                         self.waiting.remove(mine[0])
                         if mine[0] != self.early:    # only first goes keep places waiting
                             self.out[mine[0]] = there
+                        elif (self.pause_early and not there and self.hold
+                              and self.out and self.waiting and self.pause_early()):
+                            # Pause new local originals while this retry overlaps running ones.
+                            self.pausing = True
                         full = not there and self.there > 0
                         self.cond.notify_all()    # the suite's wait for a turn here may end
                 return mine
@@ -2048,13 +2055,18 @@ class _Pieces:
     def spare(self):
         """Once no piece waits for a turn here none is left to take one: the host has those no
         piece runs on, but the one the suite keeps until it ends (`_GateHold.shed`)."""
-        if self.hold and not self.mine(None):
-            self.hold.shed()
+        if not self.hold:
+            return
+        with self.cond:
+            if not self.mine(None) and self.hold.shed() and self.waiting:
+                self.hold.uneven = True
 
     def done(self, index, back, turn, there, repeat=False):
         """`back`, the exit of a piece `there` gave back, ends that place there."""
         with self.cond:
             del self.out[index]
+            if self.pausing and not self.out:
+                self.pausing = False
             if repeat and self.red is None:
                 self.red = index
             if back:
@@ -2097,14 +2109,20 @@ class _Pieces:
 
     def hold_back(self, held):
         with self.cond:
-            self.held = held
+            self.held, self.pausing = held, False
             self.cond.notify_all()
+
+    def clear_pause(self):
+        with self.cond:
+            if self.pausing:
+                self.pausing = False
+                self.cond.notify_all()
 
     def stop(self):
         """Start none of those still waiting, nor one a machine gives back later (`done`);
         those started end as they would."""
         with self.cond:
-            self.waiting, self.stopped = [], True
+            self.waiting, self.stopped, self.pausing = [], True, False
             self.cond.notify_all()
 
 
@@ -2285,10 +2303,12 @@ class _GateHold:
         reruns.  The handles it owns close (`give_back`): left open, a suite that grew and shed
         filled the table a stop check reads its run in.  With none waiting it leaves the line, but
         while a piece's place is in `take`: a machine may give back the last before that looks."""
+        shed = False
         with self.lock:
             while len(self.idle) > wanted and len(self.slots) > 1:
                 slot = self.idle.pop()
                 self.slots.remove(slot)
+                shed = True
                 if self.give_back:
                     self.give_back([slot])
                 else:
@@ -2296,6 +2316,7 @@ class _GateHold:
             if not wanted and not self.waiting:
                 self.queue.close()
                 self.shown = False
+        return shed
 
     def alone(self):
         """One turn kept once a suite's pieces end, and no other taken until a suite starts
@@ -4809,6 +4830,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 pieces_left.green = True
                         pieces_left.hold_back(settles())
                     finally:
+                        if tests is not None:
+                            pieces_left.clear_pause()
                         (pieces_left if tests else retries).give(turn)
                     if pieces_left.green:
                         fresh()
@@ -4972,6 +4995,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     with pieces_left.cond:
                         vms = min(there.count, len(pieces_left.sendable(there.alias)))
                         pieces_left.there += vms
+                        pieces_left.pause_early = None
+                        if pieces_left.pausing:
+                            pieces_left.pausing = False
+                            pieces_left.cond.notify_all()
                     futures.extend(pool.submit(place, there) for _ in range(vms))
 
                 if here:
@@ -5012,6 +5039,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             count += joining if home else 0
             results, where, pieces_left = [None] * count, [None] * count, _Pieces(
                 range(count), defer=not home)
+            pieces_left.pause_early = (
+                (lambda: not measure.short())
+                if blamed and not chosen and not only and not away else None)
             pull(hold or not away)    # the hold's turns decide how many run here at once
             # Those on the helper held none of this host's memory, nor needed its CPU.
             ran = [result for result, there in zip(results, where) if result and not there]
