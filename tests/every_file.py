@@ -59,7 +59,7 @@ CPU_PRESSURE_MAX = 20  # stall ceiling: background scheduling makes PSI positive
                        # idle cores; bigger hosts can still fill memory, busier ones run serially
 POLL = 0.1          # ceiling on polling waits: contention stops growth at the next sample,
                     # while an idle host keeps admitting files even beyond its core count
-TAIL = 30           # a failing file's last lines: unittest ends on the traceback and tally
+TAIL = 30           # a failing file's last lines, in addition to its case name if clipped
 IMPORTS = "tests/every_file.py"   # the import check's test ID
 STRETCH = 10        # the busiest hours measured, load above 130 on 18 cores, ran a command 2.3
                     # times its calm time: a run past this many times its record's hangs
@@ -265,6 +265,17 @@ def failure(code, took, recorded):
     return f"{f'exit {code}' if code else 'no tests ran'} after {took:.0f}s"
 
 
+def failure_lines(output):
+    """A terminal snapshot in an assertion can push the unittest case out of the tail."""
+    lines = output.splitlines()
+    tail = lines[-TAIL:]
+    if len(lines) > TAIL:
+        case = next((line for line in reversed(lines) if line.startswith(("FAIL: ", "ERROR: "))), None)
+        if case and case not in tail:
+            yield case
+    yield from tail
+
+
 def pool_limit(readings):
     """A live memory bound, serial while CPU is contended.
 
@@ -420,7 +431,7 @@ def main(root, others=None, *, early=()):
                 failed.append(name)
                 out = rerun
                 print(f"FAIL  {name}: {failure(code, took, times.get(name))}, its last lines:")
-            print("\n".join(f"      {line}" for line in out.splitlines()[-TAIL:]), flush=True)
+            print("\n".join(f"      {line}" for line in failure_lines(out)), flush=True)
     passed = f"{len(todo) - len(failed)} passed" + (f" ({len(flaky)} flaky)" if flaky else "")
     print(f"test files: {passed}, {len(failed)} failed, {jobs} at once, "
           f"{time.monotonic() - began:.0f}s")
