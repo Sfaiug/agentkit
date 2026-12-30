@@ -741,9 +741,12 @@ def prewarm_unended():
         current = {}
         for directory in directories:
             path = os.path.join(directory, "run.json")
-            stamp, value = whole.get(path) or compact.get(path, (None, None))
-            if value and value.get("state") in ENDED:
-                current[os.path.basename(directory)] = stamp, _named(value) if path in whole else value
+            pair = whole.get(path) or compact.get(path)
+            if pair and (value := pair[1]) and value.get("state") in ENDED:
+                name = os.path.basename(directory)
+                if name == value.get("run_id"):
+                    name = value["run_id"]
+                current[name] = (pair[0], _named(value)) if path in whole else pair
         changed = len(previous.keys() - current.keys()) + sum(
             previous.get(name) != stamp for name, (stamp, _) in current.items())
         if not changed or changed * changed < len(current):

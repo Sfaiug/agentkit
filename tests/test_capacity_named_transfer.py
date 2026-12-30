@@ -276,6 +276,31 @@ class NamedTransfer(unittest.TestCase):
             with gate.admission():
                 write.assert_called_once()
 
+    def test_refresh_reuses_confirmed_names_and_pairs(self):
+        self.put("finished-run")
+        self.put("other-run").parent.rename(config.RUNS / "renamed")
+        self.put("whole-run")
+        record.read_state(config.RUNS / "whole-run", shared=True)
+        confirmed, compact = parsed.confirmed, {}
+
+        def snapshot(reader):
+            pairs = confirmed(reader)
+            if reader is record._named:
+                compact.update(pairs)
+            return pairs
+
+        with patch.object(parsed, "confirmed", snapshot), patch.object(json, "dumps", wraps=json.dumps) as dump:
+            record.prewarm_unended()
+        entries = next(call.args[0]["entries"] for call in dump.call_args_list if "entries" in call.args[0])
+        self.assertEqual(set(entries), {"finished-run", "renamed", "whole-run"})
+        self.assertEqual(entries["renamed"][1]["run_id"], "other-run")
+        self.assertNotIn("notes", entries["whole-run"][1])
+        for name, pair in entries.items():
+            if name != "renamed":
+                self.assertIs(name, pair[1]["run_id"])
+            if name != "whole-run":
+                self.assertIs(pair, compact[str(config.RUNS / name / "run.json")])
+
     def test_whole_reads_do_not_evict_names(self):
         self.seed(4)
         record.runs_now()
