@@ -257,8 +257,8 @@ def tmp_tree_newest(path, *, observe=None):
 
     Ours alone is every entry owned by this user, no link at the top, and no
     socket, fifo or device inside: links inside are unlinked, never traversed,
-    and anything else is left for a person.  An unreadable entry is uncertainty,
-    never evidence of age.
+    and anything else is left for a person.  An unreadable entry, or a
+    directory that changes while scanned, is uncertainty, never evidence of age.
     """
     if not retention.safe(path):
         return None
@@ -269,8 +269,9 @@ def tmp_tree_newest(path, *, observe=None):
             observe(path, info)
     except OSError:
         return None
-    if not path.is_dir():
+    if not stat.S_ISDIR(info.st_mode):
         return newest
+    dirs = [(path, info)]
     stack = [path]
     while stack:
         current = stack.pop()
@@ -289,12 +290,20 @@ def tmp_tree_newest(path, *, observe=None):
             if observe:
                 observe(child, info)
             newest = max(newest, tmp_changed(info))
-            if child.is_symlink():
+            if stat.S_ISLNK(info.st_mode):
                 continue
             if not retention.safe(child):
                 return None
-            if child.is_dir():
+            if stat.S_ISDIR(info.st_mode):
+                dirs.append((child, info))
                 stack.append(child)
+    for directory, before in dirs:
+        try:
+            after = directory.lstat()
+        except OSError:
+            return None
+        if retention._stat_fingerprint(after) != retention._stat_fingerprint(before):
+            return None
     return newest
 
 
@@ -309,10 +318,11 @@ def untouched(path, now, paths, age, *, observe=None):
     return f"untouched for {int((now - newest) // 86400)} days"
 
 
-def tmp_entry_stale(path, now, paths):
+def tmp_entry_stale(path, now, paths, *, observe=None):
     """Why that top-level /tmp entry goes, or None when it stays: untouched for two days, and
     held by nobody, since anything a running process holds stays where it is."""
-    return None if tmp_protected(path.name) else untouched(path, now, paths, TMP_AGE)
+    return None if tmp_protected(path.name) else untouched(path, now, paths, TMP_AGE,
+                                                           observe=observe)
 
 
 def tmp_harness_rules(table):
@@ -324,15 +334,15 @@ def tmp_harness_rules(table):
     return [rule for name in names if (rule := harness_plugin(name).tmp_rule(table))]
 
 
-def tmp_top_stale(path, now, paths, rules, *, automatic=False):
+def tmp_top_stale(path, now, paths, rules, *, automatic=False, observe=None):
     """Only a harness can claim shared /tmp entries for automatic collection."""
     for rule in rules:
-        answer = rule(path, now, paths)
+        answer = rule(path, now, paths, observe=observe)
         if answer is not None:
             return answer
     if automatic and path.parent == TMP_BASE:
         return None, ()
-    return tmp_entry_stale(path, now, paths), ()
+    return tmp_entry_stale(path, now, paths, observe=observe), ()
 
 
 def stale_tmp_entries(now, base=None, *, automatic=False):
@@ -496,26 +506,46 @@ def remove_home_entry(path, partial, *, automatic):
                                     observe=entries.__setitem__):
         return False
     if not stat.S_ISDIR(entries[path].st_mode):
-        if path.is_symlink():
+        if (path.is_symlink()
+                or retention.fingerprint(path) != retention._stat_fingerprint(entries[path])):
             return False
         retention.remove(path)
         return not retention.present(path)
 
-    # A writer can open the next task after any unlink. Work backwards through the
-    # checked tree so only rmdir can remove a directory, even if new files arrive.
+    # A writer can create a new file between the final scan and the first unlink, or open
+    # the next task after any unlink. Confirm every scanned directory is still unchanged
+    # before starting, then work backwards so only rmdir removes a directory.
+    for entry, before in entries.items():
+        if stat.S_ISDIR(before.st_mode):
+            try:
+                if retention.fingerprint(entry) != retention._stat_fingerprint(before):
+                    return False
+            except OSError:
+                return False
+    touched = set()
     for child, before in reversed(entries.items()):
         if retention.busy(path, held_home_paths()):
             return False
         with retention.reading(child.parent, directory=True) as parent:
+            if (child.parent in entries and child.parent not in touched
+                    and retention._stat_fingerprint(os.fstat(parent))
+                    != retention._stat_fingerprint(entries[child.parent])):
+                return False
             current = os.stat(child.name, dir_fd=parent, follow_symlinks=False)
             if not os.path.samestat(before, current):
                 return False
             if stat.S_ISDIR(before.st_mode):
-                os.rmdir(child.name, dir_fd=parent)
-            elif before.st_ctime_ns == current.st_ctime_ns:
+                try:
+                    os.rmdir(child.name, dir_fd=parent)
+                except OSError as exc:
+                    if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                        return False
+                    raise
+            elif retention._stat_fingerprint(before) == retention._stat_fingerprint(current):
                 os.unlink(child.name, dir_fd=parent)
             else:
                 return False
+            touched.add(child.parent)
             if child != path:
                 partial.append(str(child))
     if retention.present(path):
@@ -1596,6 +1626,101 @@ def _free_space():
         return "unknown"
 
 
+def _remove_observed(root, observed):
+    """Remove only the directory tree `tmp_tree_newest` just proved stale.
+
+    Directories are never re-listed during deletion: each observed file or link is unlinked
+    only if its stat fingerprint still matches, and each directory goes via `rmdir` so a
+    concurrently created entry keeps the directory and everything above it.
+    """
+    if root == root.parent or not retention.safe(root):
+        return False
+    children = {path: [] for path, info in observed.items() if stat.S_ISDIR(info.st_mode)}
+    for path in observed:
+        if path != root:
+            children[path.parent].append(path.name)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    gone = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+    changed = (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT, errno.ENOTDIR)
+
+    def open_dir(name, parent=None, expected=None):
+        try:
+            opened = os.open(name, flags, dir_fd=parent)
+        except OSError as exc:
+            if exc.errno in gone:
+                return None
+            raise
+        if expected is not None:
+            try:
+                same = (retention._stat_fingerprint(os.fstat(opened))
+                        == retention._stat_fingerprint(expected))
+            except BaseException:
+                os.close(opened)
+                raise
+            if not same:
+                os.close(opened)
+                return None
+        return opened
+
+    def rmdir(name, parent):
+        try:
+            os.rmdir(name, dir_fd=parent)
+            return True
+        except OSError as exc:
+            if exc.errno in changed:
+                return False
+            raise
+
+    parent_fd = open_dir(root.parent)
+    if parent_fd is None:
+        return False
+    fd = None
+    try:
+        fd = open_dir(root.name, parent_fd, observed[root])
+        if fd is None:
+            return False
+        current, names, above = root, list(children[root]), []
+        while names or above:
+            if names:
+                name = names.pop()
+                child = current / name
+                expected = observed[child]
+                if stat.S_ISDIR(expected.st_mode):
+                    child_fd = open_dir(name, fd, expected)
+                    if child_fd is None:
+                        return False
+                    above.append((current, name, names, os.fstat(fd)))
+                    os.close(fd)
+                    fd, current, names = child_fd, child, list(children[child])
+                else:
+                    try:
+                        info = os.lstat(name, dir_fd=fd)
+                        if retention._stat_fingerprint(info) != retention._stat_fingerprint(expected):
+                            return False
+                        os.unlink(name, dir_fd=fd)
+                    except (FileNotFoundError, IsADirectoryError):
+                        return False
+            else:
+                parent_path, name, names, came_from = above.pop()
+                up = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd, current = up, parent_path
+                if not os.path.samestat(os.fstat(fd), came_from) or not rmdir(name, fd):
+                    return False
+        os.close(fd)
+        fd = None
+        try:
+            if not os.path.samestat(os.lstat(root.name, dir_fd=parent_fd), observed[root]):
+                return False
+        except FileNotFoundError:
+            return False
+        return rmdir(root.name, parent_fd)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(parent_fd)
+
+
 def _remove_run(directory):
     # Unlinking either lock lets a writer acquire a new one. From then on only
     # rmdir may remove the run, so anything the writer publishes survives.
@@ -1746,9 +1871,10 @@ def gc(report, automatic=False):
                             tmp_inventory = paths, tmp_harness_rules(table)
                         paths, rules = tmp_inventory
                         remove = None
+                        observed = {}
                         if item["kind"] == "tmp-entry":
                             why, _ = tmp_top_stale(path, time.time(), paths, rules,
-                                                   automatic=automatic)
+                                                   automatic=automatic, observe=observed.__setitem__)
                             ok = why is not None
                         else:
                             ok = any((remove := rule(path, time.time(), paths, kind=item["kind"]))
@@ -1757,11 +1883,16 @@ def gc(report, automatic=False):
                             continue
                         if remove:
                             remove()
-                        elif path.is_dir():
-                            retention.remove(path, directory=True)
-                        else:
+                            done = not retention.present(path)
+                        elif path in observed and stat.S_ISDIR(observed[path].st_mode):
+                            done = _remove_observed(path, observed)
+                        elif path in observed:
+                            if retention.fingerprint(path) != retention._stat_fingerprint(observed[path]):
+                                continue
                             retention.remove(path)
-                        done = not retention.present(path)
+                            done = not retention.present(path)
+                        else:
+                            continue
                     elif item["kind"] == "repo-tmp":
                         # A TMPDIR gc never sweeps: named once per pass, then left alone.
                         report(f"gc: {item['action']} {item['kind']} {path}{gc_why(item)}")

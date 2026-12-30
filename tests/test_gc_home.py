@@ -469,6 +469,121 @@ class GcHome(Sandbox):
         self.assertIsNone(next(pending, None))
         self.assertTrue((target_dir / "old.txt").exists())
 
+    def test_concurrent_file_created_during_final_directory_check_keeps_directory(self):
+        for label, folder in (("tasks", config.HOME / "tasks" / "acme"),
+                              ("inbox", macbridge.home() / "inbox" / "batch")):
+            with self.subTest(folder=label):
+                old = self.made(folder / "old.md", "old")
+                self.now += 31 * DAY
+                plan = [item for item in gc.gc_plan(automatic=True) if item["path"] == str(folder)]
+                self.assertEqual(len(plan), 1)
+                draft = folder / "draft.md"
+                created = []
+                real_listdir = gc.tmp_listdir
+
+                def listing(path):
+                    names = real_listdir(path)
+                    if path == folder and not created:
+                        created.append(self.made(draft, "new work"))
+                    return names
+
+                with patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                        patch.object(gc, "tmp_listdir", listing):
+                    removed = gc.gc(lambda _: None, automatic=True)
+                self.assertEqual(removed, [])
+                self.assertEqual(draft.read_text(), "new work")
+                self.assertEqual(old.read_text(), "old")
+
+    def test_concurrent_file_created_in_already_scanned_subdir_keeps_directory(self):
+        project = config.HOME / "tasks" / "acme"
+        first = self.made(project / "a" / "old.md", "old")
+        second = self.made(project / "b" / "old.md", "old")
+        self.now += 31 * DAY
+        plan = gc.gc_plan(automatic=True)
+        self.assertEqual({item["path"] for item in plan}, {str(project)})
+        seen, created = [], []
+        real_listdir = gc.tmp_listdir
+
+        def listing(path):
+            names = real_listdir(path)
+            if path in (first.parent, second.parent):
+                seen.append(path)
+                if len(seen) == 2 and not created:
+                    target = seen[0] / "draft.md"
+                    created.append(self.made(target, "new work"))
+            return names
+
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                patch.object(gc, "tmp_listdir", listing):
+            removed = gc.gc(lambda _: None, automatic=True)
+        self.assertEqual(removed, [])
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].read_text(), "new work")
+        self.assertTrue(first.exists() and second.exists())
+
+    def test_concurrent_save_or_edit_after_final_check_never_loses_new_work(self):
+        # A draft saved right as the final scan returns, before any deletion, keeps both
+        # the new draft and the original files in tasks and Mac inbox folders.
+        roots = [config.HOME / "tasks" / "acme", macbridge.home() / "inbox" / "batch"]
+        old_files = [self.made(folder / "old.md", "old") for folder in roots]
+        self.now += 31 * DAY
+        plan = gc.gc_plan(automatic=True)
+        real_scan = gc.tmp_tree_newest
+        saved = []
+
+        def save_after_scan(path, **kw):
+            result = real_scan(path, **kw)
+            if path in roots and kw.get("observe"):
+                saved.append(self.made(path / "draft.md", "arrived after recheck"))
+            return result
+
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                patch.object(gc, "tmp_tree_newest", save_after_scan):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertEqual(len(saved), 2)
+        for draft, old_file in zip(saved, old_files):
+            self.assertEqual(draft.read_text(), "arrived after recheck")
+            self.assertEqual(old_file.read_text(), "old")
+
+        # An in-place edit after the final check keeps the edited file and its directory.
+        project, old = roots[0], old_files[0]
+        saved[0].unlink()
+        os.utime(project, (old.lstat().st_mtime, old.lstat().st_mtime))
+        self.now += DAY
+        plan = [item for item in gc.gc_plan(automatic=True) if item["path"] == str(project)]
+        real_reading = retention.reading
+        edited = []
+
+        def edit_before_unlink(path, *args, **kwargs):
+            if path == project and not edited:
+                old.write_text("edited in place")
+                os.utime(old, (self.now, self.now))
+                edited.append(old)
+            return real_reading(path, *args, **kwargs)
+
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                patch.object(retention, "reading", edit_before_unlink):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertEqual(old.read_text(), "edited in place")
+
+        # Even a draft created mid-deletion (after old.md is unlinked, before rmdir) survives.
+        self.now += 31 * DAY
+        plan = [item for item in gc.gc_plan(automatic=True) if item["path"] == str(project)]
+        late = project / "late-draft.md"
+        real_unlink = os.unlink
+
+        def create_during_unlink(name, *, dir_fd=None):
+            real_unlink(name, dir_fd=dir_fd)
+            if name == "old.md" and not late.exists():
+                self.made(late, "saved mid-removal")
+
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                patch.object(os, "unlink", create_during_unlink):
+            removed = gc.gc(lambda _: None, automatic=True)
+        self.assertEqual(removed, [str(old)])
+        self.assertEqual(late.read_text(), "saved mid-removal")
+        self.assertTrue(project.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

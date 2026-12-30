@@ -783,7 +783,7 @@ def tmp_claude_session_stale(path, now, paths, live, *, observe=None):
     return f"session {path.name} is gone, untouched for {days} day{'s' if days != 1 else ''}"
 
 
-def tmp_top_stale(path, now, paths, live):
+def tmp_top_stale(path, now, paths, live, *, observe=None):
     """Why that top-level /tmp entry goes whole, or None.
 
     The same live-client protection covers both whole trees and session folders.
@@ -797,7 +797,7 @@ def tmp_top_stale(path, now, paths, live):
             return None
     except OSError:
         return None
-    return gc.tmp_entry_stale(path, now, paths)
+    return gc.tmp_entry_stale(path, now, paths, observe=observe)
 
 
 def tmp_session_entries(path, now, paths, live):
@@ -840,14 +840,14 @@ def tmp_rule(table):
     """Protect live clients in scratch trees and collect gone sessions within our own."""
     live = tmp_claude_live(table)
 
-    def rule(path, now, paths, *, kind=None):
+    def rule(path, now, paths, *, kind=None, observe=None):
         root = path if kind is None else path.parents[1]
         if not (root.name.startswith("claude-") and root.name[7:].isdigit()):
             return None
         if live is None or not is_scratch_root(root):
             return (None, ()) if kind is None else None
         if kind is None:
-            return (tmp_top_stale(path, now, paths, live),
+            return (tmp_top_stale(path, now, paths, live, observe=observe),
                     tmp_session_entries(path, now, paths, live))
         if kind != TMP_SESSION:
             return None
