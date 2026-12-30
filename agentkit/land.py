@@ -1513,32 +1513,45 @@ def _scratch_env(wt):
 
 
 def _absent_sparse(wt, env):
-    """Skip-worktree paths intentionally absent from `wt`'s initial sparse checkout."""
+    """Skip-worktree paths intentionally absent on entry, including in populated submodules."""
     # check-rules can still read leftover patterns after sparse checkout is disabled.
-    if gitcall.git_out(wt, "config", "--bool", "--get", "core.sparseCheckout", env=env) != (0, "true"):
+    sparse = gitcall.git_out(wt, "config", "--bool", "--get", "core.sparseCheckout", env=env) == (0, "true")
+    if not sparse and not Path(wt, ".gitmodules").is_file():
         return frozenset()
-    entries = gitcall._listing(wt, "-c", "advice.sparseIndexExpanded=false",
-                               "ls-files", "-t", "-z", check=True, env=env)
-    absent = frozenset(entry[2:] for entry in entries.split("\0")
-                       if entry.startswith("S ") and not os.path.lexists(Path(wt, entry[2:])))
-    if not absent:
-        return absent
-    included = gitcall.git(wt, "sparse-checkout", "check-rules", "-z", env=env,
-                           data=os.fsencode("\0".join(absent) + "\0"), decode=gitcall.probe_decode)
-    return absent.difference(included.split("\0"))
+    submodules = []
+    absent = {path for tag, _, path in gitcall.index_entries(wt, env, submodules)
+              if sparse and tag.upper() == "S" and not os.path.lexists(Path(wt, path))}
+    if absent:
+        included = gitcall.git(wt, "sparse-checkout", "check-rules", "-z", env=env,
+                               data=os.fsencode("\0".join(absent) + "\0"), decode=gitcall.probe_decode)
+        absent.difference_update(included.split("\0"))
+    for path in submodules:
+        sub = Path(wt, path)
+        absent.update(f"{path}/{p}" for p in _absent_sparse(sub, _scratch_env(sub)))
+    return frozenset(absent)
 
 
-def _clean_checkout(wt, env=None, excused=()):
+def _clean_checkout(wt, env=None, excused=(), prefix=""):
     """Whether `wt`'s tracked files and index both match HEAD, including assume-unchanged edits
     and newly missing skip-worktree paths; only `excused` paths may stay absent."""
-    diff = ("-c", "core.ignoreStat=false", "diff", "--no-ext-diff", "--quiet",
-            "--ignore-submodules=none")
+    diff = ("-c", "core.ignoreStat=false", "-c", "core.fsmonitor=false",
+            "diff", "--no-ext-diff", "--quiet", "--ignore-submodules=none")
     if (gitcall.git_out(wt, *diff, "HEAD", "--", env=env)[0]
             or gitcall.git_out(wt, *diff, "--cached", "HEAD", "--", env=env)[0]):
         return False
+    def wanted(path):
+        return prefix + path not in excused or os.path.lexists(Path(wt, path))
+
     try:
-        return not gitcall.hidden_edits(
-            wt, env or {}, lambda path: path not in excused or os.path.lexists(Path(wt, path)))
+        submodules = []
+        if gitcall.hidden_edits(wt, env or {}, wanted, submodules=submodules):
+            return False
+        # Git's --ignore-submodules=none only overrides ignore settings one level down.
+        for path in submodules:
+            sub = Path(wt, path)
+            if not _clean_checkout(sub, _scratch_env(sub), excused, prefix + path + "/"):
+                return False
+        return True
     except gitcall.Stopped:
         raise
     except config.Error:

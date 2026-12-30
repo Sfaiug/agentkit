@@ -1440,15 +1440,24 @@ def _diff_paths(wt, *args, env=None, check=False, ignore_submodules="none"):
     return [p for p in out.split("\0") if p]
 
 
-def hidden_edits(wt, env, wanted):
-    """The tracked paths `wanted` picks that differ from the index where an index flag
-    (assume-unchanged, skip-worktree) keeps them out of Git's own listings."""
+def index_entries(wt, env, submodules=None):
+    """Yield flag, staged entry and path, collecting populated submodules from the same listing."""
     entries = _listing(wt, "-c", "advice.sparseIndexExpanded=false",
                        "ls-files", "-v", "--stage", "-z", check=True, env=env)
-    flagged, info = set(), []
     for entry in filter(None, entries.split("\0")):
         tag, staged = entry.split(" ", 1)
         path = staged.partition("\t")[2]
+        if (submodules is not None and staged.startswith("160000 ")
+                and os.path.lexists(Path(wt, path, ".git"))):
+            submodules.append(path)
+        yield tag, staged, path
+
+
+def hidden_edits(wt, env, wanted, *, submodules=None):
+    """The tracked paths `wanted` picks that differ from the index where an index flag
+    (assume-unchanged, skip-worktree) keeps them out of Git's own listings."""
+    flagged, info = set(), []
+    for tag, staged, path in index_entries(wt, env, submodules):
         if (tag.islower() or tag == "S") and wanted(path):
             flagged.add(path)
         elif path.rpartition("/")[2] != ".gitattributes":

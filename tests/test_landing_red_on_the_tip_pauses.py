@@ -413,11 +413,22 @@ class RedOnTheTip(unittest.TestCase):
         self.wake.assert_not_called()
 
     def test_a_checkout_hook_cannot_skip_a_tracked_test(self):
+        self.check_omission("git update-index --skip-worktree test_tax.sh")
+
+    def test_a_filesystem_monitor_that_missed_a_deletion_cannot_clear_a_check(self):
+        monitor = self.root / "monitor"
+        monitor.write_text("#!/bin/sh\nprintf 'clock\\000'\n")
+        monitor.chmod(0o755)
+        run.git(self.repo, "config", "core.fsmonitor", str(monitor))
+        run.git(self.repo, "config", "core.fsmonitorHookVersion", "2")
+        self.check_omission("git status --porcelain")
+
+    def check_omission(self, refresh):
         self.declare("test ! -f test_tax.sh || bash test_tax.sh")
         first = self.member(**{"test_tax.sh": "exit 1\n"})
         hook = self.repo / ".git/hooks/post-checkout"
         hook.write_text("#!/bin/sh\nif test -f test_tax.sh; then "
-                        "git update-index --skip-worktree test_tax.sh && rm test_tax.sh; fi\n")
+                        f"{refresh} && rm test_tax.sh; fi\n")
         hook.chmod(0o755)
         land.check_line(self.turn)
         self.assertEqual(self.checks[0][2]["marks"], [0, 0])
@@ -450,25 +461,43 @@ class RedOnTheTip(unittest.TestCase):
 
     def test_a_green_command_cannot_hide_worktree_or_index_changes(self):
         self.advance()
-        run.git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
-                str(self.remote), "lib")
+        library = self.root / "library"
+        run.git(self.root, "clone", "-q", str(self.remote), str(library))
+        add = ("-c", "protocol.file.allow=always", "submodule", "add", "-q")
+        run.git(library, *add, str(self.remote), "vendor")
+        run.git(library, "config", "-f", ".gitmodules", "submodule.vendor.ignore", "all")
+        run.git(library, "-c", "user.name=fixture", "-c", "user.email=fixture@localhost",
+                "commit", "-qam", "add vendor")
+        run.git(self.repo, *add, str(library), "lib")
         run.git(self.repo, "config", "-f", ".gitmodules", "submodule.lib.ignore", "all")
         self.commit("add library")
         self.base = run.git(self.repo, "rev-parse", "HEAD")
         first = self.member()
         state = record.read_state(first)
-        move = ("git -c protocol.file.allow=always submodule update --init -q "
-                "&& git -C lib checkout -q HEAD^")
-        for command in ("git update-index --assume-unchanged base.txt && echo more >> base.txt",
-                        "echo more >> base.txt && git add base.txt && git show HEAD:base.txt > base.txt",
-                        move, move + " && git add lib && git -C lib checkout -q -"):
-            with self.subTest(command=command):
-                wt, error = land._scratch(self.repo, state["review"]["head_sha"], self.stack)
-                self.assertFalse(error)
-                ok, text, _ = land._check(first, state, wt, [command], first / "check.log", lambda _: None)
-                self.assertEqual(self.checks[-1][2]["marks"], [0], text)
-                self.assertFalse(ok, text)
-                self.assertIn("Checkout changed during", text)
+
+        def rejected(command):
+            wt, error = land._scratch(self.repo, state["review"]["head_sha"], self.stack)
+            self.assertFalse(error)
+            ok, text, _ = land._check(first, state, wt, [command], first / "check.log", lambda _: None)
+            self.assertEqual(self.checks[-1][2]["marks"], [0], text)
+            self.assertFalse(ok, text)
+            self.assertIn("Checkout changed during", text)
+            return wt
+
+        rejected("git update-index --assume-unchanged base.txt && echo more >> base.txt")
+        rejected("echo more >> base.txt && git add base.txt && git show HEAD:base.txt > base.txt")
+        init = "git -c protocol.file.allow=always submodule update --init -q"
+        move = init + " && git -C lib checkout -q HEAD^"
+        rejected(move)
+        rejected(move + " && git add lib && git -C lib checkout -q -")
+        wt = rejected(init + " --recursive && git -C lib/vendor checkout -q HEAD^")
+        vendor = wt / "lib/vendor"
+        run.git(vendor, "checkout", "-q", "-")
+        env = gitcall.reset_env(wt)
+        self.assertTrue(land._clean_checkout(wt, env))
+        run.git(vendor, "sparse-checkout", "set", "--no-cone", "/base.txt")
+        self.assertFalse(land._clean_checkout(wt, env))
+        self.assertTrue(land._clean_checkout(wt, env, land._absent_sparse(wt, env)))
 
     def test_a_branch_the_members_check_checked_out_keeps_its_commit(self):
         run.git(self.repo, "branch", "kept")
