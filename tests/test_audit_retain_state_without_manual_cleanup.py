@@ -5,6 +5,7 @@ collector is ever pointed at the owner's ~/.agentkit, and no real model or accou
 """
 
 from contextlib import ExitStack, redirect_stdout, suppress
+import errno
 import fcntl
 import gzip
 import io
@@ -13,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1008,6 +1010,193 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
                       "session_id", "pane_id", "pane_dead_time"):
             self.assertIn(field, conditional[-2])
         self.assertEqual(conditional[-1], "kill-session -t =dead")
+
+    def _can_anonymous_archive(self, directory):
+        if not retention._supports_anonymous():
+            return False
+        with retention.reading(directory, directory=True) as parent, retention._anonymous_output(parent) as fd:
+            return fd is not None
+
+    def test_fresh_archive_uses_anonymous_output_and_reclaims_on_failure(self):
+        work = self.root / "anon-archive"
+        work.mkdir()
+        if not self._can_anonymous_archive(work):
+            self.skipTest("O_TMPFILE anonymous output unsupported here")
+        log, dest = work / "log.txt", work / "log.txt.gz"
+        data = os.urandom(65536)
+        log.write_bytes(data)
+        ident = retention.fingerprint(log)
+        fds = lambda: set(os.listdir("/proc/self/fd"))
+        before_fds, real_open, real_fdopen, real_fsync = fds(), os.open, os.fdopen, os.fsync
+
+        # Process exit before publication leaves no partial file behind.
+        def exit_on_data_sync(fd):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os._exit(23)
+            return real_fsync(fd)
+        pid = os.fork()
+        if not pid:
+            with patch.object(retention.os, "fsync", exit_on_data_sync):
+                retention.compress(log, ident)
+            os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 23)
+        self.assertEqual((list(work.iterdir()), retention.fingerprint(log)), ([log], ident))
+
+        # Disk full and quota failures at creation, writer flush/close, and data sync do not
+        # fall back to .part, keep the original intact, and leak no descriptors.
+        for code in (errno.ENOSPC, errno.EDQUOT):
+            def fail_create(path, flags, *args, _code=code, **kwargs):
+                if (flags & os.O_TMPFILE) == os.O_TMPFILE:
+                    raise OSError(_code, "full")
+                return real_open(path, flags, *args, **kwargs)
+            with patch.object(retention.os, "open", side_effect=fail_create), \
+                    self.assertRaises(OSError) as err:
+                retention.compress(log, ident)
+            self.assertEqual((err.exception.errno, list(work.iterdir()), fds()), (code, [log], before_fds))
+
+            for stage in ("flush", "close"):
+                def fail_writer(fd, mode="r", *args, _code=code, _stage=stage, **kwargs):
+                    stream = real_fdopen(fd, mode, *args, **kwargs)
+                    if "w" not in mode:
+                        return stream
+                    class FailingWriter:
+                        def __enter__(self): return self
+                        def __exit__(self, *exc): self.close()
+                        def write(self, buf): return stream.write(buf)
+                        def flush(self):
+                            if _stage == "flush":
+                                raise OSError(_code, "full")
+                            return stream.flush()
+                        def close(self):
+                            try:
+                                if _stage == "close":
+                                    raise OSError(_code, "full")
+                            finally:
+                                stream.close()
+                    return FailingWriter()
+                with patch.object(retention.os, "fdopen", side_effect=fail_writer), \
+                        patch.object(retention.os, "link", side_effect=AssertionError("published")), \
+                        self.assertRaises(OSError) as err:
+                    retention.compress(log, ident)
+                self.assertEqual((err.exception.errno, list(work.iterdir()), fds()), (code, [log], before_fds))
+
+            with patch.object(retention.os, "fsync", side_effect=OSError(code, "full")), \
+                    self.assertRaises(OSError) as err:
+                retention.compress(log, ident)
+            self.assertEqual((err.exception.errno, list(work.iterdir()), log.read_bytes(), fds()),
+                             (code, [log], data, before_fds))
+
+        # Source mutated before publication aborts cleanly without publishing.
+        def mutate_source(fd):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                log.write_bytes(b"updated source")
+            return real_fsync(fd)
+        with patch.object(retention.os, "fsync", side_effect=mutate_source):
+            self.assertFalse(retention.compress(log, ident))
+        self.assertEqual((list(work.iterdir()), log.read_bytes(), fds()), ([log], b"updated source", before_fds))
+        log.write_bytes(data)
+        ident = retention.fingerprint(log)
+
+        # Competing regular file or dangling symlink at publication is never clobbered.
+        for kind in ("file", "symlink"):
+            def create_competitor(fd, _kind=kind):
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    self.assertEqual(os.fstat(fd).st_nlink, 0)
+                    dest.write_bytes(b"other archive") if _kind == "file" else dest.symlink_to(work / "missing")
+                return real_fsync(fd)
+            with patch.object(retention.os, "fsync", side_effect=create_competitor), \
+                    self.assertRaises(FileExistsError):
+                retention.compress(log, ident)
+            self.assertEqual((log.read_bytes(), len(list(work.iterdir())), dest.is_symlink(), fds()),
+                             (data, 2, kind == "symlink", before_fds))
+            if kind == "file":
+                self.assertEqual(dest.read_bytes(), b"other archive")
+            dest.unlink()
+
+        # If the published archive is replaced or removed during parent sync, keep the source.
+        for action in ("replace", "unlink"):
+            def tamper_during_parent_sync(fd, _action=action):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    if _action == "replace":
+                        other = work / "replacement"
+                        other.write_bytes(b"replaced")
+                        other.replace(dest)
+                    else:
+                        dest.unlink()
+                return real_fsync(fd)
+            with patch.object(retention.os, "fsync", side_effect=tamper_during_parent_sync):
+                self.assertFalse(retention.compress(log, ident))
+            self.assertEqual(log.read_bytes(), data)
+            if action == "replace":
+                self.assertEqual(dest.read_bytes(), b"replaced")
+                dest.unlink()
+            self.assertEqual((list(work.iterdir()), fds()), ([log], before_fds))
+
+        # Retry succeeds, publishing that exact unlinked inode with preserved gzip format/mode.
+        seen_ino = []
+        def record_inode(fd):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                info = os.fstat(fd)
+                self.assertEqual(info.st_nlink, 0)
+                seen_ino.append(info.st_ino)
+            return real_fsync(fd)
+        with patch.object(retention.os, "fsync", side_effect=record_inode):
+            self.assertTrue(retention.compress(log, ident))
+        self.assertEqual((list(work.iterdir()), seen_ino, dest.lstat().st_uid, bool(dest.lstat().st_mode & 0o111)),
+                         ([dest], [dest.lstat().st_ino], os.getuid(), False))
+        with dest.open("rb") as raw, gzip.GzipFile(fileobj=raw) as decoded:
+            self.assertEqual((decoded.read(), decoded.mtime), (data, 0))
+        self.assertEqual(fds(), before_fds)
+
+    def test_archive_fallback_when_anonymous_unsupported_and_for_legacy_part(self):
+        work = self.root / "fallback-archive"
+        work.mkdir()
+        data = b"legacy archive payload\n" * 200
+        real_open = os.open
+
+        # Unsupported O_TMPFILE errnos fall back to the existing .part path.
+        if retention._supports_anonymous():
+            for code in (errno.EOPNOTSUPP, errno.EISDIR, errno.EINVAL):
+                log, dest = work / f"err-{code}.txt", work / f"err-{code}.txt.gz"
+                log.write_bytes(data)
+                def unsupported(path, flags, *args, _code=code, **kwargs):
+                    if (flags & os.O_TMPFILE) == os.O_TMPFILE:
+                        raise OSError(_code, "unsupported")
+                    return real_open(path, flags, *args, **kwargs)
+                with patch.object(retention.os, "open", side_effect=unsupported):
+                    self.assertTrue(retention.compress(log, retention.fingerprint(log)))
+                self.assertFalse(log.exists() or work.joinpath(log.name + ".gz.part").exists())
+                self.assertEqual(gzip.decompress(dest.read_bytes()), data)
+
+        # Hosts without os.O_TMPFILE use the existing .part path cleanly.
+        log, dest = work / "no-flag.txt", work / "no-flag.txt.gz"
+        log.write_bytes(data)
+        with patch.object(os, "O_TMPFILE", create=True):
+            del os.O_TMPFILE
+            self.assertTrue(retention.compress(log, retention.fingerprint(log)))
+        self.assertFalse(log.exists())
+        self.assertEqual(gzip.decompress(dest.read_bytes()), data)
+
+        # Pre-existing .gz.part stays on the legacy path without invoking O_TMPFILE.
+        log, dest, part = work / "part.txt", work / "part.txt.gz", work / "part.txt.gz.part"
+        log.write_bytes(data)
+        part.write_bytes(b"interrupted partial")
+        tmpfile = getattr(os, "O_TMPFILE", 0)
+        def forbid_tmpfile(path, flags, *args, **kwargs):
+            self.assertFalse(tmpfile and (flags & tmpfile) == tmpfile)
+            return real_open(path, flags, *args, **kwargs)
+        with patch.object(retention.os, "open", side_effect=forbid_tmpfile):
+            self.assertTrue(retention.compress(log, retention.fingerprint(log)))
+        self.assertFalse(log.exists() or part.exists())
+        self.assertEqual(gzip.decompress(dest.read_bytes()), data)
+
+        # Pre-existing symlink .gz.part is still refused without touching target.
+        log, part, target = work / "sym.txt", work / "sym.txt.gz.part", work / "target"
+        log.write_bytes(data)
+        target.write_bytes(b"keep")
+        part.symlink_to(target)
+        self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+        self.assertEqual((log.read_bytes(), target.read_bytes()), (data, b"keep"))
 
 
 if __name__ == "__main__":
