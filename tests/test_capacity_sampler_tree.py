@@ -1,5 +1,6 @@
 """A loop samples its whole process tree without reading the rest of the machine."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -539,6 +540,165 @@ class RunStorageTreeBytes(unittest.TestCase):
             with patch.object(os, "close", side_effect=fail_close):
                 self.assertIsNone(self._measure(tree, cancelled=stop, close_fn=real_close))
             self.assertTrue(failed)
+
+
+class RunStorageSample(unittest.TestCase):
+    _listdir = staticmethod(os.listdir)
+
+    def _setup(self, name="acme", **extra):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(config, "HOME", home))
+        run, tree = config.RUNS / name, config.WT / name
+        for d in (run, tree):
+            d.mkdir(parents=True)
+        state = run / "run.json"
+        rec = {"run_id": name, "state": "running", "pid": os.getpid(), "worktree": str(tree), **extra}
+        state.write_text(json.dumps(rec))
+        return home, run, tree, state, rec
+
+    def _sample(self, name="acme", **kw):
+        before = len(self._listdir("/proc/self/fd"))
+        got = run_storage.sample(name, **kw)
+        self.assertEqual(len(self._listdir("/proc/self/fd")), before)
+        return got
+
+    def test_valid_paired_measurements_legacy_identity_large_receipt_and_atime(self):
+        home, run, tree, state, rec = self._setup()
+        review = run / "round-1" / "review-checkout"
+        review.mkdir(parents=True)
+        src, out = tree / "code", review / "copy"
+        src.write_bytes(b"y" * 32768)
+        out.write_bytes(b"z" * 12288)
+        old, targets = 1_600_000_000, (home, config.RUNS, config.WT, run, tree, review, src, out, state)
+        for p in targets:
+            os.utime(p, (old, old))
+        expected = ((out.stat().st_blocks + state.stat().st_blocks) * 512, src.stat().st_blocks * 512)
+        opened, real_open = [], os.open
+        with patch.object(host, "process_identity", side_effect=AssertionError("legacy skips lookup")), \
+                patch.object(os, "open", side_effect=lambda p, f, *a, **kw: (
+                    opened.append((p, f)), real_open(p, f, *a, **kw))[1]):
+            self.assertEqual(self._sample(), expected)
+        self.assertTrue(all(p.stat().st_atime == old for p in targets))
+        file_reads = [p for p, f in opened if not (f & (os.O_PATH | os.O_DIRECTORY))]
+        self.assertTrue(len(file_reads) == 1 and str(file_reads[0]).startswith("/proc/self/fd/"))
+        identity = {"boot": "boot-1", "ticks": 12345}
+        state.write_text(json.dumps({
+            **rec, "repo": str(home / "code" / "acme"), "slot_waiting": False, "launch_pending": False,
+            "scratch": False, "process_identity": identity, "extra_padding": "p" * 70_000}))
+        self.assertGreater(state.stat().st_size, 65_926)
+        with patch.object(host, "process_identity", return_value={**identity, "started_at": 1700000000.0}):
+            self.assertEqual(self._sample(),
+                             ((out.stat().st_blocks + state.stat().st_blocks) * 512, src.stat().st_blocks * 512))
+
+    def test_rejects_invalid_receipt_fields_and_no_worktree(self):
+        home, _run, tree, state, rec = self._setup()
+        identity, pid = {"boot": "boot-1", "ticks": 12345}, os.getpid()
+        bad_cases = (
+            {"run_id": "other"}, {"state": "queued"}, {"state": "pass"},
+            *({"pid": v} for v in (pid + 1, True, float(pid), str(pid))),
+            *({"worktree": v} for v in (str(home), f"{tree}/", str(home / "runs/../wt/acme"))),
+            *({"repo": v} for v in (str(tree), f"/{tree}", f"{tree}/", str(home / "runs/../wt/acme"))),
+            *({"elapsed": v} for v in (float("nan"), float("inf"), -float("inf"))),
+            *({k: v} for k in ("slot_waiting", "launch_pending", "scratch") for v in (True, 0, 0.0, None)),
+            *({"process_identity": v} for v in (
+                None, {}, {"boot": "", "ticks": 12345}, {"boot": " ", "ticks": 12345},
+                {"boot": "boot-1", "ticks": True}, {"boot": "boot-1", "ticks": 12345.0},
+                {"boot": "boot-1", "ticks": -1}, {"boot": "old", "ticks": 12345}, {"boot": "boot-1", "ticks": 12346})),
+        )
+        with patch.object(host, "process_identity", return_value=identity):
+            for kw in bad_cases:
+                with self.subTest(kw=kw):
+                    state.write_text(json.dumps({**rec, **kw}))
+                    self.assertIsNone(self._sample())
+        state.write_text(json.dumps({**rec, "process_identity": identity}))
+        with patch.object(host, "process_identity", return_value=None):
+            self.assertIsNone(self._sample())
+
+    def test_rejects_bad_paths_ids_symlinks_mounts_and_nonregular_receipts(self):
+        home, run, tree, state, rec = self._setup()
+        for bad_id in ("", " ", " acme", "acme\n", "a/b", "a\\b", ".", "..", "a\0b", 123):
+            self.assertIsNone(self._sample(bad_id))
+        for attr, val in (("HOME", Path("relative")), ("HOME", home / "runs/../runs"), ("HOME", None),
+                          ("RUNS", home / "other"), ("WT", home / "other")):
+            with patch.object(config, attr, val):
+                self.assertIsNone(self._sample())
+        actual, link = home / "real", home / "parent"
+        actual.mkdir()
+        link.symlink_to(actual, target_is_directory=True)
+        with patch.object(config, "HOME", link / ".agentkit"):
+            for d in (config.RUNS / "acme", config.WT / "acme"):
+                d.mkdir(parents=True)
+            (config.RUNS / "acme" / "run.json").write_text(json.dumps({**rec, "worktree": str(config.WT / "acme")}))
+            os.utime(link, (1_600_000_000, 1_600_000_000), follow_symlinks=False)
+            old_ns = link.lstat().st_atime_ns
+            self.assertIsNone(self._sample())
+            self.assertEqual(link.lstat().st_atime_ns, old_ns)
+        real_mount = retention.mount_id
+        for target in (config.RUNS, run, state, config.WT, tree):
+            st = target.lstat()
+            with patch.object(retention, "mount_id", side_effect=lambda f, s=st: (
+                    real_mount(f) + int(os.path.samestat(os.fstat(f), s)))):
+                self.assertIsNone(self._sample())
+        with patch.object(retention, "mount_id", return_value=None):
+            self.assertIsNone(self._sample())
+        other = home / "outside.json"
+        other.write_text(json.dumps(rec))
+        state.unlink()
+        for make, clean, reps in ((state.mkdir, state.rmdir, 10), (lambda: os.mkfifo(state), state.unlink, 1),
+                                  (lambda: state.symlink_to(other), state.unlink, 1)):
+            make()
+            self.assertTrue(all(self._sample() is None for _ in range(reps)))
+            clean()
+        for raw in (b"{bad", b"\xff\xfe", b"[]", b"[" * 2000 + b"]" * 2000, b" " * (run_storage._RECEIPT_LIMIT + 1)):
+            state.write_bytes(raw)
+            self.assertIsNone(self._sample())
+        state.write_text(json.dumps(rec))
+        real_fstat, st_state = os.fstat, state.lstat()
+        foreign = type("Foreign", (), {"__getattr__": lambda self, n: getattr(st_state, n), "st_uid": os.geteuid() + 1})()
+        with patch.object(os, "fstat", side_effect=lambda f: (
+                foreign if os.path.samestat(st := real_fstat(f), st_state) else st)):
+            self.assertIsNone(self._sample())
+        with patch.object(os, "read", return_value=b"x" * 65536):
+            self.assertIsNone(self._sample())
+
+    def test_cancellation_failures_and_retry(self):
+        _home, run, tree, state, _rec = self._setup()
+        sub, src, run_sub = tree / "sub", tree / "sub" / "code", run / "locked"
+        for d in (sub, run_sub):
+            d.mkdir()
+        src.write_bytes(b"a" * 8192)
+        expected, polls, pending, stop = (state.stat().st_blocks * 512, src.stat().st_blocks * 512), [0], [], [False]
+        with patch.object(os, "open", side_effect=AssertionError("must not open when cancelled")):
+            self.assertIsNone(self._sample(cancelled=lambda: True))
+        self.assertIsNone(self._sample(cancelled=lambda: (polls.__setitem__(0, polls[0] + 1) or polls[0] > 2)))
+        self.assertIsNone(self._sample(cancelled=lambda: (_ for _ in ()).throw(OSError("cancel boom"))))
+        real_read, real_scan = os.read, os.scandir
+        with patch.object(os, "read", side_effect=lambda fd, n: (
+                (b := real_read(fd, n)), pending.append(True) if b else None)[0]):
+            self.assertIsNone(self._sample(cancelled=lambda: bool(pending) and pending.pop()))
+        def scan_eof_stop(fd):
+            if not os.path.samestat(os.fstat(fd), tree.stat()):
+                return real_scan(fd)
+            def entries():
+                with real_scan(fd) as lst:
+                    yield from lst
+                    stop[0] = True
+            return entries()
+        with patch.object(os, "scandir", side_effect=scan_eof_stop):
+            self.assertIsNone(self._sample(cancelled=lambda: stop[0]))
+        moved = tree.with_name("elsewhere")
+        tree.rename(moved)
+        tree.symlink_to(moved, target_is_directory=True)
+        self.assertIsNone(self._sample())
+        tree.unlink()
+        moved.rename(tree)
+        self.assertEqual(self._sample(), expected)
+        for locked, mode in ((state, 0o600), (sub, 0o700), (run_sub, 0o700)):
+            os.chmod(locked, 0)
+            self.addCleanup(lambda p=locked, m=mode: p.exists() and os.chmod(p, m))
+            self.assertIsNone(self._sample())
+            os.chmod(locked, mode)
+            self.assertEqual(self._sample(), expected)
 
 
 if __name__ == "__main__":
