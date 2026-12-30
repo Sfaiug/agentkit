@@ -1862,6 +1862,86 @@ def _read_git_pointer(base, path, file_id, wt, prefix=b"gitdir: "):
     return ptr_id, target, file_id(target, optional=True)
 
 
+def _env_var(env, name):
+    """Effective value of `name` in Git's child environment, or None if unset."""
+    return env[name] if env is not None and name in env else os.environ.get(name)
+
+
+def _git_nosystem(raw):
+    """Whether a `GIT_CONFIG_NOSYSTEM` value disables Git's system config file."""
+    if not raw:
+        return False
+    low = raw.lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    num = low.lstrip(" \t\n\r\f\v")
+    if num.startswith(("+", "-")):
+        num = num[1:]
+    if num.startswith("0x"):
+        num = num[2:]
+    if num and num[-1] in "kmg":
+        num = num[:-1]
+    return bool(num) and any(ch != "0" for ch in num)
+
+
+def _default_system_config(wt, base, env):
+    """System config file reported by the selected `git` binary, or None when disabled."""
+    if not base.is_dir():
+        return None
+    code, out, err = gitcall.tool_run(["git", "-C", str(wt), "var", "GIT_CONFIG_SYSTEM"],
+                                      env=env, decode=bytes)
+    if gitcall.stopped(code, err):
+        raise gitcall.Stopped(f"git var stopped in {wt}")
+    if code == 0 and out.endswith(b"\n"):
+        raw = out.removesuffix(b"\n")
+        return base / os.fsdecode(raw) if raw else None
+    if code == 1 and not out:
+        return None
+    if code == 129:
+        # Git < 2.42 lacks `git var GIT_CONFIG_SYSTEM` and exits 129 with usage.
+        edit_env = {**env, "GIT_EDITOR": "sh -c 'printf \"%s\\0%s\" \"$GIT_CONFIG_NOSYSTEM\" \"$1\"' _"}
+        ecode, eout, eerr = gitcall.tool_run(
+            ["git", "-C", str(wt), "config", "--system", "--edit"],
+            env=edit_env, decode=bytes)
+        if gitcall.stopped(ecode, eerr):
+            raise gitcall.Stopped(f"git config stopped in {wt}")
+        nosys, sep, raw = eout.partition(b"\0")
+        if ecode == 0 and sep and raw and not _git_nosystem(os.fsdecode(nosys)):
+            return base / os.fsdecode(raw)
+        return None
+    raise config.Error(f"cannot read origin config in {wt}")
+
+
+def _top_level_configs(wt, base, env, common_path):
+    """Top-level Git config files Git reads even when empty or absent."""
+    paths = []
+    if not _git_nosystem(_env_var(env, "GIT_CONFIG_NOSYSTEM")):
+        sys_cfg = _env_var(env, "GIT_CONFIG_SYSTEM")
+        if sys_cfg is not None:
+            if sys_cfg:
+                paths.append(base / sys_cfg)
+        elif (default_sys := _default_system_config(wt, base, env)) is not None:
+            paths.append(default_sys)
+    global_cfg = _env_var(env, "GIT_CONFIG_GLOBAL")
+    if global_cfg is not None:
+        if global_cfg:
+            paths.append(base / global_cfg)
+    else:
+        xdg = _env_var(env, "XDG_CONFIG_HOME")
+        home = _env_var(env, "HOME")
+        if xdg:
+            paths.append(base / xdg / "git/config")
+        elif home is not None:
+            paths.append(base / f"{home}/.config/git/config")
+        if home is not None:
+            paths.append(base / f"{home}/.gitconfig")
+    if common_path is not None:
+        paths.append(common_path / "config")
+    return paths
+
+
 def _worktree_config_enabled(entries):
     """Whether any listed `extensions.worktreeconfig` entry can enable `config.worktree`."""
     for entry in entries[1::2]:
@@ -1927,6 +2007,15 @@ def _origin_settings(wt, env):
         if isinstance(dir_id[1], tuple) and dir_id[1][0] == "dir"
         else None
     )
+    common_path = (
+        cd_ptr[1] if cd_ptr is not None and cd_ptr[1] is not None
+        else (gitdir_path or base / ".git")
+        if isinstance(dir_id[1], tuple) and dir_id[1][0] == "dir"
+        else None
+    )
+    for path in _top_level_configs(wt, base, env, common_path):
+        if path not in files:
+            files[path] = file_id(path, optional=True)
     worktree = None
     if _worktree_config_enabled(entries):
         if onbranch is not None:

@@ -1391,6 +1391,178 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             self.assertEqual(transitions.upstream_sha(linked, "origin/main"), expected)
             ptr.write_bytes(saved_ptr)
 
+    def test_upstream_sha_refuses_empty_top_level_config_overrides(self):
+        source, wt, mirror = self.root / "source", self.root / "work", self.root / "mirror"
+        for repo in (source, mirror):
+            run.git(self.root, "init", "-b", "main", str(repo))
+            run.git(repo, "commit", "--allow-empty", "-m", repo.name, env=gitcall.STAMP)
+        run.git(self.root, "clone", str(source), str(wt))
+        expected, other = (run.git(r, "rev-parse", "HEAD") for r in (source, mirror))
+        self.assertNotEqual(expected, other)
+        key = f"url.{mirror}.insteadOf"
+        real_run = gitcall.run_capped
+
+        def clean_env(**extra):
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+                                "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME")}
+            env.update(extra)
+            return patch.dict(os.environ, env, clear=True)
+
+        def transient_rewrite(target_file, repo=wt):
+            def intercept(cmd, *args, **kwargs):
+                if "ls-remote" not in cmd:
+                    return real_run(cmd, *args, **kwargs)
+                run.git(repo, "config", "--file", str(target_file), key, str(source))
+                try:
+                    return real_run(cmd, *args, **kwargs)
+                finally:
+                    run.git(repo, "config", "--file", str(target_file), "--unset-all", key)
+            return intercept
+
+        def check_refused(target_file, env_vars, repo=wt):
+            with clean_env(**env_vars):
+                self.assertEqual(transitions.upstream_sha(repo, "origin/main"), expected)
+                with patch.object(gitcall, "run_capped", side_effect=transient_rewrite(target_file, repo)):
+                    self.assertIsNone(transitions.upstream_sha(repo, "origin/main"))
+
+        # GIT_CONFIG_GLOBAL: absent, empty, relative, and symlinked.
+        global_cfg = self.root / "global.cfg"
+        check_refused(global_cfg, {"GIT_CONFIG_GLOBAL": str(global_cfg), "GIT_CONFIG_NOSYSTEM": "1"})
+        check_refused(global_cfg, {"GIT_CONFIG_GLOBAL": str(global_cfg), "GIT_CONFIG_NOSYSTEM": "1"})
+        rel_cfg = wt / "rel.gitconfig"
+        rel_cfg.touch()
+        check_refused(rel_cfg, {"GIT_CONFIG_GLOBAL": "rel.gitconfig", "GIT_CONFIG_NOSYSTEM": "1"})
+        link_cfg = self.root / "link.gitconfig"
+        link_cfg.symlink_to(global_cfg)
+        mirror_cfg = self.root / "mirror.gitconfig"
+        run.git(wt, "config", "--file", str(mirror_cfg), key, str(source))
+
+        def swap_link(cmd, *args, **kwargs):
+            if "ls-remote" not in cmd:
+                return real_run(cmd, *args, **kwargs)
+            tmp = self.root / ".link.new"
+            tmp.symlink_to(mirror_cfg)
+            tmp.replace(link_cfg)
+            try:
+                return real_run(cmd, *args, **kwargs)
+            finally:
+                tmp.symlink_to(global_cfg)
+                tmp.replace(link_cfg)
+
+        with clean_env(GIT_CONFIG_GLOBAL=str(link_cfg), GIT_CONFIG_NOSYSTEM="1"):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+            with patch.object(gitcall, "run_capped", side_effect=swap_link):
+                self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))
+
+        # Default global files: $HOME/.gitconfig, $HOME/.config/git/config, and $XDG_CONFIG_HOME/git/config.
+        home = self.root / "home"
+        xdg = self.root / "xdg"
+        home_cfg = home / ".gitconfig"
+        default_xdg_cfg = home / ".config/git/config"
+        custom_xdg_cfg = xdg / "git/config"
+        for cfg_file in (home_cfg, default_xdg_cfg, custom_xdg_cfg):
+            cfg_file.parent.mkdir(parents=True, exist_ok=True)
+            cfg_file.touch()
+        check_refused(home_cfg, {"HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1"})
+        check_refused(default_xdg_cfg, {"HOME": str(home), "XDG_CONFIG_HOME": "", "GIT_CONFIG_NOSYSTEM": "1"})
+        check_refused(custom_xdg_cfg, {"HOME": str(home), "XDG_CONFIG_HOME": str(xdg), "GIT_CONFIG_NOSYSTEM": "1"})
+        # Disabled global config ignores unrelated edits to $HOME/.gitconfig.
+        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", GIT_CONFIG_NOSYSTEM="1"), \
+                patch.object(gitcall, "run_capped", side_effect=transient_rewrite(home_cfg)):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
+        # GIT_CONFIG_SYSTEM: active when NOSYSTEM is unset/falsy, ignored when NOSYSTEM is truthy.
+        sys_cfg = self.root / "system.cfg"
+        sys_cfg.touch()
+        for nosys in ("", "0", "00"):
+            check_refused(sys_cfg, {"GIT_CONFIG_SYSTEM": str(sys_cfg), "GIT_CONFIG_NOSYSTEM": nosys,
+                                    "GIT_CONFIG_GLOBAL": ""})
+        for nosys in ("1", "010"):
+            with clean_env(GIT_CONFIG_SYSTEM=str(sys_cfg), GIT_CONFIG_NOSYSTEM=nosys, GIT_CONFIG_GLOBAL=""), \
+                    patch.object(gitcall, "run_capped", side_effect=transient_rewrite(sys_cfg)):
+                self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
+        # Empty local config is never accepted without a repo-configured origin; linked worktrees
+        # still refuse transient global overrides.
+        linked = self.root / "linked-top"
+        run.git(wt, "worktree", "add", "-b", "topic", str(linked))
+        check_refused(global_cfg, {"GIT_CONFIG_GLOBAL": str(global_cfg), "GIT_CONFIG_NOSYSTEM": "1"},
+                      repo=linked)
+        # An active GIT_CONFIG_GLOBAL override ignores unrelated edits to $HOME/.gitconfig.
+        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL=str(global_cfg), GIT_CONFIG_NOSYSTEM="1"), \
+                patch.object(gitcall, "run_capped", side_effect=transient_rewrite(home_cfg)):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
+        # Timeout retry aborts before the second ls-remote if an empty global config changed.
+        attempts = []
+
+        def rewrite_on_timeout(cmd, *args, **kwargs):
+            if "ls-remote" in cmd:
+                attempts.append(cmd)
+                run.git(wt, "config", "--file", str(global_cfg), key, str(source))
+                run.git(wt, "config", "--file", str(global_cfg), "--unset-all", key)
+                raise subprocess.TimeoutExpired(cmd, 60)
+            return real_run(cmd, *args, **kwargs)
+
+        with clean_env(GIT_CONFIG_GLOBAL=str(global_cfg), GIT_CONFIG_NOSYSTEM="1"), \
+                patch.object(gitcall, "run_capped", side_effect=rewrite_on_timeout), \
+                patch.object(gitcall.time, "sleep"):
+            self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))
+        self.assertEqual(len(attempts), 1)
+
+        # Selected Git's real system config: a symlinked git ignores a sibling etc/gitconfig,
+        # while a wrapper's active system config is watched and a wrapper disabling system config works.
+        import shutil
+        real_git = shutil.which("git")
+        tools = self.root / "tools"
+        (tools / "bin").mkdir(parents=True)
+        (tools / "etc").mkdir()
+        tools_git = tools / "bin/git"
+        tools_cfg = tools / "etc/gitconfig"
+        tools_cfg.touch()
+        tools_git.symlink_to(real_git)
+        tools_path = f"{tools / 'bin'}:{os.environ.get('PATH', '')}"
+        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
+                patch.object(gitcall, "run_capped", side_effect=transient_rewrite(tools_cfg)):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        tools_git.unlink()
+        other_sys = self.root / "other-system.cfg"
+        other_sys.touch()
+        # A workspace-aware wrapper selects tools_cfg for this repo's GIT_DIR and other_sys elsewhere.
+        tools_git.write_text(
+            f'#!/bin/sh\ncase "$GIT_DIR" in\n  "{self.root}"/*) export GIT_CONFIG_SYSTEM="{tools_cfg}" ;;\n'
+            f'  *) export GIT_CONFIG_SYSTEM="{other_sys}" ;;\nesac\nexec "{real_git}" "$@"\n'
+        )
+        tools_git.chmod(0o755)
+        check_refused(tools_cfg, {"HOME": str(home), "GIT_CONFIG_GLOBAL": "", "PATH": tools_path})
+        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
+                patch.object(gitcall, "run_capped", side_effect=transient_rewrite(other_sys)):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        # Older Git (< 2.42) exits 129 on `git var GIT_CONFIG_SYSTEM` and falls back to `--system --edit`,
+        # honoring both an active wrapper profile and a wrapper's GIT_CONFIG_NOSYSTEM=1.
+        def older_git(cmd, *args, **kwargs):
+            if cmd[-2:] == ["var", "GIT_CONFIG_SYSTEM"]:
+                return real_run([*cmd[:-1], "UNKNOWN_VARIABLE"], *args, **kwargs)
+            return real_run(cmd, *args, **kwargs)
+        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
+                patch.object(gitcall, "run_capped", side_effect=older_git):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        tools_git.write_text(
+            f'#!/bin/sh\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM="{tools_cfg}"\nexec "{real_git}" "$@"\n'
+        )
+        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path, GIT_TRACE="1"):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
+        def older_during(cmd, *args, **kwargs):
+            if cmd[-2:] == ["var", "GIT_CONFIG_SYSTEM"]:
+                return real_run([*cmd[:-1], "UNKNOWN_VARIABLE"], *args, **kwargs)
+            return transient_rewrite(tools_cfg)(cmd, *args, **kwargs)
+
+        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
+                patch.object(gitcall, "run_capped", side_effect=older_during):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)
         lp, run_dir, _ = make_loop(self.root, wt)
