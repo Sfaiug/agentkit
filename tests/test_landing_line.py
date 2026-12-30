@@ -491,16 +491,22 @@ class LandingLine(Sandbox):
         self.member("b-repair", joined=30, repair={"command": "pytest"})
         self.member("c-first", joined=20, launched_session="lead")
         self.member("d-plain", joined=10)
+        def block(output, name):
+            raw = output.splitlines()
+            start = next(i for i, line in enumerate(raw) if terminal.plain(line).startswith(name + " "))
+            end = next((i for i in range(start + 1, len(raw)) if not raw[i].startswith("  ")), len(raw))
+            return terminal.plain("\n".join(raw[start:end]))
+
         with patch.object(land, "line", wraps=land.line) as lined, redirect_stdout(io.StringIO()) as out:
             self.assertEqual(status.cmd_status([]), 0)
-        lines = [terminal.plain(line) for line in out.getvalue().splitlines()]
-        text = "\n".join(lines)
+        rendered = out.getvalue()
         lined.assert_called_once()
-        self.assertNotIn("activity unavailable", text)
-        self.assertEqual(lines.count("in line to land"), 2)
+        self.assertNotIn("activity unavailable", terminal.plain(rendered))
+        for name in ("bad-list", "bad-dict"):
+            self.assertIn("in line to land", block(rendered, name))
+            self.assertNotIn("in line to land on main", block(rendered, name))
         for name, place in (("a-green", "1st"), ("b-repair", "2nd"), ("c-first", "3rd"), ("d-plain", "4th")):
-            row = next(i for i, line in enumerate(lines) if line.startswith(name + " "))
-            self.assertIn(f"{place} in line to land on main", lines[row + 1])
+            self.assertIn(f"{place} in line to land on main", block(rendered, name))
 
         with patch.object(land, "line", side_effect=OSError("down")) as failing, \
                 redirect_stdout(io.StringIO()) as out:
@@ -525,11 +531,10 @@ class LandingLine(Sandbox):
         with patch.object(status, "_reap", refresh), patch.object(land, "line", wraps=land.line) as lined, \
                 redirect_stdout(io.StringIO()) as out:
             self.assertEqual(status.cmd_status([]), 0)
-        lines = [terminal.plain(line) for line in out.getvalue().splitlines()]
+        rendered = out.getvalue()
         lined.assert_called_once()
         for name, place in (("r-ready", "1st"), ("r-other", "2nd"), ("r-later", "3rd")):
-            row = next(i for i, line in enumerate(lines) if line.startswith(name + " "))
-            self.assertIn(f"{place} in line to land on main", lines[row + 1])
+            self.assertIn(f"{place} in line to land on main", block(rendered, name))
 
     def test_green_only_draw_skips_unchecked_sort_and_git_including_when_member_leaves(self):
         config.session_path("tools").write_text("{}")
