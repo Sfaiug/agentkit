@@ -731,6 +731,47 @@ if not review:
                     self.assertEqual(target.read_bytes(), replacement)
                     self.assertEqual(log.read_bytes(), other_log if target == log else data)
 
+        # Mapped rewrites to either file during post-sync validation on fresh anonymous output keep the source.
+        for case in ("archive", "source"):
+            with self.subTest(mode="fresh", point=f"mmap-{case}"):
+                work = self.root / f"post-sync-mmap-{case}"
+                work.mkdir()
+                log, dest = work / "log.txt", work / "log.txt.gz"
+                log.write_bytes(b"old")
+                expected = retention.fingerprint(log)
+                buf = io.BytesIO()
+                with gzip.GzipFile(filename=log.name, mode="wb", fileobj=buf, mtime=0) as packed:
+                    packed.write(b"new")
+                synced = False
+                mutated = False
+
+                def record_dir(fd):
+                    nonlocal synced
+                    sync(fd)
+                    if stat.S_ISDIR(fstat_fn(fd).st_mode):
+                        synced = True
+
+                def mmap_race(fd):
+                    nonlocal synced, mutated
+                    meta = fstat_fn(fd)
+                    if synced and meta.st_ino == expected[1]:
+                        synced = False
+                        target = dest if case == "archive" else log
+                        try:
+                            writer = os.open(target, os.O_RDWR | os.O_NONBLOCK)
+                        except BlockingIOError:
+                            return meta
+                        with os.fdopen(writer, "r+b") as stream, mmap.mmap(stream.fileno(), 0) as mapping:
+                            mapping[:] = buf.getvalue() if case == "archive" else b"new"
+                        mutated = True
+                    return meta
+
+                with patch.object(os, "fsync", record_dir), patch.object(os, "fstat", mmap_race):
+                    self.assertFalse(retention.compress(log, expected))
+                if self._can_anonymous_archive(work):
+                    self.assertTrue(mutated)
+                self.assertEqual(log.read_bytes(), b"new" if (mutated and case == "source") else b"old")
+
         # If inotify watches cannot be armed, decline removal and leak no descriptors.
         work = self.root / "post-sync-no-watch"
         work.mkdir()

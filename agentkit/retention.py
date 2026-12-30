@@ -1027,9 +1027,10 @@ def _source_matches(path, expected, parent, fd):
         return False
 
 
-# inotify(7): IN_MODIFY | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF, plus directory entry events.
-_ARCHIVE_FILE_WATCH = 0xc06
-_ARCHIVE_DIR_WATCH = 0xfc6
+# inotify(7): file changes (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_OPEN |
+# IN_DELETE_SELF | IN_MOVE_SELF) and directory entry or child changes.
+_ARCHIVE_FILE_WATCH = 0xc2e
+_ARCHIVE_DIR_WATCH = 0xfce
 
 
 @contextmanager
@@ -1076,7 +1077,10 @@ def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, 
         if quiet is None or not unchanged():
             return False
         os.fsync(parent)                   # an earlier publication may have failed here
-        if not unchanged() or not quiet():
+        if (not unchanged()
+                or _stat_fingerprint(os.fstat(fd)) != expected
+                or _stat_fingerprint(os.fstat(archive_fd)) != identity
+                or not quiet()):
             return False
         os.unlink(path.name, dir_fd=parent)
         return True
