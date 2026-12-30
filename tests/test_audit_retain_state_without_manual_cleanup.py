@@ -10,6 +10,7 @@ import fcntl
 import gzip
 import io
 import json
+import mmap
 import os
 from pathlib import Path
 import shutil
@@ -609,6 +610,28 @@ if not review:
                     self.assertFalse(retention.compress(log, retention.fingerprint(log)))
                 self.assertEqual(target.read_bytes(), b"replacement")
                 self.assertEqual(log.read_bytes(), data if target == dest else b"replacement")
+
+    def test_archive_replay_rechecks_bytes_after_directory_sync(self):
+        log, dest = self.root / "log.txt", self.root / "log.txt.gz"
+        data, updated = b"unique diagnostics", b"second diagnostics"
+        sync = os.fsync
+        for target in (log, dest):
+            with self.subTest(target=target.name):
+                log.write_bytes(data)
+                dest.write_bytes(gzip.compress(data, compresslevel=0))
+                with target.open("r+b") as stream, mmap.mmap(stream.fileno(), 0) as writer:
+                    # A second write to a dirty page can leave all stat fields unchanged.
+                    writer[0] = writer[0]
+
+                    def rewrite(fd):
+                        if stat.S_ISDIR(os.fstat(fd).st_mode):
+                            writer[:] = updated if target == log else gzip.compress(updated, compresslevel=0)
+                        sync(fd)
+
+                    with patch.object(os, "fsync", rewrite):
+                        self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                self.assertEqual(log.read_bytes(), updated if target == log else data)
+                self.assertEqual(gzip.decompress(dest.read_bytes()), updated if target == dest else data)
 
     def test_unknown_processes_live_worktrees_and_partial_state_prevent_collection(self):
         directory, wt = self.receipt("busy-checkout")

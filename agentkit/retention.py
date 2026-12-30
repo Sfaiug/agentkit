@@ -957,6 +957,8 @@ def settle(path, passed):
 
 def _same_contents(plain, packed):
     import zlib
+    os.lseek(plain, 0, os.SEEK_SET)
+    os.lseek(packed, 0, os.SEEK_SET)
     try:
         with (os.fdopen(plain, "rb", closefd=False) as source,
               os.fdopen(packed, "rb", closefd=False) as archive,
@@ -1021,11 +1023,14 @@ def _source_matches(path, expected, parent, fd):
         return False
 
 
-def _finish_archive(path, expected, parent, fd, dest, published):
+def _finish_archive(path, expected, parent, fd, dest, published, *, replay=None):
     # Keep both files open through the sync so their inodes cannot be reused.
     identity = _stat_fingerprint(published)
 
     def unchanged():
+        # A writable mapping can change bytes across the sync without changing timestamps.
+        if replay is not None and not _same_contents(fd, replay):
+            return False
         try:
             info = os.stat(dest.name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
@@ -1084,9 +1089,9 @@ def compress(path, expected):
         with reading(path.parent, directory=True) as parent, reading(path) as fd, reading(dest) as packed:
             published = os.fstat(packed)
             if (not stat.S_ISREG(published.st_mode) or published.st_uid != os.getuid()
-                    or published.st_nlink != 1 or not _same_contents(fd, packed)):
+                    or published.st_nlink != 1):
                 return False
-            return _finish_archive(path, expected, parent, fd, dest, published)
+            return _finish_archive(path, expected, parent, fd, dest, published, replay=packed)
     if not present(part):
         done = _compress_anonymous(path, expected, dest)
         if done is not None:
