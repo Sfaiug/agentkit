@@ -4463,6 +4463,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     if cancel.is_set():
                         aborted.add(piece)
                     cancel.set()
+                    if split_attempts is not None and not there:
+                        note_attempt(shard, only, (), True)
                     return worker.TIMEOUT, piece, True, [], []
                 if log is not None:
                     reason = home_reasons.get(shard) or why or (home_reason if first else
@@ -4502,11 +4504,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if not speculative or only is None:
                                 raise
                         finally:
-                            # A lost piece ran, even with first-go limits again. A refusal didn't.
-                            refused = not killed and (code in (None, SUITE_BUSY)
-                                                      or there and code == helper.FULL)
                             if publish:
-                                publish.finished(piece, None if refused else share)
+                                # A lost piece ran, even with first-go limits again. A refusal didn't.
+                                refused = code in (None, SUITE_BUSY) or there and code == helper.FULL
+                                publish.finished(piece, share if killed or not refused else None)
                             if reported and flaky is not None and not speculative:
                                 flaky.extend(reported)
                             # Only FULL guarantees no box could replace a previous receipt.
@@ -4546,7 +4547,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     if there and code and ran_to_end(code) and not killed:
                         tests[:] = helper.failed(there, shard) or []
                     bad_failed, unclear = _attempt_unclear(code, killed, tests, only, ran)
-                    if split_attempts is not None and not there and (not refused or ran or tests or reported):
+                    if split_attempts is not None and not there and (
+                            killed or code != SUITE_BUSY or ran or tests or reported):
                         note_attempt(shard, only, tests, unclear)
                     if bad_failed:
                         doubtful = True
