@@ -1120,6 +1120,107 @@ class SelectionEvidence(Selection):
         self.assertEqual(refreshed["tests"][-1]["reason"], "repair_batch_alert")
         self.assertEqual(refreshed["shadow_omissions"], [])
 
+    def test_shadow_keeps_recent_alerts_including_flakes_and_skips_unneeded_reads(self):
+        labels = ["first.t", "small.t", "known.t", "stopped.t", "older.t",
+                  "tie.t", "closer.t", "other.t", "strong.t"]
+        self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n",
+                      **dict.fromkeys(labels, "test\n")}, "before")
+        self.base = self.head()
+        self._commit({"whole_edit.py": "changed\n"}, "after")
+        head = self.head()
+        self.times = {"whole_edit.py": 13.0, "first.t": 60.0, "small.t": 0.1, "known.t": 1.0,
+                      "stopped.t": 2.0, "older.t": 2.5, "tie.t": 3.0, "closer.t": 4.0,
+                      "other.t": 5.0, "strong.t": 6.0}
+        scores = dict(zip(labels, range(1, 10)))
+        past = [("aged", "./older.t::old", frozenset(["app.py"]), 1)]
+        self.enterContext(patch.object(history, "round_audit", return_value=({}, past)))
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=labels))
+        self.enterContext(patch.object(round_tests.alike_tests, "scores", return_value=scores))
+        path = self.round_dir / f"selection-{head}.json"
+
+        # Genuine new home without history.db still records omissions and creates no database.
+        chosen, saved = self._receipt(head)
+        self.assertEqual(chosen, ["whole_edit.py", *labels])
+        self.assertEqual(saved["shadow_omissions"], [2, 3, 4])
+        self.assertFalse(history.path().exists())
+
+        def record_alert(run, test, at, *, kind="chosen", flaky=True, repo=None):
+            history.start_run(run, repo=self.repo if repo is None else repo)
+            with patch.object(history.time, "time", return_value=at):
+                history.test_reds((run, None, kind, "tree"),
+                                  {} if flaky else {"suite": [test]}, [test] if flaky else [])
+
+        # Out-of-window, other-repo, and current-run alerts protect nothing; bad rows stay harmless.
+        record_alert("too-early", "./known.t::one", BEFORE - 1)
+        record_alert("too-late", "known.t", NOW + 1)
+        record_alert("elsewhere", "stopped.t", NOW - 1, repo=self.root / "other")
+        record_alert("edit", "small.t::mine", NOW - 1)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.executemany("INSERT INTO test_reds (run_id, kind, test, flaky, at) VALUES (?, ?, ?, ?, ?)",
+                           [("too-early", "chosen", "small.t", 1, "bad"),
+                            ("too-early", "chosen", "small.t", 1, None),
+                            ("too-early", "chosen", None, 1, NOW - 1),
+                            ("too-early", "chosen", b"small.t", 1, NOW - 1)])
+        path.unlink()
+        self.assertEqual(self._receipt(head)[1]["shadow_omissions"], [2, 3, 4])
+
+        # Boundary, flaky, confirmed, and non-chosen/landing kinds normalize like path_of.
+        record_alert("flake-now", "./known.t::check", NOW, kind="base-proof", flaky=True)
+        record_alert("tip-start", "stopped.t#4", BEFORE, kind="tip", flaky=False)
+        path.unlink()
+        with patch.object(history, "recent_test_reds", wraps=history.recent_test_reds) as recent:
+            chosen, saved = self._receipt(head)
+            self.assertEqual(saved["shadow_omissions"], [2])
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            recent.assert_called_once()
+            # Paths not needing a new estimate do not query recent_test_reds.
+            with patch.object(gitcall, "declared_suite", return_value=LINE), \
+                    patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))), \
+                    patch.object(land, "red_tests", return_value=()):
+                round_tests.chosen(self.loop(head="a" * 40))
+            with patch.object(gitcall, "declared_suite", return_value=SHARDED), \
+                    patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))), \
+                    patch.object(land, "red_tests", return_value=()):
+                round_tests.chosen(self.loop(pending=False))
+            scores.update(dict.fromkeys(labels, 5))
+            self.assertEqual(self._receipt("b" * 40)[1]["shadow_omissions"], [])
+            recent.assert_called_once()
+        scores.update(dict(zip(labels, range(1, 10))))
+
+        # Stale statistics still probe runs by primary key without scanning runs or Bloom filters.
+        with closing(sqlite3.connect(history.path())) as db:
+            db.execute("ANALYZE")
+            with db:
+                db.executemany("INSERT INTO runs (run_id, repo) VALUES (?, ?)",
+                               ((f"bulk-{i}", "other") for i in range(200)))
+            reader = history._connect(readonly=True)
+            seen = []
+            reader.set_trace_callback(seen.append)
+            with patch.object(history, "_connect", return_value=reader):
+                self.assertEqual(history.recent_test_reds(history._repo_name(self.repo), BEFORE, NOW, "edit"),
+                                 {"./known.t::check", "stopped.t#4"})
+            plan = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + seen[-1])]
+            self.assertTrue(any("sqlite_autoindex_runs_1" in step for step in plan), plan)
+            self.assertFalse(any("SCAN runs" in step or "BLOOM FILTER" in step for step in plan), plan)
+
+        # Read failures omit shadow_omissions and keep the receipt; stops propagate.
+        expected_without = {k: v for k, v in saved.items() if k != "shadow_omissions"}
+        for err in (sqlite3.OperationalError("history busy"), OSError("denied")):
+            path.unlink()
+            with patch.object(history, "_connect", side_effect=err):
+                got, without = self._receipt(head)
+            self.assertEqual(got, chosen)
+            self.assertEqual(without, expected_without)
+        for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            path.unlink(missing_ok=True)
+            with patch.object(history, "_connect", side_effect=stop):
+                self.assertRaises(type(stop), self._receipt, head)
+            self.assertFalse(path.exists())
+        # A broken history.db symlink is an unreadable history, never a genuine new home.
+        history.path().unlink()
+        history.path().symlink_to(self.root / "missing.db")
+        self.assertNotIn("shadow_omissions", self._receipt(head)[1])
+
     def test_coedit_matches_name_only_unselected_files_once_per_receipt(self):
         chosen = self._coedited()
         with (patch.object(verification_coedit, "matches", wraps=verification_coedit.matches) as read,
