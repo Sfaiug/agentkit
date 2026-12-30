@@ -2910,6 +2910,15 @@ def seat_paused(record):
     return (record or {}).get("seat_paused") is True
 
 
+def seat_paused_at(record):
+    """When `seat_paused` last changed on this record, or None when absent or invalid."""
+    at = record.get("seat_paused_at") if isinstance(record, dict) else None
+    try:
+        return at if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) and at > 0 else None
+    except OverflowError:
+        return None
+
+
 def marks(name):
     """What the owner marked that seat, by the record its renames lead to now: one renamed since
     its name was resolved is still paused.  A record that cannot be read says nothing of a mark.
@@ -2931,12 +2940,15 @@ def set_seat_first(name, first):
 
 
 def set_seat_paused(name, paused):
-    return _mark_seat(name, "seat_paused", paused)
+    return _mark_seat(name, "seat_paused", paused, at="seat_paused_at")
 
 
-def _mark_seat(name, mark, on):
+def _mark_seat(name, mark, on, *, at=None):
     def change(record, cfg):
-        if on:
+        want = bool(on)
+        if at and want != (record.get(mark) is True):
+            record[at] = time.time()
+        if want:
             record[mark] = True
         else:
             record.pop(mark, None)

@@ -362,6 +362,46 @@ class SeatBar(Sandbox):
             with patch.object(gate, "_slot_sessions", side_effect=stop), self.assertRaises(stop):
                 statusbar.redress(seat, {"word": "working"}, mine=[("acme", state)])
 
+    def test_paused_age_requires_a_valid_pause_edge_and_one_seat_lookup(self):
+        self.seat("fix-api", was="api-fix")
+        with patch("time.time", return_value=NOW - 400):
+            config.set_seat_paused("fix-api", True)
+        state = dict(state="queued", run_id="acme", launched_session="api-fix", slot_waiting=True,
+                     started_at=NOW - 300, queued_at=NOW - 120, slot_wait_kind="paused",
+                     slot_wait_reason=gate.slot_line(None), slot_wait_since=NOW - 180, slot_wait_at=NOW - 120)
+        gate._save_queue(1, ["other"], poller="other")
+        with self.no_census(), patch.object(gate, "_slot_sessions", wraps=gate._slot_sessions) as read:
+            self.assertSlot(state, "paused", gate.slot_line(None) + " · 3m", NOW - 180)
+            self.assertEqual(read.call_count, 2)  # once for own_tasks, once for status._activity
+        # A second pause after the saved refusal, a legacy receipt or a start after since drops the age.
+        with patch("time.time", return_value=NOW - 150):
+            config.set_seat_paused("fix-api", False)
+        with patch("time.time", return_value=NOW - 100):
+            config.set_seat_paused("fix-api", True)
+        with self.no_census():
+            self.assertSlot(state, "paused", gate.slot_line(None))
+            legacy = {k: v for k, v in state.items() if k not in gate.SLOT_WAIT_CLOCK}
+            self.assertSlot(legacy, "paused", gate.slot_line(None))
+            after_start = dict(state, started_at=NOW - 50, queued_at=NOW - 20,
+                               slot_wait_since=NOW - 80, slot_wait_at=NOW - 20)
+            self.assertSlot(after_start, "paused", gate.slot_line(None))
+        # Returning workers and priority runs stay exempt from pause lookup.
+        with self.no_census(), patch.object(gate, "_slot_sessions") as sessions:
+            gate._save_queue(1, ["other", "acme"], poller="other")
+            returning = dict(state, slot_started_at=NOW - 500)
+            self.assertTask(returning, (0, "waiting"), "waiting for a slot")
+            gate._save_queue(1, ["acme"], turns={(False, True, True, "fix-api", ""): (0, ["acme"])})
+            self.assertTask(state, (0, "waiting"), "waiting for a slot")
+            sessions.assert_not_called()
+        # An unavailable pause-date reader keeps paused with unknown age; stops propagate.
+        gate._save_queue(1, ["other"], poller="other")
+        with self.no_census(), patch.object(config, "seat_paused_at", side_effect=AttributeError("unavailable")):
+            self.assertSlot(dict(state, slot_wait_kind="disk", slot_wait_reason="waiting for disk · 2 G free, needs 5 G"),
+                            "paused", gate.slot_line(None))
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with patch.object(config, "seat_paused_at", side_effect=stop), self.assertRaises(stop):
+                menu.task_projection(state, now=NOW)
+
     def test_put_back_first_place_propagates_git_stop_on_task_and_earlier_contender(self):
         self.seat("fix-api")
         put_back = config.TMP / update.PUT_BACK

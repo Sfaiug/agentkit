@@ -1,6 +1,7 @@
 """Host resource admission is conservative, FIFO, and counts what runs let in may still take;
 with nothing measured, a run waits a poll behind the last let in."""
 
+import json
 import os
 import resource
 import sys
@@ -507,6 +508,88 @@ class Slots(unittest.TestCase):
                 retry_slot.released(receipt, lambda *a, **kw: None):
             parked = record.read_state(directory)
             self.assertFalse({"slot_wait_since", "slot_wait_at"}.intersection(parked))
+
+    def test_second_pause_between_polls_dates_itself_and_old_or_bad_edges_never_overstate(self):
+        state_dir = config.HOME / "state"
+        state_dir.mkdir(exist_ok=True)
+        with patch.object(config, "STATE", state_dir), \
+                patch.object(config, "ensure_dirs"), \
+                patch.object(gc, "disk_short", return_value=(2048, 5120)), \
+                patch.object(time, "time", return_value=8100) as clock:
+            config.save_session(config.load(), "fix-api", "fable", ["opus"])
+            d, state = self._put_queued("acme", 8000, started_at=8000, launched_session="fix-api")
+            _, peer = self._put_queued("first", 7000)
+            config.set_seat_paused("fix-api", True)
+            self.assertIs(json.loads(config.session_path("fix-api").read_text())["seat_paused"], True)
+            self._refused(state, since=8100)
+            record.save_state(d, state)
+            # Play and a second Pause with peer polls between them never revive the first pause's age.
+            for clock.return_value, paused in ((8120, False), (8240, True)):
+                config.set_seat_paused("fix-api", paused)
+                self.assertFalse(gate.claim_slot(peer))
+                self.assertEqual("acme" in gate.slot_queue()[2], not paused)
+            before = menu.task_projection(state)
+            self.assertEqual((before.reason, before.since, before.age), ("paused", None, None))
+            self.assertEqual(status._activity(d, state), ("waiting", gate.slot_line(None)))
+            clock.return_value = 8250
+            self._refused(state, since=8250)
+            self.assertEqual(menu.task_projection(state).age, "<1m")
+            self.assertEqual(status._activity(d, state), ("waiting", gate.slot_line(None) + " · <1m"))
+            # Repeated clicks with the same value preserve the edge and keep a stable age.
+            clock.return_value = 8311
+            config.set_seat_paused("fix-api", True)
+            self.assertEqual(json.loads(config.session_path("fix-api").read_text())["seat_paused_at"], 8240)
+            self.assertEqual(menu.task_projection(state).age, "1m")
+            self.assertEqual(status._activity(d, state), ("waiting", gate.slot_line(None) + " · 1m"))
+            clock.return_value = 8320
+            self._refused(state, since=8250)
+            # Play and Pause without any peer polling still drop the old pause's age.
+            clock.return_value = 8330
+            config.set_seat_paused("fix-api", False)
+            clock.return_value = 8350
+            config.set_seat_paused("fix-api", False)
+            self.assertEqual(json.loads(config.session_path("fix-api").read_text())["seat_paused_at"], 8330)
+            clock.return_value = 8400
+            config.set_seat_paused("fix-api", True)
+            self.assertIsNone(menu.task_projection(state).age)
+            clock.return_value = 8410
+            self._refused(state, since=8410)
+            # A pause predating the task bounds the refusal without overstating the task's own wait.
+            _, later = self._put_queued("later", 9000, started_at=9000, launched_session="fix-api")
+            clock.return_value = 9050
+            self.assertEqual((menu.task_projection(later).reason, menu.task_projection(later).age), ("paused", None))
+            clock.return_value = 9100
+            self._refused(later, since=9100)
+            self.assertEqual((menu.task_projection(later).since, menu.task_projection(later).age), (9100, "<1m"))
+            clock.return_value = 9165
+            self._refused(later, since=9100)
+            self.assertEqual(menu.task_projection(later).age, "1m")
+            # Missing, invalid or future pause edges keep unknown age and do not carry an old refusal.
+            seat_path = config.session_path("fix-api")
+            raw = json.loads(seat_path.read_text())
+            for bad_edge in (None, True, 0, -5, "8400", 10 ** 400, 9300):
+                copy_raw = {k: v for k, v in raw.items() if k != "seat_paused_at"}
+                if bad_edge is not None:
+                    copy_raw["seat_paused_at"] = bad_edge
+                seat_path.write_text(json.dumps(copy_raw))
+                clock.return_value = 9200
+                self.assertIsNone(menu.task_projection(later).age, bad_edge)
+                self._refused(later, since=9200)
+            # An unavailable pause-date reader never disturbs peer or paused admission, while stops propagate.
+            seat_path.write_text(json.dumps(raw))
+            clock.return_value = 9250
+            self._refused(later, since=9200)
+            with patch.object(config, "seat_paused_at", side_effect=AttributeError("unavailable")) as reader:
+                self.assertFalse(gate.claim_slot(peer))
+                self.assertEqual((peer["slot_wait_kind"], gate.slot_queue()[2]), ("disk", ["first"]))
+                reader.assert_not_called()
+                clock.return_value = 9260
+                self._refused(later, since=9260)
+                self.assertEqual(later["slot_wait_kind"], "paused")
+                self.assertEqual((menu.task_projection(later).reason, menu.task_projection(later).age), ("paused", None))
+            for stop in (record.StopRequested, gitcall.Stopped):
+                with patch.object(config, "seat_paused_at", side_effect=stop), self.assertRaises(stop):
+                    gate.claim_slot(later)
 
 
 if __name__ == "__main__":
