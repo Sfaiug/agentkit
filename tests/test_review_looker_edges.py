@@ -12,6 +12,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import sys
@@ -21,7 +22,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
-from agentkit import activity, bar_tasks, config, gitcall, menu, parsed, record, watch, warm
+from agentkit import (activity, bar_tasks, config, gitcall, looker, menu, parsed, record,
+                      statusbar, update, watch, warm)
 from fixtures.sandbox import Sandbox
 import test_harness_stop_parity as stop_fixture
 
@@ -170,6 +172,89 @@ class BarTasks(Sandbox):
         self.assertEqual({name: [task.run for task in tasks] for name, tasks in groups.items()},
                          {"acme": ["c", "d", "a", "b"], "beta": ["e"]})
         self.assertEqual([task.run for task in bar_tasks.read("acme")], ["c", "d", "a", "b"])
+
+    def test_bars_stir_tracks_confirmation_changes_errors_and_single_child_bound(self):
+        self.addCleanup(signal.signal, signal.SIGCHLD, signal.signal(signal.SIGCHLD, signal.SIG_IGN))
+        bars, listener = looker._Bars(), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        held = type("Held", (), {"reader": type("R", (), {"split": ([], [], [])})()})()
+        runs, lock, current, reply = self.root / "reconciles", config.STATE / "statusbar.lock", {}, True
+        gate_r, gate_w = os.pipe()
+        for obj in (bars, listener):
+            self.addCleanup(obj.close)
+        for fd in (gate_r, gate_w):
+            self.addCleanup(os.close, fd)
+        blocked = self.root / "blocked"
+
+        def reconcile(tasks, read):
+            assert read is bar_tasks.read
+            with runs.open("a") as out:
+                out.write("x")
+            if blocked.exists():
+                os.read(gate_r, 1)
+            return reply
+
+        def settle(expected, confirmed=True):
+            self.assertIsNotNone(bars.checking)
+            self.assertTrue(select.select([bars.checking], [], [], 10)[0])
+            self.assertEqual(len(runs.read_text()), expected)
+            bars.stir(listener)
+            if confirmed:
+                self.assertIsNone(bars.checking)
+
+        def row(seat, *args):
+            return {seat: [menu.Task(*args, 10000)]}
+        with patch.object(menu, "_RUN_RECORDS", held), \
+                patch.object(bar_tasks, "by_seat", side_effect=lambda _: current), \
+                patch.object(statusbar, "reconcile_tasks", side_effect=reconcile), \
+                patch.object(update, "publishes", return_value=True):
+            bars.stir(listener)                     # initial reconcile even when empty; steady skips
+            settle(1)
+            reply, current = False, row("acme", 2, "waiting", "r1", "waiting to land", 9900)
+            bars.stir(listener)                     # unconfirmed child retries same sample
+            reply = True
+            settle(2, confirmed=False)
+            settle(3)
+            # Stage, state, reason, age, seat rename, disappearance, and lock mtime each recheck.
+            for expected, next_sample in enumerate((
+                row("acme", 1, "waiting", "r1", "waiting to land", 9900),
+                row("acme", 1, "moving", "r1", "waiting to land", 9900),
+                row("acme", 1, "moving", "r1", "running tests", 9900),
+                row("acme", 1, "moving", "r1", "running tests", 9800),
+                row("beta", 1, "moving", "r1", "running tests", 9800), {},
+            ), 4):
+                current = next_sample
+                bars.stir(listener)
+                settle(expected)
+            lock.write_text("")
+            os.utime(lock, ns=(100, 200))
+            bars.stir(listener)
+            settle(10)
+            # Failed sample, non-publishing checkout, stat error, and fork error clear confirmation.
+            for expected, ctx in (
+                (11, patch.object(bar_tasks, "by_seat", return_value=None)),
+                (12, patch.object(update, "publishes", return_value=False)),
+                (13, patch.object(Path, "stat", side_effect=PermissionError)),
+                (14, patch.object(os, "fork", side_effect=OSError)),
+            ):
+                if expected == 14:
+                    os.utime(lock, ns=(100, 300))
+                with ctx:
+                    if expected == 14:
+                        with self.assertRaises(OSError):
+                            bars.stir(listener)
+                    else:
+                        bars.stir(listener)
+                self.assertEqual((bars.checking, bars.sample), (None, None))
+                bars.stir(listener)
+                settle(expected)
+            # At most one child runs at a time while a reconciler is still waiting.
+            blocked.touch()
+            os.utime(lock, ns=(100, 400))
+            bars.stir(listener)
+            self.assertIsNotNone(bars.checking)
+            bars.stir(listener)
+            os.write(gate_w, b"g")
+            settle(15)
 
 
 class ReviewEdges(unittest.TestCase):
@@ -436,6 +521,32 @@ class LookerLifecycle(unittest.TestCase):
         os.write(release_w, b"g")
         self.assertEqual(proc.wait(timeout=30), 0)
         self.assertEqual(done.read_text(), "acme-api")
+
+    def test_blocked_bar_child_never_blocks_hooks_and_stops_propagate(self):
+        entered_r, entered_w = self.pipes()
+        release_r, release_w = self.pipes()
+        held = type("Held", (), {"reader": type("R", (), {"split": ([], [], [])})()})()
+        def slow(*_args):
+            os.write(entered_w, b"b")
+            os.read(release_r, 1)
+            return True
+        with patch.object(menu, "STIR", 0.05), patch.object(menu, "_RUN_RECORDS", held), \
+                patch.object(statusbar, "reconcile_tasks", side_effect=slow):
+            self.start(lambda **_kw: [])
+        self.assertEqual(os.read(entered_r, 1), b"b")
+        with self.connect() as conn:
+            data = b"\0".join((b"acme-api", b"", b"Notification", b"", b"2",
+                               b"permission_prompt", b"", b"TMUX=/fake/acme,1,0", b"TMUX_PANE=%7"))
+            conn.sendall(len(data).to_bytes(4, "big") + data)
+            self.assertEqual(conn.recv(1), b"R")
+        os.write(release_w, b"g")
+        for stop in (record.StopRequested, gitcall.Stopped):
+            listener, ino = warm._bind(self.name + ".stop")
+            self.addCleanup(listener.close)
+            with patch.object(menu, "STIR", 0.01), patch.object(menu, "run_records", return_value=[]), \
+                    patch.object(menu, "_RUN_RECORDS", held), \
+                    patch.object(bar_tasks, "by_seat", side_effect=stop), self.assertRaises(stop):
+                self.looker.serve(listener, ino, reader=0)
 
 
 if __name__ == "__main__":
