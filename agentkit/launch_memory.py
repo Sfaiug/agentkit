@@ -77,7 +77,7 @@ def _key(run_id, boot, launched, observed):
 
 
 def current(db, state, launched, since, until, inode=None, cutoff_ns=None):
-    """The unique local launch. Only later workers can be priced before a sample."""
+    """The unique local launch identified by a sample or a verified live marker."""
     checked = _valid_launch(state, launched, since, until)
     if not checked:
         return None
@@ -96,8 +96,8 @@ def current(db, state, launched, since, until, inode=None, cutoff_ns=None):
     if len(rows) > 1:
         return None
     if not rows:
-        if live and not marker[0]:
-            return 0, _key(run_id, boot, launched, marker[1])
+        if live:
+            return marker[0], _key(run_id, boot, launched, marker[1])
         return None
     observed, first, baseline, peak, saved_slot, saved_role = rows[0]
     if (saved_slot == slot and saved_role == role
