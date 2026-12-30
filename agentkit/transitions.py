@@ -1758,7 +1758,7 @@ def _onbranch_inputs(wt, env):
     try:
         own, common = gitcall.git_dir(wt, env=env), gitcall.common_dir(wt, env=env)
     except gitcall.Stopped:
-        raise
+        raise gitcall.Stopped(f"git rev-parse stopped in {wt}") from None
     except config.Error:
         raise config.Error(f"cannot read Git directory in {wt}") from None
     code, out, err = gitcall.tool_run(["git", "-C", str(wt), "rev-parse", "--show-ref-format"], env=env)
@@ -1775,12 +1775,15 @@ def _onbranch_inputs(wt, env):
         raise config.Error(f"unsupported ref storage in {wt}")
     # Verify Git itself resolves HEAD cleanly so corrupt or truncated loose refs fail safely.
     resolved = _symbolic_ref(wt, env, "HEAD")
-    terminal, head = (_files_head_chain(own, common) if fmt == "files"
-                      else _reftable_head_state(wt, env, own, common))
+    try:
+        terminal, head = (_files_head_chain(own, common) if fmt == "files"
+                          else _reftable_head_state(wt, env, own, common))
+        pointers = (_path_pointer(Path(wt) / ".git"), _path_pointer(own / "commondir", optional=True))
+    except OSError:
+        raise config.Error(f"cannot read ref storage in {wt}") from None
     if terminal != resolved:
         raise config.Error(f"HEAD changed while reading in {wt}")
-    return (own, common, fmt, resolved, _path_pointer(Path(wt) / ".git"),
-            _path_pointer(own / "commondir", optional=True), head)
+    return (own, common, fmt, resolved, *pointers, head)
 
 
 def _origin_git(wt, env, *args):
@@ -1882,8 +1885,11 @@ def _env_var(env, name):
 
 def _system_config(wt, base, env):
     """System config file reported by the selected `git` binary, or None when disabled."""
-    if not base.is_dir():
-        return None
+    try:
+        if not base.is_dir():
+            return None
+    except OSError:
+        raise config.Error(f"cannot read origin config in {wt}") from None
     code, out, err = gitcall.tool_run(["git", "-C", str(wt), "var", "GIT_CONFIG_SYSTEM"],
                                       env=env, decode=bytes)
     if gitcall.stopped(code, err):
@@ -2109,9 +2115,12 @@ def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
             raise config.Error(f"{ref} changed during fetch")
 
     # A tracking ref can be another worktree's alias, even if it was direct a moment ago.
-    rc, out = gitcall.fetch(wt, "origin", "--no-write-fetch-head", "--no-tags", "--no-prune",
-                            "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", head,
-                            env=env, before_retry=confirm)
+    try:
+        rc, out = gitcall.fetch(wt, "origin", "--no-write-fetch-head", "--no-tags", "--no-prune",
+                                "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", head,
+                                env=env, before_retry=confirm)
+    except gitcall.Stopped:
+        raise gitcall.Stopped(f"git fetch stopped in {wt}") from None
     confirm()   # Even a failed fetch may mean the branch disappeared.
     if rc:
         raise config.Error(f"git fetch origin failed: {gitcall.fetch_diagnostic(out, env)[-400:]}")

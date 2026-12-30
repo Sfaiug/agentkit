@@ -433,6 +433,69 @@ class ExactTargetLanding(unittest.TestCase):
         self.assertNotIn("acme-right", str(error.exception))
         self.assertFalse(self.lp.state["merge_failed"])
 
+    def test_onbranch_pack_refs_race_fails_cleanly_while_stops_propagate(self):
+        inc = self.root / "branch.cfg"
+        run.git(self.wt, "config", "--file", str(inc), "remote.origin.url", str(self.root / "origin.git"))
+        run.git(self.wt, "config", "--unset", "remote.origin.url")
+        run.git(self.wt, "config", "includeIf.onbranch:ak/test.path", str(inc))
+        fetch, op, fetched = gitcall.fetch, open, []
+
+        def remember(*args, **kwargs):
+            result = fetch(*args, **kwargs)
+            fetched.append(result[0])
+            return result
+
+        def pack(path, *args, **kwargs):
+            if fetched and path == self.wt / ".git/refs/heads/ak/test" and path.exists():
+                subprocess.run(["git", "-C", str(self.wt), "pack-refs", "--all"], check=True)
+            return op(path, *args, **kwargs)
+
+        with patch.object(gitcall, "fetch", remember), patch("builtins.open", pack):
+            self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
+        self.assertTrue(self.lp.state["merge_failed"])
+        self.assertNotIn("target_sha", self.lp.state)
+        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.lp.state["delivery_sha"])
+        self.lp.state["merge_failed"] = False
+        with patch.object(gitcall, "git_dir", side_effect=gitcall.Stopped("bad acme-askpass-private.cfg")), \
+                self.assertRaises(gitcall.Stopped) as stopped:
+            roundloop.integrate(self.lp, "origin/main")
+        self.assertNotIn("acme-askpass-private.cfg", str(stopped.exception))
+        self.assertIsNone(stopped.exception.__cause__)
+        self.assertFalse(self.lp.state["merge_failed"])
+
+    def test_stopped_direct_integration_hides_config_paths_across_fetch_and_checks(self):
+        tip = self.advance(extra="new")
+        cfg = self.root / "acme-askpass-private.cfg"
+        real, seen = gitcall.run_capped, []
+        inline = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "include.path", "GIT_CONFIG_VALUE_0": str(cfg)}
+        glob = {"GIT_CONFIG_GLOBAL": str(cfg)}
+        cases = (("ls-remote", glob), ("fetch", glob), ("rev-parse", glob), ("cat-file", inline), ("--quiet", inline))
+        for phase, env in cases:
+            cfg.write_text("")
+
+            def race(cmd, *args, _p=phase, **kwargs):
+                if ((_p in ("ls-remote", "fetch") and cmd[3:4] == [_p])
+                        or (cmd[3:4] == [_p] and any(a.startswith(tip) for a in cmd[4:]))
+                        or ("rev-list" in cmd and _p in cmd and tip in cmd)):
+                    seen.append(_p)
+                    cfg.write_text("[remote\n")
+                    try:
+                        return real(cmd, *args, **kwargs)
+                    finally:
+                        cfg.write_text("")
+                return real(cmd, *args, **kwargs)
+
+            with self.subTest(phase=phase), patch.dict(os.environ, env), \
+                    patch.object(gitcall, "run_capped", race), self.assertRaises(gitcall.Stopped) as err:
+                roundloop.integrate(self.lp, "origin/main")
+            self.assertNotIn(cfg.name, str(err.exception))
+            self.assertIsNone(err.exception.__cause__)
+            self.assertFalse(self.lp.state["merge_failed"])
+        self.assertEqual(seen, [p for p, _ in cases])
+        run.git(self.wt, "config", "remote.origin.uploadpack", "acme-local-uploader")
+        with self.assertRaisesRegex(config.Error, "acme-local-uploader"):
+            gitcall.fetch(self.wt, "origin", check=True)
+
     def test_direct_land_checks_main_without_fetching_in_a_dev_only_checkout(self):
         base = self.lp.base_sha
         run.git(self.owner, "push", "origin", "HEAD:refs/heads/dev")
