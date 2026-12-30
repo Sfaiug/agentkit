@@ -80,10 +80,10 @@ TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left pa
 CUT = f"{TOP}_cut"                 # ... and the last again, its state as its word is, to save the name
 WORD = 2 + max(map(len, terminal.STATES))   # the cells of every state in `TOPS`, so that none moves
                                             # what is beside it
-# Line two: all explanations, then two or one favouring waits, then the shortest.
+# Line two: all explanations, then two or one favouring waits, then the shortest wait or label.
 # Without explanations, every task's squares
 # with the seat's reason and alone, again cut to six, then to one (`whys`).
-DETAILS = ("@ak_why_all", "@ak_why_two", "@ak_why_one", "@ak_why_short")
+DETAILS = ("@ak_why_all", "@ak_why_two", "@ak_why_one", "@ak_why_short_wait", "@ak_why_short")
 # Keep the names an older session already has when the new layout arrives before its text.
 COMPACT = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
 WHYS = (*DETAILS, *COMPACT)
@@ -341,10 +341,13 @@ def whys(info):
     details = list(_details(tasks))
     # A grey square alone cannot tell a queue from a stall. When space runs out,
     # keep the waits first, still printing the selected labels in square order.
+    def waits_first(indices):
+        return sorted(indices, key=lambda i: details[i][0] == "moving")
+
     order = range(len(details))
-    priority = sorted(order, key=lambda i: details[i][0] == "moving")
-    shortest = min(priority, key=lambda i: terminal.cells(details[i][1]), default=None)
-    choices = (order, sorted(priority[:2]), priority[:1], [] if shortest is None else [shortest])
+    priority = waits_first(order)
+    shortest = sorted(order, key=lambda i: terminal.cells(details[i][1]))
+    choices = (order, sorted(priority[:2]), priority[:1], waits_first(shortest)[:1], shortest[:1])
     return ["   ".join([compact[0], *(details[i][1] for i in pick)]) for pick in choices] + compact
 
 
