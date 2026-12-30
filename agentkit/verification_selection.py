@@ -35,7 +35,7 @@ PAIR_RUNS = 64      # newest eligible prior merges read for a nominated pair
 PAIR_SAMPLES = 19   # distinct changes & trees needed so the max bounds the 5% tail (1/20)
 
 
-def compare(decision_id, *, measured=False):
+def compare(decision_id, *, measured=False, member=None):
     """Counts for one `verification_result.tip_reference`, None without it.
 
     `members` were owed the check and `observed` of them have a proven receipt. `alerts` are the
@@ -43,10 +43,18 @@ def compare(decision_id, *, measured=False):
     many of the rest each panel named by itself. `choices` counts a file once per receipt naming
     it and `distinct` once in all. `outcome` and `clean` are the check's own, as a failure that
     names no test has no alerts either. With `measured`, observe only proposals whose exact
-    tests reported passing times in one complete chosen execution. Panels remain proposals."""
+    tests reported passing times in one complete chosen execution. Panels remain proposals.
+
+    With a member run ID, compare just its proposal with the same whole check's alerts.
+    A later review may have named a test an earlier one missed. Return None for a nonmember
+    and keep an unproven member visible with observed=0."""
     tip = verification_result.tip_reference(decision_id)
     if tip is None:
         return None
+    if member is not None:
+        if type(member) is not str or member not in tip["members"]:
+            return None
+        tip = {**tip, "members": [member]}
     observed = choices = 0
     named = {key: set() for key in ("tests", *PANELS)}
     for receipt, _, _ in _receipts(tip, measured):
