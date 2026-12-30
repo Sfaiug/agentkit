@@ -10,6 +10,8 @@ import shutil
 from pathlib import Path
 import random
 import re
+import resource
+import select
 import shlex
 import subprocess
 import sys
@@ -1904,6 +1906,174 @@ class HelperMac(unittest.TestCase):
         obs_after, _ = built.observed()
         self.assertLessEqual(len(os.fsencode(obs_after[-1])), len(os.fsencode(built[-1])))
         self.assertLess(len(os.fsencode(obs_after[-1])), helper.MAX_ARG_STRLEN)
+
+    def test_piece_log_recognizes_fragmented_notice_and_preserves_channels(self):
+        away = helper.Away("acme-mac", "key", "acme", NEW, 1, 2, 512, 1, "", "", "")
+        cmd = helper.piece(away, "1/1", ":")
+        _, notice = cmd.observed()
+        read = os.read
+
+        def collect(out, err=b"", *, step=None, interrupts=0, on_child=None, code=0):
+            prog = f"import os; os.write(1, {out!r}); os.write(2, {err!r}); os._exit({code})"
+            seen, hits = [], [interrupts]
+
+            def flaky_read(fd, size):
+                if hits[0] > 0:
+                    hits[0] -= 1
+                    raise InterruptedError
+                return read(fd, min(size, step) if step else size)
+
+            with subprocess.Popen([sys.executable, "-c", prog],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                proc.wait(timeout=10)
+                with patch.object(os, "read", flaky_read):
+                    logged = b"".join(cmd.log(proc, notice, on_child or seen.append))
+                return seen, logged, proc.pid
+
+        banner = b"node-a\x02\x1b[0m" + notice[1:-1]
+        for label, out, err, expected, count in (
+                ("banner+notice+tail", banner + notice + b"tail", b"err\0" + notice,
+                 banner + b"tail" + b"err\0" + notice, 1),
+                ("leading bare NUL", b"\0" + notice, b"", b"\0", 1),
+                ("one-use notice", notice + notice, b"", notice, 1),
+                ("bare NUL only", b"\0", b"", b"\0", 0),
+                ("malformed frame", b"\0" + notice[1:6] + b"\n", b"", b"\0" + notice[1:6] + b"\n", 0),
+                ("truncated at EOF", b"pre" + notice[:7], b"err", b"pre" + notice[:7] + b"err", 0),
+                ("stderr copy only", b"hi", b"\0\xff" + notice, b"hi\0\xff" + notice, 0),
+                ("transport rejection", b"", b"ssh: refused\n", b"ssh: refused\n", 0)):
+            for step in (None, 3):
+                with self.subTest(case=label, step=step):
+                    seen, logged, pid = collect(out, err, step=step, interrupts=2 if step else 0,
+                                                code=255 if label == "transport rejection" else 0)
+                    self.assertEqual((seen, logged), ([pid] if count else [], expected))
+
+        # Split at an unterminated banner: banner logs immediately without waiting for notice or
+        # reordering behind stderr; mismatch flushes before EOF; truncated flushes at EOF.
+        for mode in ("complete", "mismatch", "truncated"):
+            with self.subTest(split=mode):
+                prog = (f"import os, sys\n"
+                        f"os.write(1, {banner[:6]!r}); sys.stdin.readline()\n"
+                        f"os.write(1, {banner[6:] + notice[:5]!r}); sys.stdin.readline()\n"
+                        f"os.write(2, b': warn\\n'); sys.stdin.readline()\n"
+                        f"if {mode!r} == 'complete': os.write(1, {notice[5:]!r})\n"
+                        f"elif {mode!r} == 'mismatch': os.write(1, b'X'); sys.stdin.readline()\n"
+                        f"os._exit(0 if {mode!r} == 'complete' else 255)\n")
+                seen = []
+                with subprocess.Popen([sys.executable, "-c", prog], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                    it = cmd.log(proc, notice, seen.append)
+                    self.assertEqual(next(it), banner[:6])
+                    proc.stdin.write(b"1\n"); proc.stdin.flush()
+                    self.assertEqual(next(it), banner[6:])
+                    self.assertEqual(seen, [])
+                    proc.stdin.write(b"2\n"); proc.stdin.flush()
+                    self.assertEqual(next(it), b": warn\n")
+                    self.assertEqual(seen, [])
+                    proc.stdin.write(b"3\n"); proc.stdin.flush()
+                    if mode == "mismatch":
+                        self.assertEqual(next(it), notice[:5] + b"X")
+                        proc.stdin.write(b"4\n"); proc.stdin.flush()
+                        self.assertEqual(b"".join(it), b"")
+                    else:
+                        self.assertEqual(b"".join(it), b"" if mode == "complete" else notice[:5])
+                    proc.wait(timeout=10)
+                    self.assertEqual(seen, [proc.pid] if mode == "complete" else [])
+
+        # Ordinary display callback errors never disrupt the log; stops always propagate.
+        hits = []
+        def bad_display(pid):
+            hits.append(pid)
+            raise OSError("display down")
+        _, logged, pid = collect(b"pre" + notice + b"post", b"err", on_child=bad_display)
+        self.assertEqual((hits, logged), ([pid], b"preposterr"))
+        for stop in (record.StopRequested, gitcall.Stopped, KeyboardInterrupt):
+            with self.subTest(stop=stop), self.assertRaises(stop):
+                collect(notice, on_child=lambda _: (_ for _ in ()).throw(stop("stop")))
+
+        # Closing stderr before stdout still strips the notice on the remaining pipe.
+        prog = f"import os; os.close(2); os.write(1, b'pre'+{notice!r}+b'post')"
+        with subprocess.Popen([sys.executable, "-c", prog],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            seen = []
+            logged = b"".join(cmd.log(proc, notice, seen.append))
+            proc.wait(timeout=10)
+            self.assertEqual((seen, logged), ([proc.pid], b"prepost"))
+
+    def test_piece_log_polls_high_descriptors_and_retries_transient_poller_errors(self):
+        away = helper.Away("acme-mac", "key", "acme", NEW, 1, 2, 512, 1, "", "", "")
+        cmd = helper.piece(away, "1/1", ":")
+        _, notice = cmd.observed()
+        real_poll, real_read = select.poll, os.read
+
+        def flaky_poller(mode, exc=MemoryError):
+            left = [1]
+            class Flaky:
+                def __init__(self):
+                    if mode == "create" and left:
+                        left.pop()
+                        raise exc("create")
+                    self._p = real_poll()
+                def register(self, *args):
+                    if mode == "register" and left:
+                        left.pop()
+                        raise exc("register")
+                    return self._p.register(*args)
+                def poll(self, *args):
+                    if mode == "wait" and left:
+                        left.pop()
+                        raise exc("wait")
+                    if mode == "intr" and left:
+                        left.pop()
+                        raise InterruptedError
+                    return self._p.poll(*args)
+                def __getattr__(self, name):
+                    return getattr(self._p, name)
+            return Flaky
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        fds = []
+        try:
+            if hard == resource.RLIM_INFINITY or hard >= 1100:
+                if soft < 1100:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (1100, hard))
+                while not fds or fds[-1] < 1024:
+                    fds.append(os.open(os.devnull, os.O_RDONLY))
+            code = f"import os; os.write(1, b'node-a'+{notice!r}); os.write(2, b'log\\x00'+{notice!r})"
+            for mode in ("create", "register", "wait", "intr"):
+                with self.subTest(mode=mode), subprocess.Popen(
+                        [sys.executable, "-c", code],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                    if fds:
+                        self.assertGreater(proc.stdout.fileno(), 1024)
+                        self.assertGreater(proc.stderr.fileno(), 1024)
+                    proc.wait(timeout=10)
+                    seen = []
+                    with (patch.object(select, "poll", flaky_poller(mode)),
+                          patch.object(select, "select", side_effect=AssertionError("no select")),
+                          patch.object(os, "read", lambda fd, n: real_read(fd, min(n, 3)))):
+                        logged = b"".join(cmd.log(proc, notice, seen.append))
+                    self.assertEqual((seen, logged), ([proc.pid], b"node-alog\x00" + notice))
+
+            # Persistent poller errors and stops never loop forever or get masked.
+            for mode in ("create", "register", "wait"):
+                for exc in (record.StopRequested, gitcall.Stopped, KeyboardInterrupt):
+                    with self.subTest(mode=mode, exc=exc), subprocess.Popen(
+                            [sys.executable, "-c", "pass"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                        proc.wait(timeout=10)
+                        with patch.object(select, "poll", flaky_poller(mode, exc)), self.assertRaises(exc):
+                            b"".join(cmd.log(proc, notice, lambda _: None))
+            with subprocess.Popen([sys.executable, "-c", "pass"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                proc.wait(timeout=10)
+                with patch.object(select, "poll", side_effect=MemoryError("boom")), \
+                        self.assertRaises(MemoryError):
+                    b"".join(cmd.log(proc, notice, lambda _: None))
+        finally:
+            for fd in fds:
+                os.close(fd)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+        self.assertEqual(resource.getrlimit(resource.RLIMIT_NOFILE), (soft, hard))
 
 
 if __name__ == "__main__":
