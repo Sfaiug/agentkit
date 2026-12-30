@@ -216,6 +216,35 @@ class EndingsRidePrompt(Sandbox):
                 self.assertTrue(record.read_state(run_dir)["handback_pending"])
                 self.assertNotIn("live_notified", record.read_state(live))
 
+    def test_unreadable_finish_and_live_times_sort_as_undated_beside_numeric_notices(self):
+        config.plan_path(SEAT).write_text("- [ ] the parser is live\n")
+        (config.JOBS / "job-text").mkdir(parents=True)
+        jobs.save_job(config.JOBS / "job-text", {
+            "job_id": "job-text", "seat": SEAT, "finished_at": "unknown", "opts": {}, "tasks": [],
+            "handback_pending": "job job-text: all 2 tasks finished."})
+        runs = [
+            self.ended(name, owner=SEAT, state="error", verdict=None, handback_pending=True,
+                       finished_at=finish)
+            for name, finish in (("run-text", "unknown"), ("run-huge", 10**400),
+                                 ("run-nan", float("nan")), ("run-early", 9900.0))
+        ]
+        live_bad = self.live("live-text", live_at="unknown")
+        live_dated = self.live("live-late", live_at=9950.0)
+        told = handback.riding(SEAT).splitlines()[1:]
+        self.assertEqual(len(told), 7)
+        for token in ("job job-text:", "run-text", "run-huge", "run-nan",
+                      "run-early", "live-text", "live-late"):
+            self.assertTrue(any(token in line for line in told), (token, told))
+        self.assertIn("run-early", told[-2])
+        self.assertIn("live-late", told[-1])
+        for directory in runs:
+            said = record.read_state(directory)
+            self.assertTrue(said.get("reported"))
+            self.assertNotIn("handback_pending", said)
+        for directory in (live_bad, live_dated):
+            self.assertTrue(record.read_state(directory).get("live_notified"))
+        self.assertEqual(handback.riding(SEAT), "")
+
 
 if __name__ == "__main__":
     unittest.main()
