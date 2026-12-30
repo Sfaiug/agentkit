@@ -190,10 +190,9 @@ def read_state(run_dir, shared=False, strict=False, *, nonblocking=False, reuse=
             return parsed.read(os.path.join(run_dir, "run.json"), _state, from_open=_regular)
         if shared:
             return parsed.read(os.path.join(run_dir, "run.json"), _state, from_text=_parsed)
-        path = run_dir / "run.json"
-        if reuse and (state := parsed.current(path, _state)) is not None:
+        if reuse and (state := parsed.current(os.path.join(run_dir, "run.json"), _state)) is not None:
             return state
-        return _state(path)
+        return _state(run_dir / "run.json")
     except (OSError, ValueError, RecursionError) as error:
         if strict and isinstance(error, OSError) and error.errno not in GONE:
             raise
