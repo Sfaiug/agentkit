@@ -1544,7 +1544,7 @@ def _slot_wait(state, now):
     unknown = slot, None, position
     if saved_pause:
         return paused if mark is None and ahead is None else unknown
-    if at is None:
+    if at is None or (ahead == 0 and unconfirmed):
         return unknown
     if ahead:
         if kind == "count" and re.fullmatch(r"waiting for a slot · [1-9][0-9]* ahead", reason):
@@ -1554,9 +1554,8 @@ def _slot_wait(state, now):
     if dated:
         if not valid or ahead is None or not 0 < head_since <= since:
             return unknown
-    elif can_pause and (at or mark is False):
-        if ahead is None or unconfirmed or not reason:
-            return unknown
+    elif can_pause and (at or mark is False) and (ahead is None or not reason):
+        return unknown
 
     # The oldest receipts kept only a sentence, even for an unlisted run.
     if not dated and kind is None and reason:

@@ -452,8 +452,7 @@ def _save_queue(running, queue, let_in=None, turns=None, *, poller=None):
             batches.append([*seat, count, pending])
     snapshot = {"at": now, "running": running, "queue": queue, "since": since,
                 "took": took, "last_in": now if let_in else saved[6], "turns": batches}
-    # Only for displaying undated receipts. A peer can put a waiter first
-    # after Play without that waiter yet having checked the host.
+    # A peer can restore first place after Play without confirming the displayed refusal.
     same_head = queue[:1] == saved[2][:1]
     if queue and queue[0] != poller and (not same_head or unconfirmed):
         snapshot["head_unconfirmed"] = True
