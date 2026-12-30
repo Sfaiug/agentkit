@@ -1824,8 +1824,9 @@ class SelectionEvidence(Selection):
             chosen, saved = self._receipt(head)
             self.assertEqual((list(chosen), chosen.fill), ([*ordinary, "lint.test"], {"alert.t"}))
             self.assertIn("lint.test", saved["coedit_matches"])
-            self.assertEqual(saved, dict(without, solo_matches=["lint.test"], tests=without["tests"] + [
-                dict(name="lint.test", reason="solo_failure", estimated_seconds=30)]))
+            self.assertEqual(saved, dict(without, solo_matches=["lint.test"], second_matches=["style.test"],
+                                         tests=without["tests"] + [
+                                             dict(name="lint.test", reason="solo_failure", estimated_seconds=30)]))
             rows[:] = self._solo_history((("style.test", 2),))
             self.assertEqual(self._receipt(head), ([*ordinary, "style.test"], saved))
             got, updated = self._receipt(head, waiting_on={"fixed": True})
@@ -1833,6 +1834,7 @@ class SelectionEvidence(Selection):
             self.assertEqual(updated["tests"][2]["reason"], "repair_batch_alert")
             self.assertEqual(updated["tests"][-1], dict(name="style.test", reason="solo_failure", estimated_seconds=2))
             self.assertEqual(updated["solo_matches"], ["style.test"])
+            self.assertNotIn("second_matches", updated)
             self.assertEqual((solo.call_count, edits.call_count), (3, 3))
         for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
             with patch.object(round_tests, "_solo_matches", side_effect=stop):
@@ -1906,6 +1908,191 @@ class SelectionEvidence(Selection):
                   patch.object(round_tests, "_solo_matches", side_effect=stop)):
                 self.assertRaises(type(stop), self._receipt, head)
             self.assertFalse(path.exists())
+
+    def test_second_matches_measures_runner_up_within_combined_share_and_protections(self):
+        from agentkit import gate, host, roundloop
+
+        head = self._solo_setup()
+        self.keep_times({"whole_edit.py": 0.2, "lint.test": 20, "style.test": 25,
+                         "dir/sub.test": 1, "limit.py": 300})
+        rows = self._solo_history((("lint.test", 4), ("style.test", 2), ("limit.py", 2)))
+        lp = self.loop(head=head)
+        path = self.round_dir / f"selection-{head}.json"
+        with (patch.object(history, "round_audit", return_value=({}, rows)),
+              patch.object(land, "red_tests", return_value=())):
+            named = round_tests.chosen(lp)
+        saved = strict_json(path)
+        self.assertEqual(named, (SHARDED, ["whole_edit.py", "limit.py", "lint.test"]))
+        self.assertEqual((saved["solo_matches"], saved["second_matches"]), (["lint.test"], ["style.test"]))
+        self.assertEqual(saved["tests"][-1], dict(name="lint.test", reason="solo_failure", estimated_seconds=20))
+        # The shadow runner-up never runs in the sharded check.
+        lp.run_dir, lp.artifacts, lp.log = lp.round_dir.parent, set(), None
+        lp.done_when_limit, lp.turn_limit = 60, 30
+        (self.wt / "suite.sh").write_text(
+            'grep -qx style.test "$AK_ONLY" && exit 1; cat "$AK_ONLY" > "$AK_RAN"\n')
+        with (patch.object(host, "cpu_count", return_value=2),
+              patch.object(gate, "_piece_fits", return_value=True)):
+            ok, log = roundloop.chosen_tests(lp, named, head)
+            self.assertTrue(ok, log)
+        path.unlink()
+
+        self.times = {"whole_edit.py": 0.2, "lint.test": 20, "style.test": 25,
+                      "dir/sub.test": 1, "limit.py": 300}
+
+        def observed(*, red=(), waiting_on=None, past=rows, leader=("lint.test",)):
+            lp = self.loop(head=head)
+            lp.state["waiting_on"] = waiting_on
+            with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+                  patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+                  patch.object(history, "round_audit", return_value=({}, past)),
+                  patch.object(land, "red_tests", return_value=red)):
+                _, chosen = round_tests.chosen(lp)
+            data = strict_json(path)
+            path.unlink()
+            self.assertEqual(chosen, ["whole_edit.py", "limit.py", *leader])
+            self.assertEqual(data.get("solo_matches", []), list(leader))
+            return data.get("second_matches", [])
+
+        # Exact rational sum: 0.1 + 1.1 == 1.2 == 60 * 6 / 300 even where float sum is 1.2000000000000002.
+        three_hundred = (rows[:6] + [(f"l{i}", "limit.py", frozenset({f"p{i}"}), 1) for i in range(294)])
+        self.times["lint.test"] = 0.1
+        for cost, want in ((1.1, ["style.test"]), (1.101, [])):
+            self.times["style.test"] = cost
+            self.assertEqual(observed(past=three_hundred), want)
+        self.times.update({"lint.test": 20, "style.test": 25})
+        # Dominance against a 3rd unselected file (2 >= 2*1 passes; 2 < 2*2 fails), overlapping run,
+        # < 2 runs, shared paths, and no fallthrough to an eligible 3rd file.
+        self.assertEqual(observed(past=self._solo_history(
+            (("lint.test", 4), ("style.test", 2), ("dir/sub.test", 1), ("limit.py", 1)))), ["style.test"])
+        for past in (
+                self._solo_history((("lint.test", 4), ("style.test", 2), ("dir/sub.test", 2))),
+                self._solo_history((("lint.test", 4), ("style.test", 1), ("limit.py", 3))),
+                rows[:5] + [("r1", "style.test::c5", frozenset({"f5"}), 1), *rows[6:]],
+                rows[:4] + [("r4", "style.test", frozenset({"a", "x"}), 1),
+                            ("r5", "style.test", frozenset({"b", "x"}), 1), *rows[6:]],
+                rows[:5] + [("r5", "style.test", frozenset({"f5"}), 2), *rows[6:]]):
+            self.assertEqual(observed(past=past), [])
+        # Even when ranked[1] is ineligible and ranked[2] is eligible, never fall through to ranked[2].
+        third_rows = self._solo_history((("lint.test", 8), ("style.test", 4), ("dir/sub.test", 2)))
+        self.times["style.test"] = 50
+        self.assertEqual(observed(past=third_rows), [])
+        self.times["style.test"] = 25
+        # Checkout and label protections on the runner-up never suppress the winner or fall through.
+        (self.wt / "c#").mkdir()
+        (self.wt / "c#/alias.test").symlink_to("../style.test")
+        for case in ("style.test::bad", "style.test#blk", "./style.test", "c#/alias.test#blk"):
+            self.assertEqual(observed(red=(case,), past=third_rows), [], case)
+            self.assertEqual(observed(waiting_on={"fix": {"excused": [case]}}, past=third_rows), [], case)
+        for alias in ("./style.test::case", "c#/alias.test"):
+            self.times["limit.py"], self.times[alias] = 299, 1
+            with patch.object(round_tests, "_ranked", return_value=["limit.py", alias]):
+                lp = self.loop(head=head)
+                with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+                      patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+                      patch.object(history, "round_audit", return_value=({}, third_rows)),
+                      patch.object(land, "red_tests", return_value=())):
+                    _, chosen = round_tests.chosen(lp)
+                data = strict_json(path)
+                path.unlink()
+                self.assertEqual((chosen[-1], data["solo_matches"]), ("lint.test", ["lint.test"]))
+                self.assertNotIn("second_matches", data)
+            del self.times[alias]
+            self.times["limit.py"] = 300
+        # Non-whole-file, symlink, symlink parent, missing, deleted-then-regenerated, reviewed edit/delete.
+        self.times["./style.test"] = 1
+        self.assertEqual(observed(past=self._solo_history((("lint.test", 4), ("./style.test", 2)))), [])
+        del self.times["./style.test"]
+        sub_rows = self._solo_history((("lint.test", 4), ("dir/sub.test", 2), ("limit.py", 2)))
+        self.assertEqual(observed(past=sub_rows), ["dir/sub.test"])
+        (self.wt / "dir").rename(self.wt / "real_dir")
+        (self.wt / "dir").symlink_to("real_dir")
+        self.assertEqual(observed(past=sub_rows), [])
+        (self.wt / "dir").unlink()
+        (self.wt / "real_dir").rename(self.wt / "dir")
+        (self.wt / "style.test").unlink()
+        self.assertEqual(observed(), [])
+        (self.wt / "style.test").symlink_to("lint.test")
+        self.assertEqual(observed(), [])
+        (self.wt / "style.test").unlink()
+        self.git(self.wt, "checkout", "--", "style.test")
+        self.times.update({"alert.t": 1, "limit.py": 299})
+        for prep in (lambda: (self.git(self.wt, "rm", "-q", "style.test"), self._commit({}, "rm style")),
+                     lambda: self._commit({"style.test": "edited\n"}, "edit style")):
+            prep()
+            reviewed = self.head()
+            with patch.object(history, "round_audit", return_value=({}, rows)):
+                first = self._receipt(reviewed)[1]
+                self._commit({"style.test": "fmt\n"}, "restore style")
+                retry = self._receipt(reviewed, waiting_on={"fixed": True})[1]
+            self.assertEqual((first["solo_matches"], retry["solo_matches"]), (["lint.test"], ["lint.test"]))
+            self.assertNotIn("second_matches", first)
+            self.assertNotIn("second_matches", retry)
+
+    def test_second_matches_requires_solo_addition_and_never_crowds_or_blocks_retries(self):
+        from agentkit import verification_selection
+
+        self._commit({"lint.test": "scan\n", "style.test": "fmt\n"}, "solo files")
+        head = self._module_review()
+        self.times.update({"lint.test": 20, "style.test": 25, "limit.py": round_tests.LONGEST - 1, "alert.t": 1})
+        rows = self._solo_history()
+        path = self.round_dir / f"selection-{head}.json"
+        # Earlier sharded signal (module_reference) wins: solo_matches stays, second_matches omitted.
+        with patch.object(history, "round_audit", return_value=({}, rows)):
+            _, saved = self._receipt(head)
+        self.assertEqual((saved["module_matches"], saved["solo_matches"]), (["pane.test"], ["lint.test"]))
+        self.assertNotIn("second_matches", saved)
+        path.unlink()
+        # Non-sharded suite adds no solo_failure: solo_matches stays, second_matches omitted.
+        with (patch.object(gitcall, "declared_suite", return_value=LINE),
+              patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+              patch.object(history, "round_audit", return_value=({}, rows)),
+              patch.object(land, "red_tests", return_value=())):
+            round_tests.chosen(self.loop(head=head))
+        self.assertEqual(strict_json(path)["solo_matches"], ["lint.test"])
+        self.assertNotIn("second_matches", strict_json(path))
+        path.unlink()
+        # When solo_failure IS added: runner-up is deferred until publish, skipped on retry,
+        # refreshed on repair alert, isolated on failure, and dropped before existing panels.
+        self.times["pane.test"] = 400
+        calls = []
+        orig = round_tests._solo_matches
+
+        def spy(*args):
+            got = orig(*args)
+            if not got:
+                return got
+            leader, second = got
+            return leader, lambda: (calls.append(1), second())[1]
+
+        with (patch.object(history, "round_audit", return_value=({}, rows)),
+              patch.object(round_tests, "_solo_matches", side_effect=spy)):
+            chosen, saved = self._receipt(head)
+            self.assertEqual((chosen[-1], saved["solo_matches"], saved["second_matches"]),
+                             ("lint.test", ["lint.test"], ["style.test"]))
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            self.assertEqual(len(calls), 1)
+            _, updated = self._receipt(head, waiting_on={"fixed": True})
+            self.assertEqual((updated["second_matches"], len(calls)), (["style.test"], 2))
+        without_second = {k: v for k, v in saved.items() if k != "second_matches"}
+        for limit in (len(json.dumps(without_second, sort_keys=True).encode()) + 1,
+                      len(json.dumps(without_second, sort_keys=True, separators=(",", ":")).encode()) + 1):
+            path.unlink()
+            with (patch.object(history, "round_audit", return_value=({}, rows)),
+                  patch.object(verification_selection, "RECEIPT", limit)):
+                self.assertEqual(self._receipt(head), (chosen, without_second))
+        # Non-stop runner-up error preserves the winner and solo_matches; stop signals propagate.
+        for exc in (RuntimeError("boom"), record.StopRequested("stop"), gitcall.Stopped("stop")):
+            path.unlink(missing_ok=True)
+            def broken(*args, err=exc):
+                leader, _ = orig(*args)
+                return leader, Mock(side_effect=err)
+            with (patch.object(history, "round_audit", return_value=({}, rows)),
+                  patch.object(round_tests, "_solo_matches", side_effect=broken)):
+                if isinstance(exc, RuntimeError):
+                    self.assertEqual(self._receipt(head), (chosen, without_second))
+                else:
+                    self.assertRaises(type(exc), self._receipt, head)
+                    self.assertFalse(path.exists())
 
     def _trial(self):
         self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n"}, "target")

@@ -234,7 +234,8 @@ def _path_matches(times, edited_paths, excluded):
 
 
 def _solo_matches(wt, past, times, selected, labels, git_paths, waiting_on, reviewed_edits):
-    """At most one omitted file that repeatedly failed alone across unrelated changes."""
+    """At most one omitted file that repeatedly failed alone across unrelated changes,
+    and a deferred check for its runner-up within their combined share."""
     from . import land
 
     if git_paths is None or not past:
@@ -252,19 +253,22 @@ def _solo_matches(wt, past, times, selected, labels, git_paths, waiting_on, revi
                      if file not in selected), key=lambda item: item[0], reverse=True)
     if not ranked:
         return None
+
+    def shared_paths(runs):
+        sets = iter(runs.values())
+        common = set(next(sets))
+        for paths in sets:
+            common.intersection_update(paths)
+            if not common:
+                return False
+        return bool(common)
+
     count, leader, runs = ranked[0]
     second = ranked[1][0] if len(ranked) > 1 else 0
-    if count < 2 or count < 2 * second:
+    if count < 2 or count < 2 * second or shared_paths(runs):
         return None
-    sets = iter(runs.values())
-    shared = set(next(sets))
-    for paths in sets:
-        shared.intersection_update(paths)
-        if not shared:
-            break
-    if shared:
-        return None
-    if Fraction(str(times[leader])) > Fraction(str(min(delivery_latency.TARGETS))) * count / len(all_runs):
+    budget = Fraction(str(min(delivery_latency.TARGETS)))
+    if Fraction(str(times[leader])) > budget * count / len(all_runs):
         return None
     if not _whole_file(leader) or leader in git_paths or not _regular(wt, leader):
         return None
@@ -279,25 +283,48 @@ def _solo_matches(wt, past, times, selected, labels, git_paths, waiting_on, revi
     if not (reviewed := reviewed_edits()):
         return None
     root = Path(wt).resolve(strict=True)
+    blocked_paths = git_paths | reviewed.in_place | reviewed.unavailable
+    blocked_labels = _files((*labels, *excused))
 
-    def hits(path):
+    @cache
+    def resolved(path):
         try:
-            return os.path.relpath(os.path.realpath(root / path), root) == leader
+            return os.path.relpath(os.path.realpath(root / path), root)
         except (OSError, ValueError):
-            return False
+            return None
 
-    # Literal Git paths can contain `::` or `#`, whereas test labels carry case/block suffixes.
-    for path in git_paths | reviewed.in_place | reviewed.unavailable:
-        if path == leader or hits(path):
+    def protected(target):
+        # Literal Git paths can contain `::` or `#`, whereas test labels carry case/block suffixes.
+        for path in blocked_paths:
+            if path == target or resolved(path) == target:
+                return False
+        for name in blocked_labels:
+            if os.path.normpath(land._file(name)) == target:
+                return False
+            while name:
+                if resolved(name) == target:
+                    return False
+                name = name.rpartition("#")[0]
+        return True
+
+    if not protected(leader):
+        return None
+
+    def runner_up():
+        if len(ranked) < 2:
             return None
-    for name in _files((*labels, *excused)):
-        if os.path.normpath(land._file(name)) == leader:
+        next_count, other, next_runs = ranked[1]
+        third = ranked[2][0] if len(ranked) > 2 else 0
+        if next_count < 2 or next_count < 2 * third or shared_paths(next_runs):
             return None
-        while name:
-            if hits(name):
-                return None
-            name = name.rpartition("#")[0]
-    return [leader]
+        combined = Fraction(str(times[leader])) + Fraction(str(times[other]))
+        if combined > budget * len(runs.keys() | next_runs.keys()) / len(all_runs):
+            return None
+        if not _whole_file(other) or other in git_paths or not _regular(wt, other) or not protected(other):
+            return None
+        return [other]
+
+    return leader, runner_up
 
 
 def _observed(read, *args):
@@ -362,6 +389,9 @@ def _publish(context, at, repository_id, line, proposals, observe):
             return
         panels = {field: found for field, found in observe().items() if found}
         body = encode(payload | panels, compact=False)
+        if not body and "second_matches" in panels:
+            panels.pop("second_matches")
+            body = encode(payload | panels, compact=False)
         if not body and "solo_matches" in panels:
             added = not seen.isdisjoint(panels["solo_matches"])
             if added:
@@ -709,18 +739,21 @@ def chosen(lp):
                              None if changed is None else moved | origins.keys() | changed,
                              lp.state.get("waiting_on"), reviewed_edits)
 
+        solo_added = False
         if gate.names_shard(line):
             if choice := _observed(additional):
                 excluded.add(choice[0])
             elif matches := solo():
                 # All panels describe the omissions before this last addition.
                 choice = matches[0], "solo_failure"
+                solo_added = True
             if choice:
                 name, reason = choice
                 tests.append(name)
                 proposals.append((name, reason, times[name]))
 
         def observe():
+            found = solo()
             return {
                 **patterns(),
                 "call_matches": _observed(calls),
@@ -729,6 +762,7 @@ def chosen(lp):
                                                   lp.wt, lp.base_sha, context[-1], times, excluded),
                 "coedit_matches": coedits(),
                 "module_matches": _observed(modules),
-                "solo_matches": solo()}
+                "solo_matches": [found[0]] if found else None,
+                "second_matches": _observed(found[1]) if solo_added and found else None}
         _publish(context, at, repository_id, line, proposals, observe)
     return (line, _Chosen(tests, fill)) if tests else None
