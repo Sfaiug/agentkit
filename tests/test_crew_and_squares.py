@@ -322,7 +322,9 @@ class CrewAndSquares(Sandbox):
     def test_overlapping_scopes_and_a_writer_that_dies_without_cleanup(self):
         directory = self.ended("checks")
         with ExitStack() as parent:
-            parent.enter_context(activity.scope(directory, "test", piece="first"))
+            with patch.object(host, "proc_stat", return_value=None):
+                parent.enter_context(activity.scope(directory, "test", piece="first"))
+            self.assertTrue(gc.scratch_lives(directory))
             child = os.fork()
             if not child:
                 try:
@@ -336,11 +338,34 @@ class CrewAndSquares(Sandbox):
             self.assertEqual(activity.current(directory), [("test", 10000, {"piece": "first"})])
             stale, = gc.left_scratch()
             folder = Path(stale["path"])
-            self.assertEqual(json.loads((folder / record.SCRATCH).read_text())["pid"], child)
             gc.clear_scratch(folder)
             self.assertEqual(activity.current(directory), [("test", 10000, {"piece": "first"})])
         self.assertEqual(activity.current(directory), [])
         self.assertFalse(any(activity.report_folder(p.name) for p in directory.iterdir()))
+
+    def test_interrupted_creation_and_failed_removal_leave_collectible_reports(self):
+        directory = self.ended("checks")
+        with activity.scope(directory, "health"):
+            before = set(directory.iterdir())
+            for interrupted in (True, False):
+                child = os.fork()
+                if not child:
+                    try:
+                        if interrupted:
+                            with patch.object(activity, "_lock", side_effect=lambda *_: os._exit(0)), \
+                                    activity.progress(directory, "landing"):
+                                os._exit(1)
+                        with patch.object(os, "rmdir", side_effect=PermissionError), \
+                                activity.progress(directory, "landing") as show:
+                            show(child=22)
+                        os._exit(0)
+                    finally:
+                        os._exit(1)
+                self.assertEqual(os.waitpid(child, 0), (child, 0))
+                stale, = gc.left_scratch()
+                gc.clear_scratch(Path(stale["path"]))
+                self.assertEqual(set(directory.iterdir()), before)
+                self.assertEqual([w.kind for w in activity.current(directory)], ["health"])
 
     def test_broken_activity_neither_blocks_nor_changes_the_command_or_a_stop(self):
         self.stack.enter_context(patch.object(watch.history, "_write", return_value=None))

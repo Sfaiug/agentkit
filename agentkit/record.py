@@ -767,10 +767,6 @@ def containing_run(path):
         return runs / path.relative_to(runs).parts[0]
 
 
-def mark_scratch(folder):
-    Path(folder, SCRATCH).write_text(json.dumps(process_owner()))
-
-
 @contextmanager
 def scratch(near, *, prefix=None):
     """A temporary folder, gone when the `with` ends, straight in the folder of the run `near`
@@ -778,7 +774,7 @@ def scratch(near, *, prefix=None):
     goes at the next collection (`gc.left_scratch`), never one whose maker lives."""
     near = Path(near).resolve()
     with tempfile.TemporaryDirectory(dir=containing_run(near) or near, prefix=prefix) as folder:
-        mark_scratch(folder)
+        Path(folder, SCRATCH).write_text(json.dumps(process_owner()))
         yield folder
 
 

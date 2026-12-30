@@ -10,12 +10,13 @@ import json
 import mmap
 import os
 from pathlib import Path
-import tempfile
+import re
+import secrets
 import threading
 import time
 from typing import NamedTuple
 
-from . import config, record, waiter
+from . import config, host, record, waiter
 
 
 class Work(NamedTuple):
@@ -25,6 +26,7 @@ class Work(NamedTuple):
 
 
 _PREFIX = "tmp-activity-"
+REPORT = re.compile(_PREFIX + r"([1-9][0-9]{0,6})-([0-9]{1,20})-[0-9a-f]{16}")
 _LIMIT = 4096
 # One page past the largest report so a normal read-only mmap of a leftover report after
 # failed unlink never matches the scope's VMA range in /proc/<pid>/map_files.
@@ -101,7 +103,7 @@ def _encode(row, *, changing=False):
 def _report(run_dir, kind, identity, changing, clear_on_error=True):
     owner, held = os.getpid(), ExitStack()
     guard = threading.Lock()
-    folder = path = address = None
+    folder = address = None
 
     def unmap():
         nonlocal address
@@ -109,18 +111,15 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
         held.close()
 
     def release():
-        nonlocal folder, path
+        nonlocal folder
         # A fork inherits the callbacks but the mapping address is free for the child's use.
         if os.getpid() == owner:
             with guard:
                 unmap()
             if folder:
                 with suppress(OSError):
-                    if path:
-                        Path(path).unlink(missing_ok=True)
-                    (folder / record.SCRATCH).unlink(missing_ok=True)
-                    folder.rmdir()
-                folder = path = None
+                    clear_report(folder)
+                folder = None
 
     def show(**fields):
         if os.getpid() != owner or address is None:
@@ -158,12 +157,14 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
             data = _encode(Work(kind, 0 if changing else time.time(), identity))
             base = Work(*json.loads(data, object_pairs_hook=waiter._strict))
             if os.getpid() == owner:
-                # Overlapping writers must never share a scratch mark. Only the owner above
-                # may clean up: a TemporaryDirectory finalizer could run in a forked child.
-                folder = Path(tempfile.mkdtemp(dir=run_dir, prefix=_PREFIX))
-                record.mark_scratch(folder)
-                with tempfile.NamedTemporaryFile(dir=folder, delete=False) as report:
-                    path = report.name
+                # The name is the mark, from mkdir through rmdir, even across a SIGKILL.
+                proc = host.proc_stat(owner)
+                ticks = proc.start if proc else 0
+                new = Path(run_dir) / f"{_PREFIX}{owner}-{ticks}-{secrets.token_hex(8)}"
+                new.mkdir(mode=0o700)
+                folder = new
+                path = folder / "report"
+                with path.open("x+b") as report:
                     address, libc = _lock(report.fileno(), held, changing)
                     if changing:
                         write = libc.process_vm_writev
@@ -172,9 +173,7 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                     else:
                         report.write(_encode((*base, owner, address)))
                         report.flush()
-                final = path + (_PROGRESS if changing else ".json")
-                os.rename(path, final)
-                path = final
+                os.rename(path, path.with_suffix(_PROGRESS if changing else ".json"))
         except _ERRORS:
             release()
         del kind, identity    # don't retain discarded inputs in the suspended generator
@@ -244,7 +243,29 @@ def _read(path):
 
 
 def report_folder(name):
-    return name.startswith(_PREFIX) or name == ".activity"    # older writers shared one folder
+    return name == ".activity" or bool(REPORT.fullmatch(name))    # older writers shared one folder
+
+
+def writer_alive(match):
+    """Without birth ticks keep any living PID. A probe can be an ak watch process,
+    so the run command cannot identify it."""
+    pid, ticks = map(int, match.groups())
+    if not host.alive(pid):
+        return False
+    proc = host.proc_stat(pid)
+    return proc is None or (not proc.exited and (not ticks or proc.start == ticks))
+
+
+def clear_report(folder, *, parent=None):
+    """Only our own names, even if another file arrived or a link took the folder."""
+    fd = os.open(folder, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        for name in ("report", "report.json", "report" + _PROGRESS):
+            with suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=fd)
+        os.rmdir(folder, dir_fd=parent)
+    finally:
+        os.close(fd)
 
 
 def current(run_dir):

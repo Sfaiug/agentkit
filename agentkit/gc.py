@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from . import (command_help, config, deliver, file_blocks, gitcall, handback, host, job as jobs,
+from . import (activity, command_help, config, deliver, file_blocks, gitcall, handback, host, job as jobs,
                land, look, macbridge, notify, orch, owner, proc_snapshot, readings, record,
                retention, run, stop, transitions, turns, watch, worktrees)
 from .harness import (conversation_stores, end_conversation, idle_conversations,
@@ -786,10 +786,14 @@ def inner_repository(wt, private):
 
 
 def scratches(directory, *, directories=False):
-    """Each folder `record.scratch` made in a run's folder, and whether its maker lives.  Its
+    """Each scratch folder in a run's folder, and whether its maker lives.  Its
     mark alone decides: a box's processes see the folder under another path, so no look at
     who holds it proves anything."""
     for folder in retention.children(directory, directories=directories):
+        if report := activity.REPORT.fullmatch(folder.name):
+            if retention.safe(folder) and folder.is_dir():
+                yield folder, activity.writer_alive(report)
+            continue
         maker = retention.read_json(folder / record.SCRATCH)
         if maker is not None:
             yield folder, retention.writer_active(maker)
@@ -801,7 +805,7 @@ def scratch_lives(directory):
 
 
 def left_scratch():
-    """Each folder `record.scratch` made in a run's folder whose maker is gone, the run in any
+    """Each scratch folder in a run's folder whose maker is gone, the run in any
     state: a killed one removes none of its own, and a run's folder stays 30 days (645 in 226
     runs, 27 GiB, 12 Nov 2026)."""
     for directory in retention.children(config.RUNS, directories=True):
@@ -820,6 +824,8 @@ def clear_scratch(folder):
     it climbs back through `..`, and one moved meanwhile, whose `..` is no longer the folder
     it came down from, fails the removal rather than lose that folder's names elsewhere."""
     with retention.reading(folder.parent, directory=True) as parent:
+        if activity.REPORT.fullmatch(folder.name):
+            return activity.clear_report(folder.name, parent=parent)
         fd = _opened(folder.name, parent)
         try:
             names, above = [name for name in os.listdir(fd) if name != record.SCRATCH], []
