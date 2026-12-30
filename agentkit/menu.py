@@ -1450,9 +1450,12 @@ def _worker_birth(state, now):
     return born if record.finite_number(born) and 0 < born <= now else 0
 
 
+_WAIT_REASONS = ("retry", "GitHub retry", "remote retry", "required checks", "GitHub mergeability")
+
+
 def _wait_mark(state):
     wait, pid = state.get("transient_wait"), state.get("pid")
-    if (isinstance(wait, dict) and record.text(wait, "reason")
+    if (isinstance(wait, dict) and isinstance(wait.get("reason"), str) and wait["reason"] in _WAIT_REASONS
             and type(pid) is int and pid > 0 and type(wait.get("pid")) is int and wait["pid"] == pid):
         return wait
 

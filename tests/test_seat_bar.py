@@ -177,7 +177,9 @@ class SeatBar(Sandbox):
                 dict(wait, since=float("nan")), dict(wait, since=10 ** 400),
                 dict(wait, until=None), dict(wait, until=True), dict(wait, until=float("nan")),
                 dict(wait, reason=""), dict(wait, reason=" "), dict(wait, reason=None),
-                dict(wait, reason=[]), {k: v for k, v in wait.items() if k != "reason"},
+                dict(wait, reason=[]), dict(wait, reason={}),
+                dict(wait, reason="retr\x00"), dict(wait, reason="\x00"), dict(wait, reason="unknown"),
+                {k: v for k, v in wait.items() if k != "reason"},
             ):
                 with self.subTest(bad=bad):
                     self.assertTask(dict(state, transient_wait=bad), (1, "moving"), "reviewing", NOW - 500)
