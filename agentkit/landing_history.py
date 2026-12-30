@@ -9,6 +9,10 @@ A `behind` decision uses the same bounds for the whole default branch suite's
 `tip` pieces. It lists the merges owed a check before the fetch. The result
 applies only to the commit checked. Its seal and alert keep what that run saw,
 with the tip as both base and subject. No reader of a `check` counts them.
+
+`unanswered_window(db, line, until)` finds two unanswered narrowings each followed
+by a passing whole check in the caller's snapshot. Its rowids are candidates only.
+It neither verifies the pieces nor attributes a result to a run.
 """
 
 from collections.abc import Mapping, Set
@@ -16,7 +20,7 @@ from contextlib import closing, contextmanager, suppress
 from decimal import Decimal
 from fractions import Fraction
 import hashlib
-from itertools import chain, zip_longest
+from itertools import chain, count, zip_longest
 import json
 import math
 import re
@@ -28,9 +32,18 @@ from types import SimpleNamespace
 from . import (batch_replay, config, delivery_latency, gitcall, history, record, suite_maintenance,
                suite_times, verification_delta, verification_patterns)
 
+_ALERT_ITEMS = 1024
+_TEST_BYTES = 4096
+_PAYLOAD_BYTES = 64 * 1024
 REPLAY = "decision IN ('hold','check')"
 _REPLAY_INDEX = ("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
                  f"ON landing_decisions(line) WHERE {REPLAY}")
+# Bound indexed keys too: SQLite compares B-tree keys outside SQLITE_LIMIT_LENGTH.
+# UTF-16 doubles ASCII, so an accepted line takes at most 2 * _TEST_BYTES bytes.
+_NON_PROBE = ("decision IS NOT 'probe' COLLATE BINARY AND typeof(line)='text' "
+              f"AND length(CAST(line AS BLOB))<={2 * _TEST_BYTES}")
+_WINDOW_INDEX = ("CREATE INDEX IF NOT EXISTS ak_landing_non_probe "
+                 f"ON landing_decisions(line) WHERE {_NON_PROBE}")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS landing_decisions (
@@ -50,6 +63,23 @@ CREATE TABLE IF NOT EXISTS landing_decisions (
 """
 
 
+_EXPLAIN = count()
+
+
+def _index_only(db, bounds, args, *extra):
+    # IF NOT EXISTS checks only the name. With the right index SQLite can return
+    # rowids directly. A Column instruction means it must filter or sort rows.
+    # Refresh any external schema change and give EXPLAIN a fresh SQL string so
+    # Python's statement cache cannot serve a plan from an older index.
+    db.execute("SELECT 1 FROM landing_decisions WHERE 0").fetchall()
+    tag = next(_EXPLAIN)
+    for query, params in ((bounds, args), *extra):
+        plan = db.execute(f"EXPLAIN /*{tag}*/ SELECT rowid " + query, params)
+        if any(op[1] in ("Column", b"Column") for op in plan):
+            return False
+    return True
+
+
 def _observe(db, row, stack, now):
     if "batch_estimate" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
         db.execute("ALTER TABLE landing_decisions ADD COLUMN batch_estimate TEXT")
@@ -59,10 +89,7 @@ def _observe(db, row, stack, now):
     bounds = ("FROM landing_decisions INDEXED BY ak_landing_batch_replay "
               f"WHERE {REPLAY} AND line=? AND rowid<? ORDER BY rowid DESC LIMIT ?")
     args = line, row, batch_replay.LIMIT
-    # IF NOT EXISTS checks only the name. With the right index SQLite can return
-    # rowids directly. A Column instruction means it must filter or sort rows.
-    plan = db.execute("EXPLAIN SELECT rowid " + bounds, args)
-    if any(op[1] == "Column" for op in plan):
+    if not _index_only(db, bounds, args):
         return
     rows = db.execute("SELECT decision, members, batch_size, started_at, finished_at, outcome "
                       + bounds, args).fetchall()
@@ -199,12 +226,81 @@ def _suite(line, repository, command, since, until):
         return hashlib.sha256(command.encode()).hexdigest()
 
 
+_CLOCKS = (
+    "CASE WHEN typeof(started_at) IN ('integer', 'real') THEN started_at END, "
+    "CASE WHEN typeof(finished_at) IN ('integer', 'real') THEN finished_at END")
+
+
+def unanswered_window(db, line, until):
+    """Four rowids in insertion order, or None unless the latest four non-probes
+    started by `until` are two narrow/unanswered, check/pass pairs, finished in
+    order by then. Only the last batch_replay.LIMIT non-probes on `line` are visible."""
+    try:
+        if not (type(line) is str and len(line) <= _TEST_BYTES and line.strip() and "\0" not in line
+                and len(line.encode()) <= _TEST_BYTES and batch_replay._in_order(0, until) and until > 0):
+            return None
+        # Older SQLite has no octet_length(). Bound even values loaded for comparison.
+        limit = db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
+        text_factory = db.text_factory
+        try:
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, min(limit, _PAYLOAD_BYTES))
+            db.text_factory = bytes
+            with closing(db.cursor()) as cursor:
+                cursor.row_factory = None
+                return _window(cursor, line, until)
+        finally:
+            db.text_factory = text_factory
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, limit)
+    except (OverflowError, UnicodeEncodeError, sqlite3.Error):
+        return None
+
+
+def _window(cursor, line, until):
+    source = "FROM landing_decisions INDEXED BY ak_landing_non_probe "
+    bounds = f"{source}WHERE line=? COLLATE BINARY AND {_NON_PROBE} AND rowid>0 ORDER BY rowid DESC LIMIT ?"
+    args = line, batch_replay.LIMIT
+    # Check the partial predicate without line=? too: equality lets SQLite lift
+    # key checks onto the bound parameter and hide an unbounded index.
+    if not _index_only(cursor, bounds, args, (f"{source}WHERE {_NON_PROBE}", ())):
+        return None
+    cols = [col[1] if type(col[1]) is str else _text(col[1], "utf-8")
+            for col in cursor.execute("PRAGMA table_info(landing_decisions)").fetchall()]
+    if any(not name or "\0" in name for name in cols):
+        return None
+    lower = {name.lower(): idx for idx, name in enumerate(cols)}
+    needed = ("decision", "started_at", "finished_at", "outcome")
+    if not {"line", *needed} <= lower.keys():
+        return None
+    last = max(lower[name] for name in needed)
+    if last > 32:
+        return None
+    # Touch preceding columns in storage order so SQLITE_LIMIT_LENGTH rejects an
+    # oversized field before SQLite walks its overflow pages to reach the clocks.
+    guard = ", ".join('"' + name.replace('"', '""') + '" IS NULL' for name in cols[:last])
+    row_sql = (f"SELECT {guard}, {_CLOCKS}, decision=? COLLATE BINARY AND outcome=? COLLATE BINARY "
+               "FROM landing_decisions WHERE rowid=?")
+    expected = (("check", "pass"), ("narrow", "unanswered")) * 2
+    found, before = [], until
+    # Fetch only ids up front. An oversized older record must leave a newer pair intact.
+    for rowid, in cursor.execute("SELECT rowid " + bounds, args).fetchall():
+        started, finished, matches = cursor.execute(row_sql, (*expected[len(found)], rowid)).fetchone()[-3:]
+        if not record.finite_number(started) or started <= 0:
+            return None
+        if started > until:
+            continue
+        if not matches or not batch_replay._in_order(started, finished, before):
+            return None
+        found.append(rowid)
+        before = started
+        if len(found) == len(expected):
+            return tuple(reversed(found))
+    return None
+
+
 # Decode text only when needed. Unreadable older rows must leave newer evidence intact,
 # and spend must work with any text_factory. The known text gives SQLite's encoding.
 _EVIDENCE = (
-    "CASE WHEN typeof(started_at) IN ('integer', 'real') THEN started_at END, "
-    "CASE WHEN typeof(finished_at) IN ('integer', 'real') THEN finished_at END, "
-    "rowid, CAST('a' AS BLOB), "
+    f"{_CLOCKS}, rowid, CAST('a' AS BLOB), "
     "CASE typeof(after_check) WHEN 'integer' THEN after_check END, "
     "CASE typeof(through_check) WHEN 'integer' THEN through_check END, "
     "CASE typeof(tree_sha) WHEN 'text' THEN CAST(tree_sha AS BLOB) END, "
@@ -370,11 +466,6 @@ def _attach(db, column, payload, where, args, kind="TEXT"):
         if saved is not None:
             with suppress(Exception):
                 db.execute(f"PRAGMA busy_timeout={int(saved[0])}")
-
-
-_ALERT_ITEMS = 1024
-_TEST_BYTES = 4096
-_PAYLOAD_BYTES = 64 * 1024
 
 
 def _digests(names):
@@ -827,9 +918,12 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
                 updated = db.execute(
                     "UPDATE landing_decisions SET finished_at=?, outcome=?, through_check=? WHERE rowid=?",
                     (finished, result.outcome, upper, row)).rowcount
-                if updated == 1 and normal and seal:
-                    _optional(db, _record_verification_alert, result, row, stack, head,
-                              started_at, finished, seal, lower, upper, forecast, decision)
+                if updated == 1 and normal:
+                    if seal:
+                        _optional(db, _record_verification_alert, result, row, stack, head,
+                                  started_at, finished, seal, lower, upper, forecast, decision)
+                    elif decision == "narrow" and result.outcome == "unanswered":
+                        _optional(db, lambda db: db.execute(_WINDOW_INDEX))
                 return updated
 
             updated = history._write(finish)
