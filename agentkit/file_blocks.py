@@ -193,15 +193,15 @@ def estimate(plan):
             elif not directory and (watch or parent_watch):
                 owners[key] = watch or parent_watch
                 if watch is not None:
-                    direct[key] = (folder.st_dev, folder.st_ino), info.st_blocks * 512
-                elif info.st_blocks:
+                    direct[key] = folder.st_dev, folder.st_ino
+                if watch is not None or info.st_blocks:
                     files[name] = info, mount, None
             if leaves:
                 files[name] = info, mount, leaves
             if watch is None:
                 tree.update(children)
             else:
-                tree[watch] = children
+                tree[watch] = children if directory else None
         except (OSError, ValueError):
             incomplete = True
 
@@ -209,6 +209,7 @@ def estimate(plan):
         nonlocal incomplete, total
         for name, (expected, mount, descendants) in names.items():
             subtotal = total
+            mark = len(checked)
             try:
                 with _opened(parent, name, os.O_PATH) as (fd, info):
                     _verify(expected, info)
@@ -228,9 +229,13 @@ def estimate(plan):
                 if verified is not None:
                     verified[name] = key, children
                 elif descendants is None and owners[key] in valid:
-                    total += info.st_blocks * 512
+                    if key in direct:
+                        checked.append((key, info.st_blocks * 512))
+                    else:
+                        total += info.st_blocks * 512
             except (OSError, ValueError):
                 total = subtotal
+                del checked[mark:]
                 incomplete = True
 
     try:
@@ -240,17 +245,21 @@ def estimate(plan):
         pending = [tree]
         while pending:
             for watch, children in pending.pop().items():
-                if unchanged(watch):
+                if children is None:
+                    # Keep direct file watches armed through the final name checks.
+                    valid.add(watch)
+                elif unchanged(watch):
                     valid.add(watch)
                     pending.append(children)
 
-        total = sum(size for key, (folder, size) in direct.items()
-                    if folder not in watched and owners[key] in valid)
-        verified = {}
+        total, checked, verified = 0, [], {}
         _walk(confirm(None, links, verified))
         # A link saved outside a listed directory can leave its watch intact,
         # even when the link is made during the shared-name checks.
         _walk(confirm(None, files))
+        for key, size in checked:
+            if direct[key] not in watched and unchanged(owners[key]):
+                total += size
         stable = {key for key, watch in folders.items() if unchanged(watch)}
         pending = [(None, verified)]
         while pending:
