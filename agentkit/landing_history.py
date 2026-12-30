@@ -32,10 +32,16 @@ from types import SimpleNamespace
 from . import (batch_replay, config, delivery_latency, gitcall, history, record, suite_maintenance,
                suite_times, verification_delta, verification_patterns)
 
+_ALERT_ITEMS = 1024
+_TEST_BYTES = 4096
+_PAYLOAD_BYTES = 64 * 1024
 REPLAY = "decision IN ('hold','check')"
 _REPLAY_INDEX = ("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
                  f"ON landing_decisions(line) WHERE {REPLAY}")
-_NON_PROBE = "decision IS NOT 'probe' COLLATE BINARY"
+# Bound indexed keys too: SQLite compares B-tree keys outside SQLITE_LIMIT_LENGTH.
+# UTF-16 doubles ASCII, so an accepted line takes at most 2 * _TEST_BYTES bytes.
+_NON_PROBE = ("decision IS NOT 'probe' COLLATE BINARY AND typeof(line)='text' "
+              f"AND length(CAST(line AS BLOB))<={2 * _TEST_BYTES}")
 _WINDOW_INDEX = ("CREATE INDEX IF NOT EXISTS ak_landing_non_probe "
                  f"ON landing_decisions(line) WHERE {_NON_PROBE}")
 
@@ -237,10 +243,13 @@ def unanswered_window(db, line, until):
 
 
 def _window(cursor, line, until):
-    bounds = ("FROM landing_decisions INDEXED BY ak_landing_non_probe "
-              f"WHERE line=? COLLATE BINARY AND {_NON_PROBE} AND rowid>0 ORDER BY rowid DESC LIMIT ?")
+    source = "FROM landing_decisions INDEXED BY ak_landing_non_probe "
+    bounds = f"{source}WHERE line=? COLLATE BINARY AND {_NON_PROBE} AND rowid>0 ORDER BY rowid DESC LIMIT ?"
     args = line, batch_replay.LIMIT
-    if not _index_only(cursor, bounds, args):
+    # Check the partial predicate without line=? too: equality lets SQLite lift
+    # key checks onto the bound parameter and hide an unbounded index.
+    if not (_index_only(cursor, bounds, args)
+            and _index_only(cursor, f"{source}WHERE {_NON_PROBE}", ())):
         return None
     expected = (("check", "pass"), ("narrow", "unanswered")) * 2
     found, before = [], until
@@ -431,11 +440,6 @@ def _attach(db, column, payload, where, args, kind="TEXT"):
         if saved is not None:
             with suppress(Exception):
                 db.execute(f"PRAGMA busy_timeout={int(saved[0])}")
-
-
-_ALERT_ITEMS = 1024
-_TEST_BYTES = 4096
-_PAYLOAD_BYTES = 64 * 1024
 
 
 def _digests(names):

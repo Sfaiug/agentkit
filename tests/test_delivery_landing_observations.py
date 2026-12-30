@@ -419,6 +419,42 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                     query(db, "main", 4)
             self.assertEqual(db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), 4096)
 
+    def test_unanswered_window_bounds_indexed_line_keys(self):
+        query = landing_history.unanswered_window
+        rows = [("narrow", "unanswered", 1, 2), ("check", "pass", 2, 3),
+                ("narrow", "unanswered", 3, 4), ("check", "pass", 4, 4)]
+        indexed = f"SELECT rowid FROM landing_decisions INDEXED BY ak_landing_non_probe WHERE {landing_history._NON_PROBE}"
+        wide = "a" * landing_history._TEST_BYTES
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            with self.subTest(encoding=encoding), closing(sqlite3.connect(":memory:")) as db:
+                db.execute(f"PRAGMA encoding='{encoding}'")
+                db.execute(landing_history.SCHEMA)
+                db.execute(landing_history._WINDOW_INDEX)
+                db.executemany("INSERT INTO landing_decisions(line, decision, outcome, started_at, finished_at) "
+                               "VALUES (?,?,?,?,?)", [(wide, *row) for row in rows])
+                db.commit()
+                self.assertEqual(query(db, wide, 4), (1, 2, 3, 4))
+                self.assertIsNone(query(db, wide.upper(), 4))
+                self.assertIsNone(query(db, wide + "a", 4))
+                db.execute("INSERT INTO landing_decisions(line, decision, started_at) VALUES "
+                           "(CAST(zeroblob(1048576) AS TEXT), 'hold', 4), (zeroblob(16), 'hold', 4), "
+                           "(?, 'hold', 4)", ("x" * (2 * landing_history._TEST_BYTES + 1),))
+                self.assertEqual(db.execute(indexed).fetchall(), [(1,), (2,), (3,), (4,)])
+                self.assertEqual(query(db, wide, 4), (1, 2, 3, 4))
+                db.execute("UPDATE landing_decisions SET line=CAST(zeroblob(1048576) AS TEXT) WHERE rowid=2")
+                self.assertEqual(db.execute(indexed).fetchall(), [(1,), (3,), (4,)])
+                self.assertIsNone(query(db, wide, 4))
+                db.rollback()
+                for bad in ("ON landing_decisions(line) WHERE decision IS NOT 'probe' COLLATE BINARY",
+                            "ON landing_decisions(line) WHERE decision IS NOT 'probe' COLLATE BINARY "
+                            "AND typeof(line)='text'",
+                            "ON landing_decisions(line) WHERE decision IS NOT 'probe' COLLATE BINARY "
+                            f"AND length(CAST(line AS BLOB))<={2 * landing_history._TEST_BYTES}",
+                            f"ON landing_decisions(line COLLATE NOCASE) WHERE {landing_history._NON_PROBE}"):
+                    db.execute("DROP INDEX ak_landing_non_probe")
+                    db.execute("CREATE INDEX ak_landing_non_probe " + bad)
+                    self.assertIsNone(query(db, wide, 4), bad)
+
     def test_index_failure_leaves_the_unanswered_decision_committed(self):
         first = self.member("first")
         state = record.read_state(first)
