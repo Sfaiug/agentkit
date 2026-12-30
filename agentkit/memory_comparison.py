@@ -3,6 +3,7 @@
 The gate has already decided and unlocked. Only memory prices change in the replay.
 """
 
+from bisect import bisect_right
 from collections import defaultdict, deque
 from contextlib import closing
 from itertools import groupby
@@ -10,7 +11,7 @@ import json
 import sqlite3
 import time
 
-from . import history, launch_memory, memory_forecast, record, waiter
+from . import history, launch_memory, launch_samples, memory_forecast, record, waiter
 
 
 _SCHEMA = """
@@ -56,7 +57,12 @@ def observe(decision):
     holders = memory_forecast.distinct_starters(decision.starters)
     starters = [dict(run_id=record.text(holder.state, "run_id"), role=record.text(holder.state, "step"),
                      slot_started_at=holder.state["slot_started_at"] if projection else None,
-                     remaining_mb=holder.remaining_mb, measured_mb=holder.measured_mb, projection=projection)
+                     remaining_mb=holder.remaining_mb, measured_mb=holder.measured_mb, projection=projection,
+                     **(dict(cutoff_ns=holder.cutoff_ns) if projection and "pending" not in projection
+                        and type(holder.cutoff_ns) is int and holder.cutoff_ns >= 0 else {}),
+                     **(dict(credit_mb=holder.measured_mb) if projection and projection.get("startup_mb") is not None
+                        and getattr(holder, "launch_peak", ...) is ...
+                        and record.finite_number(holder.measured_mb) and holder.measured_mb > 0 else {}))
                 for holder, projection in zip(holders, details["starters"], strict=True)]
     if "growth_mb" in details:
         startup_mb = None
@@ -95,31 +101,70 @@ def _score(launch, estimate):
     return _result(launch, estimate, launch["growth_mb"], kind="growth")
 
 
-def _since_poll(launch, peak_at_poll):
+def _index_samples(launch_readings, by_key):
+    """Precompute per-launch times, readings and suffix maxima once so each poll only bisects."""
+    indexed = {}
+    for key, readings in launch_readings.items():
+        if not (n := len(readings)):
+            continue
+        launch_peak = by_key[key]["peak_mb"]
+        times, values, later = [0] * n, [None] * n, [None] * n
+        seen, best, peak, has_conflict = set(), None, 0, False
+        for i in range(n - 1, -1, -1):
+            times[i], mb = readings[i]
+            values[i] = mb
+            if mb is None:
+                has_conflict = True
+            else:
+                seen.add(mb)
+                peak = max(peak, mb)
+                best = (times[i], mb) if best is None or mb >= best[1] else best
+            # A later conflict cannot exceed a reading that already equals the completed launch peak.
+            later[i] = best if best and (not has_conflict or best[1] == launch_peak) else None
+        indexed[key] = times, values, later, seen if peak == launch_peak else None
+    return indexed
+
+
+def _since_poll(launch, peak_at_poll, cutoff_ns=None, indexed=None):
     peak = launch["peak_mb"]
-    if record.finite_number(peak_at_poll) and 0 < peak_at_poll <= peak:
-        return peak - peak_at_poll, "since_poll"
+    if peak_at_poll is not None and not (record.finite_number(peak_at_poll) and 0 < peak_at_poll <= peak):
+        return None
+    if cutoff_ns is None:
+        return False if peak_at_poll is None else (
+            peak - peak_at_poll, dict(basis="since_poll", peak_at_poll_mb=peak_at_poll))
+    if not indexed or (split := bisect_right(indexed[0], cutoff_ns)) == 0:
+        return False if peak_at_poll is None else None
+    times, values, later, seen = indexed
+    if (seen is None or (peak_at_poll is not None and peak_at_poll not in seen)
+            or split >= len(times) or (sample_mb := values[split - 1]) is None or not (peak_after := later[split])):
+        return None
+    later_ns, later_mb = peak_after
+    return max(0, later_mb - sample_mb), dict(
+        basis="since_sample", peak_at_poll_mb=peak_at_poll,
+        sample_at_poll_mb=sample_mb, sample_at_poll_ns=times[split - 1],
+        later_peak_mb=later_mb, later_peak_ns=later_ns)
 
 
-def _fallback(launch, remaining, peak_at_poll):
+def _fallback(launch, remaining, peak_at_poll, cutoff_ns=None, indexed=None):
     peak, growth = launch["peak_mb"], launch["growth_mb"]
-    if peak_at_poll is None:
-        observed, basis = growth, "launch_growth"
-    elif measured := _since_poll(launch, peak_at_poll):
-        observed, basis = measured
+    measured = _since_poll(launch, peak_at_poll, cutoff_ns, indexed)
+    if measured is False:
+        observed, detail = growth, dict(basis="launch_growth", peak_at_poll_mb=None)
+    elif measured is not None:
+        observed, detail = measured
     else:
         return None
     return _result(launch, remaining, observed, kind="fallback", first=bool(launch["first"]),
-                   basis=basis, peak_at_poll_mb=peak_at_poll, peak_mb=peak, growth_mb=growth)
+                   **detail, peak_mb=peak, growth_mb=growth)
 
 
-def _after_poll(launch, estimate, peak_at_poll):
-    if not (measured := _since_poll(launch, peak_at_poll)):
+def _after_poll(launch, estimate, peak_at_poll, cutoff_ns=None, indexed=None, credit=None):
+    if not (measured := _since_poll(launch, peak_at_poll, cutoff_ns, indexed)):
         return None
-    observed, basis = measured
-    reserved = max(0, estimate - peak_at_poll) if launch["first"] else estimate
+    observed, detail = measured
+    reserved = max(0, estimate - ((peak_at_poll if credit is None else credit) or 0)) if launch["first"] else estimate
     if score := _shortfall(reserved, observed):
-        return dict(basis=basis, peak_at_poll_mb=peak_at_poll, **score)
+        return dict(**detail, **score)
 
 
 def _boot(row):
@@ -209,7 +254,7 @@ def _pending(item, projection, row, run, boot, launches, pending_grants):
         return dict(score, pending=True, fallback=fallback, grant_at=grant_at)
 
 
-def _starter(item, launches, pending_grants, by_key, row, lower, upper):
+def _starter(item, launches, pending_grants, by_key, launch_readings, row, lower, upper):
     if not isinstance(item, dict) or "projection" not in item:
         return None
     run, role = record.text(item, "run_id"), record.text(item, "role")
@@ -235,7 +280,8 @@ def _starter(item, launches, pending_grants, by_key, row, lower, upper):
     stamp, observed = projection.get("launched_ns"), projection.get("observed_ns")
     if type(stamp) is not int or type(observed) is not int or not lower < stamp <= upper:
         return None
-    launch = by_key.get((run, boot, stamp, observed))
+    launch_key = run, boot, stamp, observed
+    launch = by_key.get(launch_key)
     if not launch or role != launch["role"] or row["at"] >= launch["finished_at"]:
         return None
     # The sample can arrive after the poll. Older comparisons did not save the slot.
@@ -245,17 +291,25 @@ def _starter(item, launches, pending_grants, by_key, row, lower, upper):
     if projection.keys() & {"startup_mb", "growth_mb"} != {price}:
         return None
     estimate = projection[price]
-    if "peak_at_poll_mb" in projection:
+    if "peak_at_poll_mb" in projection or "cutoff_ns" in item or "credit_mb" in item:
         if not record.finite_number(item.get("slot_started_at")):
             return None
-        peak_at_poll = projection["peak_at_poll_mb"]
+        peak_at_poll = projection.get("peak_at_poll_mb")
+        cutoff_ns = item["cutoff_ns"] if "cutoff_ns" in item else None
+        if "cutoff_ns" in item and (type(cutoff_ns) is not int or cutoff_ns < launch["observed_ns"]):
+            return None
+        credit = item["credit_mb"] if "credit_mb" in item else None
+        if "credit_mb" in item and not (launch["first"] and estimate is not None and peak_at_poll is None and record.finite_number(credit) and credit >= 0):
+            return None
+        indexed = launch_readings.get(launch_key) if cutoff_ns is not None else None
         if estimate is None:
-            return _fallback(launch, item.get("remaining_mb"), peak_at_poll)
+            return _fallback(launch, item.get("remaining_mb"), peak_at_poll, cutoff_ns, indexed)
         score = _score(launch, estimate)
-        if score is None or peak_at_poll is None:
-            return score
-        after = _after_poll(launch, estimate, peak_at_poll)
-        return dict(score, after_poll=after) if after is not None else None
+        if score is None or (peak_at_poll is not None and not (
+                record.finite_number(peak_at_poll) and 0 < peak_at_poll <= launch["peak_mb"])):
+            return None
+        after = _after_poll(launch, estimate, peak_at_poll, cutoff_ns, indexed, credit)
+        return dict(score, after_poll=after) if after is not None else score
     return _score(launch, estimate)
 
 
@@ -363,14 +417,23 @@ def _grant_matches(db, pending_keys, first_by_slot):
     return startups, pending_grants
 
 
-def _starters(row, items, launches, pending_grants, by_key, window):
+def _sample_keys(rows, details, by_key):
+    return {key: by_key[key] for row, (_, _, items) in zip(rows, details) if (boot := row["boot"]) and items
+            for item in items if isinstance(item, dict) and type(item.get("cutoff_ns")) is int
+            and isinstance(proj := item.get("projection"), dict) and "pending" not in proj
+            and (run := record.text(item, "run_id")) and run == proj.get("run_id") and boot == proj.get("boot")
+            and type(stamp := proj.get("launched_ns")) is int and type(observed := proj.get("observed_ns")) is int
+            and (key := (run, boot, stamp, observed)) in by_key}
+
+
+def _starters(row, items, launches, pending_grants, by_key, launch_readings, window):
     if items is not None:
         at = row["at"]
         lower, upper = launch_memory._ns(at - window), launch_memory._ns(at)
-        return [_starter(item, launches, pending_grants, by_key, row, lower, upper) for item in items]
+        return [_starter(item, launches, pending_grants, by_key, launch_readings, row, lower, upper) for item in items]
 
 
-def _compare(rows, details, launches, pending_grants, by_key, window):
+def _compare(rows, details, launches, pending_grants, by_key, launch_readings, window):
     grants = {}
     samples = defaultdict(lambda: (deque(), deque()))
     # Work backwards. Polls at the same instant are never evidence for one another.
@@ -380,7 +443,7 @@ def _compare(rows, details, launches, pending_grants, by_key, window):
             row["startup"] = row["growth"] = None
             if kind:
                 row[kind] = _incoming(row, kind, estimate, grants, launches[kind])
-            row["starters"] = _starters(row, items, launches, pending_grants, by_key, window)
+            row["starters"] = _starters(row, items, launches, pending_grants, by_key, launch_readings, window)
             times, lows = samples[row["boot"]]
             while times and times[0] > at + window:
                 times.popleft()
@@ -439,10 +502,11 @@ def evaluate(since):
             startups, pending_grants = _grant_matches(db, keys, first_by_slot)
             # Never filter out an earlier conflicting link for the same grant_id before grouping.
             retries = launch_memory.completed_retries(db, float("-inf"), by_key)
+            launch_readings = _index_samples(launch_samples.completed(db, _sample_keys(rows, details, by_key)), by_key)
     except (OSError, sqlite3.Error):
         return []
     _compare(rows, details, {"startup": startups, "growth": retries},
-             pending_grants, by_key, gate.STARTING)
+             pending_grants, by_key, launch_readings, gate.STARTING)
     for row in rows:
         del row["rowid"]
     return rows

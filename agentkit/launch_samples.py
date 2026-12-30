@@ -37,15 +37,16 @@ def completed(db, by_key):
             marks = ", ".join(f"({i}, ?, ?, ?, ?)" for i in range(len(batch)))
             rows = db.execute(
                 f"WITH wanted(i, run_id, boot, launched_ns, observed_ns) AS (VALUES {marks}) "
-                "SELECT i, sampled_ns, mb FROM wanted CROSS JOIN launch_samples "
-                "USING (launched_ns, run_id, boot, observed_ns) "
+                "SELECT i, sampled_ns, CASE WHEN typeof(mb) IN ('integer','real') THEN mb END "
+                "FROM wanted CROSS JOIN launch_samples USING (launched_ns, run_id, boot, observed_ns) "
                 "WHERE typeof(sampled_ns)='integer' AND sampled_ns >= observed_ns "
-                "AND typeof(mb) IN ('integer','real') ORDER BY i, sampled_ns",
+                "ORDER BY i, sampled_ns",
                 [value for key in batch for value in key])
             for i, sampled_ns, mb in rows:
                 key = batch[i]
-                if 0 < mb <= by_key[key]["peak_mb"]:
-                    samples.setdefault(key, []).append((sampled_ns, mb))
+                # Keep conflicting/invalid readings as None so evaluation sees the gap in order.
+                valid = mb is not None and 0 < mb <= by_key[key]["peak_mb"]
+                samples.setdefault(key, []).append((sampled_ns, mb if valid else None))
     except sqlite3.Error:    # Older stores have only the highs.
         return {}
     return samples
