@@ -637,8 +637,8 @@ class CheckoutRemoval(unittest.TestCase):
 
         with ThreadPoolExecutor(1) as pool:
             holder = pool.submit(hold_delivery)
-            self.assertTrue(acquired.wait(timeout=5))
             try:
+                self.assertTrue(acquired.wait(timeout=5))
                 self.assertEqual(gc.gc(lambda _: None), [])
             finally:
                 release.set()
