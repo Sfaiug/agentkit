@@ -304,6 +304,23 @@ class MergeTrain(LanderFixture, unittest.TestCase):
         self.assertNotIn("fix", self.wait(failed))
         self.assert_cleaned()
 
+    def test_verdict_wait_dates_from_the_decision_even_on_a_later_save(self):
+        with patch("time.time", return_value=10000) as clock:
+            directory = self.member("first", joined=10000)
+            for now, verdict, since in ((10100, {"land": "a" * 40}, 10100),
+                                        (10200, {"land": "a" * 40}, 10100),
+                                        (10300, {"fix": {"line": "required check failed"}}, 10300)):
+                clock.return_value = now
+                with record.record(directory) as state:
+                    state["waiting_on"].update(verdict)
+                    state["verdict_at"] = 1
+                saved = record.read_state(directory)
+                self.assertEqual(saved["verdict_at"], since)
+                self.assertEqual(saved.get("line_since"), None if "fix" in verdict else 10000)
+            with record.record(directory) as state:
+                state["state"] = "running"
+            self.assertNotIn("verdict_at", record.read_state(directory))
+
     def test_only_the_newest_member_of_a_red_stack_gets_its_failure(self):
         suite = "test ! -f api.txt || test ! -f client.txt"
         first = self.member("api", **{"api.txt": "api\n"})
@@ -330,6 +347,7 @@ class MergeTrain(LanderFixture, unittest.TestCase):
             self.assertEqual(current["waiting_on"].pop("after"),
                              {} if directory == first else {first.name: self.wait(first)["land"]})
             expected = dict(originals[directory])
+            self.assertTrue(record.finite_number(current.pop("verdict_at")))
             if key == "fix":
                 expected.pop("line_since")
             self.assertEqual(current, expected)
@@ -417,6 +435,7 @@ class MergeTrain(LanderFixture, unittest.TestCase):
         self.assertTrue(all("third.txt" not in files for _, files in self.trees))
         current = record.read_state(third)
         current["waiting_on"].pop("fix")
+        self.assertTrue(record.finite_number(current.pop("verdict_at")))
         expected = dict(original)
         expected.pop("line_since")
         self.assertEqual(current, expected)
