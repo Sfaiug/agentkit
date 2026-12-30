@@ -475,6 +475,67 @@ class Slots(unittest.TestCase):
         play = state["slot_wait_play"]
         self.assertEqual({key: play[key] for key in expected}, expected)
 
+    def test_priority_seen_only_by_a_peer_cannot_cover_play_during_an_old_wait(self):
+        clock = self._seat_wait(10000)
+        _, peer = self._put_queued("later", 9900)
+        for kind in ("disk", "count"):
+            if kind == "count":
+                self._put_queued("urgent", 9000, first=True)
+            directory, state = self._put_queued("acme", 9800, launched_session="fix-api")
+            clock.return_value = 10000
+            self._refused(state, since=10000)
+            self._play(clock, 10020)
+            clock.return_value = 10070
+            gate.slot_counts(state, remember=True)
+            state["slot_wait_at"] = 10070  # An older worker left the original Play receipt.
+            record.save_state(directory, dict(state, first=True))
+            clock.return_value = 10050  # Only the peer sees priority, after a clock correction.
+            self.assertFalse(gate.claim_slot(peer))
+            for clock.return_value in (10100, 10150):
+                self._refused(state, since=10100)
+                self.assertEqual(state["slot_wait_kind"], kind)
+
+    def test_old_priority_poll_covers_play_through_loss_of_priority_and_a_seat_outage(self):
+        clock = self._seat_wait(10000)
+        for kind in ("disk", "count"):
+            if kind == "count":
+                self._put_queued("urgent", 9000, first=True)
+            _, state = self._put_queued("acme", 9800, launched_session="fix-api", first=True)
+            clock.return_value = 10000
+            self._refused(state, since=10000)
+            self._play(clock, 10040)
+            clock.return_value = 10060
+            self._refused(state, since=10000)
+            state["slot_wait_at"] = 10061  # The host check finished after the queue write.
+            state.pop("slot_wait_play")
+            state.pop("first")
+            clock.return_value = 10100
+            with patch.object(config, "followed_session", side_effect=OSError):
+                self._refused(state, since=10000)
+            clock.return_value = 10150
+            self._refused(state, since=10000)
+            self.assertEqual(state["slot_wait_kind"], kind)
+            self._play(clock, 10160)
+            clock.return_value = 10170
+            self._refused(state, since=10170)
+
+    def test_queue_without_a_poller_only_covers_plays_through_its_priority_sample(self):
+        clock = self._seat_wait(10000)
+        _, state = self._put_queued("acme", 9800, launched_session="fix-api", first=True)
+        self._refused(state, since=10000)
+        clock.return_value = 10040
+        gate.slot_counts(state, remember=True)
+        path = config.RUNS / ".slots.queue"
+        snapshot = json.loads(path.read_text())
+        snapshot.pop("poller")
+        state["slot_wait_at"] = 10060
+        state.pop("first")
+        for play, since in ((10020, 10000), (10050, 10100)):
+            path.write_text(json.dumps(snapshot))
+            self._play(clock, play)
+            clock.return_value = 10100
+            self._refused(state.copy(), since=since)
+
     def test_refusal_keeps_the_observed_play_through_failed_reads_and_loss_of_priority(self):
         clock = self._seat_wait(10000)
         for kind in ("disk", "count"):
