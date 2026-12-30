@@ -875,9 +875,9 @@ class GcSweep(Sandbox):
                             finished_at=time.time() - 8 * DAY)
         directory, wt, _ = self.receipt("locked", self.repo, **failed_merge)
         held, take = [], worktrees.stop_checkout
-        def watched(state, log, keep_branch=False):
+        def watched(state, log, keep_branch=False, **kw):
             held.append(str(directory) in getattr(run_record._RECOVERY_HELD, "paths", set()))
-            return take(state, log, keep_branch=keep_branch)
+            return take(state, log, keep_branch=keep_branch, **kw)
         with patch.object(worktrees, "stop_checkout", side_effect=watched):
             self.gc()
         self.assertEqual(held, [True])
@@ -996,27 +996,103 @@ class GcSweep(Sandbox):
                 # Only the collector's own lock descriptors remain on the next pass.
                 self.assertIn(str(directory), gc.gc(lambda _: None))
 
+    def scratch(self, name, age, **extra):
+        directory, work = config.RUNS / name, config.WORK / name
+        directory.mkdir(parents=True)
+        work.mkdir(parents=True)
+        (work / "crosscheck.md").write_text("the deliverable\n")
+        when = time.time() - age
+        run_record.save_state(directory, {"run_id": name, "title": name, "state": "pass",
+                                          "verdict": "PASS", "scratch": True, "repo": None,
+                                          "worktree": str(work), "launched_session": None,
+                                          "started_at": when, "finished_at": when,
+                                          "pid": DEAD, "process_identity": None, "rounds": 1,
+                                          **extra})
+        (directory / "result.md").write_text("result\n")
+        return directory, work
+
+    def replay_during_rename(self, plan):
+        # The inventory saw the writer, but the workspace moves away during the check.
+        scope = gc.old_run_scope
+
+        def during_rename(directory, state, *args, **kw):
+            tree = gc.own_tree(state)
+            moved = tree.rename(tree.with_suffix(".bak"))
+            try:
+                return scope(directory, state, *args, **kw)
+            finally:
+                moved.rename(tree)
+
+        with (patch.object(gc, "gc_candidates", return_value=iter(plan)),
+              patch.object(gc, "old_run_scope", during_rename)):
+            self.assertEqual(gc.gc(lambda _: None), [])
+
+    def test_old_runs_stay_while_their_workspaces_are_open(self):
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        old = time.time() - 35 * DAY
+        directory, wt, branch = self.receipt("archived", self.repo, started_at=old, finished_at=old)
+        scratch, work = self.scratch("scratch", 35 * DAY)
+        runs = [str(directory), str(scratch)]
+        plan = [item for item in gc.gc_plan() if item["kind"] == "old-run"]
+        self.assertCountEqual([item["path"] for item in plan], runs)
+        with ((wt / "tracked").open("a") as checkout,
+              (work / "crosscheck.md").open("a") as deliverable):
+            for stream in (checkout, deliverable):
+                stream.write("new work")
+                stream.flush()
+            for automatic in (False, True):
+                preview = gc.gc_plan(automatic=automatic)
+                self.assertEqual([item for item in preview if item.get("run") in runs], [])
+            with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+                self.assertEqual(gc.gc(lambda _: None), [])
+
+            self.replay_during_rename(plan)
+            for run in (directory, scratch):
+                self.assertTrue((run / "run.json").is_file())
+            for stream in (checkout, deliverable):
+                self.assertTrue(os.path.samefile(stream.name, stream.fileno()))
+            self.assertTrue(self.branch_exists(self.repo, branch))
+        self.assertCountEqual(gc.gc(lambda _: None), runs)
+        for path in (directory, wt, scratch, work):
+            self.assertFalse(path.exists())
+        self.assertFalse(self.branch_exists(self.repo, branch))
+
+    def test_stale_arguments_do_not_keep_runs_whose_workspaces_are_gone(self):
+        old = time.time() - 35 * DAY
+        directory, wt, branch = self.receipt("archived", self.repo, started_at=old, finished_at=old)
+        scratch, work = self.scratch("scratch", 35 * DAY)
+        runs = [str(directory), str(scratch)]
+        plan = [item for item in gc.gc_plan() if item["kind"] == "old-run"]
+        self.assertCountEqual([item["path"] for item in plan], runs)
+        proc = self.root / "123"
+        proc.mkdir()
+        (proc / "cmdline").write_bytes(b"editor\0" + os.fsencode(wt / "tracked") + b"\0"
+                                       + os.fsencode(work / "crosscheck.md") + b"\0")
+        with patch.object(retention, "process_dirs", return_value=[proc]):
+            self.assertFalse(any(item.get("run") in runs for item in gc.gc_plan()))
+            self.replay_during_rename(plan)
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            shutil.rmtree(wt)
+            shutil.rmtree(work)
+            cleanup = directory / "cleanup.log"
+            cleanup.write_text("cleanup started\n")
+            for automatic in (False, True):
+                plan = gc.gc_plan(automatic=automatic)
+                self.assertCountEqual([item["path"] for item in plan if item["kind"] == "old-run"], runs)
+            with patch.object(worktrees.worker, "kill_marked",
+                              side_effect=lambda mark: self.assertTrue(cleanup.exists())) as end:
+                self.assertCountEqual(gc.gc(lambda _: None), runs)
+            end.assert_called_once_with(worktrees._line_mark(wt))
+            self.assertFalse(self.branch_exists(self.repo, branch))
+
     def test_a_scratch_workspace_goes_only_with_its_run_directory(self):
         # Its files are what the run delivered: neither the collector nor the sweep takes
         # a workspace whose run directory stays, delivered or failed and a week past.
-        now = time.time()
-        def scratch(name, age, **extra):
-            directory, work = config.RUNS / name, config.WORK / name
-            directory.mkdir(parents=True)
-            work.mkdir(parents=True)
-            (work / "crosscheck.md").write_text("the deliverable\n")
-            run_record.save_state(directory, {"run_id": name, "title": name, "state": "pass",
-                                       "verdict": "PASS", "scratch": True, "repo": None,
-                                       "worktree": str(work), "launched_session": None,
-                                       "started_at": now - age, "finished_at": now - age,
-                                       "pid": DEAD, "process_identity": None, "rounds": 1,
-                                       **extra})
-            (directory / "result.md").write_text("result\n")
-            return directory, work
-        _, delivered = scratch("delivered", 60)
-        _, failed = scratch("failed", 8 * DAY, state="fail", verdict="FAIL",
-                            handed_back=now - 8 * DAY + 1)
-        ancient, ancient_work = scratch("ancient", 31 * DAY)
+        _, delivered = self.scratch("delivered", 60)
+        _, failed = self.scratch("failed", 8 * DAY, state="fail", verdict="FAIL",
+                                 handed_back=time.time() - 8 * DAY + 1)
+        ancient, ancient_work = self.scratch("ancient", 31 * DAY)
         planned = {item["path"] for item in gc.gc_plan() + gc.sweep_plan()}
         self.assertFalse({str(delivered), str(failed)} & planned, planned)
         out = self.gc()

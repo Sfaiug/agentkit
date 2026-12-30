@@ -961,23 +961,25 @@ def uncertain_checkout(state):
         not isinstance(state.get(flag, False), bool) for flag in ("merged", "scratch"))
 
 
-def old_run_scope(directory, state):
+def old_run_scope(directory, state, paths, held):
     """What can expire with a run whose seat is gone."""
     try:
         if session_lives(transitions.launched_session(state)):
             return None
     except config.Error:
         return None
-    # Leave the checkout to the normal save path. Even after a successful
-    # save the branch may hold the only copy, so only the record can expire.
-    if not kept_checkout(state, include_stop=True):
+    tree = own_tree(state)
+    kept = kept_checkout(state, include_stop=True)
+    if kept:
+        # Leave the checkout to the normal save path. Even after a successful
+        # save the branch may hold the only copy, so only the record can expire.
+        if tree != config.WT / directory.name or not retention.safe(config.WT):
+            return None
+    elif tree is None or not retention.busy(tree, paths):
         return "whole"
-    tree = config.WT / directory.name
-    if own_tree(state) == tree and retention.safe(config.WT):
-        try:
-            tree.lstat()
-        except FileNotFoundError:
-            return "record"
+    # A rename after the inventory cannot turn an open file into a stale argument.
+    if worktrees.tree_missing(tree) and not retention.busy(tree, held):
+        return "record" if kept else "missing"
     return None
 
 
@@ -1043,7 +1045,8 @@ def gc_candidates(now=None, *, automatic=False):
     now = time.time() if now is None else now
     pressure = disk_pressure()
     age = retention.PRESSURE_AGE if pressure else GC_AGE
-    paths = retention.process_paths()
+    held = set()
+    paths = retention.process_paths(held=held)
     left = leftovers()
     yield from gone_jobs(now)
     for directory in retention.children(config.RUNS):
@@ -1072,7 +1075,7 @@ def gc_candidates(now=None, *, automatic=False):
                 and not record.writing(directory) and not scratch_lives(directory)
                 and retention.safe(directory)):
             try:
-                scope = old_run_scope(directory, state)
+                scope = old_run_scope(directory, state, paths, held)
             except OSError:
                 continue
             if scope:
@@ -1662,7 +1665,8 @@ def gc(report, automatic=False):
                             state = retention.read_json(directory / "run.json")
                             if retention.fingerprint(directory / "run.json") != item["state_identity"]:
                                 continue
-                            paths = retention.process_paths(own_locks=(recovery, delivery))
+                            held = set()
+                            paths = retention.process_paths(own_locks=(recovery, delivery), held=held)
                             if item.get("throwaway"):
                                 # A write can land between reading the record and fingerprinting it.
                                 age = retention.PRESSURE_AGE if disk_pressure() else GC_AGE
@@ -1681,10 +1685,13 @@ def gc(report, automatic=False):
                                         if item["final"] else item["interrupted_at"]
                                         == idle_interrupted(state, time.time())):
                                     continue
-                                scope = old_run_scope(directory, state)
+                                scope = old_run_scope(directory, state, paths, held)
                                 if not scope:
                                     continue
-                                if scope == "whole":
+                                if scope == "missing":
+                                    if worktrees.stop_checkout(state, report, missing_only=True) is None:
+                                        continue
+                                elif scope == "whole":
                                     # The record naming this checkout and branch is going.
                                     # Never retry a tree already reported as left behind.
                                     tree = own_tree(state)
