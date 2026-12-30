@@ -1,6 +1,7 @@
 """Chosen tests after a passing review are dealt longest-first into groups that run side by side.
 Offline in-process on Sandbox HOME with real Git, history.db, gate.run_done_when and shell suites."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
 import os, shlex, sqlite3, sys, tarfile, threading, time, unittest
 from pathlib import Path
@@ -10,7 +11,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
 from fixtures.hand_in import submitting
-from agentkit import config, gate, gitcall, helper, history, host, prompts, record, round_tests, roundloop, suite_times, worker
+from agentkit import (activity, config, gate, gitcall, helper, history, host, menu, piece_activity,
+                      prompts, record, round_tests, roundloop, suite_times, worker)
 
 SHA = "a" * 40
 WAIT = 'i=0; while [ ! -f {p} ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done'
@@ -985,6 +987,199 @@ class ElsewhereToo(Groups):
             self.piece.assert_not_called()
             self.assertEqual(self.finish.call_count, 2)
             here.assert_not_called()
+
+    def _observed(self, body):
+        tail = f'; tok=${{slot#admit=}}; {body}'
+        return piece_activity.Command(["bash", "-c", "slot=image" + tail], "slot=", tail)
+
+    def _until(self, check, timeout=15):
+        deadline = time.monotonic() + timeout
+        while not (value := check()):
+            self.assertLess(time.monotonic(), deadline, self.said)
+            time.sleep(0.01)
+        return value
+
+    def _task(self):
+        return menu.task_projection(record.read_state(self.run_dir), run_dir=self.run_dir)
+
+    def _lit(self):
+        task = self._task()
+        return task if "acme" in task.reason else None
+
+    def test_admitted_helper_command_lights_backed_off_reviewer_without_hiding_a_working_one(self):
+        self.machine(1)
+        real_start = self.start.side_effect
+        for backed_off in (True, False):
+            with self.subTest(backed_off=backed_off):
+                state = {**self.state, "step": "reviewer", "step_at": time.time()}
+                if backed_off:
+                    state["transient_wait"] = {"pid": state["pid"], "since": time.time(), "until": time.time() + 300}
+                record.save_state(self.run_dir, state)
+                in_start, go_start = threading.Event(), threading.Event()
+                self.start.side_effect = lambda *a, **kw: (in_start.set(), go_start.wait(15), real_start(*a, **kw))[2]
+                queued, admit, started, release = [self.sync / f"{backed_off}-{n}" for n in ("q", "a", "s", "r")]
+                self.piece.return_value = self._observed(
+                    f'echo $$ > {queued}; until test -e {admit}; do sleep .02; done; '
+                    f'printf "\\0%s\\n" "$tok"; echo "PASS  a (2s)" >&2; echo $$ > {started}; '
+                    f'until test -e {release}; do sleep .02; done')
+                want_idle = (1, "waiting") if backed_off else (1, "moving")
+                with ThreadPoolExecutor(1) as pool:
+                    job = pool.submit(self.run_chosen, ["a"], cpus=1, fake=self.fail)
+                    try:
+                        self.assertTrue(in_start.wait(15))
+                        setup = self._task()
+                        self.assertEqual((setup, activity.current(self.run_dir)), (want_idle, []))
+                        if not backed_off:
+                            self.assertIn("reviewing", setup.reason)
+                        go_start.set()
+                        self._until(lambda: queued.exists() and not job.done())
+                        before = self._task()
+                        self.assertEqual((before, activity.current(self.run_dir)), (want_idle, []))
+                        if not backed_off:
+                            self.assertIn("reviewing", before.reason)
+                        admit.touch()
+                        self._until(lambda: started.exists() and not job.done())
+                        during = self._until(self._lit)
+                        self.assertEqual(during, (1, "moving"))
+                        self.assertIsNotNone(during.since)
+                    finally:
+                        go_start.set(); admit.touch(); release.touch()
+                    self.assertTrue(job.result()[0], self.said)
+                self.assertEqual((self._task(), activity.current(self.run_dir)), (want_idle, []))
+        with closing(sqlite3.connect(history.path())) as db:
+            recorded = db.execute("SELECT selected_times FROM checks WHERE kind='chosen' AND place='acme'").fetchall()
+        self.assertTrue(recorded and all(row[0] is not None for row in recorded), recorded)
+
+    def test_overlapping_helper_groups_keep_siblings_lit_within_four_threads_and_slow_capacity(self):
+        self.machine(2)
+        self.seed_times({"a": 10, "b": 10})
+        state = {**self.state, "step": "reviewer",
+                 "transient_wait": {"pid": self.state["pid"], "since": time.time(), "until": time.time() + 300}}
+        record.save_state(self.run_dir, state)
+        got = {k: self.sync / f"got-{k}" for k in "ab"}
+        rel = {k: self.sync / f"rel-{k}" for k in "ab"}
+        self.piece.side_effect = lambda away, *_: self._observed(
+            f'printf "\\0%s\\n" "$tok"; touch {got[away.tests[0]]}; '
+            f'until test -e {rel[away.tests[0]]}; do sleep .02; done')
+        real_start, cap = threading.Thread.start, threading.active_count() + 5    # driver + 2 groups + 2 watchdogs
+        def bounded_start(thread):
+            if threading.active_count() >= cap:
+                raise RuntimeError("can't start new thread")
+            return real_start(thread)
+        with patch.object(threading.Thread, "start", bounded_start), ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.run_chosen, ["a", "b"], cpus=2, fake=self.fail)
+            try:
+                self._until(lambda: got["a"].exists() and got["b"].exists())
+                self._until(lambda: len(activity.current(self.run_dir)) == 2)
+                rel["a"].touch()
+                self._until(lambda: len(activity.current(self.run_dir)) == 1)
+                still = self._task()
+                self.assertEqual((still, "acme" in still.reason), ((1, "moving"), True))
+            finally:
+                rel["a"].touch(); rel["b"].touch()
+            self.assertTrue(job.result()[0], self.said)
+        self.assertEqual((self._task(), activity.current(self.run_dir)), ((1, "waiting"), []))
+
+        # A scheduler blocked in capacity checks never delays an admitted helper's publication.
+        self.machine(1)
+        self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        in_cap, go_cap = threading.Event(), threading.Event()
+        got_c, rel_c = self.sync / "got-c", self.sync / "rel-c"
+        self.piece.side_effect = None
+        self.piece.return_value = self._observed(
+            f'printf "\\0%s\\n" "$tok"; touch {got_c}; until test -e {rel_c}; do sleep .02; done')
+        self.finish.side_effect = lambda *_: self.lp.quick.promote() or {}
+        with patch.object(gate, "places", side_effect=lambda *_: (in_cap.set(), go_cap.wait(15), 0)[2]), \
+                ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.run_chosen, ["a", "b"], fake=lambda *a, **kw: (True, "local"))
+            try:
+                self.assertTrue(in_cap.wait(15))
+                self._until(got_c.exists)
+                self.assertEqual(self._until(self._lit), (1, "moving"))
+            finally:
+                rel_c.touch(); go_cap.set()
+            self.assertTrue(job.result()[0], self.said)
+        self.assertEqual(activity.current(self.run_dir), [])
+
+    def test_helper_display_ignores_dropped_late_asks_stale_slots_and_slow_failed_writes(self):
+        # A slot change before or during a late ask cannot light the new slot.
+        self.machine(places=0)
+        state = {**self.state, "step": "reviewer", "slot_started_at": 10.0,
+                 "transient_wait": {"pid": self.state["pid"], "since": time.time(), "until": time.time() + 300}}
+        record.save_state(self.run_dir, state)
+        self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        real_start = self.start.side_effect
+        self.start.side_effect = lambda *a, **kw: (
+            record.save_state(self.run_dir, {**state, "slot_started_at": 20.0}), real_start(*a, **kw))[1]
+        started, release = self.sync / "stale-s", self.sync / "stale-r"
+        self.piece.return_value = self._observed(
+            f'printf "\\0%s\\n" "$tok"; touch {started}; until test -e {release}; do sleep .02; done')
+        with patch.object(gate, "places", return_value=0), patch.object(gate, "GATE_POLL", 0.01), \
+                patch.object(roundloop, "CHOSEN_STOP_POLL", 0.02), ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.run_chosen, ["a"], cpus=1, fake=self.fail)
+            try:
+                self._until(started.exists)
+                self.assertEqual((self._task(), activity.current(self.run_dir)), ((1, "waiting"), []))
+            finally:
+                release.touch()
+            self.assertTrue(job.result()[0], self.said)
+
+        # A late answer dropped because the group already started locally never opens a report.
+        self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        record.save_state(self.run_dir, state)
+        ended, dropped = threading.Event(), threading.Event()
+        self.finish.side_effect = lambda *_: dropped.set() or {}
+        def late_start(*a, **kw):
+            self.lp.quick.promote()
+            ended.wait(15)
+            return real_start(*a, **kw)
+        with patch.object(helper, "start", side_effect=late_start), \
+                patch.object(activity, "progress") as opened, \
+                patch.object(gate, "GATE_POLL", 0.01), patch.object(roundloop, "CHOSEN_STOP_POLL", 0.02):
+            self.assertTrue(self.run_chosen(["a"], fits=False, fake=lambda *a, **kw: (True, "here"))[0])
+            ended.set()
+            self.assertTrue(dropped.wait(15))
+            opened.assert_not_called()
+
+        # A slow failed show() never times out an already-finished SSH client or hides stopping a hung one.
+        self.machine(1)
+        self.lp.quick = None
+        self.lp.done_when_limit = 0.4
+        done_file, pid_file = self.sync / "fast-done", self.sync / "hung-pid"
+        self.piece.return_value = self._observed(f'printf "\\0%s\\n" "$tok"; echo "PASS  a (2s)" >&2; touch {done_file}')
+        @contextmanager
+        def slow_fast(*_a, **_kw):
+            def show(**_fields):
+                self._until(done_file.exists)
+                time.sleep(0.6)
+                raise OSError("slow failed write")
+            yield show
+        with patch.object(activity, "progress", slow_fast), patch.object(roundloop, "CHOSEN_STOP_POLL", 0.05):
+            self.assertTrue(self.run_chosen(["a"], cpus=1, fake=self.fail)[0], self.said)
+
+        self.piece.return_value = self._observed(f'printf "\\0%s\\n" "$tok"; echo $$ > {pid_file}; exec sleep 30')
+        @contextmanager
+        def slow_hung(*_a, **_kw):
+            def show(**_fields):
+                self._until(lambda: pid_file.exists() and pid_file.read_text().strip())
+                pid = int(pid_file.read_text().strip())
+                self._until(lambda: not host.alive(pid))
+                raise OSError("slow failed write")
+            yield show
+        with patch.object(activity, "progress", slow_hung), patch.object(roundloop, "CHOSEN_STOP_POLL", 0.05):
+            self.assertEqual(self.run_chosen(["a"], cpus=1, fake=lambda *a, **kw: (True, "local")), (True, "local"))
+        self.assertTrue(any("stopped at its limit" in s for s in self.said), self.said)
+
+        # A stop marked during display setup prevents launching the helper command.
+        real_progress = activity.progress
+        def stop_during_setup(*a, **kw):
+            record.save_state(self.run_dir, {**state, "state": "stopped"})
+            return real_progress(*a, **kw)
+        with patch.object(activity, "progress", stop_during_setup), \
+                patch.object(worker, "limited") as launch, self.assertRaises(record.StopRequested):
+            self.run_chosen(["a"], cpus=1, fake=self.fail)
+        launch.assert_not_called()
+        self.assertEqual(activity.current(self.run_dir), [])
 
 
 if __name__ == "__main__":

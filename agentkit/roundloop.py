@@ -29,9 +29,9 @@ from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from fractions import Fraction
 from pathlib import Path
 
-from . import (beside_review, change_rules, config, gitcall, hand_in, handback, harness, history, notify,
-               prompts, record as run_record, round_tests, staffing, suite_times, task as taskfile,
-               transitions, turns, worker)
+from . import (beside_review, change_rules, check_activity, config, gitcall, hand_in, handback, harness,
+               history, notify, piece_activity, prompts, record as run_record, round_tests, staffing,
+               suite_times, task as taskfile, transitions, turns, worker)
 
 
 BLOCKED_SAME = ("the same checks fail the same way after a fix round: "
@@ -892,6 +892,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             raise run_record.StopRequested("review ended")
 
     stop_check()
+    snapshot = check_activity.worker_state(lp.run_dir)
     budget = max(0.0, deadline - clock())
     times = suite_times.handed(lp.wt)
     cost_path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
@@ -942,33 +943,42 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                 # A later ask that found spare places lets the scheduler recheck at its stop cadence.
                 if spare is not None and (getattr(piece, "places", None) or 0) > 1:
                     spare.set()
-                with path.open("wb") as out, history.check(group_checked, command, asked, alias) as ended:
-                    try:
-                        code, killed, named = piece(
-                            budget, ended, flaky=True, cwd=str(lp.wt),
-                            activity=path, output=out, silence=lp.turn_limit,
-                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-                    except OSError as exc:
-                        reasons[index] = f"{who} could not start it ({exc})"
-                        return
+                with ExitStack() as report:
+                    on_child, on_wait = report.enter_context(
+                        check_activity.worker_command(lp.run_dir, snapshot, alias))
                     stop_check()
-                    if code == helper.FULL:    # its room went before anything of it ran
-                        ran_there.discard(index)
-                        measure[index] = False
-                    if not killed:
-                        ran, failed, absent, flaky = named.values()
-                        if not code and set(group) <= set(ran or ()) and failed == absent == flaky == []:
-                            if measure[index] and suite_times.selected_ran(group, ran):
-                                costs = suite_times.selected(path, group)
-                                stop_check()
-                                if costs is not None:
-                                    ended["selected"] = costs
-                            ended["exit"] = 0
-                            return True, f"$ {command}\n[exit 0]\nOn {who}"
-                        ended["exit"] = code or 1
-                    why = ("stopped at its limit" if killed else helper.failure(code) if code else
-                           "did not report every test cleanly")
-                    reasons[index] = f"{who} {why}"
+                    with history.check(group_checked, command, asked, alias) as ended:
+                        try:
+                            path.unlink(missing_ok=True)
+                            with path.open("ab", buffering=0) as out:
+                                code, killed, named = piece(
+                                    budget, ended, flaky=True, cwd=str(lp.wt),
+                                    activity=path, output=piece_activity.chosen_output(out),
+                                    silence=lp.turn_limit, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, on_child=on_child, on_wait=on_wait)
+                        except OSError as exc:
+                            reasons[index] = f"{who} could not start it ({exc})"
+                            return
+                        finally:
+                            report.close()
+                        stop_check()
+                        if code == helper.FULL:    # its room went before anything of it ran
+                            ran_there.discard(index)
+                            measure[index] = False
+                        if not killed:
+                            ran, failed, absent, flaky = named.values()
+                            if not code and set(group) <= set(ran or ()) and failed == absent == flaky == []:
+                                if measure[index] and suite_times.selected_ran(group, ran):
+                                    costs = suite_times.selected(path, group)
+                                    stop_check()
+                                    if costs is not None:
+                                        ended["selected"] = costs
+                                ended["exit"] = 0
+                                return True, f"$ {command}\n[exit 0]\nOn {who}"
+                            ended["exit"] = code or 1
+                        why = ("stopped at its limit" if killed else helper.failure(code) if code else
+                               "did not report every test cleanly")
+                        reasons[index] = f"{who} {why}"
 
         def run_group(index, ask=None, spare=None):
             gitcall.integration.set(checkout)
