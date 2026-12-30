@@ -1477,6 +1477,19 @@ def _retry_wait(wait):
 def _slot_wait(state):
     kind = state.get("slot_wait_kind")
     if kind == "paused":
+        # Play clears a stale pause receipt before the next gate poll without running a census or priority check.
+        if (state.get("state") == "queued" and state.get("slot_waiting") is True
+                and not transitions.slot_started(state)
+                and (name := transitions.launched_name(state))):
+            from . import gate
+            try:
+                sessions, _, paused = gate._slot_sessions([state])
+                if paused.get(sessions.get(name)) is False:
+                    return "waiting for a slot", None
+            except (record.StopRequested, gitcall.Stopped):
+                raise
+            except Exception:
+                pass
         return "paused", None     # each poll sets queued_at to now until play
     if kind == "setup":
         return "waiting for setup", None
