@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config
+from agentkit import config, pair_clock
 from agentkit.role_choices import FIELD, marked
 
 PAIR = {"one": ["high", "xhigh"]}
@@ -206,6 +206,40 @@ class DirectSessionWrites(DirectSessionEfforts):
                 self.seat.write_text(json.dumps(dict(self.marks, role_choices=table)))
                 with self.subTest(table=table):
                     self.refused(config.load_session, self.cfg, "fix-api")
+
+    def test_only_real_plays_stamp_the_seat_even_at_the_same_wall_time(self):
+        config.save(self.cfg)
+        self.save_seat()
+        with patch.object(config, "_write_json", side_effect=AssertionError):
+            self.assertIsNone(config.seat_played(config.set_seat_paused("fix-api", False)))
+        for since in (30, 40):
+            stamp = pair_clock.Stamp(9900, since, "acme-boot")
+            with patch.object(pair_clock, "now", return_value=stamp) as clock:
+                config.set_seat_paused("fix-api", True)
+                self.assertNotIn("seat_played", json.loads(self.seat.read_text()))
+                config.set_seat_paused("fix-api", False)
+                saved = json.loads(self.seat.read_text())
+                self.assertEqual(saved["seat_played"], stamp.line())
+                self.assertEqual(config.seat_played(saved), stamp)
+                with patch.object(config, "_write_json", side_effect=AssertionError):
+                    config.set_seat_paused("fix-api", False)
+                clock.assert_called_once_with()
+
+        self.save_seat(seat_paused=True, seat_played=stamp.line())
+        with patch.object(pair_clock, "now", side_effect=OSError):
+            config.set_seat_paused("fix-api", False)
+        saved = json.loads(self.seat.read_text())
+        self.assertFalse(config.seat_paused(saved))
+        self.assertEqual(config.seat_paused_at(saved), 10000)
+        self.assertNotIn("seat_played", saved)
+
+    def test_play_stamp_must_match_an_unpaused_seat(self):
+        seat = dict(seat_paused_at=1, seat_played="1 20 acme-boot")
+        self.assertIsNone(config.seat_played(dict(seat, seat_paused=True)))
+        for wall in (None, True, 2, 10 ** 400):
+            self.assertIsNone(config.seat_played(dict(seat, seat_paused_at=wall)))
+        for line in (None, 1, [], {}, "1 20 ", "1 inf boot", "1 -1 boot"):
+            self.assertIsNone(config.seat_played(dict(seat, seat_played=line)))
 
     def test_boolean_repairs_persist_over_numeric_marks(self):
         config.save(self.cfg)
