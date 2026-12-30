@@ -174,13 +174,13 @@ def _revision(cwd, commit, env):
     return (target, branch, default), ""
 
 
-def _recipe(cwd, repo, ref=None, *, resolved=False):
+def _recipe(cwd, repo, ref=None, *, resolved=False, env=None):
     """(image, {name in the parcel: (mode, bytes)}) the suite's pieces run in, or None: the
     repository has no recipe. The recipe, `image/Containerfile`, is the file `suite_image:` names,
     else RECIPE; its build's context, under `context/`, each file it copies, as `ref` has them.
     Tagged by their hash, so a changed recipe or copied file builds anew and the image it
     replaces goes. ValueError: ak cannot read the recipe or send what it copies."""
-    env = gitcall.base_env(cwd)
+    env = gitcall.base_env(cwd) if env is None else env.copy()
 
     def git(*args, decode=None):
         try:
@@ -392,7 +392,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     target, branch, default = revision
     repo = gitcall.repository_id(cwd, env=env)
     try:
-        image, recipe = _recipe(cwd, repo, target, resolved=True) or (None, None)
+        image, recipe = _recipe(cwd, repo, target, resolved=True, env=env) or (None, None)
     except ValueError as exc:
         log(f"WARN the suite helper cannot build suite_image: {exc}; the suite runs here")
         return None, f"the suite helper cannot build suite_image: {exc}"
@@ -553,8 +553,11 @@ def places(piece_cpus, piece_mem_mb, cwd):
     recipe, as `start` then sends nothing."""
     try:
         aliases = _takers("tests")
-        repo = gitcall.repository_id(cwd, env=gitcall.base_env(cwd))
-        if not aliases or not _recipe(cwd, repo):
+        if not aliases:
+            return 0
+        env = gitcall.base_env(cwd)
+        repo = gitcall.repository_id(cwd, env=env)
+        if not _recipe(cwd, repo, env=env):
             return 0
     except (config.Error, ValueError):
         return 0
