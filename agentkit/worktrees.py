@@ -357,32 +357,50 @@ def run_repo_cleanup(wt, run_dir, ended=lambda: None):
     `ended` is called between the line's end and that look, for a lock the line must not
     meet: waiting for it after the look would leave time for another checkout to come.
     """
+    from . import run
     wt, run_dir = Path(wt), Path(run_dir)
-    try:
-        cmd = gitcall.declared(wt, "cleanup")
-        if not cmd or not wt.is_dir():
-            return
-    except (OSError, ValueError):
+    if not wt.is_dir():
         return
     log_path = run_dir / "cleanup.log"
-    if os.path.lexists(log_path):
+    try:
+        log_path.lstat()
+        return
+    except FileNotFoundError:
+        pass
+    cmd = gitcall.declared(wt, "cleanup", strict=True)
+    if not cmd:
         return
     with ExitStack() as held:
-        # Hold the checkout identity before reading `run.json`, so a switch or replacement
-        # during that read still fails the final confirmation.
+        # Hold the checkout identity before reading `run.json` and the project's `.env`,
+        # so a switch or replacement during those reads still fails the final confirmation.
         before = _checkout(wt, held)
-        # Read the run record before claiming `cleanup.log`, so a read failure refuses
-        # removal instead of running the cleanup line with defaults or spending its mark.
+        # Read the run record and project env before claiming `cleanup.log`, so a read failure
+        # refuses removal instead of running the cleanup line with defaults or spending its mark.
         state = run_record.read_state(run_dir)
         if not isinstance(state, dict):
             raise run_record.Unreadable("run.json cannot be read")
-        if not run_record.text(state, "repo"):
+        repo = run_record.text(state, "repo")
+        if not repo:
             raise ValueError("run.json has no repo")
+        env = os.environ.copy()
+        # Let each git find its checkout, including a git -C elsewhere.
+        for key in gitcall.project_env(wt):
+            env.pop(key, None)
+        env_error = None
+        try:
+            env.update(run._run_repo_env(repo) if state.get("review_pr")
+                       else config.repo_env(repo))
+        except config.Error as exc:
+            if isinstance(exc.__cause__, OSError):
+                raise exc.__cause__
+            env_error = exc
+        except UnicodeDecodeError as exc:
+            env_error = exc
         try:
             fh = log_path.open("x")
         except FileExistsError:
             return False                # another removal claimed it meanwhile
-        _run_cleanup_line(wt, run_dir, cmd, fh, state)
+        _run_cleanup_line(wt, run_dir, cmd, fh, env, env_error)
         ended()
         after = _checkout(wt, held)
         return after == () or (before is not None and before == after)
@@ -394,7 +412,7 @@ def _line_mark(wt):
     return str(wt)
 
 
-def _run_cleanup_line(wt, run_dir, cmd, fh, state):
+def _run_cleanup_line(wt, run_dir, cmd, fh, env, env_error=None):
     from . import run
     mark, until = _line_mark(wt), time.monotonic() + CLEANUP_LIMIT
     try:
@@ -402,14 +420,8 @@ def _run_cleanup_line(wt, run_dir, cmd, fh, state):
             fh.write(f"$ {cmd}\n")
             fh.flush()
             try:
-                repo = run_record.text(state, "repo")
-                env = os.environ.copy()
-                # Let each git find its checkout, including a git -C elsewhere.
-                for key in gitcall.project_env(wt):
-                    env.pop(key, None)
-                if repo:
-                    env.update(run._run_repo_env(repo) if state.get("review_pr")
-                               else config.repo_env(repo))
+                if env_error is not None:
+                    raise env_error
                 env[worker.RUN_MARKER] = mark
                 proc = subprocess.run(["bash", "-c", cmd], cwd=str(wt), stdout=fh,
                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,

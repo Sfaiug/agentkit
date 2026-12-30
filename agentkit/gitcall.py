@@ -2366,12 +2366,23 @@ def _patch_name(header, mark, prefix):
     return name[len(prefix):] if name.startswith(prefix) else None
 
 
-def declared(wt, key):
+def declared(wt, key, *, strict=False):
     """`key`'s declared value (`front_value`) in the checkout's AGENTS.md."""
+    path = Path(wt) / "AGENTS.md"
     try:
-        text = (Path(wt) / "AGENTS.md").read_text(errors="replace")
-    except OSError:
-        return None
+        text = path.read_text(errors="replace")
+    except OSError as exc:
+        if not strict:
+            return None
+        try:
+            mode = path.lstat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+                return None
+            raise
+        if isinstance(exc, IsADirectoryError) and stat.S_ISDIR(mode):
+            return None
+        raise
     return front_value(text, key)
 
 

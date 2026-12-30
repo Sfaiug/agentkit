@@ -627,6 +627,150 @@ class CleanupExclusive(unittest.TestCase):
         self.assertGreater(os.fstat(opened[0].fileno()).st_nlink, 0)
         self.assertEqual(draft.read_text(), "unsaved edit")
 
+    def test_transient_agents_or_env_read_fault_preserves_project_cleanup_once(self):
+        env_file = config.ENV / "acme.env"
+        env_file.write_text("RESOURCE=acme-job\n")
+        read = Path.read_text
+        for pr in (False, True):
+            for name in ("AGENTS.md", "acme.env"):
+                with self.subTest(pr=pr, file=name):
+                    run_id = f"20261219-0900-io-{int(pr)}-{name.replace('.', '-')}"
+                    wt, run_dir = config.WT / run_id, config.RUNS / run_id
+                    self.git("worktree", "add", "-q", str(wt), "-b", f"ak/{run_id}")
+                    run_dir.mkdir()
+                    state = {**self.state, "run_id": run_id, "worktree": str(wt),
+                             "branch": f"ak/{run_id}"}
+                    if pr:
+                        state["review_pr"] = "https://github.com/acme/widget/pull/7"
+                    (run_dir / "run.json").write_text(json.dumps(state))
+                    releases = self.root / f"releases-{run_id}"
+                    (self.root / "during").write_text(
+                        f'echo "${{RESOURCE:-wrong-job}}" >> "{releases}"\n')
+                    target, failures, told = (wt / name if name == "AGENTS.md" else env_file), [], []
+
+                    def io_error(path, *args, **kw):
+                        if path == target and not failures:
+                            failures.append(path.name)
+                            raise OSError(5, "Input/output error")
+                        return read(path, *args, **kw)
+
+                    with (patch.object(worktrees.worker, "kill_marked"),
+                          patch.object(gc, "unremovable", return_value=True)):
+                        with patch.object(Path, "read_text", io_error):
+                            self.assertIsNone(gc.drop_tree(state, wt, told.append))
+                        self.assertEqual(failures, [name])
+                        self.assertTrue(wt.exists())
+                        self.assertFalse(releases.exists())
+                        self.assertFalse((run_dir / "cleanup.log").exists())
+                        self.assertTrue(worktrees.drop_checkout(state, told.append))
+                    self.assertFalse(wt.exists())
+                    self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
+
+    def test_dangling_linked_env_or_agents_preserves_cleanup_until_restored(self):
+        for kind in ("acme.env", "AGENTS.md"):
+            with self.subTest(kind=kind):
+                run_id = f"20261219-0900-link-{kind.replace('.', '-')}"
+                wt, run_dir = config.WT / run_id, config.RUNS / run_id
+                self.git("worktree", "add", "-q", str(wt), "-b", f"ak/{run_id}")
+                run_dir.mkdir()
+                state = {**self.state, "run_id": run_id, "worktree": str(wt),
+                         "branch": f"ak/{run_id}"}
+                (run_dir / "run.json").write_text(json.dumps(state))
+                releases = self.root / f"releases-{run_id}"
+                (self.root / "during").write_text(
+                    f'echo "${{RESOURCE:-wrong-job}}" >> "{releases}"\n')
+                env_file = config.ENV / "acme.env"
+                env_file.unlink(missing_ok=True)
+                if kind == "acme.env":
+                    target = self.root / f"target-{run_id}"
+                    target.write_text("RESOURCE=acme-job\n")
+                    env_file.symlink_to(target)
+                else:
+                    env_file.write_text("RESOURCE=acme-job\n")
+                    target = self.root / f"target-{run_id}"
+                    target.write_text((wt / "AGENTS.md").read_text())
+                    (wt / "AGENTS.md").unlink()
+                    (wt / "AGENTS.md").symlink_to(target)
+                moved = target.rename(self.root / f"offline-{run_id}")
+                told = []
+                with (patch.object(worktrees.worker, "kill_marked"),
+                      patch.object(gc, "unremovable", return_value=True)):
+                    self.assertIsNone(gc.drop_tree(state, wt, told.append))
+                    self.assertTrue(wt.exists())
+                    self.assertFalse(releases.exists())
+                    self.assertFalse((run_dir / "cleanup.log").exists())
+                    moved.rename(target)
+                    self.assertTrue(worktrees.drop_checkout(state, told.append))
+                self.assertFalse(wt.exists())
+                self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
+
+    def test_transient_rotation_or_linked_declaration_fault_preserves_cleanup(self):
+        real_open = Path.open
+        for kind in ("acme.env", "AGENTS.md", "env-dir", "parent-is-file", "target-is-dir"):
+            with self.subTest(kind=kind):
+                run_id = f"20261219-0900-rot-{kind.replace('.', '-')}"
+                wt, run_dir = config.WT / run_id, config.RUNS / run_id
+                self.git("worktree", "add", "-q", str(wt), "-b", f"ak/{run_id}")
+                run_dir.mkdir()
+                state = {**self.state, "run_id": run_id, "worktree": str(wt),
+                         "branch": f"ak/{run_id}"}
+                (run_dir / "run.json").write_text(json.dumps(state))
+                releases = self.root / f"releases-{run_id}"
+                (self.root / "during").write_text(
+                    f'echo "${{RESOURCE:-wrong-job}}" >> "{releases}"\n')
+                env_dir = self.root / f"env-{run_id}"
+                env_dir.mkdir()
+                env_file = env_dir / "acme.env"
+                env_file.write_text("RESOURCE=acme-job\n")
+                told = []
+                with (patch.object(config, "ENV", env_dir),
+                      patch.object(worktrees.worker, "kill_marked"),
+                      patch.object(gc, "unremovable", return_value=True)):
+                    if kind in ("acme.env", "AGENTS.md", "env-dir"):
+                        target = wt / "AGENTS.md" if kind == "AGENTS.md" else env_file
+                        if kind == "env-dir":
+                            backing = env_dir.rename(self.root / f"settings-{run_id}")
+                            env_dir.symlink_to(backing)
+                        else:
+                            backing = target
+                        outages = []
+
+                        def rotating(path, *args, **kw):
+                            if path != target or outages:
+                                return real_open(path, *args, **kw)
+                            saved = backing.rename(self.root / f"backup-{run_id}")
+                            try:
+                                return real_open(path, *args, **kw)
+                            except FileNotFoundError:
+                                outages.append(kind)
+                                raise
+                            finally:
+                                saved.rename(backing)
+
+                        with patch.object(Path, "open", rotating):
+                            self.assertIsNone(gc.drop_tree(state, wt, told.append))
+                        self.assertEqual(outages, [kind])
+                    else:
+                        folder = self.root / f"shared-{run_id}"
+                        folder.mkdir()
+                        declaration = wt / "AGENTS.md"
+                        target = declaration.rename(folder / "rules")
+                        declaration.symlink_to(target)
+                        broken = folder if kind == "parent-is-file" else target
+                        saved = broken.rename(self.root / f"backup-{run_id}")
+                        broken.touch() if broken == folder else broken.mkdir()
+                        try:
+                            self.assertIsNone(gc.drop_tree(state, wt, told.append))
+                        finally:
+                            broken.unlink() if broken == folder else broken.rmdir()
+                            saved.rename(broken)
+                    self.assertTrue(wt.exists())
+                    self.assertFalse(releases.exists())
+                    self.assertFalse((run_dir / "cleanup.log").exists())
+                    self.assertTrue(worktrees.drop_checkout(state, told.append))
+                self.assertFalse(wt.exists())
+                self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
