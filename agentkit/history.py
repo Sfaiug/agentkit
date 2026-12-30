@@ -2975,25 +2975,70 @@ def peaks_so_far(run_ids):
         return {}
 
 
-def event_paths(run_dir):
-    """Kept worker event files in reporting order."""
-    paths = []
-    for path in Path(run_dir).glob("round-*/*/events.jsonl"):
+def event_paths(run_dir, *, archive_group=None):
+    """Logical worker event paths, including archives when given a retry grouping."""
+    rounds = {}
+    for out in Path(run_dir).glob("round-*/*"):
+        path = out / "events.jsonl"
         try:
-            # Rounds are numeric; file times order retries and handovers within a round.
-            order = (int(path.parent.parent.name.removeprefix("round-")),
-                     path.stat().st_mtime_ns, str(path))
-            paths.append((order, path))
+            number = int(out.parent.name.removeprefix("round-"))
+            plain, packed = rounds.setdefault(number, ([], []))
+            try:
+                plain.append((path.stat().st_mtime_ns, str(path), path))
+            except FileNotFoundError:
+                if archive_group and (out / "events.jsonl.gz").is_file():
+                    packed.append((_worker_stamp(out), str(path), path))
         except (OSError, ValueError):
             continue
-    return [path for _, path in sorted(paths)]
+
+    paths = []
+    for number in sorted(rounds):
+        plain, packed = rounds[number]
+        if not plain or not packed:
+            paths.extend(path for _, _, path in sorted(plain or packed))
+            continue
+        # A box exit can tie the next retry's last event. Compare exits only within
+        # a group so an unrelated late report cannot move an archive ahead of it.
+        pending = {}
+        for item in sorted(packed, reverse=True):
+            pending.setdefault(archive_group(item[2]), []).append(item)
+        for at, name, path in sorted(plain):
+            if waiting := pending.get(archive_group(path)):
+                end = _worker_stamp(path.parent, at)
+                while waiting and waiting[-1][:2] < (end, name):
+                    paths.append(waiting.pop()[2])
+            paths.append(path)
+        paths.extend(path for _, _, path in sorted(item for group in pending.values() for item in group))
+    return paths
+
+
+def _worker_stamp(out, event=None):
+    # Compression stamps both the archive and its directory. The box report survives
+    # from exit, or failing that the harness receipt from launch.
+    from . import box
+    with contextlib.suppress(OSError):
+        report = (out / box.PROCESSES).stat()
+        if report.st_size:
+            return report.st_mtime_ns
+    if event is not None:
+        return event
+    with contextlib.suppress(OSError):
+        return (out / "harness").stat().st_mtime_ns
+    return 0
 
 
 def event_tokens(path):
+    """The reported count, or None if absent or unreadable."""
+    with contextlib.suppress(*closed_stream.STREAM_ERRORS):
+        return read_event_tokens(path)
+
+
+def read_event_tokens(path, *, observe=None):
     """Prefer the harness's final usage over the messages it already includes.
 
     Without it each message counts once, at its last usage: a stream may carry one message as
-    an event per content block, each repeating that message's id and usage.
+    an event per content block, each repeating that message's id and usage. Let read errors
+    propagate so callers can discard everything `observe` saw before a bad gzip footer.
     """
     from .harness import zero_is_placeholder
 
@@ -3045,23 +3090,22 @@ def event_tokens(path):
                     stack.append((child, cumulative, message_id))
 
     final, messages = None, {}
-    try:
-        with closed_stream.open_text(
-                path, archived=os.path.basename(os.fspath(path)) == "events.jsonl") as source:
-            for index, line in enumerate(source):
-                try:
-                    event = json.loads(line)
-                except (ValueError, TypeError, RecursionError):
+    with closed_stream.open_text(
+            path, archived=os.path.basename(os.fspath(path)) == "events.jsonl") as source:
+        for index, line in enumerate(source):
+            try:
+                event = json.loads(line)
+            except (ValueError, TypeError, RecursionError):
+                continue
+            if observe is not None and isinstance(event, dict):
+                observe(event)
+            for value, cumulative, message_id in usages(event):
+                if value == 0 and zero_is_placeholder(event):
                     continue
-                for value, cumulative, message_id in usages(event):
-                    if value == 0 and zero_is_placeholder(event):
-                        continue
-                    if cumulative:
-                        final = value
-                    else:
-                        messages[message_id if isinstance(message_id, str) else index] = value
-    except closed_stream.STREAM_ERRORS:
-        return None
+                if cumulative:
+                    final = value
+                else:
+                    messages[message_id if isinstance(message_id, str) else index] = value
     return int(final) if final is not None else int(sum(messages.values())) if messages else None
 
 

@@ -1,16 +1,18 @@
 """Reopening a Codex thread can move its last turn to another rollout."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
+import gzip
 import json
 import os
 from pathlib import Path
+import sqlite3
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from test_seat_error_record import completed
-from agentkit import box, config, done_check, harness, history
+from agentkit import box, config, done_check, harness, history, retention
 from agentkit.harness import codex
 
 KEYS = ("input_tokens", "cached_input_tokens", "output_tokens")
@@ -157,14 +159,15 @@ class ContinuedRollout(Sandbox):
 
 class RefusedTurn(Sandbox):
     """A turn without a `turn.completed` counts only its own growth of its thread's rollout."""
-    def turn(self, folder, at, done=None):
+    def turn(self, folder, at, done=None, *, thread="t"):
         out = self.root / folder
         out.mkdir(parents=True)
         (out / "model").write_text("astra")
-        ended = [{"type": "turn.completed", "usage": dict(zip(KEYS, done))}] if done else [
+        usage = dict(zip(KEYS, done)) if isinstance(done, tuple) else done
+        ended = [{"type": "turn.completed", "usage": usage}] if done else [
             {"type": "error", "message": "flagged"}, {"type": "turn.failed"}]
         (out / "events.jsonl").write_text("".join(
-            json.dumps(event) + "\n" for event in [{"type": "thread.started", "thread_id": "t"},
+            json.dumps(event) + "\n" for event in [{"type": "thread.started", "thread_id": thread},
                                                     *ended]))
         os.utime(out / "events.jsonl", (at, at))
         return out
@@ -200,6 +203,19 @@ class RefusedTurn(Sandbox):
         self.assertEqual((codex.turn_usage(refused[0]), codex.turn_usage(later)[2]),
                          (None, {"astra": (1100, 0, 500, 160)}))
 
+    def test_ordering_a_mixed_round_leaves_later_rollouts_until_collection(self):
+        first, refused, later, rollout = self.thread("acme")
+        other = self.turn("acme/round-1/reviewer", T + 1400, (100, 0, 10), thread="other")
+        path = other / "events.jsonl"
+        self.assertTrue(retention.compress(path, retention.fingerprint(path)))
+        away = rollout.rename(rollout.with_suffix(".away"))
+        history.start_run("acme")
+        history.add_turn_tokens("acme", "executor", [first], harness="codex")
+        away.rename(rollout)
+        history.add_turn_tokens("acme", "executor", refused, harness="codex")
+        self.assertEqual(history.get("acme")["executor_tokens"], 2200)
+        self.assertEqual([codex.tokens(out) for out in (*refused, later)], [880, 220, 660])
+
     def test_one_counted_with_its_thread_s_next_turn_is_not_counted_again(self):
         # A missing completed turn still needs counting even if the refused ones were included.
         for run, before in (("fix-api", 2860), ("missing-first", 1760), ("new", 1760), ("old", 2860)):
@@ -213,6 +229,115 @@ class RefusedTurn(Sandbox):
             self.assertEqual(history.get(run)["executor_tokens"], before)
             history.add_turn_tokens(run, "executor", (first, *refused, later), harness="codex")
             self.assertEqual(history.get(run)["executor_tokens"], 2860)
+
+    def test_plain_report_without_a_thread_uses_the_generic_counter(self):
+        out = self.turn("acme/round-1/executor", T)
+        tool = '{"type":"tool","arguments":' + "[" * 10000 + "0" + "]" * 10000 + "}\n"
+        (out / "events.jsonl").write_text(tool + '{"type":"result","usage":{"total_tokens":37}}\n')
+        with patch.object(harness, "last_entry", side_effect=AssertionError("searched for a Codex turn")):
+            self.assertEqual(codex.tokens(out), 37)
+        self.assertIsNone(codex.turn_usage(out))
+
+    def test_another_threads_late_box_report_cannot_move_an_archived_retry(self):
+        other = self.turn("acme/round-1/executor", T, (100, 0, 10), thread="other")
+        first = self.turn("acme/round-1/reviewer", T + 100, (1000, 400, 100))
+        retry = self.turn("acme/round-1/reviewer-retry1", T + 200, (2600, 900, 260))
+        for out, at in ((other, T + 301), (first, T + 101), (retry, T + 201)):
+            report = out / box.PROCESSES
+            report.write_text("{}")
+            os.utime(report, (at, at))
+        path = retry / "events.jsonl"
+        self.assertTrue(retention.compress(path, retention.fingerprint(path)))
+        self.assertEqual([codex.tokens(out) for out in (first, retry)], [1100, 1760])
+        self.assertEqual(codex.turn_usage(retry)[2], {"astra": (1100, 0, 500, 160)})
+
+    def test_compression_preserves_growth_across_retries_and_numeric_rounds(self):
+        first = self.turn("acme/round-2/executor", T, (1000, 400, 100))
+        retry = self.turn("acme/round-2/executor-retry1", T + 1, (2600, 900, 260))
+        later = self.turn("acme/round-10/executor", T - 100, (3000, 1000, 300))
+        # The first box exit ties the retry's last event, but precedes its box exit.
+        for out, at in ((first, T + 1), (retry, T + 2)):
+            report = out / box.PROCESSES
+            report.write_text("{}")
+            os.utime(report, (at, at))
+        turns = first, retry, later
+
+        def check():
+            self.assertEqual([codex.tokens(out) for out in turns], [1100, 1760, 440])
+            self.assertEqual([codex.turn_usage(out)[2] for out in turns], [
+                {"astra": (600, 0, 400, 100)}, {"astra": (1100, 0, 500, 160)},
+                {"astra": (300, 0, 100, 40)}])
+
+        check()
+        for out, at in ((first, T + 500), (retry, T + 400), (later, T + 300)):
+            path = out / "events.jsonl"
+            self.assertTrue(retention.compress(path, retention.fingerprint(path)))
+            os.utime(out / "events.jsonl.gz", (at, at))
+            check()
+        history.start_run("acme")
+        history.add_turn_tokens("acme", "executor", turns, harness="codex")
+        self.assertEqual(history.get("acme")["executor_tokens"], 3300)
+        self.assertFalse(any((out / "events.jsonl").exists() for out in turns))
+
+    def test_an_archived_predecessor_cannot_reduce_a_plain_only_migration_prefix(self):
+        first = self.turn(config.RUNS / "acme/round-1/executor", T, (1000, 400, 100))
+        self.turn(config.RUNS / "acme/round-2/executor", T + 200, (2600, 900, 260))
+        path = first / "events.jsonl"
+        self.assertTrue(retention.compress(path, retention.fingerprint(path)))
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(history.SCHEMA)
+            db.execute("PRAGMA user_version=1")
+            db.execute("INSERT INTO runs (run_id, executor_tokens) VALUES ('acme', 2860)")
+        self.assertEqual(history.get("acme")["executor_tokens"], 2860)
+
+    def test_cleanup_can_finish_between_reading_the_thread_and_its_completion(self):
+        first = self.turn("acme/round-1/executor", T, (1000, 400, 100))
+        second = self.turn("acme/round-2/executor", T + 200, (2600, 900, 260))
+        path = first / "events.jsonl"
+        (first / "events.jsonl.gz").write_bytes(gzip.compress(path.read_bytes()))
+        original = open
+
+        def finish(name, *args, **kwargs):
+            stream = original(name, *args, **kwargs)
+            if name == path and path.exists():
+                self.assertTrue(retention.compress(path, retention.fingerprint(path)))
+            return stream
+
+        history.start_run("acme")
+        history.add_turn_tokens("acme", "executor", [first], harness="codex")
+        with patch("builtins.open", finish):
+            history.add_turn_tokens("acme", "executor", [second], harness="codex")
+        self.assertFalse(path.exists())
+        self.assertEqual(history.get("acme")["executor_tokens"], 2860)
+
+    def test_cache_counts_survive_even_without_a_generic_token_total(self):
+        out = self.turn("acme/round-1/executor", T, {"cached_input_tokens": 400,
+                                                    "cache_write_input_tokens": 20})
+        path = out / "events.jsonl"
+        expected = codex.turn_usage(out)
+        self.assertEqual(expected[2], {"astra": (0, 20, 400, 0)})
+        self.assertTrue(retention.compress(path, retention.fingerprint(path)))
+        self.assertIsNone(codex.tokens(out))
+        self.assertEqual(codex.turn_usage(out), expected)
+        history.start_run("acme")
+        history.add_turn_tokens("acme", "executor", [out], harness="codex")
+        self.assertEqual(history.get("acme")["executor_tokens"], 420)
+
+    def test_plain_file_wins_and_a_broken_archive_contributes_no_prefix(self):
+        first = self.turn("acme/round-1/executor", T, (1000, 400, 100))
+        second = self.turn("acme/round-2/executor", T + 200, (2600, 900, 260))
+        path = first / "events.jsonl"
+        archive = first / "events.jsonl.gz"
+        archive.write_bytes(gzip.compress((second / "events.jsonl").read_bytes()))
+        self.assertEqual(list(codex.token_counts(self.root / "acme", archived=True)), [
+            (path, 1100, 1100), (second / "events.jsonl", 2860, 1760)])
+        packed = gzip.compress(path.read_bytes() + b'{}\n' * 5000)
+        path.unlink()
+        archive.write_bytes(packed[:-1])
+        self.assertIsNone(codex.tokens(first))
+        self.assertIsNone(codex.turn_usage(first))
+        self.assertEqual(codex.tokens(second), 2860)
+        self.assertEqual(codex.turn_usage(second)[2], {"astra": (1700, 0, 900, 260)})
 
 
 if __name__ == "__main__":

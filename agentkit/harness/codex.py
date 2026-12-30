@@ -32,7 +32,7 @@ import tomllib
 from typing import NamedTuple
 import uuid
 
-from .. import config, host, waiter
+from .. import closed_stream, config, host, waiter
 from ..parsed import _stamp
 
 RECEIPT_ENV = "AGENTKIT_CODEX_RECEIPT"
@@ -74,26 +74,52 @@ BEGIN = "# --- agentkit browser bridge: managed by `ak browser mcp-register` ---
 END = "# --- end agentkit browser bridge ---"
 
 
-def token_counts(run_dir):
-    """Kept Codex turns as (events file, thread total, turn spend), in reporting order."""
-    for path, total, earlier in _thread_turns(run_dir):
-        yield path, total, max(0, total - (earlier[1] if earlier else 0))
+class _Turn(NamedTuple):
+    path: Path
+    total: int | None
+    counts: tuple
+    completed: bool
 
 
-def _thread_turns(run_dir):
-    """Kept Codex turns that name their thread and whose total reads, in reporting order, as
-    (events file, thread total, the same thread's latest earlier such turn's (events file,
-    total) or None): Codex totals the thread, so a turn's own share is what grew since."""
+def token_counts(run_dir, *, archived=False):
+    """The history recount compares plain prefixes. Only worker replay includes archives."""
+    for turn, earlier in _thread_turns(run_dir, archived=archived):
+        yield turn.path, turn.total, max(0, turn.total - (earlier.total if earlier else 0))
+
+
+def _thread_turns(run_dir, *, archived=True):
+    """Each counted turn and its thread's latest earlier one, in reporting order."""
     from .. import history
 
+    # Ordering needs only the header. Looking up a later plain turn's rollout now
+    # could cache a miss before it comes home. Archives must be read to the end.
+    @functools.cache
+    def header(path):
+        if path.is_file():
+            thread = _thread_of(path)
+            if thread or path.is_file():
+                return thread, None
+        if archived:
+            return _archived_turn(path)
+        return None, None
+
+    def group(path):
+        return header(path)[0]
+
     latest = {}
-    for path in history.event_paths(run_dir):
-        if not (thread := _thread_of(path)):
+    for path in history.event_paths(run_dir, archive_group=group if archived else None):
+        thread, turn = header(path)
+        if not thread:
             continue
-        total, _ = _thread_usage(path)
-        if total is not None:
-            yield path, total, latest.get(thread)
-            latest[thread] = path, total
+        turn = turn or _thread_usage(path, archived=archived)
+        if turn and turn.total is not None:
+            yield turn, latest.get(thread)
+            latest[thread] = turn
+
+
+def _thread_id(event):
+    thread = event.get("thread_id")
+    return thread if isinstance(thread, str) and thread else None
 
 
 def _thread_of(path):
@@ -102,30 +128,51 @@ def _thread_of(path):
     with contextlib.suppress(OSError):
         for event in entries(path, (b'"thread.started"',)):
             if event.get("type") == "thread.started":
-                thread = event.get("thread_id")
-                return thread if isinstance(thread, str) and thread else None
+                return _thread_id(event)
+
+
+def _archived_turn(path):
+    """Collect both ends while counting, accepting neither until the gzip footer checks out."""
+    from .. import history
+    started = done = None
+
+    def observe(event):
+        nonlocal started, done
+        if started is None and event.get("type") == "thread.started":
+            started = event
+        if event.get("type") == "turn.completed":
+            done = event
+
+    with contextlib.suppress(*closed_stream.STREAM_ERRORS):
+        total = history.read_event_tokens(path, observe=observe)
+        if started and done and (thread := _thread_id(started)):
+            return thread, _Turn(path, total, _by_type(_running(done.get("usage"))), True)
+    return None, None
 
 
 def tokens(out):
     """Codex reports the thread's running total; only its increase belongs to this turn."""
     from .. import history
     events = Path(out) / "events.jsonl"
-    for path, _, spent in token_counts(events.parent.parent.parent):
+    for path, _, spent in token_counts(events.parent.parent.parent, archived=True):
         if path == events:
             return spent
-    return _thread_usage(events)[0] if _thread_of(events) else history.event_tokens(events)
+    if events.is_file() and not _thread_of(events):
+        return history.event_tokens(events)
+    turn = _thread_usage(events)
+    return turn and turn.total
 
 
 def later_turns(out):
     """Only a turn with no usage could be included in another, up to the next usage."""
     last = Path(out) / "events.jsonl"
-    if _completed_counts(last) is not None:
+    if not last.is_file() or _completed_counts(last) is not None:
         return
-    for path, _, earlier in _thread_turns(last.parent.parent.parent):
-        if earlier and earlier[0] == last:
-            last = path
-            yield path.parent
-            if _completed_counts(path) is not None:
+    for turn, earlier in _thread_turns(last.parent.parent.parent):
+        if earlier and earlier.path == last:
+            last = turn.path
+            yield last.parent
+            if turn.completed:
                 return
 
 
@@ -140,26 +187,31 @@ def turn_usage(out):
     from . import launched_model
     out = Path(out)
     events = out / "events.jsonl"
-    _, counts = _thread_usage(events)
-    if counts is None:
+    for turn, earlier in _thread_turns(out.parent.parent):
+        if turn.path == events:
+            break
+    else:
+        earlier = None
+        turn = _thread_usage(events)
+    if not turn:
         return None
-    earlier = next((earlier for path, _, earlier in _thread_turns(out.parent.parent)
-                    if path == events), None)
+    counts = turn.counts
     if earlier:
-        counts = tuple(max(0, now - was) for now, was in zip(
-            counts, _thread_usage(earlier[0])[1] or (0,) * len(counts)))
+        counts = tuple(max(0, now - was) for now, was in zip(counts, earlier.counts))
     return None, False, {launched_model(out): counts}
 
 
-def _thread_usage(events):
+def _thread_usage(events, *, archived=True):
     """The thread total and its four counts at the end of this turn."""
     from .. import history
     if counts := _completed_counts(events):
-        return history.event_tokens(events), counts
+        return _Turn(events, history.event_tokens(events), counts, True)
+    # Cleanup can unlink the plain name between the header and tail reads.
+    if archived and not events.is_file():
+        return _archived_turn(events)[1]
     with contextlib.suppress(OSError):
         if counts := _rolled(events, history.turn_end(events.parent)):
-            return sum(counts), counts
-    return None, None
+            return _Turn(events, sum(counts), counts, False)
 
 
 def _completed_counts(events):
@@ -167,7 +219,8 @@ def _completed_counts(events):
     totals for its thread, or None where it has none."""
     from . import last_entry
     try:
-        done = last_entry(events, lambda entry: entry.get("type") == "turn.completed")
+        done = last_entry(events, lambda entry: entry.get("type") == "turn.completed",
+                          skip=(ValueError, RecursionError))
     except OSError:
         return None
     if done is None:
