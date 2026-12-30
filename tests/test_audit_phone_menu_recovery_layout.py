@@ -32,7 +32,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, menu, notify, orch, run, statusbar, terminal
+from agentkit import config, look, menu, notify, orch, run, statusbar, terminal, watch
 from agentkit import record as run_record
 from fixtures import meters
 from fixtures.clock import Clock
@@ -870,6 +870,124 @@ class Phone(Sandbox):
 
     def test_a_hundred_and_twenty_columns_by_thirty_rows(self):
         self.walk(120, 30)
+
+    def test_stale_record_only_row_cannot_close_an_open_seat(self):
+        config.save_session(self.cfg, LONG_NAME, "astra", ["opus"],
+                            {"cwd": str(self.home), "created": time.time()})
+        listing = lambda: next(s for s in orch.listing(reconcile=False) if s["name"] == LONG_NAME)
+        old = listing()
+        self.assertTrue(old.get("restart") and not old.get("exited"))
+        orch.start(LONG_NAME, self.home, ["sh", "-c", f"echo {shlex.quote(STAND_IN)}; exec sleep 600"])
+        notify.record(LONG_NAME, "needs", ASKED)
+        draw = lambda s: menu.seat_row_state(self.cfg, s, look=True, records=[], number=12)
+
+        # Even before any fresh draw and inside a look whose earlier statusbar listing missed it,
+        # the stale record-only row sees the live seat, records it and draws its bar.
+        with look.one_look({"listed, for the bars": None}):
+            first = draw(old)
+        self.assertEqual((first["word"], first["reason"]), ("needs you", ASKED))
+        self.assertEqual((watch.seat_read(LONG_NAME).get("word"),
+                          watch.seat_read(LONG_NAME).get("reason")), ("needs you", ASKED))
+        opts = run_tmux(self.env, "show-options", "-t", LONG_NAME)
+        self.assertEqual(opts.returncode, 0)
+        self.assertIn("needs you", opts.stdout)
+        self.assertNotIn("session closed", opts.stdout)
+
+        current = listing()
+        self.assertFalse(any(current.get(k) for k in orch.CLOSED))
+        with patch.object(orch, "open_seat", wraps=orch.open_seat) as probed:
+            expected = draw(current)
+        probed.assert_not_called()        # normal live rows do no extra lookup
+
+        # Stale restart and resumable rows both agree with the live seat, directly and in a stale look.
+        for candidate, cache in ((old, None),
+                                 (old, {"listed, for the bars": [("$99", "other", "1", "", "")]}),
+                                 ({**old, "resumable": True, "restart": None}, None)):
+            with (look.one_look(cache) if cache is not None else ExitStack()):
+                observed = draw(candidate)
+            state = watch.seat_read(LONG_NAME)
+            opts = run_tmux(self.env, "show-options", "-t", LONG_NAME)
+            self.assertEqual((observed["word"], observed["reason"]),
+                             (expected["word"], expected["reason"]))
+            self.assertEqual((state.get("word"), state.get("reason")),
+                             (expected["word"], expected["reason"]))
+            self.assertNotIn("session closed", opts.stdout)
+
+        # Menu read-only path (look=False) neither queries tmux nor writes seat state.
+        before = config.seat_state_path(LONG_NAME).read_bytes()
+        with patch.object(orch, "open_seat", side_effect=AssertionError("read-only probed")):
+            readonly = menu.seat_row_state(self.cfg, old, look=False, records=[], number=12)
+        self.assertIn("session closed", readonly["reason"])
+        self.assertEqual(config.seat_state_path(LONG_NAME).read_bytes(), before)
+
+        # Legacy rows, exited rows and owner stops stay closed without probing open_seat.
+        for special in ({**old, "legacy": True}, {**old, "exited": True}):
+            with patch.object(orch, "open_seat", side_effect=AssertionError("should not probe")):
+                item = watch.announce_state(special, cfg=self.cfg, look=True, records=[], number=12)
+            self.assertIn("session closed", item["reason"])
+        orch.mark_owner_closed(LONG_NAME)
+        with patch.object(orch, "open_seat", side_effect=AssertionError("owner stop probed")):
+            stopped = draw(old)
+        self.assertEqual(stopped["word"], "idle")
+        self.assertIn(watch.OWNER_CLOSED_REASON, stopped["reason"])
+
+    def test_missing_exact_name_dead_uncertain_and_many_closed_rows(self):
+        # Prefix-matching live seat ("acme-extra") never satisfies record-only "acme".
+        self.seat("acme-extra")
+        config.save_session(self.cfg, "acme", "astra", ["opus"],
+                            {"cwd": str(self.home), "created": time.time()})
+        notify.record("acme", "needs", ASKED)
+        old = next(s for s in orch.listing(reconcile=False) if s["name"] == "acme")
+        item = menu.seat_row_state(self.cfg, old, look=True, records=[], number=12)
+        self.assertIn("session closed", item["reason"])
+        self.assertIn("12", item["reason"])
+        self.assertTrue(self.has_seat("acme-extra") and not self.has_seat("acme"))
+
+        # An exited seat on AK's server (all panes dead) is not treated as open.
+        config.save_session(self.cfg, "dead-seat", "astra", ["opus"],
+                            {"cwd": str(self.home), "created": time.time()})
+        dead_old = next(s for s in orch.listing(reconcile=False) if s["name"] == "dead-seat")
+        orch.start("dead-seat", self.home, ["sh", "-c", "exit 0"])
+        deadline = time.monotonic() + HANG
+        while run_tmux(self.env, "display-message", "-p", "-t", "=dead-seat:",
+                       "#{pane_dead}").stdout.strip() != "1":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        self.assertIsNone(orch.open_seat("dead-seat"))
+        notify.record("dead-seat", "needs", ASKED)
+        self.assertIn("session closed", menu.seat_row_state(
+            self.cfg, dead_old, look=True, records=[], number=5)["reason"])
+
+        # Uncertain tmux reads stay conservative.
+        for bad in ((124, "tmux did not answer"), (0, ""), (0, "malformed"),
+                    (0, f"other\t/\t1\t0\t1\t$0\t{self.home}\t0"),
+                    (0, f"acme\t/\t1\t0\t1\tbad\t{self.home}\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t?"),
+                    (0, "acme\t/\t1\t0\t1\t$0\t/foreign/home\t0")):
+            with patch.object(orch, "tmux_out", return_value=bad):
+                self.assertIsNone(orch.open_seat("acme"))
+
+        # A menu full of closed sessions never runs a server listing per record.
+        closed_rows = []
+        for idx in range(5):
+            sname = f"closed-{idx}"
+            config.save_session(self.cfg, sname, "astra", ["opus"],
+                                {"cwd": str(self.home), "created": time.time() - idx})
+            closed_rows.append({"name": sname, "path": str(self.home), "created": time.time(),
+                                "attached": False, "exited": False, "legacy": False,
+                                "resumable": False, "restart": "starts fresh", "closed": None})
+        calls = []
+        real_tmux = orch.tmux_out
+
+        def spy(*args, **kw):
+            calls.append(args[0] if args else "")
+            return real_tmux(*args, **kw)
+
+        with patch.object(orch, "tmux_out", side_effect=spy), \
+                patch.object(orch, "find", side_effect=AssertionError("called orch.find")), \
+                patch.object(orch, "sessions", side_effect=AssertionError("called orch.sessions")):
+            menu.v5o_groups(self.cfg, closed_rows, records=[], look=True)
+        self.assertLessEqual(calls.count("list-sessions"), 1, calls)
 
 
 if __name__ == "__main__":
