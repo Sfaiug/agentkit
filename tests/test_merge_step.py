@@ -1545,9 +1545,9 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         override = dict(profile, GIT_CONFIG_SYSTEM=str(other_sys), GIT_CONFIG_NOSYSTEM=zeros[-1])
         for caller in (profile, override):
             check_refused(link_cfg, caller)
-        with clean_env(**profile), \
-                patch.object(gitcall, "run_capped", side_effect=transient_rewrite(other_sys)):
-            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+            with clean_env(**caller), \
+                    patch.object(gitcall, "run_capped", side_effect=transient_rewrite(other_sys)):
+                self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
         # Older Git (< 2.42) exits 129 on `git var GIT_CONFIG_SYSTEM`.
         def older_git(during):
             def intercept(cmd, *args, **kwargs):
