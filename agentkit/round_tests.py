@@ -7,7 +7,8 @@ time must fit both LONGEST and the shortest positive time of the edits compared.
 qualifies, up to two files that repeatedly failed alone can run within their share of the median deadline.
 Finally, an edited test accepting a replacement argument can bring in one unchanged reader of the old one,
 a runner-up too expensive on its current price can follow when 19 matching merges fit that pair's share,
-and an edited test replacing an assignment value can bring in the sole unchanged pattern reader quoting it.
+an edited test replacing an assignment value can bring in the sole unchanged pattern reader quoting it,
+and a moved quoted template can bring in the one unchanged reader quoting its kept test message.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -630,7 +631,7 @@ def chosen(lp):
         if score := _observed(verification_patterns.argument_matcher,
                               lp.wt, before, after, reviewed.edited, timed_paths, read_edits):
             scorers["argument"] = score
-        if (observing and all(_whole_file(name) and path_of(name) == name for name in times)
+        if (all(_whole_file(name) and path_of(name) == name for name in times)
                 and (score := _observed(verification_patterns.message_matcher,
                                         lp.wt, before, after, reviewed.edited, timed_paths, read_edits))):
             scorers["message"] = score
@@ -1065,8 +1066,13 @@ def chosen(lp):
                 scan(None, deferred, resume=True)
             if ((path := winners.get("message")) and _regular(lp.wt, path)
                     and distinct(path) and is_verified(path)):
-                return [path]
+                return path, seen_peers[path]
 
+        @cache
+        def message_offer():
+            return _observed(message_match)
+
+        @cache
         def observe():
             found = solo()
             return {
@@ -1082,13 +1088,18 @@ def chosen(lp):
                 "timed_second_matches": [found[0]] if (found := timed_second_offer()) else None,
                 "argument_matches": [offer[0]] if (offer := argument_offer()) else None,
                 "assignment_matches": _observed(assignments),
-                "message_matches": _observed(message_match)}
+                "message_matches": [offer[0]] if (offer := message_offer()) else None}
 
-        def shadow(items):
-            rows = [(i, item["name"], item["estimated_seconds"], score)
-                    for i, item in enumerate(items)
-                    if item["reason"] == "ranked" and item["estimated_seconds"]
-                    and (score := _finite(likeness.get(item["name"]), non_negative=True))]
+        def shadow():
+            seen_names, rows = set(), []
+            for name, reason, cost in proposals:
+                if name in seen_names:
+                    continue
+                i = len(seen_names)
+                seen_names.add(name)
+                if (reason == "ranked" and (est := _finite(cost, non_negative=True))
+                        and (score := _finite(likeness.get(name), non_negative=True))):
+                    rows.append((i, name, est, score))
             if not rows:
                 return []
             # No observed score lies between the middle two. Avoid rounding their midpoint.
@@ -1110,5 +1121,30 @@ def chosen(lp):
             protected.update(map(path_of, recent))
             return [i for i, name in candidates if name not in protected]
 
-        _publish(context, at, repository_id, line, proposals, observe, shadow if readers is not None else None)
+        @cache
+        def shadow_omissions():
+            return _observed(shadow)
+
+        added_message = False
+
+        def message_choice():
+            if not (offer := message_offer()):
+                return
+            # Finish any receipt observations that _publish may run before validating and adding this reader.
+            if (_observed(os.path.lexists, context[0]) is False
+                    or any(reason == "repair_batch_alert" for _, reason, _ in proposals)):
+                observe()
+                if readers is not None:
+                    shadow_omissions()
+            if ((stats := file_stats(offer)) and stats[offer[0]].st_nlink == 1
+                    and distinct(offer[0], stats[offer[0]]) and head_matches()):
+                return offer[0]
+
+        if select_reader and (choice := _observed(message_choice)):
+            add(choice, "message_reader")
+            added_message = True
+
+        if not added_message or observe.cache_info().currsize:
+            _publish(context, at, repository_id, line, proposals, observe,
+                     (lambda _items: shadow_omissions()) if readers is not None else None)
     return (line, _Chosen(tests, fill)) if tests else None
