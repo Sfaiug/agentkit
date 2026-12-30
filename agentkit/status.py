@@ -534,6 +534,17 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
     return word, "" if note == word else note
 
 
+def _unsettled_attention(state, index=None):
+    """Whether a run outside active or self-resuming work still waits for an owner decision."""
+    kind = state.get("state")
+    if (kind in (*run_record.ACTIVE, "pass", "stopped")
+            or _parked_activity(state) or _provider_wait_activity(state)):
+        return False
+    if transitions.settled(state, index):
+        return False
+    return (transitions.needs_recovery(state) or kind in run_record.FAILED) and not transitions.going(state)
+
+
 def status_state_word(state, index=None, owed=False, *, activity=None):
     """`ak run status`'s word for a run: `menu.run_state_word`'s, except that a `needs you`
     ending already `settled` reads `done`, and one `owed`, waiting for the seat reading,
@@ -545,7 +556,7 @@ def status_state_word(state, index=None, owed=False, *, activity=None):
     its seat's next quiet prompt is that seat's own (`owed_lines`).
     """
     from . import menu
-    if owed:
+    if owed or _unsettled_attention(state, index):
         return "needs you"
     if activity is not None:
         return activity[0]
@@ -981,7 +992,7 @@ def cmd_status(argv):
         if (not wanted and not show_history and kind not in (*run_record.ACTIVE, "stalled", "unreadable")
                 and not actionable(state) and not live
                 and time.time() - (state.get("finished_at") or state.get("started_at") or 0) > gc.GC_AGE
-                and (machine or kind != "pass" or not behind.for_run(directory.name, state))):
+                and (machine or kind == "stopped" or not behind.for_run(directory.name, state))):
             hidden += 1
             continue
         found.append((directory, state))

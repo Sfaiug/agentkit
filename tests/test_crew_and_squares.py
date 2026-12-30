@@ -1067,20 +1067,31 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
         sha = "a" * 40
         with patch("time.time", return_value=NOW):
             behind.owe(turn, sha, "acme")
+            behind.owe(turn, sha, "unacked")
             behind.owe(turn, sha, "parked")
             acked = self.ended(
                 "acme", SEAT, merged=True, merge_sha=sha, started_at=NOW - 100,
                 waiting_on={"line": turn.name}, pid=42, tree_stopped=[42, None],
                 finished_at=None, state="interrupted", interrupted_at=NOW + 5,
                 recovery_pending=True, recovery_acknowledged_at=NOW + 10)
+            unacked = self.ended(
+                "unacked", SEAT, merged=True, merge_sha=sha, started_at=NOW - 100,
+                waiting_on={"line": turn.name}, pid=44, tree_stopped=[44, None],
+                finished_at=None, state="interrupted", interrupted_at=NOW + 5,
+                recovery_pending=True, interruption_reason="Worker exited after merge",
+                deaths=[{"pid": 40, "at": NOW - 50}, {"pid": 41, "at": NOW - 20},
+                        {"pid": 44, "at": NOW + 5, "parked": True}])
             parked = self.ended(
                 "parked", SEAT, merged=True, merge_sha=sha, started_at=NOW - 100,
                 waiting_on={"line": turn.name}, pid=43, tree_stopped=[43, None],
                 finished_at=None, state="error", error="post-merge hook failed",
                 recovery_pending=True, recovery_acknowledged_at=NOW + 10)
         state = record.read_state(acked)
+        unacked_state = record.read_state(unacked)
         parked_state = record.read_state(parked)
         attempt = check_activity._delivery(state, *behind.for_run(acked.name, state)[0])
+        unacked_attempt = check_activity._delivery(
+            unacked_state, *behind.for_run(unacked.name, unacked_state)[0])
         parked_attempt = check_activity._delivery(
             parked_state, *behind.for_run(parked.name, parked_state)[0])
         pid = os.getpid()
@@ -1101,16 +1112,20 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
             for args in ([], ["--why"], ["--plain"]):
                 lines = draw(args)
                 self.assertIn("waiting" if "--plain" in args else "○ waiting", row(lines, "acme"))
+                self.assertIn("needs you" if "--plain" in args else "! needs you", row(lines, "unacked"))
                 self.assertTrue(any("waiting for suite 2m" in line for line in lines), args)
                 if args:
                     self.assertTrue(any(recovery in line for line in lines), args)
+                    self.assertTrue(any("Worker exited after merge" in line for line in lines), args)
 
             with (activity.scope(acked, "behind", attempt=attempt,
+                                 children=[[pid, birth, None, now - 30]]),
+                  activity.scope(unacked, "behind", attempt=unacked_attempt,
                                  children=[[pid, birth, None, now - 30]]),
                   activity.scope(parked, "behind", attempt=parked_attempt,
                                  children=[[pid, birth, None, now - 30]])):
                 tasks = bar_tasks.read(SEAT)
-                self.assertEqual(tasks, [(2, "moving"), (2, "moving")])
+                self.assertEqual(tasks, [(2, "moving"), (2, "moving"), (2, "moving")])
                 for args in ([], ["--why"], [acked.name], ["--plain"]):
                     lines = draw(args)
                     self.assertIn("working" if "--plain" in args else "● working", row(lines, "acme"))
@@ -1118,9 +1133,12 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                     if args:
                         self.assertTrue(any(recovery in line for line in lines), args)
                     if args != [acked.name]:
+                        self.assertIn("needs you" if "--plain" in args else "! needs you",
+                                      row(lines, "unacked"))
                         self.assertIn("working" if "--plain" in args else "● working",
                                       row(lines, "parked"))
                         self.assertTrue(any("post-merge hook failed" in line for line in lines), args)
+                        self.assertEqual("\n".join(lines).count(expected), 3, args)
                 details = [terminal.plain(line) for line in status.status_details(acked, state)]
                 self.assertTrue(any(expected in line for line in details), details)
                 self.assertTrue(any(recovery in line for line in details), details)
@@ -1139,10 +1157,16 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                 with patch.object(behind, "for_run", side_effect=exc()):
                     self.assertRaises(exc, status._activity, acked, state)
 
-            behind.settle(turn, ["acme", "parked"])
+            with patch("time.time", return_value=NOW + 8 * 86400):
+                lines = draw([])
+                self.assertIn("○ waiting", row(lines, "acme"))
+                self.assertIn("waiting for suite 8d", "\n".join(lines))
+
+            behind.settle(turn, ["acme", "unacked", "parked"])
             for args in ([], ["--why"], ["--plain"]):
                 lines = draw(args)
                 self.assertIn("interrupted" if "--plain" in args else "✓ done", row(lines, "acme"))
+                self.assertIn("interrupted" if "--plain" in args else "! needs you", row(lines, "unacked"))
                 self.assertFalse(any("running tests" in line or "waiting for suite" in line
                                      for line in lines), args)
 
