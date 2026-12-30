@@ -27,7 +27,7 @@ from . import (batch_replay, config, delivery_latency, gitcall, history, land, l
 PANELS = ("path_matches", "pattern_matches", "reference_matches", "removed_reference_matches",
           "call_matches", "basename_matches", "coedit_matches", "reintroduced_matches", "module_matches",
           "solo_matches", "second_matches", "timed_second_matches", "argument_matches",
-          "assignment_matches")
+          "assignment_matches", "message_matches")
 # Together at most 64 MiB of receipts. The first 61 averaged 45 KiB, the largest of 3,745 was 86.
 MEMBERS = 256       # runs read: any more of a batch stay unknown
 RECEIPT = 1 << 18   # bytes
@@ -290,7 +290,7 @@ def _receipt(db, run, suite, began, measured):
                              key in ("tests", "path_matches"),
                              limit=1 if key in ("solo_matches", "second_matches",
                                                 "timed_second_matches", "argument_matches",
-                                                "assignment_matches") else None)
+                                                "assignment_matches", "message_matches") else None)
                  for key in ("tests", *PANELS)}
         reasons = {item.get("reason") for item in saved["tests"] if type(item) is dict}
         if (files["second_matches"] or files["timed_second_matches"]) and "solo_failure" not in reasons:

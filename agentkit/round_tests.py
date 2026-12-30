@@ -420,6 +420,7 @@ def _publish(context, at, repository_id, line, proposals, observe, shadow):
         arguments = panels.pop("argument_matches", None)
         timed_second = panels.pop("timed_second_matches", None)
         assignments = panels.pop("assignment_matches", None)
+        messages = panels.pop("message_matches", None)
         body = encode(payload | panels, compact=False)
         if not body and "solo_matches" in panels:
             added = not seen.isdisjoint(panels["solo_matches"])
@@ -448,7 +449,8 @@ def _publish(context, at, repository_id, line, proposals, observe, shadow):
         omissions = _observed(shadow, items) if shadow else None
         for key, value in (("shadow_omissions", omissions), ("argument_matches", arguments),
                            ("timed_second_matches", timed_second),
-                           ("assignment_matches", assignments)):
+                           ("assignment_matches", assignments),
+                           ("message_matches", messages)):
             if value is not None and (compact := _observed(encode, payload | panels | {key: value})):
                 panels[key], body = value, compact
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -612,41 +614,60 @@ def chosen(lp):
         origins.get(path := os.path.normpath(name)) == path and record.finite_number(cost) and cost > 0
         for name, _, cost in proposals)
     readers = set() if observing and audit_complete else None
-    winner = deferred = None
+    winners, seen_peers, deferred = {}, None, None
 
-    def arguments():
+    def scan_matchers():
         if len(times) > verification_patterns.MAX_TESTS or not (reviewed := reviewed_edits()):
-            return
-        if not (score := verification_patterns.argument_matcher(lp.wt, *trees(), reviewed.edited, module_prices())):
-            return
+            return None, None, {}
+        before, after = trees()
+        timed_paths = module_prices()
+
+        @cache
+        def read_edits():
+            return verification_patterns._edit_blobs(lp.wt, before, after, reviewed.edited, timed_paths)
+
+        scorers = {}
+        if score := _observed(verification_patterns.argument_matcher,
+                              lp.wt, before, after, reviewed.edited, timed_paths, read_edits):
+            scorers["argument"] = score
+        if (observing and all(_whole_file(name) and path_of(name) == name for name in times)
+                and (score := _observed(verification_patterns.message_matcher,
+                                        lp.wt, before, after, reviewed.edited, timed_paths, read_edits))):
+            scorers["message"] = score
+        if not scorers:
+            return None, None, {}
         peers = times.keys() - reviewed.in_place - reviewed.unavailable
-        seen = dict.fromkeys(filter(_whole_file, peers))
-        algorithm = verification_patterns._empty_tree(trees()[0]).name
-
-        def measure(path, words, body):
-            seen[path] = _blob_id(algorithm, body)
-            return score(body) if words is not None else 0
-
-        return seen, measure
+        return dict.fromkeys(filter(_whole_file, peers)), verification_patterns._empty_tree(before).name, scorers
 
     def scan(sources, read, *, resume=False):
-        nonlocal deferred, winner
+        nonlocal deferred, seen_peers
         if not sources and not resume:
             deferred = read
             return
+        if resume:
+            deferred = None
         matches = _observed(_shadow_matcher, sources) if readers is not None and sources else None
-        peers, score = _observed(arguments) or (None, None)
-        if not score and not sources:
+        seen, algorithm, scorers = _observed(scan_matchers) or (None, None, {})
+        if not scorers and not sources:
             return
-        scores = Counter()
+        tallies = {kind: Counter() for kind in scorers}
+
+        def digest(path, body):
+            seen[path] = _blob_id(algorithm, body)
+            return True
 
         def note(path, words, body):
-            nonlocal readers, score
-            if score and path in peers:
-                if (points := _observed(score, path, words, body)) is None:
-                    score = None
-                elif points:
-                    scores[path] = points
+            nonlocal readers, seen
+            if seen is not None and path in seen:
+                if _observed(digest, path, body) is None:
+                    seen = None
+                    scorers.clear()
+                elif words is not None:
+                    for kind, scorer in list(scorers.items()):
+                        if (points := _observed(scorer, body)) is None:
+                            del scorers[kind]
+                        elif points:
+                            tallies[kind][path] = points
             if readers is None or not sources or words is None:
                 return
             match = matches and _observed(matches, words, body)
@@ -656,10 +677,12 @@ def chosen(lp):
                 readers.add(path)
 
         result = read(note)
-        if result and score and scores:
-            best = scores.most_common(2)
-            if len(best) == 1 or best[0][1] > best[1][1]:
-                winner = best[0][0], peers
+        if result and seen is not None:
+            seen_peers = seen
+            for kind in scorers:
+                best = tallies[kind].most_common(2)
+                if len(best) == 1 or (len(best) == 2 and best[0][1] > best[1][1]):
+                    winners[kind] = best[0][0]
         return result
 
     likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests, env=env,
@@ -889,17 +912,24 @@ def chosen(lp):
                 lp.wt, repo, repository_id, line, since, at, context[1], lp.state.get("change"),
                 trees()[1], leader, other, Fraction(str(times[leader])), allowance)
 
+        @cache
+        def verified_peers():
+            return verification_patterns.verified_reader(lp.wt, trees()[1], seen_peers)
+
+        def is_verified(path):
+            verified = verified_peers()
+            return verified is True or (isinstance(verified, frozenset) and path in verified)
+
         def argument_match():
             if deferred:
                 scan(None, deferred, resume=True)
-            if not winner:
+            if not (path := winners.get("argument")):
                 return
-            path, seen = winner
             target = os.path.realpath(os.path.join(lp.wt, path))
             if (0 < times[path] <= min(delivery_latency.TARGETS) and path not in map(path_of, (*tests, *held))
                     and all(os.path.realpath(os.path.join(lp.wt, other)) != target for other in covered())
-                    and verification_patterns.verified_reader(lp.wt, trees()[1], seen, path)):
-                return path, seen[path]
+                    and is_verified(path)):
+                return path, seen_peers[path]
 
         def file_stats(*pairs):
             algorithm = verification_patterns._empty_tree(trees()[1]).name
@@ -1028,6 +1058,13 @@ def chosen(lp):
             found = assignment_match() if assignment_result is None else assignment_result
             return [found[0]] if found and _regular(lp.wt, found[0]) and distinct(found[0]) else None
 
+        def message_match():
+            if deferred:
+                scan(None, deferred, resume=True)
+            if ((path := winners.get("message")) and _regular(lp.wt, path)
+                    and distinct(path) and is_verified(path)):
+                return [path]
+
         def observe():
             found = solo()
             return {
@@ -1042,7 +1079,8 @@ def chosen(lp):
                 "second_matches": second,
                 "timed_second_matches": [found[0]] if (found := timed_second_offer()) else None,
                 "argument_matches": [offer[0]] if (offer := argument_offer()) else None,
-                "assignment_matches": _observed(assignments)}
+                "assignment_matches": _observed(assignments),
+                "message_matches": _observed(message_match)}
 
         def shadow(items):
             rows = [(i, item["name"], item["estimated_seconds"], score)
