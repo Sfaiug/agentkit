@@ -197,10 +197,7 @@ def _pending(item, projection, row, run, boot, launches, pending_grants):
     if not (spec := _pending_spec(item, projection, row, run, boot)):
         return None
     kind, slot, grant_id, queued, estimate, fallback, grant_at = spec
-    slot_grants, id_grants = pending_grants
-    expected = (slot_grants.get((run, boot, slot)) if kind == "startup"
-                else id_grants.get((grant_id, run, boot, slot)))
-    if expected != projection:
+    if pending_grants.get((grant_id, run, boot, slot)) != projection:
         return None
     key = (run, boot, slot) if kind == "startup" else (run, boot, slot, grant_id, queued)
     launch = launches[kind].get(key)
@@ -344,9 +341,9 @@ def _pending_keys(rows, details):
                 yield run, boot, item["slot_started_at"]
 
 
-def _pending_grants(db, keys):
-    slot_grants, id_grants = {}, {}
-    key_list = list(keys)
+def _grant_matches(db, pending_keys, first_by_slot):
+    startups, pending_grants = {}, {}
+    key_list = list(pending_keys | first_by_slot.keys())
     for i in range(0, len(key_list), _GRANT_BATCH):
         chunk = key_list[i:i + _GRANT_BATCH]
         marks = ", ".join("(?, ?, ?)" for _ in chunk)
@@ -358,12 +355,12 @@ def _pending_grants(db, keys):
             [value for key in chunk for value in key])
         for row in rows:
             slot_key = row["run_id"], row["boot"], row["slot_started_at"]
-            proj = _grant_projection(row, *slot_key)
-            # Any second grant at the same slot makes a pending startup ambiguous.
-            slot_grants[slot_key] = None if slot_key in slot_grants else proj
-            if proj is not None:
-                id_grants[row["rowid"], *slot_key] = proj
-    return slot_grants, id_grants
+            # Startup has no grant ID. Even a damaged grant outside the report
+            # window makes a repeated slot ambiguous for incoming and pending polls.
+            startups[slot_key] = None if slot_key in startups else first_by_slot.get(slot_key)
+            if slot_key in pending_keys and (proj := _grant_projection(row, *slot_key)):
+                pending_grants[row["rowid"], *slot_key] = proj
+    return startups, pending_grants
 
 
 def _starters(row, items, launches, pending_grants, by_key, window):
@@ -438,13 +435,13 @@ def evaluate(since):
                 details.append(_detail(row))
             keys = set(_pending_keys(rows, details))
             slots = [slot for _, _, slot in keys]
-            pending_grants = _pending_grants(db, keys)
             first_by_slot, by_key = launch_memory.completed(db, min([since - gate.STARTING, *slots]))
+            startups, pending_grants = _grant_matches(db, keys, first_by_slot)
             # Never filter out an earlier conflicting link for the same grant_id before grouping.
             retries = launch_memory.completed_retries(db, float("-inf"), by_key)
     except (OSError, sqlite3.Error):
         return []
-    _compare(rows, details, {"startup": first_by_slot, "growth": retries},
+    _compare(rows, details, {"startup": startups, "growth": retries},
              pending_grants, by_key, gate.STARTING)
     for row in rows:
         del row["rowid"]

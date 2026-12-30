@@ -1365,6 +1365,15 @@ class CapacityProjectGrowth(Sandbox):
         self.assertFalse(held["startup"]["fallback"])
         self.assertTrue(grant["startup"]["fallback"])
 
+        # A clock correction can repeat the slot in another queue episode. Neither
+        # grant nor the poll waiting for one of them can claim the only measurement.
+        self._sql("INSERT INTO memory_comparisons SELECT * FROM memory_comparisons WHERE admitted=1")
+        self._sql("UPDATE memory_comparisons SET queue_since=? WHERE rowid=3", (NOW - 2,))
+        self.assertEqual([row["startup"] for row in memory_comparison.evaluate(NOW)], [None] * 3)
+        # Even a damaged grant outside the report window makes the slot ambiguous.
+        self._sql("UPDATE memory_comparisons SET at=?, starters='{' WHERE rowid=3", (NOW - 1,))
+        self.assertEqual([row["startup"] for row in memory_comparison.evaluate(NOW)], [None, None])
+
     def test_recorded_decisions_are_compared_with_later_memory(self):
         at = NOW - 300
         self.assertEqual(memory_comparison.evaluate(at), [])
