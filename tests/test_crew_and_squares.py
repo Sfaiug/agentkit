@@ -966,6 +966,8 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
             ("missing-boot", {"ticks": 19, "started_at": NOW - 60}),
             ("empty-dict", {}),
             ("bad-ticks", {"boot": "a", "ticks": "19"}),
+            ("neg-ticks-no-boot", {"ticks": -1, "started_at": NOW - 60}),
+            ("neg-ticks-same-boot", {"boot": "a", "ticks": -1, "started_at": NOW - 60}),
             ("blank-boot", {"boot": " ", "ticks": 19}),
         ]
         with patch.object(host, "alive", side_effect=lambda p: p == 4567), \
@@ -1012,6 +1014,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
         zombie = host.ProcStat("Z", 1, 19, 1)
         cases = [
             ("partial-wrong-boot", 4567, {"boot": "old", "started_at": NOW - 60}, NOW - 60),
+            ("neg-ticks-wrong-boot", 4567, {"boot": "old", "ticks": -1, "started_at": NOW - 60}, NOW - 60),
             ("partial-wrong-ticks", 4567, {"ticks": 20, "started_at": NOW - 60}, NOW - 60),
             ("complete-wrong-ticks", 4567, {"boot": "a", "ticks": 20}, NOW - 60),
             ("complete-wrong-boot", 4567, {"boot": "old", "ticks": 19}, NOW - 60),

@@ -895,13 +895,21 @@ def _if_free(directory, operation, *args, **kwargs):
         return operation(directory, *args, **kwargs)
 
 
+def _valid_boot(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _valid_ticks(value):
+    return type(value) is int and value >= 0
+
+
 def _status_active(state):
     """Status-only liveness check: leave a live PID alone when a partial or damaged
     fingerprint neither identifies nor disproves it."""
     saved = state.get("process_identity")
     if saved is None or (isinstance(saved, dict)
-                         and isinstance(saved.get("boot"), str) and saved["boot"].strip()
-                         and type(saved.get("ticks")) is int):
+                         and _valid_boot(saved.get("boot"))
+                         and _valid_ticks(saved.get("ticks"))):
         return run_record.process_active(state)
     pid = state.get("pid")
     if not host.alive(pid):
@@ -912,11 +920,10 @@ def _status_active(state):
         return stat is None or not stat.exited
     if isinstance(saved, dict) and isinstance(current, dict):
         boot, cur_boot = saved.get("boot"), current.get("boot")
-        if (isinstance(boot, str) and boot.strip()
-                and isinstance(cur_boot, str) and cur_boot.strip() and boot != cur_boot):
+        if _valid_boot(boot) and _valid_boot(cur_boot) and boot != cur_boot:
             return False
         ticks, cur_ticks = saved.get("ticks"), current.get("ticks")
-        if type(ticks) is int and type(cur_ticks) is int and ticks != cur_ticks:
+        if _valid_ticks(ticks) and _valid_ticks(cur_ticks) and ticks != cur_ticks:
             return False
     raise run_record.UnreadableIdentity("incomplete process_identity")
 
