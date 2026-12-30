@@ -1512,7 +1512,6 @@ def _slot_wait(state, now):
             return setup, None, setup
         return paused if saved_pause else (slot, queued, slot)
 
-    run_id = record.text(state, "run_id")
     started = transitions.slot_started(state)
     since, last = state.get("slot_wait_since"), state.get("slot_wait_at")
     dated = any(key in state for key in gate.SLOT_WAIT_CLOCK)
@@ -1525,23 +1524,21 @@ def _slot_wait(state, now):
 
     try:
         (at, _, queue, _, _, turns, _), head_since, unconfirmed = gate._queue_snapshot(strict=True)
-        ahead = queue.index(run_id) if run_id in queue else None
-        # The saved batch includes priority from a held install. Recomputing it can run Git.
-        priority = ahead is not None and any(
-            key[0] is False and all(type(bit) is bool for bit in key[:3]) and run_id in pending
-            for key, (_, pending) in turns.items())
     except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
-        at, ahead, priority = None, None, False
+        at, queue, turns = None, [], {}
 
     mark, paused_at = None, None
     try:
+        ahead, exempt = gate._slot_position(state, started, queue, turns)
         name = transitions.launched_name(state)
-        can_pause = name and not started and not priority
+        can_pause = name and not exempt
         if can_pause:
             sessions, _, marks, paused_at = gate._slot_sessions([state], edge_for=name)
             mark = marks.get(sessions.get(name))
+        elif name:
+            mark = False
     except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:

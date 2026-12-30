@@ -187,14 +187,17 @@ def admission(run_dir=None):
             _REFUSAL.__dict__.update(refusal)
 
 
+def _explicit_priority(state, wait):
+    return bool(state.get("first") or "land" in wait or "fix" in wait)
+
+
 def slot_order(state):
     # A green member only needs delivery before the target moves.
     # Finished work precedes fresh launches without joining the first element's gate bypass:
     # a later round, and an orchestrator's own PR once its review has started (`run.preflight`).
     # A held install's fix (`update.first_place`) is admitted as `--first` is.
     wait = state.get("waiting_on") or {}
-    return (not (state.get("first") or "land" in wait or "fix" in wait
-                 or update.first_place(state)),
+    return (not (_explicit_priority(state, wait) or update.first_place(state)),
             not landing.green_delivery(wait),
             not (state.get("round_summaries") or state.get("own_pr")),
             transitions.first_queued(state),
@@ -376,10 +379,10 @@ def slot_place(state):
     return None
 
 
-def slot_counts(state, *, remember=False):
+def slot_counts(state, *, remember=False, saved_turns=None):
     """Live slot owners, top-level receipts ahead of this one (including dead waiters), and
     the other waiters' run ids in queue order. Under slot_lock, `remember` saves the queue."""
-    holders, ahead, queue, turns = _slot_census(state)
+    holders, ahead, queue, turns = _slot_census(state, saved_turns=saved_turns)
     if remember:
         _save_queue(len(holders), queue, turns=turns, poller=state.get("run_id"), confirm_head=False)
     return len(holders), ahead, _other_waiters(queue, state)
@@ -408,7 +411,7 @@ def _paused_out(state, sessions=None, paused=None):
     return paused.get(sessions.get(name)) and bool(slot_order(state)[0])
 
 
-def _slot_census(state, *, green=False):
+def _slot_census(state, *, green=False, saved_turns=None):
     """Keep the owners for the host checks and the ranked batches for the grant."""
     holders, waiting = [], [state]
     for other, place in _slot_places(state):
@@ -436,7 +439,9 @@ def _slot_census(state, *, green=False):
     # One held for its project's setup leaves the line to runs of other projects (`claim_slot`).
     waiting = [other for other in waiting if other.get("slot_wait_kind") != "setup"]
     # A pending run carries its batch's turns through a rename, within its priority only.
-    previous = {(seat[:3], run_id): count for seat, (count, pending) in slot_queue()[5].items()
+    if saved_turns is None:
+        saved_turns = slot_queue()[5]
+    previous = {(seat[:3], run_id): count for seat, (count, pending) in saved_turns.items()
                 for run_id in pending if isinstance(run_id, str)}
     batches, counts, floor = {}, {}, {}
     for other in waiting:
@@ -714,6 +719,22 @@ def slot_line(ahead):
     return f"{_SLOT_POSITION}{ahead} ahead"
 
 
+def _slot_position(state, started, queue, turns):
+    """Saved position and exemption from Pause, without ranking this run or its peers."""
+    run_id = run_record.text(state, "run_id")
+    try:
+        ahead = queue.index(run_id)
+    except ValueError:
+        ahead = None
+    wait = state.get("waiting_on")
+    if started or _explicit_priority(state, wait if isinstance(wait, dict) else {}):
+        return ahead, True
+    # The saved batch includes priority from a held install. Recomputing it can run Git.
+    return ahead, ahead is not None and any(
+        key[0] is False and all(type(bit) is bool for bit in key[:3]) and run_id in pending
+        for key, (_, pending) in turns.items())
+
+
 def slot_note(state):
     # A peer's poll can drop a paused waiter or put a resumed one first before the
     # waiter's own poll updates its reason. Setup takes precedence as in claim_slot.
@@ -724,17 +745,22 @@ def slot_note(state):
         return reason if reason and not saved_pause else "waiting for setup"
     try:
         with update._raise_on_git_timeout():
-            paused = _paused_out(state)
+            _, _, queue, _, _, turns, _ = slot_queue()
+            ahead, exempt = _slot_position(state, transitions.slot_started(state), queue, turns)
+            exempt = exempt and bool(transitions.launched_name(state))
+            paused = False if exempt else _paused_out(state)
             if paused:
                 return slot_line(None)
-            _, _, queue, *_ = slot_queue()
-            run_id = state.get("run_id")
-            if run_id in queue:
-                if queue[0] != run_id or saved_pause or reason.startswith(_SLOT_POSITION):
-                    return slot_line(queue.index(run_id))
+            if ahead is not None:
+                if ahead or not reason or saved_pause or reason.startswith(_SLOT_POSITION):
+                    return slot_line(ahead)
             elif saved_pause:
                 reason = slot_line(None) if paused is None else ""
-            return reason or slot_line(slot_counts(state)[1])
+            if reason:
+                return reason
+            if exempt:
+                return "waiting for a slot"
+            return slot_line(slot_counts(state, saved_turns=turns)[1])
     except subprocess.TimeoutExpired:
         # Reading ~/agentkit timed out during priority ranking; omit the count rather than invent one.
         return "waiting for a slot"
