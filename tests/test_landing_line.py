@@ -13,8 +13,8 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from fixtures.sandbox import Sandbox, parses
-from agentkit import (check_activity, config, deliver, history, job as jobs, land, look, menu,
-                      record, run, status, terminal, transitions, watch)
+from agentkit import (check_activity, config, deliver, gitcall, history, job as jobs, land, look,
+                      menu, record, run, status, terminal, transitions, update, watch)
 
 
 class LandingLine(Sandbox):
@@ -480,6 +480,96 @@ class LandingLine(Sandbox):
                         lambda: status.cmd_status([])):
                     with self.assertRaises(record.StopRequested), redirect_stdout(io.StringIO()):
                         call_fn()
+
+    def test_listing_computes_combined_line_once_across_priorities_errors_refreshes_and_damaged_lines(self):
+        config.save_session(self.cfg, "lead", "fable", ["astra"])
+        config.set_seat_first("lead", True)
+        config.save_session(self.cfg, "peer", "fable", ["astra"])
+        self.member("bad-list", waiting_on={"line": ["broken"], "joined": 0})
+        self.member("bad-dict", waiting_on={"line": {"broken": 1}, "joined": 0})
+        self.member("a-green", owner="peer", waiting_on={"line": self.line, "joined": 40, "land": "tree"})
+        self.member("b-repair", joined=30, repair={"command": "pytest"})
+        self.member("c-first", joined=20, launched_session="lead")
+        self.member("d-plain", joined=10)
+        with patch.object(land, "line", wraps=land.line) as lined, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status.cmd_status([]), 0)
+        lines = [terminal.plain(line) for line in out.getvalue().splitlines()]
+        text = "\n".join(lines)
+        lined.assert_called_once()
+        self.assertNotIn("activity unavailable", text)
+        self.assertEqual(lines.count("in line to land"), 2)
+        for name, place in (("a-green", "1st"), ("b-repair", "2nd"), ("c-first", "3rd"), ("d-plain", "4th")):
+            row = next(i for i, line in enumerate(lines) if line.startswith(name + " "))
+            self.assertIn(f"{place} in line to land on main", lines[row + 1])
+
+        with patch.object(land, "line", side_effect=OSError("down")) as failing, \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status.cmd_status([]), 0)
+        failing.assert_called_once()
+        self.assertNotIn("in line to land on main", terminal.plain(out.getvalue()))
+
+        for name in ("bad-list", "bad-dict", "a-green", "b-repair", "c-first", "d-plain"):
+            with record.record(config.RUNS / name) as current:
+                current.update(state="pass", merged=True)
+        self.member("r-ready", waiting_on={"line": self.line, "joined": 1, "land": "tree"})
+        later = self.member("r-later", waiting_on={"line": self.line, "joined": 2, "land": "next"})
+        other = self.member("r-other", waiting_on={"line": self.line, "joined": 3, "land": "third"})
+        reap = status._reap
+
+        def refresh(directory, state):
+            if directory == other:
+                with record.record(later) as current:
+                    current["waiting_on"] = {"line": self.line, "joined": 2}
+            return reap(directory, state)
+
+        with patch.object(status, "_reap", refresh), patch.object(land, "line", wraps=land.line) as lined, \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status.cmd_status([]), 0)
+        lines = [terminal.plain(line) for line in out.getvalue().splitlines()]
+        lined.assert_called_once()
+        for name, place in (("r-ready", "1st"), ("r-other", "2nd"), ("r-later", "3rd")):
+            row = next(i for i, line in enumerate(lines) if line.startswith(name + " "))
+            self.assertIn(f"{place} in line to land on main", lines[row + 1])
+
+    def test_green_only_draw_skips_unchecked_sort_and_git_including_when_member_leaves(self):
+        config.session_path("tools").write_text("{}")
+        check = config.TMP / update.PUT_BACK
+        check.mkdir(exist_ok=True)
+        (check / "handed").write_text(json.dumps({"seat": "tools", "at": 1, "told": True}))
+        ready = self.member("a-ready", waiting_on={"line": self.line, "joined": 1, "land": "tree"})
+        pending = self.member("b-pending", joined=10, owner="tools", repo=str(self.root))
+        real_proj = menu.task_projection
+        for label, ctx in (
+                ("running tests", patch.object(check_activity, "running", return_value=("running tests", 199940))),
+                ("waiting for test capacity", patch.object(
+                    menu, "task_projection",
+                    side_effect=lambda st, now=None, run_dir=None: (
+                        menu.Task(2, "waiting", pending.name, "waiting for test capacity", 199880, 200000)
+                        if st.get("run_id") == pending.name else real_proj(st, now=now, run_dir=run_dir))))):
+            with self.subTest(label=label), ctx, patch.object(land, "line", wraps=land.line) as lined, \
+                    patch.object(gitcall, "git", return_value="") as git, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status([]), 0)
+            text = terminal.plain(out.getvalue())
+            self.assertIn(label, text)
+            self.assertEqual(text.count("in line to land on main"), 1)
+            self.assertIn("1st in line to land on main", text)
+            lined.assert_called_once()
+            git.assert_not_called()
+
+        stale_ready = record.read_state(ready)
+        self.member("c-peer", owner="other", waiting_on={"line": self.line, "joined": 5, "land": "peer"})
+        with record.record(ready) as current:
+            current.update(state="pass", merged=True)
+        with patch.object(gitcall, "git", return_value="") as git:
+            self.assertEqual(status.parked_line(stale_ready), "waiting to merge <1m · 3rd in line to land on main")
+            git.assert_not_called()
+
+        pending_state = record.read_state(pending)
+        self.member("d-earlier", joined=2)
+        with patch.object(update, "first_place",
+                          side_effect=lambda st: st.get("run_id") == pending.name) as first_place:
+            self.assertEqual(status.parked_line(pending_state), "waiting · 2nd in line to land on main")
+            self.assertTrue(first_place.called)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
