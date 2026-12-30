@@ -86,17 +86,17 @@ def estimate(plan):
     if queue < 0:
         return 0, True
     watched, direct = set(), {}
-    singles, shared, folders = {}, {}, {}
+    owners, shared, folders = {}, {}, {}
 
     def observe(info):
         key = info.st_dev, info.st_ino
-        if key in singles:
+        if key in owners:
             # A move can follow an unrelated event that consumed the first watch.
-            singles[key] = None
+            owners[key] = None
             raise OSError("duplicate entry")
-        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-            # Even a failed lookup can be the first sighting of a moved file.
-            singles[key] = None
+        if stat.S_ISREG(info.st_mode) and key not in shared:
+            # A failed lookup can precede a move and a change in link count.
+            owners[key] = None
         return key
 
     def verify_entry(expected, actual):
@@ -174,6 +174,7 @@ def estimate(plan):
                     if key in watched:
                         raise OSError("link count changed")
                     shared[key] = _Shared(info, add_watch(fd, _FILE_CHANGED), set())
+                    del owners[key]
                 elif take and (directory or parent_watch is None):
                     if key in watched:
                         raise OSError("duplicate entry")
@@ -190,7 +191,7 @@ def estimate(plan):
             if multiple or descendants:
                 links[name] = info, mount, descendants
             elif not directory and (watch or parent_watch):
-                singles[key] = watch or parent_watch
+                owners[key] = watch or parent_watch
                 if watch is not None:
                     direct[key] = (folder.st_dev, folder.st_ino), info.st_blocks * 512
                 elif info.st_blocks:
@@ -226,7 +227,7 @@ def estimate(plan):
                         yield confirm(fd, descendants, children)
                 if verified is not None:
                     verified[name] = key, children
-                elif descendants is None and singles[key] in valid:
+                elif descendants is None and owners[key] in valid:
                     total += info.st_blocks * 512
             except (OSError, ValueError):
                 total = subtotal
@@ -244,7 +245,7 @@ def estimate(plan):
                     pending.append(children)
 
         total = sum(size for key, (folder, size) in direct.items()
-                    if folder not in watched and singles[key] in valid)
+                    if folder not in watched and owners[key] in valid)
         verified = {}
         _walk(confirm(None, links, verified))
         # A link saved outside a listed directory can leave its watch intact,

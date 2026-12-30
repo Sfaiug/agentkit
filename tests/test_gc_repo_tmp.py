@@ -207,6 +207,26 @@ class GcRepoTmp(Sandbox):
         self.assertTrue(os.path.samestat(original, copy.stat()))
         self.assertEqual(estimate, ((second / "inner").stat().st_blocks * 512, True))
 
+    def test_preview_rejects_a_shared_file_moved_before_opening_its_first_name(self):
+        data, second, plan = self.preview_entries()
+        backup = self.root / "backup"
+        os.link(data, backup)
+        original = data.stat()
+        copy = second / "copy"
+        opening = os.open
+
+        def move(name, *args, **kwargs):
+            if name == data.name:
+                (data.parent / "marker").touch()
+                backup.unlink()
+                data.rename(copy)
+            return opening(name, *args, **kwargs)
+
+        with patch.object(os, "open", move):
+            estimate = file_blocks.estimate(plan)
+        self.assertTrue(os.path.samestat(original, copy.stat()))
+        self.assertEqual(estimate, ((second / "inner").stat().st_blocks * 512, True))
+
     def test_recent_entry_stays(self):
         base = self.var_tmp / "ak-acme"
         base.mkdir()
