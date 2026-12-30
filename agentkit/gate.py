@@ -585,10 +585,9 @@ def slot_queue():
     return _queue_snapshot()[0]
 
 
-def _queue_snapshot(*, strict=False, with_poller=False):
+def _queue_snapshot(*, strict=False):
     """Queue, uninterrupted start at the front and the head's confirmation marker."""
-    snapshot = _read_queue(strict=strict)
-    return snapshot if with_poller else snapshot[:3]
+    return _read_queue(strict=strict)[:3]
 
 
 def _read_queue(*, strict=False):
@@ -736,16 +735,12 @@ def _slot_position(state, started, queue, turns):
         for key, (_, pending) in turns.items())
 
 
-def _undated_played(state, mark, paused_at, *, ahead=None, poller=None, at=None, head_since=0.0):
+def _undated_played(state, mark, paused_at):
     """Whether a readable Play newer than the original queue entry invalidates an undated wait."""
-    if not (mark is False and not any(key in state for key in SLOT_WAIT_CLOCK)
+    return (mark is False
+            and not any(key in state for key in SLOT_WAIT_CLOCK)
             and run_record.finite_number(paused_at)
-            and paused_at > transitions.first_queued(state)):
-        return False
-    run_id = run_record.text(state, "run_id")
-    return not (ahead == 0 and run_id and poller == run_id
-                and run_record.finite_number(at) and run_record.finite_number(head_since)
-                and paused_at <= at and paused_at <= head_since)
+            and paused_at > transitions.first_queued(state))
 
 
 def slot_note(state):
@@ -759,12 +754,11 @@ def slot_note(state):
     try:
         with update._raise_on_git_timeout():
             try:
-                (at, _, queue, _, _, turns, _), head_since, unconfirmed, poller = _queue_snapshot(
-                    strict=True, with_poller=True)
+                (at, _, queue, _, _, turns, _), _, unconfirmed = _queue_snapshot(strict=True)
             except (run_record.StopRequested, gitcall.Stopped):
                 raise
             except Exception:
-                at, queue, turns, head_since, unconfirmed, poller = None, [], {}, 0.0, None, None
+                at, queue, turns, unconfirmed = None, [], {}, None
             ahead, exempt = _slot_position(state, transitions.slot_started(state), queue, turns)
             name = transitions.launched_name(state)
             exempt = exempt and bool(name)
@@ -784,8 +778,7 @@ def slot_note(state):
                 paused = None
             if paused:
                 return slot_line(None)
-            played = _undated_played(
-                state, mark, paused_at, ahead=ahead, poller=poller, at=at, head_since=head_since)
+            played = _undated_played(state, mark, paused_at)
             if ahead is not None:
                 if (ahead or not reason or saved_pause or reason.startswith(_SLOT_POSITION)
                         or not _head_confirmed(state, unconfirmed) or played):
@@ -797,15 +790,17 @@ def slot_note(state):
                   and not reason.startswith(_SLOT_POSITION)):
                 if at is None:
                     return "waiting for a slot"
-                if at or played:
+                if queue or played or (at and mark is False):
                     reason = ""
             if reason:
                 return reason
             if at is None or exempt:
                 return "waiting for a slot"
             return slot_line(slot_counts(state, saved_turns=turns)[1])
-    except subprocess.TimeoutExpired:
-        # Reading ~/agentkit timed out during priority ranking; omit the count rather than invent one.
+    except (run_record.StopRequested, gitcall.Stopped):
+        raise
+    except Exception:
+        # Reading ~/agentkit or scanning runs failed; omit the count rather than disturb display.
         return "waiting for a slot"
 
 

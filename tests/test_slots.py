@@ -860,8 +860,18 @@ class Slots(unittest.TestCase):
         queue_file.write_text(json.dumps(
             {k: restored[k] for k in ("at", "running", "queue", "since", "took", "last_in", "turns")}))
         self.assertEqual(display(), expected)
+        # Stopping before the host check after an older peer queue cannot revive the undated refusal.
+        clock.return_value = 9625
+        with patch.object(gate, "_host_admits", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            gate.claim_slot(record.read_state(directory))
+        self.assertEqual(display(), expected)
+        # An unreadable runs directory after Play before a peer restores the head falls back cleanly.
+        gate._save_queue(0, ["later"], poller="later")
+        with patch.object(gate, "slot_counts", side_effect=PermissionError("denied")):
+            self.assertEqual(gate.slot_note(record.read_state(directory)), "waiting for a slot")
         fresh = record.read_state(directory)
-        self._refused(fresh, since=9620)
+        self._refused(fresh, since=9625)
         record.save_state(directory, fresh)
         self.assertEqual(display(), ("waiting for disk", f"{disk} · <1m", disk))
 
@@ -940,6 +950,8 @@ class Slots(unittest.TestCase):
             clock.return_value = 10605
             self._refused(state, since=10090)
             legacy = {key: value for key, value in state.items() if key not in gate.SLOT_WAIT_CLOCK}
+            self.assertEqual(status._activity(d, legacy), ("waiting", gate.slot_line(0)))
+            legacy["queued_at"] = 10060
             self.assertEqual(status._activity(d, legacy), ("waiting", state["slot_wait_reason"]))
             # Peers can both drop and restore the disk waiter between its own polls.
             record.save_state(d, state)

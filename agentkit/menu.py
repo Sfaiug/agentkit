@@ -1523,12 +1523,11 @@ def _slot_wait(state, now):
         return setup, None, setup
 
     try:
-        (at, _, queue, _, _, turns, _), head_since, unconfirmed, poller = gate._queue_snapshot(
-            strict=True, with_poller=True)
+        (at, _, queue, _, _, turns, _), head_since, unconfirmed = gate._queue_snapshot(strict=True)
     except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
-        at, queue, turns, head_since, poller = None, [], {}, 0.0, None
+        at, queue, turns = None, [], {}
 
     mark, paused_at = None, None
     try:
@@ -1574,11 +1573,8 @@ def _slot_wait(state, now):
                 return unknown
             if head_since > since:
                 since = None
-    elif can_pause and (
-        ((at or mark is False) and (ahead is None or not reason))
-        or gate._undated_played(
-            state, mark, paused_at, ahead=ahead, poller=poller, at=at, head_since=head_since)
-    ):
+    elif can_pause and (((at or mark is False) and (ahead is None or not reason))
+                        or gate._undated_played(state, mark, paused_at)):
         return unknown
 
     # The oldest receipts kept only a sentence, even for an unlisted run.

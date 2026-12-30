@@ -336,13 +336,19 @@ class SeatBar(Sandbox):
                 {k: saved[k] for k in ("at", "running", "queue", "since", "took", "last_in", "turns")}))
 
         with self.no_census():
+            with patch("time.time", return_value=NOW - 299):
+                gate._save_queue(0, ["acme"], poller="acme")
+            for state in (sentence, legacy, started_only):
+                self.assertSlot(state, "waiting for disk", disk)
+                self.assertEqual(gate.slot_note(state), disk)
+            strip_queue()
+            for state in (sentence, legacy, started_only):
+                self.assertSlot(state, "waiting for disk", disk)
+                self.assertEqual(gate.slot_note(state), disk)
             with patch("time.time", return_value=NOW - 400):
                 config.set_seat_paused("fix-api", True)
             with patch("time.time", return_value=NOW - 350):
                 config.set_seat_paused("fix-api", False)
-            with patch("time.time", return_value=NOW - 299):
-                gate._save_queue(0, ["acme"], poller="acme")
-            strip_queue()
             for state in (sentence, legacy, started_only):
                 self.assertSlot(state, "waiting for disk", disk)
                 self.assertEqual(gate.slot_note(state), disk)

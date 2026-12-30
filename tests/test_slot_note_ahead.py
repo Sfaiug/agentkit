@@ -56,7 +56,10 @@ class SlotNoteAhead(unittest.TestCase):
         readings = {"free_mb": 16384, "mem_total_mb": 16384, "cpus": 8, "load": 0,
                     "task_room": (0, 2, [(10, [0])])}
         with patch.object(gate, "_slot_census", return_value=([{"run_id": "busy"}], 0, ["fix-api"], {})), \
-                patch.object(gc, "disk_short", return_value=None):
+                patch.object(gc, "disk_short", return_value=None), \
+                patch.object(gate, "resource_limits", return_value=(0, 0)), \
+                patch.object(config, "max_load_is_set", return_value=False), \
+                patch.object(gate.history, "recent_peak_rss_mb", return_value=None):
             self.assertFalse(gate.claim_slot(thread_state, readings=readings))
         self.assertEqual(gate.slot_note(thread_state), reasons[0])
         gate._save_queue(3, ["fix-api"], poller="fix-api")
