@@ -73,6 +73,23 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
                             (bad, why))
         self.cfg.write_text(self.cfg.read_text() + "[machines.acme-new]\n")
         self.assertIn("not answered", machines.rename("acme-new", "Fresh"))
+        # Unusable probe or target hosts (surrogates, blank, control chars) refuse cleanly without touching config.
+        before = self.cfg.read_bytes()
+        tmp = self.cfg.with_suffix(".tmp")
+        for bad_host in ("acme" + chr(0xd800), "   ", "acme\nmini"):
+            self.rec.write_text(json.dumps({BOX: _reading(bad_host)}))
+            why = machines.rename(BOX, "Studio")
+            self.assertTrue(why and len(why.split()) >= 3 and why.isprintable() and why.encode("utf-8")
+                            and self.cfg.read_bytes() == before and not tmp.exists(), (bad_host, why))
+            self.assertEqual((machines.rename(BOX, ""), self.cfg.read_bytes()), ("", before))
+        why = machines.rename("acme" + chr(0xd800), "Studio")
+        self.assertTrue(why and len(why.split()) >= 3 and why.isprintable() and why.encode("utf-8")
+                        and self.cfg.read_bytes() == before and not tmp.exists(), why)
+        loaded = config.load()
+        for bad_cfg in ({**loaded, "machine_names": {"acme" + chr(0xd800): "Studio"}},
+                        {**loaded, "machine_names": {"acme-mini": "Studio" + chr(0xd800)}}):
+            self.assertRaises(config.Error, config.save, bad_cfg)
+            self.assertTrue(self.cfg.read_bytes() == before and not tmp.exists())
         # A name matching a machine's own short address stays loadable if its host name changes or
         # machines.json disappears, and can still be changed or cleared through rename().
         studio = "ak@studio.example.ts.net"

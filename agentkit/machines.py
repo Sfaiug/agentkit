@@ -364,6 +364,9 @@ def rename(name, to):
                     config.save(cfg)
                     saved = cfg
                 return ""
+            if not _usable_text(host):
+                shown = name if _usable_text(name) else repr(name)
+                return f"{shown} does not have a valid host name, so ak cannot save a name for it"
             from . import standby
             stand_ins = _soft(lambda: [h for h, _, _ in standby.copies()], (config.Error, OSError), ())
             if why := _check_name(host, to, cfg, record, stand_ins=stand_ins):

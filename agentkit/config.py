@@ -1525,6 +1525,11 @@ def _toml_key(key):
 
 
 def _toml_string(text):
+    if isinstance(text, str):
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise Error(f"cannot write {text!r} to {CONFIG_NAME}: not valid UTF-8") from None
     # json.dumps escapes every control character a TOML string forbids but DEL
     return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
 
@@ -1745,7 +1750,7 @@ def save(cfg, defaults=None):
             for name in session_records():
                 keep_efforts(before, name)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(text)
+        tmp.write_text(text, encoding="utf-8")
         os.chmod(tmp, 0o600)
         tmp.replace(path)
         if cfg is given:
