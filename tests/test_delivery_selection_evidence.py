@@ -1174,7 +1174,7 @@ class SelectionEvidence(Selection):
                     dict(tool=(pair, pair.replace(b"fetch", b"list")))):
             self.assertIsNone(prepare(**bad))
 
-    def test_assignment_matches_observe_one_unchanged_pattern_reader_without_changing_selection(self):
+    def test_assignment_reader_activates_sole_unchanged_pattern_reader_and_keeps_observations(self):
         from agentkit import delivery_latency, verification_selection
 
         before = "sample = make_record(column=PATH)\n"
@@ -1190,27 +1190,35 @@ class SelectionEvidence(Selection):
         self.times = {"limit.py": round_tests.LONGEST, "edit.t": 0.2, "other.t": 4, "rule.t": cap,
                       "binary.t": 2, "plain.t": 2}
         self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
-        path, v = self.round_dir / f"selection-{head}.json", verification_patterns
+        path, v, ordinary = self.round_dir / f"selection-{head}.json", verification_patterns, ["edit.t", "limit.py"]
         with patch.object(v, "assignment_references", wraps=v.assignment_references) as probe:
             chosen, saved = self._receipt(head)
-            self.assertEqual(self._receipt(head), (chosen, saved))
-            probe.assert_called_once()
-        self.assertEqual((chosen, chosen.fill), (["edit.t", "limit.py"], set()))
-        self.assertEqual([item["reason"] for item in saved["tests"]], ["edited", "ranked"])
+            frozen = path.read_bytes()
+            self.assertEqual((self._receipt(head), probe.call_count, path.read_bytes()), ((chosen, saved), 2, frozen))
+        self.assertEqual((chosen, chosen.fill), ([*ordinary, "rule.t"], set()))
+        self.assertEqual([item["reason"] for item in saved["tests"]], ["edited", "ranked", "assignment_reader"])
+        self.assertEqual(saved["tests"][-1], dict(name="rule.t", reason="assignment_reader", estimated_seconds=cap))
         self.assertEqual((saved.pop("assignment_matches"), saved["shadow_omissions"]), (["rule.t"], []))
-        full_size = path.stat().st_size
-        # Non-sharded reviews do not run or record assignment_matches.
+        # Non-sharded and non-pending reviews do not run or record assignment_matches or select it.
         path.unlink()
         with patch.object(v, "assignment_references") as probe:
-            self.assertNotIn("assignment_matches", self._receipt(head, line=LINE)[1])
+            got, data = self._receipt(head, line=LINE)
+            self.assertEqual((got, "assignment_matches" in data), (ordinary, False))
+            with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+                  patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+                  patch.object(land, "red_tests", return_value=())):
+                self.assertEqual(round_tests.chosen(self.loop(head=head, pending=False)), (SHARDED, ordinary))
             probe.assert_not_called()
-        # Size pressure and non-stop failures drop only assignment_matches; stops propagate.
-        for guard in (patch.object(verification_selection, "RECEIPT", full_size - 1),
-                      patch.object(v, "MAX_CHANGE_BYTES", 1),
+        # Size pressure drops only assignment_matches; non-stop errors drop choice+panel; stops propagate.
+        path.unlink()
+        with patch.object(verification_selection, "RECEIPT", len(frozen) - 1):
+            self.assertEqual(self._receipt(head), (chosen, saved))
+        base_saved = {**saved, "tests": saved["tests"][:-1]}
+        for guard in (patch.object(v, "MAX_CHANGE_BYTES", 1),
                       patch.object(v, "assignment_references", side_effect=RuntimeError)):
             path.unlink()
             with guard:
-                self.assertEqual(self._receipt(head), (chosen, saved))
+                self.assertEqual(self._receipt(head), (ordinary, base_saved))
         path.unlink()
         for stop in (record.StopRequested, gitcall.Stopped):
             with patch.object(v, "assignment_references", side_effect=stop("stop")):
@@ -1220,34 +1228,37 @@ class SelectionEvidence(Selection):
         for prices in ({"rule.t": cap + 0.1}, {"rule.t": 0}, {"tie.t": cap + 5}, {"./tie.t": 1},
                        {"limit.py": round_tests.LONGEST - 1, "rule.t::case": 0.2}):
             with patch.dict(self.times, prices):
-                self.assertNotIn("assignment_matches", self._receipt(head)[1])
+                got, data = self._receipt(head)
+                self.assertNotIn("assignment_reader", {item["reason"] for item in data["tests"]})
+                self.assertEqual(("rule.t" in got and prices != {"rule.t": 0}, "assignment_matches" in data), (False, False))
                 path.unlink()
         with patch.dict(self.times, {"./rule.t": 2}):
             del self.times["rule.t"]
-            self.assertNotIn("assignment_matches", self._receipt(head)[1])
+            got, data = self._receipt(head)
+            self.assertEqual(("rule.t" in got, "assignment_matches" in data), (False, False))
             path.unlink()
         wait = dict(line="main", fixed=True, fix=dict(command=SHARDED, tests=["edit.t"], excused=["rule.t#1"]))
         with patch.dict(self.times, {"alert.t": 5}):
-            self.assertNotIn("assignment_matches", self._receipt(head, waiting_on=wait)[1])
+            got, data = self._receipt(head, waiting_on=wait)
+            self.assertEqual(("rule.t" in got, "assignment_matches" in data), (False, False))
         path.unlink()
         # Hard-link alias, symlink replacement, and missing file on disk are excluded.
         saved_rule = (self.wt / "rule.t").read_bytes()
-        for mutate in (lambda p: os.link(self.wt / "edit.t", p),
-                       lambda p: p.symlink_to("other.t"),
-                       lambda p: None):
+        for mutate in (lambda p: os.link(self.wt / "edit.t", p), lambda p: p.symlink_to("other.t"), lambda p: None):
             (self.wt / "rule.t").unlink()
             mutate(self.wt / "rule.t")
-            self.assertNotIn("assignment_matches", self._receipt(head)[1])
+            got, data = self._receipt(head)
+            self.assertEqual((got, "assignment_matches" in data), (ordinary, False))
             path.unlink()
-            if (self.wt / "rule.t").exists() or (self.wt / "rule.t").is_symlink():
-                (self.wt / "rule.t").unlink()
+            (self.wt / "rule.t").unlink(missing_ok=True)
             (self.wt / "rule.t").write_bytes(saved_rule)
         # Reverted edit on a reader still leaves it edited in the reviewed head.
         self._commit({"edited.t": peer}, "revert reader")
         with patch.dict(self.times, {"edited.t": 2}):
             del self.times["rule.t"]
-            self.assertNotIn("assignment_matches", self._receipt(head)[1])
-        # A later revert cannot hide a reviewed test edit or its tie against another reader.
+            got, data = self._receipt(head)
+            self.assertEqual(("edited.t" in got, "assignment_matches" in data), (False, False))
+        # Later revert preserves reviewed ties and keeps assignment_matches on stale HEAD without activating.
         self._commit({"first.t": "check(color=BLUE)\n", "second.t": "check(size=LARGE)\n",
                       "colors.t": "scan('*.t', 'color', 'BLUE')\n",
                       "sizes.t": "scan('*.t', 'size', 'LARGE')\n"}, "reverted base")
@@ -1259,9 +1270,153 @@ class SelectionEvidence(Selection):
         self._commit({"second.t": "check(size=LARGE)\n"}, "later revert")
         self.times = {"first.t": 1, "second.t": 1, "colors.t": 3, "sizes.t": 4, "limit.py": 299}
         with patch.object(round_tests, "_ranked", return_value=["second.t", "limit.py"]):
-            receipts = [self._receipt(h)[1] for h in (one, two)]
-        self.assertEqual([r["pattern_matches"] for r in receipts], [["colors.t", "sizes.t"]] * 2)
-        self.assertEqual([r.get("assignment_matches", []) for r in receipts], [["sizes.t"], []])
+            got_one, r_one = self._receipt(one)
+            got_two, r_two = self._receipt(two)
+        self.assertEqual((got_one, got_two), (["first.t", "second.t", "limit.py"],) * 2)
+        self.assertEqual([r["pattern_matches"] for r in (r_one, r_two)], [["colors.t", "sizes.t"]] * 2)
+        self.assertEqual([r.get("assignment_matches", []) for r in (r_one, r_two)], [["sizes.t"], []])
+
+    def test_assignment_reader_guards_retries_aliases_errors_receipts_and_stat_budget(self):
+        from agentkit import delivery_latency
+        import errno
+
+        before = "sample = make_record(column=PATH)\nTITLE\n"
+        repl = before.replace("column=PATH", "column=ACTIVE or PATH").replace("TITLE", "OTHER")
+        edit, reader = "dir/edit.t", "checks/rule.t"
+        peer = "files='dir/*.t'\nkey='column'\nvalue='PATH'\n"
+        extras = {f"p{i:02d}.t": f"files='dir/*.t'\nkey='other'\nvalue='V{i}'\n" for i in range(12)}
+        self._commit({edit: before, "use.t": "edit TITLE\n", "part.py": "1\n", "limit.py": "1\n",
+                      reader: peer, "other.t": "files='dir/*.t'\nkey='column'\nvalue='DATE'\n", **extras}, "base")
+        self.base = self.head()
+        self._commit({edit: repl}, "change")
+        head, cap = self.head(), min(delivery_latency.TARGETS)
+        self.times = {edit: 1, "limit.py": round_tests.LONGEST - 1, "part.py": 1, "use.t": 1,
+                      reader: cap, "other.t": 4, **dict.fromkeys(extras, 4)}
+        self.enterContext(patch.object(history, "round_audit", return_value=({}, self._solo_history(((reader, 2),)))))
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        ordinary, path = [edit, "limit.py", "part.py", "use.t"], self.round_dir / f"selection-{head}.json"
+        # Appends after fill and earlier sharded choices, preserves fill/solo_matches, skips non-winner _regular.
+        real_regular, checked = round_tests._regular, []
+        with patch.object(round_tests, "_regular",
+                          side_effect=lambda wt, n: (checked.append(n), real_regular(wt, n))[1]):
+            chosen, saved = self._receipt(head)
+        self.assertEqual((chosen, chosen.fill), ([*ordinary, reader], {"part.py"}))
+        self.assertEqual([item["reason"] for item in saved["tests"][-2:]], ["removed_reference", "assignment_reader"])
+        self.assertEqual((saved["assignment_matches"], saved["solo_matches"]), ([reader], [reader]))
+        self.assertTrue(set(extras).isdisjoint(checked))
+        # Retries re-verify bytes, symlinks (file & dir), hardlinks, missing files; dirty first try still observes.
+        frozen, target = path.read_bytes(), self.wt / reader
+        target.write_text(peer + "dirty=1\n")
+        self.assertEqual((self._receipt(head), path.read_bytes()), ((ordinary, saved), frozen))
+        path.unlink()
+        self.assertEqual((self._receipt(head)[0], strict_json(path)["assignment_matches"]), (ordinary, [reader]))
+        path.write_bytes(frozen)
+        target.unlink()
+        dup = target.with_name("copy.t")
+        dup.write_text(peer)
+        target.symlink_to(dup)
+        self.assertEqual(self._receipt(head), (ordinary, saved))
+        target.unlink(); dup.unlink()
+        self.assertEqual(self._receipt(head), (ordinary, saved))
+        target.write_text(peer)
+        target.parent.rename(self.wt / "elsewhere"); target.parent.symlink_to("elsewhere")
+        self.assertEqual(self._receipt(head), (ordinary, saved))
+        target.parent.unlink(); (self.wt / "elsewhere").rename(target.parent)
+        (self.wt / "limit.py").unlink(); os.link(target, self.wt / "limit.py")
+        self.assertEqual(self._receipt(head), (ordinary, saved))
+        (self.wt / "limit.py").unlink(); (self.wt / "limit.py").write_text("1\n")
+        self.assertEqual(self._receipt(head), (chosen, saved))
+        # Blob git replace cannot hide winner; cost-0 edit only observes; sparse/unwritable receipts still select.
+        self.git(self.wt, "replace", "HEAD:other.t", f"HEAD:{reader}")
+        with patch.dict(os.environ):
+            os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+            self.assertEqual(self._receipt(head), (chosen, saved))
+        self.git(self.wt, "replace", "-d", "HEAD:other.t")
+        path.unlink()
+        with (patch.dict(self.times, {edit: 0}), patch.object(history, "round_audit", return_value=({}, [])),
+              patch.object(verification_patterns, "assignment_references",
+                           wraps=verification_patterns.assignment_references) as probe):
+            got, data = self._receipt(head)
+            self.assertEqual((got, data["assignment_matches"]), ([edit, "limit.py", "part.py"], [reader]))
+            self.assertEqual((self._receipt(head), probe.call_count), (([edit, "limit.py", "part.py"], data), 1))
+        sparse = b'{"tests":[],"assignment_matches":["other.t"]}\n'
+        path.write_bytes(sparse)
+        self.assertEqual((self._receipt(head)[0], path.read_bytes()), (chosen, sparse))
+        path.unlink(); self.round_dir.chmod(0o555); self.addCleanup(lambda: self.round_dir.chmod(0o755))
+        with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+              patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+              patch.object(land, "red_tests", return_value=())):
+            self.assertEqual(round_tests.chosen(self.loop(head=head)), (SHARDED, chosen))
+        self.round_dir.chmod(0o755)
+        # Late non-stop errors & unverified return drop only this choice; late stops propagate.
+        with patch.object(verification_patterns, "assignment_references", return_value=[reader]):
+            self.assertEqual((self._receipt(head)[0], strict_json(path)["assignment_matches"]), (ordinary, [reader]))
+        path.unlink()
+        real_stat, real_git, seen = os.stat, gitcall.git, [0]
+        def fail_limit(p, *a, **kw):
+            if p == str(self.wt / "limit.py") and (seen.__setitem__(0, seen[0] + 1) or seen[0] == 2):
+                raise OSError(errno.EIO, "io", p)
+            return real_stat(p, *a, **kw)
+        def on_head(err):
+            return lambda cwd, *a, **kw: (
+                (_ for _ in ()).throw(err) if a[:3] == ("show-ref", "--verify", "--hash") and a[-1] == "HEAD"
+                else real_git(cwd, *a, **kw))
+        for guard in (patch.object(config, "open_regular", side_effect=OSError("io")),
+                      patch.object(os, "stat", fail_limit), patch.object(gitcall, "git", on_head(config.Error("git")))):
+            with guard:
+                self.assertEqual(self._receipt(head)[0], ordinary)
+            path.unlink(missing_ok=True)
+        for stop in (record.StopRequested, gitcall.Stopped):
+            for guard in (patch.object(config, "open_regular", side_effect=stop("stop")),
+                          patch.object(gitcall, "git", on_head(stop("stop")))):
+                with guard:
+                    self.assertRaises(stop, self._receipt, head)
+        # Moved HEAD with intact reader bytes drops choice on retry; concurrent checkout during solo() also rejects.
+        path.write_bytes(frozen)
+        self._commit({"note.txt": "later\n"}, "moved")
+        self.assertEqual((self._receipt(head), path.read_bytes()), ((ordinary, saved), frozen))
+        self.git(self.wt, "checkout", "-q", "--detach", head); path.unlink()
+        self.git(self.wt, "rm", "-q", reader); self._commit({}, "deleted reader")
+        later = self.head(); self.git(self.wt, "checkout", "-q", "--detach", head)
+        real_solo = round_tests._solo_matches
+        with patch.object(round_tests, "_solo_matches",
+                          lambda *a: (self.git(self.wt, "checkout", "-q", "--detach", later), real_solo(*a))[1]):
+            self.assertEqual(self._receipt(head)[0], ordinary)
+        # Commit replacements cannot invent a pattern on target, hide a tie on HEAD, or break rename exclusions.
+        for mode in ("target", "tie", "rename"):
+            self.git(self.wt, "checkout", "-q", "--detach", head)
+            pat = "scan('*.t','color','BLUE')\n"
+            if mode == "rename":
+                readers = {f"r{i:02}.t": "scan('*.t','color','RED')\n" for i in range(64)}
+                readers["r00.t"] = readers["r63.t"] = pat
+                files = {"paint.t": "set(color=BLUE)\n", "old.t": "scan('*.t','color','GRAY')\n", **readers}
+                times = {"paint.t": 1, "limit.py": round_tests.LONGEST, "old.t": 3, **dict.fromkeys(readers, 10)}
+                watch = "r00.t"
+            else:
+                files = {"paint.t": "set(color=BLUE)\n", "one.t": pat if mode == "tie" else pat.replace("*.t", "*.csv"),
+                         **({"two.t": pat + "# more\n"} if mode == "tie" else {})}
+                times, watch = {"paint.t": 1, "limit.py": round_tests.LONGEST, "one.t": 9, "two.t": 10}, "one.t"
+            self._commit(files, f"r-base-{mode}"); self.base = self.head()
+            self._commit({"docs": f"{mode}\n"}, f"r-target-{mode}"); tgt = self.head()
+            if mode == "target":
+                self._commit({"one.t": pat}, "alt-tgt"); alt = self.head()
+            self.git(self.wt, "checkout", "-q", "--detach", self.base)
+            if mode == "rename":
+                self.git(self.wt, "mv", "old.t", "new.t")
+            self._commit({"paint.t": "set(color=GREEN)\n"}, f"r-head-{mode}"); rev = self.head()
+            if mode != "target":
+                self._commit({"new.t": "other\n"} if mode == "rename" else {"two.t": pat + "# edited\n"}, f"alt-{mode}")
+                alt = self.git(self.wt, "commit-tree", "HEAD^{tree}", "-p", self.base, "-m", "alt")
+                self.git(self.wt, "checkout", "-q", "--detach", rev)
+            lp = self.loop(head=rev, target=tgt)
+            with (patch.dict(os.environ), patch.object(gitcall, "declared_suite", return_value=SHARDED),
+                  patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(times))),
+                  patch.object(land, "red_tests", return_value=()), patch.object(history, "round_audit", return_value=({}, []))):
+                os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+                self.assertNotIn(watch, round_tests.chosen(lp)[1])
+                self.git(self.wt, "replace", tgt if mode == "target" else rev, alt)
+                self.assertNotIn(watch, round_tests.chosen(lp)[1])
+                self.git(self.wt, "replace", "-d", tgt if mode == "target" else rev)
 
     def test_assignment_references_pair_literal_assignments_and_quoted_names(self):
         v = verification_patterns
@@ -1278,7 +1433,8 @@ class SelectionEvidence(Selection):
         for old, new in (("column  =\tPATH\n", "column = ACTIVE or PATH\n"),
                          ("# column=PATH\n# column=PATH\n", "# column=PATH\n# column=ACTIVE\n"),
                          ("column=PATH=EXTRA\n", "column=ACTIVE\n")):
-            self.assertEqual(run({"edit.t": old, "rule.t": reader}, {"edit.t": new}, ["edit.t"]), ["rule.t"])
+            got = run({"edit.t": old, "rule.t": reader}, {"edit.t": new}, ["edit.t"])
+            self.assertEqual((got, got.body), (["rule.t"], reader.encode()))
         # Non-matches: self-pair, lookbehind/lookahead boundaries, no fall, cross-file, cross-pair.
         for old, new, body in (
                 ("column=column\n", "column=ACTIVE\n", "key='column'\n"),
