@@ -17,7 +17,6 @@ import hashlib
 import io
 import locale
 import os
-from pathlib import Path
 import re
 import secrets
 import shlex
