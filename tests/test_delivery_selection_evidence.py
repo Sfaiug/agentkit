@@ -1035,6 +1035,53 @@ class SelectionEvidence(Selection):
                 self.assertEqual(path.stat().st_size, size(expected))
         return original
 
+    def test_shadow_keeps_source_words_and_globs_from_the_base_in_the_scoring_pass(self):
+        source = "src/retail-invoice.data.types"
+        strong = "amount discount sales tax price refund credit\n"
+        # Protected peers still supply the upper median and the first 60 seconds.
+        peers = dict.fromkeys((f"peer{i}.t" for i in range(4)), strong + "invoice\n")
+        weak = {"direct.t": "discount from src.invoice import order\n",
+                "glob.t": "discount glob('*.py')\n", "stem.t": "discount data\n",
+                "other.t": "discount invoiced Invoice src types fixture moved renamed\n"}
+        self._commit({source: "old\n", "fixture.t": "run\n", "moved.t": "move\n", **peers, **weak}, "base")
+        self.base = self.head()
+        self.git(self.wt, "mv", "moved.t", "renamed.t")
+        self._commit({source: strong, "fixture.t": "new\n"}, "change")
+        (self.wt / "direct.t").write_text("unrelated\n")
+        (self.wt / "other.t").write_text("invoice\n")
+        self.times = dict.fromkeys(["fixture.t", "moved.t", *peers, *weak], 15)
+        head = self.head()
+        alike = round_tests.alike_tests
+        with (patch.object(alike, "_BATCH", 3), patch.object(alike, "_run", wraps=alike._run) as read):
+            chosen, saved = self._receipt(head)
+        self.assertEqual([call.kwargs["data"].count(b"\0") for call in read.call_args_list
+                          if call.args[1] == "cat-file"], [3, 3, 3, 1])
+        self.assertEqual(chosen, ["fixture.t", "renamed.t", *peers, "glob.t", "stem.t", "direct.t", "other.t"])
+        self.assertFalse(chosen.fill)
+        self.assertEqual(saved["shadow_omissions"], [9])
+        with patch.object(round_tests, "_shadow_matcher", side_effect=record.StopRequested("stop")):
+            self.assertEqual(self._receipt(head), (chosen, saved))
+
+    def test_shadow_scan_is_optional_and_only_for_pending_sharded_reviews(self):
+        self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n", "check.t": "discount invoice\n"}, "base")
+        self.base = self.head()
+        self._commit({"invoice.py": "discount\n"}, "change")
+        self.keep_times({"check.t": 1})
+        self.enterContext(patch.object(land, "red_tests", return_value=()))
+        lp = self.loop()
+        with patch.object(round_tests, "_shadow_matcher", side_effect=gitcall.Stopped("stop")):
+            self.assertEqual(round_tests.chosen(self.loop(pending=False)), (SHARDED, ["check.t"]))
+            with patch.object(gitcall, "declared_suite", return_value=LINE):
+                self.assertEqual(round_tests.chosen(self.loop(head="b" * 40)), (LINE, ["check.t"]))
+            self.assertRaises(gitcall.Stopped, round_tests.chosen, lp)
+        with patch.object(round_tests, "_shadow_matcher", return_value=Mock(side_effect=record.StopRequested)):
+            self.assertRaises(record.StopRequested, round_tests.chosen, lp)
+        with patch.object(round_tests, "_shadow_matcher", return_value=Mock(side_effect=RuntimeError)):
+            self.assertEqual(round_tests.chosen(lp), (SHARDED, ["check.t"]))
+        saved = strict_json(self.round_dir / f"selection-{self.head()}.json")
+        self.assertEqual(saved["tests"][0]["reason"], "ranked")
+        self.assertNotIn("shadow_omissions", saved)
+
     def test_shadow_omissions_use_final_positions_and_only_scored_ranked_time(self):
         self._commit(dict.fromkeys(("low.t", "tie.t", "high.t", "zero.t", "alert.t"), "run\n"), "tests")
         self.base = self.head()

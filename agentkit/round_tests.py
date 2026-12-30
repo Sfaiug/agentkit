@@ -350,7 +350,17 @@ def _review(lp):
             or type(pending_rnd) is not int or pending_rnd != rnd
             or not isinstance(round_dir, str) or not round_dir):
         return
-    return round_dir, run_id, rnd, head_sha
+    return Path(round_dir) / f"selection-{head_sha}.json", run_id, rnd, head_sha
+
+
+def _shadow_matcher(sources):
+    stems = {word for path in sources
+             for word in alike_tests.WORD.findall(Path(path).stem.encode("utf-8", "surrogateescape"))}
+
+    def matches(words, body):
+        return b"*." in body or not stems.isdisjoint(words)
+
+    return matches
 
 
 def _publish(context, at, repository_id, line, proposals, observe, shadow):
@@ -358,8 +368,8 @@ def _publish(context, at, repository_id, line, proposals, observe, shadow):
     Defer observations used only for reporting until a receipt is about to be written."""
     from . import verification_selection
 
-    round_dir, run_id, rnd, head_sha = context
-    dest, tmp, seen, items = Path(round_dir) / f"selection-{head_sha}.json", None, set(), []
+    dest, run_id, rnd, head_sha = context
+    tmp, seen, items = None, set(), []
     for name, reason, cost in proposals:
         if name not in seen:
             seen.add(name)
@@ -540,7 +550,30 @@ def chosen(lp):
 
     changed = alike_tests.changed_files(lp.wt, lp.base_sha, env=env)
     files = changed or set()
-    likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests, env=env)
+    at = _finite(decided_at) if context else None
+    sharded = at is not None and gate.names_shard(line)
+    # Only a repair alert can refresh an existing receipt.
+    readers = None
+    if sharded and (lp.state.get("waiting_on") or _observed(os.path.lexists, context[0]) is False):
+        readers = set()
+
+    def scan(sources):
+        matches = _observed(_shadow_matcher, sources)
+
+        def note(path, words, body):
+            nonlocal readers
+            if readers is None:
+                return
+            match = matches and _observed(matches, words, body)
+            if match is None:
+                readers = None
+            elif match:
+                readers.add(path)
+
+        return note
+
+    likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests, env=env,
+                                  scan=scan if readers is not None else None)
     taken = {}
 
     def take(names, reason="ranked"):
@@ -585,7 +618,7 @@ def chosen(lp):
     for name, reason in taken.items():
         if "::" not in name or name.partition("::")[0] not in taken:
             add(name, "fill" if name in fill else reason)
-    if context and (at := _finite(decided_at)) is not None:
+    if at is not None:
         excluded = held | moved | origins.keys() | set(tests) | _files(taken)
 
         def timed_edits(paths):
@@ -753,7 +786,7 @@ def chosen(lp):
                              lp.state.get("waiting_on"), reviewed_edits)
 
         second = None
-        if sharded := gate.names_shard(line):
+        if sharded:
             if choice := _observed(additional):
                 add(*choice)
                 excluded.add(choice[0])
@@ -787,6 +820,7 @@ def chosen(lp):
             threshold = median_high(score for _, _, _, score in rows)
             protected = set(map(path_of, reds))
             protected.update(path_of(test) for _, test, _, _ in past)
+            protected.update(readers)
             omissions = []
             with localcontext(prec=650):
                 remaining = Decimal(str(min(delivery_latency.TARGETS)))
@@ -796,5 +830,5 @@ def chosen(lp):
                     remaining -= Decimal(str(cost))
             return omissions
 
-        _publish(context, at, repository_id, line, proposals, observe, shadow if sharded else None)
+        _publish(context, at, repository_id, line, proposals, observe, shadow if readers is not None else None)
     return (line, _Chosen(tests, fill)) if tests else None

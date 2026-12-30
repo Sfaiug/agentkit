@@ -77,7 +77,7 @@ def _batch_blobs(wt, base, files, env):
     return blobs
 
 
-def _file_words(wt, base, files, *, changed=None, subsequent=False, env=None):
+def _file_words(wt, base, files, *, changed=None, subsequent=False, env=None, observe=None):
     """Reduce each file to a length and its matches unless `nearest` needs the full sets."""
     # Even the last batch can walk the same large tree hundreds of times. A single
     # remaining path or a small suite needn't start another Git process.
@@ -106,7 +106,11 @@ def _file_words(wt, base, files, *, changed=None, subsequent=False, env=None):
                 body.decode("utf-8")
             except UnicodeDecodeError:
                 continue
-            found[path] = _match(set(WORD.findall(body)), changed)
+            words = set(WORD.findall(body))
+            found[path] = _match(words, changed)
+            if observe:
+                observe(path, words, body)
+            del words
     return found
 
 
@@ -118,15 +122,18 @@ def rarity(n, counts):
     return {w: math.log(1 + (n - k + 0.5) / (k + 0.5)) for w, k in counts.items()}
 
 
-def scores(wt, base, times, files, renamed, *, env=None):
+def scores(wt, base, times, files, renamed, *, env=None, scan=None):
+    """scan receives the compared paths and returns an observer for the base blobs."""
     entries = {name: p for name in times if (p := _git_path(name))}
     keep = sorted(files - set(entries.values()) - renamed)
     if not entries or not (changed := _changed_words(wt, base, keep, env)):
         return {}
+    observe = scan(keep) if scan else None
     paths = list(dict.fromkeys(entries.values()))
     matches = {}
     for i in range(0, len(paths), _BATCH):
-        batch = _file_words(wt, base, paths[i:i + _BATCH], changed=changed, subsequent=i > 0, env=env)
+        batch = _file_words(wt, base, paths[i:i + _BATCH], changed=changed, subsequent=i > 0,
+                            env=env, observe=observe)
         if batch is None:
             return {}
         matches.update(batch)
