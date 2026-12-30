@@ -11,6 +11,7 @@ evidence: a Codex thread is this seat's only where its own Codex reported it.
 
 import base64
 import contextlib
+import contextvars
 import errno
 import fcntl
 import functools
@@ -295,6 +296,17 @@ def _completed_counts(events):
 
 # The final request's count can reach the rollout just after the turn ends.
 SETTLE = 5
+_REPLAY_ROLLOUTS = contextvars.ContextVar("codex_replay_rollouts", default=None)
+
+
+@contextlib.contextmanager
+def token_replay():
+    """Keep each thread's rollout counts (or miss) steady within one history replay."""
+    held = _REPLAY_ROLLOUTS.set({})
+    try:
+        yield
+    finally:
+        _REPLAY_ROLLOUTS.reset(held)
 
 
 @functools.lru_cache(maxsize=256)
@@ -314,26 +326,44 @@ def _rollout_counts(path, ino, mtime_ns, ctime_ns, size):
     return tuple(found)
 
 
-def _rolled(events, ended, thread=None):
-    """Read each rollout version once without caching stale hits or misses across changes."""
+def _rollout_series(root, thread):
+    """Read each matching rollout version for `thread` once; unreadable files yield no counts."""
     from glob import escape, iglob
+    found = []
+    try:
+        for name in iglob(f"*/*/*/rollout-*-{escape(thread)}*.jsonl", root_dir=root):
+            path = root / name
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if not path.stem.endswith(f"-{thread}") and not (
+                    f"-{thread}_" in path.name and proven(thread, path)):
+                continue
+            found.extend(_rollout_counts(path, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size))
+    except OSError:
+        return ()
+    return tuple(found)
+
+
+def _rolled(events, ended, thread=None):
+    """Latest rollout counts up to `ended`; steady per thread inside `token_replay`, fresh outside."""
     if ended is None or not (thread := thread or _thread_of(events)) or "/" in thread:
         return None
-    root, last = Path.home() / ".codex" / "sessions", None
-    for name in iglob(f"*/*/*/rollout-*-{escape(thread)}*.jsonl", root_dir=root):
-        path = root / name
-        try:
-            st = path.stat()
-        except OSError:
-            continue
-        if not stat.S_ISREG(st.st_mode):
-            continue
-        if not path.stem.endswith(f"-{thread}") and not (
-                f"-{thread}_" in path.name and proven(thread, path)):
-            continue
-        for at, counts in _rollout_counts(path, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size):
-            if at <= ended + SETTLE and (last is None or at >= last[0]):
-                last = at, counts
+    root, seen = Path.home() / ".codex" / "sessions", _REPLAY_ROLLOUTS.get()
+    if seen is None:
+        series = _rollout_series(root, thread)
+    else:
+        key = (root, thread)
+        if key not in seen:
+            seen[key] = _rollout_series(root, thread)
+        series = seen[key]
+    last = None
+    for at, counts in series:
+        if at <= ended + SETTLE and (last is None or at >= last[0]):
+            last = at, counts
     return last and last[1]
 
 
