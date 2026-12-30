@@ -636,6 +636,21 @@ def _own(own, listed, task_text):
     return lists
 
 
+_LISTED = "listed, for the bars"
+_LOCK = "statusbar.lock"
+
+
+def refresh_listing():
+    """A task write during the look can change TOLD even on a pane with the same id."""
+    try:
+        stamp = (config.STATE / _LOCK).stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    if stamp is None or stamp != look.once(_LOCK, lambda: None):
+        look.keep(_LISTED, sessions())
+        look.keep(_LOCK, stamp)
+
+
 def _tell(only=None, own=(), task_text=None, news=None):
     """Write line one's right end on that seat's bar, or on every seat's, then the caller's
     `own` options, each (target, option, text), and bind its click: one tmux call however many
@@ -656,7 +671,7 @@ def _tell(only=None, own=(), task_text=None, news=None):
     other than the live install's as it is now tells nothing (`update.publishes`).
     """
     if look.passing():
-        listed = look.once("listed, for the bars", sessions)
+        listed = look.once(_LISTED, sessions)
         if not (_own(own, listed, task_text) or _ends(listed or [], only)
                 or any(name == news for _, name, *_ in listed or ())):
             return
@@ -665,7 +680,7 @@ def _tell(only=None, own=(), task_text=None, news=None):
         if not live:
             return
         listed = sessions()
-        look.keep("listed, for the bars", listed)
+        look.keep(_LISTED, listed)
         if listed is None:
             return
         mine.extend(_own(own, listed, task_text))
@@ -680,7 +695,7 @@ def _tell(only=None, own=(), task_text=None, news=None):
 @contextmanager
 def _writing(mine):
     config.ensure_dirs()
-    with (config.STATE / "statusbar.lock").open("a") as lock:
+    with (config.STATE / _LOCK).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         live = update.publishes()   # an install while it waited counts
         try:
@@ -725,7 +740,7 @@ def redress(session, answer, records=None, mine=None):
         name = session["name"]
         if look.passing():
             # Share the first listing with `_tell` to skip formatting bars for seats not on it.
-            listed = look.once("listed, for the bars", sessions)
+            listed = look.once(_LISTED, sessions)
             if listed is None or (listed and not any(n == name for _, n, *_ in listed)):
                 return
         word = answer.get("word")
