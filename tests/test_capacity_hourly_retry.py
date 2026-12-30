@@ -2,6 +2,7 @@
 
 from concurrent.futures import Future
 from contextlib import closing, contextmanager
+import fcntl
 import json
 import os
 import sqlite3
@@ -55,12 +56,15 @@ class HourlyRetry(Sandbox):
         with patch.object(turns, "time", Clock(sleep)):
             turns.transient_wait(self.out, turns.TRANSIENT_HOURLY)
 
-    def rejoin(self, on_sleep):
+    def rejoin(self, on_sleep, *, first=False):
         self.elapsed, self.sleeps, self.attempts = 0, [], []
         admission = gate.admission
 
         def backoff(delay):
-            self.peer = self.queue("peer")
+            self.assertEqual(delay, turns.TRANSIENT_HOURLY)
+            self.assertIsNone(gate.slot_place(record.read_state(self.run_dir)))
+            if not first:
+                self.peer = self.queue("peer")
             time.time.return_value += delay
 
         def sleep(delay):
@@ -84,6 +88,83 @@ class HourlyRetry(Sandbox):
         self.assertEqual(gate.slot_place(record.read_state(self.run_dir)), "holding")
         self.assertEqual(history.get(self.run_dir.name)["slot_wait_seconds"], self.elapsed)
         self.assertEqual(history.close_step(self.run_dir.name), "reviewer")
+
+    def rejoin_on_cpu(self, *, cpus=2, idle_ticks=0, builders=(1, 2), on_sleep=None):
+        readings = host.host_readings.return_value
+        readings.update(cpus=cpus, building_cpu_used=1, building_cpu_waited=2)
+
+        def unlocked():
+            for path in (config.RUNS / ".slots.lock", self.run_dir / record.RECOVERY_LOCK):
+                with path.open() as probe:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def idle():
+            unlocked()
+            return host.IdleReading(int(self.elapsed * 10**9), int(self.elapsed * idle_ticks), 100)
+
+        def building(_, *, during):
+            unlocked()
+            during()
+            return builders
+
+        def sleep(elapsed):
+            readings["building_cpu_waited"] = 0
+            if on_sleep:
+                on_sleep(elapsed)
+
+        with patch.object(host, "idle_reading", idle), patch.object(host, "building_cpu", building):
+            self.rejoin(sleep, first=True)
+
+    def test_cpu_relief_while_first_after_backoff(self):
+        self.rejoin_on_cpu(builders=(1, 0))
+        self.assertEqual(self.attempts, [0, 6])
+
+    def test_host_idle_while_first_after_backoff(self):
+        self.rejoin_on_cpu(cpus=64, idle_ticks=640)
+        self.assertEqual(self.attempts, [0, 6])
+
+    def test_busy_builders_and_host_wait_the_full_poll(self):
+        self.rejoin_on_cpu()
+        self.assertEqual(self.sleeps, [6] * 5)
+        self.assertEqual(self.attempts, [0, 30])
+
+    def test_a_second_cpu_refusal_keeps_the_deadline(self):
+        def pressure(elapsed):
+            host.host_readings.return_value["building_cpu_waited"] = 2 if elapsed < 30 else 0
+
+        self.rejoin_on_cpu(builders=(1, 0), on_sleep=pressure)
+        self.assertEqual(self.attempts, [0, 6, 30])
+        self.assertEqual(self.sleeps, [6, 24])
+
+    def test_cpu_relief_still_checks_memory_and_keeps_the_deadline(self):
+        def memory(elapsed):
+            os.environ["AK_MIN_FREE_MB"] = "99999" if elapsed < 30 else "0"
+
+        self.rejoin_on_cpu(builders=(1, 0), on_sleep=memory)
+        self.assertEqual(self.attempts, [0, 6, 30])
+        with closing(sqlite3.connect(history.path())) as db:
+            waits = db.execute("SELECT wait_kind, ended_at-started_at FROM phases "
+                               "WHERE run_id=? AND phase='slot wait' ORDER BY started_at", (self.run_dir.name,))
+            self.assertEqual(list(waits), [("cpu", 6), ("memory", 24)])
+
+    def test_cpu_relief_after_losing_first_place_keeps_the_deadline(self):
+        def move(elapsed):
+            gate._save_queue(0, ["peer", "acme"] if elapsed == 6 else ["acme"])
+
+        self.rejoin_on_cpu(builders=(1, 0), on_sleep=move)
+        self.assertEqual(self.sleeps, [6, 24])
+        self.assertEqual(self.attempts, [0, 30])
+
+    def test_a_replaced_retry_cannot_count_or_claim_on_cpu_relief(self):
+        with self.assertRaises(record.StopRequested):
+            self.rejoin_on_cpu(builders=(1, 0), on_sleep=lambda _: self.change(pid=os.getpid() + 1))
+        self.check_replaced_retry()
+
+    def check_replaced_retry(self):
+        self.assertEqual(self.sleeps, [6])
+        self.assertEqual(self.attempts, [0])
+        self.assertEqual(history.get(self.run_dir.name)["slot_wait_seconds"], 0)
+        self.assertEqual(record.read_state(self.run_dir)["pid"], os.getpid() + 1)
 
     def test_a_retry_rejoins_on_promotion(self):
         def promote(_):
@@ -169,10 +250,7 @@ class HourlyRetry(Sandbox):
 
         with self.assertRaises(record.StopRequested):
             self.rejoin(replace)
-        self.assertEqual(self.sleeps, [6])
-        self.assertEqual(self.attempts, [0])
-        self.assertEqual(history.get(self.run_dir.name)["slot_wait_seconds"], 0)
-        self.assertEqual(record.read_state(self.run_dir)["pid"], os.getpid() + 1)
+        self.check_replaced_retry()
 
     def test_peer_takes_slot_and_wake_waits_for_peer(self):
         wake = time.time() + turns.TRANSIENT_HOURLY
