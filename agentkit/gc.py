@@ -969,17 +969,19 @@ def old_run_scope(directory, state, paths):
     except config.Error:
         return None
     tree = own_tree(state)
-    if not kept_checkout(state, include_stop=True):
-        if tree is not None and retention.busy(tree, paths):
+    kept = kept_checkout(state, include_stop=True)
+    if kept:
+        # Leave the checkout to the normal save path. Even after a successful
+        # save the branch may hold the only copy, so only the record can expire.
+        if tree != config.WT / directory.name or not retention.safe(config.WT):
             return None
+    elif tree is None or not retention.busy(tree, paths):
         return "whole"
-    # Leave the checkout to the normal save path. Even after a successful
-    # save the branch may hold the only copy, so only the record can expire.
-    if tree == config.WT / directory.name and retention.safe(config.WT):
-        try:
-            tree.lstat()
-        except FileNotFoundError:
-            return "record"
+    # A process argument can still name a file long after its tree is gone.
+    try:
+        tree.lstat()
+    except FileNotFoundError:
+        return "record" if kept else "whole"
     return None
 
 

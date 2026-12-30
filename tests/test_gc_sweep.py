@@ -1040,6 +1040,24 @@ class GcSweep(Sandbox):
             self.assertFalse(path.exists())
         self.assertFalse(self.branch_exists(self.repo, branch))
 
+    def test_stale_arguments_do_not_keep_runs_whose_workspaces_are_gone(self):
+        old = time.time() - 35 * DAY
+        directory, wt, _ = self.receipt("archived", self.repo, started_at=old, finished_at=old)
+        scratch, work = self.scratch("scratch", 35 * DAY)
+        runs = [str(directory), str(scratch)]
+        proc = self.root / "123"
+        proc.mkdir()
+        (proc / "cmdline").write_bytes(b"editor\0" + os.fsencode(wt / "tracked") + b"\0"
+                                       + os.fsencode(work / "crosscheck.md") + b"\0")
+        with patch.object(retention, "process_dirs", return_value=[proc]):
+            self.assertFalse(any(item.get("run") in runs for item in gc.gc_plan()))
+            self.git(self.repo, "worktree", "remove", str(wt))
+            shutil.rmtree(work)
+            for automatic in (False, True):
+                plan = gc.gc_plan(automatic=automatic)
+                self.assertCountEqual([item["path"] for item in plan if item["kind"] == "old-run"], runs)
+            self.assertCountEqual(gc.gc(lambda _: None), runs)
+
     def test_a_scratch_workspace_goes_only_with_its_run_directory(self):
         # Its files are what the run delivered: neither the collector nor the sweep takes
         # a workspace whose run directory stays, delivered or failed and a week past.
