@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from statistics import median
 
-from . import config, gitcall, hand_in, host, launch_memory, record, waiter
+from . import closed_stream, config, gitcall, hand_in, host, launch_memory, record, waiter
 
 _LOCK = threading.Lock()
 SUMMARY_TASKS = 20    # the status line looks back over this many finished runs per repo
@@ -3040,7 +3040,8 @@ def event_tokens(path):
 
     final, messages = None, {}
     try:
-        with Path(path).open(errors="replace") as source:
+        with closed_stream.open_text(
+                path, archived=os.path.basename(os.fspath(path)) == "events.jsonl") as source:
             for index, line in enumerate(source):
                 try:
                     event = json.loads(line)
@@ -3053,7 +3054,7 @@ def event_tokens(path):
                         final = value
                     else:
                         messages[message_id if isinstance(message_id, str) else index] = value
-    except OSError:
+    except closed_stream.STREAM_ERRORS:
         return None
     return int(final) if final is not None else int(sum(messages.values())) if messages else None
 
