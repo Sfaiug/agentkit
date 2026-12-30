@@ -443,9 +443,9 @@ class OnceApproved(Approving):
             observe("moving", "reviewing")
             return PASS
 
-        def launch(*_a, on_spawn, on_child, **_kw):
+        def launch(*_a, on_wait, on_child, **_kw):
             with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as client:
-                on_spawn()
+                on_wait()
                 observe("waiting", gate.GATE_WAIT)
                 on_child(client.pid)
                 observe("moving", "running tests on acme-mac")

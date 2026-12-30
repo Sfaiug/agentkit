@@ -27,7 +27,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from . import (alike_tests, behind, check_activity, config, cores, gitcall, handback, helper,
-               history, host, launch_memory, look, machines, orch, piece_activity, stuck)
+               history, host, launch_memory, look, machines, orch, stuck)
 from . import machine_setup, memory_comparison, suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission
@@ -5912,8 +5912,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
                             code, _, killed = worker.limited(
                                 cmd, limit, cwd=str(cwd), activity=log_path, output=progress,
                                 env=suite_env(), silence=silence, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, on_child=child,
-                                on_spawn=queued if isinstance(cmd, piece_activity.Command) else None)
+                                stdin=subprocess.DEVNULL, on_child=child, on_wait=queued)
                         finally:
                             if publish:
                                 publish.finished(piece)

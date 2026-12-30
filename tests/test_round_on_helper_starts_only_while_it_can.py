@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -189,6 +190,22 @@ class RoundOnHelper(unittest.TestCase):
             self.assertTrue(self.round()[0])
         self.assertIsNone(launch.call_args.kwargs.get("on_child"))
 
+    def test_only_the_client_and_its_watchdog_need_task_slots(self):
+        self.worker()
+        start = threading.Thread.start
+
+        def one_thread(thread):
+            if threading.active_count() >= cap:
+                raise RuntimeError("can't start new thread")
+            return start(thread)
+
+        cap = threading.active_count() + 1
+        with (patch.object(helper, "piece", return_value=["true"]),
+              patch.object(threading.Thread, "start", one_thread)):
+            self.assertTrue(self.round()[0])
+        self.assertEqual(self.here, [])
+        self.assertEqual(activity.current(self.run_dir), [])
+
     def test_refused_round_clears_capacity_wait_before_history_closes(self):
         state = self.worker()
 
@@ -197,9 +214,9 @@ class RoundOnHelper(unittest.TestCase):
             yield {}
             self.evidence(state, lambda seen: seen is None)
 
-        def refuse(*_a, on_spawn, **_kw):
+        def refuse(*_a, on_wait, **_kw):
             self.assertEqual(menu.task_projection(state, run_dir=self.run_dir).reason, "checking changes")
-            on_spawn()
+            on_wait()
             wait = self.evidence(state, lambda seen: isinstance(seen, check_activity.Waiting))
             task = menu.task_projection(state, run_dir=self.run_dir)
             self.assertEqual((task, task.reason, task.since), ((0, "waiting"), gate.GATE_WAIT, wait.since))

@@ -111,6 +111,8 @@ class Command(list):
 
     def observed(self):
         """Return `(argv, signal)` for merged-log callers that watch stdout for admission."""
+        if self._head is None:
+            return list(self), None
         token = secrets.token_hex(_TOKEN_BYTES)
         return self._with_slot(f"{_PREFIX}{token}"), _NOTICE_PREFIX + f"{token}\n".encode("ascii")
 
@@ -201,8 +203,8 @@ def _consume(cmd, proc, notice, on_child):
         yield from cmd.log(proc, notice, on_child)
 
 
-def launch(spawn, cmd, on_child, output, **kwargs):
-    """Start `cmd` via `spawn`, opting a merged-log helper piece into stdout admission framing."""
+def launch(spawn, cmd, on_child, output, *, on_wait=None, **kwargs):
+    """Return the launch callbacks and log stream. Only a framed launch waits for admission."""
     if output is not None:
         kwargs["stdout"] = subprocess.PIPE
     if (isinstance(cmd, Command) and on_child is not None and output is not None
@@ -224,10 +226,10 @@ def launch(spawn, cmd, on_child, output, **kwargs):
                                      and exc.errno not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM)):
                     raise
             else:
-                return None, _consume(cmd, proc, observed[1], on_child)
+                return None, on_wait, _consume(cmd, proc, observed[1], on_child)
         on_child = None    # Without a notice we cannot claim the piece started.
     proc = spawn(cmd, **kwargs)
-    return on_child, None if output is None else iter(lambda: proc.stdout.read1(_CHUNK), b"")
+    return on_child, None, None if output is None else iter(lambda: proc.stdout.read1(_CHUNK), b"")
 
 
 def arg_bytes(argv):
