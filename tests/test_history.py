@@ -941,7 +941,18 @@ class HistoryTests(unittest.TestCase):
         linked_round = self.home / "round-1"
         linked_round.symlink_to(other_run.parent, target_is_directory=True)
         self.assertIsNone(history.event_tokens(linked_round / "executor" / "events.jsonl"))
-        self.assertIsNone(history.event_tokens(other_run / ".." / "executor" / "events.jsonl"))
+        # Link-free parent traversal still reads the archive; traversal through a link does not.
+        self.assertEqual(history.event_tokens(other_run / ".." / "executor" / "events.jsonl"), 33)
+        self.assertIsNone(
+            history.event_tokens(linked_round / ".." / "other-run" / "executor" / "events.jsonl"))
+        sibling = other_run.parent / "review-checkout"
+        sibling.mkdir()
+        saved_cwd = os.getcwd()
+        os.chdir(sibling)
+        try:
+            self.assertEqual(history.event_tokens(Path("../executor/events.jsonl")), 33)
+        finally:
+            os.chdir(saved_cwd)
         turn = self.home / "unsafe-owner"
         turn.mkdir()
         (turn / "events.jsonl.gz").write_bytes(packed)

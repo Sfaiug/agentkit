@@ -75,8 +75,6 @@ def _open_dir_nofollow(directory):
 
 def _open_archive_fd(raw, name):
     target = Path(raw)
-    if ".." in target.parts:
-        raise OSError(errno.EINVAL, "unsafe archive path", raw)
     full = target if target.is_absolute() else Path(os.getcwd()) / target
     dir_fd = _open_dir_nofollow(full.parent)
     try:
