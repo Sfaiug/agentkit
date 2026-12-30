@@ -662,6 +662,175 @@ if not review:
                 self.assertEqual(target.read_bytes(), b"replacement")
                 self.assertEqual(log.read_bytes(), data if target == dest else b"replacement")
 
+    def test_archive_keeps_source_if_replaced_during_post_sync_validation(self):
+        data = b"unique diagnostics"
+        other_archive = gzip.compress(b"different diagnostics")
+        other_log = b"newer diagnostics"
+        sync, lstat, stat_fn, fstat_fn, ctl = os.fsync, Path.lstat, os.stat, os.fstat, fcntl.fcntl
+        can_anon = retention._supports_anonymous()
+        for mode in ("replay", "part", "fallback", "fresh"):
+            for point in ("source-lstat", "rotate", "fstat-log", "fstat-gz", "lease-check"):
+                if point == "lease-check" and mode == "fresh" and can_anon:
+                    continue
+                with self.subTest(mode=mode, point=point):
+                    work = self.root / f"post-sync-{mode}-{point}"
+                    work.mkdir()
+                    log, dest, part, other, backup = (
+                        work / n for n in ("log.txt", "log.txt.gz", "log.txt.gz.part", "other", "log.1"))
+                    log.write_bytes(data)
+                    if mode == "replay":
+                        dest.write_bytes(gzip.compress(data))
+                    elif mode == "part":
+                        part.write_bytes(b"interrupted")
+                    target = log if point in ("rotate", "fstat-log") else dest
+                    replacement = other_log if target == log else other_archive
+                    other.write_bytes(replacement)
+                    expected = retention.fingerprint(log)
+                    synced = False
+
+                    def record(fd):
+                        nonlocal synced
+                        sync(fd)
+                        if stat.S_ISDIR(fstat_fn(fd).st_mode):
+                            synced = True
+
+                    def race_lstat(path, *args, **kwargs):
+                        if synced and point == "source-lstat" and path == log and other.exists():
+                            other.replace(target)
+                        return lstat(path, *args, **kwargs)
+
+                    def race_stat(path, *args, **kwargs):
+                        if synced and point == "rotate" and path == dest.name and other.exists():
+                            log.rename(backup)
+                            other.replace(log)
+                        return stat_fn(path, *args, **kwargs)
+
+                    def race_fstat(fd):
+                        info = fstat_fn(fd)
+                        if synced and info.st_ino == expected[1] and other.exists():
+                            if point == "fstat-log":
+                                other.replace(log)
+                            elif point == "fstat-gz":
+                                other.replace(dest)
+                        return info
+
+                    def race_ctl(fd, op, *args):
+                        res = ctl(fd, op, *args)
+                        if synced and point == "lease-check" and op == fcntl.F_GETLEASE and other.exists():
+                            other.replace(target)
+                        return res
+
+                    with (patch.object(os, "fsync", record),
+                          patch.object(Path, "lstat", race_lstat),
+                          patch.object(os, "stat", race_stat),
+                          patch.object(os, "fstat", race_fstat),
+                          patch.object(fcntl, "fcntl", race_ctl),
+                          patch.object(retention, "_supports_anonymous", return_value=(mode != "fallback" and can_anon))):
+                        self.assertFalse(retention.compress(log, expected))
+                    self.assertFalse(other.exists())
+                    self.assertEqual(target.read_bytes(), replacement)
+                    self.assertEqual(log.read_bytes(), other_log if target == log else data)
+
+        # Mapped rewrites to either file during post-sync validation on fresh anonymous output keep the source.
+        for case in ("archive", "source"):
+            with self.subTest(mode="fresh", point=f"mmap-{case}"):
+                work = self.root / f"post-sync-mmap-{case}"
+                work.mkdir()
+                log, dest = work / "log.txt", work / "log.txt.gz"
+                log.write_bytes(b"old")
+                expected = retention.fingerprint(log)
+                buf = io.BytesIO()
+                with gzip.GzipFile(filename=log.name, mode="wb", fileobj=buf, mtime=0) as packed:
+                    packed.write(b"new")
+                synced = False
+                mutated = False
+
+                def record_dir(fd):
+                    nonlocal synced
+                    sync(fd)
+                    if stat.S_ISDIR(fstat_fn(fd).st_mode):
+                        synced = True
+
+                def mmap_race(fd):
+                    nonlocal synced, mutated
+                    meta = fstat_fn(fd)
+                    if synced and meta.st_ino == expected[1]:
+                        synced = False
+                        target = dest if case == "archive" else log
+                        try:
+                            writer = os.open(target, os.O_RDWR | os.O_NONBLOCK)
+                        except BlockingIOError:
+                            return meta
+                        with os.fdopen(writer, "r+b") as stream, mmap.mmap(stream.fileno(), 0) as mapping:
+                            mapping[:] = buf.getvalue() if case == "archive" else b"new"
+                        mutated = True
+                    return meta
+
+                with patch.object(os, "fsync", record_dir), patch.object(os, "fstat", mmap_race):
+                    self.assertFalse(retention.compress(log, expected))
+                if self._can_anonymous_archive(work):
+                    self.assertTrue(mutated)
+                self.assertEqual(log.read_bytes(), b"new" if (mutated and case == "source") else b"old")
+
+            # Even if opened and mapped after file watches are disarmed while the directory watch
+            # is still armed, and kept open (no close-write yet), the directory watch catches IN_OPEN.
+            with self.subTest(mode="fresh", point=f"mmap-open-held-{case}"), ExitStack() as held:
+                work = self.root / f"post-sync-mmap-held-{case}"
+                work.mkdir()
+                log, dest = work / "log.txt", work / "log.txt.gz"
+                log.write_bytes(b"old")
+                expected = retention.fingerprint(log)
+                buf = io.BytesIO()
+                with gzip.GzipFile(filename=log.name, mode="wb", fileobj=buf, mtime=0) as packed:
+                    packed.write(b"new")
+                libc = retention.ctypes.CDLL(None)
+                add, remove = libc.inotify_add_watch, libc.inotify_rm_watch
+                directories, wrote = set(), False
+
+                def observe_watch(queue, watch_path, mask):
+                    wd = add(queue, watch_path, mask)
+                    if wd >= 0 and stat.S_ISDIR(os.stat(watch_path).st_mode):
+                        directories.add(wd)
+                    return wd
+
+                def held_mmap_race(queue, wd):
+                    nonlocal wrote
+                    if wd in directories and not wrote:
+                        target = dest if case == "archive" else log
+                        try:
+                            writer = os.open(target, os.O_RDWR | os.O_NONBLOCK)
+                        except BlockingIOError:
+                            return remove(queue, wd)
+                        stream = held.enter_context(os.fdopen(writer, "r+b"))
+                        mapping = held.enter_context(mmap.mmap(stream.fileno(), 0))
+                        mapping[:] = buf.getvalue() if case == "archive" else b"new"
+                        wrote = True
+                    return remove(queue, wd)
+
+                libc.inotify_add_watch = observe_watch
+                libc.inotify_rm_watch = held_mmap_race
+                with patch.object(retention.ctypes, "CDLL", return_value=libc):
+                    ok = retention.compress(log, expected)
+                if self._can_anonymous_archive(work):
+                    self.assertTrue(wrote)
+                if wrote:
+                    self.assertFalse(ok)
+                    self.assertEqual(log.read_bytes(), b"new" if case == "source" else b"old")
+                else:
+                    self.assertEqual(gzip.decompress(dest.read_bytes()), b"old")
+
+        # If inotify watches cannot be armed, decline removal and leak no descriptors.
+        work = self.root / "post-sync-no-watch"
+        work.mkdir()
+        log, dest = work / "log.txt", work / "log.txt.gz"
+        log.write_bytes(data)
+        dest.write_bytes(gzip.compress(data))
+        before_fds = set(os.listdir("/proc/self/fd"))
+        fake_libc = type("FakeLibc", (), {"inotify_init1": staticmethod(lambda _flags: -1)})()
+        with patch.object(retention.ctypes, "CDLL", return_value=fake_libc):
+            self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+        self.assertEqual((log.read_bytes(), set(os.listdir("/proc/self/fd"))), (data, before_fds))
+
     def test_archive_replay_keeps_source_when_stream_reader_rejects_archive(self):
         data = b"worker output\n"
         packed = gzip.compress(data, mtime=0)
