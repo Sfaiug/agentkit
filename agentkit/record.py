@@ -184,6 +184,30 @@ def read_state(run_dir, shared=False, strict=False):
         return None
 
 
+def state_absent(run_dir, *, lock=...):
+    """Only a missing run directory or a real one without a run.json entry proves absence.
+    At publication the lock must still cover that directory: a restore can replace it
+    while the tick waits to write history."""
+    try:
+        try:
+            fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return True
+        try:
+            os.lstat("run.json", dir_fd=fd)
+        except FileNotFoundError:
+            if lock is ...:
+                return True
+            return (lock is not None
+                    and os.path.samestat(os.fstat(lock.fileno()), os.stat(RECOVERY_LOCK, dir_fd=fd))
+                    and os.path.samestat(os.fstat(fd), os.lstat(run_dir)))
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def saved(run_dir):
     """`read_state(run_dir)`; in a pass, as its first ask on this thread found it (`look`) or
     this thread last wrote it (`_write_state`), so only read: a listing and the history beside
@@ -830,7 +854,8 @@ def recovery_lock(run_dir, *, wait=True, create_only=False):
     takes it for every write it makes, and `reap`, `cmd_stop` and the launch handoff
     hold it across the read-decide-write the save is the end of.  What `after_release` was
     given runs once the outermost hold lets go, however it left. With `create_only`,
-    fail if another caller already created the lock file.
+    fail if another caller already created the lock file.  Only the outermost hold yields
+    the locked file, so a caller can check that it still covers the run.
     """
     held, mine = held_locks(), str(run_dir)
     if mine in held:
@@ -842,7 +867,7 @@ def recovery_lock(run_dir, *, wait=True, create_only=False):
     try:
         with (Path(run_dir) / RECOVERY_LOCK).open("x" if create_only else "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
-            yield
+            yield lock
     finally:
         if finish := held.pop(mine):
             finish()

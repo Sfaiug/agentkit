@@ -2,10 +2,9 @@
 
 A row's own ending can be lost (a write that failed, a process killed before it), and until it
 is written the row counts as running and its run's times count in no week.  One tick gives a
-row whose run record has ended that record's ending, and closes a row whose run directory is
-gone with its outcome unknown: no longer running, and neither a pass nor a fail, so the median
-rounds `ak run status --history` shows leave it out.  A run still queued, running or waiting
-keeps its row, and a second tick writes nothing.
+row whose run record has ended that record's ending.  A missing record leaves the outcome
+unknown, so the median rounds `ak run status --history` shows leave it out.  A run still
+queued, running or waiting keeps its row, and a second tick writes nothing.
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, its
 audit off (tests/fixtures/akconfig.py), on a history.db with the first `runs` columns ak kept
@@ -48,21 +47,36 @@ class HistoryRowsAgreeWithRecords(unittest.TestCase):
         akconfig.write(cls.home, {"alpha": "claude", "beta": "claude"})
         cls.db = cls.home.path / ".agentkit" / "history.db"
         cls.repo = str(cls.home.path / "acme")
+        cls.runs = cls.db.parent / "runs"
         for run_id, (state, verdict, rounds) in ENDED.items():
             kept = {} if rounds is None else {
                 "round_summaries": [{"round": n + 1} for n in range(rounds)]}
             cls.record(run_id, state=state, verdict=verdict, finished_at=FINISHED, **kept)
         for run_id, fields in GOING.items():
             cls.record(run_id, **fields)
+        (cls.runs / "empty").mkdir()
+        out = ".agentkit/runs/rounds/round-1/executor"
+        cls.home.write(f"{out}/harness", "claude")
+        cls.result = '{"type":"result","usage":{"input_tokens":18446744073709551615}}\n'
+        cls.evidence = cls.home.write(f"{out}/events.jsonl", cls.result)
+        cls.record("later", repo=str(cls.home.path / "beta"), state="pass", verdict="PASS",
+                   started_at=FINISHED, finished_at=FINISHED + 60, round_summaries=[{"round": 1}])
         with sqlite3.connect(cls.db) as db:
             db.execute("CREATE TABLE runs (%s)" % ", ".join(map(" ".join, ORIGINAL)))
             db.executemany(
                 "INSERT INTO runs (run_id, repo, rounds_used, final_state, started_at, "
                 "executor_seconds, done_when_seconds, reviewer_seconds, merge_seconds) "
-                "VALUES (?, 'acme', ?, 'running', ?, 0, 0, 0, 0)",
-                [(run_id, ROUNDS, STARTED) for run_id in (*ENDED, *GOING, "gone")])
+                "VALUES (?, ?, ?, 'running', ?, 0, 0, 0, 0)",
+                [("rounds", "beta", ROUNDS, STARTED)]
+                + [(run_id, "acme", ROUNDS, STARTED) for run_id in (*ENDED, *GOING, "gone", "empty")])
+            db.execute(
+                "INSERT INTO runs (run_id, repo, rounds_used, final_state, verdict, started_at, "
+                "finished_at, total_seconds) VALUES ('later', 'beta', 1, 'pass', 'PASS', ?, ?, 60)",
+                (FINISHED, FINISHED + 60))
         db.close()
         cls.going = cls.rows(*GOING)
+        cls.later = cls.rows("later")["later"]
+        cls.run_dirs = set(cls.runs.glob("*/"))
         cls.first = cls.home.ak("watch", env=OFFLINE)
         cls.after_first = cls.rows()
         cls.second = cls.home.ak("watch", env=OFFLINE)
@@ -95,13 +109,22 @@ class HistoryRowsAgreeWithRecords(unittest.TestCase):
                 self.assertEqual(row["finished_at"], FINISHED)
                 self.assertEqual(row["total_seconds"], FINISHED - STARTED)
 
-    def test_a_gone_run_stops_running_as_neither_pass_nor_fail(self):
-        row = self.after_first["gone"]
-        self.assertIsNotNone(row["finished_at"])
-        self.assertNotIn(row["final_state"], ("running", "pass", "fail"))
-        # acme's ended tasks took 2 and 1 rounds (the stopped one never counts); the gone run's
-        # 4 would bring the median to 2
+    def test_a_folder_without_its_record_has_an_unknown_outcome(self):
+        for run_id in ("gone", "empty", "rounds"):
+            with self.subTest(run_id):
+                row = self.after_first[run_id]
+                self.assertEqual((row["final_state"], row["verdict"], row["rounds_used"]),
+                                 ("unknown", None, ROUNDS))
+                self.assertIsNotNone(row["finished_at"])
+                self.assertEqual(row["total_seconds"], row["finished_at"] - STARTED)
+        self.assertEqual(set(self.runs.glob("*/")), self.run_dirs)
+        for run_id in ("empty", "rounds"):
+            self.assertFalse((self.runs / run_id / "run.json").exists())
+        self.assertEqual(self.evidence.read_text(), self.result)
+        self.assertEqual({k: self.after_first["later"][k] for k in self.later}, self.later)
+        # Including any unknown task's four rounds would raise its repo's median.
         self.assertIn("acme: last 20 tasks: median 1.5 rounds", self.status.out)
+        self.assertIn("beta: last 20 tasks: median 1 rounds", self.status.out)
 
     def test_a_run_still_going_keeps_its_row(self):
         for run_id, before in self.going.items():

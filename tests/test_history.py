@@ -1,5 +1,6 @@
 """History, and the small integrations that consume it."""
 
+import errno
 import gzip
 import io
 import itertools
@@ -11,8 +12,10 @@ import tempfile
 import time
 import unittest
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
@@ -372,6 +375,110 @@ class HistoryTests(unittest.TestCase):
             history.start_run("r1")
             saves(state="fail", finished_at=20)
             self.assertEqual(lost(), ("fail", 20))
+
+    def test_a_missing_record_waits_for_its_writer_before_ending_history(self):
+        directory = self.home / "runs" / "r1"
+        directory.mkdir(parents=True)
+        history.start_run("r1", started_at=10)
+        waiting = Event()
+        lock = record.recovery_lock
+
+        def entering(path):
+            self.assertEqual(path, directory)
+            waiting.set()
+            return lock(path)
+
+        with patch.object(config, "RUNS", directory.parent), ThreadPoolExecutor(1) as pool:
+            with lock(directory), patch.object(record, "recovery_lock", entering):
+                tick = pool.submit(transitions.history_agree)
+                tick.add_done_callback(lambda _: waiting.set())  # also wake if the tick skipped the lock
+                self.assertTrue(waiting.wait(10))
+                self.assertFalse(tick.done())
+                record.save_state(directory, {"run_id": "r1", "state": "queued"})
+            tick.result()
+        row = history.get("r1")
+        self.assertEqual((row["final_state"], row["finished_at"]), ("running", None))
+
+    def test_a_replaced_run_directory_needs_its_own_lock(self):
+        directory = self.home / "runs" / "r1"
+        directory.mkdir(parents=True)
+        history.start_run("r1")
+        write = history._write
+
+        def replace_before_write(*args, **kwargs):
+            directory.rename(self.home / "backup")
+            directory.mkdir()
+            (directory / record.RECOVERY_LOCK).touch()
+            return write(*args, **kwargs)
+
+        with patch.object(config, "RUNS", directory.parent):
+            with patch.object(history, "_write", replace_before_write):
+                transitions.history_agree()
+            self.assertEqual(history.running(), ["r1"])
+            transitions.history_agree()
+            self.assertEqual(history.get("r1")["final_state"], history.UNKNOWN)
+
+    def test_an_unknown_ending_still_needs_an_absent_record_and_a_running_row(self):
+        directory = self.home / "runs" / "r1"
+        directory.mkdir(parents=True)
+        receipt = directory / "run.json"
+        history.start_run("r1", started_at=10)
+
+        def publish():
+            history.finish_run("r1", final_state=history.UNKNOWN, saved=(None, None))
+            row = history.get("r1")
+            return row["final_state"], row["finished_at"]
+
+        with patch.object(config, "RUNS", directory.parent):
+            receipt.write_text("{broken")
+            self.assertEqual(publish(), ("running", None))
+            receipt.unlink()
+            history.finish_run("r1", final_state="pass", finished_at=30)
+            self.assertEqual(publish(), ("pass", 30))
+
+    def test_history_agree_leaves_ambiguous_records_running(self):
+        runs = self.home / "runs"
+        for name in ("empty", "broken", "unreadable"):
+            (runs / name).mkdir(parents=True)
+        (runs / "empty" / "run.json").touch()
+        (runs / "broken" / "run.json").symlink_to("missing")
+        unreadable = runs / "unreadable" / "run.json"
+        unreadable.write_text("{}")
+        unreadable.chmod(0)
+        if os.geteuid():
+            (runs / "inaccessible").mkdir(mode=0)
+            self.addCleanup((runs / "inaccessible").chmod, 0o700)
+        (runs / "file").touch()
+        (runs / "link").symlink_to(self.home)
+        (runs / "dangling").symlink_to("missing")
+        names = [path.name for path in runs.iterdir()]
+        for name in names:
+            history.start_run(name)
+        with patch.object(config, "RUNS", runs):
+            transitions.history_agree()
+        self.assertCountEqual(history.running(), names)
+
+    def test_a_failed_lookup_does_not_prove_absence(self):
+        error = OSError(errno.EIO, "I/O error")
+        history.start_run("r1")
+        with patch.object(config, "RUNS", self.home / "runs"), \
+                patch.object(Path, "read_text", side_effect=error):
+            transitions.history_agree()
+        self.assertEqual(history.running(), ["r1"])
+        for operation in ("open", "lstat"):
+            with self.subTest(operation), patch.object(os, operation, side_effect=error):
+                self.assertFalse(record.state_absent(self.home))
+
+    def test_a_running_record_needs_no_absence_check_or_lock(self):
+        directory = self.home / "runs" / "r1"
+        directory.mkdir(parents=True)
+        history.start_run("r1")
+        record.save_state(directory, {"state": "running"})
+        with patch.object(config, "RUNS", directory.parent), \
+                patch.object(record, "state_absent") as absent, patch.object(record, "recovery_lock") as lock:
+            transitions.history_agree()
+        absent.assert_not_called()
+        lock.assert_not_called()
 
     def test_step_seconds_are_summed(self):
         history.start_run("r1", started_at=10)
