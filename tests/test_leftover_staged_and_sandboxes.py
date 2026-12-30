@@ -1,6 +1,7 @@
 """Staged leftovers never wedge the done-when; every in-checkout test sandbox is swept. Offline."""
 
 import ast
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,7 @@ def python_sources():
             yield path.name, text.count("\n", 0, match.start(2)), match.group(2)
 
 
+@cache
 def checkout_sandboxes():
     """(site, dir, prefix) of every temporary file or directory a test makes inside the checkout."""
     found = []
@@ -64,6 +66,10 @@ def checkout_sandboxes():
 
 
 class LeftoverStagedAndSandboxes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.addClassCleanup(checkout_sandboxes.cache_clear)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-leftover-staged-", dir=REPO)
         self.addCleanup(tmp.cleanup)
