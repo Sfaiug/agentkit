@@ -1074,6 +1074,30 @@ def _compress_anonymous(path, expected, dest):
             return _finish_archive(path, expected, parent, fd, dest, published)
 
 
+def _finish_named_archive(path, expected, dest):
+    # A named partial can be replaced or rewritten before we first inspect the published file.
+    if not safe(dest):
+        return False
+    with reading(path.parent, directory=True) as parent, reading(path) as fd, reading(dest) as packed:
+        published = os.fstat(packed)
+        if (not stat.S_ISREG(published.st_mode) or published.st_uid != os.getuid()
+                or published.st_nlink != 1):
+            return False
+        # A mapping can rewrite already compared bytes without changing timestamps.
+        # Lease both files until close and check for breaks around fsync. SIGURG is
+        # ignored by default, so a writer's request won't terminate GC with SIGIO.
+        leases = fd, packed
+        try:
+            for file in leases:
+                fcntl.fcntl(file, fcntl.F_SETSIG, signal.SIGURG)
+                fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+        except BlockingIOError:
+            return False
+        if not _same_contents(fd, packed):
+            return False
+        return _finish_archive(path, expected, parent, fd, dest, published, leases=leases)
+
+
 def compress(path, expected):
     """Lossless log archival, with an atomic destination and restartable interrupted writes."""
     if not safe(path) or fingerprint(path) != expected:
@@ -1082,26 +1106,7 @@ def compress(path, expected):
     if dest.is_symlink() or part.is_symlink():
         return False
     if present(dest):
-        if not safe(dest):
-            return False
-        with reading(path.parent, directory=True) as parent, reading(path) as fd, reading(dest) as packed:
-            published = os.fstat(packed)
-            if (not stat.S_ISREG(published.st_mode) or published.st_uid != os.getuid()
-                    or published.st_nlink != 1):
-                return False
-            # A mapping can rewrite already compared bytes without changing timestamps.
-            # Lease both files until close and check for breaks around fsync. SIGURG is
-            # ignored by default, so a writer's request won't terminate GC with SIGIO.
-            leases = fd, packed
-            try:
-                for file in leases:
-                    fcntl.fcntl(file, fcntl.F_SETSIG, signal.SIGURG)
-                    fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
-            except BlockingIOError:
-                return False
-            if not _same_contents(fd, packed):
-                return False
-            return _finish_archive(path, expected, parent, fd, dest, published, leases=leases)
+        return _finish_named_archive(path, expected, dest)
     if not present(part):
         done = _compress_anonymous(path, expected, dest)
         if done is not None:
@@ -1120,13 +1125,7 @@ def compress(path, expected):
             return False
         os.link(part, dest)             # publish only if nobody created an archive meanwhile
         part.unlink()
-        with reading(path.parent, directory=True) as parent:
-            os.fsync(parent)           # the archive name is durable before the source goes
-        # If we crash here both copies remain; the next pass checks both before unlinking.
-        if fingerprint(path) != expected:
-            return False
-        path.unlink()
-    return True
+    return _finish_named_archive(path, expected, dest)
 
 
 if __name__ == "__main__":

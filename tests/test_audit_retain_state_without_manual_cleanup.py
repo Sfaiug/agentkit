@@ -562,6 +562,56 @@ if not review:
         self.assertEqual(gc.gc(lambda _: None), [])
         self.assertEqual(log.read_bytes(), b"different unique content")
 
+    def test_named_archive_keeps_source_if_output_changes(self):
+        prefix = b"x" * (1024 * 1024)
+        data = prefix + b"original"
+        replacement = gzip.compress(prefix + b"modified")
+        sync = os.fsync
+        for stage in ("replace-part", "overwrite-part", "replace-published", "unchanged"):
+            with self.subTest(stage=stage):
+                log, part, dest = (self.root / (stage + suffix) for suffix in ("", ".gz.part", ".gz"))
+                log.write_bytes(data)
+                part.write_bytes(b"interrupted")
+                other = self.root / "other.gz"
+                other.write_bytes(replacement)
+
+                def change_output(fd):
+                    sync(fd)
+                    if stat.S_ISREG(os.fstat(fd).st_mode):
+                        if stage == "replace-part":
+                            other.replace(part)
+                        elif stage == "overwrite-part":
+                            part.write_bytes(replacement)
+                    elif stage == "replace-published":
+                        other.replace(dest)
+
+                with patch.object(os, "fsync", change_output):
+                    done = retention.compress(log, retention.fingerprint(log))
+                self.assertFalse(part.exists())
+                if stage == "unchanged":
+                    self.assertTrue(done)
+                    self.assertFalse(log.exists())
+                    self.assertEqual(gzip.decompress(dest.read_bytes()), data)
+                else:
+                    self.assertFalse(done)
+                    self.assertEqual(log.read_bytes(), data)
+                    self.assertEqual(dest.read_bytes(), replacement)
+
+    def test_named_archive_keeps_source_on_verification_error(self):
+        log, dest = self.root / "log.txt", self.root / "log.txt.gz"
+        data = b"unique diagnostics"
+        log.write_bytes(data)
+        ident = retention.fingerprint(log)
+        with (patch.object(retention, "_supports_anonymous", return_value=False),
+              patch.object(gzip.GzipFile, "read", side_effect=OSError(errno.EIO, "read failed")),
+              self.assertRaises(OSError) as err):
+            retention.compress(log, ident)
+        self.assertEqual(err.exception.errno, errno.EIO)
+        self.assertEqual(log.read_bytes(), data)
+        self.assertEqual(gzip.decompress(dest.read_bytes()), data)
+        self.assertTrue(retention.compress(log, ident))
+        self.assertFalse(log.exists())
+
     def test_archive_replay_retries_failed_directory_sync(self):
         log, dest = self.root / "log.txt", self.root / "log.txt.gz"
         data = b"diagnostics\n" * 1000
