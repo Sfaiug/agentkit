@@ -53,11 +53,13 @@ def _discover_env(env):
     return {key: value for key, value in os.environ.items() if key not in env}
 
 
-def _remote(alias, verb, *args, **kwargs):
+def _remote(alias, verb, *args, checkout=None, **kwargs):
     argv = [*machines.ssh(alias), _line(verb, *args)]
     if not kwargs:
         return argv
-    return subprocess.run(argv, capture_output=True, env=_discover_env(gitcall.base_env(".")), **kwargs)
+    if checkout is None:
+        checkout = gitcall.base_env(".")
+    return subprocess.run(argv, capture_output=True, env=_discover_env(checkout), **kwargs)
 
 
 def _line(verb, *args):
@@ -174,13 +176,13 @@ def _revision(cwd, commit, env):
     return (target, branch, default), ""
 
 
-def _recipe(cwd, repo, ref=None, *, resolved=False):
+def _recipe(cwd, repo, ref=None, *, resolved=False, env=None):
     """(image, {name in the parcel: (mode, bytes)}) the suite's pieces run in, or None: the
     repository has no recipe. The recipe, `image/Containerfile`, is the file `suite_image:` names,
     else RECIPE; its build's context, under `context/`, each file it copies, as `ref` has them.
     Tagged by their hash, so a changed recipe or copied file builds anew and the image it
     replaces goes. ValueError: ak cannot read the recipe or send what it copies."""
-    env = gitcall.base_env(cwd)
+    env = gitcall.base_env(cwd) if env is None else env.copy()
 
     def git(*args, decode=None):
         try:
@@ -231,7 +233,7 @@ def _recipe(cwd, repo, ref=None, *, resolved=False):
     return f"ak-helper-{repo}:{digest.hexdigest()[:12]}", files
 
 
-def room(alias, piece_cpus, piece_mem_mb, least_mb=0, turns=False):
+def room(alias, piece_cpus, piece_mem_mb, least_mb=0, turns=False, *, checkout=None):
     """((pieces, CPUs each, MiB each, most pieces), reason): a fit, or (None, why it cannot run
     there). With `turns`, only a machine whose probe says `turns 1` fits. Its CPUs less its
     load, split equally, as VMs time-share them; the memory ak's VMs
@@ -239,7 +241,7 @@ def room(alias, piece_cpus, piece_mem_mb, least_mb=0, turns=False):
     one-CPU VM's kernel hands a terminal's bytes over late and the suite's terminal tests read
     them at once, and `each_mb`. The most pieces are its CPUs' fit with no load."""
     try:
-        probe = _remote(alias, "probe", text=True, timeout=30)
+        probe = _remote(alias, "probe", checkout=checkout, text=True, timeout=30)
         if probe.returncode:
             return None, failure(probe.returncode)
         readings = {key: float(value) for key, value in
@@ -392,7 +394,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     target, branch, default = revision
     repo = gitcall.repository_id(cwd, env=env)
     try:
-        image, recipe = _recipe(cwd, repo, target, resolved=True) or (None, None)
+        image, recipe = _recipe(cwd, repo, target, resolved=True, env=env) or (None, None)
     except ValueError as exc:
         log(f"WARN the suite helper cannot build suite_image: {exc}; the suite runs here")
         return None, f"the suite helper cannot build suite_image: {exc}"
@@ -420,7 +422,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     aliases = [alias for alias in aliases if not longs[fresh] or not longs[trees.get(alias, fresh)]]
     if not aliases:
         return None, longs[fresh]
-    rooms = {alias: room(alias, piece_cpus, piece_mem_mb, _least(repo), bool(turn))
+    rooms = {alias: room(alias, piece_cpus, piece_mem_mb, _least(repo), bool(turn), checkout=env)
              for alias in aliases}
     handed = {name: (0o644, text.encode()) for name, text in (files or {}).items()}
 
@@ -553,12 +555,15 @@ def places(piece_cpus, piece_mem_mb, cwd):
     recipe, as `start` then sends nothing."""
     try:
         aliases = _takers("tests")
-        repo = gitcall.repository_id(cwd, env=gitcall.base_env(cwd))
-        if not aliases or not _recipe(cwd, repo):
+        if not aliases:
+            return 0
+        env = gitcall.base_env(cwd)
+        repo = gitcall.repository_id(cwd, env=env)
+        if not _recipe(cwd, repo, env=env):
             return 0
     except (config.Error, ValueError):
         return 0
-    return sum(fit[0] for fit, _ in (room(alias, piece_cpus, piece_mem_mb, _least(repo))
+    return sum(fit[0] for fit, _ in (room(alias, piece_cpus, piece_mem_mb, _least(repo), checkout=env)
                                      for alias in aliases) if fit)
 
 

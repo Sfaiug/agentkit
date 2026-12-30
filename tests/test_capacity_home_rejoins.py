@@ -3,7 +3,6 @@ has at rest. Each home piece still needs a turn."""
 
 from contextlib import ExitStack, contextmanager
 import fcntl
-from functools import cache
 import io
 import json
 import os
@@ -25,13 +24,44 @@ SUITE, RIVAL, NEXT = (f"{fixture.SUITE} # {name}" for name in ("acme", "rival", 
 ROOMY = {"mem_total_mb": 64000, "free_mb": 64000}
 
 
+class HelperCheckout(unittest.TestCase):
+    setUp = fixture.SuiteHelper.setUp
+    turn = fixture.SuiteHelper.turn
+
+    def test_each_request_reads_the_checkout_environment_once(self):
+        read = gitcall.base_env
+        prepared = []
+
+        def remember(repo):
+            env = read(repo)
+            prepared.append((env, env.copy()))
+            return env
+
+        cfg = config.HOME / config.CONFIG_NAME
+        cfg.write_text('[machines.acme-turn]\nwork = ["turns"]\n')
+        with patch.object(gitcall, "base_env", remember):
+            with patch.object(gitcall, "tool_run", wraps=gitcall.tool_run) as git:
+                self.assertEqual(helper.places(1, MEM, self.repo), 0)
+                git.assert_not_called()
+            cfg.write_text('[machines.acme-mac]\n[machines.acme-box]\n')
+            self.assertEqual(helper.places(1, MEM, self.repo), 6)
+            self.assertEqual(len(prepared), 1)
+            # Neither six-CPU helper can take the suite past the probes.
+            self.assertIsNone(helper.start(7, MEM, self.repo, self.fail, SUITE)[0])
+            self.assertEqual((self.fake / "calls").read_text().split(), ["probe"] * 4)
+            self.assertEqual(len(prepared), 2)
+            for env, original in prepared:
+                self.assertEqual(env, original)
+
+
 class HomeRejoins(unittest.TestCase):
     def setUp(self):
         fixture.SuiteHelper.setUp(self)
         # The checkout never changes and the fake workers never unpack its bundle.
         self.stack.enter_context(patch.object(gitcall, "repository_ids",
                                               return_value=gitcall.repository_ids(self.repo)))
-        self.stack.enter_context(patch.object(helper, "_recipe", cache(helper._recipe)))
+        recipe = helper._recipe(self.repo, gitcall.repository_id(self.repo))
+        self.stack.enter_context(patch.object(helper, "_recipe", return_value=recipe))
         head = gitcall.git(self.repo, "rev-parse", "HEAD")
         self.stack.enter_context(patch.object(helper, "_parcel", return_value=[head, head]))
         os.environ["AK_MAX_RUNS"] = ""
@@ -250,7 +280,7 @@ class HomeRejoins(unittest.TestCase):
 
     def test_a_later_probe_spends_the_remaining_list_limit(self):
         for miss in (0, 1):    # immediate slow probe, then slow poll during fallback wait
-            def slow(*_args):
+            def slow(*_args, **_kw):
                 if miss and self.room.call_count == 2:
                     return None, "has no room"
                 if self.room.call_count > 1:
@@ -285,7 +315,7 @@ class HomeRejoins(unittest.TestCase):
             with self.host({"cpus": 1}, rival=1) as rival, patch.object(gate, "GATE_POLL", 60), \
                     patch.object(worker, "limited", piece), patch.object(worker, "boxed", piece), \
                     patch.object(gate.time, "sleep", wait), self.turn():
-                self.room.side_effect = lambda *_args: (None, "has no room")
+                self.room.side_effect = lambda *_args, **_kw: (None, "has no room")
                 ok, text = gate.run_done_when([first, SUITE, "make whole"], self.repo,
                                               self.root / "live.log", set(), limit=20,
                                               timings=timings, heavy=True, excluded=excluded)
