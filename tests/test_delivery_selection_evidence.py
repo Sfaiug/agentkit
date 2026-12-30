@@ -2454,6 +2454,132 @@ class SelectionEvidence(Selection):
                     self.assertRaises(type(exc), self._receipt, head)
                     self.assertFalse(path.exists())
 
+    def _record_pair_merge(self, key, head, when, project="repoid123456", *, groups=None,
+                           cmd=SHARDED, repo=None, state="pass"):
+        groups = groups or [(None, {"lint.test": 19, "style.test": 25})]
+        receipt = config.RUNS / key / "round-1" / f"selection-{head}.json"
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_text(json.dumps(dict(
+            run_id=key, round=1, head_sha=head, decided_at=when, repository_id=project,
+            command_fingerprint=hashlib.sha256(cmd.encode()).hexdigest(), budget_seconds=300,
+            tests=[dict(name=n, estimated_seconds=29, reason="ranked") for _, p in groups for n in (p or ())])))
+        os.utime(receipt, (when, when))
+        history.start_run(key, repo=self.repo if repo is None else repo, change=key, started_at=when - 5)
+        history.record_review(key, "pass", harness="acme", model="model", blocking=0, followup=0,
+                              note=0, round=1, verdict="PASS", approved_at=when + 2, reviewed_head_sha=head)
+        for split, pair in groups:
+            with history.check((key, 1, "chosen", head, split), cmd, when + 1) as ended:
+                ended.update(exit=0, selected=pair)
+        history.observed_merge(key, when + 6)
+        history.update_run(key, final_state=state, merge_sha=head, suite_repository_id=project, finished_at=when + 8)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE checks SET started_at=?, finished_at=? WHERE run_id=?", (when + 3, when + 4, key))
+            db.execute("UPDATE runs SET suite_repository_id=? WHERE run_id=?", (project, key))
+
+    def test_timed_second_matches_batches_splits_defers_work_and_enforces_cutoffs(self):
+        import subprocess
+        from agentkit import suite_maintenance, verification_selection
+
+        self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n", "app.inc": "run\n", "lint.test": "scan root\n",
+                      "style.test": "check format\n", "alert.t": "alert\n", "whole_edit.py": "old\n"}, "seed pair")
+        heads = []
+        for i in range(20):
+            self._commit({"docs": f"rev-{i}\n"}, f"rev {i}")
+            heads.append(self.head())
+            groups = ([(f"{i:024x}:1/2", {"lint.test": 19}), (f"{i:024x}:2/2", {"style.test": 25})]
+                      if i % 2 else [(None, {"lint.test": 19, "style.test": 50 if i == 0 else 25})])
+            self._record_pair_merge(f"m-{i}", heads[-1], NOW - 1000 + i * 10, groups=groups)
+        self.base = self.head()
+        self.times = {"whole_edit.py": 0.2, "lint.test": 20, "style.test": 26, "alert.t": 1, "limit.py": round_tests.LONGEST - 1}
+        self._commit({"app.inc": "changed\n", "whole_edit.py": "new\n"}, "current")
+        head, path = self.head(), self.round_dir / f"selection-{self.head()}.json"
+        self.enterContext(patch.object(history, "round_audit", return_value=({}, self._solo_history())))
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        # Split + single groups, older 20th spike ignored, batched local Git and deferred on retry/unwritable.
+        with (patch.object(verification_selection, "timed_second", wraps=verification_selection.timed_second) as spy,
+              patch.object(verification_history, "recorded", wraps=verification_history.recorded) as recorded,
+              patch.object(suite_maintenance, "_blobs", wraps=suite_maintenance._blobs) as blobs):
+            chosen, saved = self._receipt(head)
+            self.assertEqual((list(chosen), chosen.fill), (["whole_edit.py", "limit.py", "alert.t", "lint.test"], {"alert.t"}))
+            self.assertEqual((saved["solo_matches"], saved["timed_second_matches"], "second_matches" in saved),
+                             (["lint.test"], ["style.test"], False))
+            batched = [c for c in blobs.call_args_list if isinstance(c.args[2], list)]
+            self.assertEqual((spy.call_count, recorded.call_count, len(batched), batched[0].args[3]),
+                             (1, 1, 1, ["lint.test", "style.test"]))
+            self.assertEqual((self._receipt(head), spy.call_count), ((chosen, saved), 1))
+            _, refreshed = self._receipt(head, waiting_on={"fixed": True})
+            self.assertEqual((refreshed["timed_second_matches"], spy.call_count), (["style.test"], 2))
+            path.unlink()
+            with (patch.object(verification_selection, "RECEIPT", 0),
+                  patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+                  patch.object(land, "red_tests", return_value=("red.t::case",))):
+                self.assertEqual((round_tests.chosen(self.loop(head=head))[1], path.exists(), spy.call_count), (chosen, False, 2))
+        # Tight space or non-stop error drops only timed_second_matches; stops and diff-tree timeout propagate.
+        without = {k: v for k, v in saved.items() if k != "timed_second_matches"}
+        for guard in (patch.object(verification_selection, "RECEIPT", len(json.dumps(saved, sort_keys=True, separators=(",", ":")).encode())),
+                      patch.object(verification_history, "recorded", side_effect=RuntimeError("boom"))):
+            path.unlink(missing_ok=True)
+            with guard:
+                self.assertEqual(self._receipt(head)[1], without)
+        real_run = subprocess.run
+        def slow_diff(args, *a, **kw):
+            if args[:3] == ["git", "diff-tree", "--stdin"] and b":(top,literal)style.test" in args:
+                raise subprocess.TimeoutExpired(args, kw["timeout"])
+            return real_run(args, *a, **kw)
+        for guard in (patch.object(verification_selection, "timed_second", side_effect=record.StopRequested("stop")),
+                      patch.object(verification_history, "recorded", side_effect=gitcall.Stopped("stop")),
+                      patch.object(local_objects, "reader", side_effect=subprocess.TimeoutExpired("git", 1)),
+                      patch.object(subprocess, "run", slow_diff)):
+            path.unlink(missing_ok=True)
+            with guard:
+                self.assertRaises((record.StopRequested, gitcall.Stopped), self._receipt, head)
+            self.assertFalse(path.exists())
+        offer = lambda: (path.unlink(missing_ok=True), self._receipt(head)[1].get("timed_second_matches", []))[1]
+        def drop(*keys):
+            with closing(sqlite3.connect(history.path())) as db, db:
+                for table in ("runs", "checks", "reviews"):
+                    db.execute(f"DELETE FROM {table} WHERE run_id IN ({','.join('?' * len(keys))})", keys)
+        drop("m-0")
+        # Window cutoffs (BEFORE inclusive, NOW exclusive for merge and finish) and 3k pre-window history.
+        for when, want in ((BEFORE - 7, []), (BEFORE - 6, ["style.test"]), (NOW - 6, []), (NOW - 7, [])):
+            drop("m-1")
+            self._record_pair_merge("m-1", heads[1], when)
+            self.assertEqual(offer(), want, when)
+        drop("m-1")
+        self._record_pair_merge("m-1", heads[1], NOW - 990)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.executemany(
+                "INSERT INTO runs (run_id,repo,suite_repository_id,change,final_state,merge_sha,"
+                "started_at,merge_observed_at,finished_at) SELECT ?,repo,suite_repository_id,?,'pass',?,?,?,? FROM runs WHERE run_id='m-1'",
+                [(f"old{i}", f"old{i}", f"{i + 1:040x}", BEFORE - i * 300 - 240, BEFORE - i * 300 - 40, BEFORE - i * 300 - 30) for i in range(3000)])
+        self.assertEqual(offer(), ["style.test"])
+        self._record_pair_merge("bad-fail", heads[-1], NOW - 15, state="fail")
+        self._record_pair_merge("bad-repo", heads[-1], NOW - 14, repo=self.root / "other")
+        with patch.object(verification_selection, "PAIR_RUNS", 19):
+            self.assertEqual(offer(), ["style.test"])
+            self._record_pair_merge("cap-hit", heads[-1], NOW - 13, groups=[(None, {"lint.test": 0, "style.test": 25})])
+            self.assertEqual(offer(), [])
+        self._commit({"lint.test": "altered\n", "docs": "altered\n"}, "changed leader")
+        altered = self.head()
+        self._commit({"lint.test": "scan root\n", "docs": "restored\n"}, "restored leader")
+        restored = self.head()
+        for label, extra_head, groups, want in (
+                ("restored-blob", restored, None, ["style.test"]), ("leader-blob", altered, None, []),
+                ("zero-price", restored, [(None, {"lint.test": 19, "style.test": 0})], []),
+                ("case-only", restored, [(None, {"lint.test": 19, "style.test::c1": 25})], []),
+                ("incomplete-split", restored, [("a" * 24 + ":1/2", {"lint.test": 19, "style.test": 25})], []),
+                ("same-head-tree", head, None, []), ("absent-commit", "f" * 40, None, [])):
+            drop("m-1", "cap-hit", "probe")
+            self._record_pair_merge("probe", extra_head, NOW - 20, groups=groups)
+            self.assertEqual(offer(), want, label)
+        with patch.object(verification_selection, "timed_second") as spy:
+            self.times["style.test"] = 25
+            self.assertEqual(offer(), [])
+            self.times["style.test"] = 26
+            path.unlink(missing_ok=True)
+            self.assertNotIn("timed_second_matches", self._receipt(head, line=LINE)[1])
+            spy.assert_not_called()
+
     def _trial(self):
         self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n"}, "target")
         base = self.head()

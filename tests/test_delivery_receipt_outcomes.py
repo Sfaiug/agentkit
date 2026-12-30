@@ -415,6 +415,15 @@ class DeliveryReceipts(Sandbox):
                          solo_matches=["ok.t"], **panels)
             got = verification_selection.compare(1)
             self.assertEqual((got["selected"], got["extra"]["second_matches"]), (2, 1))
+        # timed_second_matches counts only on receipts proposing solo_failure without second_failure.
+        self.propose(["ok.t"], tests=[{"name": "ok.t", "reason": "solo_failure", "estimated_seconds": 3}],
+                     solo_matches=["ok.t"], timed_second_matches=["bad.t"])
+        self.propose(["fee.t"], "older",
+                     tests=[{"name": "fee.t", "reason": "solo_failure", "estimated_seconds": 3}],
+                     solo_matches=["fee.t"], timed_second_matches=["worker.t"])
+        self.assertEqual(verification_selection.compare(1)["extra"]["timed_second_matches"], 2)
+        with patch.object(verification_selection, "MEMBERS", 1):
+            self.assertEqual(verification_selection.compare(1)["extra"]["timed_second_matches"], 1)
 
     def test_measured_requires_each_exact_case_once_before_counting_files_and_panels(self):
         self.failed_tip()
@@ -601,6 +610,7 @@ class DeliveryReceipts(Sandbox):
         fingerprint = hashlib.sha256(other.encode()).hexdigest()
         observed = lambda: verification_selection.compare(1)["observed"]
         solo_test = [{"name": "fee.t", "reason": "solo_failure", "estimated_seconds": 3}]
+        pair_tests = [*solo_test, {"name": "ok.t", "reason": "second_failure", "estimated_seconds": 2}]
         for fields in ({"run_id": "older"}, {"round": 2}, {"round": True}, {"head_sha": "e" * 40},
                        {"decided_at": 22}, {"decided_at": None}, {"decided_at": 10**400}, {"written": 22},
                        {"command_fingerprint": fingerprint}, {"tests": None}, {"tests": ["fee.t"]},
@@ -611,18 +621,25 @@ class DeliveryReceipts(Sandbox):
                        {"solo_matches": ["worker.t", "bad.t"]}, {"second_matches": ["bad.t"]},
                        {"tests": solo_test, "second_matches": [None]},
                        {"tests": solo_test, "second_matches": "fee.t"},
-                       {"tests": solo_test, "second_matches": ["worker.t", "bad.t"]}):
+                       {"tests": solo_test, "second_matches": ["worker.t", "bad.t"]},
+                       {"timed_second_matches": ["bad.t"]},
+                       {"tests": solo_test, "timed_second_matches": [None]},
+                       {"tests": solo_test, "timed_second_matches": "fee.t"},
+                       {"tests": solo_test, "timed_second_matches": ["worker.t", "bad.t"]},
+                       {"tests": solo_test, "second_matches": ["worker.t"], "timed_second_matches": ["bad.t"]},
+                       {"tests": pair_tests, "timed_second_matches": ["bad.t"]}):
             with self.subTest(str(fields)[:60]):
                 self.propose(["fee.t"], **fields)
                 self.assertEqual(observed(), 0)
-        self.propose(["fee.t"], solo_matches=["worker.t"], second_matches=["bad.t"])
-        for measured in (False, True):
-            got = verification_selection.compare(1, measured=measured)
-            self.assertEqual((got["observed"], got["extra"]["second_matches"]), (0, 0))
-        self.propose(["fee.t"], tests=solo_test, second_matches=["bad.t"])
-        for measured in (False, True):
-            got = verification_selection.compare(1, measured=measured)
-            self.assertEqual((got["observed"], got["extra"]["second_matches"]), (1, 1))
+        for panel in ("second_matches", "timed_second_matches"):
+            self.propose(["fee.t"], solo_matches=["worker.t"], **{panel: ["bad.t"]})
+            for measured in (False, True):
+                got = verification_selection.compare(1, measured=measured)
+                self.assertEqual((got["observed"], got["extra"][panel]), (0, 0))
+            self.propose(["fee.t"], tests=solo_test, **{panel: ["bad.t"]})
+            for measured in (False, True):
+                got = verification_selection.compare(1, measured=measured)
+                self.assertEqual((got["observed"], got["extra"][panel]), (1, 1))
         self.propose(["fee.t"])
         with patch.object(verification_selection, "RECEIPT", 100):
             self.assertEqual(observed(), 0)
