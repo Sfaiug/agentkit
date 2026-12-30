@@ -2061,15 +2061,9 @@ def remove_tmp_entry(path, kind, *, automatic, identity=None, guard=None):
     if (why is None or path not in observed or path.is_symlink()
             or retention._stat_fingerprint(observed[path]) != identity):
         return False
-    if guard is not None or stat.S_ISDIR(observed[path].st_mode):
+    if stat.S_ISDIR(observed[path].st_mode):
         return _remove_observed(path, observed, guard=guard) and not retention.present(path)
-    try:
-        if retention.fingerprint(path) != identity:
-            return False
-    except OSError:
-        return False
-    retention.remove(path)
-    return not retention.present(path)
+    return retention.remove_tmp_file(path, identity, guard=guard)
 
 
 def _remove_observed(root, observed, *, retry=None, best_effort=False, guard=None):
@@ -2151,10 +2145,6 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False, guard=Non
 
         entry = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
         try:
-            # A direct file has no watched containing tree. Watch the file
-            # itself through the final checks without depending on idle siblings.
-            if path == root and path not in children and not watch_entry(entry, 0xe):
-                return False
             if not verified(parent, entry):
                 return False
             try:
@@ -2190,8 +2180,6 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False, guard=Non
         parent_fd = os.open(root.parent, flags)
         if not watch_entry(parent_fd):
             return False
-        if root not in children:
-            return remove(root, parent_fd)
         fd = open_dir(root, parent_fd)
         if fd is None:
             return False

@@ -591,6 +591,59 @@ def remove(path, directory=False, ignore_errors=False):
         path.unlink()
 
 
+# IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_OPEN. A writer can wait until after
+# collection to write its first byte.
+_FILE_ACTIVITY = 0x2e
+
+
+def remove_tmp_file(path, expected, *, guard=None):
+    """Claim the name before unlinking so a publisher can reuse it at any time."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if not hasattr(libc, "renameat2") or not hasattr(os, "O_PATH"):
+        return False
+
+    def move(source, target):
+        # RENAME_NOREPLACE also protects a second publication during restoration.
+        if libc.renameat2(parent, os.fsencode(source), parent, os.fsencode(target), 1):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), str(path.parent / source), None,
+                          str(path.parent / target))
+
+    def matches():
+        return (_stat_fingerprint(os.lstat(path.name, dir_fd=parent)) == expected
+                and _stat_fingerprint(os.fstat(fd)) == expected)
+
+    private = ".ak-gc-" + os.urandom(16).hex()
+    parent = os.open(path.parent, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    with _closing(lambda: os.close(parent)):
+        fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+        # Rename changes ctime. Watch across it, including IN_MOVE_SELF on the parent.
+        # Only watch siblings too when inotify lacks read permission on the file.
+        if expected[2] & stat.S_IRUSR:
+            watches = (fd, _FILE_ACTIVITY), (parent, 0x800)
+        else:
+            watches = ((parent, 0x800 | _FILE_ACTIVITY),)
+        with _closing(lambda: os.close(fd)), _quiet_watches(*watches) as quiet:
+            if (quiet is None or os.readlink(f"/proc/self/fd/{fd}") != str(path)
+                    or fingerprint(path) != expected):
+                return False
+            if not (guard(matches) if guard else matches()):
+                return False
+            move(path.name, private)
+            removed = False
+            try:
+                # The open descriptor prevents reuse of the checked inode.
+                claimed = _stat_fingerprint(os.lstat(private, dir_fd=parent))
+                if claimed[:-1] != expected[:-1] or (guard and not guard()) or not quiet():
+                    return False
+                os.unlink(private, dir_fd=parent)
+                removed = True
+            finally:
+                if not removed:
+                    move(private, path.name)
+            return not present(path)
+
+
 def stale_sandbox(path, now, paths):
     """Whether `path` is a day-old `smoke-*` sandbox under `~/.agentkit/tmp` nobody holds."""
     path = Path(path)
@@ -1036,9 +1089,8 @@ def _source_matches(path, expected, parent, fd):
         return False
 
 
-# inotify(7): file changes (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_OPEN |
-# IN_DELETE_SELF | IN_MOVE_SELF) plus directory entry events (MOVED_FROM/TO, CREATE, DELETE).
-_ARCHIVE_FILE_WATCH = 0xc2e
+# Also watch IN_DELETE_SELF | IN_MOVE_SELF and directory entry events (MOVED_FROM/TO, CREATE, DELETE).
+_ARCHIVE_FILE_WATCH = _FILE_ACTIVITY | 0xc00
 _ARCHIVE_DIR_WATCH = _ARCHIVE_FILE_WATCH | 0x3c0
 
 
