@@ -450,7 +450,8 @@ class SelectionEvidence(Selection):
             self.assertEqual((edits.call_count, calls.call_count), (2, 2))
             self.times["both.t"] = 5.001
             self.assertEqual(self._receipt(head), (ordinary, saved))
-            self.assertEqual((edits.call_count, calls.call_count), (2, 2))
+            # The argument reader still needs the edits above the call reader's cap.
+            self.assertEqual((edits.call_count, calls.call_count), (3, 2))
         self.times["both.t"] = 5
         with patch.object(v, "call_references", side_effect=RuntimeError):
             self.assertEqual(self._receipt(head), (ordinary, saved))
@@ -545,7 +546,8 @@ class SelectionEvidence(Selection):
             chosen, saved = self._receipt(head)
             self.assertEqual(saved["reference_matches"], ["both.t", "peer.t"])
             self.assertNotIn("call_matches", saved)
-            with patch.object(v, "_lookup", wraps=v._lookup) as reads:
+            with (patch.object(v, "argument_matcher", return_value=None),
+                  patch.object(v, "_lookup", wraps=v._lookup) as reads):
                 self.assertEqual(self._receipt(head), (chosen, saved))
             for read in reads.call_args_list:
                 self.assertTrue({"clock.lib", "clock-api.lib"}.isdisjoint(read.args[3]))
@@ -1035,6 +1037,45 @@ class SelectionEvidence(Selection):
                 self.assertEqual(self._receipt(head), (chosen, expected))
                 self.assertEqual(path.stat().st_size, size(expected))
         return original
+
+    def test_argument_reader_follows_fill_and_rechecks_the_review_on_retry(self):
+        from agentkit import delivery_latency
+
+        reader = "checks/reader.t"
+        peer = "run('fetch', '--as', 'item')\n"
+        self._commit({"tool.cfg": peer, "edit.t": peer + "TITLE\n", "use.t": "edit TITLE\n",
+                      reader: peer, "tie.t": peer}, "old command")
+        self.base = self.head()
+        self._commit({"tool.cfg": peer.replace("fetch", "list"),
+                      "edit.t": peer + "assert action in ['fetch', 'list']\n"}, "accept both")
+        head = self.head()
+        cap = min(delivery_latency.TARGETS)
+        self.times = {"edit.t": 1, "limit.py": round_tests.LONGEST - 1, "part.py": 1, "use.t": 1, reader: cap}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        rows = self._solo_history(((reader, 2),))
+        self.enterContext(patch.object(history, "round_audit", return_value=({}, rows)))
+        ordinary = ["edit.t", "limit.py", "part.py", "use.t"]
+        v = verification_patterns
+        with patch.object(v, "verified_reader", wraps=v.verified_reader) as verify:
+            chosen, saved = self._receipt(head)
+            self.assertEqual((chosen, chosen.fill), ([*ordinary, reader], {"part.py"}))
+            self.assertEqual(saved["tests"][-1], dict(name=reader, reason="argument_reader", estimated_seconds=cap))
+            self.assertEqual(saved["tests"][-2]["reason"], "removed_reference")
+            self.assertEqual(saved["argument_matches"], saved["solo_matches"])
+            self.assertEqual(saved["argument_matches"], [reader])
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            self.assertEqual(verify.call_count, 2)
+
+        path = self.wt / reader
+        path.write_text(peer.replace("fetch", "other"))
+        self.assertEqual(self._receipt(head), (ordinary, saved))
+        path.write_text(peer)
+        with patch.dict(self.times, {"tie.t": cap + 1}):
+            self.assertEqual(self._receipt(head), (ordinary, saved))
+        self.assertEqual(self._receipt(head), (chosen, saved))
+        path.parent.rename(self.wt / "elsewhere")
+        path.parent.symlink_to("elsewhere")
+        self.assertEqual(self._receipt(head), (ordinary, saved))
 
     def test_argument_matches_measure_one_unchanged_reader_without_displacing_evidence(self):
         from agentkit import delivery_latency, verification_selection
@@ -1575,7 +1616,7 @@ class SelectionEvidence(Selection):
         os.chmod(self.wt / "chmod.test", 0o644)
         self._commit({"grid-render.js": "draw()\n", "edited.test": "read('grid-render')\n"}, "moved")
         (self.wt / "pane.test").write_text("wiped on disk\n")
-        # With no affordable reader, only publishing a receipt needs these observations.
+        # With no affordable module reader, only the argument scan needs the edits on retry.
         self.times = {"view.test": 0.5, "./pane.test": 3, "other.test": 5, "noise.test": 1,
                       "edited.test": 4, "chmod.test": 6, "alert.t": 1, "limit.py": round_tests.LONGEST - 1}
         path = self.round_dir / f"selection-{head}.json"
@@ -1584,13 +1625,13 @@ class SelectionEvidence(Selection):
               patch.object(verification_coedit, "matches", wraps=verification_coedit.matches) as coedit,
               patch.object(verification_coedit, "edits", wraps=verification_coedit.edits) as edits,
               patch.object(v, "module_references", wraps=v.module_references) as mods):
-            for waiting_on, reads in ((None, 1), (None, 1), ("alerts", 2), ("alerts", 2)):
+            for attempt, (waiting_on, reads) in enumerate(((None, 1), (None, 1), ("alerts", 2), ("alerts", 2)), 1):
                 chosen, saved = self._receipt(head, waiting_on=waiting_on)
                 self.assertEqual(chosen, ["view.test", "limit.py", "alert.t"])
                 self.assertTrue({"./pane.test", "other.test", "noise.test", "edited.test", "chmod.test"}
                                 <= set(saved["coedit_matches"]))
                 self.assertEqual(saved["module_matches"], ["./pane.test"])
-                self.assertEqual((coedit.call_count, edits.call_count, mods.call_count), (reads, reads, reads))
+                self.assertEqual((coedit.call_count, edits.call_count, mods.call_count), (reads, attempt, reads))
         path.unlink()
         without = saved.copy()
         del without["module_matches"]

@@ -5,6 +5,7 @@ other timed tests, quickest first. A sharded review can add one reader of a lost
 one covering its peers' module calls or one quoting a new module, in that order. Its positive
 time must fit both LONGEST and the shortest positive time of the edits compared. If none
 qualifies, up to two files that repeatedly failed alone can run within their share of the median deadline.
+Finally, an edited test accepting a replacement argument can bring in one unchanged reader of the old one.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -93,6 +94,12 @@ def _regular(checkout, name):
 def _whole_file(name):
     return (len(name) <= landing_history._TEST_BYTES and landing_history._label(name)
             and not re.search(r"[\s:\\]", name))
+
+
+def _blob_id(algorithm, body):
+    digest = hashlib.new(algorithm, f"blob {len(body)}\0".encode())
+    digest.update(body)
+    return digest.hexdigest()
 
 
 def _repair_alerts(lp, line, now, times, excluded, remaining, *, fixed=True, allow=None, changed=None):
@@ -595,6 +602,8 @@ def chosen(lp):
 
     # Only a repair alert can refresh an existing receipt.
     observing = sharded and (lp.state.get("waiting_on") or _observed(os.path.lexists, context[0]) is False)
+    select_reader = sharded and files and any(
+        origins.get(name) == name and record.finite_number(cost) and cost > 0 for name, _, cost in proposals)
     readers = set() if observing and audit_complete else None
     winner = deferred = None
 
@@ -608,16 +617,14 @@ def chosen(lp):
         algorithm = verification_patterns._empty_tree(trees()[0]).name
 
         def measure(path, words, body):
-            digest = hashlib.new(algorithm, f"blob {len(body)}\0".encode())
-            digest.update(body)
-            seen[path] = digest.hexdigest()
+            seen[path] = _blob_id(algorithm, body)
             return score(body) if words is not None else 0
 
         return seen, measure
 
-    def scan(sources, read, *, publishing=False):
+    def scan(sources, read, *, resume=False):
         nonlocal deferred, winner
-        if not sources and not publishing:
+        if not sources and not resume:
             deferred = read
             return
         matches = _observed(_shadow_matcher, sources) if readers is not None and sources else None
@@ -649,7 +656,7 @@ def chosen(lp):
         return result
 
     likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests, env=env,
-                                  scan=scan if observing else None)
+                                  scan=scan if observing or select_reader else None)
     taken = {}
 
     def take(names, reason="ranked"):
@@ -868,9 +875,9 @@ def chosen(lp):
                 lp.wt, repo, repository_id, line, since, at, context[1], lp.state.get("change"),
                 trees()[1], leader, other, Fraction(str(times[leader])), allowance)
 
-        def argument_matches():
+        def argument_match():
             if deferred:
-                scan(None, deferred, publishing=True)
+                scan(None, deferred, resume=True)
             if not winner:
                 return
             path, seen = winner
@@ -878,7 +885,29 @@ def chosen(lp):
             if (0 < times[path] <= min(delivery_latency.TARGETS) and path not in map(path_of, (*tests, *held))
                     and all(os.path.realpath(os.path.join(lp.wt, other)) != target for other in covered())
                     and verification_patterns.verified_reader(lp.wt, trees()[1], seen, path)):
-                return [path]
+                return path, seen[path]
+
+        def runnable(path, blob):
+            if not suite_times.runner_path(path) or not _regular(lp.wt, path):
+                return False
+            with config.open_regular(Path(lp.wt) / path, nofollow=True) as file:
+                size = os.fstat(file.fileno()).st_size
+                if size > verification_patterns.MAX_BYTES:
+                    return False
+                body = file.read(size + 1)
+            algorithm = verification_patterns._empty_tree(trees()[1]).name
+            return (len(body) == size and _blob_id(algorithm, body) == blob
+                    and gitcall.git(lp.wt, "show-ref", "--verify", "--hash", "HEAD", env=env) == context[-1])
+
+        @cache
+        def argument_offer():
+            return _observed(argument_match)
+
+        if select_reader and (offer := argument_offer()) and _observed(runnable, *offer):
+            # Both trials measure omissions before this reader counts as covered.
+            if observing:
+                solo()
+            add(offer[0], "argument_reader")
 
         def observe():
             found = solo()
@@ -893,7 +922,7 @@ def chosen(lp):
                 "solo_matches": [found[0]] if found else None,
                 "second_matches": second,
                 "timed_second_matches": _observed(timed_second_matches),
-                "argument_matches": _observed(argument_matches)}
+                "argument_matches": [offer[0]] if (offer := argument_offer()) else None}
 
         def shadow(items):
             rows = [(i, item["name"], item["estimated_seconds"], score)
