@@ -73,7 +73,7 @@ class HistoryRowsAgreeWithRecords(unittest.TestCase):
         db.close()
         cls.going = cls.rows(*GOING)
         cls.later = cls.rows("later")["later"]
-        cls.run_dirs = set(cls.runs.iterdir())
+        cls.run_dirs = set(cls.runs.glob("*/"))
         cls.first = cls.home.ak("watch", env=OFFLINE)
         cls.after_first = cls.rows()
         cls.second = cls.home.ak("watch", env=OFFLINE)
@@ -114,7 +114,7 @@ class HistoryRowsAgreeWithRecords(unittest.TestCase):
                                  ("unknown", None, ROUNDS))
                 self.assertIsNotNone(row["finished_at"])
                 self.assertEqual(row["total_seconds"], row["finished_at"] - STARTED)
-        self.assertEqual(set(self.runs.iterdir()), self.run_dirs)
+        self.assertEqual(set(self.runs.glob("*/")), self.run_dirs)
         for run_id in ("empty", "rounds"):
             self.assertFalse((self.runs / run_id / "run.json").exists())
         self.assertEqual(self.evidence.read_text(), "kept\n")
