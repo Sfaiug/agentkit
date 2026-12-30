@@ -112,6 +112,7 @@ def _overlap(live, since, ending=None, at=None):
         if len(pieces) < 2:
             continue
         active, building = {}, {}
+        cutoff = at if ending in pieces else None
         for piece in pieces:
             if piece == ending:
                 continue
@@ -124,21 +125,16 @@ def _overlap(live, since, ending=None, at=None):
                     continue
                 if began is None:
                     building[piece] = scratch
+                elif previous is None or cutoff is not None and began > cutoff:
+                    active[piece] = began
                 else:
-                    active[piece] = began if previous is None else previous
+                    active[piece] = previous
         if active:
-            start = min(active.values())
-            # Scratch goes away before finished(). Only a start witnessed
-            # alongside these siblings can pass to one ready by that exit.
-            if ending in pieces and ending in since and start <= at:
-                start = min(start, since[ending])
-            since.update(dict.fromkeys(active, start))
-        # Once the first sibling is running, its finish can date every
-        # successor. Until then, a later launch could be ready before it.
-        if building and len(active) + len(building) > 1:
-            first = next(p for p in pieces if p in active or p in building)
-            if first in building:
-                pending.update(building.values())
+            # A sibling can pause or lose its scratch before finished(). Give
+            # the reader the interval now. Only a ready box can use or carry it.
+            since.update(dict.fromkeys((*active, *building), min(active.values())))
+        elif len(building) > 1:
+            pending.update(building.values())
     return pending
 
 

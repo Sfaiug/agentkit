@@ -921,9 +921,13 @@ class Lander(LanderFixture, unittest.TestCase):
             os.utime(stamp, (at, at))
             stamp.replace(report)
 
+        def starts():
+            return [task.since for task in menu.own_tasks(saved, now=500)]
+
         for scenario in ("overlap", "gap", "second ready first"):
             with (self.subTest(scenario=scenario), patch.object(activity, "time") as display,
                   land.check_activity.prepare(saved) as publish, ExitStack() as second):
+                expected = [130 if scenario == "overlap" else 240] * len(saved)
                 with ExitStack() as first:
                     a, one = launch(first, "one", 100)
                     if scenario != "second ready first":
@@ -933,21 +937,35 @@ class Lander(LanderFixture, unittest.TestCase):
                         self.published(directory, a, b)
                     if scenario != "gap":
                         ready(two, 240)
+                    if scenario == "overlap":
+                        with patch.object(host, "frozen_cgroup", side_effect=lambda pid: pid == a.pid):
+                            self.assertEqual(starts(), expected)
                     if scenario == "second ready first":
                         ready(one, 260)
                         deadline = time.monotonic() + 10
-                        while [t.since for t in menu.own_tasks(saved, now=500)] != [240, 240]:
+                        while starts() != expected:
                             self.assertLess(time.monotonic(), deadline)
                             time.sleep(.01)
                 self.assertFalse(one.exists())
+                survivors = [b]
+                if scenario == "gap":
+                    self.assertEqual(menu.own_tasks(saved), [(2, "waiting")] * 2)
+                if scenario == "overlap":
+                    self.assertEqual(starts(), expected)
+                    # A helper launch can update the report while the first box is being reaped.
+                    remote = second.enter_context(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
+                    publish(remote.pid, "remote", "acme-helper")
+                    survivors.append(remote)
+                    for directory in members:
+                        self.published(directory, a, *survivors)
+                    self.assertEqual(starts(), expected)
                 publish.finished("one")
                 for directory in members:
-                    self.published(directory, b)
+                    self.published(directory, *survivors)
                 if scenario == "gap":
                     self.assertEqual(menu.own_tasks(saved), [(2, "waiting")] * 2)
                     ready(two, 240)
-                self.assertEqual([task.since for task in menu.own_tasks(saved, now=500)],
-                                 [130 if scenario == "overlap" else 240] * 2)
+                self.assertEqual(starts(), expected)
 
     def test_a_silent_box_starts_for_every_member_at_the_supervisors_touch(self):
         members = [self.member("first"), self.member("later", 2, more="yes")]
