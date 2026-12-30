@@ -9,6 +9,7 @@ spent across its runs and may still spend.
 
 from bisect import bisect_left
 from collections import Counter
+import hashlib
 import json
 import os
 import re
@@ -1730,11 +1731,44 @@ def _files_head_chain(own, common):
     raise config.Error("HEAD symbolic ref chain is too deep")
 
 
+def _reftable_table_id(reftable, name):
+    """Bounded identity of one table file named in `reftable/tables.list`."""
+    if b"/" in name or b"\0" in name or name in (b".", b".."):
+        raise config.Error("invalid reftable entry")
+    fid = _config_file_id(reftable / os.fsdecode(name))
+    if not (isinstance(fid[1], tuple) and fid[1][0] == "file"):
+        raise config.Error("unsupported reftable entry")
+    with open(fid[1][1], "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as fh:
+        finfo = os.fstat(fh.fileno())
+        if not stat.S_ISREG(finfo.st_mode) or gitcall._stat_id(finfo) != fid[1][2]:
+            raise config.Error("reftable entry changed while reading")
+        digest = None
+        if finfo.st_size <= gitcall.METADATA_CAP:
+            data = fh.read(gitcall.METADATA_CAP + 1)
+            after = os.fstat(fh.fileno())
+            if (len(data) != finfo.st_size
+                    or (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
+                        finfo.st_size, finfo.st_mtime_ns, finfo.st_ctime_ns
+                    )):
+                raise config.Error("reftable entry changed while reading")
+            digest = hashlib.sha256(data).digest()
+    return name, fid, finfo.st_size, finfo.st_mtime_ns, digest
+
+
 def _reftable_tables(stores):
-    """Bounded identity snapshot of each reftable stack's directory and `tables.list`."""
-    return tuple((s, _resolve_dir(s / "reftable", s / "reftable"),
-                  _read_regular_ref(s / "reftable" / "tables.list"))
-                 for s in stores)
+    """Bounded identity snapshot of each reftable stack's directory, `tables.list`, and tables."""
+    out = []
+    for s in stores:
+        reftable = s / "reftable"
+        try:
+            dir_id = _resolve_dir(reftable, reftable)
+            list_ref = _read_regular_ref(reftable / "tables.list")
+            entries = tuple(_reftable_table_id(reftable, name)
+                            for name in list_ref[2].splitlines() if name)
+        except OSError:
+            raise config.Error("cannot read reftable") from None
+        out.append((s, dir_id, list_ref, entries))
+    return tuple(out)
 
 
 def _reftable_head_state(wt, env, own, common):
@@ -1768,7 +1802,7 @@ def _onbranch_changed(wt, onbranch):
             return _files_head_chain(own, common) != (resolved, head)
         head_ptr, _, tables = head
         return (_path_pointer(own / "HEAD") != head_ptr
-                or _reftable_tables(s for s, _, _ in tables) != tables)
+                or _reftable_tables(entry[0] for entry in tables) != tables)
     except (OSError, config.Error):
         return True
 
