@@ -372,37 +372,41 @@ class DeliveryReceipts(Sandbox):
     def test_named_files_are_compared_with_a_tips_alert_by_exact_file(self):
         self.failed_tip()
         self.approve()
-        self.propose(["fee.t::a", "fee.t::b", "ok.t"],
-                     tests=[{"name": "fee.t::a", "reason": "edited", "estimated_seconds": 3},
-                            {"name": "fee.t::b", "reason": "edited", "estimated_seconds": 3},
-                            {"name": "ok.t", "reason": "solo_failure", "estimated_seconds": 3}],
-                     coedit_matches=["worker.t", "volatile.t", "fee.t"],
+        self.propose(["fee.t::a", "fee.t::b", "ok.t"], coedit_matches=["worker.t", "volatile.t", "fee.t"],
                      reference_matches=["worker.t", "bad.t"], removed_reference_matches=["worker.t"],
                      reintroduced_matches=["worker.t"], call_matches=["bad.t"], module_matches=["worker.t"],
-                     solo_matches=["worker.t"], second_matches=["bad.t"],
+                     solo_matches=["worker.t"],
                      path_matches=[{"name": "worker.t::x", "estimated_seconds": 1}])
         extra = dict.fromkeys(verification_selection.PANELS, 0)
         extra.update(coedit_matches=1, path_matches=1, reference_matches=2, removed_reference_matches=1,
-                     reintroduced_matches=1, call_matches=1, module_matches=1, solo_matches=1,
-                     second_matches=1)
+                     reintroduced_matches=1, call_matches=1, module_matches=1, solo_matches=1)
         expected = dict(outcome="fail", clean=False, members=2, observed=1, alerts=3, selected=1, extra=extra,
                         choices=2, distinct=2)
         self.assertEqual(verification_selection.compare(1), expected)
         with history.check(("land", 1, "chosen", "d" * 40), SUITE, 20):
             pass    # a retry is no second choice
         self.approve("older")
-        self.propose(["fee.t", "./bad.t"], "older",
-                     tests=[{"name": "fee.t", "reason": "edited", "estimated_seconds": 3},
-                            {"name": "./bad.t", "reason": "solo_failure", "estimated_seconds": 3}],
-                     reference_matches=["bad.t"], solo_matches=["bad.t"], second_matches=["worker.t"])
+        self.propose(["fee.t", "./bad.t"], "older", reference_matches=["bad.t"], solo_matches=["bad.t"])
         self.assertEqual(verification_selection.compare(1),
                          dict(expected, observed=2, choices=4, distinct=3,
-                              extra=extra | {"solo_matches": 2, "second_matches": 2}))
+                              extra=extra | {"solo_matches": 2}))
         with patch.object(verification_selection, "MEMBERS", 1):
             self.assertEqual(verification_selection.compare(1),
                              dict(expected, extra=dict.fromkeys(extra, 0) | {"reference_matches": 1,
-                                                                             "solo_matches": 1,
-                                                                             "second_matches": 1}))
+                                                                             "solo_matches": 1}))
+        # second_matches counts only on receipts proposing a solo_failure.
+        self.propose(["fee.t::a", "fee.t::b", "ok.t"],
+                     tests=[{"name": "fee.t::a", "reason": "edited", "estimated_seconds": 3},
+                            {"name": "fee.t::b", "reason": "edited", "estimated_seconds": 3},
+                            {"name": "ok.t", "reason": "solo_failure", "estimated_seconds": 3}],
+                     solo_matches=["ok.t"], second_matches=["bad.t"])
+        self.propose(["fee.t", "./bad.t"], "older",
+                     tests=[{"name": "fee.t", "reason": "edited", "estimated_seconds": 3},
+                            {"name": "./bad.t", "reason": "solo_failure", "estimated_seconds": 3}],
+                     solo_matches=["./bad.t"], second_matches=["worker.t"])
+        self.assertEqual(verification_selection.compare(1)["extra"]["second_matches"], 2)
+        with patch.object(verification_selection, "MEMBERS", 1):
+            self.assertEqual(verification_selection.compare(1)["extra"]["second_matches"], 1)
 
     def test_measured_requires_each_exact_case_once_before_counting_files_and_panels(self):
         self.failed_tip()
