@@ -17,13 +17,11 @@ import os
 from pathlib import Path
 import shlex
 import shutil
-import subprocess
 import sys
 import time
 import unittest
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
-from agentkit import activity, check_activity
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
@@ -195,90 +193,6 @@ del sys.argv[0]""")
         stamp = self.home.write(".agentkit/state/installed-at", str(time.time()))
         self.prompt()
         self.assertLessEqual({what for _, what in self.forks(looker)[1]}, {str(stamp)})
-
-    def test_warm_task_bar_transitions_steady_state_retry_and_archive_isolation(self):
-        (self.home.path / "agentkit").symlink_to(ROOT)
-        target, run_dir = f"={NAME}:", self.runs / "20261113-1400-parser"
-        path = run_dir / "run.json"
-        def opt(key):
-            return self.home.tmux("show-options", "-qv", "-t", target, key).out
-
-        def wait(ready):
-            deadline = time.monotonic() + BOUND
-            while not ready():
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.05)
-
-        def shown(label):
-            wait(lambda: (label in opt("@ak_why_all")) if label else ("■" not in opt("@ak_why_all")))
-
-        self.audit("""
-import time
-from agentkit import bar_tasks, menu, parsed, statusbar
-menu.STIR, parsed.FRESH = 0.1, 0
-def count(name):
-    with open(name, "a") as out: out.write("x")
-def stat(path, *args, original=os.stat, **kw):
-    if str(path).endswith("-fix-api/run.json"): sys.audit("open", str(path))
-    return original(path, *args, **kw)
-def by_seat(records, original=bar_tasks.by_seat):
-    if os.path.exists("confirmed"): count("wakes")
-    return original(records)
-def reconcile(tasks, read, original=statusbar.reconcile_tasks):
-    count("reconciles")
-    if os.path.exists("expired") and not os.path.exists("missed"):
-        count("missed")
-        return False
-    ok = original(tasks, read)
-    if ok and os.path.exists("older"): count("confirmed")
-    return ok
-os.stat, bar_tasks.by_seat, statusbar.reconcile_tasks, clock = stat, by_seat, reconcile, time.time
-time.time = lambda: clock() + (7200 if os.path.exists("expired") else 2400 if os.path.exists("older") else 0)
-""")
-        ended, sha = time.time() - 5400, "a" * 40
-        landing = dict(run_id=run_dir.name, launched_session=NAME, state="waiting", pid=12345678,
-                       review={"verdict": "PASS"}, waiting_on={"line": "main", "joined": time.time()})
-        self.home.write(path, landing)
-        looker = self.warm()
-        self.prompt()
-        shown("waiting to land")
-        before_forks = self.forks(looker)[0]
-        self.home.write(self.runs / "bad/run.json", dict(landing, launched_session="bad\0name"))
-        self.home.write(self.runs / "broken/run.json", dict(
-            state="pass", launched_session=NAME, merged=True, finished_at=["bad"],
-            repo=str(self.home.root), health={"command": "true"}))
-        top = opt("@ak_top")
-        with check_activity.prepare([(run_dir, landing)]):
-            with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as child:
-                check_activity.on_child.get()(child.pid)
-                shown("running tests")
-            shown("waiting to land")
-        self.assertEqual(opt("@ak_top"), top)
-        self.home.write(path, dict(run_id=run_dir.name, launched_session=NAME, state="pass",
-                        merged=True, merge_sha=sha, repo=str(self.home.root),
-                        health={"command": "true"}, finished_at=ended), ago=5400)
-        shown("waiting for health 1h")
-        with activity.scope(run_dir, "health", pid=None, merge_sha=sha,
-                            finished_at=ended, interrupted_at=None):
-            shown("checking health")
-        shown("waiting for health 1h")
-        (self.state / "older").touch()
-        shown("waiting for health 2h")
-        wait(lambda: (self.state / "confirmed").exists())
-        reconciles = len((self.state / "reconciles").read_text())
-        wait(lambda: (self.state / "wakes").exists() and len((self.state / "wakes").read_text()) >= 3)
-        self.assertEqual(len((self.state / "reconciles").read_text()), reconciles)
-        self.assertEqual(self.home.tmux("set-option", "-t", target, "@ak_told", "", ";",
-                         "set-option", "-t", target, "@ak_why_all", "checking health").code, 0)
-        (self.state / "statusbar.lock").touch()
-        shown("waiting for health 2h")
-        (self.state / "expired").touch()
-        shown(None)
-        self.assertTrue((self.state / "missed").exists())
-        reconcilers = self.forks(looker)[0] - before_forks
-        self.assertTrue(reconcilers)
-        self.assertFalse({what for pid, _, event, what in self.read()
-                          if pid in reconcilers and event == "open"} & self.resting)
 
 
 if __name__ == "__main__":

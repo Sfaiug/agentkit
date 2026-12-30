@@ -15,6 +15,7 @@ from pathlib import Path
 import select
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -22,10 +23,11 @@ import unittest
 from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
-from agentkit import (activity, bar_tasks, config, gitcall, looker, menu, parsed, record,
-                      statusbar, update, watch, warm)
+from agentkit import (activity, bar_tasks, check_activity, config, gitcall, looker, menu, parsed,
+                      record, statusbar, update, watch, warm)
 from fixtures.sandbox import Sandbox
 import test_harness_stop_parity as stop_fixture
+import test_key_a_seat_event_is_looked_at_warm as events
 
 
 class BarTasks(Sandbox):
@@ -175,15 +177,14 @@ class BarTasks(Sandbox):
 
     def test_bars_stir_tracks_confirmation_changes_errors_and_single_child_bound(self):
         self.addCleanup(signal.signal, signal.SIGCHLD, signal.signal(signal.SIGCHLD, signal.SIG_IGN))
-        bars, listener = looker._Bars(), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        bars = looker._Bars()
+        self.addCleanup(bars.close)
+        listener = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
         held = type("Held", (), {"reader": type("R", (), {"split": ([], [], [])})()})()
-        runs, lock, current, reply = self.root / "reconciles", config.STATE / "statusbar.lock", {}, True
-        gate_r, gate_w = os.pipe()
-        for obj in (bars, listener):
-            self.addCleanup(obj.close)
+        runs, lock, blocked = self.root / "reconciles", config.STATE / "statusbar.lock", self.root / "blocked"
+        current, reply, (gate_r, gate_w) = {}, True, os.pipe()
         for fd in (gate_r, gate_w):
             self.addCleanup(os.close, fd)
-        blocked = self.root / "blocked"
 
         def reconcile(tasks, read):
             assert read is bar_tasks.read
@@ -194,8 +195,7 @@ class BarTasks(Sandbox):
             return reply
 
         def settle(expected, confirmed=True):
-            self.assertIsNotNone(bars.checking)
-            self.assertTrue(select.select([bars.checking], [], [], 10)[0])
+            self.assertTrue(bars.checking and select.select([bars.checking], [], [], 10)[0])
             self.assertEqual(len(runs.read_text()), expected)
             bars.stir(listener)
             if confirmed:
@@ -203,6 +203,7 @@ class BarTasks(Sandbox):
 
         def row(seat, *args):
             return {seat: [menu.Task(*args, 10000)]}
+
         with patch.object(menu, "_RUN_RECORDS", held), \
                 patch.object(bar_tasks, "by_seat", side_effect=lambda _: current), \
                 patch.object(statusbar, "reconcile_tasks", side_effect=reconcile), \
@@ -214,30 +215,27 @@ class BarTasks(Sandbox):
             reply = True
             settle(2, confirmed=False)
             settle(3)
-            # Stage, state, reason, age, seat rename, disappearance, and lock mtime each recheck.
-            for expected, next_sample in enumerate((
-                row("acme", 1, "waiting", "r1", "waiting to land", 9900),
-                row("acme", 1, "moving", "r1", "waiting to land", 9900),
-                row("acme", 1, "moving", "r1", "running tests", 9900),
-                row("acme", 1, "moving", "r1", "running tests", 9800),
-                row("beta", 1, "moving", "r1", "running tests", 9800), {},
+            for expected, spec in enumerate((
+                ("acme", 1, "waiting", "r1", "waiting to land", 9900),
+                ("acme", 1, "moving", "r1", "waiting to land", 9900),
+                ("acme", 1, "moving", "r1", "running tests", 9900),
+                ("acme", 1, "moving", "r1", "running tests", 9800),
+                ("beta", 1, "moving", "r1", "running tests", 9800), None,
             ), 4):
-                current = next_sample
+                current = row(*spec) if spec else {}
                 bars.stir(listener)
                 settle(expected)
             lock.write_text("")
             os.utime(lock, ns=(100, 200))
             bars.stir(listener)
             settle(10)
-            # Failed sample, non-publishing checkout, stat error, and fork error clear confirmation.
             for expected, ctx in (
                 (11, patch.object(bar_tasks, "by_seat", return_value=None)),
                 (12, patch.object(update, "publishes", return_value=False)),
                 (13, patch.object(Path, "stat", side_effect=PermissionError)),
                 (14, patch.object(os, "fork", side_effect=OSError)),
             ):
-                if expected == 14:
-                    os.utime(lock, ns=(100, 300))
+                os.utime(lock, ns=(100, 200 + expected))
                 with ctx:
                     if expected == 14:
                         with self.assertRaises(OSError):
@@ -247,14 +245,109 @@ class BarTasks(Sandbox):
                 self.assertEqual((bars.checking, bars.sample), (None, None))
                 bars.stir(listener)
                 settle(expected)
-            # At most one child runs at a time while a reconciler is still waiting.
+            # At most one child runs at a time, even across transient recv or reply-close errors.
             blocked.touch()
             os.utime(lock, ns=(100, 400))
-            bars.stir(listener)
+            real_close, parent_pid = socket.socket.close, os.getpid()
+
+            def flaky_close(sock):
+                real_close(sock)
+                if os.getpid() == parent_pid:
+                    raise OSError("close failed")
+
+            with patch.object(socket.socket, "close", flaky_close), self.assertRaises(OSError):
+                bars.stir(listener)
+            with patch.object(socket.socket, "recv", side_effect=OSError("memory pressure")):
+                bars.stir(listener)
             self.assertIsNotNone(bars.checking)
             bars.stir(listener)
             os.write(gate_w, b"g")
             settle(15)
+
+
+@unittest.skipUnless(events.REAL_TMUX, "no tmux installed")
+class TaskBar(unittest.TestCase):
+    def test_warm_task_bar_transitions_steady_state_retry_and_archive_isolation(self):
+        seat = events.Warm()
+        self.addCleanup(seat.doCleanups)
+        seat.setUp()
+        (seat.home.path / "agentkit").symlink_to(events.ROOT)
+        target, run_dir = f"={events.NAME}:", seat.runs / "20261113-1400-parser"
+        path = run_dir / "run.json"
+
+        def opt(key):
+            return seat.home.tmux("show-options", "-qv", "-t", target, key).out
+
+        def wait(ready):
+            deadline = time.monotonic() + events.BOUND
+            while not ready():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.05)
+
+        def shown(label):
+            wait(lambda: (label in opt("@ak_why_all")) if label else ("■" not in opt("@ak_why_all")))
+
+        seat.audit("""
+import time
+from agentkit import bar_tasks, menu, parsed, statusbar
+menu.STIR, parsed.FRESH = 0.1, 0
+def count(name):
+    with open(name, "a") as out: out.write("x")
+def stat(path, *args, original=os.stat, **kw):
+    if str(path).endswith("-fix-api/run.json"): sys.audit("open", str(path))
+    return original(path, *args, **kw)
+def by_seat(records, original=bar_tasks.by_seat):
+    if os.path.exists("confirmed"): count("wakes")
+    return original(records)
+def reconcile(tasks, read, original=statusbar.reconcile_tasks):
+    count("reconciles")
+    if os.path.exists("expired") and not os.path.exists("missed"): count("missed"); return False
+    ok = original(tasks, read)
+    if ok and os.path.exists("older"): count("confirmed")
+    return ok
+os.stat, bar_tasks.by_seat, statusbar.reconcile_tasks, clock = stat, by_seat, reconcile, time.time
+time.time = lambda: clock() + (7200 if os.path.exists("expired") else 2400 if os.path.exists("older") else 0)
+""")
+        ended, sha = time.time() - 5400, "a" * 40
+        landing = dict(run_id=run_dir.name, launched_session=events.NAME, state="waiting", pid=12345678,
+                       review={"verdict": "PASS"}, waiting_on={"line": "main", "joined": time.time()})
+        seat.home.write(path, landing)
+        looker_pid = seat.warm()
+        seat.prompt()
+        shown("waiting to land")
+        before_forks, top = seat.forks(looker_pid)[0], opt("@ak_top")
+        seat.home.write(seat.runs / "bad/run.json", dict(landing, launched_session="bad\0name"))
+        seat.home.write(seat.runs / "broken/run.json", dict(state="pass", launched_session=events.NAME,
+                        merged=True, finished_at=["bad"], repo=str(seat.home.root), health={"command": "true"}))
+        with check_activity.prepare([(run_dir, landing)]):
+            with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as child:
+                check_activity.on_child.get()(child.pid)
+                shown("running tests")
+            shown("waiting to land")
+        self.assertEqual(opt("@ak_top"), top)
+        seat.home.write(path, dict(run_id=run_dir.name, launched_session=events.NAME, state="pass",
+                        merged=True, merge_sha=sha, repo=str(seat.home.root),
+                        health={"command": "true"}, finished_at=ended), ago=5400)
+        shown("waiting for health 1h")
+        with activity.scope(run_dir, "health", pid=None, merge_sha=sha, finished_at=ended, interrupted_at=None):
+            shown("checking health")
+        shown("waiting for health 1h")
+        (seat.state / "older").touch()
+        shown("waiting for health 2h")
+        wait(lambda: (seat.state / "confirmed").exists())
+        reconciles = len((seat.state / "reconciles").read_text())
+        wait(lambda: (seat.state / "wakes").exists() and len((seat.state / "wakes").read_text()) >= 3)
+        self.assertEqual(len((seat.state / "reconciles").read_text()), reconciles)
+        self.assertEqual(seat.home.tmux("set-option", "-t", target, "@ak_told", "", ";",
+                         "set-option", "-t", target, "@ak_why_all", "checking health").code, 0)
+        (seat.state / "statusbar.lock").touch()
+        shown("waiting for health 2h")
+        (seat.state / "expired").touch()
+        shown(None)
+        self.assertTrue((seat.state / "missed").exists())
+        reconcilers = seat.forks(looker_pid)[0] - before_forks
+        self.assertTrue(reconcilers and not ({what for pid, _, event, what in seat.read()
+                                              if pid in reconcilers and event == "open"} & seat.resting))
 
 
 class ReviewEdges(unittest.TestCase):
@@ -540,6 +633,7 @@ class LookerLifecycle(unittest.TestCase):
             conn.sendall(len(data).to_bytes(4, "big") + data)
             self.assertEqual(conn.recv(1), b"R")
         os.write(release_w, b"g")
+        self.addCleanup(signal.signal, signal.SIGCHLD, signal.getsignal(signal.SIGCHLD))
         for stop in (record.StopRequested, gitcall.Stopped):
             listener, ino = warm._bind(self.name + ".stop")
             self.addCleanup(listener.close)

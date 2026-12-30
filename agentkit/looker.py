@@ -213,9 +213,9 @@ class _Bars:
     checking = sample = None
 
     def close(self):
-        if self.checking is not None:
-            self.checking.close()
-            self.checking = None
+        checking, self.checking = self.checking, None
+        if checking is not None:
+            checking.close()
 
     def stir(self, listener):
         import signal
@@ -224,13 +224,11 @@ class _Bars:
         if self.checking is not None:
             try:
                 matched = self.checking.recv(1)
-            except BlockingIOError:
-                return
             except OSError:
-                matched = b""
-            self.close()
+                return
             if not matched:
                 self.sample = None
+            self.close()
         if (not update.publishes() or (held := menu._RUN_RECORDS) is None
                 or (tasks := bar_tasks.by_seat(held.reader.split[2])) is None):
             self.sample = None
@@ -253,9 +251,11 @@ class _Bars:
             checking.setblocking(False)
             pid = os.fork()
         except BaseException:
-            checking.close()
-            reply.close()
             self.sample = None
+            try:
+                checking.close()
+            finally:
+                reply.close()
             raise
         if pid == 0:
             try:
@@ -267,8 +267,8 @@ class _Bars:
             except BaseException:
                 os._exit(1)
             os._exit(0)
-        reply.close()
         self.checking, self.sample = checking, sample
+        reply.close()
 
 
 def serve(listener, ino, reader=None, server=None):
