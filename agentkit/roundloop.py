@@ -1381,13 +1381,19 @@ def how_to_integrate(lp):
     return "merge" if merges else "rebase"
 
 
+def _integrating():
+    # integrate already selected the tip. Even a fixer's new round must leave tracking refs alone.
+    checkout = gitcall.integration.get()
+    return checkout is not None and checkout.writing
+
+
 def follow_target(lp):
     """Move the run's base to the newest target commit its branch took in, before any check reads
     the work: a worker that rebased onto a newer tip, or merged it in, would otherwise hand
     in the target's moves since the launch as its own lines, to the file and prose checks, the
     first review's size and the reviewer's diff (a 73-line change counted 655).  A target git cannot
     read, or a fork point not past the base, keeps it."""
-    if lp.scratch or not lp.upstream:
+    if lp.scratch or not lp.upstream or _integrating():
         return
     fork = gitcall.integrated_base(lp.wt, lp.base_sha, lp.upstream)
     if fork != lp.base_sha:
@@ -1398,7 +1404,7 @@ def follow_target(lp):
 def rebase_for_review(lp):
     """Meet target changes to this branch's files before the round checks and reviews it, but not
     again once its review parked (`review`): a conflict would run the round's builder again."""
-    if not lp.upstream or (lp.state.get("review_pending") or {}).get("parked"):
+    if _integrating() or not lp.upstream or (lp.state.get("review_pending") or {}).get("parked"):
         return
     if gitcall.fetch(lp.wt, "origin", lp.upstream.removeprefix("origin/"))[0]:
         lp.log(f"WARN cannot fetch {lp.upstream}: the review meets it as last fetched")
@@ -2476,13 +2482,15 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                 failed_log = dw_log
         elif quick:
             quick.promote()
-            own = checks_stack.enter_context(beside_review.check(
-                "own", lambda: _checks_on_target(lp, quick), run_id=Path(lp.run_dir).name,
-                cancel=quick.cancel))()
+            own = None
+            if not _integrating():
+                own = checks_stack.enter_context(beside_review.check(
+                    "own", lambda: _checks_on_target(lp, quick), run_id=Path(lp.run_dir).name,
+                    cancel=quick.cancel))()
             with check_activity.joining(lp.run_dir):
                 passed, more = join()
                 with suppress(config.Error, OSError):    # they run once it is rebased, as they did
-                    lp.beside = own(discard=passed is False)
+                    lp.beside = own(discard=passed is False) if own else None
             dw_log = f"{dw_log}\n\n{more}"
             (lp.round_dir / "donewhen.log").write_text(dw_log)
             if lp.state.get("review_pr"):
