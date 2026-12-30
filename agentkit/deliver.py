@@ -103,12 +103,18 @@ def push(lp):
             if body:
                 lp.state["final_check"]["sha"] = head
             lp.write()
-    # origin as integrate's pruning fetch saw it: a name another run pushed before that fetch
-    # is refused here, unless it holds a commit this run pushed -- or set out to, since origin
-    # may take a push that stops before it is recorded, and the retry may have rebased since
-    seen = gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}",
-               check=False)
+    # A narrow fetch can leave a deleted branch cached or miss a push origin took before
+    # we lost the reply. A first push without a tracking ref can lease absence directly.
     ours = lp.state.setdefault("pushed", [])
+    seen = ""
+    if ours or gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet",
+                           f"refs/remotes/origin/{branch}", check=False):
+        try:
+            seen = transitions.origin_branch_sha(lp.wt, f"origin/{branch}", allow_missing=True)
+        except gitcall.Stopped:
+            raise
+        except (config.Error, OSError) as exc:
+            return roundloop.note(lp, str(exc), failed=True)
     if seen and seen not in (lp.state.get("delivery_sha"), *ours):
         return roundloop.note(lp, f"origin already has {branch} at {seen[:12]} and this run did not push "
                         "it; the branch was taken by another run", failed=True)
@@ -116,11 +122,10 @@ def push(lp):
         lp.state["delivery_origin"] = _origin(lp)
     ours.append(head)
     lp.write()
-    # --force-with-lease from the start: a rebased branch is a rewrite, and a resumed or
-    # retried run finds its own earlier push already on origin.  Pinned to what was seen, so
-    # a fetch in another worktree since cannot move the lease onto another run's commit
+    # Pin the lease so a sibling fetch cannot move it. A tag can share the branch's name.
     try:
-        rc, out = git_push(lp, f"--force-with-lease={branch}:{seen}", "-u", "origin", branch)
+        rc, out = git_push(lp, f"--force-with-lease={branch}:{seen}", "-u", "origin",
+                           f"refs/heads/{branch}")
     except _OriginChanged as exc:
         return roundloop.note(lp, str(exc), failed=True)
     if rc != 0:

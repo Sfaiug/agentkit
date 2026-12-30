@@ -2043,8 +2043,8 @@ def _origin_settings(wt, env):
     return url, configured, files, onbranch, (dot_id, gitdir_id, cd_ptr, worktree)
 
 
-def origin_branch_sha(wt, ref):
-    """Read the exact branch advertised by origin, propagating a stopped Git."""
+def origin_branch_sha(wt, ref, *, allow_missing=False):
+    """Read origin's exact branch tip, returning "" for a missing branch only if allowed."""
     from . import deliver  # here, not at the top: deliver imports transitions
     if not isinstance(wt, (str, os.PathLike)) or not str(wt):
         raise config.Error("missing checkout")
@@ -2067,6 +2067,8 @@ def origin_branch_sha(wt, ref):
     except gitcall.Stopped:
         raise gitcall.Stopped(f"git ls-remote stopped in {wt}") from None
     same_origin()
+    if allow_missing and rc == 0 and sha is None:
+        return ""
     if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):
         raise config.Error(f"cannot read a commit for {ref} from origin")
     return sha

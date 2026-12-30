@@ -18,8 +18,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import gate, config, run, gitcall
-from agentkit import record
+from agentkit import config, deliver, gate, gitcall, record, roundloop, run
 from fixtures.landing import landing
 from test_merge_step import make_loop, make_repos
 
@@ -40,7 +39,7 @@ class PushLease(unittest.TestCase):
         config.ensure_dirs()
         _, self.owner, self.wt = make_repos(self.root)
 
-    def test_a_name_a_merged_pr_used_pushes(self):
+    def reuse_branch(self):
         # the earlier run pushed ak/test and merged; GitHub deleted the branch on origin
         run.git(self.wt, "push", "origin", "ak/test")
         run.git(self.owner, "push", "origin", "--delete", "ak/test")
@@ -52,10 +51,61 @@ class PushLease(unittest.TestCase):
         run.git(self.wt, "add", ".")
         run.git(self.wt, "commit", "-m", "later work")
         lp, _, _ = make_loop(self.root, self.wt)
+        return lp
+
+    def test_a_name_a_merged_pr_used_pushes(self):
+        lp = self.reuse_branch()
         self.assertTrue(landing(lp, lambda: run.push(lp)), lp.state.get("merge_note"))
         self.assertEqual(self.on_origin(), run.git(self.wt, "rev-parse", "HEAD"))
 
-    def test_a_push_origin_took_before_it_stopped_stays_ours(self):
+    def stale_branch(self):
+        lp = self.reuse_branch()
+        del lp.state["delivery_sha"]
+        run.git(self.owner, "push", "origin", "main:dev")
+        run.git(self.wt, "config", "remote.origin.fetch", "+refs/heads/dev:refs/remotes/origin/dev")
+        self.assertTrue(roundloop.integrate(lp, "origin/main"))
+        self.assertTrue(run.git(self.wt, "rev-parse", "--verify", "refs/remotes/origin/ak/test"))
+        return lp
+
+    def test_direct_push_reuses_only_the_deleted_branch(self):
+        lp = self.stale_branch()
+        # ls-remote lists suffix matches too. A fetched tag also makes the short push source ambiguous.
+        run.git(self.owner, "push", "origin", "main:refs/tags/ak/test",
+                "main:refs/heads/other/refs/heads/ak/test")
+        run.git(self.wt, "fetch", "origin", "tag", "ak/test")
+        self.assertTrue(run.push(lp), lp.state.get("merge_note"))
+        self.assertEqual(self.on_origin(), run.git(self.wt, "rev-parse", "HEAD"))
+
+    def test_a_sibling_fetch_cannot_move_the_absence_lease(self):
+        lp = self.stale_branch()
+        push = deliver.git_push
+
+        def racing(lp, *args):
+            self.assertIn("--force-with-lease=ak/test:", args)
+            self.take()
+            run.git(self.wt, "fetch", "origin", "+refs/heads/ak/test:refs/remotes/origin/ak/test")
+            return push(lp, *args)
+
+        with patch.object(deliver, "git_push", side_effect=racing) as attempt:
+            self.assertFalse(run.push(lp))
+        attempt.assert_called_once()
+        self.assertIn("taken by another run", lp.state["merge_note"])
+        self.assertEqual(self.on_origin(), run.git(self.owner, "rev-parse", "HEAD"))
+
+    def test_a_failed_or_stopped_read_never_means_absent(self):
+        lp = self.stale_branch()
+        with patch.object(deliver, "git_push") as push:
+            with patch.object(deliver, "remote_tip", return_value=(128, None, "")):
+                self.assertFalse(run.push(lp))
+                self.assertTrue(lp.state["merge_failed"])
+                self.assertIn("cannot read", lp.state["merge_note"])
+            with patch.object(deliver, "remote_tip", side_effect=gitcall.Stopped("stopped")):
+                with self.assertRaises(gitcall.Stopped):
+                    run.push(lp)
+        push.assert_not_called()
+        self.assertFalse(lp.state.get("pushed"))
+
+    def stopped_push(self, push):
         lp, run_dir, _ = make_loop(self.root, self.wt)
         del lp.state["delivery_sha"]            # the fixture's; this run has pushed nothing yet
         real = run.git_out
@@ -68,7 +118,7 @@ class PushLease(unittest.TestCase):
 
         with patch.object(gitcall, "git_out", side_effect=stopped_after), \
                 self.assertRaises(run.Stopped):
-            landing(lp, lambda: run.push(lp))
+            push(lp)
         pushed = self.on_origin()
         # the retry reads the run back and rebases onto a target that moved meanwhile
         (self.owner / "moved.txt").write_text("moved\n")
@@ -81,10 +131,27 @@ class PushLease(unittest.TestCase):
             out.parent.mkdir(parents=True, exist_ok=True)
             return True, "$ true\n[exit 0]\n"
 
-        with patch.object(gate, "run_done_when", side_effect=checks):
-            self.assertFalse(landing(lp, lambda: run.push(lp)))
-            self.assertTrue(landing(lp, lambda: run.push(lp)))
+        self.enterContext(patch.object(gate, "run_done_when", side_effect=checks))
+        return lp, pushed
+
+    def test_a_push_origin_took_before_it_stopped_stays_ours(self):
+        lp, pushed = self.stopped_push(lambda lp: landing(lp, lambda: run.push(lp)))
+        self.assertFalse(landing(lp, lambda: run.push(lp)))
+        self.assertTrue(landing(lp, lambda: run.push(lp)))
         self.assertNotEqual(run.git(self.wt, "rev-parse", "HEAD"), pushed)
+        self.assertEqual(self.on_origin(), run.git(self.wt, "rev-parse", "HEAD"))
+
+    def test_direct_push_after_a_lost_answer_without_a_tracking_ref(self):
+        run.git(self.wt, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+        with patch.object(deliver, "remote_tip", side_effect=AssertionError("first push needs no read")):
+            lp, pushed = self.stopped_push(run.push)
+        self.assertTrue(roundloop.integrate(lp, "origin/main"))
+        self.assertNotEqual(run.git(self.wt, "rev-parse", "HEAD"), pushed)
+        self.assertFalse(run.git(self.wt, "rev-parse", "--verify", "--quiet",
+                                 "refs/remotes/origin/ak/test", check=False))
+        with patch.object(deliver, "git_push", wraps=deliver.git_push) as push:
+            self.assertTrue(run.push(lp), lp.state.get("merge_note"))
+        self.assertIn(f"--force-with-lease=ak/test:{pushed}", push.call_args.args)
         self.assertEqual(self.on_origin(), run.git(self.wt, "rev-parse", "HEAD"))
 
     def on_origin(self):
