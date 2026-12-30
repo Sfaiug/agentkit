@@ -384,9 +384,8 @@ def _listing(fields, socket):
     rc, out = orch.tmux_out("list-sessions", "-F", fields + end, socket=socket, utf8=True)
     if rc:
         return None
-    if not out:
-        return []
-    return out.removesuffix(end).split(end + "\n") if out.endswith(end) else out.splitlines()
+    return (out.removesuffix(end).split(end + "\n") if out.endswith(end)
+            else out.splitlines()) if out else []
 
 
 def sessions():
@@ -541,6 +540,13 @@ def reconcile_tasks(tasks, read):
     return confirmed
 
 
+def _tmux_word(text):
+    # `source-file` folds `\`+newline and leading whitespace after raw newlines.
+    if "\n" not in text:
+        return orch.tmux_word(text)
+    return '"' + orch.tmux_word(text + "'")[1:-2].replace("\n", "\\n") + '"'
+
+
 def _reconcile_bar(socket, row, home, tasks, read):
     _, sid, name, rest = row.split(":", 3)
     told, sentence, path = rest.split("\t", 2)
@@ -564,9 +570,9 @@ def _reconcile_bar(socket, row, home, tasks, read):
                *zip(WHYS, map(_indent, versions)), (TOLD, stamp)]
     # Compare the whole row inside tmux. Only the comparison is a format, values are plain words.
     literal = orch.tmux_format_literal(row).replace(",", "#,").replace("}", "#}")
-    guard = orch.tmux_word("#{==:" + _BAR + "," + literal + "}")
-    target = orch.tmux_word(sid)
-    commands = " ; ".join(f"set-option -t {target} {key} {orch.tmux_word(value)}"
+    guard = _tmux_word("#{==:" + _BAR + "," + literal + "}")
+    target = _tmux_word(sid)
+    commands = " ; ".join(f"set-option -t {target} {key} {_tmux_word(value)}"
                           for key, value in options)
     with _writing(True) as live:
         # A symlink can change owner without changing the literal HOME in tmux.
