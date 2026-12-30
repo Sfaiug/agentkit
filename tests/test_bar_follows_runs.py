@@ -150,11 +150,13 @@ class BarFollowsRuns(unittest.TestCase):
             subprocess.run([sys.executable, "-c", CALLER, str(REPO), str(self.run_dir)],
                            check=True, timeout=20, capture_output=True)
             self.assertEqual(record.read_state(self.run_dir)["state"], "error")
+            self.assertEqual((HOME / "jobs").read_text(), "\n\n")
             self.assertEqual(self.bars(), [])
-        # A bar lands before its job finishes; both jobs must finish before the next test
-        # resets HOME, even though the run has already exited.
+        # A publisher waiting for the seat's name can cover both moves in one reading.
         self.settle()
-        self.assertEqual(len(self.bars()), 2)
+        bars = self.bars()
+        self.assertIn(len(bars), (1, 2))
+        self.assertIn("needs you", bars[-1])
 
     def test_a_handoff_that_fails_never_reaches_the_run(self):
         for step, module, name in (("done-when", orch, "tmux_out"), ("reviewer", versions, "live")):
