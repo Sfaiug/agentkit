@@ -988,7 +988,7 @@ class Lander(LanderFixture, unittest.TestCase):
             display.time.return_value = 100
             with box.command(["true"], os.environ, out, cwd=self.repo) as (_, _, spawn):
                 with descriptors(0):
-                    publish(child.pid)
+                    publish(child.pid, "one")
                 self.assertFalse(spawn["began"]())
             self.assertIsNone(box.current_report.get())
             deadline = time.monotonic() + 10
@@ -1012,8 +1012,15 @@ class Lander(LanderFixture, unittest.TestCase):
                 self.assertEqual(active, [(2, "moving")] * 2)
                 self.assertEqual([task.since for task in active], [began] * 2)
                 self.assertEqual(read.call_count, 2)
-            report.write_text('{"returncode": 0, "processes": []}')
-            self.assertIsNone(child.poll())
+            earlier = activity.current(members[0])
+            with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as helper:
+                publish(helper.pid, "two", "acme-helper")
+                self.published(members[0], child, helper)
+                report.write_text('{"returncode": 0, "processes": []}')
+                self.assertIsNone(child.poll())
+                # The helper started after the reader took its snapshot but before the result.
+                with patch.object(activity, "current", side_effect=[earlier, activity.current(members[0])]):
+                    self.assertEqual(menu.own_tasks(saved[:1])[0].reason, "running tests on acme-helper")
             self.assertEqual(tasks(), [(2, "waiting")] * 2)
             report.write_bytes(b"")
             self.assertEqual(tasks(), [(2, "moving")] * 2)

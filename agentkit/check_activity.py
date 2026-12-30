@@ -493,7 +493,7 @@ def _running(directory, kind, matches):
     reports = activity.current(directory)
     while reports:
         check, stale = _check(reports, kind, matches)
-        # A sibling may have started before the last executing child exited.
+        # A sibling may have started before the last command finished.
         if not stale or (current := activity.current(directory)) == reports:
             return check
         reports = current
@@ -600,10 +600,8 @@ def _check(reports, kind, matches):
                         continue
                     started = _began(boxes[index], started)
                 child = _process(pid, birth, 0 if "children" in info else birth)
-                if not child:
+                if not child or started is None:
                     stale = True
-                    continue
-                if started is None:
                     continue
                 if _paused(pid, place, child):
                     suspended = SUSPENDED
