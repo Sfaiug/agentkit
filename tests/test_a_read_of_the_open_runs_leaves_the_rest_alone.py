@@ -312,11 +312,16 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
     def test_handback_sweep_ages_only_readable_endings(self):
         old = self.now - 7200
         broken = self.case("broken", state="error", finished_at=10**400)
+        undated = self.case("undated", state="error", started_at=10**400)
+        retry = self.case("retry", state="error", finished_at=old, error_since=10**400)
         interrupted = self.case("interrupted", state="error", finished_at=10**400, interrupted_at=old)
         valid = self.case("valid", state="error", finished_at=old)
         watch.sweep_preexisting(lambda line: None)
-        self.assertFalse(record.read_state(broken).get("handed_back"))
-        for directory in (interrupted, valid):
+        for directory in (broken, undated):
+            state = record.read_state(directory)
+            self.assertFalse(state.get("handed_back"))
+            self.assertFalse(watch.orphan_fresh(state, "acme"))
+        for directory in (interrupted, retry, valid):
             self.assertTrue(record.read_state(directory).get("handed_back"))
 
     def test_historic_runs_do_not_query_session_or_watch(self):
