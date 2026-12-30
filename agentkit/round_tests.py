@@ -3,7 +3,8 @@ those its change edits, then those most likely to catch what it breaks in the ti
 then on a landing repair, alerts from the failed batch. The remaining time goes to the
 other timed tests, quickest first. A sharded review can add one reader of a lost identifier,
 one covering its peers' module calls or one quoting a new module, in that order. Its positive
-time must fit both LONGEST and the shortest positive time of the edits compared.
+time must fit both LONGEST and the shortest positive time of the edits compared. If none
+qualifies, a file that repeatedly failed alone can run within its share of the median deadline.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -361,6 +362,8 @@ def _publish(context, at, repository_id, line, proposals, observe):
             return
         panels = {field: found for field, found in observe().items() if found}
         body = encode(payload | panels, compact=False)
+        if not body and seen.intersection(panels.get("solo_matches", ())):
+            body = encode(payload | panels)
         if not body and "solo_matches" in panels:
             panels.pop("solo_matches")
             body = encode(payload | panels, compact=False)
@@ -697,11 +700,22 @@ def chosen(lp):
             if readers and (matches := modules()) and matches[0] in readers:
                 return matches[0], "module_reference"
 
-        if gate.names_shard(line) and (choice := _observed(additional)):
-            name, reason = choice
-            tests.append(name)
-            proposals.append((name, reason, times[name]))
-            excluded.add(name)
+        @cache
+        def solo():
+            return _observed(_solo_matches, lp.wt, past, times, _files(tests), (*tests, *red),
+                             None if changed is None else moved | origins.keys() | changed,
+                             lp.state.get("waiting_on"), reviewed_edits)
+
+        if gate.names_shard(line):
+            if choice := _observed(additional):
+                excluded.add(choice[0])
+            elif matches := solo():
+                # All panels describe the omissions before this last addition.
+                choice = matches[0], "solo_failure"
+            if choice:
+                name, reason = choice
+                tests.append(name)
+                proposals.append((name, reason, times[name]))
 
         def observe():
             return {
@@ -712,9 +726,6 @@ def chosen(lp):
                                                   lp.wt, lp.base_sha, context[-1], times, excluded),
                 "coedit_matches": coedits(),
                 "module_matches": _observed(modules),
-                "solo_matches": _observed(
-                    _solo_matches, lp.wt, past, times, _files(tests), (*tests, *red),
-                    None if changed is None else moved | origins.keys() | changed,
-                    lp.state.get("waiting_on"), reviewed_edits)}
+                "solo_matches": solo()}
         _publish(context, at, repository_id, line, proposals, observe)
     return (line, _Chosen(tests, fill)) if tests else None
