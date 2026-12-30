@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from test_handback import SEAT, HandBack
-from agentkit import record, run, watch
+from agentkit import orch, record, run, watch
 
 
 class QuietEndings(HandBack):
@@ -86,6 +86,22 @@ class QuietEndings(HandBack):
         self.assertEqual(reads.call_count, 1)
         for directory in later:
             self.assertTrue(record.read_state(directory)["handback_pending"])
+
+    def test_a_busy_seat_needs_no_second_lookup_to_defer_another_ending(self):
+        self.rows = [self.live()]
+        self.screen = "working"
+        runs = [self.ended(name, owner=SEAT, no_merge=True) for name in ("run-1", "run-2", "run-3")]
+        # Each ending still checks its launcher is there. Only the first needs its pane.
+        with patch.object(orch, "watching", return_value=True) as present, \
+                patch.object(orch, "find", wraps=orch.find) as lookup:
+            watch.offer_endings(self.logs.append)
+        self.assertEqual(present.call_count, len(runs))
+        lookup.assert_called_once_with(SEAT)
+        self.assertTrue(all(record.read_state(d)["handback_pending"] for d in runs))
+        self.assertEqual(self.typed, [])
+        self.screen = "at_prompt"
+        watch.offer_endings(self.logs.append)
+        self.assertCountEqual([text.split()[1] for _, text in self.typed], [d.name for d in runs])
 
     def test_a_routine_ending_is_recorded_while_its_seat_is_busy(self):
         self.rows = [self.live()]
