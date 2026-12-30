@@ -222,6 +222,78 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 now[0] += turns.transient_delay(step)
         self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a"]))
 
+    def test_only_a_new_failure_restarts_the_retry_wait(self):
+        first = self._done_merge("fix-a")
+        self.advance(**{"broken.txt": "broken\n"})
+        original, = behind.owed(self.turn)
+        state = record.read_state(first)
+
+        def waiting(age):
+            expected = "waiting", f"waiting for suite retry {age}"
+            self.assertEqual(list(statusbar._details(bar_tasks.read("seat"))), [expected])
+            self.assertEqual(status._activity(first, state), expected)
+
+        with patch.object(time, "time", return_value=original["at"] + 4300) as now:
+            land.check_line(self.turn)
+            failed = now.return_value
+            waiting("<1m")
+            deploying = dict(state, finished_at=failed, live_at=None, health={"command": "true"}, deployed="true")
+            self.assertEqual(menu.task_projection(deploying, run_dir=first).reason, "waiting for deployment")
+            now.return_value += 61
+            with (patch.dict(os.environ, {"AK_MAX_RUNS": "4"}),
+                  patch.object(gate, "fits_whole", return_value=False),
+                  patch.object(gate, "green_seconds", return_value=2000)):
+                land.check_line(self.turn)
+            self.assertIn("suite_hold", land.passes(self.turn))
+            self.assertEqual(behind.owed(self.turn), [dict(original, failed_at=failed)])
+            waiting("1m")
+            with self.inspecting(lambda: self.moving(lambda: bar_tasks.read("seat"))):
+                land.check_line(self.turn)
+            self.assertEqual(len(self.checks), 2)
+            waiting("<1m")
+            self.assertEqual(behind.owed(self.turn), [dict(original, failed_at=now.return_value)])
+
+    def test_invalid_retry_dates_leave_the_original_wait(self):
+        first = self._done_merge("fix-a")
+        original, = behind.owed(self.turn)
+        at = original["at"]
+        for bad in (True, "wrong", [], float("nan"), float("inf"), at - 1, at + 301):
+            self.turn.with_suffix(".behind").write_text(json.dumps([dict(original, failed_at=bad)]))
+            task = menu.task_projection(record.read_state(first), run_dir=first, now=at + 300)
+            self.assertEqual((task.reason, task.since), ("waiting for suite", at))
+
+    def test_a_failed_attempt_cannot_mark_proven_settled_or_replaced_receipts(self):
+        with patch.object(time, "time", return_value=100) as now:
+            for name in ("proven", "gone", "again", "moved", "still"):
+                behind.owe(self.turn, self.base, name)
+            attempted = behind.owed(self.turn)
+            behind.prove(self.turn, ["proven"])
+            behind.settle(self.turn, ["gone", "again", "moved"])
+            behind.owe(self.turn, None, "moved")
+            now.return_value += 1
+            behind.owe(self.turn, self.base, "again")
+            proven, still, moved, again = behind.owed(self.turn)
+            behind.failed(self.turn, attempted)
+            self.assertEqual(behind.owed(self.turn),
+                             [proven, dict(still, failed_at=now.return_value), moved, again])
+
+    def test_a_retry_date_is_optional_but_a_stop_still_reaches_the_lander(self):
+        self.merge("fix-a", **{"broken.txt": "broken\n"})
+        original = behind.owed(self.turn)
+        with patch.object(time, "time", return_value=original[0]["at"] + 60) as now:
+            with behind._locked(self.turn):
+                land.check_line(self.turn)
+            for step, error in enumerate((OSError, record.StopRequested, gitcall.Stopped), 1):
+                now.return_value += turns.transient_delay(step)
+                with patch.object(config, "replace_config", side_effect=error) as write:
+                    if error is OSError:
+                        land.check_line(self.turn)
+                    else:
+                        self.assertRaises(error, land.check_line, self.turn)
+                    write.assert_called_once()
+            self.assertEqual(len(self.checks), 4)
+            self.assertEqual(behind.owed(self.turn), original)
+
     def test_a_red_tip_whose_named_tests_fail_again_alone_is_repaired_and_blamed_at_once(self):
         history.start_run("fix-b", started_at=1)
         self.merge("fix-a", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
@@ -780,17 +852,28 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             state.update(merged=False, delivery_sha=None)
         members = [(one, record.read_state(one)), (two, done), (live, record.read_state(live))]
         seen = set()
+        original = behind.owed(self.turn)
+        late = config.RUNS / "late"
 
         def inspect():
             tasks = self.moving(lambda: menu.own_tasks(members), 3)
             reaped = dict(members[0][1], state="interrupted", interrupted_at=time.time())
             self.moving(lambda: menu.own_tasks([(one, reaped)]))
             seen.add(tuple(t.reason.split(" on ")[0] for t in tasks))
+            if tasks[0].reason.startswith("isolating") and not late.exists():
+                self._done_merge("late")
+                now.return_value += 100
 
         with patch.object(activity, "progress", side_effect=record.StopRequested):
             self.assertRaises(record.StopRequested, land.check_line, self.turn)
-        with patch.object(gate, "derived_heavy_limit", return_value=2), self.inspecting(inspect):
+        with (patch.object(gate, "derived_heavy_limit", return_value=2), self.inspecting(inspect),
+              patch.object(time, "time", return_value=time.time() + 4300) as now):
             land.check_line(self.turn)
+            self.assertEqual(behind.owed(self.turn)[:-1],
+                             [dict(row, failed_at=now.return_value) for row in original])
+            self.assertEqual(menu.task_projection(record.read_state(late), run_dir=late).reason,
+                             "waiting for suite")
+            self.assertEqual({t.reason for t in menu.own_tasks(members[1:])}, {"waiting for suite retry"})
         self.assertEqual(seen, {("running tests",) * 3, ("retrying tests",) * 3,
                                 ("isolating a failure",) * 3})
         waiting = [(2, "waiting")] * 3
