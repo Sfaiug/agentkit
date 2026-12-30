@@ -122,6 +122,11 @@ def _open_fd(path, archived):
     return fd, False
 
 
+def gzip_reader(raw):
+    """Return a buffered reader over RFC 1952 gzip `raw` using the stream reader's rules."""
+    return io.BufferedReader(_GzipStream(raw))
+
+
 @contextmanager
 def open_text(path, *, archived=True, encoding="utf-8", errors="replace"):
     """Open `path` as a streaming text handle, reading `<path>.gz` in place when absent."""
@@ -131,8 +136,7 @@ def open_text(path, *, archived=True, encoding="utf-8", errors="replace"):
             if compressed:
                 raw = stack.enter_context(os.fdopen(fd, "rb"))
                 fd = -1
-                stream = stack.enter_context(_GzipStream(raw))
-                buffered = stack.enter_context(io.BufferedReader(stream))
+                buffered = stack.enter_context(gzip_reader(raw))
                 text = stack.enter_context(
                     io.TextIOWrapper(buffered, encoding=encoding, errors=errors))
             else:
