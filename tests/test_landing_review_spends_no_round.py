@@ -5,6 +5,7 @@ Offline: local git repos, fake checks and workers, and an isolated HOME.
 
 from contextlib import nullcontext
 import copy
+import json
 import os
 from unittest.mock import patch
 import unittest
@@ -12,8 +13,10 @@ import unittest
 from fixtures.sandbox import Sandbox
 from test_merge_step import make_loop, make_repos
 from fixtures.hand_in import submitting
-from agentkit import deliver, gate, roundloop, run, turns
+from agentkit import config, deliver, gate, hand_in, roundloop, run, turns
 from agentkit import record
+
+REAL_EXECUTE = roundloop.execute
 
 
 class LandingReviewSpendsNoRound(Sandbox):
@@ -164,6 +167,107 @@ class LandingReviewSpendsNoRound(Sandbox):
         self.assertEqual(run.git(self.wt, "symbolic-ref", tracking), "refs/heads/other")
         self.assertEqual(run.git(self.wt, "rev-parse", "other"), other)
         self.assertEqual(fetched.read_bytes(), before)
+
+    def test_landing_fixer_hand_in_uses_the_integrated_tip_when_tracking_moves(self):
+        owner = self.root / "owner"
+        words = "one two three four five six seven eight nine ten"
+        (owner / "docs.md").write_text(f"{words}\n")
+        run.git(owner, "add", "docs.md")
+        run.git(owner, "commit", "-m", "add docs")
+        run.git(owner, "push", "origin", "main")
+        run.git(self.wt, "fetch", "origin")
+        self.tip = run.git(self.wt, "rev-parse", "origin/main")
+        self.pending_merge(spent=1)
+        (self.wt / "docs.md").write_text("one two three four five\n")
+        run.git(self.wt, "add", "docs.md")
+        run.git(self.wt, "commit", "-m", "shorten docs")
+        run.git(self.wt, "checkout", "-b", "other")
+        (self.wt / "unrelated.txt").write_text("only on other\n")
+        run.git(self.wt, "add", "unrelated.txt")
+        run.git(self.wt, "commit", "-m", "other work")
+        other = run.git(self.wt, "rev-parse", "HEAD")
+        run.git(self.wt, "checkout", "ak/test")
+        start = run.git(self.wt, "rev-parse", "HEAD")
+        saved = copy.deepcopy(self.lp.state)
+        for mode in ("symbolic", "single-remote"):
+            with self.subTest(mode=mode):
+                run.git(self.wt, "reset", "--hard", start)
+                self.lp.state.clear()
+                self.lp.state.update(copy.deepcopy(saved))
+                self.lp.rnd = 1
+                self.lp.save()
+                if mode == "symbolic":
+                    run.git(self.wt, "symbolic-ref", "refs/remotes/origin/main", "refs/heads/other")
+                else:
+                    run.git(self.wt, "remote", "set-head", "origin", "-d")
+                    run.git(self.wt, "update-ref", "refs/remotes/origin/main", other)
+                    self.assertEqual(
+                        run.git(self.wt, "for-each-ref", "--format=%(refname)", "refs/remotes").splitlines(),
+                        ["refs/remotes/origin/main"],
+                    )
+                self.verdicts = iter(["FAIL", "PASS"])
+                checked = []
+                orig_call = turns.call_retrying
+
+                def fake_call(cfg, name, body, workspace, out, role, session, log, limit=None, **kw):
+                    if role == "reviewer":
+                        return orig_call(cfg, name, body, workspace, out, role, session, log,
+                                         limit=limit, **kw)
+                    out.mkdir(parents=True, exist_ok=True)
+                    ch = out / hand_in.FILE
+                    row = {"kind": "turn", "workspace": str(self.wt), "role": role,
+                           "checks": kw["checks"]}
+                    ch.write_text(json.dumps(row) + "\n")
+                    checked.append((row["checks"].get("base"), row["checks"].get("upstream")))
+                    (self.wt / "work.txt").write_text("mended\n")
+                    (self.wt / "docs.md").write_text(f"{words} eleven\n")
+                    with self.assertRaisesRegex(config.Error, "docs.md grows from 10 to 11 words"):
+                        hand_in.check_workspace(ch, [row])
+                    (self.wt / "docs.md").write_text("one two three four five six seven\n")
+                    hand_in.check_workspace(ch, [row])
+                    (out / "final.md").write_text("## Summary\nFixed.")
+                    return 0, "## Summary\nFixed.", session, False
+
+                with patch.object(roundloop, "execute", side_effect=REAL_EXECUTE), \
+                        patch.object(turns, "call_retrying", side_effect=fake_call):
+                    self.assertTrue(roundloop.integrate(self.lp, "origin/main", tip=self.tip))
+                self.assertEqual(checked, [(self.tip, "")])
+
+    def test_conflict_fixer_hand_in_uses_the_pinned_tip_before_set_base(self):
+        owner = self.root / "owner"
+        (owner / "work.txt").write_text("target change\n")
+        (owner / "outside.txt").write_text("target file\n")
+        run.git(owner, "add", "work.txt", "outside.txt")
+        run.git(owner, "commit", "-m", "conflict on work")
+        run.git(owner, "push", "origin", "main")
+        run.git(self.wt, "fetch", "origin")
+        self.tip = run.git(self.wt, "rev-parse", "origin/main")
+        self.lp.files = ["work.txt"]
+        self.lp.state["merge_method"] = "merge"
+        self.lp.save()
+        checked = []
+        orig_call = turns.call_retrying
+
+        def fake_call(cfg, name, body, workspace, out, role, session, log, limit=None, **kw):
+            if role == "reviewer":
+                return orig_call(cfg, name, body, workspace, out, role, session, log,
+                                 limit=limit, **kw)
+            out.mkdir(parents=True, exist_ok=True)
+            (self.wt / "work.txt").write_text("merged both\n")
+            run.git(self.wt, "add", "work.txt")
+            run.git(self.wt, "commit", "--no-edit")
+            ch = out / hand_in.FILE
+            row = {"kind": "turn", "workspace": str(self.wt), "role": role, "checks": kw["checks"]}
+            ch.write_text(json.dumps(row) + "\n")
+            checked.append((row["checks"].get("base"), row["checks"].get("upstream")))
+            hand_in.check_workspace(ch, [row])
+            (out / "final.md").write_text("## Summary\nResolved conflict.")
+            return 0, "## Summary\nResolved conflict.", session, False
+
+        with patch.object(roundloop, "execute", side_effect=REAL_EXECUTE), \
+                patch.object(turns, "call_retrying", side_effect=fake_call):
+            self.assertTrue(roundloop.integrate(self.lp, "origin/main", tip=self.tip))
+        self.assertEqual(checked, [(self.tip, "")])
 
     def test_ordinary_round_fetches_and_rebases_before_review(self):
         self.lp.state.update(merge_method="rebase", round_summaries=[])
