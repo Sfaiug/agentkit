@@ -493,7 +493,7 @@ def _running(directory, kind, matches):
     reports = activity.current(directory)
     while reports:
         check, stale = _check(reports, kind, matches)
-        # A sibling may have started before the last executing child exited.
+        # A sibling may have started before the last command finished.
         if not stale or (current := activity.current(directory)) == reports:
             return check
         reports = current
@@ -506,11 +506,10 @@ def _ready(scratch):
     if not match:
         return
     run, folder = match.groups()
-    if info := _report_stat(config.RUNS / run, folder):
-        return info.st_mtime
+    return _ready_time(config.RUNS / run, folder)
 
 
-def _report_stat(root, folder):
+def _ready_time(root, folder):
     flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
     with ExitStack() as opened:
         parent = os.open(root, flags)
@@ -518,8 +517,9 @@ def _report_stat(root, folder):
         directory = os.open(folder, flags, dir_fd=parent)
         opened.callback(os.close, directory)
         info = os.stat(box.PROCESSES, dir_fd=directory, follow_symlinks=False)
-    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-        return info
+    # The supervisor touches the file at readiness and fills it before exiting.
+    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_size:
+        return info.st_mtime
 
 
 def _touch(scratch):
@@ -559,9 +559,8 @@ def _local_child(work):
             if report != info["report"] or os.path.basename(report) != box.PROCESSES:
                 continue
             root, folder = os.path.split(os.path.dirname(report))
-            # The supervisor touches the file at readiness and fills it at exit.
-            if (stamp := _report_stat(root, folder)) and not stamp.st_size:
-                return pid, child.start, None, _start_time(stamp.st_mtime, work.started_at)
+            if (ready := _ready_time(root, folder)) is not None:
+                return pid, child.start, None, _start_time(ready, work.started_at)
 
 
 def _at(values, index):
@@ -601,10 +600,8 @@ def _check(reports, kind, matches):
                         continue
                     started = _began(boxes[index], started)
                 child = _process(pid, birth, 0 if "children" in info else birth)
-                if not child:
+                if not child or started is None:
                     stale = True
-                    continue
-                if started is None:
                     continue
                 if _paused(pid, place, child):
                     suspended = SUSPENDED
