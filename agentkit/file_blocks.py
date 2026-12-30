@@ -208,11 +208,9 @@ def estimate(plan):
         except (OSError, ValueError):
             incomplete = True
 
-    def confirm(parent, names, verified=None):
-        nonlocal incomplete, total
+    def confirm(parent, names, verified):
+        nonlocal incomplete
         for name, (expected, mount, descendants) in names.items():
-            subtotal = total
-            mark = len(checked)
             try:
                 with _opened(parent, name, os.O_PATH) as (fd, info):
                     _verify(expected, info)
@@ -220,26 +218,29 @@ def estimate(plan):
                                               or retention.mount_id(fd) != mount):
                         raise OSError("mount changed")
                     key = info.st_dev, info.st_ino
-                    children = None
-                    if descendants is not None:
-                        if verified is not None:
-                            # A parent can move after we check a shared name.
-                            # Watch only moves/deletion so sibling changes stay local.
-                            if key not in folders:
-                                folders[key] = add_watch(fd, _MOVED)
-                            children = {}
-                        yield confirm(fd, descendants, children)
-                if verified is not None:
-                    verified[name] = key, children
-                elif descendants is None and owners[key] in valid:
-                    if key in direct:
-                        checked.append((key, info.st_blocks * 512))
+                    if descendants is None:
+                        value = info.st_blocks * 512
                     else:
-                        total += info.st_blocks * 512
+                        # A parent can move after we check a verified name.
+                        # Watch only moves/deletion so sibling changes stay local.
+                        if key not in folders:
+                            folders[key] = add_watch(fd, _MOVED)
+                        value = {}
+                        yield confirm(fd, descendants, value)
+                verified[name] = key, value
             except (OSError, ValueError):
-                total = subtotal
-                del checked[mark:]
                 incomplete = True
+
+    def confirmed(root, stable):
+        pending = [(None, root)]
+        while pending:
+            folder, branch = pending.pop()
+            for name, (key, value) in branch.items():
+                if isinstance(value, dict):
+                    if key in stable:
+                        pending.append((key, value))
+                else:
+                    yield folder, name, key, value
 
     try:
         tree, links, files = {}, {}, {}
@@ -255,23 +256,18 @@ def estimate(plan):
                     valid.add(watch)
                     pending.append(children)
 
-        total, checked, verified = 0, [], {}
-        _walk(confirm(None, links, verified))
+        total, verified_links, verified_files = 0, {}, {}
+        _walk(confirm(None, links, verified_links))
         # A link saved outside a listed directory can leave its watch intact,
         # even when the link is made during the shared-name checks.
-        _walk(confirm(None, files))
-        for key, size in checked:
-            if direct[key] not in watched and unchanged(owners[key]):
-                total += size
+        _walk(confirm(None, files, verified_files))
         stable = {key for key, watch in folders.items() if unchanged(watch)}
-        pending = [(None, verified)]
-        while pending:
-            folder, branch = pending.pop()
-            for name, (key, children) in branch.items():
-                if children is None:
-                    shared[key].names.add((folder, name))
-                elif key in stable:
-                    pending.append((key, children))
+        for folder, name, key, _ in confirmed(verified_links, stable):
+            shared[key].names.add((folder, name))
+        for _, _, key, size in confirmed(verified_files, stable):
+            if owners[key] in valid and (key not in direct
+                                         or (direct[key] not in watched and unchanged(owners[key]))):
+                total += size
         for info, watch, names in shared.values():
             if len(names) != info.st_nlink or not unchanged(watch):
                 incomplete = True
