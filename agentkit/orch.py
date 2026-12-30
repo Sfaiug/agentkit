@@ -4869,7 +4869,11 @@ def changed_files(state, directory):
     if tree and base and os.path.isdir(tree):
         git = ["git", "-C", tree]
         diff = ["diff", "--name-only", "-z", "--no-renames"]
-        local_env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+        # Drop inherited repo-local selectors so `git -C` discovers this checkout without
+        # exporting pins into clean filters that may run Git in their own directories.
+        dropped = {*gitcall.LOCAL_ENV, "GIT_QUARANTINE_PATH"} - set(gitcall.CALLER_CONTROLS)
+        checkout_env = {k: v for k, v in os.environ.items() if k not in dropped}
+        local_env = {**checkout_env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
         run = partial(_project_git, deadline=time.monotonic() + 10)
         failed = set()
 
@@ -4891,7 +4895,7 @@ def changed_files(state, directory):
         # so a path whose stat alone changed stays listed until its content is compared.
         worktree = ["-c", "diff.autoRefreshIndex=false", "diff", "--no-renames", "--no-textconv",
                     "--no-ext-diff", "-z"]
-        unlocked = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+        unlocked = {**checkout_env, "GIT_OPTIONAL_LOCKS": "0"}
         # Per-path magic, unlike a global setting, leaves Git run by a project's filters as it was:
         # literal, and case-sensitive over the whole path even under the caller's icase setting.
         # Git reads the caller's literal setting as false when empty, no, off or zero.
