@@ -1443,7 +1443,7 @@ def _prove_tip(turn, held, log):
             check_activity.hold(held, runs, left)
         return held.waited
 
-    # Read from the fetched commit, not the checkout, so a capacity hold needs no scratch worktree.
+    # Read from the fetched commit, not the checkout, so waiting for company needs no scratch worktree.
     early = gitcall.declared_at(repo, tip, "tests")
     if early and not proven(early) and wait(repo, early):
         return
