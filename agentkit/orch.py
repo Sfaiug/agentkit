@@ -4775,15 +4775,16 @@ def cmd_project(argv):
     print(f"in flight on {repo.name}, plan around it:" if flight
           else f"nothing else in flight on {repo.name}")
     room = terminal.layout_width() - 4
-    for seat, lines, files in flight:
+    for seat, lines, files, repairs in flight:
         for part in terminal.wrap(seat, room + 2):
             print(f"  {part}")
         for line in lines:
             for part in terminal.wrap(f"plan: {line}", room):
                 print(f"    {part}")
-        if files:
-            for part in terminal.wrap(f"changing: {', '.join(sorted(files))}", room):
-                print(f"    {part}")
+        for label, paths in (("repairing flaky tests", repairs), ("changing", files)):
+            if paths:
+                for part in terminal.wrap(f"{label}: {', '.join(sorted(paths))}", room):
+                    print(f"    {part}")
     if suite_times.unreported(repo):
         # `~` holds each space of the line a runner prints, so wrapping at any width neither
         # closes up nor breaks at the two ak reads
@@ -4797,15 +4798,27 @@ def cmd_project(argv):
     return 0
 
 
+def _flaky_test(repair):
+    """Only a flaky repair's command names a file. Other commands are shell scripts."""
+    if not isinstance(repair, dict) or repair.get("revert"):
+        return None
+    flaky = repair.get("flaky")
+    if flaky is True or run_record.finite_number(flaky) and flaky > 0:
+        test = run_record.text(repair, "command")
+        if test and "\0" not in test and suite_times.runner_path(test):
+            return test
+
+
 def in_flight(name, repo, stands=None):
     """What the other seats have in flight on that checkout, so two sessions never build the
-    same thing unaware: [(seat, open plan lines, changed files)] by name.
+    same thing unaware: [(seat, open plan lines, changed files, flaky tests under repair)] by name.
 
     A seat counts when it is filed under the checkout or has a going run on it, whatever it is
     filed under.  Its open lines are its plan's open ones (`plan.is_open`), of a seat filed
     elsewhere only those written on this checkout; its files are what its going runs on the
-    checkout change against their base, committed or not, or a queued run's task `files:`.  A
-    seat with neither is left out.  A going run launched from no seat counts as `run <id>`.
+    checkout change against their base, committed or not, or a queued run's task `files:`.
+    A repair names its flaky test even before an edit. A seat with nothing is left out.
+    A going run launched from no seat counts as `run <id>`.
     Every repo is filed against one look at ~/code (`stands`, as `checkout_of` takes it),
     however many seats and runs there are.
     """
@@ -4816,7 +4829,7 @@ def in_flight(name, repo, stands=None):
         return []
     filed = {seat for seat, record in config.session_records().items()
              if checkout_of(record.get("repo"), stands) == target}
-    seats = {seat: ([], set()) for seat in filed if seat != name}
+    seats = {seat: (set(), set()) for seat in filed if seat != name}
     rows = []
     for directory, state in run_record.matching(transitions.may_be_going):
         if not transitions.going(state):
@@ -4824,18 +4837,21 @@ def in_flight(name, repo, stands=None):
         seat = transitions.launched_session(state)
         if (seat != name and not menu.smoke_run(state)
                 and checkout_of(state.get("repo"), stands) == target):
-            files = changed_files(state, directory)
-            if seat:
-                seats.setdefault(seat, ([], set()))[1].update(files)
-            elif files:
-                rows.append((f"run {directory.name}", [], set(files)))
-    for seat, (lines, _) in seats.items():
+            files, repairs = seats.setdefault(seat, (set(), set())) if seat else (set(), set())
+            files.update(changed_files(state, directory))
+            if test := _flaky_test(state.get("repair")):
+                repairs.add(test)
+            if not seat and (files or repairs):
+                rows.append((f"run {directory.name}", [], files, repairs))
+    for seat, (files, repairs) in seats.items():
+        lines = []
         for line in watch.plan_text(seat).splitlines():
             written = plan.LINE.match(line.strip())
             if plan.is_open(line) and (seat in filed or written and checkout_of(
                     plan.place(seat, written["project"]), stands) == target):
                 lines.append(plan.BOX.sub("", line, count=1).strip())
-    rows.extend((seat, lines, files) for seat, (lines, files) in seats.items() if lines or files)
+        if lines or files or repairs:
+            rows.append((seat, lines, files, repairs))
     return sorted(rows)
 
 
