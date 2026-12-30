@@ -129,6 +129,24 @@ class GcRepoTmp(Sandbox):
         self.assertEqual(set(plan), {str(first), str(second)})
         return data, second, [plan[str(first)], plan[str(second)]]
 
+    def test_preview_excludes_a_direct_file_truncated_while_listing_the_next_entry(self):
+        log = self.tmp / "log"
+        log.write_bytes(b"x" * 16384)
+        tree = self.entry(self.tmp, "tree")
+        plan = [dict(kind="tmp-entry", action="remove", path=str(path)) for path in (log, tree)]
+        stable = (tree / "inner").stat().st_blocks * 512
+        self.assertEqual(file_blocks.estimate(plan), (stable + log.stat().st_blocks * 512, False))
+        scan = os.scandir
+
+        def truncate(fd):
+            if os.path.samestat(os.fstat(fd), tree.stat()):
+                log.write_bytes(b"")
+            return scan(fd)
+
+        with patch.object(os, "scandir", truncate):
+            self.assertEqual(file_blocks.estimate(plan), (stable, True))
+        self.assertEqual(log.stat().st_size, 0)
+
     def test_preview_excludes_a_link_saved_outside_both_entries(self):
         data, second, plan = self.preview_entries()
         scan = os.scandir
