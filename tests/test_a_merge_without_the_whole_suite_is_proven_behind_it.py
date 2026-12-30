@@ -162,7 +162,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
     def test_one_merge_whose_tip_passed_already_settles_unrun_whether_its_commit_was_read_or_not(self):
         owe = behind.owe
         for name, unread in (("fix-a", False), ("fix-b", True)):
-            with self.subTest(name), patch.object(land, "_check", side_effect=AssertionError("checked again")):
+            with (self.subTest(name),
+                  patch.object(land, "_check", side_effect=AssertionError("checked again")),
+                  patch.object(land, "_waits_for_company", side_effect=AssertionError("waited"))):
                 with patch.object(behind, "owe", side_effect=lambda turn, tip, name: owe(
                         turn, None if unread else tip, name)):
                     self.merge(name)
@@ -355,15 +357,55 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.merge("fix-a")
         now = [(since := behind.owed(self.turn)[0]["at"]) + 200]
         with (patch.dict(os.environ, {"AK_MAX_RUNS": "4"}),
-              patch.object(gate, "fits_whole", return_value=False),
+              patch.object(gate, "fits_whole", return_value=False) as fits,
               patch.object(gate, "green_seconds", return_value=100),
               patch.object(land.time, "time", side_effect=lambda: now[0])):
             self.merge("fix-b")
-            land.check_line(self.turn)
-            self.assertEqual((self.checks, self.owed()), ([], ["fix-a", "fix-b"]))
-            now[0] = since + 301
-            land.check_line(self.turn)
+            (self.repo / "AGENTS.md").write_text("---\ntests: echo different\n---\n")
+            with patch.object(land, "_scratch", wraps=land._scratch) as scratch:
+                for _ in range(2):
+                    land.check_line(self.turn)
+                    now[0] += 10
+                    self.assertEqual((self.checks, self.owed()), ([], ["fix-a", "fix-b"]))
+                self.assertEqual(scratch.call_count, 0)
+                now[0] = since + 301
+                land.check_line(self.turn)
+            self.assertEqual(scratch.call_count, 1)
+        self.assertTrue(all(call.args[0] == SUITE for call in fits.call_args_list))
         self.assertEqual((len(self.checks), self.owed()), (1, []))
+
+    def test_hold_rereads_a_changed_tip_and_falls_back_to_scratch_when_unread(self):
+        self.merge("fix-api")
+        when = behind.owed(self.turn)[0]["at"]
+        fresh = "test -f after.txt"
+        now = [when + 30]
+        with (patch.dict(os.environ, {"AK_MAX_RUNS": "4"}),
+              patch.object(gate, "fits_whole", return_value=False) as fits,
+              patch.object(gate, "green_seconds", return_value=100),
+              patch.object(land.time, "time", side_effect=lambda: now[0]),
+              patch.object(land, "_scratch", wraps=land._scratch) as scratch):
+            land.check_line(self.turn)
+            self.assertEqual((scratch.call_count, fits.call_args.args[0], self.owed()), (0, SUITE, ["fix-api"]))
+            run.git(self.repo, "checkout", "-B", "update", "origin/main")
+            (self.repo / "after.txt").write_text("yes\n")
+            (self.repo / "AGENTS.md").write_text(f"---\ntests: {fresh}\n---\n")
+            self.commit("replace the suite")
+            run.git(self.repo, "push", "origin", "HEAD:main")
+            (self.repo / "AGENTS.md").write_text("---\ntests: false\n---\n")
+            now[0] += 30
+            land.check_line(self.turn)
+            self.assertEqual((scratch.call_count, fits.call_args.args[0], self.owed()), (0, fresh, ["fix-api"]))
+            real = gitcall.declared_at
+            late = lambda p, *a, **kw: None if os.path.samefile(p, self.repo) else real(p, *a, **kw)
+            with patch.object(gitcall, "declared_at", side_effect=late):
+                now[0] += 30
+                land.check_line(self.turn)
+                self.assertEqual((scratch.call_count, fits.call_args.args[0], self.checks, self.owed()),
+                                 (1, fresh, [], ["fix-api"]))
+                fits.return_value = True
+                now[0] += 30
+                land.check_line(self.turn)
+            self.assertEqual((scratch.call_count, [c[0] for c in self.checks], self.owed()), (2, [[fresh]], []))
 
     def test_only_held_merges_show_the_wait_until_the_gate_takes_over(self):
         first = self._done_merge("fix-a")
@@ -371,11 +413,13 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         with (patch.dict(os.environ, {"AK_MAX_RUNS": "4"}),
               patch.object(gate, "fits_whole", return_value=False) as fits,
               patch.object(gate, "green_seconds", return_value=100),
-              patch.object(time, "time", return_value=since + 200) as now):
+              patch.object(time, "time", return_value=since + 200) as now,
+              patch.object(land, "_scratch", wraps=land._scratch) as scratch):
             last = self._done_merge("fix-b")
             land.check_line(self.turn)
             now.return_value += 61
             land.check_line(self.turn)
+            self.assertEqual(scratch.call_count, 0)
             self.assertEqual(list(statusbar._details(bar_tasks.read("seat"))),
                              [("waiting", "1-2 waiting for test capacity 1m")])
             state = record.read_state(first)
@@ -400,6 +444,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             fits.return_value = True
             with patch.object(gate, "list_turn", queued), self.assertRaises(InterruptedError):
                 land.check_line(self.turn)
+            self.assertEqual(scratch.call_count, 1)
 
     def overdue(self, **files):
         self.merge("fix-a", **files)
