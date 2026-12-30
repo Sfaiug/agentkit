@@ -571,6 +571,35 @@ class CleanupExclusive(unittest.TestCase):
                     self.assertFalse(wt.exists())
                     self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
 
+    def test_a_checkout_changed_during_the_pre_claim_record_read_stays(self):
+        read = record._state
+        for change in ("switch", "replace"):
+            with self.subTest(change=change):
+                name = f"20261219-0900-read-{change}"
+                wt, run_dir = config.WT / name, config.RUNS / name
+                self.git("worktree", "add", "-q", str(wt), "-b", f"ak/{name}")
+                run_dir.mkdir()
+                state = {**self.state, "run_id": name, "worktree": str(wt), "branch": f"ak/{name}"}
+                (run_dir / "run.json").write_text(json.dumps(state))
+                (self.root / "during").write_text("true\n")
+                draft, moved, told = wt / "draft", [], []
+
+                def during_read(path):
+                    if path == run_dir / "run.json" and not moved:
+                        if change == "switch":
+                            self.git("switch", "-qc", f"ak/next-{name}", at=wt)
+                        else:
+                            shutil.copytree(wt.rename(self.root / f"old-{name}"), wt)
+                        draft.write_text("unsaved changes")
+                        moved.append(True)
+                    return read(path)
+
+                with patch.object(record, "_state", during_read), patch.object(worktrees.worker, "kill_marked"):
+                    self.assertIsNone(worktrees.drop_checkout(state, told.append))
+                self.assertTrue(moved)
+                self.assertEqual(draft.read_text(), "unsaved changes")
+                self.assertTrue(any(f"left worktree {wt}" in line for line in told), told)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

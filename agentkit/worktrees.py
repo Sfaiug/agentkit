@@ -367,20 +367,21 @@ def run_repo_cleanup(wt, run_dir, ended=lambda: None):
     log_path = run_dir / "cleanup.log"
     if os.path.lexists(log_path):
         return
-    # Read the run record before claiming `cleanup.log`, so a read failure refuses
-    # removal instead of running the cleanup line with defaults or spending its mark.
-    state = run_record.read_state(run_dir)
-    if not isinstance(state, dict):
-        raise run_record.Unreadable("run.json cannot be read")
-    if not run_record.text(state, "repo"):
-        raise ValueError("run.json has no repo")
-    try:
-        fh = log_path.open("x")
-    except FileExistsError:
-        return                          # it ran once already
-
     with ExitStack() as held:
+        # Hold the checkout identity before reading `run.json`, so a switch or replacement
+        # during that read still fails the final confirmation.
         before = _checkout(wt, held)
+        # Read the run record before claiming `cleanup.log`, so a read failure refuses
+        # removal instead of running the cleanup line with defaults or spending its mark.
+        state = run_record.read_state(run_dir)
+        if not isinstance(state, dict):
+            raise run_record.Unreadable("run.json cannot be read")
+        if not run_record.text(state, "repo"):
+            raise ValueError("run.json has no repo")
+        try:
+            fh = log_path.open("x")
+        except FileExistsError:
+            return                          # it ran once already
         _run_cleanup_line(wt, run_dir, cmd, fh, state)
         ended()
         after = _checkout(wt, held)
