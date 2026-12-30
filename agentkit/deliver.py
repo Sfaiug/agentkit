@@ -110,7 +110,7 @@ def push(lp):
     if ours or gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet",
                            f"refs/remotes/origin/{branch}", check=False):
         try:
-            seen = transitions.origin_branch_sha(lp.wt, f"origin/{branch}", allow_missing=True)
+            seen = transitions.origin_branch_sha(lp.wt, f"origin/{branch}", for_push=True)
         except gitcall.Stopped:
             raise
         except (config.Error, OSError) as exc:

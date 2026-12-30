@@ -76,6 +76,29 @@ class PushLease(unittest.TestCase):
         self.assertTrue(run.push(lp), lp.state.get("merge_note"))
         self.assertEqual(self.on_origin(), run.git(self.wt, "rev-parse", "HEAD"))
 
+    def test_a_branch_on_the_fetch_remote_does_not_claim_the_pushurl(self):
+        lp = self.stale_branch()
+        self.take()
+        target = self.root / "publish.git"
+        run.git(self.root, "init", "--bare", str(target))
+        run.git(self.wt, "remote", "set-url", "--push", "origin", str(target))
+        self.assertTrue(run.push(lp), lp.state.get("merge_note"))
+        self.assertEqual(self.on_origin(str(target)), run.git(self.wt, "rev-parse", "HEAD"))
+        self.assertEqual(self.on_origin(), run.git(self.owner, "rev-parse", "HEAD"))
+
+    def test_a_retry_leases_the_push_instead_of_destination(self):
+        target = self.root / "publish.git"
+        run.git(self.root, "init", "--bare", str(target))
+        run.git(self.wt, "config", f"url.{target}.pushInsteadOf",
+                run.git(self.wt, "remote", "get-url", "origin"))
+        # A second rewrite would send ls-remote elsewhere. Git applies only the first on push.
+        run.git(self.wt, "config", f"url.{self.root}/unused.git.insteadOf", str(target))
+        lp, pushed = self.stopped_push(run.push, str(target))
+        self.assertTrue(roundloop.integrate(lp, "origin/main"))
+        self.assertNotEqual(run.git(self.wt, "rev-parse", "HEAD"), pushed)
+        self.assertTrue(run.push(lp), lp.state.get("merge_note"))
+        self.assertEqual(self.on_origin(str(target)), run.git(self.wt, "rev-parse", "HEAD"))
+
     def test_a_sibling_fetch_cannot_move_the_absence_lease(self):
         lp = self.stale_branch()
         push = deliver.git_push
@@ -105,7 +128,7 @@ class PushLease(unittest.TestCase):
         push.assert_not_called()
         self.assertFalse(lp.state.get("pushed"))
 
-    def stopped_push(self, push):
+    def stopped_push(self, push, destination="origin"):
         lp, run_dir, _ = make_loop(self.root, self.wt)
         del lp.state["delivery_sha"]            # the fixture's; this run has pushed nothing yet
         real = run.git_out
@@ -119,7 +142,7 @@ class PushLease(unittest.TestCase):
         with patch.object(gitcall, "git_out", side_effect=stopped_after), \
                 self.assertRaises(run.Stopped):
             push(lp)
-        pushed = self.on_origin()
+        pushed = self.on_origin(destination)
         # the retry reads the run back and rebases onto a target that moved meanwhile
         (self.owner / "moved.txt").write_text("moved\n")
         run.git(self.owner, "add", ".")
@@ -154,8 +177,8 @@ class PushLease(unittest.TestCase):
         self.assertIn(f"--force-with-lease=ak/test:{pushed}", push.call_args.args)
         self.assertEqual(self.on_origin(), run.git(self.wt, "rev-parse", "HEAD"))
 
-    def on_origin(self):
-        return run.git(self.owner, "ls-remote", "origin", "refs/heads/ak/test").split()[0]
+    def on_origin(self, destination="origin"):
+        return run.git(self.owner, "ls-remote", destination, "refs/heads/ak/test").split()[0]
 
     def take(self):
         """Another run pushes the same name with work of its own."""

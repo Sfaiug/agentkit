@@ -12,6 +12,7 @@ from collections import Counter
 import json
 import os
 import re
+import secrets
 import stat
 import tempfile
 import time
@@ -1959,16 +1960,18 @@ def _worktree_config_enabled(entries):
     return False
 
 
-def _origin_settings(wt, env):
+def _origin_settings(wt, env, *, for_push):
     # With only remote.origin.fetch, get-url prints "origin" and ls-remote can
     # read ./origin. That path is legitimate when the URL is explicitly "origin".
     url = _origin_git(wt, env, "remote", "get-url", "origin")
+    # ls-remote uses the fetch URL. Let Git resolve pushurl and pushInsteadOf for leases.
+    destination = _origin_git(wt, env, "remote", "get-url", "--push", "origin") if for_push else url
     raw = _origin_git(wt, env, "config", "--null", "--show-origin", "--list")
     if (raw and not raw.endswith(b"\0")) or len(entries := raw.split(b"\0")[:-1]) % 2:
         raise config.Error(f"incomplete git config listing in {wt}")
     configured = [entry.partition(b"\n")[2] for entry in entries[1::2]
                   if entry.startswith(b"remote.origin.url\n")]
-    if not configured or not configured[-1].strip() or not url.strip():
+    if not configured or not configured[-1].strip() or not url.strip() or not destination.strip():
         raise config.Error(f"origin URL is empty in {wt}")
     # Git replaces files on write. Check their identities and change times so
     # an unset/add of the same URL or its include still invalidates the read.
@@ -2040,11 +2043,24 @@ def _origin_settings(wt, env):
     # Finding the remaining paths can run Git after we sampled the active config.
     if any(file_id(path, optional=True) != before for path, before in files.items()):
         raise config.Error("origin changed")
-    return url, configured, files, onbranch, (dot_id, gitdir_id, cd_ptr, worktree)
+    return url, destination, configured, files, onbranch, (dot_id, gitdir_id, cd_ptr, worktree)
 
 
-def origin_branch_sha(wt, ref, *, allow_missing=False):
-    """Read origin's exact branch tip, returning "" for a missing branch only if allowed."""
+def _push_source(env, url):
+    # Keep the URL out of argv. Prefix it for this call so Git's one insteadOf
+    # rewrite removes the prefix instead of rewriting the resolved address again.
+    source = "ak-push-" + secrets.token_hex(16)
+    address = os.fsdecode(url.removesuffix(b"\n"))
+    n = int(gitcall.call_env(env).get("GIT_CONFIG_COUNT") or 0)
+    return source, {**env, "GIT_CONFIG_COUNT": str(n + 2),
+                    f"GIT_CONFIG_KEY_{n}": f"remote.{source}.url",
+                    f"GIT_CONFIG_VALUE_{n}": source + address,
+                    f"GIT_CONFIG_KEY_{n + 1}": "url..insteadOf",
+                    f"GIT_CONFIG_VALUE_{n + 1}": source}
+
+
+def origin_branch_sha(wt, ref, *, for_push=False):
+    """Read origin's exact branch tip. A push lease reads the push destination and accepts absence."""
     from . import deliver  # here, not at the top: deliver imports transitions
     if not isinstance(wt, (str, os.PathLike)) or not str(wt):
         raise config.Error("missing checkout")
@@ -2055,19 +2071,21 @@ def origin_branch_sha(wt, ref, *, allow_missing=False):
         raise config.Error(f"invalid origin ref: {ref!r}")
 
     env = gitcall.base_env(wt)
-    origin = _origin_settings(wt, env)
+    origin = _origin_settings(wt, env, for_push=for_push)
+    url, destination = origin[:2]
+    source, read_env = ("origin", env) if url == destination else _push_source(env, destination)
 
     def same_origin():
-        if _origin_settings(wt, env) != origin:
+        if _origin_settings(wt, env, for_push=for_push) != origin:
             raise config.Error("origin changed")
 
     try:
-        rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",
-                                        env=env, before_retry=same_origin)
+        rc, sha, _ = deliver.remote_tip(wt, source, f"refs/heads/{branch}",
+                                        env=read_env, before_retry=same_origin)
     except gitcall.Stopped:
         raise gitcall.Stopped(f"git ls-remote stopped in {wt}") from None
     same_origin()
-    if allow_missing and rc == 0 and sha is None:
+    if for_push and rc == 0 and sha is None:
         return ""
     if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):
         raise config.Error(f"cannot read a commit for {ref} from origin")
