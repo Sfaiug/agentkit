@@ -5,7 +5,7 @@ The gate has already decided and unlocked. Only memory prices change in the repl
 
 from bisect import bisect_right
 from collections import defaultdict, deque
-from contextlib import closing
+from contextlib import ExitStack, closing
 from itertools import groupby
 import json
 import sqlite3
@@ -27,23 +27,46 @@ CREATE TABLE IF NOT EXISTS memory_comparisons (
 """
 
 
+# Bounded nonblocking retries cover brief history.db writers (~1-3 ms) without stalling a launch.
+_WRITE_BACKOFF = (0.001, 0.002, 0.004, 0.008, 0.016, 0.032)
+
+
+def _sqlite_busy(exc):
+    code = getattr(exc, "sqlite_errorcode", None)
+    return type(code) is int and (code & 0xFF) == sqlite3.SQLITE_BUSY
+
+
 def _keep(row):
     path = history.path()
     since = time.time() - history.READINGS_KEPT_FOR
     marks = ",".join("?" * len(row))
     with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
-        # As in waiter.connect, never checkpoint under the writer lock.
-        db.execute("PRAGMA synchronous=NORMAL")
-        db.execute("PRAGMA wal_autocheckpoint=0")
-        with waiter.writing(path, wait=False), db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute(_SCHEMA)
-            db.execute("CREATE INDEX IF NOT EXISTS memory_comparisons_at ON memory_comparisons(at)")
-            db.execute("CREATE INDEX IF NOT EXISTS memory_grants "
-                       "ON memory_comparisons(run_id, slot_boot, slot_started_at) WHERE admitted=1")
-            saved = db.execute(f"INSERT INTO memory_comparisons VALUES ({marks})", row)
-            db.execute("DELETE FROM memory_comparisons WHERE at < ?", (since,))
-            return saved.lastrowid if saved.rowcount else None
+        for delay in (*_WRITE_BACKOFF, None):
+            with ExitStack() as held:
+                try:
+                    held.enter_context(waiter.writing(path, wait=False))
+                    # As in waiter.connect, never checkpoint under the writer lock.
+                    db.execute("PRAGMA synchronous=NORMAL")
+                    db.execute("PRAGMA wal_autocheckpoint=0")
+                    db.execute("BEGIN IMMEDIATE")
+                except BlockingIOError:
+                    if delay is None:
+                        return None
+                except sqlite3.OperationalError as exc:
+                    if not _sqlite_busy(exc):
+                        raise
+                    if delay is None:
+                        return None
+                else:
+                    with db:
+                        db.execute(_SCHEMA)
+                        db.execute("CREATE INDEX IF NOT EXISTS memory_comparisons_at ON memory_comparisons(at)")
+                        db.execute("CREATE INDEX IF NOT EXISTS memory_grants "
+                                   "ON memory_comparisons(run_id, slot_boot, slot_started_at) WHERE admitted=1")
+                        saved = db.execute(f"INSERT INTO memory_comparisons VALUES ({marks})", row)
+                        db.execute("DELETE FROM memory_comparisons WHERE at < ?", (since,))
+                        return saved.lastrowid if saved.rowcount else None
+            time.sleep(delay)
 
 
 def _queue_start(value, at):
