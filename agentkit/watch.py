@@ -11949,6 +11949,28 @@ def _tell_undone(run_dir, st, dry_run, log, now):
         st.update(current)
 
 
+def _detach_record(state):
+    """Copy a record's JSON containers iteratively so shared reads stay read-only at any depth."""
+    root = state.copy()
+    stack = [root]
+    while stack:
+        box = stack.pop()
+        for key, value in box.items() if isinstance(box, dict) else enumerate(box):
+            if isinstance(value, (dict, list)):
+                box[key] = value.copy()
+                if value:
+                    stack.append(box[key])
+    return root
+
+
+def _needs_private_read(run_dir):
+    # A plain read has more frames for deeply nested JSON. Skip missing files and known non-records.
+    path = os.path.join(run_dir, "run.json")
+    stamp = parsed._restat(path)
+    kept = parsed.kept(path, run_record._state) if stamp is not None else None
+    return stamp is not None and (kept is None or kept[0] != stamp)
+
+
 def after_merge_checks(state, dry_run, log, now=None):
     """Follow live health, and hand one break per repository back to fix.
 
@@ -11990,53 +12012,60 @@ def after_merge_checks(state, dry_run, log, now=None):
     # Every run's, one read for every merged run's question about its seat (`handback.rides`):
     # one read each was 5167 files read 200 times a tick (30 Oct 2026).
     records = []
-    for run_dir in directories:
-        st = run_record.read_state(run_dir)
-        records.append((run_dir, st or {}))
-        if st and isinstance(st.get("undone"), dict):
-            try:
-                _tell_undone(run_dir, st, dry_run, log, now)
-            except PASS_ERRORS as exc:
-                log(f"WARN run {run_dir.name}'s revert notice could not be delivered: {exc}")
-        if not st:
-            continue
-        run_id = st.get("run_id")
-        claim = history.run_key(run_id or run_dir.name) if run_id != run_dir.name else None
-        if claim and claim != run_dir.name:
-            expired_claimed.add(claim)
-        if not st.get("merged"):
-            continue
-        finished = _when(st.get("finished_at"))
-        if finished is None or not 0 <= now - finished:
-            continue
-        # Past the window, retain failed probes and passes that bound their episodes.
-        # A declaration no probe ever ran is let go, the merge commit unasked.
-        inside = after_merge_window(st, now)
-        if (not inside and "output" not in (st.get("health") or {})
-                and not st.get("live_at") and not st.get("deployed")):
-            continue
-        pr_url = st.get("pr")
-        if not isinstance(pr_url, str) or not pr_url:
-            continue
-        parsed = after_merge_repo(pr_url)
-        if not parsed:
-            continue
-        key = parsed[3]
-        grouped.setdefault(key, []).append(
-            (finished, run_dir.name, run_dir, st, pr_url))
-        if run_id == run_dir.name and not dry_run and st.get("live_notified"):
-            live_at = st.get("live_at")
-            if inside:
-                if (not st.get("deployed") and "health" not in st
-                        and st.get("merge_sha") and live_at and run_record.finite_number(live_at)):
-                    notified.add(run_dir.name)
-            elif (st.get("merged") is True and st.get("state") == "pass"
-                  and ((health := st.get("health")) is None
-                       or isinstance(health, dict) and "output" not in health)
-                  and ("started_at" not in st
-                       or run_record.finite_number(st["started_at"]) and st["started_at"] <= finished)
-                  and live_at and run_record.finite_number(live_at) and finished <= live_at <= now):
-                expired[run_dir.name] = (st.get("repo"), finished, st.get("merge_sha"), live_at)
+    with run_record.share_strings():
+        for run_dir in directories:
+            st = run_record.read_state(run_dir, shared=True)
+            if st is None and _needs_private_read(run_dir):
+                st = run_record.read_state(run_dir)
+            st = st or {}
+            undone = isinstance(st.get("undone"), dict)
+            if st.get("merged") or undone:
+                st = _detach_record(st)
+            records.append((run_dir, st))
+            if undone:
+                try:
+                    _tell_undone(run_dir, st, dry_run, log, now)
+                except PASS_ERRORS as exc:
+                    log(f"WARN run {run_dir.name}'s revert notice could not be delivered: {exc}")
+            if not st:
+                continue
+            run_id = st.get("run_id")
+            claim = history.run_key(run_id or run_dir.name) if run_id != run_dir.name else None
+            if claim and claim != run_dir.name:
+                expired_claimed.add(claim)
+            if not st.get("merged"):
+                continue
+            finished = _when(st.get("finished_at"))
+            if finished is None or not 0 <= now - finished:
+                continue
+            # Past the window, retain failed probes and passes that bound their episodes.
+            # A declaration no probe ever ran is let go, the merge commit unasked.
+            inside = after_merge_window(st, now)
+            if (not inside and "output" not in (st.get("health") or {})
+                    and not st.get("live_at") and not st.get("deployed")):
+                continue
+            pr_url = st.get("pr")
+            if not isinstance(pr_url, str) or not pr_url:
+                continue
+            parsed = after_merge_repo(pr_url)
+            if not parsed:
+                continue
+            key = parsed[3]
+            grouped.setdefault(key, []).append(
+                (finished, run_dir.name, run_dir, st, pr_url))
+            if run_id == run_dir.name and not dry_run and st.get("live_notified"):
+                live_at = st.get("live_at")
+                if inside:
+                    if (not st.get("deployed") and "health" not in st
+                            and st.get("merge_sha") and live_at and run_record.finite_number(live_at)):
+                        notified.add(run_dir.name)
+                elif (st.get("merged") is True and st.get("state") == "pass"
+                      and ((health := st.get("health")) is None
+                           or isinstance(health, dict) and "output" not in health)
+                      and ("started_at" not in st
+                           or run_record.finite_number(st["started_at"]) and st["started_at"] <= finished)
+                      and live_at and run_record.finite_number(live_at) and finished <= live_at <= now):
+                    expired[run_dir.name] = (st.get("repo"), finished, st.get("merge_sha"), live_at)
     # A pass with nothing left to monitor may still owe history a lost or skewed write.
     # One exact snapshot spares settled runs two history writes and a delivery lock each tick.
     proven, _ = history.run_evidence(notified, now=now, exact_live=True)
