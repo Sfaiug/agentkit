@@ -1935,14 +1935,15 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
             # The seat is not going to read the tree: the ending is history.
             worktrees._drop_told(run_record.read_state(run_dir) or state, log, run_dir)
             return True
-        seat = orch.find(session) or {"name": session}
+        busy = {} if busy is None else busy
+        read = session not in busy or typed
+        # A deferred line still saves its full notice, but needs no pane.
+        seat = (orch.find(session) if read else None) or {"name": session}
         live = carries_live(said, records)
         # A line already typed into this pane stays as typed, whatever its wait changes to.
         line = (watch.typed_line(seat, typed)
                 or _with_fresh(handback_line(state, run_dir, cfg, live=live),
                                session, said, run_dir))
-        busy = {} if busy is None else busy
-        read = session not in busy or typed
         if read and watch.type_at_prompt(seat, line, log, cfg=cfg, typed=typed,
                                          receipt=lambda mark: mark_delivery(
                                              run_dir, state, handback_typed=mark,
