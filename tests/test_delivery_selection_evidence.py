@@ -1065,6 +1065,11 @@ class SelectionEvidence(Selection):
         with patch.object(round_tests, "_shadow_matcher", side_effect=record.StopRequested("stop")):
             self.assertEqual(self._receipt(head), (chosen, saved))
 
+    def test_shadow_matches_quoted_directory_below_non_ascii_git_names(self):
+        with patch.object(os, "fsencode", lambda part: part.encode("ascii", "surrogateescape")):
+            matches = round_tests._shadow_matcher(["café/\udcff/src/invoice.py"])
+        self.assertTrue(matches(set(), b"listdir('src')"))
+
     def test_shadow_scan_is_optional_and_only_for_pending_sharded_reviews(self):
         self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n", "check.t": "discount invoice\n"}, "base")
         self.base = self.head()

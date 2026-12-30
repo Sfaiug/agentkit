@@ -357,7 +357,7 @@ def _shadow_matcher(sources):
     stems = {word for path in sources
              for word in alike_tests.WORD.findall(Path(path).stem.encode("utf-8", "surrogateescape"))}
     # A test can discover a changed file by listing a directory without naming the file.
-    directories = {os.fsencode(part) for path in sources for part in Path(path).parts[:-1]}
+    directories = {part.encode("utf-8", "surrogateescape") for path in sources for part in Path(path).parts[:-1]}
 
     def matches(words, body):
         return (b"*." in body or not stems.isdisjoint(words)
