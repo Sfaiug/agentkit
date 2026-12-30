@@ -657,8 +657,7 @@ class CheckoutRemoval(unittest.TestCase):
     def test_undated_run_survives_a_seat_notice_appended_after_planning(self):
         delivery = gc.handback.delivery_lock
         for automatic in (False, True):
-            for mode in ("after-plan", "existing-recovery", "unchanged-mtime", "during-delivery-lock",
-                         "first-delivery-lock"):
+            for mode in ("after-plan", "existing-recovery", "during-delivery-lock", "first-delivery-lock"):
                 with self.subTest(automatic=automatic, mode=mode):
                     directory, wt, state = self.checkout(
                         f"notice-{mode}-{automatic}", started_at=None, finished_at=None,
@@ -676,13 +675,10 @@ class CheckoutRemoval(unittest.TestCase):
                     def save_notice():
                         gc.handback.save_result(directory, notices=["new handback notice"])
 
-                    if mode == "unchanged-mtime":
+                    if mode in ("after-plan", "existing-recovery"):
                         stamp = directory.stat().st_mtime_ns
-                        with patch.object(os, "utime", side_effect=OSError):
-                            save_notice()
-                        self.assertEqual(directory.stat().st_mtime_ns, stamp)
-                    elif mode in ("after-plan", "existing-recovery"):
                         save_notice()
+                        self.assertEqual(directory.stat().st_mtime_ns, stamp)
 
                     raced = []
 
@@ -703,12 +699,11 @@ class CheckoutRemoval(unittest.TestCase):
                     self.assertEqual(record.read_state(directory)["run_id"], directory.name)
                     self.assertTrue(wt.is_dir())
                     self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
-                    if mode in ("after-plan", "existing-recovery"):
-                        # A fresh pass also spares the run whose notice was just saved.
-                        with patch.object(gc, "gc_due", return_value=True):
-                            self.assertNotIn(str(directory),
-                                             self._auto_gc() if automatic else gc.gc(lambda _: None))
-                        self.assertIn("new handback notice", result.read_text())
+                    # A fresh pass also spares the run whose notice was appended in place.
+                    with patch.object(gc, "gc_due", return_value=True):
+                        self.assertNotIn(str(directory),
+                                         self._auto_gc() if automatic else gc.gc(lambda _: None))
+                    self.assertIn("new handback notice", result.read_text())
 
     def mixed_edit(self, wt):
         (wt / "tracked.txt").write_text("only in index\n")
@@ -966,6 +961,9 @@ class CheckoutRemoval(unittest.TestCase):
 
     def _age_dir(self, path, age=2 * DAY):
         stamp = time.time() - age
+        if not path.is_symlink() and path.is_dir():
+            for child in path.iterdir():
+                os.utime(child, (stamp, stamp), follow_symlinks=False)
         os.utime(path, (stamp, stamp), follow_symlinks=False)
         return path
 
