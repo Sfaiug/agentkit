@@ -1444,6 +1444,8 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=Non
     owner = run_dir if run_dir is not None else (
         config.RUNS / state["run_id"] if allowed else None)
     known = _read_leftovers() if allowed else None
+    # Even on error, retrying after stop_checkout releases the lock can erase a new draft.
+    checkout = not state.get("scratch")
     try:
         if worktrees.drop_checkout(
                 state, report, keep_branch=keep_branch, with_run=with_run, run_dir=run_dir,
@@ -1452,7 +1454,7 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=Non
     except OSError:
         if not allowed:
             raise
-        left = left_behind(tree, report, run_dir=owner, known=known)
+        left = left_behind(tree, report, run_dir=owner, cleared=checkout, known=known)
         if left is None:
             return None
         if left and str(tree) not in leftovers():
@@ -1460,7 +1462,7 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=Non
         return not retention.present(tree)
     if not allowed or (kept_checkout(state) and keep_branch is not False):
         return tree is None or not retention.present(tree)
-    left = left_behind(tree, report, run_dir=owner, known=known)
+    left = left_behind(tree, report, run_dir=owner, cleared=checkout, known=known)
     return None if left is None else not left
 
 
@@ -2577,7 +2579,8 @@ def sweep(report):
                     report(f"gc: kept {path}: {exc}")
                     continue
                 try:
-                    if item["kind"] == "merged-worktree":
+                    checkout = item["kind"] == "merged-worktree"
+                    if checkout:
                         if worktrees.stop_checkout(
                                 ready, report, run_dir=item["run"],
                                 only_if=lambda _cur, own: _sweep_ready(
@@ -2596,7 +2599,8 @@ def sweep(report):
                     continue
                 except OSError as exc:
                     report(f"gc: kept {path}: {exc}")
-                if left_behind(path, report, run_dir=item.get("run"), known=known) is not False:
+                left = left_behind(path, report, run_dir=item.get("run"), cleared=checkout, known=known)
+                if left is not False:
                     continue
                 removed.append({**item, "bytes": size})
                 report(f"gc: {item['action']} {item['kind']} {path}")
