@@ -1440,15 +1440,42 @@ def _diff_paths(wt, *args, env=None, check=False, ignore_submodules="none"):
     return [p for p in out.split("\0") if p]
 
 
-def hidden_edits(wt, env, wanted):
-    """The tracked paths `wanted` picks that differ from the index where an index flag
-    (assume-unchanged, skip-worktree) keeps them out of Git's own listings."""
+def _populated(wt, path):
+    """Only an absent or empty gitlink can be treated as uninitialized."""
+    sub = Path(wt)
+    try:
+        for part in path.split("/"):
+            sub /= part
+            if not stat.S_ISDIR(sub.lstat().st_mode):
+                raise config.Error(shown(f"not a submodule directory: {sub}"))
+        with os.scandir(sub) as entries:
+            if next(entries, None) is None:
+                return False
+    except FileNotFoundError:
+        return False
+    dot = sub / ".git"
+    if dot.is_symlink() or not (dot.is_dir() or dot.is_file()):
+        raise config.Error(shown(f"cannot verify submodule at {sub}"))
+    return True
+
+
+def index_entries(wt, env, submodules=None):
+    """Yield flag, staged entry and path, collecting populated submodules from the same listing."""
     entries = _listing(wt, "-c", "advice.sparseIndexExpanded=false",
                        "ls-files", "-v", "--stage", "-z", check=True, env=env)
-    flagged, info = set(), []
     for entry in filter(None, entries.split("\0")):
         tag, staged = entry.split(" ", 1)
         path = staged.partition("\t")[2]
+        if submodules is not None and staged.startswith("160000 ") and _populated(wt, path):
+            submodules.append(path)
+        yield tag, staged, path
+
+
+def hidden_edits(wt, env, wanted, *, submodules=None):
+    """The tracked paths `wanted` picks that differ from the index where an index flag
+    (assume-unchanged, skip-worktree) keeps them out of Git's own listings."""
+    flagged, info = set(), []
+    for tag, staged, path in index_entries(wt, env, submodules):
         if (tag.islower() or tag == "S") and wanted(path):
             flagged.add(path)
         elif path.rpartition("/")[2] != ".gitattributes":

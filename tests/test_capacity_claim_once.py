@@ -153,7 +153,7 @@ class ClaimOnce(Sandbox):
             with patch.object(land, "time", Mock(sleep=lambda _: machine_setup.run(repo))), \
                     self.assertRaises(KeyError), \
                     patch.object(gitcall, "commit_identity", side_effect=KeyError):
-                land._check(None, self.me, None, (), None, said.append)
+                land._check(None, self.me, repo, (), None, said.append)
             self.assertEqual(said, ["waiting for acme's setup on this machine"])
             self.assertTrue(gate.claim_slot(self.me, room))
             start.assert_called_once_with([repo])

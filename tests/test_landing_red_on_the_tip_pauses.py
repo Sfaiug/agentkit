@@ -412,6 +412,119 @@ class RedOnTheTip(unittest.TestCase):
         self.assertEqual(self.red()["probes"], 1)
         self.wake.assert_not_called()
 
+    def test_a_checkout_hook_cannot_skip_a_tracked_test(self):
+        self.check_omission("git update-index --skip-worktree test_tax.sh")
+
+    def test_a_filesystem_monitor_that_missed_a_deletion_cannot_clear_a_check(self):
+        monitor = self.root / "monitor"
+        monitor.write_text("#!/bin/sh\nprintf 'clock\\000'\n")
+        monitor.chmod(0o755)
+        run.git(self.repo, "config", "core.fsmonitor", str(monitor))
+        run.git(self.repo, "config", "core.fsmonitorHookVersion", "2")
+        self.check_omission("git status --porcelain")
+
+    def check_omission(self, refresh):
+        self.declare("test ! -f test_tax.sh || bash test_tax.sh")
+        first = self.member(**{"test_tax.sh": "exit 1\n"})
+        hook = self.repo / ".git/hooks/post-checkout"
+        hook.write_text("#!/bin/sh\nif test -f test_tax.sh; then "
+                        f"{refresh} && rm test_tax.sh; fi\n")
+        hook.chmod(0o755)
+        land.check_line(self.turn)
+        self.assertEqual(self.checks[0][2]["marks"], [0, 0])
+        self.assertIn("Checkout changed during", self.wait(first)["fix"]["line"])
+
+    def test_only_paths_outside_the_sparse_rules_may_be_missing_on_entry(self):
+        for folder in ("docs", "src"):
+            (self.repo / folder).mkdir()
+        name = os.fsdecode(b"test_\xff\r\n.sh")
+        included, excluded = "src/" + name, "docs/" + name
+        first = self.member(**{included: "exit 1\n", excluded: "example\n"})
+        state = record.read_state(first)
+        run.git(self.repo, "sparse-checkout", "set", "--cone", "src")
+        wt, error = land._scratch(self.repo, state["review"]["head_sha"], self.stack)
+        self.assertFalse(error)
+        command = "git sparse-checkout reapply"
+
+        def check():
+            return land._check(first, state, wt, [command], first / "check.log", lambda _: None)[0]
+
+        self.assertFalse((wt / excluded).exists())
+        self.assertTrue(check())
+        run.git(wt, "update-index", "--skip-worktree", included)
+        (wt / included).unlink()
+        self.assertFalse(check())
+        self.assertEqual(self.checks[-1][2]["marks"], [0])
+        self.assertTrue((wt / included).is_file())    # only the entry check could catch it
+        run.git(wt, "config", "--worktree", "core.sparseCheckout", "false")
+        self.assertFalse(land._absent_sparse(wt, gitcall.reset_env(wt)))
+
+    def test_a_green_command_cannot_hide_worktree_or_index_changes(self):
+        self.advance()
+        library = self.root / "library"
+        run.git(self.root, "clone", "-q", str(self.remote), str(library))
+        add = ("-c", "protocol.file.allow=always", "submodule", "add", "-q")
+        run.git(library, *add, str(self.remote), "vendor")
+        run.git(library, "config", "-f", ".gitmodules", "submodule.vendor.ignore", "all")
+        run.git(library, "-c", "user.name=fixture", "-c", "user.email=fixture@localhost",
+                "commit", "-qam", "add vendor")
+        run.git(self.repo, *add, str(library), "lib")
+        run.git(self.repo, "config", "-f", ".gitmodules", "submodule.lib.ignore", "all")
+        self.commit("add library")
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        first = self.member()
+        state = record.read_state(first)
+
+        def rejected(command):
+            wt, error = land._scratch(self.repo, state["review"]["head_sha"], self.stack)
+            self.assertFalse(error)
+            ok, text, _ = land._check(first, state, wt, [command], first / "check.log", lambda _: None)
+            self.assertEqual(self.checks[-1][2]["marks"], [0], text)
+            self.assertFalse(ok, text)
+            self.assertIn("Checkout changed during", text)
+            return wt
+
+        rejected("git update-index --assume-unchanged base.txt && echo more >> base.txt")
+        rejected("echo more >> base.txt && git add base.txt && git show HEAD:base.txt > base.txt")
+        init = "git -c protocol.file.allow=always submodule update --init -q"
+        move = init + " && git -C lib checkout -q HEAD^"
+        rejected(move)
+        rejected(move + " && rm lib/.git")
+        rejected(move + " && git add lib && git -C lib checkout -q -")
+        wt = rejected(init + " --recursive && git -C lib/vendor checkout -q HEAD^")
+        vendor = wt / "lib/vendor"
+        run.git(vendor, "checkout", "-q", "-")
+        env = gitcall.reset_env(wt)
+        self.assertTrue(land._clean_checkout(wt, env))
+        run.git(vendor, "sparse-checkout", "set", "--no-cone", "/base.txt")
+        self.assertFalse(land._clean_checkout(wt, env))
+        self.assertTrue(land._clean_checkout(wt, env, land._absent_sparse(wt, env)))
+
+    def test_a_sparse_gitlink_without_gitmodules_must_be_inside_the_checkout(self):
+        (self.repo / "docs").mkdir()
+        self.advance(**{"docs/help": "example\n"})
+        pin = run.git(self.repo, "rev-parse", "HEAD")
+        run.git(self.repo, "update-index", "--add", "--cacheinfo", "160000", pin, "deps/lib")
+        run.git(self.repo, "commit", "-qm", "build-managed dependency")
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        wt, error = land._scratch(self.repo, self.base, self.stack)
+        self.assertFalse(error)
+        env = gitcall.reset_env(wt)
+        self.assertTrue(land._clean_checkout(wt, env))    # empty, uninitialized
+        run.git(wt, "clone", "--sparse", "-q", str(self.remote), "deps/lib")
+        excused = land._absent_sparse(wt, env)
+        self.assertEqual(excused, {"deps/lib/docs/help"})
+        self.assertTrue(land._clean_checkout(wt, env, excused))
+
+        for path in (wt / "deps/lib", wt / "deps"):
+            sibling = path.rename(self.root / path.name)
+            path.symlink_to(sibling)
+            with patch.object(land, "_scratch_env", side_effect=AssertionError("followed link")):
+                self.assertRaises(config.Error, land._absent_sparse, wt, env)
+                self.assertFalse(land._clean_checkout(wt, env, excused))
+            path.unlink()
+            sibling.rename(path)
+
     def test_a_branch_the_members_check_checked_out_keeps_its_commit(self):
         run.git(self.repo, "branch", "kept")
         kept = run.git(self.repo, "rev-parse", "kept")
@@ -611,10 +724,12 @@ class RedOnTheTip(unittest.TestCase):
             run.git(self.repo, "tag", "-d", "origin/main")
         real_check = land._check
         self.checks.clear()
-        with patch.object(land, "_check", side_effect=lambda d, st, wt, *a, **kw: (
-                run.git(wt, "checkout", "--detach", passing), real_check(d, st, wt, *a, **kw))[1]):
-            self.assertIsNone(recheck())
-        self.assertEqual(self.checks, [])
+        for change in (("checkout", "--detach", passing),
+                       ("sparse-checkout", "set", "--no-cone", "/test_tax.sh")):
+            with patch.object(land, "_check", side_effect=lambda d, st, wt, *a, **kw: (
+                    run.git(wt, *change), real_check(d, st, wt, *a, **kw))[1]):
+                self.assertIsNone(recheck())
+            self.assertEqual(self.checks, [])
         for label, suite, flag in (
                 ("busy_failed", NAMING.replace("|| { echo", "|| { code=$?; echo").replace("; code=1;", ";"), "tried"),
                 ("busy_partial", NAMING.replace("|| { echo", "|| { test $? = 75 && exit 75; echo"), "cache")):
@@ -813,6 +928,14 @@ class RedOnTheTip(unittest.TestCase):
             self.assertEqual(land._passed_on_newer_target(
                 first, state, sparse_old, "origin/main", sparse_tree, NAMING, ["test_tax.sh"],
                 lambda _: None), sparse_new)
+        hook = self.repo / ".git/hooks/post-checkout"
+        hook.write_text("#!/bin/sh\ngit update-index --skip-worktree tip.txt && rm tip.txt\n")
+        hook.chmod(0o755)
+        self.checks.clear()
+        self.assertIsNone(land._passed_on_newer_target(
+            first, state, sparse_old, "origin/main", sparse_tree, NAMING, ["test_tax.sh"],
+            lambda _: None))
+        self.assertEqual(self.checks, [])
         self.assert_cleaned()
 
     def test_mixed_malformed_shard_keeps_valid_failures_in_landing_history(self):
