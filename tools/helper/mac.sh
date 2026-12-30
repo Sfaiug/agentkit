@@ -7,6 +7,7 @@
 # belongs to ssh. A piece keeps its own exit.
 export ROOT="$HOME/.agentkit-helper"
 export MIRRORS="$ROOT/mirrors"   # each repository's history, kept between its suites
+unset notice
 # darwin: a Mac's own, while it is on its charger with its lid open: each piece in a Linux VM of
 # Apple's `container`.
 darwin() {
@@ -291,7 +292,14 @@ admitted() {
   while [ -e "$flag" ]; do kill -0 $! 2>/dev/null || exit 253; sleep 0.1; done
   room=$(room "$D") || exit 253
   [ "$memory" -le "$room" ] || exit 252
-  "$@" &
+  if [ -n "${notice:-}" ]; then
+    # A closed notice pipe is optional: isolate SIGPIPE and errors so dispatch and status stay untouched.
+    ( trap '' PIPE; printf '%s\n' "$notice" ) 2>/dev/null || :
+    exec >/dev/null
+    "$@" >&2 &
+  else
+    "$@" &
+  fi
   vm=$!
   # It stops once ak's ssh session ends or the machine leaves its charger or closes its lid; the
   # stop is repeated until START ends, so a container that comes up after the first stop stops too.
@@ -652,7 +660,11 @@ prepare)   # KEY IMAGE REPO [CPUS [quote|warm [MEMORY_MB]]], the parcel on stdin
   try_locked "$ROOT/.mirrors.lock" expire_mirrors 2>/dev/null
   building "$2" "$image" || exit
   locked "$M.lock" history "$2" "$M" ;;
-run)       # KEY _ NAME CPUS MEMORY_MB REPO, then piece.sh's arguments
+run)       # KEY _|admit=HEX NAME CPUS MEMORY_MB REPO, then piece.sh's arguments
+  case $3 in
+    admit=*[!0123456789abcdef]*) ;;
+    admit=?*) notice=${3#admit=} ;;
+  esac
   D="$ROOT/$2" name=$4 cpus=$5 memory=$6 M="$MIRRORS/$7"
   shift 7
   on_power || exit 251
