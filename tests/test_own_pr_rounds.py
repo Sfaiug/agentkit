@@ -5,6 +5,7 @@ the fixer, seats and processes are fakes.  A push by hand between rounds is the 
 reviewed; a crash anywhere resumes without repeating a round.
 """
 
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import shutil
@@ -670,6 +671,38 @@ class OwnPrRounds(OwnPr):
             self.assertEqual({k: os.environ.get(k) for k in inherited}, original)
         self.assertEqual(spawned, 0)
         self.assertIn("PR #7 adds 5000 lines", why)
+        self.assertEqual(snapshot(), before)
+
+    def test_pr_cleanup_ignores_project_env_git_vars(self):
+        self.git("checkout", "-q", self.heads[0])
+        rules = self.repo / "AGENTS.md"
+        rules.write_text(rules.read_text().replace(
+            "health: none",
+            'health: none\ncleanup: git restore --staged fence.txt && printf "%s\\n" "$ACME_PROJECT_VAR"'))
+        self.git("commit", "-qam", "Clean up generated output")
+        self.heads[0] = self.git("rev-parse", "HEAD")
+        self.hand_push(0)
+        inherited, snapshot = self._sibling_checkout()
+        config.ENV.mkdir(exist_ok=True, parents=True)
+        (config.ENV / f"{self.repo.name}.env").write_text(
+            "".join(f"{k}={v}\n" for k, v in inherited.items()) + "ACME_PROJECT_VAR=kept\n")
+        before = snapshot()
+        self.verdicts = ["PASS"]
+        with patch.dict(os.environ, inherited), \
+                patch.object(run, "run_slot", return_value=nullcontext()), \
+                patch.object(run, "own_unit", return_value=None), \
+                patch.object(run.history, "Sampler"), \
+                patch.object(run.history, "sample_rss", return_value=None), \
+                patch.object(worker, "kill_marked"), \
+                patch.object(run, "stop_run_tree"), \
+                patch.object(run, "finish", return_value=0):
+            original = {k: os.environ.get(k) for k in inherited}
+            rc = run.review_pr_main(self.cfg, {"--review": None, "--review-pr": URL},
+                                    {"--bg": False}, ["--review-pr", URL], self.run_dir)
+            self.assertEqual({k: os.environ.get(k) for k in inherited}, original)
+        self.assertEqual(rc, 0)
+        self.assertTrue(record.read_state(self.run_dir)["merged"])
+        self.assertIn("\nkept\n", (self.run_dir / "cleanup.log").read_text())
         self.assertEqual(snapshot(), before)
 
 
