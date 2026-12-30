@@ -162,6 +162,28 @@ def _is_init(entry):
     return (entry.get("type"), entry.get("subtype")) == ("system", "init")
 
 
+def _is_turn_entry(entry):
+    return entry.get("type") == "result" or _is_init(entry)
+
+
+def _archived_turn_entry(events):
+    """The last `result` or `init` in an archived event stream, accepted only after EOF."""
+    from .. import closed_stream
+    found = None
+    try:
+        with closed_stream.open_text(events) as stream:
+            for line in stream:
+                try:
+                    entry = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(entry, dict) and _is_turn_entry(entry):
+                    found = entry
+    except closed_stream.STREAM_ERRORS:
+        return None
+    return found
+
+
 def turn_usage(out):
     """The turn's last result's counts, as `Harness.turn_usage` gives them.
 
@@ -171,9 +193,12 @@ def turn_usage(out):
     """
     from . import last_entry, token_counts
     out = Path(out)
+    events = out / "events.jsonl"
+    archived = False
     try:
-        result = last_entry(out / "events.jsonl", lambda entry: entry.get("type") == "result"
-                            or _is_init(entry))
+        result = last_entry(events, _is_turn_entry)
+    except FileNotFoundError:
+        result, archived = _archived_turn_entry(events), True
     except OSError:
         return None
     if result is None:
@@ -183,7 +208,7 @@ def turn_usage(out):
     if (result.get("type") != "result"
             or own is None and result.get("is_error") is True
             or zero_is_placeholder(result) and not any(own or ())):
-        return _message_usage(out, result)
+        return None if archived else _message_usage(out, result)
     models = result.get("modelUsage")
     if isinstance(models, dict):
         keys = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")

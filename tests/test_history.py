@@ -20,8 +20,9 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, history, run, status, transitions, turns, usage, watch  # noqa: E402
+from agentkit import closed_stream, config, history, retention, run, status, transitions, turns, usage, watch  # noqa: E402
 from agentkit import gitcall, record, roundloop, seat_tokens, staffing
+from agentkit.harness import claude
 
 
 class HistoryTests(unittest.TestCase):
@@ -1315,6 +1316,169 @@ class HistoryTests(unittest.TestCase):
                                           "WHERE run_id=? ORDER BY began, model", (run_id,)).fetchall()
                     self.assertEqual(rows, [*(("anvil", *own) for own in spent), ("chisel", *helper)])
                     self.assertEqual(history.get(run_id)["reviewer_tokens"], sum(map(sum, (*spent, helper))))
+
+    def test_claude_archived_turns_count_each_share_once_in_mixed_forms_and_orders(self):
+        for mask in (0, 1, 2, 3):
+            for reverse in (False, True):
+                run_id = f"acme-{mask}-{int(reverse)}"
+                with self.subTest(mask=mask, reverse=reverse):
+                    history.start_run(run_id)
+                    outs = []
+                    for i, name in enumerate(("executor", "executor-retry1"), 1):
+                        out = self.home / run_id / "round-1" / name
+                        out.mkdir(parents=True)
+                        outs.append(out)
+                        (out / "harness").write_text("claude")
+                        os.utime(out / "harness", (100 * i, 100 * i))
+                        event = out / "events.jsonl"
+                        row = {"session_id": "acme", "type": "result",
+                               "usage": {"input_tokens": 20, "cache_read_input_tokens": 4,
+                                         "output_tokens": 5},
+                               "modelUsage": {
+                                   "anvil": {"inputTokens": 20 * i, "cacheReadInputTokens": 4 * i,
+                                             "outputTokens": 5 * i},
+                                   "chisel": {"inputTokens": 3 * i, "cacheCreationInputTokens": i,
+                                              "outputTokens": i}}}
+                        # Include a large preceding line and an incomplete trailing record.
+                        event.write_text(json.dumps({"type": "system", "payload": "x" * 15000})
+                                         + "\n" + json.dumps(row) + '\n{"type":"assistant","trunc')
+                        before = claude.turn_usage(out)
+                        if mask & i:
+                            self.assertTrue(retention.compress(event, retention.fingerprint(event)))
+                            self.assertFalse(event.exists())
+                        self.assertEqual(claude.turn_usage(out), before)
+                    ordered = list(reversed(outs)) if reverse else outs
+                    for _ in range(2):
+                        history.add_turn_tokens(run_id, "executor", ordered, harness="claude")
+                    with closing(sqlite3.connect(history.path())) as db:
+                        rows = db.execute(
+                            "SELECT began, model, input, cache_write, cache_read, output "
+                            "FROM turn_usage WHERE run_id=? ORDER BY began, model", (run_id,)
+                        ).fetchall()
+                    self.assertEqual(history.get(run_id)["executor_tokens"], 68)
+                    self.assertEqual(rows, [
+                        (100.0, "anvil", 20, 0, 4, 5), (100.0, "chisel", 3, 1, 0, 1),
+                        (200.0, "anvil", 20, 0, 4, 5), (200.0, "chisel", 3, 1, 0, 1)])
+                    for i, out in enumerate(outs, 1):
+                        if mask & i:
+                            self.assertFalse((out / "events.jsonl").exists())
+
+    def test_claude_archived_turn_usage_preserves_plain_rules_and_preference(self):
+        zeros = {"input_tokens": 0, "output_tokens": 0}
+        valid = {"session_id": "s1", "type": "result", "usage": {"input_tokens": 7, "output_tokens": 2},
+                 "modelUsage": {"anvil": {"inputTokens": 7, "outputTokens": 2}}}
+        init = {"type": "system", "subtype": "init", "session_id": "s1", "cwd": "/acme"}
+        api_error = {"type": "result", "is_error": True, "terminal_reason": "api_error"}
+        cases = (
+            ("last-result", [
+                {"session_id": "s1", "type": "result", "usage": {"input_tokens": 1},
+                 "modelUsage": {"anvil": {"inputTokens": 1}}},
+                valid], ("s1", (7, 0, 0, 2), {"anvil": (7, 0, 0, 2)})),
+            ("usage-only", [{"session_id": "s1", "type": "result", "usage": {"input_tokens": 11}}],
+             ("s1", False, {None: (11, 0, 0, 0)})),
+            ("explicit-zero", [{"type": "result", "usage": {"input_tokens": 0}}],
+             (None, False, {None: (0, 0, 0, 0)})),
+            ("explicit-zero-model", [{"session_id": "s1", "type": "result", "usage": zeros,
+                                      "modelUsage": {"anvil": {"inputTokens": 0}}}],
+             ("s1", (0, 0, 0, 0), {"anvil": (0, 0, 0, 0)})),
+            ("api-error-real", [{**api_error, "usage": {"input_tokens": 9}}],
+             (None, False, {None: (9, 0, 0, 0)})),
+            ("stale-before-init", [valid, init], None),
+            ("missing-counts", [{"type": "result", "is_error": True, "result": "Usage limit"}], None),
+            ("placeholder-zero", [{**api_error, "usage": zeros,
+                                   "modelUsage": {"anvil": {"inputTokens": 8}}}], None),
+            ("metrics-only", [{"type": "result", "usage": {"server_tool_use": {}},
+                               "modelUsage": {"m": {"costUSD": 0}}}], None),
+            ("interrupted-init", [init], None),
+        )
+        for label, entries, expected in cases:
+            with self.subTest(case=label):
+                out = self.home / f"arch-case-{label}"
+                out.mkdir()
+                raw = "".join(json.dumps(e) + "\n" for e in entries) + '{"broken'
+                events = out / "events.jsonl"
+                events.write_text(raw)
+                self.assertEqual(claude.turn_usage(out), expected)
+                events.unlink()
+                (out / "events.jsonl.gz").write_bytes(gzip.compress(raw.encode()))
+                self.assertEqual(claude.turn_usage(out), expected)
+        # Killed turn message recovery stays separate from archived result reading.
+        killed = self.home / "arch-killed"
+        killed.mkdir()
+        (killed / "events.jsonl.gz").write_bytes(gzip.compress((
+            json.dumps(init) + "\n" + json.dumps({"type": "assistant", "message": {
+                "id": "m1", "model": "anvil", "usage": {"input_tokens": 5}}}) + "\n").encode()))
+        self.assertIsNone(claude.turn_usage(killed))
+        # Plain stream is strictly preferred and keeps its fast path without closed_stream.
+        pref = self.home / "arch-pref"
+        pref.mkdir()
+        events, archive = pref / "events.jsonl", pref / "events.jsonl.gz"
+        archive.write_bytes(gzip.compress((json.dumps(valid) + "\n").encode()))
+        plain = {"session_id": "s2", "type": "result", "usage": {"input_tokens": 3}}
+        events.write_text(json.dumps(plain) + "\n")
+        with patch.object(closed_stream, "open_text", side_effect=AssertionError("used archive")):
+            self.assertEqual(claude.turn_usage(pref), ("s2", False, {None: (3, 0, 0, 0)}))
+        events.write_text("")
+        self.assertIsNone(claude.turn_usage(pref))
+        if os.geteuid() != 0:
+            events.chmod(0)
+            try:
+                self.assertIsNone(claude.turn_usage(pref))
+            finally:
+                events.chmod(0o600)
+        events.unlink()
+        events.symlink_to(pref / "missing")
+        self.assertIsNone(claude.turn_usage(pref))
+        events.unlink()
+        events.mkdir()
+        self.assertIsNone(claude.turn_usage(pref))
+        events.rmdir()
+        self.assertEqual(claude.turn_usage(pref), ("s1", (7, 0, 0, 2), {"anvil": (7, 0, 0, 2)}))
+
+    def test_claude_archived_turn_usage_rejects_damaged_and_unsafe_archives(self):
+        # Put a valid result before multiple buffer chunks so late damage must discard it.
+        valid = {"session_id": "s1", "type": "result", "usage": {"input_tokens": 12, "output_tokens": 3},
+                 "modelUsage": {"anvil": {"inputTokens": 12, "outputTokens": 3}}}
+        body = ((json.dumps(valid) + "\n").encode()
+                + (json.dumps({"type": "system", "pad": "x" * 200}) + "\n").encode() * 200)
+        packed = gzip.compress(body, mtime=0)
+        damaged = (
+            ("trunc-mid", packed[:len(packed) // 2]),
+            ("trunc-1", packed[:-1]),
+            ("bad-crc", packed[:-8] + bytes([packed[-8] ^ 0xff]) + packed[-7:]),
+            ("bad-isize", packed[:-1] + bytes([packed[-1] ^ 0xff])),
+            ("trailing-junk", packed + b"junk"),
+        )
+        for label, data in damaged:
+            with self.subTest(damaged=label):
+                out = self.home / f"claude-bad-{label}"
+                out.mkdir()
+                (out / "harness").write_text("claude")
+                (out / "events.jsonl.gz").write_bytes(data)
+                self.assertIsNone(claude.turn_usage(out))
+                run_id = f"bad-{label}"
+                history.start_run(run_id)
+                history.add_turn_tokens(run_id, "executor", [out], harness="claude")
+                self.assertIsNone(history.get(run_id)["executor_tokens"])
+                self.assertEqual(self.kept(str(out.resolve())), {})
+                self.assertEqual([p.name for p in sorted(out.iterdir())],
+                                 ["events.jsonl.gz", "harness"])
+        outside = self.home / "outside-claude.gz"
+        outside.write_bytes(packed)
+        for label, setup in (
+                ("symlink", lambda d: (d / "events.jsonl.gz").symlink_to(outside)),
+                ("hardlink", lambda d: os.link(outside, d / "events.jsonl.gz"))):
+            with self.subTest(unsafe=label):
+                out = self.home / f"claude-unsafe-{label}"
+                out.mkdir()
+                setup(out)
+                self.assertIsNone(claude.turn_usage(out))
+        target = self.home / "real-turn"
+        target.mkdir()
+        (target / "events.jsonl.gz").write_bytes(packed)
+        linked = self.home / "linked-turn"
+        linked.symlink_to(target, target_is_directory=True)
+        self.assertIsNone(claude.turn_usage(linked))
 
     def test_new_findings_table_omits_dropped_observations(self):
         dropped = {"base_comparison", "citation_status",
