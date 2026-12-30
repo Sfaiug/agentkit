@@ -476,7 +476,7 @@ def start_line(turn, log=lambda _: None):
         if caps:
             _, properties = run.run_scope_limits(cap_mb=math.ceil(max(caps)),
                                                  cpu_weight=host.CPU_WEIGHT_MAX)
-        env = config.child_env()
+        env = gitcall.handoff_env()
         # This work outlives its caller and must not belong to the caller's stop sweep,
         # nor inherit a caller's checkout or config-file selector.
         for key in (worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG", "AK_RUN_ROLE",
@@ -1125,6 +1125,7 @@ def _landing_env():
 
 
 @_landing_env()
+@gitcall.preserve_caller_controls()
 def check_line(turn, log=lambda _: None):
     """Check ready stacks from the first member without a verdict, under the singleton flock.
 

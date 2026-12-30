@@ -64,8 +64,6 @@ _PICKUP_START = None    # the version this queued launch was judged on
 _CHECKOUT_CHECKED_ENV = "AK_CHECKOUT_CHECKED"   # run_dir whose pre-slot checkout check already ran
 _RESUME_CHECKED_ENV = "AK_RESUME_CHECKED"   # run_dir whose launcher made `resume_run`'s check of its task
 _CHECKOUT_ENV = (*gitcall.WORKTREE_ENV, "GIT_CONFIG")
-_GIT_CONTROLS = (*gitcall.CALLER_CONTROLS, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
-_GIT_INDEX = re.compile(r"GIT_CONFIG_(KEY|VALUE)_(0|[1-9][0-9]*)")
 
 
 @contextmanager
@@ -88,18 +86,8 @@ def _run_repo_env(repo, *, exclude=_CHECKOUT_ENV):
             if key not in exclude}
 
 
-def _git_controls(env):
-    return {k: v for k, v in env.items() if k in _GIT_CONTROLS or _GIT_INDEX.fullmatch(k)}
-
-
-def _set_git_controls(env):
-    for key in _git_controls(os.environ).keys() - env.keys():
-        del os.environ[key]
-    os.environ.update(env)
-
-
 def _pr_git(repo=None):
-    _apply_pr_env(_git_controls(_run_repo_env(repo)) if repo else {})
+    _apply_pr_env(gitcall.git_controls(_run_repo_env(repo)) if repo else {})
 
 
 def _apply_pr_env(project):
@@ -110,14 +98,14 @@ def _apply_pr_env(project):
     match = re.fullmatch(r"\s*\+?0*([0-9]{1,10})", env.get("GIT_CONFIG_COUNT", ""), re.ASCII)
     if match and (count := int(match[1])) <= 2147483647:
         _compact_git_pairs(env, count)
-    _set_git_controls(env)
+    gitcall.set_git_controls(os.environ, env)
 
 
 def _compact_git_pairs(env, count):
     # Visit the supplied entries, even for a sparse, very large count.
     indexed = {"KEY": {}, "VALUE": {}}
     for name in list(env):
-        if index := _GIT_INDEX.fullmatch(name):
+        if index := gitcall.GIT_INDEX.fullmatch(name):
             value = env.pop(name)
             if len(index[2]) <= 10 and (i := int(index[2])) < count:
                 indexed[index[1]][i] = value
@@ -140,13 +128,14 @@ def _pr_env(fn):
     def wrapped(cfg, run_dir, url, opts, log):
         if hasattr(_RUN_CONTEXT, "pr_git"):
             return fn(cfg, run_dir, url, opts, log)
-        caller = _RUN_CONTEXT.pr_git = _git_controls(os.environ)
-        try:
-            _pr_git(_pr_repo(run_record.read_state(run_dir) or {}))
-            return fn(cfg, run_dir, url, opts, log)
-        finally:
-            del _RUN_CONTEXT.pr_git
-            _set_git_controls(caller)
+        with gitcall.preserve_caller_controls() as caller:
+            _RUN_CONTEXT.pr_git = caller
+            try:
+                _pr_git(_pr_repo(run_record.read_state(run_dir) or {}))
+                return fn(cfg, run_dir, url, opts, log)
+            finally:
+                del _RUN_CONTEXT.pr_git
+                gitcall.set_git_controls(os.environ, caller)
     return wrapped
 
 
@@ -355,6 +344,7 @@ def require_checkout(state):
 
 
 @_run_env()
+@gitcall.preserve_caller_controls()
 def loop(cfg, run_dir, task_path, opts, log, prior=None):
     receipt = run_record.read_state(run_dir) or {}
     fetched = False
@@ -2232,6 +2222,7 @@ def finish(state, run_dir, log, cfg=None):
     return 1 if state.get("merge_failed") else 0
 
 
+@gitcall.preserve_caller_controls()
 def cmd_merge(argv):
     """Finish a saved PASS: retry its delivery PR, or the delivery that never reached one.
 
@@ -3067,6 +3058,7 @@ def resume_run(argv, seen=None):
 
 
 @worktrees.removal_pass()
+@gitcall.preserve_caller_controls()
 def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
     """The loop plus every way it can end: one place decides the exit code and who is told."""
     try:

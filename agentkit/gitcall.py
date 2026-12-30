@@ -663,6 +663,52 @@ def repo_line(meta, task_path):
 # Caller config and replacement-object controls name no repository, so pinned reads keep them.
 CALLER_CONTROLS = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
                    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE")
+GIT_CONTROLS = (*CALLER_CONTROLS, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
+GIT_INDEX = re.compile(r"GIT_CONFIG_(KEY|VALUE)_(0|[1-9][0-9]*)")
+# Like os.environ, shared by the lander's checks and its thread waking parked runs.
+_CALLER_LOCK = threading.Lock()
+_CALLER_DEPTH = 0
+_CALLER = None
+
+
+def git_controls(env):
+    return {key: value for key, value in env.items()
+            if key in GIT_CONTROLS or GIT_INDEX.fullmatch(key)}
+
+
+def set_git_controls(env, controls):
+    for key in git_controls(env).keys() - controls.keys():
+        env.pop(key, None)
+    env.update(controls)
+
+
+def handoff_env():
+    """Fresh child_env with the enclosing operation's original caller Git controls."""
+    env = config.child_env()
+    with _CALLER_LOCK:
+        caller = _CALLER
+    if caller is not None:
+        set_git_controls(env, caller)
+    return env
+
+
+@contextmanager
+def preserve_caller_controls():
+    """Snapshot caller Git controls before any project overlay and restore them on exit."""
+    global _CALLER, _CALLER_DEPTH
+    with _CALLER_LOCK:
+        if _CALLER_DEPTH == 0:
+            _CALLER = git_controls(os.environ)
+        _CALLER_DEPTH += 1
+        caller = dict(_CALLER)
+    try:
+        yield caller
+    finally:
+        with _CALLER_LOCK:
+            _CALLER_DEPTH -= 1
+            if _CALLER_DEPTH == 0:
+                set_git_controls(os.environ, _CALLER)
+                _CALLER = None
 
 
 def base_env(repo):
