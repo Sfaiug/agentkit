@@ -37,6 +37,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime
 
@@ -653,6 +654,20 @@ def behind(timeout=START_WAIT):
                 and _git("merge-base", "--is-ancestor", head[0], "HEAD")[0])
 
 
+_GIT_TIMEOUT_RAISES = threading.local()
+
+
+@contextmanager
+def _raise_on_git_timeout():
+    """Raise TimeoutExpired from `_git` in this thread so display lookups never misread it as a mismatch."""
+    previous = getattr(_GIT_TIMEOUT_RAISES, "active", False)
+    _GIT_TIMEOUT_RAISES.active = True
+    try:
+        yield
+    finally:
+        _GIT_TIMEOUT_RAISES.active = previous
+
+
 def _git(*args, timeout=60, env=None, strict=False):
     """One git command in that checkout, `env` set over its environment: its exit code and
     output, 1 when it could not run or a successful command wrote to stderr under `strict`."""
@@ -660,7 +675,11 @@ def _git(*args, timeout=60, env=None, strict=False):
         proc = subprocess.run(["git", "-C", str(agentkit_dir()), *args], capture_output=True,
                               encoding="utf-8", errors="replace", timeout=timeout,
                               env={**config.child_env(), **PINS, **(env or {})})
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        if getattr(_GIT_TIMEOUT_RAISES, "active", False):
+            raise
+        return 1, ""
+    except OSError:
         return 1, ""
     code = 1 if strict and not proc.returncode and proc.stderr else proc.returncode
     return code, proc.stdout.strip()

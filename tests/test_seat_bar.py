@@ -10,6 +10,7 @@ import json
 import os
 import pickle
 import re
+import subprocess
 import unittest
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -253,6 +254,63 @@ class SeatBar(Sandbox):
                 repo=self.repo, launched_session="ghost"))
             config.session_path("ghost").write_text("{")
             self.assertTrue(update.first_place(peer))
+
+    def test_installed_repo_timeout_after_play_omits_queue_count(self):
+        self.seat("fix-api")
+        old = config.RUNS / "old"
+        old.mkdir()
+        record.save_state(old, dict(run_id="old", state="queued", started_at=NOW - 800,
+                                    queued_at=NOW - 800, slot_waiting=True))
+        task = dict(run_id="review", state="queued", started_at=NOW - 500, queued_at=NOW - 500,
+                    launched_session="fix-api", review_pr="https://github.com/acme/widget/pull/42",
+                    slot_waiting=True, slot_wait_kind="paused", slot_wait_reason=gate.slot_line(None))
+        head, original = "a" * 40, subprocess.run
+        mode = ["ok"]
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[:3] != ["git", "-C", str(update.agentkit_dir())]:
+                return original(cmd, *args, **kwargs)
+            if mode[0] == cmd[3]:
+                raise subprocess.TimeoutExpired(cmd, 60)
+            if mode[0] == "mismatch":
+                out = "b" * 40 if cmd[3] == "rev-parse" else "https://github.com/acme/other.git"
+                return subprocess.CompletedProcess(cmd, 0, out, "")
+            out = head if cmd[3] == "rev-parse" else "https://github.com/acme/widget.git"
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+
+        cases = (
+            ("remote", config.TMP / update.PUT_BACK, {}),
+            ("rev-parse", config.STATE / update.LIVE / f"{head}-100", {"install": head}),
+        )
+        for name, directory, extra in cases:
+            with self.subTest(lookup=name):
+                directory.mkdir(parents=True, exist_ok=True)
+                receipt = directory / "handed"
+                receipt.write_text(json.dumps({"seat": "fix-api", "at": NOW - 900, "told": True, **extra}))
+                try:
+                    with patch.object(subprocess, "run", fake_run):
+                        mode[0] = "ok"
+                        self.assertEqual(status._activity(config.RUNS / "review", task, NOW),
+                                         ("waiting", gate.slot_line(0)))
+                        mode[0] = "mismatch"
+                        self.assertEqual(status._activity(config.RUNS / "review", task, NOW),
+                                         ("waiting", gate.slot_line(1)))
+                        mode[0] = name
+                        self.assertEqual(status._activity(config.RUNS / "review", task, NOW),
+                                         ("waiting", "waiting for a slot"))
+                        # Outside display, _git and first_place keep returning (1, "") / False on timeout.
+                        self.assertEqual(update._git(name), (1, ""))
+                        self.assertFalse(update.first_place(task))
+                        # A saved queue position is preserved without querying ~/agentkit.
+                        gate._save_queue(1, ["review", "old"])
+                        self.assertEqual(status._activity(config.RUNS / "review", task, NOW),
+                                         ("waiting", gate.slot_line(0)))
+                        (config.RUNS / ".slots.queue").unlink()
+                    # The bar still avoids priority lookups on Play.
+                    with patch.object(update, "first_place", side_effect=AssertionError("first_place")):
+                        self.assertTask(task, (1, "waiting"), "waiting for a slot")
+                finally:
+                    receipt.unlink()
 
     def test_a_suspended_worker_keeps_its_stage_but_cannot_show_a_review_in_progress(self):
         state = dict(state="running", step="reviewer", step_at=NOW - 90, **record.process_owner())
