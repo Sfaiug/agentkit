@@ -964,11 +964,12 @@ def cmd_status(argv):
             state = {**state, "recovery_acknowledged_at": None}
         # An admitted error or merge wait still belongs to the tick. Once admission
         # ends it ages out of the listing like any other ending, stale stamp or not.
-        live = transitions.going(state) and state.get("state") in ("waiting", "error")
-        if (not wanted and not show_history and state.get("state") not in (*run_record.ACTIVE, "stalled",
-                                                                  "unreadable")
-                and not actionable(state) and not live and
-                time.time() - (state.get("finished_at") or state.get("started_at") or 0) > gc.GC_AGE):
+        kind = state.get("state")
+        live = kind in ("waiting", "error") and transitions.going(state)
+        if (not wanted and not show_history and kind not in (*run_record.ACTIVE, "stalled", "unreadable")
+                and not actionable(state) and not live
+                and time.time() - (state.get("finished_at") or state.get("started_at") or 0) > gc.GC_AGE
+                and (machine or kind != "pass" or not behind.for_run(directory.name, state))):
             hidden += 1
             continue
         found.append((directory, state))

@@ -1028,6 +1028,15 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                 by_id = {item["run_id"]: item for item in json.loads(out.getvalue())}
                 self.assertEqual((by_id["live"]["state"], by_id["live"]["merged"]), ("pass", True))
                 self.assertEqual((by_id["upstream"]["state"], by_id["upstream"]["on_target"]), ("pass", True))
+                with patch("time.time", return_value=10000 + 8 * 86400):
+                    for args in ([], ["--why"], ["--plain"]):
+                        lines = draw(args)
+                        text = "\n".join(lines)
+                        self.assertEqual(text.count("running tests on "), len(covered), args)
+                        self.assertIn("working", row(lines, "live"))
+                        self.assertIn("waiting for suite 8d", text)
+                        self.assertIn("3 older run(s) hidden", lines[-1])
+                    self.assertEqual(json.loads("\n".join(draw(["--json"]))), [])
         finally:
             child.kill()
             child.wait()
