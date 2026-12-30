@@ -308,29 +308,51 @@ def drop_unrecorded_checkout(repo, wt, branch, log):
 CLEANUP_LIMIT = 600
 
 
-def _checkout(wt, held):
-    """The directory, registration and branch. None if uncertain, () if gone."""
-    def identity(path, flags=0):
-        # Holding the directories prevents inode reuse during cleanup.
-        fd = os.open(path, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | flags)
-        held.callback(os.close, fd)
-        info = os.fstat(fd)
-        return info.st_dev, info.st_ino
+def _dir_identity(path, held, flags=0):
+    # Holding the directories prevents inode reuse during cleanup.
+    fd = os.open(path, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | flags)
+    held.callback(os.close, fd)
+    info = os.fstat(fd)
+    return info.st_dev, info.st_ino
 
+
+def _checkout_entry(wt, held):
+    """The directory, git private dir, and raw HEAD bytes without spawning git. None if uncertain."""
     dot = wt / ".git"
     try:
         try:
-            private = identity(retention.git_pointer(wt, dot.read_bytes()) if dot.is_file() else dot)
+            private_dir = retention.git_pointer(wt, dot.read_bytes()) if dot.is_file() else dot
+            head = (private_dir / "HEAD").read_bytes()
+            with suppress(FileNotFoundError):
+                head += (private_dir / "reftable" / "tables.list").read_bytes()
+            checkout = _dir_identity(private_dir, held), head
+        except FileNotFoundError:
+            checkout = None    # a plain directory or a pruned registration
+        try:
+            return _dir_identity(wt, held, os.O_NOFOLLOW), checkout
+        except FileNotFoundError:
+            return ()
+    except (OSError, ValueError):
+        return None
+
+
+def _checkout(wt, held):
+    """The directory, registration and branch. None if uncertain, () if gone."""
+    dot = wt / ".git"
+    try:
+        try:
+            private = _dir_identity(
+                retention.git_pointer(wt, dot.read_bytes()) if dot.is_file() else dot, held)
         except FileNotFoundError:
             checkout = None    # a plain directory or a pruned registration
         else:
             env = gitcall.project_env(wt)
-            common = identity(gitcall.common_dir(wt, env))
+            common = _dir_identity(gitcall.common_dir(wt, env), held)
             # Detached HEAD is a successful empty answer. No error code proves it.
             branch = gitcall.git(wt, "branch", "--show-current", env=env, decode=bytes)
             checkout = private, common, branch
         try:
-            return identity(wt, os.O_NOFOLLOW), checkout
+            return _dir_identity(wt, held, os.O_NOFOLLOW), checkout
         except FileNotFoundError:
             return ()
     except (OSError, ValueError, config.Error):
@@ -372,12 +394,16 @@ def run_repo_cleanup(wt, run_dir, ended=lambda: None, check=None):
     if not cmd:
         return
     with ExitStack() as held:
-        # Hold the checkout identity before reading `run.json` and the project's `.env`,
-        # so a switch or replacement during those reads still fails the final confirmation.
-        before = _checkout(wt, held)
+        # Hold the checkout's directory and registration before waiting for `recovery_lock`,
+        # so a replacement or branch switch during that wait is caught before claiming `cleanup.log`.
+        initial = _checkout_entry(wt, held)
         # Verify the run record under its recovery lock and read project env before claiming
         # `cleanup.log`, then release the lock so the cleanup line can ask `ak run status`.
         with run_record.recovery_lock(run_dir):
+            with ExitStack() as probe:
+                if initial is None or _checkout_entry(wt, probe) != initial:
+                    return False
+            before = _checkout(wt, held)
             state = run_record.read_state(run_dir)
             if not isinstance(state, dict):
                 raise run_record.Unreadable("run.json cannot be read")
@@ -400,6 +426,9 @@ def run_repo_cleanup(wt, run_dir, ended=lambda: None, check=None):
                 env_error = exc
             except UnicodeDecodeError as exc:
                 env_error = exc
+            with ExitStack() as probe:
+                if _checkout_entry(wt, probe) != initial:
+                    return False
             try:
                 fh = log_path.open("x")
             except FileExistsError:
@@ -508,11 +537,19 @@ def _owner(state, wt, run_dir):
 
 def _check_preservation(state, current, wt, *, need_branch=True):
     keys = ("worktree", "branch", "repo") if need_branch else ("worktree", "repo")
+    # A parked interrupted run may still carry `slot_waiting` or `launch_pending` from the
+    # dead attempt gc is retiring; any other removal or a new launch changing them stays out.
+    flags_ok = all(
+        (current.get(key) is None or current.get(key) is False)
+        or (not need_branch and current.get("state") == "interrupted"
+            and state.get(key) == current.get(key)
+            and current.get("launch_started_at") == state.get("launch_started_at")
+            and current.get("launch_owner") == state.get("launch_owner"))
+        for key in ("launch_pending", "slot_waiting"))
     if not (current and _same_ending(state, current)
             and current.get("state") in (*run_record.ENDED, *run_record.GOING, "interrupted")
             and current["state"] not in run_record.ACTIVE and pid_gone(current)
-            and all(current.get(key) is None or current.get(key) is False
-                    for key in ("launch_pending", "slot_waiting"))
+            and flags_ok
             and all(run_record.text(current, key) for key in keys)
             and Path(current["worktree"]) == wt):
         raise ValueError("its run changed or cannot be verified")

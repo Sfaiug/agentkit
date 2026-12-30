@@ -1,6 +1,6 @@
 """A project's cleanup may leave a different checkout at the path being removed."""
 
-from contextlib import ExitStack, nullcontext, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 import io
 from itertools import count
 import json
@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -892,6 +893,53 @@ class CleanupExclusive(unittest.TestCase):
         self.assertEqual(self.git("branch", "--list", abort_branch), "")
         self.assertFalse((abort_run / "cleanup.log").exists())
         self.assertFalse((self.root / "unowned-cleaned").exists())
+
+    def test_expired_interrupted_run_with_slot_waiting_still_collects(self):
+        then = time.time() - 35 * 86400
+        self.write(state="queued", merged=False, finished_at=None, resume_from="fail",
+                   slot_waiting=True, queued_at=then - 1800,
+                   deaths=[{"at": at, "pid": pid, "resumed_at": at}
+                           for at, pid in ((then - 1500, 99999997), (then - 800, 99999998))])
+        with (patch.object(time, "time", return_value=then),
+              patch.object(watch, "_run_working", return_value=False),
+              patch.object(handback, "memory_cap_reason", return_value=None),
+              patch.object(handback, "notify_recovery"),
+              patch.object(watch, "launch_resume")):
+            watch.resume_dead_loops(now=then)
+        cur = record.read_state(self.run_dir)
+        self.assertEqual((cur["state"], cur.get("slot_waiting")), ("interrupted", True))
+        (self.root / "during").write_text('touch "$HOME/released"\n')
+        with patch.object(worktrees.worker, "kill_marked"):
+            gc.gc(self.told.append)
+        self.assertFalse(self.wt.exists())
+        self.assertFalse(self.run_dir.exists())
+        self.assertEqual(self.branch(), "")
+        self.assertTrue((self.root / "released").exists())
+
+    def test_checkout_replaced_while_waiting_for_recovery_lock_skips_cleanup(self):
+        (self.root / "during").write_text('rm "$HOME/$(cat lease-id)"\n')
+        (self.wt / "lease-id").write_text("original")
+        (self.root / "original").touch()
+        moved, lock = self.root / "moved", record.recovery_lock
+
+        @contextmanager
+        def move_before_lock(directory, **kw):
+            if directory == self.run_dir and not moved.exists():
+                self.git("worktree", "move", self.wt, moved)
+                self.git("worktree", "add", "-q", "-b", "ak/other", self.wt)
+                (self.wt / "lease-id").write_text("replacement")
+                (self.root / "replacement").touch()
+            with lock(directory, **kw) as held:
+                yield held
+
+        with (patch.object(record, "recovery_lock", move_before_lock),
+              patch.object(worktrees.worker, "kill_marked"),
+              patch.object(browser, "close_owned")):
+            worktrees.settle_run(self.state, self.run_dir, self.told.append)
+        self.assertTrue((self.root / "original").exists())
+        self.assertTrue((self.root / "replacement").exists())
+        self.assertTrue(self.wt.exists())
+        self.assertFalse((self.run_dir / "cleanup.log").exists())
 
 
 if __name__ == "__main__":
