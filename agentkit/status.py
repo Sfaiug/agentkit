@@ -397,7 +397,7 @@ def _projection(directory, state, now):
 
 
 def _provider_wait(state, providers, cfg, now):
-    """A provider reading can refine the projected quota wait, never erase it."""
+    """Return a live reason or an empty string so the caller keeps the recorded wait."""
     try:
         if providers is None:
             providers = look.once("status providers", staffing._cached_providers)
