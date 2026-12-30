@@ -2016,7 +2016,7 @@ def riding(session, records=None, fits=lambda _text: True):
                                      handback_pending=None, handback_note=None,
                                      handback_wait_reason=None,
                                      **({"live_notified": time.time()} if live else {})):
-                        lines.append((said.get("finished_at") or 0, line))
+                        lines.append((said.get("finished_at"), line))
                 if live_owed(said, records) and not said.get("live_typed"):
                     line = live_line(said, run_dir)
                     if room(lines, line) and mark_delivery(run_dir, said, live_notified=time.time()):
@@ -2025,7 +2025,8 @@ def riding(session, records=None, fits=lambda _text: True):
             continue        # left waiting: the tick types it at the next quiet prompt
     if not lines:
         return ""
-    return head + "\n".join(line for _, line in sorted(lines, key=lambda told: told[0]))
+    return head + "\n".join(line for _, line in sorted(
+        lines, key=lambda told: told[0] if run_record.finite_number(told[0]) else 0))
 
 
 def announce_safely(state, run_dir, log, cfg=None):
