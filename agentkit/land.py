@@ -1573,7 +1573,7 @@ def _clean_checkout(wt, env=None, excused=(), prefix=""):
     paths; only `excused` paths may stay absent."""
     base = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.ignoreStat=false",
             "-c", "core.fsmonitor=false", "-c", "core.trustctime=true",
-            "-c", "core.checkStat=default")
+            "-c", "core.checkStat=default", "-c", "core.fileMode=true")
     temp = (*base, "-c", "core.splitIndex=false", "-c", "index.sparse=false",
             "-c", "core.sparseCheckout=false")
     ro_env = {**(env or {}), "GIT_OPTIONAL_LOCKS": "0"}
