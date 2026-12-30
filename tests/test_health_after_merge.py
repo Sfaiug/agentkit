@@ -679,6 +679,68 @@ class HealthAfterMerge(unittest.TestCase):
                 self.assertEqual(record.read_state(directory), original)
                 self.assertIsNone(history.get(directory.name)["live_at"])
 
+    def test_live_notice_marks_belong_to_the_delivery_under_the_write_lock(self):
+        sha = self.declare("true")
+        directory = self.merged(sha)
+        original = record.read_state(directory)
+        lock = record._write_lock
+
+        for case in ("notified", "typed", "routine", "missing"):
+            with self.subTest(case=case):
+                self.lines.clear()
+                self.logs.clear()
+                plan = config.plan_path(SEAT)
+                if case in ("notified", "typed", "missing"):
+                    plan.write_text("- [ ] the parser parses\n")
+                else:
+                    plan.unlink(missing_ok=True)
+                backup = self.root / f"backup-{case}"
+                record.save_state(directory, original)
+                directory.rename(backup)
+                directory.mkdir()
+                record.save_state(directory, {**original, "run_id": "run-b",
+                                              "pr": PR.replace("/pull/7", "/pull/8"),
+                                              "health": {"command": "true"}, "deployed": None})
+                receipts = []
+
+                def restore(path):
+                    if backup.exists() and (record.read_state(path) or {}).get("live_at"):
+                        if case == "missing":
+                            (path / "run.json").unlink()
+                            backup.rename(self.root / f"unused-{case}")
+                        else:
+                            path.rename(self.root / f"misplaced-{case}")
+                            backup.rename(path)
+                    return lock(path)
+
+                def compose(seat, line, log, typed=None, receipt=lambda mark: None, **_kw):
+                    if case == "typed" and typed is None:
+                        receipts.append(receipt({"line": line, "seat": seat["created"]}))
+                        return False
+                    return self.send(seat, line, log)
+
+                with patch.object(record, "_write_lock", side_effect=restore), \
+                        patch.object(watch, "type_at_prompt", compose):
+                    self.tick()
+                if case == "missing":
+                    self.assertFalse((directory / "run.json").exists())
+                    continue
+                self.assertEqual(record.read_state(directory), original)
+                if case == "typed":
+                    self.assertEqual(receipts, [False])
+                if case == "routine":
+                    self.assertFalse(any("Recorded, not typed" in line for line in self.logs))
+                self.lines.clear()
+                self.tick(NOW + 1)
+                passed = record.read_state(directory)
+                self.assertEqual((passed["live_at"], passed["live_notified"]), (NOW + 1, NOW + 1))
+                if case == "routine":
+                    self.assertEqual(passed.get("live_note"), handback.ROUTINE_NOTE)
+                    self.assertEqual(self.lines, [])
+                else:
+                    self.assertEqual(len(self.lines), 1)
+                    self.assertIn(PR, self.lines[0][1])
+
     def test_numeric_id_is_neither_a_matching_text_id_nor_a_missing_legacy_id(self):
         sha = self.declare("true")
         numeric = self.merged(sha, "0")

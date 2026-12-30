@@ -11609,18 +11609,27 @@ def live_passed(run_dir, st, now, log, records=None):
     # A prompt may have carried the notice since this tick read the run. The deciding,
     # typing and mark share its delivery lock, so either path tells it once.
     with handback.delivery_lock(run_dir):
+        def same_live(current):
+            return (_same_delivery(st, current) and bool(current.get("live_at"))
+                    and run_record.same_timestamp(st.get("live_at"), current.get("live_at"))
+                    and not current.get("live_notified"))
+
         current = run_record.read_state(run_dir)
-        if not _same_delivery(st, current) or current.get("live_notified"):
+        if not same_live(current):
             return "passed", None, None
         st.clear()
         st.update(current)
+
+        def mark_live(**marks):
+            return handback.mark_delivery(run_dir, st, only_if=same_live, **marks)
+
         session = transitions.launched_session(st)
         if not handback.live_owed(st, records):
             # no move waits on this and no prompt context carries it, or no work is owed:
             # recorded, never typed, and a line an earlier pass typed and never saw sent is sent
-            if handback.finish_typed(session, st.get("live_typed"), log):
-                handback.mark_delivery(run_dir, st, live_notified=now, live_typed=None,
-                                      live_note=handback.ROUTINE_NOTE)
+            if (handback.finish_typed(session, st.get("live_typed"), log)
+                    and mark_live(live_notified=now, live_typed=None,
+                                  live_note=handback.ROUTINE_NOTE)):
                 log(f"{handback.live_sentence(st, run_dir)} Recorded, not typed")
             return "passed", None, None
         if (handback.carries_live(st, records)
@@ -11631,11 +11640,11 @@ def live_passed(run_dir, st, now, log, records=None):
         seat = orch.find(session)
         if after_merge_live(seat):
             def kept(mark):
-                handback.mark_delivery(run_dir, st, live_typed=mark)
+                return mark_live(live_typed=mark)
 
             line = handback.live_line(st, run_dir)
             if type_at_prompt(seat, line, log, typed=st.get("live_typed"), receipt=kept):
-                handback.mark_delivery(run_dir, st, live_notified=now, live_typed=None)
+                mark_live(live_notified=now, live_typed=None)
                 log(f"told the {seat['name']} seat: {line}")
     return "passed", None, None
 
