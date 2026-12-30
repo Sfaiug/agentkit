@@ -776,11 +776,12 @@ def chosen(lp):
             if found and len(found) == 1:
                 return [readers[found[0]]]
 
-        def covered():
+        def covered(literal=False):
             wait = lp.state.get("waiting_on") or {}
             excused = (wait.get("fix") or {}).get("excused", [])
+            names = (*tests, *red, *excused)
             # Each # might start a smoke block or belong to a path linking to the reader.
-            for other in _files((*tests, *red, *excused)):
+            for other in (*names, *_files(names)) if literal else _files(names):
                 while other:
                     yield other
                     other = other.rpartition("#")[0]
@@ -884,74 +885,80 @@ def chosen(lp):
                 lp.wt, repo, repository_id, line, since, at, context[1], lp.state.get("change"),
                 trees()[1], leader, other, Fraction(str(times[leader])), allowance)
 
-        def uncovered(path, *, same_inode=False):
-            if not (0 < times[path] <= min(delivery_latency.TARGETS)) or path in map(path_of, (*tests, *held)):
-                return False
-            target_path = os.path.join(lp.wt, path)
-            target = os.path.realpath(target_path)
-            target_stat = os.stat(target_path) if same_inode else None
-            for other in covered():
-                other_path = os.path.join(lp.wt, other)
-                if os.path.realpath(other_path) == target:
-                    return False
-                if target_stat is not None:
-                    with contextlib.suppress(OSError):
-                        if os.path.samestat(target_stat, os.stat(other_path)):
-                            return False
-            return True
-
         def argument_match():
             if deferred:
                 scan(None, deferred, resume=True)
             if not winner:
                 return
             path, seen = winner
-            if uncovered(path) and verification_patterns.verified_reader(lp.wt, trees()[1], seen, path):
+            target = os.path.realpath(os.path.join(lp.wt, path))
+            if (0 < times[path] <= min(delivery_latency.TARGETS) and path not in map(path_of, (*tests, *held))
+                    and all(os.path.realpath(os.path.join(lp.wt, other)) != target for other in covered())
+                    and verification_patterns.verified_reader(lp.wt, trees()[1], seen, path)):
                 return path, seen[path]
 
-        def runnable(*pairs):
-            if not pairs:
-                return False
+        def file_stats(*pairs):
             algorithm = verification_patterns._empty_tree(trees()[1]).name
+            stats = {}
             for path, blob in pairs:
                 if not isinstance(blob, str) or not suite_times.runner_path(path) or not _regular(lp.wt, path):
-                    return False
+                    return None
                 with config.open_regular(Path(lp.wt) / path, nofollow=True) as file:
-                    size = os.fstat(file.fileno()).st_size
-                    if size > verification_patterns.MAX_BYTES:
-                        return False
-                    body = file.read(size + 1)
-                if len(body) != size or _blob_id(algorithm, body) != blob:
-                    return False
+                    st = os.fstat(file.fileno())
+                    if st.st_size > verification_patterns.MAX_BYTES:
+                        return None
+                    body = file.read(st.st_size + 1)
+                if len(body) != st.st_size or _blob_id(algorithm, body) != blob:
+                    return None
+                stats[path] = st
+            return stats
+
+        def head_matches():
             return gitcall.git(lp.wt, "show-ref", "--verify", "--hash", "HEAD", env=env) == context[-1]
 
         @cache
         def argument_offer():
             return _observed(argument_match)
 
-        if select_reader and (offer := argument_offer()) and _observed(runnable, offer):
+        if select_reader and (offer := argument_offer()) and _observed(lambda: bool(file_stats(offer)) and head_matches()):
             # Both trials measure omissions before this reader counts as covered.
             if observing:
                 solo()
             add(offer[0], "argument_reader")
 
+        def distinct(path, target_stat=None):
+            if not (0 < times[path] <= min(delivery_latency.TARGETS)) or path in map(path_of, (*tests, *held)):
+                return False
+            target_path = os.path.join(lp.wt, path)
+            target, target_stat = os.path.realpath(target_path), target_stat or os.stat(target_path)
+            for other in dict.fromkeys(covered(literal=True)):
+                other_path = os.path.join(lp.wt, other)
+                if os.path.realpath(other_path) == target:
+                    return False
+                try:
+                    if os.path.samestat(target_stat, os.stat(other_path)):
+                        return False
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+            return True
+
         def timed_second_choice():
             if not (candidate := timed_candidate()):
                 return
             leader, other, _ = candidate
-            if not uncovered(other, same_inode=True):
+            if not distinct(other):
                 return
             found = timed_second_offer()
             blobs = getattr(found, "blobs", None)
-            if (found and list(found) == [other] and isinstance(blobs, dict)
-                    and blobs.keys() == {leader, other}
-                    and runnable((leader, blobs[leader]), (other, blobs[other]))):
+            if not (found and list(found) == [other] and isinstance(blobs, dict) and blobs.keys() == {leader, other}):
+                return
+            # Measure argument_matches before final validation and before this addition counts as covered.
+            if observing:
+                argument_offer()
+            if (stats := file_stats((leader, blobs[leader]), (other, blobs[other]))) and distinct(other, stats[other]) and head_matches():
                 return other
 
         if choice := _observed(timed_second_choice):
-            # Measure argument_matches before this addition counts as covered.
-            if observing:
-                argument_offer()
             add(choice, "timed_second_failure")
 
         def observe():
