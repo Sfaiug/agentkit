@@ -535,7 +535,7 @@ class GcSweep(Sandbox):
     def test_unregistered_directories_with_broken_git_pointers_go_with_their_branches(self):
         for name, pointer in (("empty", ""), ("malformed", "broken\n"),
                               ("file", "gitdir: tracked/sub\n"), ("directory", "gitdir: .\n"),
-                              ("dangling", None)):
+                              ("long", "gitdir: " + "x" * 256), ("dangling", None)):
             with self.subTest(name=name):
                 _, wt, branch = self.receipt(name, self.repo)
                 admin = self.repo / ".git/worktrees" / name
@@ -549,6 +549,52 @@ class GcSweep(Sandbox):
                 gc.sweep(lambda _: None)
                 self.assertFalse(wt.exists())
                 self.assertFalse(self.branch_exists(self.repo, branch))
+
+    def test_unregistered_directories_go_even_with_remnants_in_worktrees(self):
+        _, old, branch = self.receipt("old", self.repo)
+        _, cycle, other = self.receipt("cycle", self.repo)
+        admins = self.repo / ".git/worktrees"
+        head = (admins / "old/HEAD").read_bytes()
+        shutil.rmtree(admins)
+        (admins / "old").mkdir(parents=True)
+        (admins / "old/HEAD").write_bytes(head)
+        (admins / "cycle").symlink_to("cycle")
+        gc.sweep(lambda _: None)
+        for wt, ref in ((old, branch), (cycle, other)):
+            self.assertFalse(wt.exists())
+            self.assertFalse(self.branch_exists(self.repo, ref))
+
+    def test_repaired_checkout_stays_when_the_recorded_repository_was_replaced(self):
+        _, wt, branch = self.receipt("repaired", self.repo)
+        moved = self.repo.rename(self.root / "moved")
+        self.git(moved, "worktree", "repair", str(wt))
+        self.git(moved, "worktree", "lock", str(wt))
+        self.make_repo("repo")
+        (wt / "tracked").write_text("only copy")
+        self.assertEqual(gc.sweep(lambda _: None), [])
+        self.assertEqual((wt / "tracked").read_text(), "only copy")
+        self.assertEqual(self.git(wt, "branch", "--show-current"), branch)
+
+    def test_locked_checkout_under_repair_keeps_its_work_and_branch(self):
+        for name in ("missing-head", "nul", "broken"):
+            with self.subTest(name=name):
+                _, wt, branch = self.receipt(name, self.repo)
+                admin = self.repo / ".git/worktrees" / name
+                dot = wt / ".git"
+                self.git(self.repo, "worktree", "lock", "--reason", "repair", str(wt))
+                (wt / "tracked").write_text("only copy")
+                if name == "missing-head":
+                    (admin / "HEAD").rename(admin / "HEAD.bak")
+                elif name == "nul":
+                    dot.write_bytes(dot.read_bytes().rstrip() + b"\0")
+                else:
+                    admin = admin.rename(admin.with_name("broken1"))
+                    dot.write_text("broken\n")
+                self.assertIn(str(wt), self.listed(self.repo))
+                self.assertEqual(gc.sweep(lambda _: None), [])
+                self.assertEqual((wt / "tracked").read_text(), "only copy")
+                self.assertTrue(self.branch_exists(self.repo, branch))
+                self.assertEqual((admin / "locked").read_text().strip(), "repair")
 
     def test_passed_suite_leaves_no_sandbox(self):
         own = self.sandbox("smoke-20260922-100000", finished=False)

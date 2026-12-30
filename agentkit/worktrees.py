@@ -315,25 +315,12 @@ def _dir_identity(path, held, flags=0):
     return info.st_dev, info.st_ino
 
 
-def _private_dir(wt):
-    dot = wt / ".git"
-    return retention.git_pointer(wt, dot.read_bytes()) if dot.is_file() else dot
-
-
-def _has_checkout(wt):
-    # Look through a linked .git directory. A broken pointer alone can outlive
-    # a pruned registration, but an I/O error is no proof that it is gone.
-    try:
-        return not tree_missing(_private_dir(wt) / "HEAD")
-    except (ValueError, NotADirectoryError):
-        return False
-
-
 def _checkout_entry(wt, held):
     """The directory, git private dir, and raw HEAD bytes without spawning git. None if uncertain."""
+    dot = wt / ".git"
     try:
         try:
-            private_dir = _private_dir(wt)
+            private_dir = retention.git_pointer(wt, dot.read_bytes()) if dot.is_file() else dot
             head = (private_dir / "HEAD").read_bytes()
             with suppress(FileNotFoundError):
                 head += (private_dir / "reftable" / "tables.list").read_bytes()
@@ -350,9 +337,11 @@ def _checkout_entry(wt, held):
 
 def _checkout(wt, held):
     """The directory, registration and branch. None if uncertain, () if gone."""
+    dot = wt / ".git"
     try:
         try:
-            private = _dir_identity(_private_dir(wt), held)
+            private = _dir_identity(
+                retention.git_pointer(wt, dot.read_bytes()) if dot.is_file() else dot, held)
         except FileNotFoundError:
             checkout = None    # a plain directory or a pruned registration
         else:
@@ -748,8 +737,8 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
     while the checkout is still there, and what it wrote is saved the same way. After
     `git worktree remove --force`, only an unregistered directory under ~/.agentkit/wt
     goes by hand. The branch goes last, since it is checked out in the tree.
-    A branch already gone is not a failure worth warning
-    about.  A loop that is still alive, and anything under ~/code, is not this run's to
+    A branch already gone is not a failure worth warning about.
+    A loop that is still alive, and anything under ~/code, is not this run's to
     delete.  `ak run stop`, `ak run clean`, an ending and the collector all come here.
 
     True when nothing asked to go is left: the worktree is gone and the branch is
@@ -884,6 +873,25 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
                               own_locks=own_locks, only_if=only_if, run_dir=run_dir)
 
 
+def _has_checkout(repo, wt, env):
+    # A moved repository can still have a working checkout at the recorded path.
+    code, _ = gitcall.git_out(repo, "rev-parse", "--resolve-git-dir", str(wt / ".git"), env=env)
+    if code == 0:
+        return True
+    # During repairs only the repository may still name the checkout. Git's
+    # worktree listing silently skips registrations it cannot read.
+    registrations = gitcall.common_dir(repo, env) / "worktrees"
+    if tree_missing(registrations):
+        return False
+    target = wt.resolve()
+    for admin in registrations.iterdir():
+        if admin.is_dir() and (entry := _read_regular(admin / "gitdir")):
+            path = os.fsdecode(entry[1].rstrip().removesuffix(b"/.git"))
+            if (admin / path).resolve() == target:
+                return True
+    return False
+
+
 def _take_checkout(state, wt, log, keep_branch, missing_only, *,
                    own_locks=(), only_if=None, run_dir=None):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
@@ -898,9 +906,13 @@ def _take_checkout(state, wt, log, keep_branch, missing_only, *,
         except run.Stopped as exc:
             log(f"WARN could not remove worktree {wt}: {exc}")
             return False
+        if code != 0 and own_locks:
+            try:
+                if _has_checkout(repo, wt, env):
+                    return _refuse(state, wt, log, out, run_dir)
+            except config.Error as exc:
+                return _refuse(state, wt, log, exc, run_dir)
         if code != 0 and wt.parent == config.WT and retention.safe(wt):
-            if own_locks and _has_checkout(wt):
-                return _refuse(state, wt, log, out, run_dir)
             if only_if is not None and not only_if(state, own_locks):
                 return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
             shutil.rmtree(wt, ignore_errors=True)
