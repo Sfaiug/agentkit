@@ -579,6 +579,42 @@ class RefusedTurn(Sandbox):
             "FROM turn_usage WHERE run_id=?", (run_id,))))
         return rows
 
+    def test_recorded_retry_keeps_its_share_without_an_archived_exit_report(self):
+        first, (a, b), last, rollout = self.thread("acme")
+        outs = [first, a, b, last]
+        self._stamp_reports(outs)
+        (a / box.PROCESSES).unlink()
+        receipt = a / "harness"
+        receipt.write_text("codex")
+        os.utime(receipt, (T + 30,) * 2)
+
+        def add(run, paths):
+            history.add_turn_tokens(run, "executor", paths, harness="codex")
+            return history.get(run)["executor_tokens"]
+
+        for run in ("mixed", "present", "missing"):
+            history.start_run(run)
+            self.assertEqual(add(run, [first, a]), 1980)
+        for run, pack in (("mixed", [a]), ("present", [first, b, last]), ("missing", [])):
+            with self.subTest(run=run):
+                for out in pack:
+                    stream = out / "events.jsonl"
+                    self.assertTrue(retention.compress(stream, retention.fingerprint(stream)))
+                if run == "missing":
+                    rollout.rename(rollout.with_suffix(".away"))
+                self.assertEqual(add(run, outs), 2860)
+                rows = self._usage_rows(run)
+                self.assertEqual(tuple(map(sum, zip(*(r[2:] for r in rows)))), (1700, 0, 900, 260))
+                self.assertEqual({r[0]: r[2:] for r in rows}[str(a.resolve())], (500, 0, 300, 80))
+                self.assertEqual(add(run, outs), 2860)
+                self.assertEqual(self._usage_rows(run), rows)
+
+        history.start_run("fresh")
+        with patch.object(codex, "_rolled", side_effect=AssertionError("no exit time")):
+            self.assertIsNone(add("fresh", [a]))
+        self.assertEqual(add("fresh", outs), 2860)
+        self.assertNotIn(str(a.resolve()), {r[0] for r in self._usage_rows("fresh")})
+
     def test_recorded_retries_keep_their_share_when_rollout_disappears(self):
         cases = (
             ("first-only", (0,), 1100, (1100, 0, 500, 160), {"astra": 2860}),
