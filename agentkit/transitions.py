@@ -678,18 +678,19 @@ def history_finish(state, log=None, cfg=None):
 def history_agree(log=None):
     """Bring each row history still holds running to the end its run reached: the ending its
     record saved, as `history_finish` publishes it (what git says aside), or `history.UNKNOWN`
-    once its run directory is gone or is a real directory proven to hold no `run.json`.  A
-    row's own ending can be lost (a write that failed, a process killed before it), and nothing
-    else would ever end it.  A run still going, with an extant unreadable receipt, or started
-    again before the write, is left to end its row itself (`saved`)."""
+    once its record is provably absent.  A row's own ending can be lost (a write that failed,
+    a process killed before it), and nothing else would ever end it.  A run still going, or
+    started again before the write, is left to end its row itself (`saved`)."""
     for run_id in history.running():
         run_dir = config.RUNS / run_id
-        state = run_record.read_state(run_dir)
-        if state is not None:
-            if state.get("state") in run_record.ENDED:
-                saved = (state.get("state"), state.get("finished_at"))
-                history.finish_run(run_id, **history_ending(state), saved=saved, log=log)
-        elif run_record.state_absent(run_dir):
+        try:
+            state = run_record.read_state(run_dir, strict=True)
+        except OSError:
+            continue
+        if state and state.get("state") in run_record.ENDED:
+            saved = (state["state"], state.get("finished_at"))
+            history.finish_run(run_id, **history_ending(state), saved=saved, log=log)
+        elif state is None and run_record.state_absent(run_dir):
             history.finish_run(run_id, final_state=history.UNKNOWN, saved=(None, None), log=log)
 
 

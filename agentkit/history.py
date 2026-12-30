@@ -2137,11 +2137,9 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
             except (OSError, ValueError, TypeError, config.Error):
                 continue
 
-    # A tick that saw an ended record must wait until its worker has stopped writing;
-    # an absent record has no lock to wait on and must not create one in the run folder.
+    # A writer can hold the lock before its record appears. Recheck after it lets go.
     with contextlib.suppress(OSError):
-        with (record.recovery_lock(run_dir)
-              if saved is not None and saved != (None, None) and run_dir.is_dir()
+        with (record.recovery_lock(run_dir) if saved is not None and run_dir.is_dir()
               else contextlib.nullcontext()):
             _write(publish, log)
 

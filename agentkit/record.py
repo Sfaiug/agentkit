@@ -185,28 +185,19 @@ def read_state(run_dir, shared=False, strict=False):
 
 
 def state_absent(run_dir):
-    """Whether `run_dir` is gone or is a real directory proven to hold no `run.json`.
-
-    False for any extant `run.json` entry (including a broken link, directory, empty,
-    invalid or unreadable file) and for any linked, non-directory, inaccessible or
-    unreadable `run_dir`, so ambiguity never closes a running history row as unknown.
-    """
+    """Only a missing run directory or a real one without a run.json entry proves absence.
+    Follow neither link: even a dangling receipt is evidence."""
     try:
         fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.lstat("run.json", dir_fd=fd)
+        finally:
+            os.close(fd)
     except FileNotFoundError:
         return True
     except (OSError, ValueError):
-        return False
-    try:
-        os.lstat("run.json", dir_fd=fd)
-    except FileNotFoundError:
-        return True
-    except (OSError, ValueError):
-        return False
-    else:
-        return False
-    finally:
-        os.close(fd)
+        pass
+    return False
 
 
 def saved(run_dir):
