@@ -411,7 +411,7 @@ class Live:
         self._tried_hub = False          # subscribed, or tried, since the menu was last back
         self._primed_hub = False         # `last` is the server's, its stamp unknown (`watch`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
-        self._read_from_at = 0.0         # unlike `fresh_at`, unaffected by a row edit (`put`)
+        self._hub_at = 0.0               # last warm listing, unaffected by a row edit (`put`)
         self.kept = {}                   # each seat's row as its reads last decided it
         self.stamped = {}                # snapshot of `kept`'s stamps under `reading`, for `_look`
         self._looked = {}                # each gone seat's (stamp, clock) as `_look` last announced it
@@ -553,15 +553,16 @@ class Live:
         with self.reading:
             if self.leaves != leaves:
                 return
-            if read_started >= self._read_from_at or cfg is not self._drawn_cfg:
+            if (read_started >= self._hub_at or cfg is not self._drawn_cfg
+                    or found == self.read_from[0]):
                 self.read_from = found, records
-                self._read_from_at = max(self._read_from_at, read_started)
                 self.stamped = {name: entry[0] for name, entry in self.kept.items()}
             else:
                 # This may be the only sight of a closure between identical live listings.
-                # The older listing's runs then predate the opening too.
+                # Keep a queued opening's records unless we discover another opening.
                 closed = _closed_seats(found) & self.met
-                if closed - self._met_closed:
+                queued = self._met_closed - _closed_seats(self.read_from[0])
+                if not queued or closed - self._met_closed:
                     self._warm_listing(self.read_from[0])
                 self._met_closed |= closed
             self.meet(look)
@@ -712,10 +713,12 @@ class Live:
         """Accept a newer warm server frame under `reading` and schedule any look its seats owe."""
         self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
         switches_handed(fresh[1])
-        if self.read_from is None or self.read_from[0] != fresh[0]:
+        if self.read_from is None:
+            return  # the watcher's first read supplies the first pass
+        self._hub_at = read_at
+        if self.read_from[0] != fresh[0]:
             self._warm_listing(fresh[0])
-        self._read_from_at = read_at
-        self.meet()
+            self.meet()
 
     def back(self):
         """The owner is back: the menu draws at once what the last read left, or the warm server's

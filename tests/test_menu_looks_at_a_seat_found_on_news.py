@@ -427,6 +427,17 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         live.away()
         orch.seen_by_user(SEAT, next(seat for seat in live.last[0] if seat["name"] == SEAT))
 
+    def frame_during_read(self, live, seats, look=False):
+        rows = menu.rows
+
+        def racing_rows(cfg, kept=None):
+            current = rows(cfg, kept)
+            self.take_frame(live, seats)
+            return current
+
+        with patch.object(menu, "rows", racing_rows):
+            live.read(look=look)
+
     @contextmanager
     def finishing_pass(self, live):
         """Hold the old pass after its last seat until the owner has entered the new one."""
@@ -456,6 +467,42 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         state = dict(run_id=directory.name, title="Fix the API", launched_session=SEAT,
                      state="running", started_at=9900, **record.process_owner())
         record.save_state(directory, {**state, **changes})
+
+    def test_warm_subscription_leaves_the_first_pass_to_the_watcher(self):
+        seats = [self.seat(SEAT)]
+        self.save_run(state="pass", merged=True, finished_at=200, started_at=100)
+        frame = [seats, ([], [], 0, {})]
+        live = self.menu(seats)
+        live.watcher = object()  # run its first poll ourselves
+        with patch.object(warm, "handed", return_value=None), \
+                patch.object(warm, "latest", return_value=frame), \
+                patch.object(live.hub, "connect", return_value=True), \
+                patch.object(record, "runs_now", wraps=record.runs_now) as history:
+            live.watch(live.last)
+            with patch.object(warm, "latest_stamped", return_value=(frame, live.fresh_at - 1)):
+                live.connect_hub()
+            self.assertIsNone(live.looker)
+            live.poll()
+            live.looker.join(30)
+            self.assertEqual(self.said(SEAT), ("idle", ""))
+            history.assert_not_called()
+
+    def test_local_refresh_supplies_current_runs_and_stamps_to_a_matching_warm_frame(self):
+        seats = [self.seat(SEAT), self.seat("acme-gone", resumable=True)]
+        live = self.menu(seats)
+        live.read()
+        live.looker.join(30)
+        self.save_run()
+        menu.seat_row_state(self.cfg, seats[0])
+        working = ("working", "1 running · Fix the API")
+        self.assertEqual(self.said(SEAT), working)
+        watch.seat_write("acme-gone", word="needs you", reason="stale gone row")
+        with patch.object(record, "runs_now", wraps=record.runs_now) as history:
+            self.frame_during_read(live, seats, look=True)
+            live.looker.join(30)
+            history.assert_not_called()
+        self.assertEqual(self.said(SEAT), working)
+        self.assertEqual(self.said("acme-gone"), ("idle", "session closed: press 2 to reopen"))
 
     def test_warm_opening_keeps_the_current_run(self):
         seats = []
@@ -590,7 +637,7 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         self.assertEqual(self.said(SEAT), ("working", "1 running · Fix the API"))
 
     def test_matching_warm_frame_keeps_a_queued_local_openings_records(self):
-        seats = [self.seat(SEAT, restart="starts fresh", closed=None)]
+        seats = [self.seat(SEAT, restart="starts fresh", closed=None), self.seat("acme-docs")]
         live = self.menu(seats)
         with patch.object(record, "runs_now", side_effect=OSError("cannot list runs")) as scan:
             with self.finishing_pass(live):
@@ -598,6 +645,10 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
                 self.save_run()
                 live.read()
                 self.take_frame(live, seats)
+                # Only a slower local read saw another seat attached in between.
+                matching = list(seats)
+                seats[1] = dict(seats[1], attached=True)
+                self.frame_during_read(live, matching)
                 self.enter(live)
             scan.assert_not_called()
         self.assertEqual(self.said(SEAT), ("working", "1 running · Fix the API"))
