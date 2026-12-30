@@ -11952,6 +11952,7 @@ def after_merge_checks(state, dry_run, log, now=None):
 
     directories = run_record.run_dirs()
     grouped = {}
+    notified = []
     probes = {"clock": (started, now)}  # retain an injected tick time while its probes advance
     # Every run's, one read for every merged run's question about its seat (`handback.rides`):
     # one read each was 5167 files read 200 times a tick (30 Oct 2026).
@@ -11971,7 +11972,8 @@ def after_merge_checks(state, dry_run, log, now=None):
             continue
         # Past the window, retain failed probes and passes that bound their episodes.
         # A declaration no probe ever ran is let go, the merge commit unasked.
-        if (not after_merge_window(st, now) and "output" not in (st.get("health") or {})
+        inside = after_merge_window(st, now)
+        if (not inside and "output" not in (st.get("health") or {})
                 and not st.get("live_at") and not st.get("deployed")):
             continue
         pr_url = st.get("pr")
@@ -11983,6 +11985,13 @@ def after_merge_checks(state, dry_run, log, now=None):
         key = parsed[3]
         grouped.setdefault(key, []).append(
             (finished, run_dir.name, run_dir, st, pr_url))
+        if (inside and not dry_run and st.get("live_notified") and not st.get("deployed")
+                and "health" not in st and st.get("run_id") == run_dir.name
+                and run_record.finite_number(st.get("live_at"))):
+            notified.append(run_dir.name)
+    # A pass with nothing left to monitor may still owe history a lost write.
+    # One snapshot spares settled runs two writes and a delivery lock each tick.
+    proven, _ = history.run_evidence(notified, now=now)
     projects = {}
     for key in sorted(set(grouped) | set(episodes)):
         found = sorted(grouped.get(key, []))
@@ -12004,7 +12013,8 @@ def after_merge_checks(state, dry_run, log, now=None):
                         continue    # archived meanwhile: no probe polls it, and other repositories wait
 
         for finished, name, run_dir, st, pr_url in found:
-            if (not after_merge_window(st, now) and st.get("live_at")
+            settled = proven.get(name) == (st.get("merge_sha"), st.get("live_at"))
+            if ((settled or not after_merge_window(st, now)) and st.get("live_at")
                     and st.get("live_notified") and "output" not in (st.get("health") or {})):
                 # A recorded pass remains a cutoff without rediscovering its commit or health.
                 statuses.append((finished, name, run_dir, st, st.get("merge_sha"), pr_url,

@@ -438,6 +438,37 @@ class HealthAfterMerge(unittest.TestCase):
             {"session": SEAT, "kind": "needs", "text": "Ship the parser today?", "time": when,
              **extra}) + "\n")
 
+    def test_notified_passes_skip_delivery_work_only_after_history_has_their_proof(self):
+        first = self.merged(self.declare("exit 0"))
+        second = self.merged(self.declare("true"), "run-b")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+        before = [record.read_state(d) for d in (first, second)]
+        self.assertTrue(all(st.get("live_notified") for st in before))
+        self.probes.reset_mock()
+        with patch.object(history, "_write", wraps=history._write) as writes, \
+                patch.object(handback, "delivery_lock", wraps=handback.delivery_lock) as locks, \
+                patch.object(history, "_connect", wraps=history._connect) as opens:
+            self.tick(NOW + 1)
+            self.assertEqual((writes.call_count, locks.call_count, opens.call_count), (0, 0, 1))
+        self.assertEqual([record.read_state(d) for d in (first, second)], before)
+        history.update_run(second.name, live_at=None)
+        with patch.object(history, "update_run", wraps=history.update_run) as saves:
+            self.tick(NOW + 2)
+            self.assertEqual({call.args[0] for call in saves.call_args_list}, {second.name})
+        self.assertEqual(history.get(second.name)["live_at"], NOW)
+        self.probes.assert_not_called()
+        self.api.assert_not_called()
+
+        monitored = self.declare("true", deployed="exit 0")
+        self.merged(monitored, "run-c")
+        with patch.object(history, "time", watch.time):
+            self.tick(NOW + 3)
+            self.probes.reset_mock()
+            self.tick(NOW + 4)
+        self.assertCountEqual([call.args[1:3] for call in self.probes.call_args_list],
+                              [(monitored, "true"), (monitored, "exit 0")])
+
     def test_a_live_change_is_recorded_on_the_run_and_the_seat_is_never_told(self):
         """Whatever the seat's last notice: a change being live is nothing of its to decide."""
         for when, extra in ((NOW - 300, {}), (NOW - 900, {}), (NOW - 300, {"seen": True})):
