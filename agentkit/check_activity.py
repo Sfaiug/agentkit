@@ -31,6 +31,10 @@ class Waiting:
         return False
 
 
+class Joining(Waiting):
+    """The model returned and the worker is waiting for the checks' results."""
+
+
 @contextmanager
 def _optional():
     try:
@@ -64,8 +68,8 @@ def worker_state(run_dir):
 
 def _worker(state):
     birth = handback._birth(state)
-    if (not birth or state.get("state") != "running" or state.get("slot_waiting")
-            or state.get("launch_pending") or birth[0] <= 0 or birth[2] < 0):
+    if (not birth or state.get("state") != "running" or state.get("finished_at") is not None
+            or state.get("slot_waiting") or state.get("launch_pending") or birth[0] <= 0 or birth[2] < 0):
         return
     run_id, started, slot = state.get("run_id"), state.get("started_at"), state.get("slot_started_at")
     if (run_id is not None and not isinstance(run_id, str)
@@ -295,16 +299,34 @@ def _same(saved, current):
     return saved == current and all(type(saved[k]) is type(v) for k, v in current.items())
 
 
+def _current_worker(run_dir):
+    state = worker_state(run_dir)
+    if state and handback._birth(state) == handback._birth(record.process_owner()):
+        return _worker(state)
+
+
 def _own_worker(run_dir, state):
     attempt = _worker(state)
-    if (attempt and handback._birth(state) == handback._birth(record.process_owner())
-            and _same(_worker(worker_state(run_dir)), attempt)):
+    if attempt and _same(_current_worker(run_dir), attempt):
         return attempt
 
 
 def prepare_worker(run_dir, snapshot):
     return prepare([(run_dir, snapshot)], kind="worker",
                    identify=partial(_own_worker, run_dir), admission=True)
+
+
+@contextmanager
+def joining(run_dir):
+    """A reviewer can regain its slot after speculative checks finish. Date the join in its own slot."""
+    opened = ExitStack()
+    try:
+        with _optional():
+            if attempt := _current_worker(run_dir):
+                opened.enter_context(activity.scope(run_dir, "worker", attempt=attempt, joining=True))
+        yield
+    finally:
+        _close(opened)
 
 
 @contextmanager
@@ -569,10 +591,13 @@ def _at(values, index):
 
 
 def _check(reports, kind, matches):
-    suspended, waiting, stale = None, None, False
+    suspended, waiting, joining, stale = None, None, None, False
     for work in reports:
         info = work.identity
         if work.kind != kind or not matches(info.get("attempt")):
+            continue
+        if kind == "worker" and info.get("joining") is True:
+            joining = Joining(work.started_at)
             continue
         # A lander already running at upgrade still reports a single local child.
         local = info.get("child"), info.get("birth"), None, work.started_at
@@ -621,4 +646,6 @@ def _check(reports, kind, matches):
             waiting = Waiting(since)
     if waiting is not None:
         return waiting, stale
+    if joining is not None:
+        return joining, stale
     return suspended, stale

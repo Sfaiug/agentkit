@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, deliver, host, land, orch, record, run, watch
+from agentkit import config, deliver, gitcall, host, land, orch, record, run, watch, worker
 import test_lander_wakes as wakes
 
 
@@ -316,7 +316,7 @@ class LanderLifecycle(unittest.TestCase):
 
 class LanderDelivery(unittest.TestCase):
     def setUp(self):
-        start_line = land.start_line
+        self._start_line, self._launch_resume = land.start_line, watch.launch_resume
         self.case = wakes.LanderWakes()
         self.addCleanup(self.case.doCleanups)
         self.case.setUp()
@@ -340,7 +340,7 @@ class LanderDelivery(unittest.TestCase):
             return os.getpid()
 
         self.case.stack.enter_context(patch.object(orch, "start_in_slice", side_effect=start))
-        land.start_line.side_effect = start_line
+        land.start_line.side_effect = self._start_line
 
     def prepare(self, method="squash"):
         self.case.park(method)
@@ -384,6 +384,150 @@ class LanderDelivery(unittest.TestCase):
         wait = record.read_state(self.case.directory)["waiting_on"]
         self.assertEqual(wait, {"line": self.case.turn.name, "joined": 10})
         self.assertEqual(self.starts, [(0, wait, False), (0, wait, True), (0, wait, True)])
+
+    def test_delivery_and_lander_handoffs_keep_caller_git_settings(self):
+        launch, real_start = self._launch_resume, self._start_line
+        caller_full = {
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "acme.profile",
+            "GIT_CONFIG_VALUE_0": "caller", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_PARAMETERS": "'acme.param=caller'",
+            "GIT_NO_REPLACE_OBJECTS": "0", "GIT_REPLACE_REF_BASE": "refs/caller/",
+        }
+        for mode, initial in (("caller", caller_full), ("none", {})):
+            with self.subTest(mode=mode):
+                case = wakes.LanderWakes()
+                try:
+                    case.setUp()
+                    case.stack.enter_context(patch.object(
+                        record, "process_active", side_effect=lambda state: bool(state.get("pid"))))
+                    case.stack.enter_context(patch.object(host, "host_readings", return_value={
+                        "mem_total_mb": 16000}))
+                    case.stack.enter_context(patch.object(orch, "slice_memory_max_mb", return_value=10000))
+                    case.stack.enter_context(patch.object(orch, "scope_oom_policy", return_value=True))
+                    case.wake.side_effect = launch
+                    land.start_line.side_effect = real_start
+                    proj_global, proj_system = case.root / "proj-global", case.root / "proj-system"
+                    proj_global.touch()
+                    proj_system.touch()
+                    (config.ENV / f"{case.wt.name}.env").write_text(
+                        "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=acme.profile\nGIT_CONFIG_VALUE_0=project\n"
+                        f"GIT_CONFIG_GLOBAL={proj_global}\nGIT_CONFIG_SYSTEM={proj_system}\n"
+                        "GIT_CONFIG_NOSYSTEM=0\nGIT_CONFIG_PARAMETERS=\"'acme.param=project'\"\n"
+                        "GIT_NO_REPLACE_OBJECTS=1\nGIT_REPLACE_REF_BASE=refs/project/\n"
+                        f"GIT_DIR={case.root / 'project-git'}\nGIT_CONFIG={case.root / 'project-cfg'}\n"
+                        "ACME_VAR=kept\n")
+                    resumes, landers = {}, []
+
+                    def capture(argv, unit, env, *args, **kw):
+                        if argv[-2] == "resume":
+                            resumes[argv[-1]] = env
+                        elif "--lander" in argv:
+                            landers.append(env)
+                        return os.getpid()
+
+                    pr = config.RUNS / "fix-docs"
+                    pr.mkdir()
+                    (pr / "task.md").write_text("# Review PR\n")
+                    wt = case.root / "pr"
+                    run.git(case.wt, "worktree", "add", "--detach", str(wt), "origin/main")
+                    (wt / "docs.txt").write_text("pr doc\n")
+                    case.commit(wt, "Add PR commit")
+                    identity = run.commit_identity(wt)
+                    for key in list(gitcall.git_controls(os.environ)):
+                        os.environ.pop(key, None)
+                    os.environ.update({
+                        **initial,
+                        config.RUN_DIR_ENV: str(case.root / "stale-run"),
+                        config.ACCOUNT_ENV: "acct-caller",
+                    })
+                    with patch.object(orch, "start_in_slice", side_effect=capture), \
+                            patch.object(run, "pr_view", return_value={"headRefOid": identity["head_sha"]}):
+                        record.save_state(pr, dict(
+                            run_id=pr.name, state="waiting", worktree=str(wt), repo=str(case.wt),
+                            base="origin/main", review_pr=wakes.URL, head_sha=identity["head_sha"],
+                            review=dict(identity, verdict="PASS"),
+                            waiting_on=dict(line=case.turn.name, joined=20)))
+                        case.park()
+                        self.assertEqual(gitcall.git_controls(os.environ), initial)
+                        self.assertIn("land", record.read_state(pr)["waiting_on"])
+                        landers.clear()
+                        resume_env = {
+                            **resumes[case.directory.name],
+                            config.ACCOUNT_ENV: "acct-caller",
+                            worker.RUN_MARKER: "marker-caller",
+                            "GIT_DIR": str(case.root / "caller-git"),
+                            "GIT_CONFIG": str(case.root / "caller-cfg"),
+                        }
+                        with patch.dict(os.environ, resume_env, clear=True):
+                            self.assertEqual(run.cmd_resume([case.directory.name]), 0)
+                            self.assertEqual(gitcall.git_controls(os.environ), initial)
+                    self.assertEqual(set(resumes), {case.directory.name, pr.name})
+                    self.assertTrue(landers)
+                    for env in (*resumes.values(), *landers):
+                        self.assertEqual(gitcall.git_controls(env), initial)
+                        self.assertEqual(env.get("ACME_VAR"), "kept")
+                        self.assertNotIn(config.RUN_DIR_ENV, env)
+                        self.assertNotIn(config.ACCOUNT_ENV, env)
+                    for env in landers:
+                        for key in (worker.RUN_MARKER, "GIT_DIR", "GIT_CONFIG"):
+                            self.assertNotIn(key, env)
+                    receipt = (case.directory / "run.json").read_text()
+                    self.assertNotIn("acme.profile", receipt)
+                    self.assertNotIn("acme.param", receipt)
+                finally:
+                    case.doCleanups()
+
+    def test_same_process_work_after_completed_or_interrupted_delivery_keeps_caller_controls(self):
+        caller = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "acme.profile",
+                  "GIT_CONFIG_VALUE_0": "caller"}
+        os.environ.update(caller)
+        (config.ENV / f"{self.case.wt.name}.env").write_text("GIT_CONFIG_VALUE_0=project\n")
+        self.prepare()
+        self.assertEqual(os.environ.get("GIT_CONFIG_VALUE_0"), "caller")
+        seen_in_job, calls = [], []
+
+        def interrupt_merge(lp, *_args, **_kw):
+            seen_in_job.append(run.git(lp.wt, "config", "--get", "acme.profile"))
+            raise KeyboardInterrupt("cut short")
+
+        with patch.object(deliver, "do_merge", side_effect=interrupt_merge), \
+                self.assertRaises(KeyboardInterrupt):
+            run.cmd_resume([self.case.directory.name])
+        self.assertEqual(seen_in_job, ["project"])
+        self.assertEqual(os.environ.get("GIT_CONFIG_VALUE_0"), "caller")
+
+        def capture(argv, unit, env, *args, **kw):
+            if "--lander" in argv:
+                calls.append((os.environ.get("GIT_CONFIG_VALUE_0"), env.get("GIT_CONFIG_VALUE_0")))
+            return os.getpid()
+
+        with record.record(self.case.directory) as state:
+            state.update(state="waiting", pid=None, process_identity=None)
+        with patch.object(orch, "start_in_slice", side_effect=capture):
+            self.assertEqual(run.cmd_resume([self.case.directory.name]), 0)
+        self.assertTrue(record.read_state(self.case.directory)["merged"])
+        self.assertEqual(calls, [("project", "caller"), ("project", "caller")])
+        self.assertEqual(os.environ.get("GIT_CONFIG_VALUE_0"), "caller")
+
+    def test_seat_excluded_git_control_stays_out_of_handoff_launches(self):
+        self.case.wake.side_effect = self._launch_resume
+        adapters = self.case.root / "private-adapters"
+        adapters.mkdir()
+        (adapters / "acme.toml").write_text('[launch]\nseat_env = ["GIT_CONFIG_GLOBAL"]\n')
+        private = self.case.root / "seat.gitconfig"
+        private.write_text("[acme]\nprofile = seat\n")
+        os.environ[config.ADAPTER_DIR_ENV] = str(adapters)
+        os.environ["GIT_CONFIG_GLOBAL"] = str(private)
+        (config.ENV / f"{self.case.wt.name}.env").write_text("GIT_CONFIG_GLOBAL=/dev/null\n")
+        seen = {}
+        with patch.object(orch, "start_in_slice",
+                          side_effect=lambda argv, _u, env, *a, **kw:
+                          seen.__setitem__(argv[-2], "GIT_CONFIG_GLOBAL" in env) or os.getpid()):
+            self.prepare()
+            self.assertEqual(run.cmd_resume([self.case.directory.name]), 0)
+        self.assertEqual(seen, {"resume": False, "--lander": False})
+        self.assertEqual(os.environ.get("GIT_CONFIG_GLOBAL"), str(private))
 
 
 if __name__ == "__main__":

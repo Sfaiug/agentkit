@@ -277,6 +277,11 @@ def json_pages(text):
     return pages
 
 
+def child_env_from(env):
+    dropped = {RUN_DIR_ENV, "AK_RUN_SCOPE", ACCOUNT_ENV, *seat_env_names()}
+    return {k: v for k, v in env.items() if k not in dropped}
+
+
 def child_env():
     """The environment for anything a run spawns.
 
@@ -287,8 +292,7 @@ def child_env():
     children's -- see `seat_env_names`.  So does AGENTKIT_ACCOUNT: it names the login one
     adapter call is for, and a turn on one account starts nothing that should run on it unasked.
     """
-    dropped = {RUN_DIR_ENV, "AK_RUN_SCOPE", ACCOUNT_ENV, *seat_env_names()}
-    return {k: v for k, v in os.environ.items() if k not in dropped}
+    return child_env_from(os.environ)
 
 
 def owner_env():

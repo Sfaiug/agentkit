@@ -1776,12 +1776,15 @@ def task_projection(state, now=None, run_dir=None):
     if word == "running":
         born = _worker_birth(state, now)
         stage = task_stage(state)
-        # A running piece outranks a sibling's gate wait. A suspended one
-        # leaves the worker's actual wait and its start visible.
+        # A running piece outranks a sibling's gate wait. A join or a suspended
+        # piece leaves the worker's more specific wait and its start visible.
         check = check_activity.running_worker(run_dir, state) if run_dir is not None else None
-        if check is not None and check is not check_activity.SUSPENDED:
+        joining = isinstance(check, check_activity.Joining)
+        if check is not None and check is not check_activity.SUSPENDED and not joining:
             return check_task(check, stage, born)
         wait = _worker_wait(state, now)
+        if not wait and joining:
+            wait = "waiting for tests", check.since
         if not wait and check is check_activity.SUSPENDED:
             return check_task(check, stage, born)
         if wait and record.finite_number(wait[1]) and wait[1] < born:

@@ -6,6 +6,7 @@ supply their temporary-folder rules.
 
 from collections import Counter
 from contextlib import ExitStack, nullcontext, suppress
+import ctypes
 from datetime import datetime
 import errno
 import fcntl
@@ -16,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -1887,128 +1889,152 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
     concurrently created entry keeps the directory and everything above it.
     Best effort continues with siblings when a removal fails, never on a fingerprint mismatch.
     """
-    if root == root.parent or not retention.safe(root):
+    if root == root.parent or not hasattr(os, "O_PATH") or not retention.safe(root):
         return False
     children = {path: [] for path, info in observed.items() if stat.S_ISDIR(info.st_mode)}
     for path in observed:
         if path != root:
             children[path.parent].append(path)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    gone = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
-    changed = (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT, errno.ENOTDIR)
+    changed = (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP)
 
-    def open_dir(name, parent=None, expected=None):
-        try:
-            opened = os.open(name, flags, dir_fd=parent)
-        except OSError as exc:
-            if exc.errno in gone:
-                return None
-            raise
-        if expected is not None:
+    def watch_folder(fd, events=0):
+        # IN_MOVE_SELF stays armed on the folders we descend through.
+        # Outside the tree, changes to siblings (e.g. in /tmp) are normal.
+        return libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x800 | events) >= 0
+
+    event = struct.Struct("iIII")
+
+    def unchanged():
+        # Removing a folder retires its watch (IN_IGNORED). A permission
+        # retry changes folder modes (IN_ISDIR | IN_ATTRIB), never file metadata.
+        while True:
             try:
-                same = (retention._stat_fingerprint(os.fstat(opened))
-                        == retention._stat_fingerprint(expected))
-            except BaseException:
-                os.close(opened)
-                raise
+                events = os.read(queue, 4096)
+            except BlockingIOError:
+                return True
+            offset = 0
+            while offset < len(events):
+                _, mask, _, size = event.unpack_from(events, offset)
+                if mask not in (0x8000, 0x40000004):
+                    return False
+                offset += event.size + size
+
+    def open_dir(path, parent):
+        expected = retention._stat_fingerprint(observed[path])
+        opened = os.open(path.name, flags, dir_fd=parent)
+        same = False
+        try:
+            # IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE
+            same = (watch_folder(opened, 0x1ce)
+                    and retention._stat_fingerprint(os.fstat(opened)) == expected)
+            return opened if same else None
+        finally:
             if not same:
                 os.close(opened)
-                return None
-        return opened
-
-    def remove(operation, path, parent):
-        try:
-            operation(path.name, dir_fd=parent)
-        except OSError as error:
-            if best_effort and path != root:
-                return False
-            # Re-raising inside the retry would let its traceback hold the inventory in a cycle.
-            if (not isinstance(error, PermissionError) or retry is None
-                    or not retry(operation, path, error.errno)):
-                raise
-        return True
 
     links = {}
 
-    def unlink(path, parent, expected):
-        # Unlink changes the count and ctime of every other name. Pin the inode
-        # across the unlink so we never take a later lookup as the new baseline.
-        link = None
-        try:
-            original = retention._stat_fingerprint(expected)
-            if expected.st_nlink > 1:
-                link = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
-                before = os.fstat(link)
-            else:
-                before = os.lstat(path.name, dir_fd=parent)
-            if retention._stat_fingerprint(before) != links.get(original, original):
+    def remove(path, parent):
+        operation = os.rmdir if path in children else os.unlink
+        original = retention._stat_fingerprint(observed[path])
+        before = links.get(original, observed[path])
+
+        def verified(folder, entry):
+            # A folder may already have moved before we began watching it.
+            if (not os.path.samestat(os.fstat(entry), before)
+                    or os.readlink(f"/proc/self/fd/{entry}") != str(path)):
                 return False
-            if remove(os.unlink, path, parent) and before.st_nlink > 1:
-                after = os.fstat(link)
+            # Recheck the name after the location lookup. Memory-mapped
+            # writes can change the fingerprint without an IN_MODIFY event.
+            info = os.lstat(path.name, dir_fd=folder)
+            if path in children:
+                # Emptying a directory changes its times, size and link count.
+                if (not os.path.samestat(info, before) or info.st_uid != before.st_uid
+                        or info.st_mode != before.st_mode):
+                    return False
+            elif retention._stat_fingerprint(info) != retention._stat_fingerprint(before):
+                return False
+            return unchanged()
+
+        entry = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            if not verified(parent, entry):
+                return False
+            try:
+                operation(path.name, dir_fd=parent)
+            except OSError as error:
+                if best_effort and path != root:
+                    return True
+                # Re-raising inside the retry would let its traceback hold the inventory in a cycle.
+                if (not isinstance(error, PermissionError) or retry is None
+                        or not retry(operation, path, error.errno, verified)):
+                    raise
+            # Unlink changes the count and ctime of every other name. Only the
+            # held inode can supply the new baseline for those names.
+            if path not in children and before.st_nlink > 1:
+                after = os.fstat(entry)
                 if (after.st_nlink != before.st_nlink - 1 or after.st_mode != before.st_mode
                         or after.st_uid != before.st_uid or after.st_size != before.st_size
                         or after.st_mtime_ns != before.st_mtime_ns):
                     return False
-                links[original] = retention._stat_fingerprint(after)
+                links[original] = after
             return True
-        except (FileNotFoundError, IsADirectoryError):
-            return False
         finally:
-            if link is not None:
-                os.close(link)
+            os.close(entry)
 
-    def rmdir(path, parent):
-        try:
-            if not os.path.samestat(os.lstat(path.name, dir_fd=parent), observed[path]):
-                return False
-            remove(os.rmdir, path, parent)
-            return True
-        except OSError as exc:
-            if exc.errno in changed:
-                return False
-            raise
-
-    parent_fd = open_dir(root.parent)
-    if parent_fd is None:
+    libc = ctypes.CDLL(None)
+    if not hasattr(libc, "inotify_init1"):
         return False
-    fd = None
+    queue = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+    if queue < 0:
+        return False
+    parent_fd = fd = None
     try:
-        fd = open_dir(root.name, parent_fd, observed[root])
+        parent_fd = os.open(root.parent, flags)
+        if not watch_folder(parent_fd):
+            return False
+        fd = open_dir(root, parent_fd)
         if fd is None:
             return False
         current = root
         while current != root or children[current]:
             if children[current]:
                 child = children[current].pop()
-                expected = observed[child]
-                if stat.S_ISDIR(expected.st_mode):
-                    child_fd = open_dir(child.name, fd, expected)
+                if child in children:
+                    child_fd = open_dir(child, fd)
                     if child_fd is None:
                         return False
                     if not children[child]:
                         # Even a readable empty folder may deny lookup of "..".
                         os.close(child_fd)
-                        if not rmdir(child, fd):
+                        if not remove(child, fd):
                             return False
                         continue
                     os.close(fd)
                     fd, current = child_fd, child
-                elif not unlink(child, fd, expected):
+                elif not remove(child, fd):
                     return False
             else:
                 up = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
                 os.close(fd)
                 fd = up
-                if not os.path.samestat(os.fstat(fd), observed[current.parent]) or not rmdir(current, fd):
+                if not os.path.samestat(os.fstat(fd), observed[current.parent]) or not remove(current, fd):
                     return False
                 current = current.parent
         os.close(fd)
         fd = None
-        return rmdir(root, parent_fd)
+        return remove(root, parent_fd)
+    except OSError as exc:
+        if exc.errno in changed:
+            return False
+        raise
     finally:
+        os.close(queue)
         if fd is not None:
             os.close(fd)
-        os.close(parent_fd)
+        if parent_fd is not None:
+            os.close(parent_fd)
 
 
 def _remove_run(directory):
