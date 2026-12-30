@@ -464,7 +464,13 @@ def _tidy(live):
     for path in found:
         if path == keep or _busy(path, held):
             continue    # skip git status for a version this pass cannot remove
-        code, changes = git(path, "--no-optional-locks", "status", "--porcelain")
+        # A NUL survives run() stripping whitespace even when the whole filename is spaces.
+        code, untracked = git(path, "--no-optional-locks", "ls-files", "-z", "--others",
+                              "--exclude-standard", "--directory", "--no-empty-directory")
+        if not code and untracked:
+            continue
+        # A file can arrive after the listing, even where status.showUntrackedFiles is no.
+        code, changes = git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal")
         # a checkout cut off part way lists only what it never wrote: nobody's work; a status
         # git could not read proves nothing
         changed = code != 0 or any(line[:2] not in (" D", "D ") for line in changes.splitlines())
