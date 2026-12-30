@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -16,8 +17,8 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 from fixtures.sandbox import Sandbox
-from agentkit import (back, config, gate, helper, machines, notify, orch, standby, update,
-                      watch)
+from agentkit import (back, config, gate, gitcall, helper, look, machines, notify, orch, record,
+                      standby, update, watch)
 
 AT, BOX, OTHER = 1789000000 - 60, "ak@acme-box.example.ts.net", "ak@acme-other.example.ts.net"
 
@@ -196,6 +197,143 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
             self.assertEqual((akconfig.read(home)["machines"][BOX]["work"], term.exit_code()), (["tests"], 0))
             home.write(".agentkit/state/server", "acme-mini\n")
             self.assertIn("client of Mac mini", home.ak("run", "status").err)
+
+    def test_single_machine_label_matches_machines_across_stand_ins_and_removed_aliases(self):
+        copies = config.TMP / standby.COPIES
+        stamp = "1789000000 50000 acme-boot-1\nyes\n"
+        # A separate stand-in with the same short name forces the listed helper to its full address;
+        # a joined stand-in (same probe host) or colliding stand-in pair does not.
+        (copies / "acme-box").write_text(stamp)
+        self.assertEqual(machines.label(BOX), BOX)
+        (copies / "acme-box").unlink()
+        (copies / "acme-mini").write_text(stamp)
+        self.assertEqual(machines.label(BOX), "acme-box")
+        (copies / "acme-box.one").write_text(stamp)
+        (copies / "acme-box.two").write_text(stamp)
+        self.assertEqual(machines.label(BOX), "acme-box")
+        (copies / "acme-box.one").unlink()
+        (copies / "acme-box.two").unlink()
+        self.cfg.write_text(self.cfg.read_text() + '\n[machine_names]\nacme-vm = "Acme-Box"\n')
+        self.assertEqual(machines.label(BOX), BOX)
+        self.assertEqual(machines.rename("acme-vm", ""), "")
+
+        # A removed alias with the same probe host keeps the visible machine's, home's, or
+        # separate stand-in's name (including custom labels).
+        runner, west = "runner", "ak@runner.west.test"
+        self.cfg.write_text(f'[machines."{west}"]\n[machines."{OTHER}"]\n')
+        self.rec.write_text(json.dumps({
+            machines.HERE: _reading("acme-home"), runner: _reading("acme-mini"),
+            west: _reading("acme-west"), OTHER: _reading("acme-other"),
+            "old-home": _reading("acme-home"), "old-west": _reading("acme-west")}))
+        self.assertEqual((machines.label("old-home"), machines.label("old-west"),
+                          machines.label(runner)), ("this one", "runner", "acme-mini"))
+        self.assertEqual((machines.rename(machines.HERE, "Home Box"),
+                          machines.rename("acme-mini", "Backup Box")), ("", ""))
+        self.assertEqual((machines.label("old-home"), machines.label(runner)),
+                         ("Home Box", "Backup Box"))
+
+        # Without a matching stand-in, a removed different machine never steals a listed label:
+        # a non-bare alias uses its full address; a bare alias prefers its distinct host, else a
+        # clearly separate label, while keeping its custom name or bare alias when uncontested.
+        (copies / "acme-mini").unlink()
+        self.assertEqual(machines.label(runner), "Backup Box")
+        self.assertEqual(machines.rename("acme-mini", ""), "")
+        self.assertEqual(machines.label(runner), "acme-mini")
+        self.assertEqual(machines.label("ak@runner.east.test"), "ak@runner.east.test")
+        self.assertEqual(machines.label("uncontested"), "uncontested")
+        self.rec.write_text(json.dumps({
+            west: _reading("acme-west"), OTHER: _reading("acme-second"),
+            runner: _reading("acme-other"), "ak@studio.old.test": _reading("acme-studio")}))
+        self.cfg.write_text(f'[machines."{west}"]\n[machines."{OTHER}"]\n'
+                            '[machine_names]\nacme-studio = "runner"\n')
+        self.assertEqual((machines.label("ak@studio.old.test"), machines.label(runner)),
+                         ("studio", "runner (acme-other)"))
+        self.rec.write_text(json.dumps({west: _reading("acme-west"), runner: _reading("runner")}))
+        self.assertEqual(machines.label(runner), "runner (removed)")
+        for bad_host in ("acme-" + chr(0xd800), "acme\nmini"):
+            self.rec.write_text(json.dumps({west: _reading("acme-west"), runner: _reading(bad_host)}))
+            self.assertEqual(machines.label(runner), "runner (removed)")
+        self.rec.unlink()
+        self.assertEqual(machines.label(runner), "runner (removed)")
+        # Unusable probe text neither merges unrelated machines nor corrupts rename() identity,
+        # and owner names validate after stripping whitespace such as trailing NBSP.
+        self.cfg.write_text(f'[machines."{west}"]\n[machine_names]\nrunner = "West\xa0"\n')
+        self.rec.write_text(json.dumps({west: _reading("runner"), runner: _reading("acme-mini\n")}))
+        self.assertEqual((machines.label(west), machines.label(runner), machines.rename(runner, ""),
+                          machines.label(west)), ("West", "runner", "", "West"))
+        self.rec.write_text(json.dumps({west: _reading(" "), "ak@builder.east.test": _reading(" ")}))
+        self.assertEqual((machines.label(west), machines.label("ak@builder.east.test")),
+                         ("runner", "builder"))
+        # A removed alias matching a stand-in host cannot rename that stand-in peer for Machines.
+        self.cfg.write_text(f'[machines."{west}"]\n[machine_names]\noldhost = "Studio"\n')
+        self.rec.write_text(json.dumps({
+            west: _reading("build"), "runner.east": _reading("oldhost"),
+            "old-west": _reading("runner.west")}))
+        for shost in ("runner.east", "runner.west"):
+            (copies / shost).write_text(stamp)
+        self.assertEqual((machines.label(west), machines.label("old-west")),
+                         ("runner", "runner.west"))
+        # Explicit names/taken/cfg/record/host callers keep their contract without reading stand-ins.
+        with patch.object(standby, "copies", side_effect=AssertionError("unexpected copies read")):
+            self.assertEqual((machines.label(BOX, [BOX], cfg={}, record={}),
+                              machines.label("acme-vm", host="acme-vm", cfg={}, record={}),
+                              machines.label(west, taken={"runner"}, host="acme-west", cfg={}, record={})),
+                             ("acme-box", "acme-vm", west))
+
+    def test_label_fails_softly_reuses_within_look_pass_keeps_writes_live_and_propagates_stops(self):
+        self.assertEqual(machines.rename(BOX, "Studio"), "")
+        self.assertEqual(machines.label(BOX), "Studio")
+        # Non-regular machines.json (FIFO) or config.toml never blocks waiting for a writer.
+        self.rec.unlink()
+        os.mkfifo(self.rec)
+        old = signal.signal(signal.SIGALRM, lambda *a: (_ for _ in ()).throw(TimeoutError("blocked")))
+        signal.alarm(3)
+        try:
+            self.assertEqual(machines.label(BOX), "acme-box")
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
+        self.rec.unlink()
+        self.rec.write_text(json.dumps({BOX: _reading("acme-mini"), OTHER: _reading("acme-other")}))
+        with patch.object(json, "loads", side_effect=RecursionError("deep")):
+            self.assertEqual(machines.label(BOX), "acme-box")
+            self.assertRaises(RecursionError, machines._write, lambda r: None)
+        with patch.object(standby, "copies", side_effect=config.Error("unreadable")):
+            self.assertEqual(machines.label(BOX), "Studio")
+
+        # Within one look pass, config, record and stand-ins are read once; next pass reads fresh,
+        # and writes under their lock never read stale cached data.
+        reads = {"cfg": 0, "rec": 0, "copies": 0}
+        count = lambda k, fn: lambda *a, **kw: (reads.__setitem__(k, reads[k] + 1), fn(*a, **kw))[1]
+        with (patch.object(config, "_read_toml", side_effect=count("cfg", config._read_toml)),
+              patch.object(machines, "_record", side_effect=count("rec", machines._record)),
+              patch.object(standby, "copies", side_effect=count("copies", standby.copies))):
+            with look.one_look():
+                self.assertEqual((machines.label(BOX), machines.label(OTHER), machines.label("gone")),
+                                 ("Studio", "acme-other", "gone"))
+                self.assertEqual(reads, {"cfg": 1, "rec": 1, "copies": 1})
+                # External disk writes after the pass started are preserved by _write and rename.
+                self.rec.write_text(json.dumps({BOX: _reading("acme-mini"), OTHER: _reading("acme-other"),
+                                                "ext": _reading("acme-ext")}))
+                machines._write(lambda r: r.setdefault("new", _reading("acme-new")))
+                saved = json.loads(self.rec.read_text())
+                self.assertTrue("ext" in saved and "new" in saved)
+                self.cfg.write_text(self.cfg.read_text() + '[machines."ak@ext.example.ts.net"]\n')
+                self.assertEqual(machines.rename(BOX, "Mini"), "")
+                self.assertIn("ak@ext.example.ts.net", config.load()["machines"])
+                self.assertEqual(machines.label(BOX), "Mini")
+            self.assertEqual(machines.label(BOX), "Mini")
+            self.assertGreater(reads["rec"], 1)
+
+        # Stops must never be swallowed by soft-failure display readers or rename.
+        for stop in (gitcall.Stopped("stop"), record.StopRequested("stop")):
+            with patch.object(config, "_read_toml", side_effect=stop):
+                self.assertRaises(type(stop), machines.label, BOX)
+            with patch.object(machines, "_record", side_effect=stop):
+                self.assertRaises(type(stop), machines.label, BOX)
+            with patch.object(standby, "copies", side_effect=stop):
+                self.assertRaises(type(stop), machines.label, BOX)
+                self.assertRaises(type(stop), machines.rename, BOX, "Renamed")
 
 
 if __name__ == "__main__":

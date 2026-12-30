@@ -22,7 +22,7 @@ import sys
 import time
 import urllib.parse
 
-from . import config, gitcall, readings
+from . import config, gitcall, look, readings
 from . import record as run_record
 
 HERE = "this one"
@@ -140,9 +140,29 @@ def _short(listed):
     return (host.partition(".")[0] if host[0].isalpha() else host) if host else listed
 
 
+def _usable_text(text):
+    return isinstance(text, str) and bool(text.strip()) and text.isprintable() and (
+        _soft(lambda: text.encode("utf-8"), (UnicodeEncodeError,), None) is not None)
+
+
 def _said_host(record, key):
-    said = (record.get(key, {}).get("said") or {}).get("name")
-    return said if isinstance(said, str) and said else None
+    was = record.get(key)
+    said = was.get("said") if isinstance(was, dict) else None
+    name = said.get("name") if isinstance(said, dict) else None
+    return name if isinstance(name, str) and name else None
+
+
+def _soft(compute, errors, fallback):
+    try:
+        return compute()
+    except (gitcall.Stopped, run_record.StopRequested):
+        raise
+    except errors:
+        return fallback
+
+
+def _server_alias():
+    return look.once(("machines server", os.fspath(config.STATE)), config.server_alias)
 
 
 def _host_of(name, cfg, record):
@@ -150,25 +170,53 @@ def _host_of(name, cfg, record):
         return socket.gethostname()
     if said := _said_host(record, name):
         return said
-    if name == config.server_alias():
+    if name == _server_alias():
         # A standby's copied machines.json holds its home's probe reading under `this one`.
         return home if (home := _said_host(record, HERE)) and home != socket.gethostname() else name
     return None if name in _listed(cfg) else name
 
 
+def _label_cfg():
+    path = config.HOME / config.CONFIG_NAME
+    return look.once(("machines config", os.fspath(path)),
+                     lambda: _soft(lambda: config._read_toml(path, read=config.read_regular) or {},
+                                   (config.Error, OSError), {}))
+
+
+def _label_record():
+    return look.once(("machines record", os.fspath(_path())),
+                     lambda: _soft(_record, (RecursionError,), {}))
+
+
+def _standby_hosts():
+    from . import standby
+    return look.once(("machines stand-ins", os.fspath(config.TMP), os.fspath(config.STATE)),
+                     lambda: _soft(lambda: [h for h, _, _ in standby.copies()],
+                                   (config.Error, OSError), []))
+
+
+def _stand_in_labels(listed, cfg, record):
+    """Labels of stand-ins that have their own rows in Machines, keyed by host name."""
+    # Match Machines by passing only visible readings so a removed alias cannot rename a stand-in peer.
+    visible = {k: record[k] for k in (HERE, *listed) if k in record}
+    matched = {h for m in listed if (h := _said_host(visible, m))}
+    apart = [shost for shost in _standby_hosts() if shost not in matched]
+    return {shost: label(shost, apart, cfg=cfg, record=visible, host=shost) for shost in apart}
+
+
 def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
     """What ak calls `name` to a person: `[machine_names]` by probe host name, else `this one`
-    for `HERE`, else its short ssh address, or `name` on a collision."""
+    for `HERE`, else its short ssh address, or a distinct name on a collision."""
     if cfg is None:
-        with suppress(config.Error, OSError):
-            cfg = config._read_toml(config.HOME / config.CONFIG_NAME, read=config.read_regular)
-        cfg = cfg or {}
-    table = ({k: v.strip() for k, v in cfg[NAMES].items()
-              if isinstance(k, str) and k and isinstance(v, str) and v.strip()}
+        cfg = _label_cfg()
+    table = ({k: cleaned for k, v in cfg[NAMES].items()
+              if isinstance(k, str) and k.strip() and isinstance(v, str)
+              and _usable_text(cleaned := v.strip())}
              if isinstance(cfg.get(NAMES), dict) else {})
     listed = _listed(cfg)
-    peers = [HERE, *listed] if names is None and name in listed else names
-    rec = (_record() if record is None else record) if table and (host is None or peers is not None or listed) else {}
+    explicit = names is not None
+    need_record = table or not explicit and name != HERE and (host is None or name in listed)
+    rec = (_label_record() if record is None else record) if need_record else {}
 
     def given(item, h=None):
         if not table:
@@ -183,14 +231,82 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
             return None
         return custom
 
-    if (custom := given(name, host)) or name == HERE:
-        return custom or HERE
+    if name == HERE:
+        return given(HERE, host) or HERE
+
+    if not explicit and host is not None and name not in listed:
+        names = [name]
+    elif not explicit:
+        standbys = _stand_in_labels(listed, cfg, rec)
+        taken = (*taken, *standbys.values())
+        names = [HERE, *listed]
+        if name not in listed and (who := _said_host(rec, name)) and _usable_text(who):
+            if who == socket.gethostname():
+                return given(HERE) or HERE
+            if same := next((m for m in listed if _said_host(rec, m) == who), None):
+                name = same
+            elif who in standbys:
+                return standbys[who]
+
+    taken_fold = {t.casefold() for t in taken}
+    peers = list(dict.fromkeys(names))
+
+    def peer_shown(other):
+        if other == HERE:
+            return given(HERE) or HERE
+        alias = given(other)
+        return (other if alias.casefold() in taken_fold else alias) if alias else _short(other)
+
+    def resolve_peer(item, item_host=None):
+        if custom := given(item, item_host):
+            fold = custom.casefold()
+            who_item = item_host if item_host is not None else _host_of(item, cfg, rec)
+            if fold in taken_fold or any(
+                    o != item and (oc := given(o)) and oc.casefold() == fold
+                    and _host_of(o, cfg, rec) != who_item for o in peers):
+                return item
+            return custom
+        shown = _short(item)
+        fold = shown.casefold()
+        if fold in taken_fold or any(o != item and peer_shown(o).casefold() == fold for o in peers):
+            return item
+        return shown
+
+    if name in peers:
+        return resolve_peer(name, host)
+
+    # `name` is not among `peers` (e.g. a helper removed mid-test whose machine is not on Machines).
+    peer_labels = {
+        other: ({(given(HERE) or HERE).casefold()} if other == HERE
+                else {resolve_peer(other).casefold(), peer_shown(other).casefold()})
+        for other in peers}
+
+    def occupied(skip_host=None):
+        return taken_fold | {
+            f for o, folds in peer_labels.items()
+            if skip_host is None or _host_of(o, cfg, rec) != skip_host for f in folds}
+
+    custom = given(name, host)
+    who_custom = (host if host is not None else _host_of(name, cfg, rec)) if custom else None
+    if custom and custom.casefold() not in occupied(who_custom):
+        return custom
+    used = occupied()
     shown = _short(name)
-    fold = shown.casefold()
-    seen = lambda other: given(other) or (HERE if other == HERE else _short(other))
-    return name if fold in {t.casefold() for t in taken} or (
-        peers is not None and sum(seen(o).casefold() == fold for o in dict.fromkeys(peers)) > 1
-    ) else shown
+    if shown.casefold() not in used:
+        return shown
+    if explicit or name.casefold() not in used:
+        return name
+    who = _said_host(rec, name)
+    if _usable_text(who):
+        if who.casefold() not in used:
+            return who
+        if who.casefold() != name.casefold() and (tagged := f"{name} ({who})").casefold() not in used:
+            return tagged
+    candidate, n = f"{name} (removed)", 2
+    while candidate.casefold() in used:
+        candidate = f"{name} (removed {n})"
+        n += 1
+    return candidate
 
 
 def _check_name(host, to, cfg, record=None, *, stand_ins=()):
@@ -233,9 +349,10 @@ def rename(name, to):
     """Set or clear `name`'s name in `[machine_names]` by probe host name; empty `to` removes it."""
     if not isinstance(name, str) or not name.strip():
         return "a machine must be named to rename it"
+    saved = None
     try:
         config.ensure_dirs()
-        with config._config_lock():
+        with config._config_lock(), look.aside():
             cfg, record = config._load(check_defaults=False), _record()
             if not (host := _host_of(name, cfg, record)):
                 return f"{name} has not answered yet, so ak does not know its host name"
@@ -245,19 +362,24 @@ def rename(name, to):
                     if not names:
                         cfg.pop(NAMES, None)
                     config.save(cfg)
+                    saved = cfg
                 return ""
             from . import standby
-            stand_ins = ()
-            with suppress(config.Error, OSError):
-                stand_ins = [shost for shost, _, _ in standby.copies()]
+            stand_ins = _soft(lambda: [h for h, _, _ in standby.copies()], (config.Error, OSError), ())
             if why := _check_name(host, to, cfg, record, stand_ins=stand_ins):
                 return why
             if (cleaned := to.strip()) != (names or {}).get(host):
                 cfg.setdefault(NAMES, {})[host] = cleaned
                 config.save(cfg)
+                saved = cfg
             return ""
+    except (gitcall.Stopped, run_record.StopRequested):
+        raise
     except (config.Error, OSError) as exc:
         return str(exc)
+    finally:
+        if saved is not None:
+            look.keep(("machines config", os.fspath(config.HOME / config.CONFIG_NAME)), saved)
 
 
 def work(name, cfg=None):
@@ -494,7 +616,9 @@ def _record():
     """The record, of each machine whose entry is a table, its last answer none where that is
     not one: ak writes neither, and a check it keeps stays."""
     try:
-        record = json.loads(_path().read_text(encoding="utf-8"))
+        record = json.loads(config.read_regular(_path()).decode("utf-8"))
+    except (gitcall.Stopped, run_record.StopRequested):
+        raise
     except (OSError, ValueError):
         return {}
     return {name: was if isinstance(was.get("said") or {}, dict) else {**was, "said": None}
@@ -505,12 +629,16 @@ def _record():
 def _write(change):
     """`change` the record under its lock: the tick and `add` each read it, change it and write
     it whole, through the one temporary file, so each keeps what the other wrote."""
-    with config._record_lock(_path()):
+    path = _path()
+    with config._record_lock(path), look.aside():
         record = _record()
         change(record)
-        temp = _path().with_suffix(".tmp")
-        temp.write_text(json.dumps(record) + "\n", encoding="utf-8")
-        temp.replace(_path())
+        payload = json.dumps(record) + "\n"
+        temp = path.with_suffix(".tmp")
+        temp.write_text(payload, encoding="utf-8")
+        temp.replace(path)
+    if look.passing():
+        look.keep(("machines record", os.fspath(path)), json.loads(payload))
 
 
 def _path():
