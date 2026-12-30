@@ -15,6 +15,7 @@ from pathlib import Path
 import fcntl
 import io
 import json
+import math
 import os
 import select
 import subprocess
@@ -971,6 +972,22 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                 if "--history" in args:
                     expected.extend([("boolean", True), ("absent", None)])
                 self.assertEqual(dates, expected)
+
+    def test_nan_date_leaves_other_json_completions_newest_first(self):
+        self.stack.enter_context(patch("time.time", return_value=float(NOW)))
+        self.ended("a-old", merged=True, finished_at=NOW - 30)
+        fields = ("finished_at", "interrupted_at", "started_at")
+        for field in fields:
+            dates = {"started_at": NOW - 60, "finished_at": None, field: float("nan")}
+            self.ended(field, merged=True, **dates)
+        self.ended("z-new", merged=True, finished_at=NOW - 10)
+        for args in (["--json"], ["--history", "--json"]):
+            with self.subTest(args=args), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status(args), 0)
+                rows = {row["run_id"]: row for row in json.loads(out.getvalue())}
+                for field in fields:
+                    self.assertTrue(math.isnan(rows.pop(field)[field]))
+                self.assertEqual(list(rows), ["z-new", "a-old"])
 
     def test_status_shows_outstanding_post_merge_suite_even_after_live_or_without_health(self):
         self.stack.enter_context(patch.object(watch, "start_live_probe"))

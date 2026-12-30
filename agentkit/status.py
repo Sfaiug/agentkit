@@ -1,6 +1,7 @@
 """`ak run status`: the run table, one run's details, and the words they use."""
 
 import json
+import math
 import os
 import re
 import sys
@@ -279,6 +280,8 @@ def _date(at, machine=False):
     if machine:
         # JSON has always filtered and sorted missing dates as zero and booleans as numbers.
         at = at or 0
+        if isinstance(at, float) and math.isnan(at):
+            return None
         return at if isinstance(at, (int, float)) else None
     return at if run_record.finite_number(at) else None
 
