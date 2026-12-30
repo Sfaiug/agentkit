@@ -1655,6 +1655,12 @@ def seated(socket, sessions, finding=None):
     next reader, even if the pane closes in the meantime.
     """
     unmarked = {name: sid for name, (sid, mark) in sessions.items() if mark != "1"}
+    if unmarked and finding is not None and not look.passing() and named(finding, unmarked) is None:
+        # A pass keeps the first reading of the records. Outside it only a kept process
+        # table can need any of these names to tell which new panes to check.
+        with _PROCESSES_LOCK:
+            if _PROCESSES.get("table") is None:
+                return set(sessions).difference(unmarked)
     records = config.session_records() if unmarked else {}
     strangers = {name: sid for name, sid in unmarked.items() if name not in records}
     seats = set(sessions) - set(strangers)
