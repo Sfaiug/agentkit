@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -1775,27 +1776,40 @@ def land_from_line(lp, upstream, deliver):
 
 
 _HELD_LOCK = ContextVar("_HELD_LOCK", default=None)
+_ENV_LOCK = threading.Lock()
+_ENV_DEPTH = 0
+_ENV_SAVED = {}
 
 
 @contextmanager
 def _delivery_env():
-    """Keep caller Git checkout pins out of raw subprocesses during direct delivery."""
-    saved = {key: os.environ.pop(key) for key in gitcall.REDIRECTS if key in os.environ}
-    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+    """Keep caller Git checkout pins out of raw subprocesses; only the last exit restores them."""
+    global _ENV_DEPTH, _ENV_SAVED
+    with _ENV_LOCK:
+        if _ENV_DEPTH == 0:
+            _ENV_SAVED = {key: os.environ[key] for key in gitcall.REDIRECTS if key in os.environ}
+        for key in gitcall.REDIRECTS:
+            os.environ.pop(key, None)
+        os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+        _ENV_DEPTH += 1
     try:
         yield
     finally:
-        for key in gitcall.REDIRECTS:
-            if key in saved:
-                os.environ[key] = saved[key]
-            else:
-                os.environ.pop(key, None)
+        with _ENV_LOCK:
+            _ENV_DEPTH -= 1
+            if _ENV_DEPTH == 0:
+                for key in gitcall.REDIRECTS:
+                    if key in _ENV_SAVED:
+                        os.environ[key] = _ENV_SAVED[key]
+                    else:
+                        os.environ.pop(key, None)
+                _ENV_SAVED = {}
 
 
 def _same_lock_file(lock, path):
     try:
         return os.path.samestat(os.fstat(lock.fileno()), os.stat(path))
-    except OSError:
+    except FileNotFoundError:
         return False
 
 
@@ -1886,6 +1900,7 @@ def merge_lock(lp, upstream):
                         # Stale-lock cleanup replaced the path while waiting; lock the current inode.
                         lock.close()
                         lock = None
+                        run_record.stop_check(lp.run_dir)
                         continue
                     ahead = members_ahead(lp, turn)
                     if not ahead:

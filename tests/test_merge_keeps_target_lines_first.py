@@ -5,12 +5,15 @@ branch's, whether the run integrates by merge or the lander stacks it, and a mer
 conflicts still stops in progress for the conflict handling.  Offline: throwaway repos.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+import errno
 import fcntl
 import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -496,6 +499,21 @@ class ExactTargetLanding(unittest.TestCase):
                         deliver.land(lp, "origin/main", lambda: True, lambda: sent.append("fetch") or True)
                     self.assertEqual(sent, [])
 
+        # Persistent metadata I/O error on the lock file fails immediately instead of spinning.
+        _, _, _, lp = self._fresh_case("lock-eio")
+        eio_path, real_stat, reads = deliver.turn_path(lp, "origin/main"), os.stat, 0
+
+        def fail_stat(path, *args, **kwargs):
+            nonlocal reads
+            if path == eio_path:
+                reads += 1
+                raise OSError(errno.EIO, "I/O error", str(path))
+            return real_stat(path, *args, **kwargs)
+
+        with patch.object(os, "stat", fail_stat), self.assertRaises(OSError):
+            deliver.land(lp, "origin/main", lambda: True, self.fail)
+        self.assertEqual(reads, 1)
+
         # Rebinding lp.wt or changing cwd with a relative lp.wt during verify cannot fetch or submit a sibling.
         start_cwd = Path.cwd()
         for mode in ("scratch", "relative"):
@@ -552,6 +570,31 @@ class ExactTargetLanding(unittest.TestCase):
                                              lambda: observe("verify"), lambda: observe("submit")))
                 self.assertEqual(dict(os.environ), before)
         self.assertEqual(observed, [(phase, str(self.wt), str(self.wt)) for phase in ("verify", "submit")] * 2)
+
+        # Overlapping deliveries in threads keep raw Git scoped and restore caller env on the last exit.
+        other_wt = self.root / "second"
+        run.git(self.wt, "worktree", "add", "--detach", str(other_wt), "HEAD")
+        other_lp = fixture.make_loop(self.root / "second-run", other_wt)[0]
+        first_in, second_in, first_out, overlap = Event(), Event(), Event(), []
+        with patch.dict(os.environ, GIT_DIR=str(self.owner / ".git"), GIT_WORK_TREE=str(self.owner)):
+            before = dict(os.environ)
+            with ThreadPoolExecutor(2) as pool:
+                first = pool.submit(deliver.land, self.lp, "origin/main",
+                                    lambda: (first_in.set(), second_in.wait(5)) and True, lambda: True)
+                self.assertTrue(first_in.wait(5))
+                second = pool.submit(
+                    deliver.land, other_lp, "origin/main",
+                    lambda: (second_in.set(), first_out.wait(5))[-1],
+                    lambda: overlap.append((
+                        run.git(other_wt, "rev-parse", "--show-toplevel"),
+                        subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
+                                                cwd=other_wt, text=True).strip())) or True)
+                try:
+                    self.assertTrue(first.result())
+                finally:
+                    first_out.set()
+                self.assertTrue(second.result())
+            self.assertEqual((overlap, dict(os.environ)), ([(str(other_wt), str(other_wt))], before))
 
         # Stale core.worktree must be refused before any work even under an apparent caller pin.
         run.git(self.wt, "config", "core.worktree", str(sibling))
