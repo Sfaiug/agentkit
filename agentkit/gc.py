@@ -906,7 +906,7 @@ def clearable(tree):
             and tree.is_dir() and not worktrees.under_code(tree))
 
 
-def left_behind(tree, report):
+def left_behind(tree, report, *, run_dir=None):
     """Whether a tree gc just tried to remove is still there.
 
     One that holds what this user cannot remove -- root's, from a container build inside
@@ -917,6 +917,9 @@ def left_behind(tree, report):
     if not retention.present(tree):
         return False
     if not clearable(tree) or not unremovable(tree):
+        return True
+    if retention.busy(tree, retention.process_paths()):
+        worktrees.refuse(tree, run_dir)
         return True
     clear_tree(tree, report)
     if not retention.present(tree):
@@ -1882,10 +1885,12 @@ def sweep(report):
     """Apply `sweep_plan` under the collector's lock: the items removed, `bytes` on each."""
     removed = []
     try:
-        with retention.reading(config.STATE, directory=True) as lock:
+        with worktrees.removal_pass() as refused, retention.reading(config.STATE, directory=True) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             for item in sweep_plan():
                 path = Path(item["path"])
+                if path in refused:
+                    continue
                 try:
                     # Skip unsafe or busy items before walking them, then revalidate after
                     # sizing so edits or receipt updates during the walk still keep the tree.
@@ -1917,7 +1922,7 @@ def sweep(report):
                     continue
                 except OSError as exc:
                     report(f"gc: kept {path}: {exc}")
-                if left_behind(path, report):
+                if left_behind(path, report, run_dir=item.get("run")):
                     continue
                 removed.append({**item, "bytes": size})
                 report(f"gc: {item['action']} {item['kind']} {path}")

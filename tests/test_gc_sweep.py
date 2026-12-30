@@ -1274,6 +1274,62 @@ class GcSweep(Sandbox):
         self.assertTrue(corrected_wt.is_dir())
         self.assertTrue(self.branch_exists(self.repo, corrected_branch))
 
+    def test_manual_sweep_rechecks_activity_before_destructive_fallbacks(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        old = time.time() - 35 * DAY
+        _, pruned_wt, pruned_branch = self.receipt("pruned", self.repo, started_at=old, finished_at=old)
+        shutil.rmtree(self.repo / ".git" / "worktrees" / pruned_wt.name)
+        _, partial_wt, _ = self.receipt("partial", self.other)
+        box = self.sandbox("smoke-partial", age=2 * DAY)
+        for path in (partial_wt, box):
+            self.locked_tree(path)
+        opened = {}
+        with ExitStack() as open_files:
+            def keep_open(path):
+                handle = opened[path] = open_files.enter_context((path / "tracked").open("a"))
+                handle.write("in progress")
+                handle.flush()
+
+            git_out, git, remove = run.git_out, run.git, retention.remove
+
+            def during_git(repo, *args, **kw):
+                if args[:2] == ("worktree", "remove") and args[-1] == str(pruned_wt):
+                    keep_open(pruned_wt)
+                return git_out(repo, *args, **kw)
+
+            def during_prune(repo, *args, **kw):
+                if args[:2] == ("worktree", "prune") and Path(repo) == self.other and partial_wt.exists():
+                    keep_open(partial_wt)
+                return git(repo, *args, **kw)
+
+            def during_remove(path, **kw):
+                try:
+                    return remove(path, **kw)
+                except OSError:
+                    if path == box and box.exists():
+                        keep_open(box)
+                    raise
+
+            with (patch.object(run, "git_out", during_git),
+                  patch.object(run, "git", during_prune),
+                  patch.object(retention, "remove", during_remove)):
+                self.gc()
+            for path, handle in opened.items():
+                self.assertGreater(os.fstat(handle.fileno()).st_nlink, 0, path)
+                self.assertTrue(os.path.samefile(handle.name, handle.fileno()), path)
+            self.assertTrue(self.branch_exists(self.repo, pruned_branch))
+            self.assertEqual(gc.leftovers(), {})
+        os.utime(box, (time.time() - 2 * DAY, time.time() - 2 * DAY))
+        self.gc()
+        self.assertFalse(pruned_wt.exists())
+        self.assertFalse(self.branch_exists(self.repo, pruned_branch))
+        for path in (partial_wt, box):
+            self.assertIn(str(path), gc.leftovers())
+            self.assertFalse((path / "tracked").exists())
+
     def test_stale_arguments_do_not_keep_runs_whose_workspaces_are_gone(self):
         old = time.time() - 35 * DAY
         directory, wt, branch = self.receipt("archived", self.repo, started_at=old, finished_at=old)
