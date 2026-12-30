@@ -113,7 +113,7 @@ class WindowRefills(unittest.TestCase):
         self.assertEqual(self.dry["executor"], "opus")
         self.assertTrue(Path(self.dry["worktree"]).is_dir())
 
-    def test_it_reads_out_of_usage_while_it_waits(self):
+    def test_it_reads_working_while_it_waits(self):
         self.assertIn("○ out of usage", self.row)
 
     def test_once_the_window_refills_the_tick_resumes_it(self):

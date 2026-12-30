@@ -215,7 +215,7 @@ class Projects(Sandbox):
                     state="pass", verdict="PASS", finished_at=NOW - 2 * DAY)
         self.assertNotIn("press r", self.draw(100, 30))
 
-    def test_v5ak_f_a_parked_run_is_out_of_usage_and_needs_no_help(self):
+    def test_v5ak_f_a_parked_run_is_the_loops_and_stays_working(self):
         seat = self.seat("atoll-fix", "atoll")
         for name, word in (("parked", "exhausted"), ("stuck-run", "stalled")):
             self.record(name, owner=seat["name"], repo=seat["repo"], title=f"{word} work",
