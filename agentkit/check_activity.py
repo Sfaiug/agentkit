@@ -15,7 +15,7 @@ import re
 import stat
 import time
 
-from . import activity, behind, box, config, gitcall, handback, history, host, look, record
+from . import activity, behind, box, config, gitcall, handback, history, host, look, piece_activity, record
 
 on_child = ContextVar("on_child", default=None)
 SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
@@ -102,18 +102,24 @@ class _Children:
             self.updates.put((piece, Waiting(activity.time.time())))
         return queued
 
+    def _exited(self, pid):
+        reaped = piece_activity.client_exited(pid)
+        if reaped:
+            return True
+        try:
+            status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            return self.admission or reaped is not None
+        # The watchdog can reap the client during waitid.
+        return status or (reaped is not None and piece_activity.client_exited(pid))
+
     @_optional()
     def __call__(self, pid, piece=None, place=None, retry=False):
-        # Leave /proc to the reader so the writer takes no launch descriptors.
-        tick = self.spawned.pop(piece, None)
-        if tick is None:
-            tick = _tick()
-        try:
-            exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-        except ChildProcessError:
-            exited = self.admission
-        if exited:
-            if self.admission:
+        # Leave birth ticks to the reader so the writer takes no launch descriptors.
+        waited = self.spawned.pop(piece, None)
+        tick = _tick() if waited is None else waited
+        if self._exited(pid):
+            if self.admission or waited is not None:
                 self.finished(piece)
             return
         child = pid, tick, place, activity.time.time()

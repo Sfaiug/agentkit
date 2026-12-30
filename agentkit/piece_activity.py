@@ -20,6 +20,7 @@ Wire contract on the dedicated opt-in stdout channel:
 """
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 import errno
 import io
 import os
@@ -29,7 +30,7 @@ import shlex
 import subprocess
 import threading
 
-from . import gitcall, record
+from . import gitcall, host, record
 
 _PREFIX = "admit="
 _NOTICE_PREFIX = b"\0"
@@ -154,7 +155,11 @@ class Command(list):
                         yield before
                     if on_child is not None:
                         with _optional():
-                            on_child(proc.pid)
+                            token = _admitting.set(proc)
+                            try:
+                                on_child(proc.pid)
+                            finally:
+                                _admitting.reset(token)
                     chunk = after
                 elif chunk:
                     # Forward banner text immediately; only withhold an outstanding frame.
@@ -177,6 +182,33 @@ def piece(remote, image, tail):
 
 _POPEN = subprocess.Popen
 _FORKED = threading.local()
+_admitting = ContextVar("piece_activity_admitting", default=None)
+
+
+@_optional()
+def _waiter_reaped(proc):
+    # waitpid can reap ssh before Popen publishes its returncode. A descendant
+    # can keep the pipe open, so compare only the client's own stdout.
+    if not proc._waitpid_lock.locked():
+        return False
+    pipe = os.fstat(proc.stdout.fileno())
+    try:
+        endpoint = os.stat(f"/proc/{proc.pid}/fd/1")
+    except FileNotFoundError:
+        # A live client can close stdout before it exits.
+        return not host.alive(proc.pid)
+    return not os.path.samestat(pipe, endpoint)
+
+
+def client_exited(pid):
+    """Return None outside this client's admission callback."""
+    proc = _admitting.get()
+    if proc is None or proc.pid != pid:
+        return None
+    # A waiter can publish the exit and release its lock between checks.
+    return (getattr(proc, "returncode", None) is not None
+            or _waiter_reaped(proc)
+            or getattr(proc, "returncode", None) is not None)
 
 
 class _TrackFork:
