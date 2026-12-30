@@ -27,7 +27,8 @@ def parked_line(state, run_id=None, now=None, *, activity=None):
                 else _landing_activity(None, state, now, run_id=run_id)[1])
     word = state.get("state")
     if word in ("error", "waiting"):
-        return (activity or _retry_activity(state, name, now))[1]
+        return (activity if transitions.may_be_going(state) and activity is not None
+                else _retry_activity(state, name, now))[1]
     if word == "exhausted" and transitions.exhausted_wait(state) == "reviewer":
         return "exhausted · resumes when a reviewer is eligible"
     return ""
@@ -462,63 +463,73 @@ def _provider_wait(state, providers, cfg, now):
         return ""
 
 
+def _parked_activity(state):
+    return (state.get("state") in ("error", "waiting")
+            and (bool(transitions.landing_line(state)) or transitions.may_be_going(state)))
+
+
+def _provider_wait_activity(state):
+    return (state.get("state") == "waiting_login"
+            or (state.get("state") == "exhausted" and transitions.exhausted_wait(state) == "window"))
+
+
+def _has_post_merge_check(directory, state, now):
+    """Whether a run outside active work can still have a post-merge suite or live check."""
+    if not isinstance(directory, (str, os.PathLike)) or state.get("state") == "stopped":
+        return False
+    if behind.for_run(Path(directory).name, state):
+        return True
+    if not state.get("merged") or state.get("live_at") or not state.get("health"):
+        return False
+    from . import watch
+    now = time.time() if now is None else now
+    ended = state.get("finished_at")
+    return run_record.finite_number(ended) and 0 <= now - ended <= watch.AFTER_MERGE_WINDOW
+
+
 @look.one_look()
 def _activity(directory, state, now=None, index=None, *, providers=None, cfg=None,
               summary=False, owed=False, need_note=True):
     """(state word, activity note) for a worker or wait, read once for this draw."""
     from . import terminal
     kind = state.get("state")
+    post_merge = False
     try:
-        if kind in ("error", "waiting"):
+        if _parked_activity(state):
             if transitions.landing_line(state):
                 return _landing_activity(directory, state, now, need_ordinal=need_note)
-            if not transitions.may_be_going(state):
-                return None
             word, note = _retry_activity(state, directory.name, now, index)
             return word, terminal.plain(note)
-        if kind == "pass":
+        if kind not in run_record.ACTIVE and not _provider_wait_activity(state):
+            post_merge = True
             # Skip history before asking the bar about a post-merge suite or live check.
-            if not isinstance(directory, (str, os.PathLike)):
+            if not _has_post_merge_check(directory, state, now):
                 return None
-            if not behind.for_run(Path(directory).name, state):
-                if not state.get("merged") or state.get("live_at") or not state.get("health"):
-                    return None
-                from . import watch
-                now = time.time() if now is None else now
-                ended = state.get("finished_at")
-                if not run_record.finite_number(ended) or not 0 <= now - ended <= watch.AFTER_MERGE_WINDOW:
-                    return None
-        elif kind == "exhausted":
-            if transitions.exhausted_wait(state) != "window":
-                return None
-        elif kind not in (*run_record.ACTIVE, "waiting_login"):
-            return None
         activity, reason, age = _projection(directory, state, now)
         duration = f" · {age}" if age else ""
-        if kind == "waiting_login":
-            note = staffing.waiting_word(state) + duration
-            return (note, "") if summary and not owed else ("waiting", note)
-        if kind == "exhausted":
-            if not summary:
-                reason = _provider_wait(state, providers, cfg, now) or reason
-            return "out of usage", (reason or "exhausted") + duration
-        if kind == "queued":
-            if state.get("slot_waiting") is not False:
-                return "waiting", (reason or "waiting for a slot") + duration
-            # A clock correction can put the release before the worker's recorded birth.
-            if not age and (saved := run_record.text(state, "slot_wait_reason")):
-                return "waiting", terminal.plain(saved)
+        if not post_merge:
+            if kind == "waiting_login":
+                note = staffing.waiting_word(state) + duration
+                return (note, "") if summary and not owed else ("waiting", note)
+            if kind == "exhausted":
+                if not summary:
+                    reason = _provider_wait(state, providers, cfg, now) or reason
+                return "out of usage", (reason or "exhausted") + duration
+            if kind == "queued":
+                if state.get("slot_waiting") is not False:
+                    return "waiting", (reason or "waiting for a slot") + duration
+                # A clock correction can put the release before the worker's recorded birth.
+                if not age and (saved := run_record.text(state, "slot_wait_reason")):
+                    return "waiting", terminal.plain(saved)
         if activity is None:
-            if kind == "pass":
-                return None
-            return "unknown", "activity unavailable"
+            return None if post_merge else ("unknown", "activity unavailable")
         word = "waiting" if activity == "waiting" else "working"
         if activity == "waiting" and reason == gate.GATE_WAIT:
             reason = gate.gate_turn_note(state) or reason
     except (run_record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
-        return None if kind == "pass" else ("unknown", "activity unavailable")
+        return None if post_merge else ("unknown", "activity unavailable")
     note = " ".join(part for part in (reason, age) if part)
     return word, "" if note == word else note
 
@@ -764,7 +775,8 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
     lines.extend(death_lines(state))
     if activity is ...:
         activity = _activity(directory, state, providers=providers, cfg=cfg)
-    if activity and state.get("state") in (*run_record.ACTIVE, "pass") and activity[1]:
+    provider_wait = _provider_wait_activity(state)
+    if activity and activity[1] and not provider_wait and not _parked_activity(state):
         lines.append(f"  {activity[1]}")
     resumed = resume_age(state)
     if resumed:
@@ -772,7 +784,7 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
     if state.get("slot_stall"):
         lines.append(f"  {state['slot_stall']}")
     if transitions.needs_recovery(state):
-        wait = activity[1] if activity and state.get("state") in ("waiting_login", "exhausted") else ""
+        wait = activity[1] if activity and provider_wait else ""
         # a run sitting out a provider window resumes itself: the lines say
         # what it waits for, never that the owner should reach for its number
         lines.append(f"  {transitions.recovery_reason(state)}; {wait}" if wait else
@@ -1023,7 +1035,7 @@ def cmd_status(argv):
             if activity := activities.get(d):
                 word = status_state_word(state, index, d in owed, activity=activity)
                 step = activity[1]
-                if d not in owed and state.get("state") in ("waiting_login", "exhausted"):
+                if d not in owed and _provider_wait_activity(state):
                     word, step = step, ""
             else:
                 word = state.get("state", "?")
@@ -1116,7 +1128,7 @@ def cmd_status(argv):
                     print("  " + terminal.styled(blocked_note(state, word), "dim"))
                 elif notice:
                     print("  " + terminal.styled(notice, "dim"))
-                if activity and activity[1] and state.get("state") not in ("error", "waiting"):
+                if activity and activity[1] and not _parked_activity(state):
                     print(f"  {activity[1]}")
                 parked = parked_line(state, directory.name, activity=activity)
                 if parked and (activity or not notice):

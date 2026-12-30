@@ -28,8 +28,8 @@ import weakref
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_capacity_reserve_before_slots import descriptors  # noqa: E402
-from agentkit import (activity, behind, check_activity, config, deliver, gc, gitcall, history,  # noqa: E402
-                      host, menu, record, status, terminal, watch)
+from agentkit import (activity, bar_tasks, behind, check_activity, config, deliver, gc, gitcall,  # noqa: E402
+                      history, host, menu, record, status, terminal, watch)
 
 SEAT = "acme-api"
 NOW = 1_800_000_000
@@ -1060,6 +1060,91 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                 self.assertRaises(exc, status._activity, late, late_state)
                 with redirect_stdout(io.StringIO()):
                     self.assertRaises(exc, status.cmd_status, [])
+
+    def test_status_shows_active_post_merge_suite_on_acknowledged_interrupted_run(self):
+        self.stack.enter_context(patch.object(terminal, "content_width", return_value=120))
+        turn = deliver.merge_lock_path(str(self.root), "origin/main")
+        sha = "a" * 40
+        with patch("time.time", return_value=NOW):
+            behind.owe(turn, sha, "acme")
+            behind.owe(turn, sha, "parked")
+            acked = self.ended(
+                "acme", SEAT, merged=True, merge_sha=sha, started_at=NOW - 100,
+                waiting_on={"line": turn.name}, pid=42, tree_stopped=[42, None],
+                finished_at=None, state="interrupted", interrupted_at=NOW + 5,
+                recovery_pending=True, recovery_acknowledged_at=NOW + 10)
+            parked = self.ended(
+                "parked", SEAT, merged=True, merge_sha=sha, started_at=NOW - 100,
+                waiting_on={"line": turn.name}, pid=43, tree_stopped=[43, None],
+                finished_at=None, state="error", error="post-merge hook failed",
+                recovery_pending=True, recovery_acknowledged_at=NOW + 10)
+        state = record.read_state(acked)
+        parked_state = record.read_state(parked)
+        attempt = check_activity._delivery(state, *behind.for_run(acked.name, state)[0])
+        parked_attempt = check_activity._delivery(
+            parked_state, *behind.for_run(parked.name, parked_state)[0])
+        pid = os.getpid()
+        birth = host.proc_stat(pid).start
+        now = NOW + 120
+        expected = f"running tests on {history.machine_name(None)} <1m"
+        recovery = "The run stopped before recording completion.; ak run resume acme offers recovery"
+
+        def draw(args):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status(args), 0)
+            return [terminal.plain(line) for line in out.getvalue().splitlines()]
+
+        def row(lines, name):
+            return next(line for line in lines if line.startswith(name + " "))
+
+        with patch("time.time", return_value=now):
+            for args in ([], ["--why"], ["--plain"]):
+                lines = draw(args)
+                self.assertIn("waiting" if "--plain" in args else "○ waiting", row(lines, "acme"))
+                self.assertTrue(any("waiting for suite 2m" in line for line in lines), args)
+                if args:
+                    self.assertTrue(any(recovery in line for line in lines), args)
+
+            with (activity.scope(acked, "behind", attempt=attempt,
+                                 children=[[pid, birth, None, now - 30]]),
+                  activity.scope(parked, "behind", attempt=parked_attempt,
+                                 children=[[pid, birth, None, now - 30]])):
+                tasks = bar_tasks.read(SEAT)
+                self.assertEqual(tasks, [(2, "moving"), (2, "moving")])
+                for args in ([], ["--why"], [acked.name], ["--plain"]):
+                    lines = draw(args)
+                    self.assertIn("working" if "--plain" in args else "● working", row(lines, "acme"))
+                    self.assertTrue(any(expected in line for line in lines), args)
+                    if args:
+                        self.assertTrue(any(recovery in line for line in lines), args)
+                    if args != [acked.name]:
+                        self.assertIn("working" if "--plain" in args else "● working",
+                                      row(lines, "parked"))
+                        self.assertTrue(any("post-merge hook failed" in line for line in lines), args)
+                details = [terminal.plain(line) for line in status.status_details(acked, state)]
+                self.assertTrue(any(expected in line for line in details), details)
+                self.assertTrue(any(recovery in line for line in details), details)
+                with (patch.object(menu, "task_projection", wraps=menu.task_projection) as proj,
+                      patch.object(behind, "_read_pending", wraps=behind._read_pending) as reads,
+                      redirect_stdout(io.StringIO()) as out):
+                    self.assertEqual(status.cmd_status(["--json"]), 0)
+                self.assertEqual((proj.call_count, reads.call_count), (0, 0))
+                by_id = {item["run_id"]: item for item in json.loads(out.getvalue())}
+                self.assertEqual(by_id["acme"]["state"], "interrupted")
+
+            with patch.object(behind, "for_run", side_effect=RuntimeError("boom")):
+                self.assertIsNone(status._activity(acked, state))
+                self.assertIn("✓ done", row(draw([]), "acme"))
+            for exc in (record.StopRequested, gitcall.Stopped):
+                with patch.object(behind, "for_run", side_effect=exc()):
+                    self.assertRaises(exc, status._activity, acked, state)
+
+            behind.settle(turn, ["acme", "parked"])
+            for args in ([], ["--why"], ["--plain"]):
+                lines = draw(args)
+                self.assertIn("interrupted" if "--plain" in args else "✓ done", row(lines, "acme"))
+                self.assertFalse(any("running tests" in line or "waiting for suite" in line
+                                     for line in lines), args)
 
 
 if __name__ == "__main__":
