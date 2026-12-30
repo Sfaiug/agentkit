@@ -7,6 +7,7 @@ starts leaves the current socket be.
 """
 
 from contextlib import chdir
+from functools import partial
 import inspect
 import json
 import os
@@ -69,17 +70,19 @@ class BarTasks(Sandbox):
         self.warm()
         with patch.object(os, "scandir", side_effect=PermissionError):
             self.assertIsNone(bar_tasks.read("acme"))
-        with patch.object(record, "read_state", side_effect=PermissionError):
+        self.receipt("parser", "running", step="reviewer")
+        with patch.object(os, "open", side_effect=PermissionError):
             self.assertIsNone(bar_tasks.read("acme"))
         path.unlink()
         self.assertEqual(bar_tasks.read("acme"), [])
 
-    def test_a_bad_sibling_cannot_hide_a_health_check(self):
+    def test_a_bad_launch_time_or_sibling_cannot_hide_a_health_check(self):
         sha = "a" * 40
         path = self.receipt("parser", "pass", merged=True, merge_sha=sha, repo=str(self.root),
-                            finished_at=9900, health={"command": "true"})
+                            started_at="unknown", finished_at=9900, health={"command": "true"})
         self.receipt("error", "error", error={"message": "bad"}, finished_at=9800)
-        self.receipt("broken", "running", started_at=["bad"])
+        self.receipt("broken", "pass", merged=True, finished_at=["bad"], repo=str(self.root),
+                     health={"command": "true"})
         self.receipt("bad-owner", "running", launched_session="bad\0name")
         reader = self.warm()
         with activity.scope(path.parent, "health", pid=None, merge_sha=sha, finished_at=9900,
@@ -94,6 +97,59 @@ class BarTasks(Sandbox):
                     bar_tasks.read("acme")
                 with self.assertRaises(stop):
                     bar_tasks.by_seat(reader.split[2])
+
+    def test_a_new_pipe_never_waits_for_a_writer(self):
+        self.receipt("builder", "running", step="executor")
+        self.warm()
+        pipe = config.RUNS / "pipe" / "run.json"
+        pipe.parent.mkdir()
+        os.mkfifo(pipe)
+        original = os.open
+
+        def guarded(path, flags, *args, **kwargs):
+            if Path(path) == pipe:
+                self.assertTrue(flags & os.O_NONBLOCK)
+            return original(path, flags, *args, **kwargs)
+
+        checked = partial(open, opener=guarded)
+        with patch.object(os, "open", guarded), patch("io.open", checked), patch("builtins.open", checked):
+            self.assertEqual([task.run for task in bar_tasks.read("acme")], ["builder"])
+
+    def test_resting_records_cannot_add_spurious_waits(self):
+        config.session_path("acme").write_text("{}")
+        self.receipt("builder", "running", step="executor")
+        self.receipt("deploy", "error", merged=True, finished_at=9900, repo=str(self.root),
+                     health={"command": "true"}, error_retry_at=10**400)
+        for path in (self.receipt("retry", "error", finished_at=9900, error_retry_at=10**400),
+                     self.receipt("repo", "pass", merged=True, finished_at=9900, repo=["bad"],
+                                  health={"command": "true"}),
+                     self.receipt("command", "error", merged=True, finished_at=9900, repo=str(self.root),
+                                  health={"command": {"bad": 1}}, error_retry_at=10005, handed_back=True)):
+            os.utime(path, (1000, 1000))
+        reader = self.warm()
+        self.assertEqual(len(reader.split[1]), 3)
+        for tasks in (bar_tasks.by_seat(reader.split[2])["acme"], bar_tasks.read("acme")):
+            self.assertEqual([(task.run, task.reason) for task in tasks],
+                             [("builder", "building"), ("deploy", "waiting for health")])
+
+    def test_a_finish_during_the_scan_is_already_waiting(self):
+        config.session_path("acme").write_text("{}")
+        for name in ("deploy", "retry"):
+            self.receipt(name, "running")
+        self.warm()
+        paths = record.run_paths
+
+        def finish(*args, **kwargs):
+            listed = paths(*args, **kwargs)
+            time.time.return_value = 10001
+            self.receipt("deploy", "pass", merged=True, repo=str(self.root), finished_at=10001,
+                         health={"command": "true"})
+            self.receipt("retry", "error", finished_at=10001, error_retry_at=10050)
+            return listed
+
+        with patch.object(record, "run_paths", finish):
+            self.assertEqual([task.reason for task in bar_tasks.read("acme")],
+                             ["waiting to retry", "waiting for health"])
 
     def test_grouped_and_fresh_reads_keep_menu_order_and_ownership(self):
         self.receipt("a", "queued")

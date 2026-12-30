@@ -102,20 +102,27 @@ def _valid_text(value):
     return isinstance(value, str) and bool(value.strip()) and "\0" not in value
 
 
+def has_retry(state):
+    return state.get("state") == "error" and record.finite_number(state.get("error_retry_at"))
+
+
+def has_health_check(state):
+    health = state.get("health")
+    return (state.get("state") != "stopped" and state.get("merged") and not state.get("live_at")
+            and isinstance(health, dict) and _valid_text(health.get("command"))
+            and _valid_text(state.get("repo")))
+
+
 def _open(directory, state):
-    if state is None or (word := state.get("state")) not in record.ENDED:
+    if state is None or state.get("state") not in record.ENDED:
         return True
     written = parsed.written(directory / "run.json", record._state, state)
     if written is None or time.time_ns() - written < WRITTEN:
         return True
     try:
-        if (word == "error" and record.finite_number(state.get("error_retry_at"))
-                and transitions.going(state)):
+        if has_retry(state) and transitions.going(state):
             return True
-        health = state.get("health")
-        if (word != "stopped" and state.get("merged") and not state.get("live_at")
-                and isinstance(health, dict) and _valid_text(health.get("command"))
-                and _valid_text(state.get("repo"))):
+        if has_health_check(state):
             from . import watch
             return watch.awaiting_live(state)
     except record.StopRequested:
