@@ -206,20 +206,31 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
             return None
         return custom
 
-    if (custom := given(name, host)) or name == HERE:
-        return custom or HERE
-    shown = _short(name)
-    if shown == name:
-        return name
-    if names is None and name in listed:
+    custom = given(name, host)
+    shown = custom or _short(name)
+    if name == HERE or shown == name:
+        return shown
+    if names is None:
+        if host is not None and name not in listed:
+            return shown
         names = [HERE, *listed]
         found, _ = stand_ins(listed, record)
         taken = (*taken, *stand_in_labels(found, cfg, record).values())
     fold = shown.casefold()
-    seen = lambda other: given(other) or (HERE if other == HERE else _short(other))
-    return name if fold in {t.casefold() for t in taken} or (
-        names is not None and sum(seen(o).casefold() == fold for o in dict.fromkeys(names)) > 1
-    ) else shown
+    if any(t.casefold() == fold for t in taken):
+        return name
+    # A helper removed mid-test no longer reserves its given name on the list.
+    if custom and name in names:
+        return custom
+    for other in names:
+        if other == name:
+            continue
+        alias = given(other)
+        if custom and alias == custom:    # another address for the same host
+            continue
+        if (alias or _short(other)).casefold() == fold:
+            return name
+    return shown
 
 
 def _check_name(host, to, cfg, record=None, *, stand_ins=()):

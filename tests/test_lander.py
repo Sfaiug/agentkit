@@ -851,36 +851,42 @@ class Lander(LanderFixture, unittest.TestCase):
         state = record.read_state(directory)
         remote = "acme@runner.example.test"
         cfg = config.HOME / config.CONFIG_NAME
-        cfg.write_text(f'[machines."{remote}"]\nwork = ["tests"]\n')
+        listed = f'[machines."{remote}"]\nwork = ["tests"]\n'
+        cfg.write_text(listed)
         readings = config.STATE / "machines.json"
         readings.write_text(json.dumps({remote: {"said": {"name": "acme-mini"}}}))
         checks = land.check_activity
         work = activity.Work("landing", 130, dict(attempt=checks._attempt(state),
                                                   children=[(11, 10, remote, 120)]))
+        entry = (self.turn.name, self.base, 100)
+        behind = activity.Work("behind", 130, dict(attempt=checks._delivery(state, *entry),
+                                                   children=work.identity["children"]))
 
         def draw():
             return menu.task_projection(state, now=200, run_dir=directory)
 
         with (patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, 10, 1)),
-              patch.object(activity, "current", return_value=[work]),
+              patch.object(activity, "current", return_value=[work, behind]),
               patch.object(checks.machines, "label", wraps=checks.machines.label) as label):
             with checks.look.one_look():
                 self.assertEqual(draw().reason, "running tests on runner")
                 self.assertEqual(draw().since, 120)
                 label.assert_called_once_with(remote)
+            cfg.write_text('[machines."acme@runner.west.test"]\n')
+            self.assertEqual(draw().reason, f"running tests on {remote}")
+            cfg.write_text('[machines."acme@box.west.test"]\n[machine_names]\nacme-mini = "Box"\n')
+            self.assertEqual(draw().reason, f"running tests on {remote}")
             copies = config.TMP / menu.standby.COPIES
             copies.mkdir(exist_ok=True)
             (copies / "runner").write_text("1789000000 50000 acme-boot-1\nyes\n")
-            entry = (self.turn.name, self.base, 100)
-            behind = activity.Work("behind", 130, dict(attempt=checks._delivery(state, *entry),
-                                                       children=work.identity["children"]))
+            cfg.write_text("")
+            self.assertEqual(checks.running_behind(directory, state, [entry]),
+                             (f"running tests on {remote}", 120))
+            cfg.write_text(listed)
             self.assertEqual(draw().reason, f"running tests on {remote}")
-            with patch.object(activity, "current", return_value=[behind]):
-                self.assertEqual(checks.running_behind(directory, state, [entry]),
-                                 (f"running tests on {remote}", 120))
             readings.write_text(json.dumps({remote: {"said": {"name": "runner"}}}))
             self.assertEqual(draw().reason, "running tests on runner")
-            cfg.write_text(cfg.read_text() + '[machine_names]\nrunner = "acme-box"\n')
+            cfg.write_text(listed + '[machine_names]\nrunner = "acme-box"\n')
             with checks.look.one_look():
                 self.assertEqual(draw().reason, "running tests on acme-box")
             label.side_effect = OSError
