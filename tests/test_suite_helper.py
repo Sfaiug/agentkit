@@ -2155,10 +2155,12 @@ class HelperMac(unittest.TestCase):
                 signal.raise_signal(signal.SIGINT)   # Popen doesn't have the PID yet
             return pid
 
-        for target in (cmd, argv):
+        # Leave exactly enough descriptors for the launch pipes, including
+        # the ordinary fallback when the observed helper needs too many.
+        for target, free in ((cmd, 6), (cmd, 4), (argv, 4)):
             for before in (True, False):
                 started = []
-                with patch.object(cmd, "observed", return_value=(argv, b"notice")), \
+                with descriptors(free), patch.object(cmd, "observed", return_value=(argv, b"notice")), \
                         patch.object(subprocess, "_fork_exec", interrupt), self.assertRaises(KeyboardInterrupt):
                     worker.limited(target, 10, output=io.BytesIO(), stderr=subprocess.STDOUT,
                                    on_child=lambda _: None)
@@ -2167,9 +2169,26 @@ class HelperMac(unittest.TestCase):
                         os.waitpid(pid, 0)
                 self.assertEqual(len(started), 0 if before else 1)
 
+    def test_worker_limited_adopting_another_threads_child_does_not_defer_ctrl_c(self):
+        resumed = []
+        with ThreadPoolExecutor(1) as pool:
+            sibling = pool.submit(subprocess.Popen, ["true"]).result()
+            self.addCleanup(sibling.wait)
+
+            def interrupt(event, *args):
+                if event == "subprocess.Popen":
+                    pool.shutdown()
+                    signal.raise_signal(signal.SIGINT)
+                    resumed.append(event)
+
+            with patch.object(sys, "audit", interrupt), self.assertRaises(KeyboardInterrupt):
+                worker.limited(["true"], 10)
+        self.assertFalse(resumed)
+
     def test_worker_limited_reaps_a_child_interrupted_inside_popen(self):
         read = os.read
         handler = signal.getsignal(signal.SIGINT)
+        profile = sys.getprofile()
         cmd, sleep = self._piece(), ["sleep", "30"]
 
         class Interrupt(subprocess.Popen):
@@ -2198,6 +2217,7 @@ class HelperMac(unittest.TestCase):
                 if child.stderr is not None:
                     self.assertTrue(child.stderr.closed)
                 self.assertIs(signal.getsignal(signal.SIGINT), handler)
+                self.assertIs(sys.getprofile(), profile)
             finally:
                 for child in children:
                     child.kill()

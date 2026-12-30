@@ -122,6 +122,7 @@ BOX_START = 300     # seconds a box may take to come up before silence counts re
 AUTH_CAP = 20       # the `auth` verb reads a file; one still silent after this is not answering
 AUTH_GRACE = 60     # a turn that was over this fast and said nothing never reached the model
 STDERR_CHUNK = 64 * 1024   # how much of a turn's diagnostics is held in memory while scanning
+_POPEN_INIT = subprocess.Popen.__init__.__code__
 
 
 def run_marker(run_id):
@@ -606,43 +607,52 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         else:
             stop(proc, KILL_GRACE)
 
-    def children():
-        # A SIGINT at fork can precede even Popen's assignment of the PID. Only
-        # this thread's children count, as other threads can launch concurrently.
-        try:
-            with open("/proc/thread-self/children", "rb") as f:
-                return set(f.read().split())
-        except OSError:
-            return set()
-
     def spawn(argv, *, popen=None, **kw):
         nonlocal proc
-        popen = popen or subprocess.Popen
-        pending = []
+        from _posixsubprocess import fork_exec
         handler = signal.getsignal(signal.SIGINT)
+        protect = callable(handler) and threading.current_thread() is threading.main_thread()
+        previous = sys.getprofile()
+        pending = []
+        forked = False
+        depth = 0
+
+        # Only the native return separates cancellable preparation from an
+        # owned child. It needs no spare descriptor and precedes Popen.pid.
+        def observe(frame, event, func):
+            nonlocal depth, forked
+            # A launch hook may itself run a subprocess. Count only our fork.
+            if event in ("call", "return") and frame.f_code is _POPEN_INIT:
+                depth += 1 if event == "call" else -1
+            if depth == 1 and event == "c_return" and func is fork_exec:
+                forked = True
+            if callable(previous):
+                previous(frame, event, func)
 
         def interrupt(signum, frame):
-            if getattr(child, "pid", None) or children() - before:
+            # A signal pending during fork can run on entry to the return hook,
+            # before either the hook or Popen itself has recorded the child.
+            if forked or (depth == 1 and frame.f_code is observe.__code__
+                          and frame.f_locals["event"] == "c_return" and frame.f_locals["func"] is fork_exec):
                 pending.append((signum, frame))
             else:
                 handler(signum, frame)
 
-        if not (callable(handler) and threading.current_thread() is threading.main_thread()
-                and isinstance(popen, type)):
-            proc = popen(argv, start_new_session=True, **kw)
-            return proc
-
-        # Keep preparation interruptible, then defer Ctrl-C until we own the session.
-        child = popen.__new__(popen)
-        before = children()
         try:
-            signal.signal(signal.SIGINT, interrupt)
-            child.__init__(argv, start_new_session=True, **kw)
-            proc = child
+            if protect:
+                signal.signal(signal.SIGINT, interrupt)
+                sys.setprofile(observe)
+            proc = (popen or subprocess.Popen)(argv, start_new_session=True, **kw)
         finally:
-            signal.signal(signal.SIGINT, handler)
-            for args in pending:
-                handler(*args)
+            if protect:
+                if signal.getsignal(signal.SIGINT) is interrupt:
+                    signal.signal(signal.SIGINT, handler)
+                if previous is None or callable(previous):
+                    sys.setprofile(previous)
+                else:
+                    previous.enable()   # Python 3.11's cProfile object is not callable
+                for args in pending:
+                    handler(*args)
         return proc
 
     def watch_output():
