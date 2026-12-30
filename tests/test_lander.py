@@ -847,6 +847,108 @@ class Lander(LanderFixture, unittest.TestCase):
                 paused = menu.task_projection(state, now=200, run_dir=directory)
                 self.assertEqual((paused, paused.reason, paused.since), ((2, "waiting"), "tests suspended", None))
 
+    def published(self, directory, *children):
+        deadline = time.monotonic() + 10
+        while True:
+            rows = [row for work in activity.current(directory) for row in work.identity.get("children", ())]
+            if [row[0] for row in rows] == [child.pid for child in children]:
+                return rows
+            self.assertLess(time.monotonic(), deadline, rows)
+            time.sleep(.01)
+
+    def test_overlapping_pieces_keep_the_age_of_their_own_work(self):
+        directory = self.member()
+        state = record.read_state(directory)
+
+        def start(at, **kw):
+            child = opened.enter_context(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
+            display.time.return_value = at
+            publish(child.pid, at, **kw)
+            return child
+
+        def finish(child, piece):
+            child.communicate()
+            publish.finished(piece)
+
+        def since(*children):
+            self.published(directory, *children)
+            return menu.task_projection(state, now=1000, run_dir=directory).since
+
+        with (ExitStack() as opened, patch.object(activity, "time") as display,
+              land.check_activity.prepare([(directory, state)]) as publish):
+            a, b = start(100), start(200)
+            rows = self.published(directory, a, b)
+            self.assertEqual([row[3] for row in rows], [100, 200])
+            finish(a, 100)
+            self.assertEqual(since(b), 100)
+            c, remote, retry = start(300), start(400, place="acme-helper"), start(500, retry=True)
+            self.published(directory, b, c, remote, retry)
+            finish(b, 200)
+            self.assertEqual(since(c, remote, retry), 100)
+            finish(c, 300)
+            self.assertEqual(since(remote, retry), 400)
+            finish(remote, 400)
+            self.assertEqual(since(retry), 500)
+            finish(retry, 500)
+            fresh = start(600)
+            self.assertEqual(since(fresh), 600)
+            fresh.communicate()    # a gap even before cleanup reports the exit
+            later = start(700)
+            self.assertEqual(since(fresh, later), 700)
+            unsplit = opened.enter_context(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
+            display.time.return_value = 800
+            publish(unsplit.pid)
+            self.assertEqual(since(unsplit), 800)
+
+    def test_a_box_hands_over_its_ready_time_before_its_scratch_disappears(self):
+        members = [self.member("first"), self.member("later", 2, more="yes")]
+        saved = [(d, record.read_state(d)) for d in members]
+        log = config.RUNS / "checker"
+        log.mkdir()
+
+        def launch(opened, piece, at):
+            out = opened.enter_context(record.scratch(log))
+            child = opened.enter_context(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
+            with box.command(["cat"], os.environ, out, cwd=self.repo):
+                display.time.return_value = at
+                publish(child.pid, piece)
+            return child, Path(out, box.PROCESSES)
+
+        def ready(report, at):
+            display.time.return_value = at
+            stamp = report.with_suffix(".ready")
+            stamp.touch()
+            os.utime(stamp, (at, at))
+            stamp.replace(report)
+
+        for scenario in ("overlap", "gap", "second ready first"):
+            with (self.subTest(scenario=scenario), patch.object(activity, "time") as display,
+                  land.check_activity.prepare(saved) as publish, ExitStack() as second):
+                with ExitStack() as first:
+                    a, one = launch(first, "one", 100)
+                    if scenario != "second ready first":
+                        ready(one, 130)
+                    b, two = launch(second, "two", 200)
+                    for directory in members:
+                        self.published(directory, a, b)
+                    if scenario != "gap":
+                        ready(two, 240)
+                    if scenario == "second ready first":
+                        ready(one, 260)
+                        deadline = time.monotonic() + 10
+                        while [t.since for t in menu.own_tasks(saved, now=500)] != [240, 240]:
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(.01)
+                self.assertFalse(one.exists())
+                publish.finished("one")
+                for directory in members:
+                    self.published(directory, b)
+                if scenario == "gap":
+                    self.assertEqual(menu.own_tasks(saved), [(2, "waiting")] * 2)
+                    ready(two, 240)
+                self.assertEqual([task.since for task in menu.own_tasks(saved, now=500)],
+                                 [130 if scenario == "overlap" else 240] * 2)
+
     def test_a_silent_box_starts_for_every_member_at_the_supervisors_touch(self):
         members = [self.member("first"), self.member("later", 2, more="yes")]
         saved = [(d, record.read_state(d)) for d in members]
