@@ -9,10 +9,19 @@ Memory and owned descriptors stay bounded by depth; a blocked syscall cannot be 
 borrowed root descriptor stays open on every exit.
 """
 
+import json
 import os
+from pathlib import Path
 import stat
 
-from . import retention
+from . import config, delivery_intervals, host, retention
+
+# Observed live running receipts reached ~66 KiB; 1 MiB leaves ample headroom while bounding reads.
+_RECEIPT_LIMIT = 1 << 20
+
+
+def _never():
+    return False
 
 
 def _same_mount(fd, expected):
@@ -102,3 +111,134 @@ def tree_bytes(fd, mount, cancelled):
     finally:
         while stack:
             _close_frame(*stack.pop())
+
+
+def _abs_path(value):
+    raw = os.fspath(value) if isinstance(value, (str, os.PathLike)) else None
+    if not isinstance(raw, str) or not raw or "\0" in raw:
+        return None
+    path = Path(raw)
+    return path if path.is_absolute() and path.parts[:1] == ("/",) and ".." not in path.parts else None
+
+
+def _standard_home():
+    home = _abs_path(config.HOME)
+    try:
+        return home if (home is not None and _abs_path(config.RUNS) == home / "runs"
+                        and _abs_path(config.WT) == home / "wt") else None
+    except TypeError:
+        return None
+
+
+def _walk_dir(parts, final_flags, *, start_fd=None, mount=None):
+    # O_PATH traverses ancestors without following symlinks, updating atime, or needing ownership.
+    path_flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd, owned = (os.open("/", path_flags), True) if start_fd is None else (start_fd, False)
+    try:
+        for i, part in enumerate(parts):
+            nxt = os.open(part, final_flags if i == len(parts) - 1 else path_flags, dir_fd=fd)
+            if owned and not _close_fd(fd):
+                _close_fd(nxt)
+                return None
+            fd, owned = nxt, True
+            if mount is not None and not _same_mount(fd, mount):
+                _close_fd(fd)
+                return None
+        return fd
+    except BaseException:
+        if owned:
+            _close_fd(fd)
+        raise
+
+
+def _read_receipt(run_fd, mount, cancelled):
+    # Inspect via O_PATH first so non-regular, foreign, or wrong-mount entries are never opened for I/O.
+    path_fd, fd, euid = os.open("run.json", os.O_PATH | os.O_NOFOLLOW, dir_fd=run_fd), -1, os.geteuid()
+    try:
+        info = os.fstat(path_fd)
+        if (not _same_mount(path_fd, mount) or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != euid or not 0 <= info.st_size <= _RECEIPT_LIMIT):
+            return None
+        # Reopen the checked O_PATH inode through /proc/self/fd so a rename cannot swap it.
+        flags = (retention.read_flags() & ~os.O_NOFOLLOW) | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0)
+        fd = os.open(f"/proc/self/fd/{path_fd}", flags)
+    finally:
+        closed_path = _close_fd(path_fd)
+    if not closed_path:
+        _close_fd(fd)
+        return None
+    try:
+        chunks, total = [], 0
+        while not cancelled() and (chunk := os.read(fd, min(65536, _RECEIPT_LIMIT + 1 - total))):
+            total += len(chunk)
+            if total > _RECEIPT_LIMIT:
+                return None
+            chunks.append(chunk)
+        if cancelled():
+            return None
+    finally:
+        closed_read = _close_fd(fd)
+    data = json.loads(b"".join(chunks).decode("utf-8")) if closed_read else None
+    return data if isinstance(data, dict) else None
+
+
+def _identity_pair(value):
+    if not isinstance(value, dict):
+        return None
+    boot, ticks = value.get("boot"), value.get("ticks")
+    return (boot, ticks) if isinstance(boot, str) and boot.strip() and type(ticks) is int and ticks >= 0 else None
+
+
+def _valid_receipt(data, run_id, wt_path):
+    pid, expected_wt = os.getpid(), str(wt_path)
+    if (not isinstance(data, dict) or data.get("run_id") != run_id or data.get("state") != "running"
+            or type(data.get("pid")) is not int or data["pid"] != pid or data.get("worktree") != expected_wt):
+        return False
+    repo = data.get("repo")
+    if isinstance(repo, str) and (repo == expected_wt or os.path.normpath(repo) == expected_wt):
+        return False
+    if any(flag in data and data[flag] is not False for flag in ("slot_waiting", "launch_pending", "scratch")):
+        return False
+    if "process_identity" in data:
+        saved = _identity_pair(data["process_identity"])
+        return saved is not None and _identity_pair(host.process_identity(pid)) == saved
+    return True
+
+
+def sample(run_id, *, cancelled=_never):
+    """Allocated (run_bytes, checkout_bytes) for this process's own `runs/<id>` and `wt/<id>`.
+
+    Confirms ownership from `run.json` in the standard AK home without following symlinks,
+    updating atime, reading tree file data, or crossing mounts beneath `config.HOME`.
+    """
+    home_fd = run_fd = wt_fd = None
+    try:
+        if (not callable(cancelled) or cancelled() or not delivery_intervals._run_id(run_id)
+                or not all(hasattr(os, f) for f in ("O_PATH", "O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"))
+                or (home := _standard_home()) is None):
+            return None
+        dir_flags = retention.read_flags(directory=True)
+        if (home_fd := _walk_dir(home.parts[1:], os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)) is None:
+            return None
+        mount = retention.mount_id(home_fd)
+        if mount is None or isinstance(mount, bool):
+            return None
+        run_fd = _walk_dir(("runs", run_id), dir_flags, start_fd=home_fd, mount=mount)
+        if (run_fd is None or not _valid_receipt(_read_receipt(run_fd, mount, cancelled), run_id, home / "wt" / run_id)
+                or cancelled()):
+            return None
+        wt_fd = _walk_dir(("wt", run_id), dir_flags, start_fd=home_fd, mount=mount)
+        ok, home_fd = _close_fd(home_fd), None
+        if not ok or wt_fd is None:
+            return None
+        run_bytes, ok, run_fd = tree_bytes(run_fd, mount, cancelled), _close_fd(run_fd), None
+        if not ok or run_bytes is None:
+            return None
+        wt_bytes, ok, wt_fd = tree_bytes(wt_fd, mount, cancelled), _close_fd(wt_fd), None
+        return (run_bytes, wt_bytes) if ok and wt_bytes is not None else None
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        for fd in (wt_fd, run_fd, home_fd):
+            if fd is not None:
+                _close_fd(fd)
