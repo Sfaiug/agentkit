@@ -38,12 +38,13 @@ class InFlightByRepo(Sandbox):
         self.stack.enter_context(patch.object(plan, "place", side_effect=lambda seat, project: (
             Path(project.replace("~", str(Path.home()))) if "/" in project else None)))
 
-    def add_run(self, name, seat, repo, files):
+    def add_run(self, name, seat, repo, files="", **state):
         directory = config.RUNS / name
         directory.mkdir(parents=True)
-        (directory / "task.md").write_text(TASK.format(files))
+        if files:
+            (directory / "task.md").write_text(TASK.format(files))
         run_record.save_state(directory, {"run_id": name, "launched_session": seat,
-                                          "repo": str(repo), "state": "queued"})
+                                          "repo": str(repo), "state": "queued", **state})
 
     def project(self, checkout):
         with patch.dict(os.environ, {"COLUMNS": "80"}), redirect_stdout(io.StringIO()) as out:
@@ -53,13 +54,45 @@ class InFlightByRepo(Sandbox):
     def line(self, what, checkout):
         return f"- [ ] {what} · check: `true` · {checkout} · written 2026-10-15 12:00\n"
 
+    def test_shows_a_flaky_test_repair_before_its_first_edit(self):
+        repair = {"command": "tests/a.py", "flaky": 123.5}
+        self.add_run("r1", "growth", self.acme, repair=repair)
+        self.add_run("r2", None, self.acme, repair=dict(repair, flaky=True))
+        self.assertEqual(self.project("acme"), [
+            "filed fix-api under acme", "in flight on acme, plan around it:",
+            "  growth", "    repairing flaky tests: tests/a.py",
+            "  run r2", "    repairing flaky tests: tests/a.py"])
+        for name in ("r1", "r2"):
+            directory = config.RUNS / name
+            run_record.save_state(directory, dict(run_record.read_state(directory), state="pass"))
+        self.assertEqual(self.project("acme"),
+                         ["filed fix-api under acme", "nothing else in flight on acme"])
+
+    def test_only_flaky_repairs_here_by_other_seats_name_tests(self):
+        repair = {"command": "tests/a.py", "flaky": 1}
+        self.add_run("own", "fix-api", self.acme, repair=repair)
+        self.add_run("away", "design", self.bramble, repair=repair)
+        self.add_run("smoke", "design", self.acme, repair=repair,
+                     task=str(config.TMP / "smoke-test" / "task.md"))
+        self.add_run("ordinary", "design", self.acme, "util.py",
+                     repair={"command": "python3 tests/a.py"})
+        for n, bad in enumerate(["broken", {"flaky": 1}, dict(repair, command=[]),
+                                 dict(repair, command=" "), dict(repair, command="a\nb"),
+                                 dict(repair, flaky="1"), dict(repair, flaky=10**400),
+                                 dict(repair, flaky=0), dict(repair, flaky=-1),
+                                 dict(repair, revert=True)]):
+            self.add_run(f"bad-{n}", "design", self.acme, repair=bad)
+        self.assertEqual(self.project("acme"), [
+            "filed fix-api under acme", "in flight on acme, plan around it:",
+            "  design", "    changing: util.py"])
+
     def test_a_seat_filed_elsewhere_with_a_run_here_is_listed(self):
         config.plan_path("growth").write_text(self.line("removed model loads", self.acme)
                                               + self.line("growth page", self.bramble))
         self.add_run("r1", "growth", self.acme, "config.py")
         self.assertEqual(orch.in_flight("fix-api", self.acme),
                          [("growth", [self.line("removed model loads", self.acme)[6:].strip()],
-                           {"config.py"})])
+                           {"config.py"}, set())])
 
     def test_finished_runs_stay_compact_until_they_return(self):
         self.stack.enter_context(patch.dict(parsed._KEPT, clear=True))
@@ -76,7 +109,7 @@ class InFlightByRepo(Sandbox):
         with patch.object(transitions, "tick_admission", return_value=False):
             self.assertEqual(orch.in_flight("fix-api", self.acme), [])
         with patch.object(transitions, "tick_admission", return_value=True):
-            self.assertEqual(orch.in_flight("fix-api", self.acme), [("growth", [], {"config.py"})])
+            self.assertEqual(orch.in_flight("fix-api", self.acme), [("growth", [], {"config.py"}, set())])
 
     def test_a_run_on_another_checkout_changes_nothing_here(self):
         self.add_run("r1", "design", self.bramble, "landing.py")
@@ -111,8 +144,8 @@ class InFlightByRepo(Sandbox):
         config.plan_path("run-r1").write_text(line)
         self.add_run("r1", None, self.acme, "app.py")
         self.assertEqual(orch.in_flight("fix-api", self.acme), [
-            ("run r1", [], {"app.py"}),
-            ("run-r1", [line[6:].strip()], set()),
+            ("run r1", [], {"app.py"}, set()),
+            ("run-r1", [line[6:].strip()], set(), set()),
         ])
 
 
