@@ -2524,51 +2524,66 @@ class SelectionEvidence(Selection):
             db.execute("UPDATE checks SET started_at=?, finished_at=? WHERE run_id=?", (when + 3, when + 4, key))
             db.execute("UPDATE runs SET suite_repository_id=? WHERE run_id=?", (project, key))
 
+    def _timed_pair_setup(self, extra=None, *, count=19, spike=False, current=None):
+        files = {"AGENTS.md": f"---\ntests: {SHARDED}\n---\n", "app.inc": "run\n", "lint.test": "scan root\n",
+                 "style.test": "check format\n", "alert.t": "alert\n", "whole_edit.py": "old\n"}
+        self._commit(files | (extra or {}), "seed pair")
+        heads = []
+        for i in range(count):
+            self._commit({"docs": f"rev-{i}\n"}, f"rev {i}")
+            heads.append(self.head())
+            groups = ([(f"{i:024x}:1/2", {"lint.test": 19}), (f"{i:024x}:2/2", {"style.test": 25})]
+                      if i % 2 else [(None, {"lint.test": 19, "style.test": 50 if spike and i == 0 else 25})])
+            self._record_pair_merge(f"m-{i}", heads[-1], NOW - 1000 + i * 10, groups=groups)
+        self.base = self.head()
+        self.times = {"whole_edit.py": 0.2, "lint.test": 20, "style.test": 26,
+                      "alert.t": 1, "limit.py": round_tests.LONGEST - 1}
+        self._commit({"app.inc": "changed\n", "whole_edit.py": "new\n"} | (current or {}), "current")
+        return self.head(), heads
+
     def test_timed_second_matches_batches_splits_defers_work_and_enforces_cutoffs(self):
         import subprocess
         from agentkit import suite_maintenance, verification_selection
 
-        self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n", "app.inc": "run\n", "lint.test": "scan root\n",
-                      "style.test": "check format\n", "alert.t": "alert\n", "whole_edit.py": "old\n"}, "seed pair")
-        heads = []
-        for i in range(20):
-            self._commit({"docs": f"rev-{i}\n"}, f"rev {i}")
-            heads.append(self.head())
-            groups = ([(f"{i:024x}:1/2", {"lint.test": 19}), (f"{i:024x}:2/2", {"style.test": 25})]
-                      if i % 2 else [(None, {"lint.test": 19, "style.test": 50 if i == 0 else 25})])
-            self._record_pair_merge(f"m-{i}", heads[-1], NOW - 1000 + i * 10, groups=groups)
-        self.base = self.head()
-        self.times = {"whole_edit.py": 0.2, "lint.test": 20, "style.test": 26, "alert.t": 1, "limit.py": round_tests.LONGEST - 1}
-        self._commit({"app.inc": "changed\n", "whole_edit.py": "new\n"}, "current")
-        head, path = self.head(), self.round_dir / f"selection-{self.head()}.json"
+        head, heads = self._timed_pair_setup(count=20, spike=True)
+        path = self.round_dir / f"selection-{head}.json"
+        ordinary = ["whole_edit.py", "limit.py", "alert.t", "lint.test"]
         self.enterContext(patch.object(history, "round_audit", return_value=({}, self._solo_history())))
         self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
-        # Split + single groups, older 20th spike ignored, batched local Git and deferred on retry/unwritable.
+        # Split + single groups, older 20th spike ignored, batched local Git, fresh evidence on retry/unwritable.
         with (patch.object(verification_selection, "timed_second", wraps=verification_selection.timed_second) as spy,
               patch.object(verification_history, "recorded", wraps=verification_history.recorded) as recorded,
-              patch.object(suite_maintenance, "_blobs", wraps=suite_maintenance._blobs) as blobs):
+              patch.object(suite_maintenance, "_blobs", wraps=suite_maintenance._blobs) as blobs,
+              patch.object(round_tests, "_path_matches", wraps=round_tests._path_matches) as report):
             chosen, saved = self._receipt(head)
-            self.assertEqual((list(chosen), chosen.fill), (["whole_edit.py", "limit.py", "alert.t", "lint.test"], {"alert.t"}))
+            self.assertEqual((list(chosen), chosen.fill), ([*ordinary, "style.test"], {"alert.t"}))
             self.assertEqual((saved["solo_matches"], saved["timed_second_matches"], "second_matches" in saved),
                              (["lint.test"], ["style.test"], False))
+            self.assertEqual(saved["tests"][-1],
+                             dict(name="style.test", reason="timed_second_failure", estimated_seconds=26))
             batched = [c for c in blobs.call_args_list if isinstance(c.args[2], list)]
             self.assertEqual((spy.call_count, recorded.call_count, len(batched), batched[0].args[3]),
                              (1, 1, 1, ["lint.test", "style.test"]))
-            self.assertEqual((self._receipt(head), spy.call_count), ((chosen, saved), 1))
-            _, refreshed = self._receipt(head, waiting_on={"fixed": True})
-            self.assertEqual((refreshed["timed_second_matches"], spy.call_count), (["style.test"], 2))
+            self.assertEqual((self._receipt(head), spy.call_count, report.call_count), ((chosen, saved), 2, 1))
+            got, refreshed = self._receipt(head, waiting_on={"fixed": True})
+            self.assertEqual((got, refreshed["timed_second_matches"], refreshed["tests"][-1], spy.call_count),
+                             (chosen, ["style.test"], saved["tests"][-1], 3))
+            self.assertEqual(refreshed["tests"][2]["reason"], "repair_batch_alert")
             path.unlink()
-            with (patch.object(verification_selection, "RECEIPT", 0),
+            with (patch.object(os, "link", side_effect=PermissionError),
                   patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
                   patch.object(land, "red_tests", return_value=("red.t::case",))):
-                self.assertEqual((round_tests.chosen(self.loop(head=head))[1], path.exists(), spy.call_count), (chosen, False, 2))
-        # Tight space or non-stop error drops only timed_second_matches; stops and diff-tree timeout propagate.
+                self.assertEqual((round_tests.chosen(self.loop(head=head))[1], path.exists(), spy.call_count),
+                                 (chosen, False, 4))
+        # Tight space drops only timed_second_matches; non-stop error costs at most this extra choice.
         without = {k: v for k, v in saved.items() if k != "timed_second_matches"}
-        for guard in (patch.object(verification_selection, "RECEIPT", len(json.dumps(saved, sort_keys=True, separators=(",", ":")).encode())),
-                      patch.object(verification_history, "recorded", side_effect=RuntimeError("boom"))):
-            path.unlink(missing_ok=True)
-            with guard:
-                self.assertEqual(self._receipt(head)[1], without)
+        path.unlink(missing_ok=True)
+        with patch.object(verification_selection, "RECEIPT",
+                          len(json.dumps(saved, sort_keys=True, separators=(",", ":")).encode())):
+            self.assertEqual(self._receipt(head), (chosen, without))
+        path.unlink(missing_ok=True)
+        with patch.object(verification_history, "recorded", side_effect=RuntimeError("boom")):
+            self.assertEqual(self._receipt(head), (ordinary, dict(without, tests=saved["tests"][:-1])))
         real_run = subprocess.run
         def slow_diff(args, *a, **kw):
             if args[:3] == ["git", "diff-tree", "--stdin"] and b":(top,literal)style.test" in args:
@@ -2582,7 +2597,14 @@ class SelectionEvidence(Selection):
             with guard:
                 self.assertRaises((record.StopRequested, gitcall.Stopped), self._receipt, head)
             self.assertFalse(path.exists())
-        offer = lambda: (path.unlink(missing_ok=True), self._receipt(head)[1].get("timed_second_matches", []))[1]
+
+        def offer(*, selected=True):
+            path.unlink(missing_ok=True)
+            got, data = self._receipt(head)
+            matched = data.get("timed_second_matches", [])
+            self.assertEqual(got, ordinary + (matched if selected else []))
+            return matched
+
         def drop(*keys):
             with closing(sqlite3.connect(history.path())) as db, db:
                 for table in ("runs", "checks", "reviews"):
@@ -2619,13 +2641,152 @@ class SelectionEvidence(Selection):
                 ("same-head-tree", head, None, []), ("absent-commit", "f" * 40, None, [])):
             drop("m-1", "cap-hit", "probe")
             self._record_pair_merge("probe", extra_head, NOW - 20, groups=groups)
-            self.assertEqual(offer(), want, label)
+            # HEAD has moved past `head`, so timed_second_matches still observes without activating.
+            self.assertEqual(offer(selected=False), want, label)
+        self.git(self.wt, "reset", "--hard", "-q", head)
         with patch.object(verification_selection, "timed_second") as spy:
             self.times["style.test"] = 25
-            self.assertEqual(offer(), [])
+            path.unlink(missing_ok=True)
+            got, data = self._receipt(head)
+            self.assertEqual((got, data["second_matches"], data["tests"][-1]["reason"]),
+                             ([*ordinary, "style.test"], ["style.test"], "second_failure"))
+            self.assertNotIn("timed_second_matches", data)
             self.times["style.test"] = 26
             path.unlink(missing_ok=True)
             self.assertNotIn("timed_second_matches", self._receipt(head, line=LINE)[1])
+            spy.assert_not_called()
+
+    def test_timed_second_failure_guards_overlaps_run_lists_and_retries(self):
+        from agentkit import delivery_latency, gate, host, roundloop, verification_selection
+
+        peer = "run('fetch', '--as', 'item')\n"
+        shell = ('set -eu\nwhile IFS= read -r n; do echo "$n" >> "$AK_RAN"; '
+                 'python3 -B "$n"; done < "$AK_ONLY"\n')
+        head, _ = self._timed_pair_setup({
+            "suite.sh": shell, "limit.py": "assert True\n", "alert.t": "assert True\n",
+            "tool.cfg": peer, "whole_edit.py": peer + "TITLE\n", "arg.test": peer,
+            "lint.test": "assert open('app.inc').read().strip()\n",
+            "style.test": "assert open('app.inc').read().strip() == 'changed'\n",
+            "use.t": "whole_edit TITLE\n",
+        }, current={"whole_edit.py": "assert True\n"})
+        path = self.round_dir / f"selection-{head}.json"
+        ordinary = ["whole_edit.py", "limit.py", "alert.t", "lint.test"]
+        rows = self._solo_history()
+        cap = min(delivery_latency.TARGETS)
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        self.enterContext(patch.object(history, "round_audit", return_value=({}, rows)))
+        # Price backstop (inclusive at smallest delivery target) and non-pending review guards.
+        self.times["style.test"] = cap
+        got, saved = self._receipt(head)
+        self.assertEqual((got, saved["tests"][-1]),
+                         ([*ordinary, "style.test"], dict(name="style.test", reason="timed_second_failure",
+                                                          estimated_seconds=cap)))
+        with patch.object(verification_selection, "timed_second", wraps=verification_selection.timed_second) as spy:
+            self.times["style.test"] = cap + 0.001
+            self.assertEqual(self._receipt(head), (ordinary, saved))
+            spy.assert_not_called()
+            path.unlink()
+            got, over = self._receipt(head)
+            self.assertEqual((got, over["timed_second_matches"], spy.call_count), (ordinary, ["style.test"], 1))
+        self.times["style.test"] = 26
+        path.unlink()
+        with (patch.object(verification_selection, "timed_second") as spy,
+              patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+              patch.object(land, "red_tests", return_value=())):
+            for lp in (self.loop(head=head, pending=False), self.loop(head=head, pending_rnd=2),
+                       self.loop(head=head, run_id=None)):
+                self.assertEqual(round_tests.chosen(lp), (SHARDED, ordinary[:-1]))
+            spy.assert_not_called()
+        # Dirty versions, symlinks, moved HEAD, missing blobs, and stop from HEAD check.
+        got, saved = self._receipt(head)
+        self.assertEqual(got, [*ordinary, "style.test"])
+        for file, orig in (("style.test", (self.wt / "style.test").read_text()),
+                           ("lint.test", (self.wt / "lint.test").read_text())):
+            (self.wt / file).write_text("dirty\n")
+            self.assertEqual(self._receipt(head), (ordinary, saved))
+            (self.wt / file).write_text(orig)
+            self.assertEqual(self._receipt(head), ([*ordinary, "style.test"], saved))
+        (self.wt / "style.test").unlink()
+        (self.wt / "style.test").symlink_to("lint.test")
+        self.assertEqual(self._receipt(head), (ordinary, saved))
+        (self.wt / "style.test").unlink()
+        self.git(self.wt, "checkout", "--", "style.test")
+        with patch.object(verification_selection, "timed_second", return_value=["style.test"]):
+            self.assertEqual(self._receipt(head), (ordinary, saved))
+        real_git = gitcall.git
+        def stop_head(cwd, *args, **kw):
+            if args[:3] == ("show-ref", "--verify", "--hash") and args[3:] == ("HEAD",):
+                raise gitcall.Stopped("stop")
+            return real_git(cwd, *args, **kw)
+        with patch.object(gitcall, "git", side_effect=stop_head):
+            self.assertRaises(gitcall.Stopped, self._receipt, head)
+        # Ordinary runner-up protections: red, excused, selected alias, tie, overlap, shared path, group.
+        (self.wt / "c#").mkdir()
+        (self.wt / "c#/alias.test").symlink_to("../style.test")
+        for case in ("style.test::bad", "c#/alias.test#blk"):
+            with (patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+                  patch.object(land, "red_tests", return_value=(case,))):
+                self.assertEqual(round_tests.chosen(self.loop(head=head))[1], ordinary)
+            self.assertEqual(self._receipt(head, waiting_on={"fix": {"excused": [case]}})[0], ordinary)
+        for alias in ("./style.test::case", "c#/alias.test"):
+            self.times["limit.py"], self.times[alias] = round_tests.LONGEST - 2, 1
+            self.assertEqual(self._receipt(head)[0][-1], "lint.test")
+            del self.times[alias]
+            self.times["limit.py"] = round_tests.LONGEST - 1
+        (self.wt / "c#/alias.test").unlink()
+        (self.wt / "c#").rmdir()
+        with patch.dict(self.times, {"arg.test": 5}):
+            for bad_rows in (
+                    self._solo_history((("lint.test", 4), ("style.test", 2), ("arg.test", 2))),
+                    rows[:5] + [("r1", "style.test::c5", frozenset({"f5"}), 1), *rows[6:]],
+                    rows[:4] + [("r4", "style.test", frozenset({"a", "app.inc"}), 1),
+                                ("r5", "style.test", frozenset({"b", "app.inc"}), 1), *rows[6:]],
+                    rows[:5] + [("r5", "style.test", frozenset({"f5"}), 2), *rows[6:]]):
+                with patch.object(history, "round_audit", return_value=({}, bad_rows)):
+                    self.assertEqual(self._receipt(head)[0], ordinary)
+        # Real run list executes style.test and fails when omitted from $AK_RAN.
+        lp = self.loop(head=head)
+        lp.run_dir, lp.artifacts, lp.log = lp.round_dir.parent, set(), None
+        lp.done_when_limit, lp.turn_limit = 60, 30
+        named = (SHARDED, got)
+        with (patch.object(host, "cpu_count", return_value=2),
+              patch.object(gate, "_piece_fits", return_value=True)):
+            ok, log = roundloop.chosen_tests(lp, named, head)
+            self.assertTrue(ok, log)
+            (self.wt / "suite.sh").write_text('sed "/style.test/d" "$AK_ONLY" > "$AK_RAN"\n')
+            self.assertFalse(roundloop.chosen_tests(lp, named, head)[0])
+        # Argument reader order and deduplication: distinct reader precedes style.test; same file is not duplicated.
+        self._commit({"tool.cfg": peer.replace("fetch", "list"),
+                      "whole_edit.py": peer + "assert action in ['fetch', 'list']\n"}, "arg change")
+        arg_head = self.head()
+        self.times["arg.test"] = 1
+        got, data = self._receipt(arg_head)
+        self.assertEqual(got, [*ordinary, "arg.test", "style.test"])
+        self.assertEqual([item["reason"] for item in data["tests"][-3:]],
+                         ["solo_failure", "argument_reader", "timed_second_failure"])
+        self.assertEqual((data["argument_matches"], data["timed_second_matches"]), (["arg.test"], ["style.test"]))
+        # When argument_reader itself picks style.test, timed_second does not duplicate it (nor re-query on retry).
+        del self.times["arg.test"]
+        self._commit({"style.test": peer, "tool.cfg": peer, "whole_edit.py": peer + "TITLE\n"}, "style reads old arg")
+        for i in range(19):
+            self._commit({"docs": f"arg-{i}\n"}, f"arg rev {i}")
+            self._record_pair_merge(f"a-{i}", self.head(), NOW - 500 + i * 10)
+        self.base = self.head()
+        self._commit({"tool.cfg": peer.replace("fetch", "list"),
+                      "whole_edit.py": peer + "assert action in ['fetch', 'list']\n"}, "arg dup")
+        dup_head = self.head()
+        with patch.object(verification_selection, "timed_second", wraps=verification_selection.timed_second) as spy:
+            got, data = self._receipt(dup_head)
+            self.assertEqual(got, [*ordinary, "style.test"])
+            self.assertEqual(data["tests"][-1]["reason"], "argument_reader")
+            self.assertEqual((data["argument_matches"], data["timed_second_matches"], spy.call_count),
+                             (["style.test"], ["style.test"], 1))
+            self.assertEqual((self._receipt(dup_head), spy.call_count), ((got, data), 1))
+        # Earlier sharded signal (removed_reference) preempts solo_failure and timed_second_failure.
+        self.times.update({"limit.py": round_tests.LONGEST, "use.t": 0.2})
+        with patch.object(verification_selection, "timed_second") as spy:
+            got, _ = self._receipt(dup_head)
+            self.assertEqual(got, ["whole_edit.py", "limit.py", "use.t", "style.test"])
             spy.assert_not_called()
 
     def _trial(self):
