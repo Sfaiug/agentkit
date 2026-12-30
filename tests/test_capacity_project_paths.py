@@ -1,6 +1,7 @@
 """A project view names the files another branch actually changes from its fork."""
 
 from functools import partial
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -76,11 +77,11 @@ class ProjectPaths(unittest.TestCase):
         self.home = home = self.enterContext(Home())
         Seat(home, "fix-api", cwd=home.path, alive=False)
 
-    def project(self, repo, tree, base):
+    def project(self, repo, tree, base, *, env=None, cwd=None):
         self.home.write(".agentkit/runs/build/run.json", {
             "state": "running", "launched_session": "builder", "repo": str(repo),
             "worktree": str(tree), "base_sha": base})
-        done = self.home.ak("orch", "project", "fix-api", repo.name)
+        done = self.home.ak("orch", "project", "fix-api", repo.name, env=env, cwd=cwd)
         self.assertEqual(done.code, 0, done.err)
         return [line for line in done.out.splitlines() if line.startswith("    changing:")]
 
@@ -225,6 +226,121 @@ class ProjectPaths(unittest.TestCase):
             self.assertEqual(orch.changed_files(state, self.home.path), [])
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1], 9.0)
+
+    def test_in_flight_changes_belong_to_the_run_with_another_checkout_in_the_environment(self):
+        past = 1_600_000_000
+        repo = Rig(self.home, "acme", files={
+            "committed.txt": "committed-v0\n", "edit.txt": "v0\n", "keep.txt": "v0\n",
+            "other.txt": "v0\n", ".gitattributes": "keep.txt filter=check\n"})
+        fork = repo.head()
+        work = self.home.path / ".agentkit/wt/build"
+        sibling = self.home.path / ".agentkit/wt/sibling"
+        repo.git("worktree", "add", "-q", "-b", "worker", str(work), fork)
+        repo.git("worktree", "add", "-q", "-b", "sibling", str(sibling), fork)
+        (work / "committed.txt").write_text("v1\n")
+        repo.git("-C", str(work), "commit", "-qam", "work")
+
+        def settle(tree):
+            for name in filter(None, repo.git("-C", str(tree), "ls-files", "-z").split("\0")):
+                os.utime(tree / name, (past, past))
+            repo.git("-C", str(tree), "update-index", "-q", "--refresh")
+
+        def index_state(tree):
+            gitdir = Path(repo.git("-C", str(tree), "rev-parse", "--absolute-git-dir"))
+            return {p.name: (p.stat().st_ino, p.read_bytes(), p.stat().st_mtime_ns)
+                    for p in gitdir.iterdir() if p.name.startswith("index")}
+
+        settle(work)
+        settle(sibling)
+        (work / "stage.txt").write_text("v1\n")
+        repo.git("-C", str(work), "add", "stage.txt")
+        (work / "edit.txt").write_text("v1\n")
+        os.utime(work / "keep.txt", (past + 60, past + 60))
+        (sibling / "other.txt").write_text("sibling\n")
+        os.utime(sibling / "keep.txt", (past + 60, past + 60))
+
+        sib_gitdir = Path(repo.git("-C", str(sibling), "rev-parse", "--absolute-git-dir"))
+        sibling_env = {
+            "GIT_DIR": str(sib_gitdir),
+            "GIT_INDEX_FILE": str(sib_gitdir / "index"),
+            "GIT_WORK_TREE": str(sibling),
+        }
+        local_env = {
+            **sibling_env,
+            "GIT_COMMON_DIR": str(sib_gitdir),
+            "GIT_IMPLICIT_WORK_TREE": "1",
+            "GIT_PREFIX": "sub/",
+            "GIT_OBJECT_DIRECTORY": str(self.home.path / "empty-objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(self.home.path / "empty-objects"),
+            "GIT_CONFIG": str(self.home.path / "missing-config"),
+            "GIT_GRAFT_FILE": str(sibling / "missing-graft"),
+            "GIT_SHALLOW_FILE": str(sibling / "missing-shallow"),
+            "GIT_QUARANTINE_PATH": str(self.home.path / "empty-objects"),
+        }
+        expected = ["    changing: committed.txt, edit.txt, stage.txt"]
+        before = (index_state(work), index_state(sibling))
+        missing = self.home.path / "missing-index"
+
+        cases = [
+            ("sibling checkout", sibling_env),
+            ("all repo-local selectors", local_env),
+            ("work tree alone", {"GIT_WORK_TREE": str(sibling)}),
+            ("wrong index", {"GIT_INDEX_FILE": str(sib_gitdir / "index")}),
+            ("missing index", {"GIT_INDEX_FILE": str(missing)}),
+        ]
+        for label, env in cases:
+            with self.subTest(label):
+                self.assertEqual(self.project(repo.path, work, fork, env=env, cwd=sibling),
+                                 expected)
+                self.assertEqual((index_state(work), index_state(sibling)), before)
+        self.assertFalse(missing.exists())
+
+        with self.subTest("caller env intact"), \
+                patch.dict(os.environ, {**self.home.env, **local_env}, clear=True):
+            saved = dict(os.environ)
+            self.assertEqual(
+                sorted(orch.changed_files({"worktree": str(work), "base_sha": fork},
+                                          self.home.path)),
+                ["committed.txt", "edit.txt", "stage.txt"])
+            self.assertEqual(dict(os.environ), saved)
+            self.assertEqual((index_state(work), index_state(sibling)), before)
+
+        with self.subTest("caller controls and clean filter"):
+            repo.git("replace", fork, repo.git("-C", str(work), "rev-parse", "HEAD"))
+            self.assertEqual(
+                self.project(repo.path, work, fork, env=local_env, cwd=sibling),
+                ["    changing: edit.txt, stage.txt"])
+            self.assertEqual(
+                self.project(repo.path, work, fork,
+                             env={**local_env, "GIT_NO_REPLACE_OBJECTS": "1"}, cwd=sibling),
+                expected)
+            repo.git("replace", "-d", fork)
+            self.assertEqual((index_state(work), index_state(sibling)), before)
+
+            # An ordinary checkout lets a clean filter run Git in another directory
+            # only when changed_files clears selectors rather than exporting new pins.
+            (repo.path / "keep.txt").write_text("SMUDGED:v0\n")
+            self.home.fake(
+                "clean-check",
+                "#!/bin/sh\n"
+                'test -z "${GIT_DIR-}${GIT_WORK_TREE-}${GIT_INDEX_FILE-}" || exit 1\n'
+                'test "${CUSTOM_KEEP-}" = "yes" || exit 1\n'
+                f'test "$(git -C {shlex.quote(str(sibling))} rev-parse --show-toplevel)" '
+                f'= {shlex.quote(str(sibling.resolve()))} || exit 1\n'
+                "exec sed 's/^SMUDGED://'\n",
+            )
+            controls = {
+                **local_env,
+                "CUSTOM_KEEP": "yes",
+                "GIT_CONFIG_COUNT": "2",
+                "GIT_CONFIG_KEY_0": "filter.check.clean",
+                "GIT_CONFIG_VALUE_0": "clean-check",
+                "GIT_CONFIG_KEY_1": "filter.check.required",
+                "GIT_CONFIG_VALUE_1": "true",
+            }
+            self.assertEqual(self.project(repo.path, repo.path, fork, env=controls, cwd=sibling),
+                             [])
+            self.assertEqual((index_state(work), index_state(sibling)), before)
 
 
 if __name__ == "__main__":
