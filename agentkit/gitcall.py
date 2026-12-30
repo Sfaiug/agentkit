@@ -25,10 +25,11 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote
 
 from . import config, guard, host, record as run_record, retention, sentences, task as taskfile, worker
@@ -110,10 +111,10 @@ def tool_env():
     return integration_env(env)
 
 
-def _call_env(env):
+def call_env(env=None):
     defaults = tool_env()
     check_integration(defaults)
-    if env and (current := integration.get()) and env.get("GIT_DIR") == str(current[0] / ".git"):
+    if env and (current := integration.get()) and env.get("GIT_DIR") == str(current.wt / ".git"):
         # Even our own pins (e.g. commit_leftovers) would redirect Git inside hooks.
         env = {k: v for k, v in env.items() if k not in (
             "GIT_DIR", "GIT_WORK_TREE", "GIT_NO_REPLACE_OBJECTS", "GIT_ALTERNATE_OBJECT_DIRECTORIES")}
@@ -217,11 +218,14 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, 
     text = {} if decode else {"encoding": "utf-8", "errors": "replace"}
     for attempt in range(2):
         try:
-            call = _call_env(env)
-            proc = run_capped(cmd, timeout=timeout, cwd=None if cwd is None else str(cwd),
-                              stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
-                              data=data, **text,
-                              env=merge_config(cmd[:start], cwd, call, timeout) if merges else call)
+            call = call_env(env)
+            if merges:
+                checkout = integration.get()
+                call = merge_config(cmd[:start], cwd, call, timeout)
+            with _merging(cmd[:start], args, call, checkout) if merges else nullcontext():
+                proc = run_capped(cmd, timeout=timeout, cwd=None if cwd is None else str(cwd),
+                                  stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+                                  data=data, env=call, **text)
             break
         except subprocess.TimeoutExpired:
             if attempt or not retry:
@@ -1784,6 +1788,7 @@ def sweep_sandboxes(wt, log):
         return
     removed = []
     for name in names:
+        check_integration()
         try:
             path = Path(wt) / name
             if path.is_dir() and not path.is_symlink():
@@ -2010,7 +2015,7 @@ def rules_bytes(repo, rev, env=None):
     try:
         read = subprocess.run(["git", "-C", str(repo), "cat-file", "--filters", f"{rev}:AGENTS.md"],
                               capture_output=True, stdin=subprocess.DEVNULL, timeout=local_cap(),
-                              env=_call_env(env))
+                              env=call_env(env))
     except subprocess.TimeoutExpired as exc:
         raise Stopped(f"git cat-file --filters {rev}:AGENTS.md was killed after {exc.timeout:g}s "
                       f"in {repo}") from exc
@@ -2182,7 +2187,7 @@ def git_bytes(repo, *args, env=None):
 
 
 def _git_stdout(repo, *args, env=None):
-    return _read_git(repo, args, _call_env(env))
+    return _read_git(repo, args, call_env(env))
 
 
 def _read_git(repo, args, env):
@@ -2320,7 +2325,35 @@ def _registration(repo):
     return layout, backlink, settings
 
 
-def _integration_identity(wt):
+class _Integration(NamedTuple):
+    wt: Path
+    identity: tuple
+    writing: bool
+    branch: bytes = b""
+    expected: tuple = ()
+    stop: tuple = ()
+    starting: tuple = ()
+
+
+def _operation(own):
+    stops = [(how, own / name) for how, names in STOPS.items() for name in names
+             if os.path.lexists(own / name)]
+    if not stops:
+        return ()
+    if len(stops) != 1:
+        raise ValueError("multiple Git operations in progress")
+    how, path = stops[0]
+    if how == "merge":
+        marker = _metadata_input(path)
+        return how, marker[2].strip(), marker
+    if how != "rebase":
+        raise ValueError(f"{how} in progress")
+    # head-name lasts through later conflicts, but a second rebase replaces it.
+    branch, onto, original = (_metadata_input(path / name) for name in ("head-name", "onto", "orig-head"))
+    return how, onto[2].strip(), branch, original
+
+
+def _integration_identity(wt, writing):
     try:
         (root, own, common, ids, (dot, head, shared)), backlink, settings = _registration(wt)
         if (b"[",) in settings:
@@ -2328,46 +2361,92 @@ def _integration_identity(wt):
         shallow = None
         if os.path.lexists(common / "shallow"):
             shallow = _metadata_input(common / "shallow")
+        stop = _operation(own) if writing else ()
     except (OSError, ValueError) as exc:
         raise config.Error(f"cannot verify the Git checkout at {wt}: {exc}") from exc
     # GIT_NO_REPLACE_OBJECTS does not disable legacy grafts.
     if os.path.lexists(common / "info/grafts"):
-        raise config.Error(f"cannot run the final check with Git grafts in {common}")
+        raise config.Error(f"cannot integrate with Git grafts in {common}")
     # Directory timestamps change as we work. HEAD and settings must be stable during discovery.
     dirs = tuple(key[:3] if isinstance(key, tuple) else key for key in ids)
-    return (root, own, common, dirs, dot, shared, backlink, shallow), head, settings
+    return (root, own, common, dirs, dot, shared, backlink, shallow), head, settings, stop
 
 
-def check_integration(env=None, *, hold_head=None):
-    """Check the registration before Git or a worker starts. Only a repair may move HEAD."""
+def check_integration(env=None, *, hold_head=None, finished=False):
+    """Check the checkout and any stopped operation before Git or a worker starts."""
     if not (current := integration.get()):
         return
-    wt, identity, expected = current
+    wt, identity, writing = current.wt, current.identity, current.writing
     root, own, common, *_ = identity
-    layout, head, settings = _integration_identity(wt)
+    before = _integration_identity(wt, writing)
+    layout, head, _, stop = before
+    changed = f"Git checkout changed during integration at {wt}"
     if layout != identity:
-        raise config.Error(f"Git checkout changed during the final check at {wt}")
+        raise config.Error(changed)
     env = env or tool_env()
     args = ("rev-parse", "--path-format=absolute", "--absolute-git-dir", "--show-toplevel",
-            "--git-common-dir", "--verify", "HEAD")
+            "--git-common-dir", "HEAD", "--symbolic-full-name", "HEAD")
     # A symlink in core.worktree can move without any change to the configuration file.
     found = _read_git(wt, args, env)
-    if (found.rsplit(b"\n", 2)[0] != os.fsencode(f"{own}\n{root}\n{common}")
-            or found != _read_git(wt, args, env)):
+    paths, oid, branch, _ = found.rsplit(b"\n", 3)
+    if paths != os.fsencode(f"{own}\n{root}\n{common}") or found != _read_git(wt, args, env):
         raise config.Error(f"Git found a different checkout at {wt}, check core.worktree")
-    if ((layout, head, settings) != _integration_identity(wt)
-            or (expected and (head, found) != expected)):
-        raise config.Error(f"Git checkout changed during the final check at {wt}")
+    # A copied gitfile adopts the caller's cwd. Separate storage must name its own root.
+    if writing and own == common and own != root / ".git":
+        if _read_git(own, ("rev-parse", "--show-toplevel"), env) != os.fsencode(root) + b"\n":
+            raise config.Error(f"{own} is not registered to {wt}")
+    if stop and stop[0] == "rebase":
+        if branch != b"HEAD":
+            raise config.Error(changed)
+        _, _, name, original = stop
+        ref, old = name[2].strip(), original[2].strip()
+        if current.starting and old != current.starting[2]:
+            raise config.Error(changed)
+        if ref != b"detached HEAD":
+            branch = ref
+            # Abort would reset this branch even if it moved while HEAD was detached.
+            args = ("rev-parse", os.fsdecode(ref), "--symbolic-full-name", os.fsdecode(ref))
+            if _read_git(wt, args, env) != old + b"\n" + ref + b"\n":
+                raise config.Error(changed)
+    if stop != current.stop and not (finished and not stop) and not (stop and stop[:2] == current.starting[:2]):
+        raise config.Error(f"unexpected or changed Git operation at {wt}")
+    if (before != _integration_identity(wt, writing)
+            or (current.branch and branch != current.branch)
+            or (current.expected and (head, found) != current.expected)):
+        raise config.Error(changed)
     if hold_head is not None:
-        integration.set((wt, identity, (head, found) if hold_head else None))
+        integration.set(current._replace(branch=branch if writing else b"", stop=stop,
+                                         expected=(head, found) if hold_head else ()))
+    return oid
 
 
 @contextmanager
-def integration_checkout(wt):
+def _merging(git, args, env, current):
+    # Attributes lookup can itself run Git. Hold the old HEAD right up to launch.
+    if integration.get() != current:
+        raise config.Error("Git checkout changed during attributes lookup")
+    if (not current or not current.writing or args[0] == "merge-tree"
+            or git[:2] != ["git", "-C"] or Path(git[2]).absolute() != current.wt):
+        check_integration()
+        yield
+        return
+    oid = check_integration(env, hold_head=False)
+    if not current.stop and not args[-1].startswith("-"):
+        integration.set(integration.get()._replace(starting=(args[0], os.fsencode(args[-1]), oid)))
+    try:
+        yield
+    finally:
+        # Even a timeout can leave a real conflict. Pin it before recovery can run.
+        check_integration(hold_head=True, finished=True)
+        integration.set(integration.get()._replace(starting=()))
+
+
+@contextmanager
+def integration_checkout(wt, *, writing=False):
     """Require Git discovery to keep finding this registration, including in child commands."""
     wt = Path(wt).absolute()
-    identity = _integration_identity(wt)[0]
-    token = integration.set((wt, identity, None))
+    identity = _integration_identity(wt, writing)[0]
+    token = integration.set(_Integration(wt, identity, writing))
     try:
         check_integration(hold_head=True)
         _refuse_enclosing(wt, identity[1], {})
