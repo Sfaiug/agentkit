@@ -1598,6 +1598,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
     def mine(state):
         return state.get("state") == "running" and state.get("pid") == os.getpid()
 
+    ordinary_launch = between is not None and validate is None
     live_retry = between is None and validate is not None
 
     def redress(state):
@@ -1713,7 +1714,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             if admitted:
                 run_record.save_state(run_dir, state)
                 break
-            if between is None or validate is not None:
+            if not (ordinary_launch or live_retry and refusal == "cpu"):
                 bound = None
             # Admission clears the kind, so the receipt below reads this copy.
             wait_kind = state.get("slot_wait_kind") or (None if wait_kind == "paused" else wait_kind)
