@@ -740,7 +740,7 @@ def stale_worktree(wt, now, paths, left, *, automatic=False, kept=None):
     directory = config.RUNS / wt.name
     if record.writing(directory) or retention.busy(directory, paths):
         return None
-    if not retention.present(directory / "run.json"):
+    if _present_state(directory / "run.json") is False:
         empty = orphan_empty(wt) if automatic else False
         if empty is None:
             reason = "unrecognized"
@@ -834,7 +834,7 @@ def holds_work(wt, dirs, *, automatic):
         return True
     private = Path(os.fsdecode(private.removesuffix(b"\n")))
     lock = None
-    if os.path.lexists(private / "locked"):
+    if _present_state(private / "locked") is not False:
         try:
             lock = retention.read_bytes(private / "locked").rstrip(b"\n")
         except OSError:
@@ -1016,7 +1016,9 @@ def _present_state(path):
             os.lstat(path)
             return True
         except FileNotFoundError:
-            return False
+            # A single miss could discard the entire ledger or retire a live entry.
+            if attempt:
+                return False
         except PermissionError:
             return None
         except (OSError, ValueError):
@@ -1078,9 +1080,9 @@ def _report_leftover(tree, report):
 def remove_orphan(tree, report, known, *, automatic, run_dir):
     # Once removal takes .git, a later manual pass sees a plain folder. Reserve
     # its protection under the collector's lock before even the final Git checks.
-    git = _git_present(tree)
+    had_git = _git_present(tree)
     try:
-        if git is None or (git and not _write_leftovers(known, tree)):
+        if had_git is None or (had_git and not _write_leftovers(known, tree)):
             worktrees.refuse(tree, run_dir)
             return False
     except OSError:
@@ -1088,13 +1090,14 @@ def remove_orphan(tree, report, known, *, automatic, run_dir):
         raise
 
     def protect(tree, dirs):
-        return git != (dirs is not None) or holds_work(tree, dirs, automatic=automatic)
+        return had_git != (dirs is not None) or holds_work(tree, dirs, automatic=automatic)
 
     cleared = clear_tree(tree, report, protect=protect, run_dir=run_dir)
-    if not git:
+    if not had_git:
         return cleared and left_behind(tree, report, run_dir=run_dir, cleared=True, known=known) is False
 
     gone = _present_state(tree) is False
+    keep = False
     if cleared and not gone:
         if not clearable(tree):
             worktrees.refuse(tree, run_dir)
@@ -1104,12 +1107,16 @@ def remove_orphan(tree, report, known, *, automatic, run_dir):
         busy = retention.busy(tree, retention.process_paths())
         if busy:
             worktrees.refuse(tree, run_dir)
-        # An intact checkout can retry once idle. Neither an inaccessible
-        # directory nor a .git lost during the activity scan proves it intact.
-        if (stuck and not busy) or lost_git or _git_present(tree) is not True:
-            _report_leftover(tree, report)
-            return False
-    _write_leftovers(known)
+        keep = lost_git or (stuck and not busy)
+    # An intact checkout can retry once idle. Check again in case .git
+    # vanished during the activity scan, even if a writer vetoed removal.
+    if keep or (not gone and _git_present(tree) is not True):
+        _report_leftover(tree, report)
+        return False
+    try:
+        _write_leftovers(known)
+    except OSError as exc:
+        report(f"gc: could not clear the leftover record for {tree}: {exc}")
     return cleared and gone
 
 

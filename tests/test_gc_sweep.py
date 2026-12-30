@@ -1923,7 +1923,8 @@ class GcSweep(Sandbox):
         remove, read_bytes, lstat, path_lstat = retention.remove, retention.read_bytes, os.lstat, Path.lstat
 
         # Errors reserving protection or inspecting the remains preserve both drafts.
-        for failure in ("read", "chmod-open", "chmod-closed", "lstat", "git-lstat", "safe-lstat", "inaccessible"):
+        for failure in ("read", "chmod-open", "chmod-closed", "lstat", "git-lstat", "safe-lstat",
+                        "inaccessible"):
             with self.subTest(failure=failure):
                 previous = config.WT / f"previous-{failure}"
                 self.locked_tree(previous)
@@ -2105,6 +2106,25 @@ class GcSweep(Sandbox):
             self.assertNotIn(str(draft_wt), preview)
         self.assertEqual(ledger.read_bytes(), before)
         self.assertEqual(set(gc.leftovers()), {str(kept), str(draft_wt)})
+
+        # A missed lookup at the final check must not replace the ledger with an empty one.
+        for module, name in ((os, "lstat"), (retention, "read_bytes")):
+            lookup = getattr(module, name)
+            missed = []
+
+            def missing_once(path, *args, **kw):
+                if path == ledger and not missed:
+                    missed.append(path)
+                    raise FileNotFoundError(errno.ENOENT, "temporary lookup failure")
+                return lookup(path, *args, **kw)
+
+            idle = self.aged(self.seat(self.repo, f"idle-{name}"), 2 * DAY)
+            plan = [item for item in gc.gc_plan() if item["path"] == str(idle)]
+            with (patch.object(gc, "gc_candidates", return_value=plan),
+                  patch.object(module, name, missing_once)):
+                self.assertEqual(gc.gc(lambda _: None), [str(idle)])
+            self.assertEqual(missed, [ledger])
+            self.assertEqual(ledger.read_bytes(), before)
 
     def test_orphan_worktree_stays_if_writer_starts_during_final_git_queries(self):
         self.stack.enter_context(patch.object(retention, "process_dirs",
