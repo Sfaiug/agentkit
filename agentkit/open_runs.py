@@ -108,6 +108,13 @@ def _valid_text(value):
     return isinstance(value, str) and bool(value.strip()) and "\0" not in value
 
 
+def _same_record(before, state):
+    # A fresh file can be parsed twice. Equal fields can still change type (1 == True),
+    # which matters for delivery flags and timestamps.
+    return before is state or (before == state and all(
+        type(before[key]) is type(value) for key, value in state.items()))
+
+
 def has_retry(state):
     return state.get("state") == "error" and record.finite_number(state.get("error_retry_at"))
 
@@ -188,10 +195,10 @@ class Reader:
             if state is None:
                 if self.found.pop(directory, None):
                     went.append(directory.name)
-            elif full or held is None or held[0] != state:
-                seen = state, attended(state, resolved)
-                if seen != held:
-                    self.found[directory], moved = seen, True
+            elif (changed := held is None or not _same_record(held[0], state)) or full:
+                show = attended(state, resolved)
+                if changed or held[1] != show:
+                    self.found[directory], moved = (state, show), True
             active = _open(directory, state)
             if directory not in self.open and (active or self.found.get(directory) is not held):
                 reopened = True

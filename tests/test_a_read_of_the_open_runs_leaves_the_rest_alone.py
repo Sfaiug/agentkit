@@ -243,6 +243,28 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         with later():
             self.assertEqual(scan(), [])
 
+    def test_repaired_delivery_flags_reach_the_records_returned_by_both_reads(self):
+        turn = deliver.merge_lock_path("acme", "origin/main")
+        flags = ("merged", "on_target")
+        for flag in flags:
+            self.case(flag, **{flag: 1})
+            behind.owe(turn, None, flag)
+        incremental, full = open_runs.Reader(), open_runs.Reader()
+        for reader in (incremental, full):
+            reader.read(menu.attended, lambda *_: None)
+            self.assertEqual(reader.split[2], [])
+
+        for flag in flags:
+            self.case(flag, **{flag: True})
+        full.due = 0
+        for reader in (incremental, full):
+            shown = dict(reader.read(menu.attended, lambda *_: None))
+            self.assertEqual([d.name for d, _ in reader.split[2]], list(flags))
+            for directory, state in reader.split[2]:
+                self.assertIs(shown[directory], state)
+                self.assertIs(state[directory.name], True)
+                self.assertTrue(behind.for_run(directory.name, state))
+
     def test_only_a_matching_unproven_receipt_keeps_an_old_merge_open(self):
         turn = deliver.merge_lock_path("acme", "origin/main")
         release = deliver.merge_lock_path("acme", "origin/release")
