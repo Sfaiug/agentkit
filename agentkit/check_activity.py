@@ -1,4 +1,4 @@
-"""Show live landing commands on every parked run sharing their answer.
+"""Show live landing commands on every run sharing their answer.
 
 The check thread prepares the mappings outside history and the gate clock. Only the
 display needs each child's birth ticks. They suffice within a live mapping
@@ -13,7 +13,7 @@ import os
 from queue import SimpleQueue
 import time
 
-from . import activity, gitcall, history, host, record
+from . import activity, behind, gitcall, history, host, record
 
 on_child = ContextVar("on_child", default=None)
 
@@ -28,13 +28,18 @@ def _optional():
         pass
 
 
-def _attempt(state):
-    wait, review = state["waiting_on"], state.get("review") or {}
-    owner = ("run_id", "pid", "process_identity", "started_at", "finished_at", "interrupted_at")
+def _owner(state):
+    review = state.get("review") or {}
+    owner = ("run_id", "pid", "process_identity", "started_at", "finished_at")
     revision = ("head_sha", "tree_sha", "passed_head_sha", "reviewed_head_sha")
-    return {"line": wait["line"], "joined": wait["joined"],
-            **{key: state.get(key) for key in owner},
+    return {**{key: state.get(key) for key in owner},
             **{key: review.get(key) for key in revision}}
+
+
+def _attempt(state):
+    wait = state["waiting_on"]
+    return {"line": wait["line"], "joined": wait["joined"],
+            "interrupted_at": state.get("interrupted_at"), **_owner(state)}
 
 
 class _Children:
@@ -100,18 +105,53 @@ def _close(report):
     report.close()
 
 
+def _delivery(state, line, commit, at):
+    return {**_owner(state), "line": line, "commit": commit, "at": at,
+            "delivery_sha": state.get("delivery_sha"), "merge_sha": state.get("merge_sha")}
+
+
+def _same_delivery(saved, state, entry):
+    if not isinstance(saved, dict):
+        return False
+    current = _delivery(state, *entry)
+    # The receipt precedes the merged record, the worker's ending and the health follower's SHA.
+    if saved.get("delivery_sha") is None and current["delivery_sha"] == current["head_sha"]:
+        current["delivery_sha"] = None
+    if saved.get("finished_at") is None and record.finite_number(current["finished_at"]):
+        current["finished_at"] = None
+    if saved.get("merge_sha") is None and isinstance(current["merge_sha"], str):
+        current["merge_sha"] = None
+    return saved == current and all(type(saved[k]) is type(v) for k, v in current.items())
+
+
+def prepare_behind(runs, left, *, isolating=False):
+    # Use the same snapshots for the check and its investigation, even after a resume.
+    owed = {}
+    with _optional():
+        owed.update((merge["run"], merge) for merge in left)
+
+    def delivery(state):
+        line = state["waiting_on"]["line"]
+        if (merge := owed.get(state["run_id"])) and behind.matches(state, line, merge["at"]):
+            return _delivery(state, line, merge["commit"], merge["at"])
+
+    return prepare(runs, isolating=isolating, kind="behind", identify=delivery)
+
+
 @contextmanager
-def prepare(members, *, isolating=False):
+def prepare(members, *, isolating=False, kind="landing", identify=_attempt):
     opened = token = children = None
     try:
         with _optional():
             opened, reports = ExitStack(), []
             for directory, state in members:
                 with _optional():
+                    if not (attempt := identify(state)):
+                        continue
                     report = ExitStack()
                     opened.callback(_close, report)
-                    progress = activity.progress(directory, "landing", clear_on_error=False,
-                                                 attempt=_attempt(state), isolating=isolating)
+                    progress = activity.progress(directory, kind, clear_on_error=False,
+                                                 attempt=attempt, isolating=isolating)
                     reports.append(report.enter_context(progress))
             children = opened.enter_context(_Children().reporting(reports)) if reports else None
         with _optional():
@@ -132,21 +172,35 @@ def _reports(directory):
         previous = current
 
 
+def running_behind(directory, state, entries):
+    return _running(directory, "behind", lambda saved: any(
+        _same_delivery(saved, state, entry) for entry in entries))
+
+
 @_optional()
 def running(directory, state):
     """The current command's reason and start, if this attempt is still parked."""
     if ("land" in state["waiting_on"] or state.get("merged")
             or (state.get("review") or {}).get("verdict") != "PASS"):
         return
+    return _running(directory, "landing", lambda saved:
+                    saved == _attempt(state) and not record.process_active(state))
+
+
+@_optional()
+def _running(directory, kind, matches):
     for work in _reports(directory):
         info = work.identity
-        if work.kind != "landing" or info.get("attempt") != _attempt(state):
+        if work.kind != kind or not matches(info.get("attempt")):
             continue
-        if record.process_active(state):
-            return
         # A lander already running at upgrade still reports a single local child.
         local = info.get("child"), info.get("birth"), None, work.started_at
-        for pid, birth, place, started in info.get("children", (local,)):
+        children = info.get("children", (local,) if kind == "landing" else ())
+        retries = info.get("retries")
+        for item in children if isinstance(children, (list, tuple)) else ():
+            if not isinstance(item, (list, tuple)) or len(item) != 4:
+                continue
+            pid, birth, place, started = item
             if (type(pid) is not int or pid <= 0 or type(birth) is not int
                     or place is not None and not isinstance(place, str)
                     or not record.finite_number(started) or started < 0):
@@ -155,6 +209,6 @@ def running(directory, state):
             earliest = 0 if "children" in info else birth
             if child and not child.exited and earliest <= child.start <= birth:
                 reason = "isolating a failure" if info.get("isolating") else "running tests"
-                if pid in info.get("retries", ()):
+                if isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries):
                     reason = "retrying tests"
                 return f"{reason} on {history.machine_name(place)}", started

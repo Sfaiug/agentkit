@@ -1416,15 +1416,17 @@ def _prove_tip(turn, held, log):
                 return
             identity = gitcall.commit_identity(scratch, env=_scratch_env(scratch))
             batch = [merge["run"] for merge in left], len(left)
-            with landing_history.check(directory, state, identity, "behind", batch,
-                                       shadow=(tree, tree, (suite,))) as attempt:
+            with check_activity.prepare_behind(runs, left), landing_history.check(
+                    directory, state, identity, "behind", batch,
+                    shadow=(tree, tree, (suite,))) as attempt:
                 ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
                                        log, suite=suite, kind="tip", exits=[], parts=[], attempt=attempt)
                 attempt.outcome = "pass" if ok else "short" if red.get("short") else "fail"
             if not ok:
                 again = red.get("tests")
-                return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
-                                red["piece"] if again else "", text, again, log, attempt=attempt)
+                with check_activity.prepare_behind(runs, left, isolating=True):
+                    return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
+                                    red["piece"] if again else "", text, again, log, attempt=attempt)
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
     behind.settle(turn, [merge["run"] for merge in owed])
     log(f"{upstream} at {tip[:12]} settles the {len(left)} merged ahead of its whole suite")

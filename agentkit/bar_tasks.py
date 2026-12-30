@@ -5,7 +5,7 @@ from pathlib import Path
 import stat
 import time
 
-from . import config, gitcall, menu, open_runs, parsed, record, transitions
+from . import config, gitcall, look, menu, open_runs, parsed, record, transitions
 
 
 def _owner(state, resolved):
@@ -66,6 +66,7 @@ def _task(directory, state, now, paths):
         return None     # A damaged sibling must not hide a good task.
 
 
+@look.one_look()
 def _project(records, resolved, only=None):
     try:
         # A run can finish during the scan. Its finish must not look like the future.
