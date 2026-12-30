@@ -1551,7 +1551,7 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
 
     def test_named_archive_defers_reclamation_on_uncertain_ownership(self):
         data = os.urandom(16384)
-        for stage in ("writer", "linked", "replaced", "modified", "cleanup"):
+        for stage in ("writer", "shared", "linked", "replaced", "modified", "memory", "cleanup"):
             with self.subTest(stage=stage):
                 log, part, dest = (self.root / (stage + suffix) for suffix in ("", ".gz.part", ".gz"))
                 log.write_bytes(data)
@@ -1562,6 +1562,10 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
                     if stage == "writer":
                         with self.assertRaises(BlockingIOError):
                             os.close(os.open(part, os.O_WRONLY | os.O_NONBLOCK))
+                    elif stage == "shared":
+                        with self.assertRaises(PermissionError):
+                            mmap.mmap(fd, 0, access=mmap.ACCESS_WRITE)
+                        stack.callback(os.close, os.dup(fd))
                     elif stage == "linked":
                         os.link(part, other)
                     elif stage == "replaced":
@@ -1576,6 +1580,8 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
                     if stage == "cleanup":
                         failed = OSError(errno.EIO, "cleanup")
                         stack.enter_context(patch.object(os, "ftruncate", side_effect=failed))
+                    elif stage == "memory":
+                        stack.enter_context(patch.object(retention.hashlib, "file_digest", side_effect=MemoryError))
                     stack.enter_context(patch.object(retention, "_supports_anonymous", return_value=False))
                     stack.enter_context(patch.object(os, "fsync", fail))
                     with self.assertRaises(OSError) as caught:

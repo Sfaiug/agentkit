@@ -1149,7 +1149,7 @@ def _close_writer(close):
     try:
         yield
     except BaseException:
-        with suppress(OSError):
+        with suppress(OSError, MemoryError):
             close()
         raise
     else:
@@ -1171,18 +1171,32 @@ class _PartWriter(io.FileIO):
             self.size += count
         return count
 
-    def matches(self, fd, info):
-        if info.st_size != self.size:
-            return False
-        actual = hashlib.sha256()
-        offset = 0
-        while offset < self.size:
-            chunk = os.pread(fd, min(1024 * 1024, self.size - offset), offset)
-            if not chunk:
-                return False
-            actual.update(chunk)
-            offset += len(chunk)
-        return actual.digest() == self.digest.digest()
+    def reclaim(self, part, writer, info):
+        expected = _stat_fingerprint(info)
+        fd = writer.fileno()
+        if info.st_size != self.size or not _checked_part(part, fd, expected, True):
+            return
+        # A duplicate or mapping shares the original lease. Keep the inode pinned
+        # across opens, then require a fresh lease that excludes both during readback.
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+        with _open_part(part, "r+") as check:
+            writer.close()
+            fd = check.fileno()
+            if _stat_fingerprint(os.fstat(fd)) != expected:
+                return
+            _lease(fd, fcntl.F_WRLCK)
+            if (hashlib.file_digest(check, "sha256").digest() == self.digest.digest()
+                    and _checked_part(part, fd, expected, True)):
+                os.ftruncate(fd, 0)
+
+
+def _open_part(part, mode):
+    def opener(path, flags):
+        # Even legacy partials need validation before truncation.
+        if mode == "w":
+            flags &= ~(os.O_CREAT | os.O_TRUNC)
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666)
+    return io.FileIO(part, mode, opener=opener)
 
 
 def _checked_part(part, fd, expected, leased):
@@ -1197,14 +1211,12 @@ def _checked_part(part, fd, expected, leased):
 
 
 def _write_named(source, name, part, previous):
-    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
-    if previous is None:
-        flags |= os.O_CREAT | os.O_EXCL
     try:
-        fd = os.open(part, flags, 0o666)
+        writer = _open_part(part, "x" if previous is None else "w")
     except (FileExistsError, BlockingIOError):
         return False
-    with _close_writer(lambda: os.close(fd)):
+    with _close_writer(writer.close):
+        fd = writer.fileno()
         try:
             _lease(fd, fcntl.F_WRLCK)
             leased = True
@@ -1237,11 +1249,9 @@ def _write_named(source, name, part, previous):
             os.fsync(fd)
         except OSError:
             # Close both buffers before truncation so neither can put the bytes back.
-            with suppress(OSError):
-                info = before_sync or os.fstat(fd)
-                if (leased and raw.matches(fd, info)
-                        and _checked_part(part, fd, _stat_fingerprint(info), leased)):
-                    os.ftruncate(fd, 0)
+            if leased:
+                with suppress(OSError, MemoryError):
+                    raw.reclaim(part, writer, before_sync or os.fstat(fd))
             raise
         return True
 
