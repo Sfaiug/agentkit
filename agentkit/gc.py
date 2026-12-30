@@ -1630,8 +1630,10 @@ def gc(report, automatic=False):
                                     os.rmdir(path.name, dir_fd=parent)
                                 done = True
                             else:
-                                clear_tree(path, report)
-                                done = left_behind(path, report) is False
+                                run_dir = directory if locked else None
+                                if not clear_tree(path, report, recheck=True, run_dir=run_dir):
+                                    continue
+                                done = left_behind(path, report, run_dir=run_dir) is False
                     elif item["kind"] == "run-scratch":
                         clear_scratch(path)    # a maker gone stays gone: nothing to judge again
                         done = True
