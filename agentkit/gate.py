@@ -460,7 +460,14 @@ def seat_full(seat, launches):
             + (f"`ak wait {first[1]}`, then launch again" if first else "launch one at a time"))
 
 
-def _save_queue(running, queue, let_in=None, turns=None, *, poller=None):
+_HEAD_MARKERS = ("a", "b")
+
+
+def _head_confirmed(state, marker):
+    return marker is False or (marker in _HEAD_MARKERS and state.get("slot_wait_head") == marker)
+
+
+def _save_queue(running, queue, let_in=None, turns=None, *, poller=None, marker=False):
     """Under slot_lock: the queue as this poll decided it, for the waiters behind its first,
     since when that first has waited there while polled (`first_in_line`), how long the last
     20 firsts waited there before they were let in (`let_in`, the state this poll lets in), kept
@@ -485,10 +492,12 @@ def _save_queue(running, queue, let_in=None, turns=None, *, poller=None):
             batches.append([*seat, count, pending])
     snapshot = {"at": now, "running": running, "queue": queue, "since": since,
                 "took": took, "last_in": now if let_in else saved[6], "turns": batches}
-    # A peer can restore first place after Play without confirming the displayed refusal.
+    # A peer can restore first place, but only the head can confirm its refusal.
     same_head = queue[:1] == saved[2][:1]
-    if queue and queue[0] != poller and (not same_head or unconfirmed):
-        snapshot["head_unconfirmed"] = True
+    if queue and queue[0] != poller:
+        marker = unconfirmed if same_head else True
+    if marker is not False:
+        snapshot["head_unconfirmed"] = marker if marker in _HEAD_MARKERS else True
     # A gap restarts the stall clock even if a peer polls first. Keep the earlier
     # start for refusal receipts only while the same run still heads the queue.
     if queue and same_head and 0 < head_since < since:
@@ -507,7 +516,7 @@ def slot_queue():
 
 
 def _queue_snapshot(*, strict=False):
-    """Queue, uninterrupted start at the front and whether the head still needs to poll."""
+    """Queue, uninterrupted start at the front and the head's confirmation marker."""
     try:
         saved = json.loads(config.read_regular(config.RUNS / ".slots.queue").decode())
         line = (float(saved["at"]), int(saved["running"]),
@@ -964,7 +973,7 @@ def claim_slot(state, readings=None, launch=False):
     return admitted
 
 
-SLOT_WAIT_CLOCK = ("slot_wait_since", "slot_wait_at")
+SLOT_WAIT_CLOCK = ("slot_wait_since", "slot_wait_at", "slot_wait_head")
 
 
 def _wait_cause(state):
@@ -984,17 +993,17 @@ def _wait_cause(state):
     return (kind, head) if kind else None
 
 
-def _same_place(previous, run_id, ahead, since):
+def _same_place(previous, state, ahead, since):
     (_, _, queue, *_), head_since, unconfirmed = previous
+    run_id = state.get("run_id") or ""
     if run_id not in queue:
         return ahead is None
     if queue[0] != run_id:
         return bool(ahead)
-    # A peer can put us back first after Play between two refusals.
-    return ahead == 0 and not unconfirmed and 0 < head_since <= since
+    return ahead == 0 and _head_confirmed(state, unconfirmed) and 0 < head_since <= since
 
 
-def _record_refusal(state, prior, ahead, now=None, *, paused_at=None):
+def _record_refusal(state, prior, ahead, now=None, *, paused_at=None, marker=False):
     """Date this refusal and the start of its uninterrupted cause."""
     now = time.time() if now is None else now
     prev_cause, prev_queued, previous = prior
@@ -1005,7 +1014,7 @@ def _record_refusal(state, prior, ahead, now=None, *, paused_at=None):
         and state.get("state") in (None, "queued") and state.get("slot_waiting") is not False
         and run_record.finite_number(prev_since) and run_record.finite_number(prev_at)
         and run_record.finite_number(now) and 0 < prev_since <= prev_at <= now
-        and _same_place(previous, state.get("run_id") or "", ahead, prev_since)
+        and _same_place(previous, state, ahead, prev_since)
         and not prev_since < transitions.slot_started(state) <= now
         and (prev_queued == prev_at
              and run_record.finite_number(paused_at) and 0 < paused_at <= prev_since
@@ -1014,6 +1023,10 @@ def _record_refusal(state, prior, ahead, now=None, *, paused_at=None):
     )
     state["slot_wait_since"] = prev_since if keep else now
     state["slot_wait_at"] = now
+    if marker:
+        state["slot_wait_head"] = marker
+    else:
+        state.pop("slot_wait_head", None)
     return False
 
 
@@ -1046,9 +1059,18 @@ def _claim_slot(state, readings=None, launch=False):
         _REFUSAL.paused_at = None
         capture and capture.pop("census", None)
     running = len(holders)
+    poller = state.get("run_id")
+    marker = False
+    if previous and queue[:1] == [poller]:
+        (_, _, before, *_), _, unconfirmed = previous
+        if before[:1] != queue[:1] or not _head_confirmed(state, unconfirmed):
+            # The queue write can outlive this poll. Even at the same timestamp the
+            # old receipt must not match until a new refusal reaches disk.
+            a, b = _HEAD_MARKERS
+            marker = b if state.get("slot_wait_head") == a else a
     # The host gates judge a stall on this poll's queue. A green going straight in never
     # heads that queue: publishing it there would restart the real wait and record a zero.
-    saved = (_save_queue(running, queue, turns=turns, poller=state.get("run_id"))
+    saved = (_save_queue(running, queue, turns=turns, poller=poller, marker=marker)
              if not green or ahead != 0 or launch else None)
     if setup:
         return _record_refusal(state, prior, ahead)
@@ -1073,7 +1095,7 @@ def _claim_slot(state, readings=None, launch=False):
     if capture is not None and not green:
         capture["at"], capture["queue_since"] = saved if isinstance(saved, tuple) else (time.time(), 0.0)
     if not green and not _host_admits(state, readings, is_first, holders):
-        return _record_refusal(state, prior, ahead)
+        return _record_refusal(state, prior, ahead, marker=marker)
     if launch:
         for key in SLOT_WAIT_CLOCK:
             state.pop(key, None)

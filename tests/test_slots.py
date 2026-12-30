@@ -385,6 +385,53 @@ class Slots(unittest.TestCase):
                 gate._save_queue(0, ["acme", "later"])
             self._refused(state, since=11031)
 
+    def test_returning_first_needs_its_own_saved_refusal_even_at_the_same_time(self):
+        directory, state = self._put_queued("acme", 9000)
+        _, later = self._put_queued("later", 9200)
+        clock = self.enterContext(patch.object(time, "time", return_value=10000))
+        self.enterContext(patch.object(gc, "disk_short", return_value=(2048, 5120)))
+
+        def displace(name):
+            path, peer = self._put_queued(name, 9900, first=True)
+            self.assertFalse(gate.claim_slot(peer))
+            self.assertEqual(gate.slot_queue()[2], [name, "acme", "later"])
+            record.save_state(path, dict(peer, state="stopped", slot_waiting=False))
+
+        def displayed():
+            task = menu.task_projection(record.read_state(directory))
+            return task.reason, task.since
+
+        self._refused(state, since=10000)
+        record.save_state(directory, state)
+        displace("urgent")
+        self._refused(state, since=10000)
+        record.save_state(directory, state)
+        self.assertEqual(displayed(), ("waiting for disk", 10000))
+        displace("rush")
+        self.assertFalse(gate.claim_slot(later))  # a peer restores first place
+        self.assertEqual(gate.slot_queue()[2], ["acme", "later"])
+        with patch.object(gate, "_host_admits", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            gate.claim_slot(record.read_state(directory))
+        self.assertFalse(gate.claim_slot(later))
+        self.assertEqual(displayed(), ("waiting for a slot", None))
+
+        clock.return_value = 10070
+        state = record.read_state(directory)
+        self._refused(state, since=10070)
+        with patch.object(record, "_write_state", side_effect=OSError), self.assertRaises(OSError):
+            record.save_state(directory, state)
+        self.assertEqual(displayed(), ("waiting for a slot", None))
+        clock.return_value = 10100
+        state = record.read_state(directory)
+        self._refused(state, since=10100)
+        record.save_state(directory, state)
+        self.assertEqual(displayed(), ("waiting for disk", 10100))
+        self.assertFalse(gate.claim_slot(later))
+        self.assertEqual(displayed(), ("waiting for disk", 10100))
+        clock.return_value = 10130
+        self._refused(state, since=10100)
+
     def test_refusal_clock_queue_transitions_poll_gap_setup_and_pause(self):
         state_dir = config.HOME / "state"
         state_dir.mkdir(exist_ok=True)
