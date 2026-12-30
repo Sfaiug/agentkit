@@ -1780,7 +1780,6 @@ def gc(report, automatic=False):
                 forget_failed_units(report)
                 stop_test_units(report)
             jobs.forget_owner_words(report)
-            tmp_inventory = None
             for item in gc_candidates(automatic=automatic):
                 path = Path(item["path"])
                 if path in refused:
@@ -1866,10 +1865,12 @@ def gc(report, automatic=False):
                             for child in partial:
                                 report(f"gc: remove home-entry {child}")
                     elif item["kind"] == "tmp-entry" or item.get("tmp"):
-                        if tmp_inventory is None:
-                            paths, table = tmp_processes()
-                            tmp_inventory = paths, tmp_harness_rules(table)
-                        paths, rules = tmp_inventory
+                        # Fresh process evidence per candidate: an earlier removal can let
+                        # another process open a later target or start a live session.
+                        paths, table = tmp_processes()
+                        if paths is None or table is None:
+                            continue
+                        rules = tmp_harness_rules(table)
                         remove = None
                         observed = {}
                         if item["kind"] == "tmp-entry":
