@@ -7,6 +7,7 @@ import os
 import subprocess
 from types import SimpleNamespace
 import threading
+import time
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -208,6 +209,10 @@ class LandingLine(Sandbox):
             with check_activity.prepare(mine):
                 with patch("time.time", return_value=now - 120):
                     check_activity.on_child.get()(child.pid)
+                # The command starts without waiting for the display writer.
+                deadline = time.monotonic() + 10
+                while not all(check_activity.running(d, s) for d, s in mine) and time.monotonic() < deadline:
+                    time.sleep(0.01)
                 rows = [terminal.plain(" ".join(lines)) for lines in status.status_rows(mine, 120)[1]]
                 working_label = terminal.state_text("working")
                 self.assertTrue(all(working_label in row and row.endswith(" 15m") for row in rows), rows)
