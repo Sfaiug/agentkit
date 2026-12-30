@@ -547,6 +547,7 @@ class SelectionEvidence(Selection):
             self.assertEqual(saved["reference_matches"], ["both.t", "peer.t"])
             self.assertNotIn("call_matches", saved)
             with (patch.object(v, "argument_matcher", return_value=None),
+                  patch.object(v, "message_matcher", return_value=None),
                   patch.object(v, "_lookup", wraps=v._lookup) as reads):
                 self.assertEqual(self._receipt(head), (chosen, saved))
             for read in reads.call_args_list:
@@ -1174,7 +1175,7 @@ class SelectionEvidence(Selection):
                     dict(tool=(pair, pair.replace(b"fetch", b"list")))):
             self.assertIsNone(prepare(**bad))
 
-    def test_message_matches_observe_moved_quoted_templates_without_changing_selection(self):
+    def test_message_reader_activates_moved_quoted_templates_and_keeps_observations(self):
         from agentkit import delivery_latency
 
         phrase = "jobs left today"
@@ -1205,24 +1206,30 @@ class SelectionEvidence(Selection):
                 ({"unquoted.t": 1, "bin.t": 1, "changed.t": 1}, [], ["changed.t", "edit.t", "limit.py"])):
             self.times = base_t | extra
             got, data = fresh()
-            self.assertEqual((got, data.get("message_matches", [])), (picked, want))
+            self.assertEqual((got, data.get("message_matches", [])), (picked + want, want))
             if want:
-                self.assertEqual([i["reason"] for i in data["tests"]], ["edited"] * (len(picked) - 1) + ["ranked"])
+                self.assertEqual((got.fill, [i["reason"] for i in data["tests"]]),
+                                 (set(), ["edited"] * (len(picked) - 1) + ["ranked", "message_reader"]))
+                self.assertEqual(data["tests"][-1], dict(name=want[0], reason="message_reader",
+                                                         estimated_seconds=self.times[want[0]]))
         self.times = base_t | {"other.t": 4, "rule.t": 26, "alert.t": 5}
         path.unlink(missing_ok=True)
         with (patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
               patch.object(land, "red_tests", return_value=["rule.t"])):
-            round_tests.chosen(self.loop(head=head))
-            self.assertNotIn("message_matches", strict_json(path))
+            chosen = round_tests.chosen(self.loop(head=head))
+            self.assertEqual((chosen[1], "message_matches" in strict_json(path)), (["edit.t", "limit.py"], False))
         wait = dict(line="main", fixed=True, fix=dict(command=SHARDED, tests=["edit.t"], excused=["rule.t#1"]))
-        self.assertNotIn("message_matches", fresh(waiting_on=wait)[1])
+        got, data = fresh(waiting_on=wait)
+        self.assertEqual((got, "message_matches" in data), (["edit.t", "limit.py"], False))
         with patch.object(round_tests, "_ranked", return_value=["rule.t", "limit.py"]):
-            self.assertNotIn("message_matches", fresh()[1])
+            got, data = fresh()
+            self.assertEqual(("message_matches" in data, "message_reader" in {i["reason"] for i in data["tests"]}), (False, False))
         rule, saved_rule = self.wt / "rule.t", (self.wt / "rule.t").read_bytes()
         for mutate in (lambda p: os.link(self.wt / "edit.t", p), lambda p: p.symlink_to("other.t"), lambda p: None):
             rule.unlink()
             mutate(rule)
-            self.assertNotIn("message_matches", fresh()[1])
+            got, data = fresh()
+            self.assertEqual((got, "message_matches" in data), (["edit.t", "limit.py"], False))
             rule.unlink(missing_ok=True)
             rule.write_bytes(saved_rule)
         def matcher(test_pair, src_pair):
@@ -1254,44 +1261,59 @@ class SelectionEvidence(Selection):
 
     def test_message_matches_share_scan_verify_peers_and_respect_pressure_aliases_and_errors(self):
         from agentkit import alike_tests, suite_maintenance as sm, verification_selection
+        import errno
 
         args = "run('fetch-all', '--as', 'item.id')\ntag = 'sample_data'\n"
         src = args + "default = 'fetch-all'\n" + 'label = "{n} files still pending"\n'
         peer = 'assert "files still pending" in label\n'
-        edit = args + peer
-        self._commit({"edit.t": edit, "arg.t": args, "extra/other.t": "test = 1\n", "peer.t": peer,
+        edit = args + peer + "TITLE\n"
+        reader = "checks/peer.t"
+        self._commit({"edit.t": edit, "arg.t": args, "extra/other.t": "test = 1\n", reader: peer,
+                      "use.t": "edit TITLE\n", "part.py": "1\n", "limit.py": "1\n",
                       "tie.t": peer + "# tie\n", "labels.py": src, "AGENTS.md": f"---\ntests: {SHARDED}\n---\n"}, "old")
         self.base = self.head()
-        self._commit({"edit.t": edit.replace("run(", "run('list', "),
+        self._commit({"edit.t": edit.replace("run(", "run('list', ").replace("TITLE", "OTHER"),
                       "labels.py": src.replace("default = 'fetch-all'", "default = 'list'").replace("label =", "if n: label =")}, "cond")
         head, v, path = self.head(), verification_patterns, self.round_dir / f"selection-{self.head()}.json"
         self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
         fresh = lambda **kw: (path.unlink(missing_ok=True), self._receipt(head, **kw))[1]
-        self.times = {"limit.py": round_tests.LONGEST, "edit.t": 1, "arg.t": 3, "peer.t": 2}
+        self.times = {"limit.py": round_tests.LONGEST, "edit.t": 1, "arg.t": 3, reader: 2}
+        ordinary = ["edit.t", "limit.py", "arg.t"]
         with (patch.object(v, "_edit_blobs", wraps=v._edit_blobs) as reads,
               patch.object(v, "message_matcher", wraps=v.message_matcher) as msg,
               patch.object(v, "verified_reader", wraps=v.verified_reader) as verify,
               patch.object(alike_tests, "_read", wraps=alike_tests._read) as scan):
             chosen, saved = self._receipt(head)
-            self.assertEqual((chosen, saved["argument_matches"], saved["message_matches"]), (["edit.t", "limit.py", "arg.t"], ["arg.t"], ["peer.t"]))
-            self.assertEqual((reads.call_count, msg.call_count, verify.call_count, scan.call_count, self._receipt(head), msg.call_count),
-                             (1, 1, 1, 1, (chosen, saved), 1))
+            frozen = path.read_bytes()
+            self.assertEqual((chosen, chosen.fill, saved["argument_matches"], saved["message_matches"]),
+                             ([*ordinary, reader], set(), ["arg.t"], [reader]))
+            self.assertEqual([i["reason"] for i in saved["tests"]],
+                             ["edited", "ranked", "argument_reader", "message_reader"])
+            self.assertEqual((reads.call_count, msg.call_count, verify.call_count, scan.call_count,
+                              self._receipt(head), msg.call_count, verify.call_count, path.read_bytes()),
+                             (1, 1, 1, 1, (chosen, saved), 2, 2, frozen))
         real_blobs = sm._blobs
         fail_extra = lambda git, empty, tree, names, *a, **kw: None if "extra/other.t" in names else real_blobs(git, empty, tree, names, *a, **kw)
         for bad_key in ("./extra/other.t", "extra/other.t::c1"):
             with patch.dict(self.times, {bad_key: 4}), patch.object(sm, "_blobs", fail_extra):
                 got, data = fresh()
-                self.assertEqual((got, data.get("argument_matches"), "message_matches" in data), (chosen, ["arg.t"], False))
+                self.assertEqual((got, data.get("argument_matches"), "message_matches" in data), (ordinary, ["arg.t"], False))
         without = {k: val for k, val in saved.items() if k != "message_matches"}
         with patch.object(verification_selection, "RECEIPT", len(json.dumps(saved, sort_keys=True, separators=(",", ":")).encode())):
             self.assertEqual(fresh(), (chosen, without))
         with patch.object(v, "message_matcher") as msg:
-            self.assertNotIn("message_matches", fresh(line=LINE)[1])
+            got, data = fresh(line=LINE)
+            self.assertEqual((got, "message_matches" in data), (["edit.t", "limit.py"], False))
+            with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+                  patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+                  patch.object(land, "red_tests", return_value=())):
+                self.assertEqual(round_tests.chosen(self.loop(head=head, pending=False)), (SHARDED, ["edit.t", "limit.py"]))
             msg.assert_not_called()
+        base_without = {**without, "tests": without["tests"][:-1]}
         for guard in (patch.object(v, "message_matcher", side_effect=RuntimeError),
                       patch.object(v, "message_matcher", return_value=Mock(side_effect=RuntimeError))):
             with guard:
-                self.assertEqual(fresh(), (chosen, without))
+                self.assertEqual(fresh(), (ordinary, base_without))
         with patch.object(round_tests, "_blob_id", side_effect=RuntimeError):
             got, data = fresh()
             self.assertEqual((got, "argument_matches" in data, "message_matches" in data, data["shadow_omissions"]), (["edit.t", "limit.py"], False, False, []))
@@ -1310,15 +1332,96 @@ class SelectionEvidence(Selection):
             with patch.object(v, "message_matcher", side_effect=stop):
                 self.assertRaises(type(stop), fresh)
             self.assertFalse(path.exists())
+        # Fill, earlier sharded choices, solo_matches and assignment_matches stay intact against pre-addition set.
+        full_times = {"limit.py": round_tests.LONGEST - 1, "edit.t": 1, "part.py": 1, "use.t": 1, reader: 2}
+        with (patch.dict(self.times, full_times, clear=True),
+              patch.object(history, "round_audit", return_value=({}, self._solo_history(((reader, 2),)))),
+              patch.object(v, "_has_assignment_change", return_value=True),
+              patch.object(v, "assignment_references", return_value=[reader]),
+              patch.object(v, "matches", return_value={"patterns": [reader], "references": ["use.t"]})):
+            got, data = fresh()
+            self.assertEqual((got, got.fill), (["edit.t", "limit.py", "part.py", "use.t", reader], {"part.py"}))
+            self.assertEqual([i["reason"] for i in data["tests"][-2:]], ["removed_reference", "message_reader"])
+            self.assertEqual((data["solo_matches"], data["assignment_matches"], data["message_matches"]),
+                             ([reader], [reader], [reader]))
+        # Retries re-verify bytes, symlinks (file & dir), hardlinks, missing files; dirty first try still observes.
+        path.write_bytes(frozen)
+        target = self.wt / reader
+        target.write_text(peer + "dirty=1\n")
+        self.assertEqual((self._receipt(head), path.read_bytes()), ((ordinary, saved), frozen))
+        self.assertEqual((fresh()[0], strict_json(path)["message_matches"]), (ordinary, [reader]))
+        path.write_bytes(frozen)
+        target.unlink()
+        dup = target.with_name("copy.t")
+        dup.write_text(peer)
+        target.symlink_to(dup)
+        self.assertEqual(self._receipt(head), (ordinary, saved))
+        target.unlink(); dup.unlink()
+        self.assertEqual(self._receipt(head), (ordinary, saved))
+        target.write_text(peer)
+        target.parent.rename(self.wt / "elsewhere"); target.parent.symlink_to("elsewhere")
+        self.assertEqual(self._receipt(head), (ordinary, saved))
+        target.parent.unlink(); (self.wt / "elsewhere").rename(target.parent)
+        (self.wt / "limit.py").unlink(); os.link(target, self.wt / "limit.py")
+        self.assertEqual(self._receipt(head), (ordinary, saved))
+        (self.wt / "limit.py").unlink(); (self.wt / "limit.py").write_text("1\n")
+        self.assertEqual(self._receipt(head), (chosen, saved))
+        # Sparse/unwritable receipts still select; cost-0 edit only observes on first try and skips retry scan.
+        sparse = b'{"tests":[],"message_matches":["extra/other.t"]}\n'
+        path.write_bytes(sparse)
+        self.assertEqual((self._receipt(head)[0], path.read_bytes()), (chosen, sparse))
+        path.unlink(); self.round_dir.chmod(0o555); self.addCleanup(lambda: self.round_dir.chmod(0o755))
+        with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+              patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+              patch.object(land, "red_tests", return_value=())):
+            self.assertEqual(round_tests.chosen(self.loop(head=head)), (SHARDED, chosen))
+        self.round_dir.chmod(0o755)
+        with patch.dict(self.times, {"edit.t": 0}), patch.object(v, "message_matcher", wraps=v.message_matcher) as msg:
+            got, data = fresh()
+            self.assertEqual((got, data["message_matches"]), (["edit.t", "limit.py"], [reader]))
+            self.assertEqual((self._receipt(head), msg.call_count), ((["edit.t", "limit.py"], data), 1))
+        # Late non-stop errors drop only message_reader; late stops propagate; concurrent checkout during solo rejects.
+        real_stat, real_git, seen = os.stat, gitcall.git, [0]
+        def fail_limit(p, *a, **kw):
+            if p == str(self.wt / "limit.py") and (seen.__setitem__(0, seen[0] + 1) or seen[0] == 2):
+                raise OSError(errno.EIO, "io", p)
+            return real_stat(p, *a, **kw)
+        def on_head(err):
+            return lambda cwd, *a, **kw: (
+                (_ for _ in ()).throw(err) if a[:3] == ("show-ref", "--verify", "--hash") and a[-1] == "HEAD"
+                else real_git(cwd, *a, **kw))
+        with patch.object(v, "argument_matcher", return_value=None):
+            for guard in (patch.object(config, "open_regular", side_effect=OSError("io")),
+                          patch.object(os, "stat", fail_limit), patch.object(gitcall, "git", on_head(config.Error("git")))):
+                with guard:
+                    self.assertEqual(fresh()[0], ["edit.t", "limit.py"])
+            for stop in (record.StopRequested, gitcall.Stopped):
+                for guard in (patch.object(config, "open_regular", side_effect=stop("stop")),
+                              patch.object(gitcall, "git", on_head(stop("stop")))):
+                    with guard:
+                        self.assertRaises(stop, fresh)
         self.git(self.wt, "replace", "HEAD:tie.t", "HEAD:extra/other.t")
         with patch.dict(self.times, {"tie.t": 2}), patch.dict(os.environ):
             os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
-            self.assertNotIn("message_matches", fresh()[1])
+            got, data = fresh()
+            self.assertEqual((got, "message_matches" in data), (["edit.t", "limit.py"], False))
         self.git(self.wt, "replace", "-d", "HEAD:tie.t")
+        # Moved HEAD with intact bytes drops choice on retry; concurrent checkout during solo rejects; revert only observes.
+        path.write_bytes(frozen)
+        self._commit({"note.txt": "later\n"}, "moved")
+        later = self.head()
+        self.assertEqual((self._receipt(head), path.read_bytes()), ((["edit.t", "limit.py"], saved), frozen))
+        self.git(self.wt, "checkout", "-q", "--detach", head)
+        real_solo = round_tests._solo_matches
+        with (patch.object(v, "argument_matcher", return_value=None),
+              patch.object(round_tests, "_solo_matches",
+                           lambda *a: (self.git(self.wt, "checkout", "-q", "--detach", later), real_solo(*a))[1])):
+            self.assertEqual(fresh()[0], ["edit.t", "limit.py"])
+        self.git(self.wt, "checkout", "-q", "--detach", head)
         self._commit({"edit.t": edit, "labels.py": src}, "revert head")
         with patch.object(alike_tests, "_read", wraps=alike_tests._read) as scan:
             got, data = fresh()
-            self.assertEqual((got, data["argument_matches"], data["message_matches"], scan.call_count), (["limit.py"], ["arg.t"], ["peer.t"], 1))
+            self.assertEqual((got, data["argument_matches"], data["message_matches"], scan.call_count), (["limit.py"], ["arg.t"], [reader], 1))
 
     def test_assignment_reader_activates_sole_unchanged_pattern_reader_and_keeps_observations(self):
         from agentkit import delivery_latency, verification_selection

@@ -7,7 +7,8 @@ time must fit both LONGEST and the shortest positive time of the edits compared.
 qualifies, up to two files that repeatedly failed alone can run within their share of the median deadline.
 Finally, an edited test accepting a replacement argument can bring in one unchanged reader of the old one,
 a runner-up too expensive on its current price can follow when 19 matching merges fit that pair's share,
-and an edited test replacing an assignment value can bring in the sole unchanged pattern reader quoting it.
+an edited test replacing an assignment value can bring in the sole unchanged pattern reader quoting it,
+and a moved quoted template can bring in the one unchanged reader quoting its kept test message.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -630,7 +631,7 @@ def chosen(lp):
         if score := _observed(verification_patterns.argument_matcher,
                               lp.wt, before, after, reviewed.edited, timed_paths, read_edits):
             scorers["argument"] = score
-        if (observing and all(_whole_file(name) and path_of(name) == name for name in times)
+        if (all(_whole_file(name) and path_of(name) == name for name in times)
                 and (score := _observed(verification_patterns.message_matcher,
                                         lp.wt, before, after, reviewed.edited, timed_paths, read_edits))):
             scorers["message"] = score
@@ -1060,12 +1061,34 @@ def chosen(lp):
             found = assignment_match() if assignment_result is None else assignment_result
             return [found[0]] if found and _regular(lp.wt, found[0]) and distinct(found[0]) else None
 
+        @cache
+        def assignment_panel():
+            return _observed(assignments)
+
         def message_match():
             if deferred:
                 scan(None, deferred, resume=True)
             if ((path := winners.get("message")) and _regular(lp.wt, path)
                     and distinct(path) and is_verified(path)):
-                return [path]
+                return path, seen_peers[path]
+
+        @cache
+        def message_offer():
+            return _observed(message_match)
+
+        def message_choice():
+            if not (offer := message_offer()):
+                return
+            # Measure earlier observations before final validation and before this addition counts as covered.
+            if observing:
+                solo()
+                assignment_panel()
+            if ((stats := file_stats(offer)) and distinct(offer[0], stats[offer[0]])
+                    and head_matches()):
+                return offer[0]
+
+        if select_reader and (choice := _observed(message_choice)):
+            add(choice, "message_reader")
 
         def observe():
             found = solo()
@@ -1081,8 +1104,8 @@ def chosen(lp):
                 "second_matches": second,
                 "timed_second_matches": [found[0]] if (found := timed_second_offer()) else None,
                 "argument_matches": [offer[0]] if (offer := argument_offer()) else None,
-                "assignment_matches": _observed(assignments),
-                "message_matches": _observed(message_match)}
+                "assignment_matches": assignment_panel(),
+                "message_matches": [offer[0]] if (offer := message_offer()) else None}
 
         def shadow(items):
             rows = [(i, item["name"], item["estimated_seconds"], score)
