@@ -396,7 +396,10 @@ class OnceApproved(Approving):
         gitcall.git(lp.wt, "checkout", "-b", "target", lp.base_sha)
         gitcall.git(lp.wt, "commit", "--allow-empty", "-m", "advance target")
         tip = gitcall.git(lp.wt, "rev-parse", "HEAD")
-        gitcall.git(lp.wt, "update-ref", "refs/remotes/origin/main", tip)
+        origin = str(lp.wt.parent / "origin.git")
+        gitcall.git(lp.wt, "init", "--bare", "-b", "main", origin)
+        gitcall.git(lp.wt, "remote", "add", "origin", origin)
+        gitcall.git(lp.wt, "push", "origin", "target:main")
         gitcall.git(lp.wt, "checkout", "main")
         def verify(loop):
             self.assertEqual(self.weights[-1], top)
@@ -406,7 +409,6 @@ class OnceApproved(Approving):
             loop.validation = gitcall.commit_identity(loop.wt)
             return True, ""
         with patch.object(deliver, "_origin_ready", return_value=True), \
-                patch.object(gitcall, "fetch", return_value=(0, "")), \
                 patch.object(roundloop, "verify_work", side_effect=verify), \
                 patch.object(round_tests, "chosen", return_value=None), \
                 patch.object(roundloop.turns, "call_retrying", side_effect=submitting(reviewer)), \
