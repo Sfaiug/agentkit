@@ -3013,30 +3013,36 @@ def event_tokens(path):
                 "cache_read_input_tokens")
         return sum(numbers.get(key, 0) for key in keys) if any(key in numbers for key in keys) else None
 
-    def usages(node, cumulative=False, message_id=None):
-        if not isinstance(node, dict):
-            return
-        cumulative = cumulative or node.get("type", node.get("kind")) in (
-            "result", "turn.completed", "run_terminal")
-        message_id = node.get("id", message_id)
-        total = count(node.get("total_token_usage"))
-        if total is not None:
-            yield total, True, message_id
-            return
-        total = count(node.get("last_token_usage"))
-        if total is not None:
-            yield total, True, message_id
-            return
-        value = count(node.get("usage"))
-        if value is not None:
-            yield value, cumulative, message_id
-            return
-        # Only usage envelopes carry counters: tool arguments and generated content can
-        # contain arbitrary numbers, including examples of token counters.  A `step_update` is
-        # one model call's own usage, so a stream cut off mid-turn still counts the calls it
-        # finished; a `result` beside them that totals the whole conversation is not read.
-        for key in ("message", "payload", "info", "stream", "record", "modelUsage", "step_update"):
-            yield from usages(node.get(key), cumulative, message_id)
+    def usages(root):
+        stack = [(root, False, None)]
+        while stack:
+            node, cumulative, message_id = stack.pop()
+            if not isinstance(node, dict):
+                continue
+            cumulative = cumulative or node.get("type", node.get("kind")) in (
+                "result", "turn.completed", "run_terminal")
+            message_id = node.get("id", message_id)
+            total = count(node.get("total_token_usage"))
+            if total is not None:
+                yield total, True, message_id
+                continue
+            total = count(node.get("last_token_usage"))
+            if total is not None:
+                yield total, True, message_id
+                continue
+            value = count(node.get("usage"))
+            if value is not None:
+                yield value, cumulative, message_id
+                continue
+            # Only usage envelopes carry counters: tool arguments and generated content can
+            # contain arbitrary numbers, including examples of token counters.  A `step_update` is
+            # one model call's own usage, so a stream cut off mid-turn still counts the calls it
+            # finished; a `result` beside them that totals the whole conversation is not read.
+            for key in reversed(("message", "payload", "info", "stream", "record", "modelUsage",
+                                 "step_update")):
+                child = node.get(key)
+                if isinstance(child, dict):
+                    stack.append((child, cumulative, message_id))
 
     final, messages = None, {}
     try:
@@ -3045,7 +3051,7 @@ def event_tokens(path):
             for index, line in enumerate(source):
                 try:
                     event = json.loads(line)
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, RecursionError):
                     continue
                 for value, cumulative, message_id in usages(event):
                     if value == 0 and zero_is_placeholder(event):

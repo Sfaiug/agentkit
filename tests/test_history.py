@@ -787,6 +787,28 @@ class HistoryTests(unittest.TestCase):
             for message, output in (("msg_a", 1), ("msg_a", 20), ("msg_b", 5))))
         self.assertEqual(history.event_tokens(events), 225)
 
+    def test_event_tokens_skips_deeply_nested_events_past_decoder_or_envelope_depth(self):
+        cases = (
+            ("nested-arrays-1200",
+             '{"type":"tool","arguments":' + "[" * 1200 + "0" + "]" * 1200 + "}\n"),
+            ("nested-arrays-10000",
+             '{"type":"tool","arguments":' + "[" * 10000 + "0" + "]" * 10000 + "}\n"),
+            ("nested-envelope-1200",
+             '{"message":' * 1200 + "{}" + "}" * 1200 + "\n"),
+        )
+        tail = '{"type":"result","usage":{"total_tokens":37}}\n'
+        for name, deep_line in cases:
+            raw = (deep_line + tail).encode()
+            with self.subTest(case=name):
+                turn = self.home / f"deep-{name}"
+                turn.mkdir()
+                events = turn / "events.jsonl"
+                events.write_bytes(raw)
+                self.assertEqual(history.event_tokens(events), 37)
+                events.unlink()
+                (turn / "events.jsonl.gz").write_bytes(gzip.compress(raw))
+                self.assertEqual(history.event_tokens(events), 37)
+
     def test_event_tokens_reads_archived_gzip_with_plain_counting_rules(self):
         synthetic = {"type": "assistant", "is_api_error_message": True, "api_error_status": 429,
                      "message": {"model": "<synthetic>", "usage": {"input_tokens": 0}}}
