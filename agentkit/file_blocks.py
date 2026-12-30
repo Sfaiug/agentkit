@@ -191,11 +191,14 @@ def estimate(plan):
             if multiple or descendants:
                 links[name] = info, mount, descendants
             elif not directory and (watch or parent_watch):
-                owners[key] = watch or parent_watch
                 if watch is not None:
                     direct[key] = folder.st_dev, folder.st_ino
                 if watch is not None or info.st_blocks:
+                    owners[key] = watch or parent_watch
                     files[name] = info, mount, None
+                else:
+                    # This verified single link has no credit to retract if it moves.
+                    del owners[key]
             if leaves:
                 files[name] = info, mount, leaves
             if watch is None:

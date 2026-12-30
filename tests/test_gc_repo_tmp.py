@@ -11,6 +11,7 @@ import io
 import os
 from pathlib import Path
 import time
+import tracemalloc
 import unittest
 from unittest.mock import patch
 
@@ -146,6 +147,33 @@ class GcRepoTmp(Sandbox):
         with patch.object(os, "scandir", truncate):
             self.assertEqual(file_blocks.estimate(plan), (stable, True))
         self.assertEqual(log.stat().st_size, 0)
+
+    def test_preview_streams_empty_files_beside_one_allocation(self):
+        base = self.var_tmp / "ak-acme"
+        old = base / "old"
+        old.mkdir(parents=True)
+        self.repo("acme", base)
+        stable = old / "stable"
+        stable.write_bytes(b"x" * 8192)
+        size = stable.stat().st_blocks * 512
+        self.assertGreater(size, 0)
+        self.now += 3 * DAY
+
+        def peak(start, stop):
+            for i in range(start, stop):
+                (old / f"leaf-{i}").touch()
+            plan = [self.planned()[str(old)]]
+            tracemalloc.start()
+            try:
+                estimate = file_blocks.estimate(plan)
+                used = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertEqual(estimate, (size, False))
+            return used
+
+        small = peak(0, 128)
+        self.assertLessEqual(peak(128, 2048), 3 * small)
 
     def test_preview_excludes_a_link_saved_outside_both_entries(self):
         data, second, plan = self.preview_entries()
