@@ -85,7 +85,7 @@ def estimate(plan):
     queue = libc.inotify_init1(os.O_CLOEXEC)
     if queue < 0:
         return 0, True
-    watched, direct = set(), {}
+    watched, direct = {}, {}
     owners, shared, folders = {}, {}, {}
 
     def observe(info):
@@ -180,7 +180,7 @@ def estimate(plan):
                         raise OSError("duplicate entry")
                     watch = add_watch(fd, _TREE_CHANGED if directory else _FILE_CHANGED)
                     if watch is not None:
-                        watched.add(key)
+                        watched[key] = watch
                 if directory:
                     descendants, leaves = {}, {}
                     for child, branch in entries(fd, info, planned, mount, watch):
@@ -204,7 +204,7 @@ def estimate(plan):
             if watch is None:
                 tree.update(children)
             else:
-                tree[watch] = children if directory else None
+                tree[watch] = children
         except (OSError, ValueError):
             incomplete = True
 
@@ -221,9 +221,10 @@ def estimate(plan):
                     if descendants is None:
                         value = info.st_blocks * 512
                     else:
-                        # A parent can move after we check a verified name.
-                        # Watch only moves/deletion so sibling changes stay local.
-                        if key not in folders:
+                        # An unselected parent can move after we check a verified name.
+                        # Watch only moves/deletion so sibling changes stay local;
+                        # selected directories keep their _TREE_CHANGED watch from visit.
+                        if key not in watched and key not in folders:
                             folders[key] = add_watch(fd, _MOVED)
                         value = {}
                         yield confirm(fd, descendants, value)
@@ -245,28 +246,24 @@ def estimate(plan):
     try:
         tree, links, files = {}, {}, {}
         _walk(visit(None, "/", roots, tree, links, files))
-        valid = set()
-        pending = [tree]
-        while pending:
-            for watch, children in pending.pop().items():
-                if children is None:
-                    # Keep direct file watches armed through the final name checks.
-                    valid.add(watch)
-                elif unchanged(watch):
-                    valid.add(watch)
-                    pending.append(children)
-
         total, verified_links, verified_files = 0, {}, {}
         _walk(confirm(None, links, verified_links))
         # A link saved outside a listed directory can leave its watch intact,
         # even when the link is made during the shared-name checks.
         _walk(confirm(None, files, verified_files))
+        valid = set()
+        pending = [tree]
+        while pending:
+            for watch, children in pending.pop().items():
+                if unchanged(watch):
+                    valid.add(watch)
+                    pending.append(children)
         stable = {key for key, watch in folders.items() if unchanged(watch)}
+        stable.update(key for key, watch in watched.items() if watch in valid)
         for folder, name, key, _ in confirmed(verified_links, stable):
             shared[key].names.add((folder, name))
         for _, _, key, size in confirmed(verified_files, stable):
-            if owners[key] in valid and (key not in direct
-                                         or (direct[key] not in watched and unchanged(owners[key]))):
+            if owners[key] in valid and direct.get(key) not in watched:
                 total += size
         for info, watch, names in shared.values():
             if len(names) != info.st_nlink or not unchanged(watch):

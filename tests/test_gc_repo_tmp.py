@@ -378,6 +378,42 @@ class GcRepoTmp(Sandbox):
             self.assertEqual(file_blocks.estimate(plan(first, last)), (good_size, True))
         self.assertEqual(hits, 2)
 
+    def test_preview_watches_selected_directories_through_final_single_link_checks(self):
+        queue, good = self.tmp / "queue", self.tmp / "good"
+        good.write_bytes(b"g" * 4096)
+        good_size = good.stat().st_blocks * 512
+        plan = [dict(kind="tmp-entry", action="remove", path=str(p)) for p in (queue, good)]
+        lookup = os.lstat
+
+        for remove_empty in (False, True):
+            queue.mkdir(exist_ok=True)
+            log = queue / "log"
+            log.write_bytes(b"x" * 16384)
+            saved = self.tmp / "archived"
+            held = os.open(queue, os.O_DIRECTORY)
+            seen = 0
+
+            def archive(path, **kwargs):
+                nonlocal seen
+                info = lookup(path, **kwargs)
+                if path == good.name:
+                    seen += 1
+                    if seen == 3:
+                        os.rename("log", saved, src_dir_fd=held)
+                        if remove_empty:
+                            queue.rmdir()
+                return info
+
+            try:
+                with patch.object(os, "lstat", archive):
+                    estimate = file_blocks.estimate(plan)
+            finally:
+                os.close(held)
+            self.assertEqual(seen, 3)
+            self.assertTrue(saved.exists() and not log.exists())
+            self.assertEqual(estimate, (good_size, True))
+            saved.unlink()
+
     def test_preview_excludes_a_single_link_behind_a_search_only_parent(self):
         private = self.tmp / "queue"
         tree = private / "job" / "run"
