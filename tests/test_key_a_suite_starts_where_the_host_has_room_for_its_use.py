@@ -106,6 +106,15 @@ class ASuiteStartsWhereTheHostHasRoomForItsUse(unittest.TestCase):
         self.land(3 * MINUTE, 3)
         self.assertEqual(self.checked(), (1, [True]), self.line.runs())
 
+    def test_a_new_tick_rate_starts_a_fresh_minute(self):
+        self.land(clk_tck=2 * TICKS)
+        self.land(MINUTE, 2)
+        self.assertEqual(self.checked(), (0, [False]), self.line.runs())
+        self.land(MINUTE - 1, 2)
+        self.assertEqual(self.checked(), (0, [False]), self.line.runs())
+        self.land(1, 2)
+        self.assertEqual(self.checked(), (1, [True]), self.line.runs())
+
     def test_a_reading_of_another_start_of_the_host_gives_way_to_its_own(self):
         self.land()
         self.boot_ns, self.idle_ticks = 10**9, 0
