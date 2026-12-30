@@ -10,6 +10,7 @@ closes is told as broken.  The run's own checkout says nothing: it may be any so
 Offline: a temporary HOME and the tick's own probe.
 """
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -20,7 +21,8 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall, watch
+from agentkit import config, gitcall, live_sync, menu, record, watch
+from fixtures.sandbox import Sandbox
 
 
 class OwnHealth(unittest.TestCase):
@@ -53,6 +55,69 @@ class OwnHealth(unittest.TestCase):
             pending.unlink()
             passed, output = watch.health_command(source, merged, command)
             self.assertTrue(passed, output)
+
+
+class ProbeMenus(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.stack.enter_context(patch.object(watch.history, "_write", return_value=None))
+        self.directory = config.RUNS / "acme"
+        self.directory.mkdir()
+        self.sha = "a" * 40
+        self.state = dict(state="pass", repo=str(self.root), launched_session="api", merged=True,
+                          merge_sha=self.sha, finished_at=9999, health={"command": "false"},
+                          deployed="true")
+        self.checked = self.directory, None, "health", self.sha
+
+    def test_menu_sees_both_edges_without_a_run_write(self):
+        path = self.directory / "run.json"
+        path.write_text(json.dumps(self.state))
+        before = path.stat().st_mtime_ns, path.read_bytes()
+        tracker = live_sync.ChangeTracker()
+        tracker.poll()
+        seen, reaped = [], watch.box.reaped
+
+        def notice():
+            if (tracker.poll() or {}).get("runs"):
+                seen.extend(menu.own_tasks([(self.directory, self.state)]))
+
+        def during(*args, **kw):
+            notice()
+            return reaped(*args, **kw)
+
+        with patch.object(watch.box, "reaped", during):
+            self.assertEqual(watch.health_command(self.root, self.sha, "false", self.checked),
+                             (False, ""))
+            notice()
+            deployed = self.directory, None, "deployed", self.sha
+            with patch.object(record, "read_state") as read:
+                self.assertEqual(watch.health_command(self.root, self.sha, "true", deployed,
+                                                      attempt=self.state), (True, ""))
+                read.assert_not_called()
+            notice()
+        self.assertEqual(seen, [(2, "moving"), (2, "waiting")] * 2)
+        self.assertEqual((path.stat().st_mtime_ns, path.read_bytes()), before)
+
+    def test_only_a_seat_waiting_for_this_merge_needs_a_wakeup(self):
+        for change in (None, dict(launched_session="  "), dict(launched_session="bad/name"),
+                       dict(live_at=9999), dict(finished_at=9999 - watch.AFTER_MERGE_WINDOW),
+                       dict(state="stopped"), dict(merge_sha="b" * 40)):
+            attempt = self.state | change if change else None
+            with self.subTest(change=change), watch._probe_scope(self.checked, self.sha, attempt):
+                self.assertFalse(config.runs_moved_path().exists())
+            self.assertFalse(config.runs_moved_path().exists())
+
+    def test_notice_failure_cannot_change_a_verdict_or_swallow_a_stop(self):
+        with patch.object(config, "runs_moved_path", side_effect=RuntimeError):
+            self.assertEqual(watch.health_command(self.root, self.sha, "echo ok", self.checked,
+                                                  attempt=self.state), (True, "ok"))
+            with self.assertRaises(record.StopRequested), \
+                    watch._probe_scope(self.checked, self.sha, self.state):
+                raise record.StopRequested
+        with patch.object(config, "runs_moved_path", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            with watch._probe_scope(self.checked, self.sha, self.state):
+                pass
 
 
 if __name__ == "__main__":
