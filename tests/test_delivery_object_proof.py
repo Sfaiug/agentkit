@@ -167,6 +167,97 @@ class ObjectProof(Sandbox):
                     py_shim(cond, f"    sys.stdout.write({out!r}); sys.stderr.write({err!r}); raise SystemExit({rc})")):
                 self.assertEqual(prove(repo, tip, {side: {blob}}), set())
 
+    def test_large_blobs_stream_with_loose_zlib_verification_across_alternates(self):
+        repo, tip, side = (self.fx[k] for k in ("repo", "tip", "side"))
+        (repo / "large.bin").write_bytes(b"a" * (1024 * 1024 + 1))
+        oid1 = git(repo, "hash-object", "-w", "--", "large.bin")
+        (repo / "large2.bin").write_bytes(b"b" * (1024 * 1024 + 1))
+        oid2 = git(repo, "hash-object", "-w", "--", "large2.bin")
+        cfg, calls, real = (repo / ".git/config").read_bytes(), [], subprocess.run
+
+        def trace(cmd, *a, **kw):
+            if cmd[0] == "git":
+                calls.append(cmd[1:])
+            return real(cmd, *a, **kw)
+
+        with patch.object(subprocess, "run", trace):
+            self.assertEqual(prove(repo, tip, {side: {oid1, oid2}}), {side})
+        self.assertEqual((repo / ".git/config").read_bytes(), cfg)
+        packed = [c for c in calls if "pack-objects" in c or "index-pack" in c]
+        self.assertEqual({next(k for k in ("pack-objects", "index-pack") if k in c) for c in packed},
+                         {"pack-objects", "index-pack"})
+        self.assertTrue(all(any(str(v).lower() == "core.bigfilethreshold=1m" for v in c) for c in packed))
+        self.assertEqual(sum("count-objects" in c for c in calls), 1)
+        self.assertFalse(any("core.bigfilethreshold=1m" in (str(v).lower() for v in c)
+                             for c in calls if c not in packed))
+
+        # Bounded streaming checks trailing bytes, truncation, checksum errors, double streams and
+        # non-regular entries across chunk boundaries, special paths, nested alternates and both hashes.
+        for alg in ("sha1", "sha256"):
+            fx = self.build_repo('test space\\é\n"dir-' + alg, alg)
+            if fx is None:
+                continue
+            src_repo, a_tip, a_side = fx["repo"], fx["tip"], fx["side"]
+            store = src_repo / ".git/objects"
+            mirror, linked = self.root / f"mirror-{alg}", self.root / f"linked-{alg}"
+            for target in (mirror, linked):
+                git(self.root, "init", f"--object-format={alg}", "-q", str(target))
+            quoted = b"".join(b"\\%03o" % n for n in os.fsencode(store))
+            (mirror / ".git/objects/info/alternates").write_bytes(b'"' + quoted + b'"\n')
+            (linked / ".git/objects/info/alternates").write_bytes(os.fsencode(mirror / ".git/objects") + b"\n")
+            (src_repo / "large.bin").write_bytes(b"x" * (1024 * 1024 + 1))
+            oid = git(src_repo, "hash-object", "-w", "--", "large.bin")
+            loose = store / oid[:2] / oid[2:]
+            packed_bytes = loose.read_bytes()
+            loose.chmod(0o644)
+            ask = lambda view=linked: prove(view, a_tip, {a_side: {oid}}, alg)
+            with patch.object(local_objects, "_STREAM_CHUNK", 16):
+                self.assertEqual((ask(src_repo), ask(linked)), ({a_side}, {a_side}))
+                for fault, wrong in (("trailing", packed_bytes + b"junk"), ("nul", packed_bytes + b"\x00"),
+                                     ("double", packed_bytes + packed_bytes), ("cut", packed_bytes[:-1]),
+                                     ("wrong", packed_bytes[:-1] + bytes([packed_bytes[-1] ^ 16]))):
+                    with self.subTest(alg=alg, fault=fault):
+                        loose.write_bytes(wrong)
+                        try:
+                            self.assertEqual(ask(), set())
+                        finally:
+                            loose.write_bytes(packed_bytes)
+                self.assertEqual(ask(), {a_side})
+            git(src_repo, "add", "large.bin")
+            git(src_repo, "commit", "-qm", "packed", env=gitcall.STAMP)
+            git(src_repo, "gc", "--quiet")
+            self.assertFalse(loose.exists())
+            self.assertEqual(ask(), {a_side})
+            loose.parent.mkdir(parents=True, exist_ok=True)
+            loose.mkdir()
+            self.assertEqual(ask(), set())
+            loose.rmdir()
+            loose.write_bytes(packed_bytes + b"junk")
+            self.assertEqual(ask(), set())
+            loose.unlink()
+            self.assertEqual(ask(), {a_side})
+
+        # Failing or malformed count-objects output declines; timeouts propagate from _prove.
+        real_git = shutil.which("git")
+        for out, err, rc in (("", "", 128), ("count: 0\n", "", 0), ("alternate: /nonexistent\n", "", 0),
+                             ('alternate: "unterminated\n', "", 0), ("alternate: relative/store\n", "", 0),
+                             (f"alternate: {repo / '.git/objects'}", "", 0),
+                             (f"alternate: {repo / '.git/objects'}\n", "warning\n", 0)):
+            with self.subTest(count_objects=(out, err, rc)), self.shim(
+                    f"#!{sys.executable}\nimport os, sys\nif 'count-objects' in sys.argv:\n"
+                    f"    sys.stdout.write({out!r}); sys.stderr.write({err!r}); raise SystemExit({rc})\n"
+                    f"os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])\n"):
+                self.assertEqual(prove(repo, tip, {side: {oid1}}), set())
+        timeout_count = lambda cmd, *a, **kw: (
+            (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, 1)) if "count-objects" in cmd else real(cmd, *a, **kw))
+        with local_objects.reader(repo, "sha1") as (read, _):
+            with patch.object(subprocess, "run", timeout_count), self.assertRaises(subprocess.TimeoutExpired):
+                local_objects._prove(read, tip, {side: {oid1}})
+            with patch.object(subprocess, "run", timeout_count):
+                self.assertEqual(local_objects.proven(read, tip, {side: {oid1}}), set())
+        with patch.object(local_objects.time, "monotonic", return_value=1.0), self.assertRaises(subprocess.TimeoutExpired):
+            local_objects._loose_stream_ok(repo / ".git/objects" / oid1[:2] / oid1[2:], 0.0)
+
     def test_window_is_the_first_parent_line_git_reports_up_to_the_exact_tip(self):
         fx, repo, tip = self.fx, self.fx["repo"], self.fx["tip"]
         line = [(fx[k], git(repo, "rev-parse", f"{fx[k]}^{{tree}}")) for k in ("main1", "merged", "tip")]
