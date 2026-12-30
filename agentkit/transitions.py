@@ -224,7 +224,7 @@ def changed_files(state):
             return None
         if Path(wt).is_dir():
             out = gitcall.git(Path(wt), "diff", "--name-only", "-z", "--no-renames",
-                      f"{base}...HEAD", check=False)
+                      f"{base}...HEAD", check=False, env=gitcall.base_env(wt))
         else:
             review = state.get("review")
             tip = state.get("delivery_sha") or (review.get("head_sha") if isinstance(review, dict)
@@ -233,7 +233,7 @@ def changed_files(state):
             if not tip or not repo:
                 return None
             out = gitcall.git(Path(repo), "diff", "--name-only", "-z", "--no-renames",
-                      f"{base}...{tip}", check=False)
+                      f"{base}...{tip}", check=False, env=gitcall.base_env(repo))
     except (config.Error, OSError, ValueError, TypeError, AttributeError):
         return None
     return [found for found in out.split("\0") if found]
@@ -248,10 +248,11 @@ def diff_lines(repo, base, head="HEAD", added_only=False):
     generated: a path is marked by a change of its own that lands first.  NUL records
     preserve unusual filenames and rename pairs.
     """
+    env = gitcall.base_env(repo)
     total = 0
     for selector in ("d", *(() if added_only else ("D",))):
         parts = iter(gitcall.git(repo, "diff", "--numstat", "-z", "--find-renames",
-                         f"--diff-filter={selector}", f"{base}...{head}").split("\0"))
+                         f"--diff-filter={selector}", f"{base}...{head}", env=env).split("\0"))
         changes = []
         for entry in parts:
             if not entry:
@@ -262,7 +263,8 @@ def diff_lines(repo, base, head="HEAD", added_only=False):
                 name = next(parts)
             if added != "-":
                 changes.append((name, int(added) if added_only else int(added) + int(deleted)))
-        generated = _marked(repo, base, [name for name, _ in changes], "linguist-generated")
+        generated = _marked(repo, base, [name for name, _ in changes], "linguist-generated",
+                            env=env)
         total += sum(lines for name, lines in changes if name not in generated)
     return total
 
@@ -279,22 +281,24 @@ def checks_only(repo, target, head="HEAD"):
     reads linguist-generated, so a change cannot mark its own paths, nor a branch it starts
     from mark them for the target: such a change lands on its checks with no review
     (`roundloop.review`).  One whose diff git cannot read is reviewed."""
+    env = gitcall.base_env(repo)
     # `gitcall.git()` strips whitespace, and with it the space a first name can start with
     code, out, _ = gitcall.tool_run(["git", "-C", str(repo), "diff", "--name-only", "-z",
-                                     "--no-renames", f"{target}...{head}"])
+                                     "--no-renames", f"{target}...{head}"], env=env)
     names = set(out.split("\0")) - {""} if code == 0 else set()
-    return bool(names) and _marked(repo, target, sorted(names), "ak-checks-only") == names
+    return bool(names) and _marked(repo, target, sorted(names), "ak-checks-only", env=env) == names
 
 
-def _marked(repo, source, names, attribute):
+def _marked(repo, source, names, attribute, *, env=None):
     """Which of `names` Git marks `attribute` in `source`'s tree."""
     if not names:
         return set()
+    env = gitcall.base_env(repo) if env is None else env
     # Older Git has no check-attr --source; a private index reads the same tree, in the process's
     # own temporary directory: a worker's box, where `ak hand-in` counts too, writes nowhere else.
     attrs = []
     with tempfile.TemporaryDirectory() as tmp:
-        index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        index = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         gitcall.git(repo, "read-tree", source, env=index)
         # a thousand at a time: a change can touch more paths than one command line holds
         for start in range(0, len(names), 1000):
@@ -351,7 +355,8 @@ def reviewed_lines(repo, base, head="HEAD", majority_of=None, diff=None):
     patch where the caller holds it (`_review_patches`)."""
     if diff is None:
         # a submodule reads as its commit line: diff_lines never counts its insides
-        diff = gitcall.git(repo, *gitcall.patch_args("diff", f"{base}...{head}"), check=False)
+        diff = gitcall.git(repo, *gitcall.patch_args("diff", f"{base}...{head}"), check=False,
+                           env=gitcall.base_env(repo))
     added, deleted = {}, {}
     for old, new, lines in gitcall.patch_files(diff):
         if new:
