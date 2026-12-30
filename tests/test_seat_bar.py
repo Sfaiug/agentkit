@@ -140,6 +140,67 @@ class SeatBar(Sandbox):
             state.update(step_at=NOW - 20)
             self.assertTask(state, (1, "moving"), "reviewing", NOW - 20)
 
+    def test_a_completed_same_step_wait_dates_renewed_work_from_its_end(self):
+        owner = record.process_owner()
+        owner["process_identity"]["started_at"] = NOW - 900
+        state = dict(state="running", run_id="acme", step="reviewer", slot_started_at=NOW - 800,
+                     step_at=NOW - 500, **owner)
+        wait = dict(pid=owner["pid"], reason="retry", since=NOW - 320, until=NOW - 20)
+        with patch.object(host, "frozen_cgroup", return_value=None):
+            # Ongoing backoff stays waiting; the second it ends, renewed work dates from its end.
+            self.assertTask(dict(state, transient_wait=wait),
+                            (1, "waiting"), "waiting to retry", NOW - 320, NOW - 21)
+            for at in (NOW - 20, NOW):
+                task = dict(state, transient_wait=wait)
+                self.assertTask(task, (1, "moving"), "reviewing", NOW - 20, at)
+                self.assertEqual(status._activity("acme", task, now=at), ("working", "reviewing <1m"))
+            bar = statusbar.whys({"tasks": menu.own_tasks([("acme", dict(state, transient_wait=wait))], NOW)})[0]
+            self.assertTrue(re.sub(r"#\[[^\]]*\]", "", bar).endswith("reviewing <1m"))
+            # Also works without a slot receipt, and for other actual same-step sleeps (merge, fixer).
+            ungated = {key: value for key, value in state.items() if key != "slot_started_at"}
+            self.assertTask(dict(ungated, transient_wait=wait), (1, "moving"), "reviewing", NOW - 20)
+            for reason in ("GitHub retry", "remote retry", "required checks", "GitHub mergeability"):
+                merge = dict(state, step="merge", transient_wait=dict(wait, reason=reason))
+                self.assertTask(merge, (2, "moving"), "merging", NOW - 20)
+            fixer = dict(state, step="executor", own_pr=True, own_pr_wait="a" * 40,
+                         transient_wait=dict(wait, reason="remote retry"))
+            self.assertTask(fixer, (0, "moving"), "fixing", NOW - 20)
+            # Stale, contradictory, damaged, other-pid or zero-length marks keep step_at.
+            for bad in (
+                None, [], "retry",
+                dict(wait, since=NOW - 10), dict(wait, since=NOW - 20),
+                dict(wait, since=0), dict(wait, since=-10),
+                dict(wait, since=NOW - 700, until=NOW - 550),
+                dict(wait, since=NOW - 700, until=NOW - 400),
+                dict(wait, pid=owner["pid"] + 1), dict(wait, pid=None),
+                dict(wait, since=[]), dict(wait, since=None), dict(wait, since=True),
+                dict(wait, since=float("nan")), dict(wait, since=10 ** 400),
+                dict(wait, until=None), dict(wait, until=True), dict(wait, until=float("nan")),
+                dict(wait, reason=""), dict(wait, reason=" "), dict(wait, reason=None),
+                dict(wait, reason=[]), {k: v for k, v in wait.items() if k != "reason"},
+            ):
+                with self.subTest(bad=bad):
+                    self.assertTask(dict(state, transient_wait=bad), (1, "moving"), "reviewing", NOW - 500)
+            # Direct _working_step also ignores an ongoing wait or a boolean pid matching 1.
+            self.assertEqual(menu._working_step(dict(state, transient_wait=dict(wait, until=NOW + 1)),
+                                                NOW - 900, NOW), ("reviewing", NOW - 500))
+            self.assertEqual(menu._working_step(dict(state, pid=1, transient_wait=dict(wait, pid=True)),
+                                                NOW - 900, NOW), ("reviewing", NOW - 500))
+            # Newer step, earlier attempt (newer birth), admission and preparation stay undisturbed.
+            for step_at in (NOW - 100, NOW - 5):
+                self.assertTask(dict(state, step_at=step_at, transient_wait=wait),
+                                (1, "moving"), "reviewing", step_at)
+            reborn = dict(state, process_identity={**owner["process_identity"], "started_at": NOW - 10},
+                          transient_wait=wait)
+            self.assertTask(reborn, (1, "moving"), "preparing", NOW - 800)
+            self.assertTask(dict(reborn, step_at=NOW - 5), (1, "moving"), "reviewing", NOW - 5)
+            self.assertTask(dict(state, slot_started_at=NOW - 10, transient_wait=wait),
+                            (1, "moving"), "preparing", NOW - 10)
+            self.assertTask(dict(state, slot_started_at=NOW - 10, queued_at=NOW - 20, transient_wait=wait),
+                            (1, "moving"), "reviewing", NOW - 10)
+            self.assertTask(dict(state, step=None, transient_wait=wait), (0, "moving"), "preparing", NOW - 800)
+            self.assertTask(dict(ungated, step_at=None, transient_wait=wait), (1, "moving"), "reviewing")
+
     def assertSlot(self, state, reason, note, since=None):
         self.assertTask(state, (0, "waiting"), reason, since)
         self.assertEqual(status._activity("acme", state), ("waiting", note))

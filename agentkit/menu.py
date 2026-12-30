@@ -1450,11 +1450,16 @@ def _worker_birth(state, now):
     return born if record.finite_number(born) and 0 < born <= now else 0
 
 
-def _retry_mark(state):
+def _wait_mark(state):
     wait, pid = state.get("transient_wait"), state.get("pid")
-    if (isinstance(wait, dict) and wait.get("reason") == "retry"
-            and type(pid) is int and pid > 0 and wait.get("pid") == pid):
+    if (isinstance(wait, dict) and record.text(wait, "reason")
+            and type(pid) is int and pid > 0 and type(wait.get("pid")) is int and wait["pid"] == pid):
         return wait
+
+
+def _retry_mark(state):
+    wait = _wait_mark(state)
+    return wait if wait and wait["reason"] == "retry" else None
 
 
 def _retry_wait(wait):
@@ -1621,7 +1626,7 @@ def _worker_wait(state, now):
         return unknown
 
 
-def _working_step(state, born):
+def _working_step(state, born, now=None):
     step, at = record.text(state, "step"), state.get("step_at")
     # spawn_bg can transfer a slot the launcher claimed before this worker was born.
     slot = transitions.slot_started(state)
@@ -1635,6 +1640,13 @@ def _working_step(state, born):
                 and 0 < at <= wait["since"] < wait["until"] <= queued <= slot):
             return "preparing", slot
         at = slot
+    else:
+        now = time.time() if now is None else now
+        wait = _wait_mark(state)
+        if (wait and all(map(record.finite_number, (at, wait.get("since"), wait.get("until"), now)))
+                and 0 < at <= wait["since"] < wait["until"] <= now):
+            # A completed same-step sleep keeps step_at, so renewed work dates from its end.
+            at = wait["until"]
     if step == "executor" and state.get("own_pr") and state.get("own_pr_wait"):
         return "fixing", at
     if step in STEPS:
@@ -1687,7 +1699,7 @@ def task_projection(state, now=None, run_dir=None):
         wait = _worker_wait(state, now)
         if wait and record.finite_number(wait[1]) and wait[1] < born:
             wait = "waiting", None
-        reason, since = wait or _working_step(state, born)
+        reason, since = wait or _working_step(state, born, now)
         return Task(task_stage(state), "waiting" if wait else "moving", run, reason, since, now)
     if transitions.going(state, now=now):
         stage = task_stage(state)
