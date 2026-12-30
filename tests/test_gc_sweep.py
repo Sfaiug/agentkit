@@ -126,6 +126,65 @@ class GcSweep(Sandbox):
         self.assertTrue(clean.is_dir())
         self.assertEqual((dirty / "stray.txt").read_text(), "left behind\n")
 
+    def test_automatic_compression_skips_logs_using_at_most_one_fragment(self):
+        directory, _, _ = self.receipt("archived", self.repo)
+        root = directory / "round-1" / "reviewer"
+        root.mkdir(parents=True)
+        unit = os.statvfs(root).f_frsize
+        empty, sparse, large = root / "stderr.log", root / "stdout.log", root / "events.jsonl"
+        empty.touch()
+        with sparse.open("wb") as stream:
+            stream.seek(8 * unit)
+            stream.write(b"x")
+        self.assertLessEqual(sparse.stat().st_blocks * 512, unit)
+        data = b"acme\n" * unit
+        large.write_bytes(data)
+        kept = {directory / "log.txt": b"log\n", empty: b"", sparse: bytes(8 * unit) + b"x"}
+
+        def logs(automatic):
+            return {Path(i["path"]): i["identity"] for i in gc.gc_plan(automatic=automatic)
+                    if i["kind"] == "merged-log"}
+
+        self.assertEqual(set(logs(False)), {*kept, large})
+        self.assertEqual(logs(True), {large: retention.fingerprint(large)})
+        with patch.object(gc, "gc_due", return_value=True):
+            gc.gc(lambda _: None, automatic=True)
+        for path, content in kept.items():
+            self.assertEqual(path.read_bytes(), content)
+            self.assertFalse(path.with_name(path.name + ".gz").exists())
+        self.assertFalse(large.exists())
+        self.assertEqual(gzip.decompress((root / "events.jsonl.gz").read_bytes()), data)
+
+    def test_automatic_compression_finishes_interrupted_small_logs(self):
+        directory, _, _ = self.receipt("interrupted", self.repo)
+        log, archive = directory / "log.txt", directory / "log.txt.gz"
+        archive.write_bytes(gzip.compress(log.read_bytes()))
+        root = directory / "round-1" / "executor"
+        root.mkdir(parents=True)
+        empty, part = root / "stderr.log", root / "stderr.log.gz.part"
+        empty.touch()
+        part.write_bytes(b"interrupted")
+        other, mismatch = root / "stdout.log", root / "stdout.log.gz"
+        other.write_bytes(b"new")
+        mismatch.write_bytes(gzip.compress(b"old"))
+        plan = gc.gc_plan(automatic=True)
+        self.assertEqual({Path(i["path"]) for i in plan if i["kind"] == "merged-log"}, {log, empty})
+        with patch.object(gc, "gc_due", return_value=True):
+            gc.gc(lambda _: None, automatic=True)
+        self.assertFalse(log.exists() or empty.exists() or part.exists())
+        self.assertEqual(gzip.decompress(archive.read_bytes()), b"log\n")
+        self.assertEqual(gzip.decompress((root / "stderr.log.gz").read_bytes()), b"")
+        self.assertEqual(other.read_bytes(), b"new")
+        self.assertEqual(gzip.decompress(mismatch.read_bytes()), b"old")
+
+    def test_fragment_lookup_failure_keeps_nonempty_logs_eligible_once_per_device(self):
+        logs = {self.receipt(name, self.repo)[0] / "log.txt" for name in ("first", "second")}
+        with patch.dict(os.environ, {"AK_HOST_READINGS": "{}"}), \
+                patch.object(os, "statvfs", side_effect=OSError) as lookup:
+            plan = gc.gc_plan(automatic=True)
+        lookup.assert_called_once()
+        self.assertEqual({Path(i["path"]) for i in plan if i["kind"] == "merged-log"}, logs)
+
     def estimate(self, *paths, extra=()):
         plan = [dict(kind="old-run", action="remove", path=str(path)) for path in paths]
         with patch.object(gc, "gc_plan", return_value=[*plan, *extra]):
