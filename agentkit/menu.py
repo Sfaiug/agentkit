@@ -1751,7 +1751,7 @@ def task_projection(state, now=None, run_dir=None):
         if check is check_activity.SUSPENDED:
             return Task(stage, "waiting", run, "tests suspended")
         waiting = isinstance(check, check_activity.Waiting)
-        reason, since = (gate.GATE_WAIT, check.since) if waiting else check
+        reason, since = (check.reason or gate.GATE_WAIT, check.since) if waiting else check
         return Task(stage, "waiting" if waiting else "moving", run, reason,
                     None if since < born else since, now)
 

@@ -27,7 +27,7 @@ from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
 from test_capacity_reserve_before_slots import descriptors
 from agentkit import (activity, box, config, deliver, gate, gc, helper, host, land, menu, record, roundloop,
-                      run, suite_times, turns, watch, worker)
+                      run, status, statusbar, suite_times, turns, watch, worker)
 
 SUITE = "test -f base.txt && test ! -f broken.txt"
 ONCE = "test -f tip.txt && test -f work.txt"
@@ -669,6 +669,32 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertEqual(len(self.checks), 1)
         self.wake.assert_called_once()
 
+    def assert_display(self, saved, reason, since, age, word="waiting"):
+        tasks = menu.own_tasks(saved, now=1120)
+        self.assertEqual(tasks, [(2, word)] * len(saved))
+        self.assertEqual([(t.reason, t.since) for t in tasks], [(reason, since)] * len(saved))
+        note = f"{reason} {age}"
+        self.assertIn(note, statusbar.whys({"tasks": tasks})[0])
+        for _, state in saved:
+            self.assertEqual(status.parked_line(state, now=1120), note)
+
+    def test_an_available_turn_never_reports_a_capacity_wait(self):
+        directory = self.member()
+        self.advance()
+        state = record.read_state(directory)
+        (config.HOME / config.CONFIG_NAME).write_text("max_gates = 1\n")
+
+        def check(*args, **kw):
+            self.assertEqual(len(gate._heavy_held()), 1)
+            self.assertEqual(menu.own_tasks([(directory, state)])[0].reason, "waiting to land")
+            self.assertIn("1st in line to land", status.parked_line(state))
+            return self.check(*args, **kw)
+
+        with (patch.dict(os.environ, {"AK_MAX_RUNS": ""}),
+              patch.object(gate, "run_done_when", side_effect=check)):
+            land.check_line(self.turn)
+        self.assertIn("land", self.wait(directory))
+
     def test_a_heavy_turn_wait_never_marks_a_member_even_if_it_resumes(self):
         directory = self.member()
         self.advance()
@@ -717,8 +743,17 @@ class Lander(LanderFixture, unittest.TestCase):
 
         def poll(_seconds, **_kw):
             released.append(len(gate._heavy_held()))
-            self.assertEqual(tasks(), waiting)
-            fcntl.flock(holder, fcntl.LOCK_UN)
+            if len(released) == 1:
+                self.assert_display(saved, gate.GATE_WAIT, 500, "10m")
+                display.time.return_value = 800
+                fcntl.flock(holder, fcntl.LOCK_UN)
+            elif len(released) == 2:
+                self.assert_display(saved, "tests busy, waiting to retry", 800, "5m")
+                display.time.return_value = 950
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                self.assert_display(saved, gate.GATE_WAIT, 950, "2m")
+                fcntl.flock(holder, fcntl.LOCK_UN)
 
         def retry(*args, on_spawn=None, **kw):
             if not flag.exists() or spawned.is_set():
@@ -755,9 +790,8 @@ class Lander(LanderFixture, unittest.TestCase):
             job = pool.submit(land.check_line, self.turn)
             try:
                 self.assertTrue(spawned.wait(15))
-                for task in self.moving(tasks, 2):
-                    self.assertEqual(task.reason, f"running tests on {gate.history.machine_name()}")
-                    self.assertEqual(task.age, "2m")
+                self.moving(tasks, 2)
+                self.assert_display(saved, f"running tests on {gate.history.machine_name()}", 1000, "2m", "moving")
                 for d, state in saved:
                     self.assertEqual(record.read_state(d), state)
                     for changes in (dict(pid=43), dict(process_identity={}), dict(finished_at=1),
@@ -773,7 +807,7 @@ class Lander(LanderFixture, unittest.TestCase):
             finally:
                 os.write(fd, b"go\n")
             job.result()
-        self.assertEqual(released, [1, 0])
+        self.assertEqual(released, [1, 0, 1])
         self.assertEqual(before, [waiting])
         # Only the initial empty mapping per member. Exit needs no timed clear.
         self.assertEqual(sum(not any(call.args[2]) for call in copies.call_args_list), 2)
@@ -1214,6 +1248,52 @@ class Lander(LanderFixture, unittest.TestCase):
 
     def test_a_helper_piece_replayed_here_shows_each_machine_to_the_same_members(self):
         self.helper_replays(1, helper.LOST, "retrying tests")
+
+    def test_waiting_for_helper_admission_outlasts_a_running_sibling(self):
+        from test_suite_takes_freed_turns import remote
+        suite = ': "$AK_SHARD"'
+        directory = self.member(once=suite)
+        saved = [(directory, record.read_state(directory))]
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        away = helper.Away("acme-helper", "key", "acme", "img", 2, 2, 820, 2, "", "", "")
+        admit, release = self.root / "admit", self.root / "release"
+
+        def piece(_away, shard, _cmd):
+            if shard == "1/4":
+                return remote("true", before=f'until test -e "{admit}"; do sleep .02; done; ')
+            if shard == "2/4":
+                return remote(f'until test -e "{release}"; do sleep .02; done')
+            return remote("true")
+
+        def until(condition):
+            deadline = time.monotonic() + 10
+            while not condition():
+                self.assertFalse(job.done())
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.01)
+
+        with (patch.object(activity, "time") as display,
+              patch.object(gate, "_home_tests", return_value=False),
+              patch.object(helper, "start", return_value=(away, "")),
+              patch.object(helper, "finish"), patch.object(helper, "piece", piece),
+              patch.object(helper, "failed", return_value=[]), ThreadPoolExecutor(1) as pool):
+            display.time.return_value = 800
+            job = pool.submit(land.check_line, self.turn)
+            try:
+                until(lambda: any(w.identity.get("waiting") == 800 and w.identity.get("children")
+                                  for w in activity.current(directory)))
+                self.moving(lambda: menu.own_tasks(saved))
+                self.assert_display(saved, "running tests on acme-helper", 800, "5m", "moving")
+                display.time.return_value = 1000
+                release.touch()
+                until(lambda: menu.own_tasks(saved)[0].reason == gate.GATE_WAIT)
+                self.assert_display(saved, gate.GATE_WAIT, 800, "5m")
+            finally:
+                release.touch()
+                admit.touch()
+            job.result()
+        self.assertIn("land", self.wait(directory))
+        self.assertEqual(activity.current(directory), [])
 
     def test_a_busy_or_full_helper_leaves_the_first_execution_to_this_host(self):
         self.helper_replays(gate.SUITE_BUSY, helper.FULL, "running tests")
