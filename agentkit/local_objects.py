@@ -165,8 +165,8 @@ def _walk(repo, env, tip, targets, width):
         return (set(targets) - remaining, child) if ok else None
 
 
-def _prove(git, tip, claims, inspect=None, *, safe_walk=False):
-    """(found, inspected) on a verified pack, (set(), None) when none reach tip, or None."""
+def _prove(git, tip, claims, inspect=None):
+    """(found, inspected) on a verified pack, (set(), None) when none reach tip, (found, None) on dep failure, or None."""
     ctx = getattr(git, "_context", None)
     if ctx is None or not _oid(tip) or not isinstance(claims, Mapping):
         return None
@@ -210,40 +210,46 @@ def _prove(git, tip, claims, inspect=None, *, safe_walk=False):
                 parents[tokens[0]] = set(tokens[1:])
             return None if parents.keys() != witness else (parents if check is None else check(pack_git, parents))
 
-    def walk_safe():
-        # Fsck-verified BFS drops corrupt/malformed parents without losing intact sibling routes.
+    def walk_safe(targets):
+        # Fsck-verified BFS skips corrupt/malformed parents and stops once every target is settled.
         deadline = time.monotonic() + gitcall.local_cap()
         def verified(oids):
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(["git"], gitcall.local_cap())
-            if (got := pack_verify(set(oids), set(oids))) is not None:
-                return got
-            return {} if len(oids) == 1 else verified(oids[:len(oids) // 2]) | verified(oids[len(oids) // 2:])
-        remaining, child, visited, frontier = set(valid), {}, set(), [tip]
+            return got if (got := pack_verify(set(oids), set(oids))) is not None else (
+                {} if len(oids) == 1 else verified(oids[:len(oids) // 2]) | verified(oids[len(oids) // 2:]))
+        remaining, child, visited, frontier = set(targets), {}, set(), [tip]
         while frontier and remaining:
             got, nxt = verified(frontier), []
-            for commit in (c for c in frontier if c in got):
-                visited.add(commit); remaining.discard(commit)
+            for commit in frontier:
+                remaining.discard(commit)
+                if commit in got:
+                    visited.add(commit)
+                    for parent in got[commit]:
+                        if parent not in visited and parent not in child:
+                            child[parent] = commit; nxt.append(parent)
                 if not remaining:
                     break
-                for parent in got[commit]:
-                    if parent not in visited and parent not in child:
-                        child[parent] = commit; nxt.append(parent)
             frontier = nxt
-        return (set(valid) - remaining, child) if tip in visited else None
-
-    try:
-        if not (walked := walk_safe() if safe_walk else _walk(repo, env, tip, valid, width)) or not walked[0]:
-            return None if walked is None else (set(), None)
-        found, child = walked; witness = {tip}
-        for merge in found:
-            node = merge
+        return (set(targets) & visited, child) if tip in visited else None
+    def verify_walk(found, child):
+        witness = {tip}
+        for node in found:
             while node not in witness:
                 witness.add(node); node = child[node]
-        needed = witness.union(*(valid[merge] for merge in found))
         check = lambda pg, ps: (None if not all(n in ps[child[n]] for n in witness if n != tip)
                                 else (found, None) if inspect is None else (None if (g := inspect(pg, found)) is None else (found, g)))
-        return pack_verify(needed, witness, check)
+        return witness, pack_verify(witness.union(*(valid[m] for m in found)), witness, check)
+    try:
+        walked = _walk(repo, env, tip, valid, width)
+        if walked is None and inspect is not None: walked = walk_safe(valid)
+        if not walked or not walked[0]: return None if walked is None else (set(), None)
+        witness, result = verify_walk(*walked)
+        if result is not None or inspect is None: return result
+        if pack_verify(witness, witness) is None:
+            if not (walked := walk_safe(walked[0])) or not walked[0]: return None if walked is None else (set(), None)
+            if (result := verify_walk(*walked)[1]) is not None: return result
+        return walked[0], None
     except subprocess.TimeoutExpired:
         raise
     except (OSError, subprocess.SubprocessError, ValueError):

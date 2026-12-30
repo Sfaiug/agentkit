@@ -265,7 +265,6 @@ class RepeatedChosenFlakes(Sandbox):
             (p := repo / rel).parent.mkdir(parents=True, exist_ok=True); p.write_text(body)
         (repo / ":foo?.sh").chmod(0o755); self.git(repo, "add", "-A"); self.git(repo, "commit", "-qm", "first")
         return repo, self.git(repo, "rev-parse", "HEAD")
-
     def step(self, repo, text, *parents, extra=()):
         (repo / "src").write_text(text)
         for rel, body in extra:
@@ -273,7 +272,6 @@ class RepeatedChosenFlakes(Sandbox):
             p.symlink_to(body[0]) if isinstance(body, tuple) else p.write_text(body)
         self.git(repo, "add", "-A")
         return self.git(repo, "commit-tree", self.git(repo, "write-tree"), "-m", text, *[x for p in parents for x in ("-p", p)])
-
     row = staticmethod(lambda head, merged, n, test="t/d/check.py::case", change=None: (test, f"run-{n}", change or f"change-{n}", head, merged, n))
     loose = staticmethod(lambda repo, oid: repo / ".git/objects" / oid[:2] / oid[2:])
 
@@ -339,15 +337,16 @@ class RepeatedChosenFlakes(Sandbox):
             self.assertEqual(chosen_flakes.repeated(repo, tip, pair), {})
 
     def test_malformed_trees_corrupt_objects_toctou_and_isolated_recovery(self):
-        repo, a = self.make_repo("recover")
-        b = self.step(repo, "second", a, extra=[("tests/check.py/x", "dir\n")]); old = self.step(repo, "stale", b, extra=[("t/d/check.py", "old\n")])
+        repo, base = self.make_repo("recover"); off, cur, wt = self.step(repo, "off"), base, self.git(repo, "rev-parse", f"{base}^{{tree}}")
+        for i in range(40): cur = self.git(repo, "commit-tree", wt, "-p", cur, "-m", f"h{i}")
+        a = self.step(repo, "first", cur); b = self.step(repo, "second", a, extra=[("tests/check.py/x", "dir\n")]); old = self.step(repo, "stale", b, extra=[("t/d/check.py", "old\n")])
         pair, other, sh_pair = [self.row(a, a, 1), self.row(b, b, 2)], [self.row(a, a, 3, "tests/café.py::a"), self.row(b, b, 4, "tests/café.py::b")], [self.row(a, a, 5, ":foo?.sh::a"), self.row(b, b, 6, ":foo?.sh::b")]
         expected = chosen_flakes.repeated(repo, b, pair + other + sh_pair); self.assertEqual(set(expected), {"t/d/check.py", "tests/café.py", ":foo?.sh"})
         blob_c, blob_s, blob_t = (bytes.fromhex(self.git(repo, "rev-parse", f"{a}:{p}")) for p in ("tests/café.py", ":foo?.sh", "t/d/check.py"))
         mk = lambda data: self.git(repo, "hash-object", "--literally", "-w", "-t", "tree", "--stdin", data=data)
         for raw in (b"100644 :foo?.sh\0" + blob_s + b"100664 x.py\0" + blob_c, b"100644 :foo?.sh\0" + blob_s + b"100644 :foo?.sh\0" + blob_s, b"100644 :foo?.sh\0" + blob_s + b"100644 x/y.py\0" + blob_c):
             bad_row = self.row(self.git(repo, "commit-tree", mk(raw), "-p", a, "-m", "bad"), b, 9, ":foo?.sh::m")
-            self.assertEqual((chosen_flakes.repeated(repo, b, [sh_pair[0], bad_row]), chosen_flakes.repeated(repo, b, [*pair, *other, *sh_pair, bad_row])), ({}, expected))
+            self.assertEqual((chosen_flakes.repeated(repo, b, [sh_pair[0], bad_row]), chosen_flakes.repeated(repo, b, [*pair, *other, *sh_pair, bad_row, self.row(off, off, 10, ":foo?.sh::off")])), ({}, expected))
         for p_mode, l_mode in (("40000", "300644"), ("40000", "300755"), ("240000", "100644")):
             root = mk(b"40000 t\0" + bytes.fromhex(mk(f"{p_mode} d\0".encode() + bytes.fromhex(mk(f"{l_mode} check.py\0".encode() + blob_t)))))
             bad_row = self.row(self.git(repo, "commit-tree", root, "-p", a, "-m", "hi"), b, 9, "t/d/check.py::bad")
