@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import partial
+import hashlib
 import os
 from queue import Empty, SimpleQueue
 import re
@@ -98,14 +99,47 @@ def _exited(pid, admission=False):
     return status or (reaped is not None and piece_activity.client_exited(pid))
 
 
+def _thread_children(owner, thread):
+    if not all(type(n) is int and n > 0 for n in (owner, thread)):
+        return ()
+    children = host.PROC / str(owner) / "task" / str(thread) / "children"
+    # Linux terminates each PID with a space. Ignore a truncated final PID.
+    return map(int, children.read_bytes().split(b" ")[:-1])
+
+
+@_optional()
+def _launched(launcher, earliest):
+    # The thread can already have helpers, or be running git by the time a
+    # reader gets here. Only this bwrap argv includes this box's fresh paths.
+    owner, thread, digest = launcher
+    for pid in _thread_children(owner, thread):
+        with _optional():
+            child = host.proc_stat(pid)
+            if (not child or child.exited or child.ppid != owner or child.session != pid
+                    or child.start < earliest):
+                continue
+            argv = (host.PROC / str(pid) / "cmdline").read_bytes()
+            if hashlib.sha256(argv).hexdigest() == digest:
+                return pid, child.start
+
+
 def _process(pid, birth, earliest=0):
+    if isinstance(pid, (list, tuple)):
+        # Until Popen returns we have a launcher and a lower bound on birth.
+        # The PID callback instead gives an upper bound, before the child can be reaped.
+        if not (match := _launched(pid, birth)):
+            return
+        # Check the same birth again after reading the command.
+        pid, birth = match
+        earliest = birth
     child = host.proc_stat(pid)
     if child and not child.exited and earliest <= child.start <= birth:
-        return child
+        return pid, child
 
 
-def _paused(pid, place, child):
+def _paused(place, process):
     # After remote admission the local PID is only the ssh client.
+    pid, child = process
     return not place and (child.state in ("T", "t") or host.frozen_cgroup(pid))
 
 
@@ -130,8 +164,12 @@ def _overlap(live, since):
             previous = since.pop(piece, None)
             (pid, birth, place, _), _, scratch = live[piece]
             with _optional():
-                child = _process(pid, birth)
-                if not child or _paused(pid, place, child):
+                if began is None and isinstance(pid, tuple):
+                    # The child may not exist yet. Watch for its supervisor's touch.
+                    building.append(scratch)
+                    continue
+                process = _process(pid, birth)
+                if not process or _paused(place, process):
                     continue
                 if began is None:
                     building.append(scratch)
@@ -157,7 +195,16 @@ class _Children:
 
     @_optional()
     def bind(self, piece=None, place=None, *, retry=False):
-        return partial(self, piece=piece, place=place, retry=retry)
+        callback = partial(self, piece=piece, place=place, retry=retry)
+        if not place and not self.admission:
+            callback.launching = partial(self._launching, piece, retry)
+        return callback
+
+    def _launching(self, piece, retry, argv):
+        if (report := box.current_report.get()) and argv[0] == "bwrap" and str(report) in argv:
+            digest = hashlib.sha256(b"\0".join(map(os.fsencode, argv)) + b"\0").hexdigest()
+            launcher = os.getpid(), threading.get_native_id(), digest
+            self._publish(launcher, _tick(), piece, None, retry)
 
     @_optional()
     def wait(self, piece):
@@ -187,6 +234,9 @@ class _Children:
             if self.admission or waited is not None:
                 self.finished(piece)
             return
+        self._publish(pid, tick, piece, place, retry)
+
+    def _publish(self, pid, tick, piece, place, retry):
         child = pid, tick, place, activity.time.time()
         report = None if place else box.current_report.get()
         # worker.boxed uses record.scratch under the run holding the log, which
@@ -223,11 +273,16 @@ class _Children:
                 continue
             queued.pop(piece, None)
             if launch is not None:
-                # An unsplit command never overlaps another command.
-                if piece is None or None in live:
-                    live.clear()
-                    since.clear()
-                since.pop(piece, None)
+                child, retry, scratch = launch
+                if scratch and piece in live and live[piece][2] == scratch:
+                    # Learning the PID doesn't restart the box or its overlap.
+                    launch = (*child[:3], live[piece][0][3]), retry, scratch
+                else:
+                    # An unsplit command never overlaps another command.
+                    if piece is None or None in live:
+                        live.clear()
+                        since.clear()
+                    since.pop(piece, None)
                 live[piece] = launch
                 pending = _overlap(live, since)
             elif piece in live:
@@ -613,10 +668,7 @@ def _local_child(work):
     # this box's bwrap carries the supervisor's unique scratch path.
     info = work.identity
     owner, thread = info["attempt"]["pid"], info["launcher"]
-    if type(thread) is not int or thread <= 0:
-        return
-    children = host.PROC / str(owner) / "task" / str(thread) / "children"
-    for pid in map(int, children.read_text().split()):
+    for pid in _thread_children(owner, thread):
         with _optional():
             child = host.proc_stat(pid)
             if not child or child.exited or child.ppid != owner:
@@ -723,21 +775,26 @@ def _check(reports, kind, matches):
             if not isinstance(item, (list, tuple)) or len(item) != 4:
                 continue
             pid, birth, place, started = item
-            if (type(pid) is not int or pid <= 0 or type(birth) is not int
+            boxes = info.get("boxes")
+            if isinstance(pid, (list, tuple)):
+                if place or not _at(boxes, index):
+                    continue
+            elif type(pid) is not int or pid <= 0:
+                continue
+            if (type(birth) is not int
                     or place is not None and not isinstance(place, str)
                     or not record.finite_number(started) or started < 0):
                 continue
             with _optional():
                 if not place and "boxes" in info:
-                    boxes = info["boxes"]
                     if not isinstance(boxes, (list, tuple)) or index >= len(boxes):
                         continue
                     started = _began(boxes[index], started)
-                child = _process(pid, birth, 0 if "children" in info else birth)
-                if not child or started is None:
+                process = started is not None and _process(pid, birth, 0 if "children" in info else birth)
+                if not process:
                     stale = True
                     continue
-                if _paused(pid, place, child):
+                if _paused(place, process):
                     # A paused check says nothing about a reviewer working alongside it.
                     if not info.get("concurrent"):
                         suspended = SUSPENDED
@@ -746,8 +803,8 @@ def _check(reports, kind, matches):
                 if record.finite_number(since) and 0 <= since <= started:
                     started = since
                 reason = "isolating a failure" if info.get("isolating") else "running tests"
-                if (kind == "worker" and info.get("retry") or
-                        isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries)):
+                if (kind == "worker" and info.get("retry") or isinstance(retries, (list, tuple))
+                        and any(type(p) is type(pid) and p == pid for p in retries)):
                     reason = "retrying tests"
                 return _Check(reason, started, place), False
         since = info.get("waiting")

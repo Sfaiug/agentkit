@@ -817,8 +817,9 @@ class Lander(LanderFixture, unittest.TestCase):
         saved = [(d, record.read_state(d)) for d in members]
         self.advance()
         (config.HOME / config.CONFIG_NAME).write_text("max_gates = 1\n")
-        released, before, waiting = [], [], [(2, "waiting")] * 2
-        spawned, launch, popen = threading.Event(), worker.limited, subprocess.Popen
+        released, held, waiting = [], {}, [(2, "waiting")] * 2
+        spawned, resume = threading.Event(), threading.Event()
+        launch, popen, child = worker.limited, subprocess.Popen, None
 
         def tasks():
             return menu.own_tasks([(d, record.read_state(d)) for d in members], now=1120)
@@ -835,26 +836,31 @@ class Lander(LanderFixture, unittest.TestCase):
                 fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
             else:
                 self.assert_display(saved, gate.GATE_WAIT, 950, "2m")
+                display.time.return_value = 1000
                 fcntl.flock(holder, fcntl.LOCK_UN)
 
-        def retry(*args, on_spawn=None, **kw):
+        def retry(*args, **kw):
             if not flag.exists() or spawned.is_set():
-                return launch(*args, on_spawn=on_spawn, **kw)
+                return launch(*args, **kw)
 
             def start(*args, **kw):
+                nonlocal child
+                self.assertEqual(tasks(), waiting)
                 child = popen(*args, **kw)
-                before.append(tasks())
-                display.time.return_value = 1000
+                spawned.set()
+                resume.wait(20)
                 return child
 
-            def after():
-                if on_spawn:
-                    on_spawn()
-                spawned.set()
-
             with patch.object(subprocess, "Popen", start):
-                result = launch(*args, on_spawn=after, **kw)
+                result = launch(*args, **kw)
             self.assertEqual(tasks(), waiting)
+            if held:
+                # The reader saw the launch and readiness before reap. The same
+                # thread now has another live child with its own session.
+                with (popen(["cat"], stdin=subprocess.PIPE, start_new_session=True),
+                      patch.object(activity, "current", side_effect=held.get),
+                      patch.object(land.check_activity, "_touch", return_value=1000)):
+                    self.assertEqual(tasks(), waiting)
             return result
 
         with (gate.gate_lock(None, 0).open("a") as holder,
@@ -872,8 +878,20 @@ class Lander(LanderFixture, unittest.TestCase):
             job = pool.submit(land.check_line, self.turn)
             try:
                 self.assertTrue(spawned.wait(15))
-                self.moving(tasks, 2)
-                self.assert_display(saved, f"running tests on {gate.history.machine_name()}", 1000, "2m", "moving")
+                reason = f"running tests on {gate.history.machine_name()}"
+                if (host.PROC / "thread-self/children").exists():
+                    self.moving(tasks, 2)
+                    self.assert_display(saved, reason, 1000, "2m", "moving")
+                    held.update((d, activity.current(d)) for d in members)
+                    with patch.object(host, "PROC", self.root):
+                        self.assertEqual(tasks(), waiting)
+                display.time.return_value = 1100
+                resume.set()
+                for directory in members:
+                    self.published(directory, child)
+                with patch.object(host, "PROC", self.root):
+                    self.moving(tasks, 2)
+                    self.assert_display(saved, reason, 1000, "2m", "moving")
                 for d, state in saved:
                     self.assertEqual(record.read_state(d), state)
                     for changes in (dict(pid=43), dict(process_identity={}), dict(finished_at=1),
@@ -887,10 +905,10 @@ class Lander(LanderFixture, unittest.TestCase):
                 with patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, -1, 1)):
                     self.assertEqual(tasks(), waiting)  # same PID, another birth
             finally:
+                resume.set()
                 os.write(fd, b"go\n")
             job.result()
         self.assertEqual(released, [1, 0, 1])
-        self.assertEqual(before, [waiting])
         # Only the initial empty mapping per member. Exit needs no timed clear.
         self.assertEqual(sum(not any(call.args[2]) for call in copies.call_args_list), 2)
         self.assertEqual(tasks(), waiting)
@@ -899,7 +917,7 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertEqual(len(gate._heavy_held()), 0)
         self.wake.assert_called_once()
 
-    def test_a_fast_exit_needs_no_display_write_before_the_next_check(self):
+    def test_a_fast_exit_needs_no_display_clear_before_the_next_check(self):
         directory = self.member(once="true")
         self.advance()
         popen, launch = subprocess.Popen, worker.limited
@@ -917,7 +935,8 @@ class Lander(LanderFixture, unittest.TestCase):
               patch.object(activity, "_copy", wraps=activity._copy) as copies):
             land.check_line(self.turn)
         self.assertEqual(commands.call_count, 2)
-        copies.assert_called_once()  # only the initial empty mapping
+        self.assertLessEqual(copies.call_count, 1 + commands.call_count)
+        self.assertEqual(sum(not any(call.args[2]) for call in copies.call_args_list), 1)
         self.assertIn("land", self.wait(directory))
 
     def test_a_failed_display_update_never_writes_a_clear(self):

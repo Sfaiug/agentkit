@@ -867,6 +867,9 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
         with box.command(cmd, env, out_dir, cwd=cwd, home_overlay=True, thrown=first is not None,
                          drain=True, offline=offline, frozen_times=frozen_times,
                          worktree_view=worktree_view) as (cmd, env, spawn), reporting():
+            with piece_activity._optional():
+                if launching := getattr(kwargs.get("on_child"), "launching", None):
+                    launching(cmd)
             check = getattr(gitcall._RUN_CONTEXT, "check", None)
             def oom_kills():
                 return host._oom_kill_count(host.process_cgroup()) + (check.oom_kills() if check else 0)
