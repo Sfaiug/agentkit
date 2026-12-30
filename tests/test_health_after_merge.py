@@ -452,11 +452,12 @@ class HealthAfterMerge(unittest.TestCase):
             self.tick(NOW + 1)
             self.assertEqual((writes.call_count, locks.call_count, opens.call_count), (0, 0, 1))
         self.assertEqual([record.read_state(d) for d in (first, second)], before)
-        history.update_run(second.name, live_at=None)
-        with patch.object(history, "update_run", wraps=history.update_run) as saves:
-            self.tick(NOW + 2)
-            self.assertEqual({call.args[0] for call in saves.call_args_list}, {second.name})
-        self.assertEqual(history.get(second.name)["live_at"], NOW)
+        for receipt in (None, NOW - 30):
+            history.update_run(second.name, live_at=receipt)
+            with patch.object(history, "update_run", wraps=history.update_run) as saves:
+                self.tick(NOW + 2)
+                self.assertEqual({call.args[0] for call in saves.call_args_list}, {second.name})
+            self.assertEqual(history.get(second.name)["live_at"], NOW)
         self.probes.assert_not_called()
         self.api.assert_not_called()
 
@@ -468,6 +469,18 @@ class HealthAfterMerge(unittest.TestCase):
             self.tick(NOW + 4)
         self.assertCountEqual([call.args[1:3] for call in self.probes.call_args_list],
                               [(monitored, "true"), (monitored, "exit 0")])
+
+    def test_a_conflicting_run_id_cannot_overwrite_a_confirmed_merge(self):
+        first, second = self.declare("exit 0"), self.declare("true")
+        confirmed = self.merged(second, "run-b")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+            earlier = self.merged(first, age=700)
+            with record.record(earlier) as st:
+                st["run_id"] = confirmed.name
+            self.tick(NOW + 1)
+        proven, _ = history.run_evidence([earlier.name, confirmed.name], now=NOW + 1)
+        self.assertEqual(proven, {earlier.name: (first, NOW + 1), confirmed.name: (second, NOW)})
 
     def test_a_live_change_is_recorded_on_the_run_and_the_seat_is_never_told(self):
         """Whatever the seat's last notice: a change being live is nothing of its to decide."""

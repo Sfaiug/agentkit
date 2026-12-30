@@ -2498,7 +2498,7 @@ def task_files(run_ids):
 
 
 def _proven_live(db, run_ids, now):
-    """Each selected run's `(merge_sha, proven_live_at)` from an open snapshot `db`."""
+    """Each selected run's `(merge_sha, proven_live_at, live_at)` from an open snapshot `db`."""
     from . import delivery_latency
     ids = _utf8_ids(run_ids)
     if not ids or not (live := delivery_latency.proven(db)):
@@ -2512,18 +2512,19 @@ def _proven_live(db, run_ids, now):
         params["now"] = now
         # LIMIT keeps SQLite from evaluating `live` twice; filtering `live IS NOT NULL`
         # keeps rows with undecodable `merge_sha` out of Python (PROVEN requires ASCII hex).
-        for run, sha, at in db.execute(
-                "SELECT run_id, merge_sha, live FROM ("
-                f"SELECT attempts.run_id, attempts.merge_sha, {live} AS live "
+        for run, sha, at, recorded in db.execute(
+                "SELECT run_id, merge_sha, live, live_at FROM ("
+                f"SELECT attempts.run_id, attempts.merge_sha, attempts.live_at, {live} AS live "
                 f"FROM runs AS attempts WHERE attempts.run_id IN ({holders}) LIMIT -1 OFFSET 0"
                 ") WHERE live IS NOT NULL", params):
-            yield run, (sha, at)
+            yield run, (sha, at, recorded)
 
     yield from _query_batches(ids, step, read)
 
 
-def run_evidence(live_ids, file_ids=(), now=None):
-    """Read proven live `(merge_sha, time)` and build-side `task_files` in one read-only snapshot."""
+def run_evidence(live_ids, file_ids=(), now=None, *, exact_live=False):
+    """Read proven live `(merge_sha, time)` and build-side `task_files` in one read-only snapshot.
+    With `exact_live`, a later probe finish cannot stand in for an earlier receipt."""
     live_ids, file_ids = _utf8_ids(live_ids), _utf8_ids(file_ids)
     if not live_ids and not file_ids:
         return {}, {}
@@ -2533,8 +2534,10 @@ def run_evidence(live_ids, file_ids=(), now=None):
             db.execute("BEGIN")
             if live_ids:
                 try:
-                    for run, proof in _proven_live(db, live_ids, time.time() if now is None else now):
-                        live[run] = proof
+                    now = time.time() if now is None else now
+                    for run, (sha, at, recorded) in _proven_live(db, live_ids, now):
+                        if not exact_live or recorded == at:
+                            live[run] = (sha, at)
                 except sqlite3.Error:
                     pass
             if file_ids:

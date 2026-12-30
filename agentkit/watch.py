@@ -11445,14 +11445,13 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
     """Keep the merge commit `sha` on the run and its history row, for the next tick and the
     scoreboard; then follow the merge's declaration in its original checkout. A project with
     `deployed:` stays under observation after its first healthy pass, for a possible revert."""
-    from . import history
     if not dry_run:
         if st.get("merge_sha") != sha:
             with run_record.record(run_dir) as current:
                 current["merge_sha"] = sha
             st["merge_sha"] = sha
-        # every tick: history swallows a write that failed, and the next tick repeats it
-        history.update_run(st.get("run_id") or run_dir.name, merge_sha=sha, log=log)
+        # Like the probe, both writes belong to the directory even if run.json names another run.
+        history.update_run(run_dir.name, merge_sha=sha, log=log)
     inside = after_merge_window(st, now)
     if ((not st.get("live_at") or st.get("deployed"))
             and ("health" not in st or "deployed" not in st)
@@ -11546,7 +11545,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
 
 def live_passed(run_dir, st, now, log, records=None):
     """The tick and the detached follower deliver a pass under the same delivery lock."""
-    history.update_run(st.get("run_id") or run_dir.name, live_at=st["live_at"], log=log)
+    history.update_run(run_dir.name, live_at=st["live_at"], log=log)
     # A prompt may have carried the notice since this tick read the run. The deciding,
     # typing and mark share its delivery lock, so either path tells it once.
     with handback.delivery_lock(run_dir):
@@ -11986,12 +11985,11 @@ def after_merge_checks(state, dry_run, log, now=None):
         grouped.setdefault(key, []).append(
             (finished, run_dir.name, run_dir, st, pr_url))
         if (inside and not dry_run and st.get("live_notified") and not st.get("deployed")
-                and "health" not in st and st.get("run_id") == run_dir.name
-                and run_record.finite_number(st.get("live_at"))):
+                and "health" not in st and run_record.finite_number(st.get("live_at"))):
             notified.append(run_dir.name)
     # A pass with nothing left to monitor may still owe history a lost write.
     # One snapshot spares settled runs two writes and a delivery lock each tick.
-    proven, _ = history.run_evidence(notified, now=now)
+    proven, _ = history.run_evidence(notified, now=now, exact_live=True)
     projects = {}
     for key in sorted(set(grouped) | set(episodes)):
         found = sorted(grouped.get(key, []))
