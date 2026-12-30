@@ -522,11 +522,35 @@ class GcHome(Sandbox):
         self.assertTrue(first.exists() and second.exists())
 
     def test_concurrent_save_or_edit_after_final_check_never_loses_new_work(self):
-        # An in-place edit after the final check keeps the edited file and its directory.
-        project = config.HOME / "tasks" / "acme"
-        old = self.made(project / "old.md", "old")
+        # A draft saved right as the final scan returns, before any deletion, keeps both
+        # the new draft and the original files in tasks and Mac inbox folders.
+        roots = [config.HOME / "tasks" / "acme", macbridge.home() / "inbox" / "batch"]
+        old_files = [self.made(folder / "old.md", "old") for folder in roots]
         self.now += 31 * DAY
         plan = gc.gc_plan(automatic=True)
+        real_scan = gc.tmp_tree_newest
+        saved = []
+
+        def save_after_scan(path, **kw):
+            result = real_scan(path, **kw)
+            if path in roots and kw.get("observe"):
+                saved.append(self.made(path / "draft.md", "arrived after recheck"))
+            return result
+
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                patch.object(gc, "tmp_tree_newest", save_after_scan):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertEqual(len(saved), 2)
+        for draft, old_file in zip(saved, old_files):
+            self.assertEqual(draft.read_text(), "arrived after recheck")
+            self.assertEqual(old_file.read_text(), "old")
+
+        # An in-place edit after the final check keeps the edited file and its directory.
+        project, old = roots[0], old_files[0]
+        saved[0].unlink()
+        os.utime(project, (old.lstat().st_mtime, old.lstat().st_mtime))
+        self.now += DAY
+        plan = [item for item in gc.gc_plan(automatic=True) if item["path"] == str(project)]
         real_reading = retention.reading
         edited = []
 
@@ -544,7 +568,7 @@ class GcHome(Sandbox):
 
         # Even a draft created mid-deletion (after old.md is unlinked, before rmdir) survives.
         self.now += 31 * DAY
-        plan = gc.gc_plan(automatic=True)
+        plan = [item for item in gc.gc_plan(automatic=True) if item["path"] == str(project)]
         late = project / "late-draft.md"
         real_unlink = os.unlink
 

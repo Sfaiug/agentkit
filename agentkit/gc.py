@@ -512,12 +512,25 @@ def remove_home_entry(path, partial, *, automatic):
         retention.remove(path)
         return not retention.present(path)
 
-    # A writer can open the next task after any unlink. Work backwards through the
-    # checked tree so only rmdir can remove a directory, even if new files arrive.
+    # A writer can create a new file between the final scan and the first unlink, or open
+    # the next task after any unlink. Confirm every scanned directory is still unchanged
+    # before starting, then work backwards so only rmdir removes a directory.
+    for entry, before in entries.items():
+        if stat.S_ISDIR(before.st_mode):
+            try:
+                if retention.fingerprint(entry) != retention._stat_fingerprint(before):
+                    return False
+            except OSError:
+                return False
+    touched = set()
     for child, before in reversed(entries.items()):
         if retention.busy(path, held_home_paths()):
             return False
         with retention.reading(child.parent, directory=True) as parent:
+            if (child.parent in entries and child.parent not in touched
+                    and retention._stat_fingerprint(os.fstat(parent))
+                    != retention._stat_fingerprint(entries[child.parent])):
+                return False
             current = os.stat(child.name, dir_fd=parent, follow_symlinks=False)
             if not os.path.samestat(before, current):
                 return False
@@ -532,6 +545,7 @@ def remove_home_entry(path, partial, *, automatic):
                 os.unlink(child.name, dir_fd=parent)
             else:
                 return False
+            touched.add(child.parent)
             if child != path:
                 partial.append(str(child))
     if retention.present(path):
