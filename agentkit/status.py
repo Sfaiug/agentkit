@@ -4,12 +4,14 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import behind, config, gate, gc, gitcall, handback, history, host, look, orch, scoreboard, staffing, stop, transitions
+from . import (behind, config, gate, gc, gitcall, handback, history, host, look, orch, parsed,
+               scoreboard, staffing, stop, transitions)
 from . import job as jobs
 from . import land as landing
 from . import record as run_record
@@ -404,11 +406,114 @@ def _run_dir(name):
     return _safe_run_dir(config.RUNS / name)
 
 
+def _landing_record(directory, saved):
+    # Pin the folder even when we can only search it. A link or pipe can replace either
+    # entry between listing the runs and opening a record.
+    with ExitStack() as held:
+        try:
+            flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+            folder = os.open(directory, flags)
+            held.callback(os.close, folder)
+            info = os.stat("run.json", dir_fd=folder, follow_symlinks=False)
+        except FileNotFoundError:
+            return saved  # A run collected since the snapshot still belongs to it.
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        if saved is not ...:
+            return saved
+
+        def opener(_, flags):
+            return os.open("run.json", flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+
+        def read(path):
+            nonlocal opened
+            with open(path, opener=opener) as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    return None, None, False
+                opened = True
+                return parsed.measure(source.fileno, lambda: run_record._parsed_or_none(source.read()))
+
+        path, opened = directory / "run.json", False
+        state = parsed.read(path, run_record._state, from_open=read,
+                            select=(run_record._named, run_record.not_ended))
+        if state is not None and not opened:
+            # parsed's path stat follows links. Accept a hit only for the regular file we saw.
+            kept = parsed.kept(path, run_record._state)
+            if not kept or kept[0] != parsed._stamp(info) or kept[1] is not state:
+                return None
+        return state
+
+
+def _safe_landing_record(state):
+    # Priority also consults runs outside this line, including runs with no wait at all.
+    if not isinstance(state, dict) or not run_record.not_ended(state):
+        return False
+    if (repo := state.get("repo")) is not None and (not isinstance(repo, str) or "\0" in repo):
+        return False
+    if "\0" in (transitions.launched_name(state) or ""):
+        return False
+    wait = state.get("waiting_on")
+    if isinstance(wait, dict):
+        if "line" in wait and not isinstance(wait["line"], str):
+            return False
+        if landing.green_delivery(wait):
+            after = wait.get("after", {})
+            if (not isinstance(wait["land"], str) or not isinstance(after, dict)
+                    or not all(isinstance(tree, str) for tree in after.values())):
+                return False
+            # A continuing delivery can have a damaged process or worktree receipt.
+            if state.get("state") != "waiting":
+                landing.member(state)
+        elif not run_record.finite_number(state.get("landing_reds", 0)):
+            return False
+    return True
+
+
+def _landing_view():
+    """A private look for land.line, leaving other readers' snapshots intact."""
+    found = getattr(look._FOUND, "by", {})
+    root = config.RUNS
+    try:
+        roots = root, root.resolve()
+        if "runs" in found:
+            rows = found["runs"]
+        else:
+            # A status listing shares individual saved records, including any writes made
+            # while reaping. Look them up before the first position, across all seats.
+            run_record._prime_named()
+            directories = (root / name for name in sorted(os.listdir(root)))
+            rows = ((d, found.get(run_record._seen(d), ...)) for d in directories)
+    except FileNotFoundError:
+        rows = ()
+    except OSError:
+        return None
+    records = []
+    for row in rows:
+        try:
+            candidate, saved = row
+            if saved is not ... and (not isinstance(saved, dict) or not run_record.not_ended(saved)):
+                continue
+            directory = Path(candidate)
+            if not directory.name or directory.name.startswith(".") or directory.parent not in roots:
+                continue
+            state = _landing_record(directory, saved)
+            if _safe_landing_record(state):
+                records.append((directory, state))
+        except (run_record.StopRequested, gitcall.Stopped):
+            raise
+        except Exception:
+            continue  # One unreadable sibling cannot hide the rest of the line.
+    return {**found, "runs": records}
+
+
 def _landing_ordinal(state, name, line):
     if (not isinstance(line, str) or not line or line in (".", "..")
             or any(ch in line for ch in ("/", "\\", "\0"))):
         return ""
-    ahead = [directory.name for directory, _ in landing.line(config.RUNS / line)]
+    if (view := look.once(("landing records", config.RUNS), _landing_view)) is None:
+        return ""
+    with look.aside(), look.one_look(view):
+        ahead = [directory.name for directory, _ in landing.line(config.RUNS / line)]
     place = ahead.index(name) + 1 if name in ahead else len(ahead) + 1
     suffix = ("th" if 10 <= place % 100 <= 20 else
               {1: "st", 2: "nd", 3: "rd"}.get(place % 10, "th"))

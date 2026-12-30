@@ -12,8 +12,8 @@ import time
 import unittest
 from unittest.mock import Mock, call, patch
 
-from fixtures.sandbox import Sandbox
-from agentkit import (check_activity, config, deliver, history, job as jobs, land, menu,
+from fixtures.sandbox import Sandbox, parses
+from agentkit import (check_activity, config, deliver, history, job as jobs, land, look, menu,
                       record, run, status, terminal, transitions, watch)
 
 
@@ -106,6 +106,113 @@ class LandingLine(Sandbox):
         record.save_state(members[1], {**record.read_state(members[1]), "state": "stopped"})
         self.assertEqual(status.parked_line(record.read_state(members[2])),
                          "waiting · 2nd in line to land on main")
+
+    def test_place_counts_real_records_across_seats_without_opening_links(self):
+        def green(name, joined, **wait):
+            return self.member(name, owner=name, waiting_on={
+                "line": self.line, "joined": joined, "land": name, **wait})
+
+        parser, api, docs = green("parser", 0), green("api", 0), green("docs", 3)
+        cli = green("cli", 1, after={"parser": "parser", "api": "api", "docs": "docs"})
+        snapshot = [(d, record.read_state(d)) for d in (parser, api, docs, cli)]
+        state = dict(snapshot)[cli]
+        files = {os.stat(d / "run.json").st_ino: d.name for d, _ in snapshot}
+        real_open = os.open
+
+        def watch_open(*args, **kwargs):
+            fd = real_open(*args, **kwargs)
+            if name := files.get(os.fstat(fd).st_ino):
+                reads.append(name)
+            return fd
+
+        outside, external = self.root / "outside", self.root / "external.json"
+        parser.rename(outside)
+        parser.symlink_to(outside, target_is_directory=True)
+        (api / "run.json").rename(external)
+        (api / "run.json").symlink_to(external)
+        docs.chmod(0o111)
+        try:
+            with parses() as reads, patch.object(os, "open", watch_open):
+                note = status.parked_line(state)
+            self.assertCountEqual(reads, ["docs", "cli"])
+            self.assertIn("2nd in line to land on main", note)
+        finally:
+            docs.chmod(0o700)
+
+        docs.rename(self.root / "archived")
+        with look.one_look({"runs": snapshot}), parses() as reads, patch.object(os, "open", watch_open):
+            self.assertIn("2nd in line", status.parked_line(state))
+            self.assertIs(record.runs(), snapshot)
+            self.assertEqual(reads, [])
+        self.assertIn("1st in line", status.parked_line(state))
+
+    def test_links_swapped_in_during_the_read_never_supply_a_place(self):
+        folder = self.member("folder", joined=1)
+        file = self.member("file", joined=2) / "run.json"
+        state = record.read_state(self.member("third", joined=3))
+        moved, external = self.root / "moved", self.root / "external"
+        original, opened = os.open, []
+        outside = {(folder / "run.json").stat().st_ino, file.stat().st_ino}
+
+        def swap(path, flags, *args, **kwargs):
+            if path == folder:
+                folder.rename(moved)
+                folder.symlink_to(moved, target_is_directory=True)
+            if path == "run.json" and os.path.samestat(os.fstat(kwargs["dir_fd"]), file.parent.stat()):
+                file.rename(external)
+                file.symlink_to(external)
+            fd = original(path, flags, *args, **kwargs)
+            opened.append(os.fstat(fd).st_ino)
+            return fd
+
+        with patch.object(os, "open", swap):
+            self.assertIn("1st in line", status.parked_line(state))
+        self.assertTrue(folder.is_symlink() and file.is_symlink())
+        self.assertTrue(outside.isdisjoint(opened))
+
+    def test_bad_siblings_do_not_hide_places_or_change_the_snapshot_mid_draw(self):
+        self.member("bad-reds", joined=0, landing_reds="bad")
+        self.member("bad-after", waiting_on={"line": self.line, "joined": 0, "land": "a", "after": []})
+        self.member("bad-line", waiting_on={"line": ["broken"], "joined": 0})
+        (self.member("bad-json") / "run.json").write_text("{")
+        head = self.member("head", joined=1)
+        second = record.read_state(self.member("second", joined=2))
+        third = record.read_state(self.member("third", joined=3))
+        with look.one_look():
+            self.assertIn("2nd in line", status.parked_line(second))
+            (head / "run.json").unlink()
+            self.assertIn("3rd in line", status.parked_line(third))
+        self.assertIn("2nd in line", status.parked_line(third))
+
+    def test_listing_reuses_history_and_counts_a_delivery_rejoining_on_another_seat(self):
+        self.ended("old")
+        other = self.member("other", owner="tools", state="error", worktree=str(self.root),
+                            waiting_on={"line": self.line, "joined": 2, "land": "a"})
+        mine = self.member("mine", owner="docs", joined=1)
+        original, reads = record._parsed, []
+
+        def parsed(text):
+            state = original(text)
+            reads.append(state["run_id"])
+            return state
+
+        def reap(directory, state):
+            with record.record(other) as current:
+                current.update(state="running", finished_at=None)
+            return state
+
+        with patch.object(config, "current_session", return_value="docs"), \
+                patch.object(status, "_reap", reap), patch.object(record, "_parsed", parsed), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status.cmd_status([]), 0)
+        self.assertIn("2nd in line", terminal.plain(out.getvalue()))
+        self.assertEqual(reads.count("old"), 1)
+
+        state = record.read_state(mine)
+        self.member("later", joined=3)
+        with record.record(mine) as current:
+            current.update(state="pass", merged=True)
+        self.assertIn("3rd in line", status.parked_line(state))
 
     def test_a_line_without_a_readable_place_still_explains_the_wait(self):
         directory = self.member()
