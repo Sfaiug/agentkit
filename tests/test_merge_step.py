@@ -6,7 +6,7 @@ nothing at all, the reviewer is a stub verdict, and `gh` is a stub that can lose
 to a merge to the target.
 """
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import os
 import resource
@@ -240,6 +240,122 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         self.assertEqual(len(state["round_summaries"]), 1)   # no conflict round counted
         self.assertFalse(gitcall.in_progress(wt, "rebase"))
 
+    def test_final_check_runs_and_reuses_the_linked_checkout_under_a_sibling_pin(self):
+        _, owner, sibling = make_repos(self.root)
+        wt = self.root / "linked"
+        run.git(sibling, "branch", "-m", "other")
+        run.git(sibling, "worktree", "add", "-b", "ak/test", str(wt))
+        run.git(wt, "commit", "--allow-empty", "-qm", "reviewed")
+        lp, directory, _ = make_loop(self.root, wt)
+        head = lp.state["review"]["head_sha"]
+        parent = run.git(sibling, "rev-parse", "HEAD")
+        run.git(wt, "replace", head, parent)
+        (owner / "extra").write_text("alternate\n")
+        blob = run.git(owner, "hash-object", "-w", "extra")
+        lp.every = ["echo light-$(git rev-parse HEAD)"]
+        lp.once = ["echo heavy-$(git rev-parse HEAD)-$(git rev-parse HEAD^) && git config acme.check "
+                   f"&& git cat-file blob {blob} && git -C ../owner rev-parse --show-toplevel"]
+        with patch.dict(os.environ, GIT_DIR=str(sibling / ".git"), GIT_WORK_TREE=str(sibling),
+                        GIT_ALTERNATE_OBJECT_DIRECTORIES=str(owner / ".git/objects"),
+                        GIT_INDEX_FILE=str(owner / ".git/index"), GIT_CONFIG_COUNT="1",
+                        GIT_CONFIG_KEY_0="acme.check", GIT_CONFIG_VALUE_0="kept"), \
+                patch.object(delivery, "prioritize"):
+            before = dict(os.environ)
+            with patch.object(gate, "run_done_when", REAL_DONE_WHEN):
+                self.assertTrue(roundloop.final_check(lp, "origin/main"))
+            self.assertTrue(roundloop.final_check(lp, "origin/main"))
+            gate.run_done_when.assert_not_called()
+            self.assertEqual(dict(os.environ), before)
+            self.assertEqual(gitcall.tool_env()["GIT_DIR"], before["GIT_DIR"])
+        passed = record.read_state(directory)["final_check"]
+        self.assertEqual((passed["outcome"], passed["sha"]), ("passed", head))
+        (sibling / ".git/info/grafts").write_text(head + "\n")
+        with self.assertRaisesRegex(config.Error, "grafts"):
+            roundloop.final_check(lp, "origin/main")
+        (sibling / ".git/info/grafts").unlink()
+        (gitcall.git_dir(wt) / "gitdir").write_text(f"{sibling}/.git\n")
+        with self.assertRaisesRegex(config.Error, "not registered"):
+            roundloop.final_check(lp, "origin/main")
+        self.assertEqual(run.git(sibling, "rev-parse", "HEAD"), parent)
+        log = (directory / "final-check.log").read_text().splitlines()
+        self.assertIn(f"light-{head}", log)
+        self.assertEqual(log[-4:], [f"heavy-{head}-{parent}", "kept", "alternate", str(owner)])
+
+    def test_final_check_stops_when_git_loses_the_root(self):
+        _, _, wt = make_repos(self.root)
+        lp, directory, _ = make_loop(self.root, wt)
+        lp.every = ['git config core.worktree "$PWD/../owner"']
+        lp.once = ["touch heavy"]
+        with patch.dict(os.environ, GIT_DIR=".git", GIT_WORK_TREE="."), \
+                patch.object(gate, "run_done_when", REAL_DONE_WHEN):
+            with self.assertRaisesRegex(config.Error, "core.worktree"):
+                roundloop.final_check(lp, "origin/main")
+            self.assertFalse((wt / "heavy").exists())
+            with patch.object(gate, "run_done_when") as check:
+                with self.assertRaisesRegex(config.Error, "core.worktree"):
+                    roundloop.final_check(lp, "origin/main")
+                check.assert_not_called()
+        self.assertFalse(record.read_state(directory).get("final_check"))
+
+    def test_final_check_verifies_the_root_again_at_worker_launch(self):
+        _, owner, wt = make_repos(self.root)
+        lp, _, _ = make_loop(self.root, wt)
+        lp.every, lp.once = ["touch light"], ["true"]
+
+        def redirect(message):
+            if message.startswith("check runs here:"):
+                run.git(wt, "config", "core.worktree", str(owner))
+
+        with patch.object(lp, "log", redirect), patch.object(gate, "run_done_when", REAL_DONE_WHEN):
+            with self.assertRaisesRegex(config.Error, "core.worktree"):
+                roundloop.final_check(lp, "origin/main")
+        self.assertFalse((wt / "light").exists())
+
+    def test_final_check_cannot_save_a_pass_after_a_late_edit(self):
+        _, _, wt = make_repos(self.root)
+        lp, directory, _ = make_loop(self.root, wt)
+        lp.once = ["true"]
+
+        def edit(message):
+            if message == "final check: all passed":
+                (wt / "work.txt").write_text("other work\n")
+
+        with patch.object(lp, "log", edit), self.assertRaisesRegex(config.Error, "Checkout changed"):
+            roundloop.final_check(lp, "origin/main")
+        self.assertFalse(record.read_state(directory).get("final_check"))
+
+    def test_final_check_refuses_a_graft_added_while_waiting_to_publish(self):
+        _, _, wt = make_repos(self.root)
+        lp, directory, _ = make_loop(self.root, wt)
+        lp.once = ["true"]
+        acquire = record.recovery_lock
+
+        @contextmanager
+        def lock(*args, **kw):
+            with acquire(*args, **kw):
+                if (lp.state.get("final_check") or {}).get("outcome") == "passed":
+                    (wt / ".git/info/grafts").write_text(lp.state["review"]["head_sha"] + "\n")
+                yield
+
+        with patch.object(record, "recovery_lock", lock), self.assertRaisesRegex(config.Error, "grafts"):
+            roundloop.final_check(lp, "origin/main")
+        for state in (lp.state, record.read_state(directory)):
+            self.assertFalse(state.get("final_check"))
+            self.assertNotIn("passed_head_sha", state["review"])
+
+    def test_final_check_stops_when_shared_history_becomes_shallow(self):
+        _, _, sibling = make_repos(self.root)
+        wt = self.root / "linked"
+        run.git(sibling, "worktree", "add", "--detach", str(wt))
+        lp, directory, _ = make_loop(self.root, wt)
+        lp.every, lp.once = ["git fetch --depth=1 . HEAD"], ["touch heavy"]
+        with patch.object(gate, "run_done_when", REAL_DONE_WHEN), \
+                self.assertRaisesRegex(config.Error, "Git checkout changed"):
+            roundloop.final_check(lp, "origin/main")
+        self.assertTrue((sibling / ".git/shallow").is_file())
+        self.assertFalse((wt / "heavy").exists())
+        self.assertFalse(record.read_state(directory).get("final_check"))
+
     def test_final_check_rejects_tracked_and_index_edits_at_every_boundary(self):
         hide = "git update-index --assume-unchanged work.txt && echo debug > work.txt"
         index_only = "echo debug > work.txt && git add work.txt && git show HEAD:work.txt > work.txt"
@@ -360,7 +476,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         self.assertEqual(run.git_out(sub, "show", ":src/data"), (0, "staged only"))
 
     def test_final_check_allows_clean_sparse_separate_ignored_and_recovers(self):
-        for kind in ("clean", "sparse", "linked", "separate-git-dir", "ignored"):
+        for kind in ("clean", "sparse", "linked", "separate-git-dir", "gitfile", "symlink", "ignored"):
             with self.subTest(kind=kind):
                 case_root = self.root / kind
                 remote, _, base_wt = make_repos(case_root)
@@ -375,6 +491,12 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                 elif kind == "linked":
                     wt = case_root / "linked"
                     run.git(base_wt, "worktree", "add", "--detach", str(wt), "HEAD")
+                elif kind in ("gitfile", "symlink"):
+                    storage = case_root / "acme.git"
+                    run.git(wt, "init", "--separate-git-dir", str(storage))
+                    if kind == "symlink":
+                        (wt / ".git").unlink()
+                        (wt / ".git").symlink_to(storage)
                 elif kind == "separate-git-dir":
                     wt = case_root / "separate"
                     run.git(case_root, "clone", "--separate-git-dir", str(case_root / "sep.git"),

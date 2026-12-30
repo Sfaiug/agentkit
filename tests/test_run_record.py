@@ -184,7 +184,8 @@ class MergePipeline(Fixture):
 
     def test_a_final_check(self):
         self.lp.once, self.lp.every = ["true"], []
-        with patch.object(gitcall, "git", return_value="a" * 40), \
+        with patch.object(gitcall, "integration_checkout"), \
+                patch.object(gitcall, "git", return_value="a" * 40), \
                 patch.object(land, "_absent_sparse", return_value=()), \
                 patch.object(land, "_clean_checkout", return_value=True), \
                 patch.object(gitcall, "commit_identity", return_value={"head_sha": "a" * 40,

@@ -4375,7 +4375,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             else:    # a long suite has pieces for the turns that free as it runs
                 count = max(count, 2 * min(rest, _long_pairs(path, cpu)))
 
-        with ThreadPoolExecutor(max_workers=2 * (count + joining) + 1) as pool, ExitStack() as done:
+        checkout = gitcall.integration.get()
+        with ThreadPoolExecutor(max_workers=2 * (count + joining) + 1,
+                                initializer=gitcall.integration.set, initargs=(checkout,)) as pool, ExitStack() as done:
             done.callback(cancel.set)    # a guard raising must also drain a running replay
             early = replay = retries = None
             failed_alone, passed_alone = Counter(), {}    # test -> log of its pass
@@ -4876,6 +4878,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             run_there(joined)
 
                 def start(said, answer):
+                    gitcall.integration.set(checkout)
                     # A late answer may outlive the list. Only an accepted offer can
                     # replace one of its trees, which a sibling may still be using.
                     with pieces_left.cond:

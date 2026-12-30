@@ -177,7 +177,7 @@ class Loop:
                            rounds_used=len(self.state.get("round_summaries") or []),
                            session=transitions.run_session(self.state), log=self.log)
 
-    def write(self):
+    def write(self, *, validate=None):
         """Write what this loop changed since it was handed the record or last wrote it, no more.
 
         The watcher and a rename write a live run's record too -- a freeze, a stall entry, a
@@ -189,9 +189,13 @@ class Loop:
         # Keep generated paths on the record so later commits leave them out too.
         self.state["artifacts"] = sorted(self.artifacts)
         if not (self.run_dir / "run.json").exists():
+            if validate:
+                validate()
             run_record.save_state(self.run_dir, self.state)
         else:
             with run_record.record(self.run_dir) as current:
+                if validate:
+                    validate()
                 for key in {"state", *self.state, *self.written}:
                     if key not in self.state:
                         current.pop(key, None)
@@ -351,12 +355,6 @@ def check_fix_on_tip(lp):
     if ok:
         commands = "; ".join(f"`{cmd}`" for cmd in lp.every)
         raise turns.NotNeeded(f"{commands} passed on {lp.upstream} at {tip}")
-
-
-def suite_evidence(lp, cmds, identity):
-    """Keep the checked tree: integration can carry the SHA without running the suite again."""
-    suite = gitcall.declared_suite(lp.wt, lp.target, ref=lp.state.get("target_sha"))
-    return {"suite": suite, "tree_sha": identity.get("tree_sha")} if suite and suite in cmds else {}
 
 
 def current_review(lp):
@@ -909,6 +907,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
 
     # Read artifacts only around the whole set: siblings can have temporary files in flight.
     with gate.checkout_artifacts(lp.wt, lp.artifacts):
+        checkout = gitcall.integration.get()
         token = secrets.token_hex(12)
         parent = getattr(gitcall._RUN_CONTEXT, "state", {})
         run_id = parent.get("run_id") or lp.state.get("run_id") or (lp.run_dir and Path(lp.run_dir).name)
@@ -972,6 +971,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                     reasons[index] = f"{who} {why}"
 
         def run_group(index, ask=None, spare=None):
+            gitcall.integration.set(checkout)
             gitcall._RUN_CONTEXT.state = state
             gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
             stop_check()
@@ -3241,6 +3241,11 @@ def final_check(lp, upstream):
     A command red on the target's tip and green on the old base parks without a
     fixer round.  When those commits are the same, only the tip is probed.
     """
+    with gitcall.integration_checkout(lp.wt):
+        return _final_check(lp, upstream)
+
+
+def _final_check(lp, upstream):
     from . import gate, land  # here, not at the top: they reach run
     if not lp.state.get("target_sha"):
         lp.state["target_sha"] = gitcall.upstream_tip(lp.wt, upstream, check=False) or None
@@ -3265,11 +3270,11 @@ def final_check(lp, upstream):
         if reviewed:
             env = land._scratch_env(lp.wt)
             excused = land._absent_sparse(lp.wt, env)
-            if (gitcall.commit_identity(lp.wt, env=env)["head_sha"] == now
-                    and land._clean_checkout(lp.wt, env, excused)):
+            identity = gitcall.commit_identity(lp.wt, env=env)
+            dirty_reuse = identity["head_sha"] != now or not land._clean_checkout(lp.wt, env, excused)
+            if not dirty_reuse and record.get("tree_sha", identity["tree_sha"]) == identity["tree_sha"]:
                 lp.log(f"final check: already passed at landing on {now[:12]}; landing on it")
                 return True
-            dirty_reuse = True
     fixed = 0       # the fixer rounds this run has spent on these commands here
     while True:
         sha = gitcall.git(lp.wt, "rev-parse", "HEAD")
@@ -3351,14 +3356,27 @@ def final_check(lp, upstream):
             raise turns.Blocked(f"{exc}; the final check still fails on {prompts.first_failure(text)}",
                           exc.section) from None
         if ok:
+            def confirm_pass():
+                if not pinned_clean():
+                    raise config.Error(f"Checkout changed during the final check at {lp.wt}")
+                gitcall.check_integration()
+
+            reviewed = current_review(lp)
             lp.log("final check: all passed")
-            evidence = suite_evidence(lp, cmds_once, identity)
-            lp.state["final_check"] = {"outcome": "passed", "sha": sha, "where": "landing",
-                                       **evidence}
-            if current_review(lp):
-                lp.state["review"]["passed_head_sha"] = sha
             prompts.record_flakes(lp.state, text)
-            lp.write()
+            before = lp.state.copy()
+            passed = {"outcome": "passed", "sha": sha, "where": "landing"}
+            if suite:
+                passed.update(suite=suite, tree_sha=identity["tree_sha"])
+            lp.state["final_check"] = passed
+            if reviewed:
+                lp.state["review"] = dict(lp.state["review"], passed_head_sha=sha)
+            try:
+                lp.write(validate=confirm_pass)
+            except BaseException:
+                lp.state.clear()
+                lp.state.update(before)
+                raise
             return True
         from . import deliver
         deliver.restore_weight(lp)
@@ -3381,5 +3399,7 @@ def final_check(lp, upstream):
         hand_to_writer(lp)
         lp.log(f"--- merge: final check round {fixed}/{CONFLICT_ROUNDS}: "
                f"fixer {lp.executor} (final check)")
+        gitcall.check_integration(hold_head=False)
         if not fix_final_check(lp, upstream, text) or not integrate(lp, upstream):
             return False
+        gitcall.check_integration(hold_head=True)

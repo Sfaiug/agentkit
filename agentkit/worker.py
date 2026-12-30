@@ -654,6 +654,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         if callable(handler) and threading.current_thread() is threading.main_thread():
             popen = _session_class(popen, defer)
         try:
+            gitcall.check_integration()
             proc = popen(argv, start_new_session=True, **kw)
         finally:
             if signal.getsignal(signal.SIGINT) is defer:
@@ -1007,6 +1008,7 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
         cap = shell_timeout_ms()
         extra = {"BASH_DEFAULT_TIMEOUT_MS": cap, "BASH_MAX_TIMEOUT_MS": cap}
     turn_env = {**config.seatless_env(), **extra, **(env or {}), "AK_RUN_CODE": str(config.REPO)}
+    gitcall.integration_env(turn_env)
     if role in ("reviewer", "reviewer-pr"):
         # Drop inherited checkout/config-file selectors so git uses the private copy and nested subprojects.
         for key in (*gitcall.WORKTREE_ENV, "GIT_CONFIG"):

@@ -208,7 +208,8 @@ class FollowupRule(unittest.TestCase):
         self.review(DEFECT)
         output, flake = self.gate()
         self.lp.once = ["fixture check"]
-        with patch.object(gitcall, "git", return_value="abc123"), \
+        with patch.object(gitcall, "integration_checkout"), \
+                patch.object(gitcall, "git", return_value="abc123"), \
                 patch.object(gitcall, "commit_identity", return_value=dict(head_sha="abc123", tree_sha="tree")), \
                 patch.object(land, "_absent_sparse", return_value=()), \
                 patch.object(land, "_clean_checkout", return_value=True), \
