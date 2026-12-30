@@ -666,30 +666,32 @@ if not review:
         data = b"unique diagnostics"
         other_archive = gzip.compress(b"different diagnostics")
         other_log = b"newer diagnostics"
-        sync, lstat, stat_fn, ctl = os.fsync, Path.lstat, os.stat, fcntl.fcntl
+        sync, lstat, stat_fn, fstat_fn, ctl = os.fsync, Path.lstat, os.stat, os.fstat, fcntl.fcntl
         can_anon = retention._supports_anonymous()
         for mode in ("replay", "part", "fallback", "fresh"):
-            for point in ("source-lstat", "dest-stat", "lease-check"):
+            for point in ("source-lstat", "rotate", "fstat-log", "fstat-gz", "lease-check"):
                 if point == "lease-check" and mode == "fresh" and can_anon:
                     continue
                 with self.subTest(mode=mode, point=point):
                     work = self.root / f"post-sync-{mode}-{point}"
                     work.mkdir()
-                    log, dest, part, other = (work / n for n in ("log.txt", "log.txt.gz", "log.txt.gz.part", "other"))
+                    log, dest, part, other, backup = (
+                        work / n for n in ("log.txt", "log.txt.gz", "log.txt.gz.part", "other", "log.1"))
                     log.write_bytes(data)
                     if mode == "replay":
                         dest.write_bytes(gzip.compress(data))
                     elif mode == "part":
                         part.write_bytes(b"interrupted")
-                    target = log if point == "dest-stat" else dest
+                    target = log if point in ("rotate", "fstat-log") else dest
                     replacement = other_log if target == log else other_archive
                     other.write_bytes(replacement)
+                    expected = retention.fingerprint(log)
                     synced = False
 
                     def record(fd):
                         nonlocal synced
                         sync(fd)
-                        if stat.S_ISDIR(os.fstat(fd).st_mode):
+                        if stat.S_ISDIR(fstat_fn(fd).st_mode):
                             synced = True
 
                     def race_lstat(path, *args, **kwargs):
@@ -698,9 +700,18 @@ if not review:
                         return lstat(path, *args, **kwargs)
 
                     def race_stat(path, *args, **kwargs):
-                        info = stat_fn(path, *args, **kwargs)
-                        if synced and point == "dest-stat" and path == dest.name and other.exists():
-                            other.replace(target)
+                        if synced and point == "rotate" and path == dest.name and other.exists():
+                            log.rename(backup)
+                            other.replace(log)
+                        return stat_fn(path, *args, **kwargs)
+
+                    def race_fstat(fd):
+                        info = fstat_fn(fd)
+                        if synced and info.st_ino == expected[1] and other.exists():
+                            if point == "fstat-log":
+                                other.replace(log)
+                            elif point == "fstat-gz":
+                                other.replace(dest)
                         return info
 
                     def race_ctl(fd, op, *args):
@@ -712,12 +723,25 @@ if not review:
                     with (patch.object(os, "fsync", record),
                           patch.object(Path, "lstat", race_lstat),
                           patch.object(os, "stat", race_stat),
+                          patch.object(os, "fstat", race_fstat),
                           patch.object(fcntl, "fcntl", race_ctl),
                           patch.object(retention, "_supports_anonymous", return_value=(mode != "fallback" and can_anon))):
-                        self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                        self.assertFalse(retention.compress(log, expected))
                     self.assertFalse(other.exists())
                     self.assertEqual(target.read_bytes(), replacement)
                     self.assertEqual(log.read_bytes(), other_log if target == log else data)
+
+        # If inotify watches cannot be armed, decline removal and leak no descriptors.
+        work = self.root / "post-sync-no-watch"
+        work.mkdir()
+        log, dest = work / "log.txt", work / "log.txt.gz"
+        log.write_bytes(data)
+        dest.write_bytes(gzip.compress(data))
+        before_fds = set(os.listdir("/proc/self/fd"))
+        fake_libc = type("FakeLibc", (), {"inotify_init1": staticmethod(lambda _flags: -1)})()
+        with patch.object(retention.ctypes, "CDLL", return_value=fake_libc):
+            self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+        self.assertEqual((log.read_bytes(), set(os.listdir("/proc/self/fd"))), (data, before_fds))
 
     def test_archive_replay_keeps_source_when_stream_reader_rejects_archive(self):
         data = b"worker output\n"

@@ -1,6 +1,7 @@
 """Conservative retention primitives. A name alone never proves temporary ownership."""
 
 from contextlib import contextmanager
+import ctypes
 import errno
 import fcntl
 import gzip
@@ -1026,31 +1027,59 @@ def _source_matches(path, expected, parent, fd):
         return False
 
 
+# inotify(7): IN_MODIFY | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF, plus directory entry events.
+_ARCHIVE_FILE_WATCH = 0xc06
+_ARCHIVE_DIR_WATCH = 0xfc6
+
+
+@contextmanager
+def _quiet_watches(*targets):
+    """Arm oneshot inotify watches on open descriptors; yield a check that all stayed armed."""
+    libc = ctypes.CDLL(None)
+    if not hasattr(libc, "inotify_init1"):
+        yield None
+        return
+    queue = libc.inotify_init1(os.O_CLOEXEC)
+    if queue < 0:
+        yield None
+        return
+    try:
+        watches = [libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(),
+                                          ctypes.c_uint32(0x80000000 | events))
+                   for fd, events in targets]
+        if any(watch < 0 for watch in watches):
+            yield None
+            return
+        # Test each watch itself so a full event queue cannot mask a removed oneshot watch.
+        yield lambda: all(libc.inotify_rm_watch(queue, watch) == 0 for watch in watches)
+    finally:
+        os.close(queue)
+
+
 def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, leases=()):
     # Keep both files open through the sync so their inodes cannot be reused.
-    # Check the archive name after source path walks and recheck both open descriptors
-    # after lease checks so replacement during earlier validation steps is observed before unlink.
+    # Keep oneshot inotify watches armed across sync and validation, removing the
+    # parent directory watch last so mutations during validation fail before unlink.
     identity = _stat_fingerprint(published)
 
     def unchanged():
-        if not _source_matches(path, expected, parent, fd):
-            return False
         try:
             info = os.stat(dest.name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
             return False
         return (info.st_nlink == 1 and _stat_fingerprint(info) == identity
-                and all(fcntl.fcntl(file, fcntl.F_GETLEASE) == fcntl.F_RDLCK for file in leases)
-                and _stat_fingerprint(os.fstat(fd)) == expected
-                and _stat_fingerprint(os.fstat(archive_fd)) == identity)
+                and _source_matches(path, expected, parent, fd)
+                and all(fcntl.fcntl(file, fcntl.F_GETLEASE) == fcntl.F_RDLCK for file in leases))
 
-    if not unchanged():
-        return False
-    os.fsync(parent)                   # an earlier publication may have failed here
-    if not unchanged():
-        return False
-    os.unlink(path.name, dir_fd=parent)
-    return True
+    with _quiet_watches((fd, _ARCHIVE_FILE_WATCH), (archive_fd, _ARCHIVE_FILE_WATCH),
+                        (parent, _ARCHIVE_DIR_WATCH)) as quiet:
+        if quiet is None or not unchanged():
+            return False
+        os.fsync(parent)                   # an earlier publication may have failed here
+        if not unchanged() or not quiet():
+            return False
+        os.unlink(path.name, dir_fd=parent)
+        return True
 
 
 def _archive_data(info):
