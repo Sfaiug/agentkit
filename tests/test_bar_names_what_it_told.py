@@ -34,6 +34,7 @@ class NamesWhatItTold(Sandbox):
                         env={**os.environ, "TMUX_TMPDIR": sockets}, capture_output=True)
         self.tmux = orch.tmux_out
         self.calls, self.refused = [], None
+        self.ids = {}
         self.stack.enter_context(patch.object(orch, "tmux_out", side_effect=self.logged))
         self.stack.enter_context(patch.object(orch, "processes", return_value={}))
         for name in SEATS:
@@ -45,7 +46,9 @@ class NamesWhatItTold(Sandbox):
         os.utime(self.marker, (300, 300))
 
     def start_seat(self, name):
-        self.assertEqual(self.tmux("new-session", "-d", "-s", name, "sleep 600")[0], 0)
+        rc, sid = self.tmux("new-session", "-d", "-s", name, "-P", "-F", "#{session_id}", "sleep 600")
+        self.assertEqual(rc, 0)
+        self.ids[name] = sid
         self.assertEqual(self.tmux("set-option", "-t", f"={name}:", orch.MARK, "1")[0], 0)
 
     def logged(self, *args, **kw):
@@ -170,7 +173,7 @@ class NamesWhatItTold(Sandbox):
             self.assertFalse(rec({}, lambda _: []))
         self.assertTrue(statusbar.told_tasks(self.told(), []))
         interrupted("acme")
-        self.assertFalse(rec({}, lambda _: (setattr(self, "refused", ("=beta:", statusbar.TOPS[1])),
+        self.assertFalse(rec({}, lambda _: (setattr(self, "refused", (self.ids["beta"], statusbar.TOPS[1])),
                                             statusbar._write("beta", "working"), [])[2]))
         self.assertIn("working", self.option("beta", statusbar.TOP))
         self.assertEqual((statusbar.told_tasks(self.told(), []),
@@ -341,7 +344,7 @@ class NamesWhatItTold(Sandbox):
     def test_a_recount_writes_only_the_bars_whose_right_end_moved(self):
         watch.seat_write("beta", word="needs you", reason="", word_since=None)
         statusbar.retell({"name": "beta"})
-        self.assertEqual(self.written(), {"=acme:", "=gamma:"})
+        self.assertEqual(self.written(), {self.ids["acme"], self.ids["gamma"]})
         self.assertEqual(self.marker.stat().st_mtime, 300)
         self.assertIn("1 other seat needs you", self.option("acme", statusbar.NEED))
         self.calls.clear()
@@ -352,7 +355,7 @@ class NamesWhatItTold(Sandbox):
         config.save_session(self.cfg, "acme", "fable", ["fable"])
         config.set_seat_first("acme", True)
         self.look()
-        self.assertEqual(self.written(), {"=acme:"})
+        self.assertEqual(self.written(), {self.ids["acme"]})
         self.assertIn("■", self.option("acme", statusbar.OPTIONS))
         self.calls.clear()
         self.look()
@@ -365,8 +368,38 @@ class NamesWhatItTold(Sandbox):
             statusbar._write("gamma", "working")
         self.assertIn("1 other seat needs you", self.option("gamma", statusbar.NEED))
 
+    def test_a_cached_listing_cannot_write_a_reused_id_in_another_home(self):
+        with look.one_look():
+            statusbar._write("acme", "idle")
+            old = self.ids["acme"]
+            self.assertEqual(self.tmux("kill-server")[0], 0)
+            self.start_seat("acme")
+            self.assertEqual(self.ids["acme"], old)
+            self.set_home("acme", config.STATE)
+            self.start_seat("beta")
+            watch.seat_write("beta", word="needs you", reason="", word_since=None)
+            before = self.tmux("show-options", "-t", "=acme:")
+            statusbar._write("acme", "working", every=True)
+        self.assertEqual(self.tmux("show-options", "-t", "=acme:"), before)
+
+    def test_a_name_reused_after_the_last_listing_gets_neither_part_of_the_bar(self):
+        write = orch.tmux_options
+
+        def replace(*args, **kw):
+            self.assertEqual(self.tmux("kill-session", "-t", "=acme")[0], 0)
+            self.start_seat("acme")
+            self.set_home("acme", config.STATE)
+            before = self.tmux("show-options", "-t", "=acme:")
+            write(*args, **kw)
+            self.assertEqual(self.tmux("show-options", "-t", "=acme:"), before)
+
+        watch.seat_write("beta", word="needs you", reason="", word_since=None)
+        with patch.object(orch, "tmux_options", replace), look.one_look():
+            statusbar._write("acme", "working", every=True)
+        self.assertIn("1 other seat needs you", self.option("gamma", statusbar.NEED))
+
     def test_own_options_refused_part_way_come_right_on_the_next_look_whatever_it_says(self):
-        self.refused = ("=acme:", statusbar.TOPS[1])
+        self.refused = (self.ids["acme"], statusbar.TOPS[1])
         self.look("working")
         self.assertIn("working", self.option("acme", statusbar.TOP))
         self.refused = None
@@ -376,7 +409,7 @@ class NamesWhatItTold(Sandbox):
     def test_a_redress_refused_after_the_squares_advances_the_stamp_and_leaves_no_digest(self):
         statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
         before = self.marker.stat().st_mtime_ns
-        self.refused = ("=acme:", statusbar.KEY)
+        self.refused = (self.ids["acme"], statusbar.KEY)
         tasks = [(1, "moving")]
         with patch.object(menu, "seat_tasks", return_value=tasks):
             statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
@@ -422,7 +455,7 @@ class NamesWhatItTold(Sandbox):
         self.assertEqual(touch.call_count, 4)
 
     def test_a_right_end_refused_part_way_comes_right_on_the_next_look_whatever_it_says(self):
-        self.refused = ("=acme:", statusbar.FOLD)
+        self.refused = (self.ids["acme"], statusbar.FOLD)
         watch.seat_write("beta", word="needs you", reason="", word_since=None)
         statusbar.retell({"name": "beta"})
         self.assertIn("1 other seat needs you", self.option("acme", statusbar.NEED))
@@ -451,7 +484,7 @@ class NamesWhatItTold(Sandbox):
         for cut in range(len(first)):
             self.assertIsNone(parse(first[:cut]))
         order = [cmd[3] for args in self.calls for cmd in commands(args)
-                 if cmd[:3] == ["set-option", "-t", "=acme:"]]
+                 if cmd[:3] == ["set-option", "-t", self.ids["acme"]]]
         self.assertEqual((order[0], order[-1]), (statusbar.TOLD, statusbar.TOLD))
         self.assertLess(order.index(statusbar.SENTENCE), min(order.index(k) for k in statusbar.WHYS))
 
@@ -461,7 +494,7 @@ class NamesWhatItTold(Sandbox):
         self.assertEqual(self.option("acme", statusbar.SENTENCE), first)
 
         task = menu.Task(2, "moving", "fix-api", "checking health", 9950, 10000)
-        self.refused = ("=acme:", statusbar.KEY)
+        self.refused = (self.ids["acme"], statusbar.KEY)
         draw(answer, [task])
         partial = self.option("acme", statusbar.SENTENCE)
         self.assertEqual(self.told(), "")
@@ -475,7 +508,7 @@ class NamesWhatItTold(Sandbox):
         self.assertNotEqual(again, partial)
         self.assertEqual(parse(again)[1], escaped)
 
-        self.refused = ("=acme:", statusbar.TOPS[1])
+        self.refused = (self.ids["acme"], statusbar.TOPS[1])
         draw({"word": "needs you", "reason": "Other"}, [task])
         self.assertEqual(self.told(), "")
         self.assertEqual(self.option("acme", statusbar.SENTENCE), again)
@@ -535,7 +568,7 @@ class NamesWhatItTold(Sandbox):
 
         with patch.object(menu, "own_tasks", return_value=fresh):
             statusbar.redress({"name": "acme"}, {"word": "needs you", "reason": "Other"}, mine=[])
-        self.assertEqual(self.written(), {"=acme:"})
+        self.assertEqual(self.written(), {self.ids["acme"]})
         self.assertNotEqual(self.option("acme", statusbar.SENTENCE), sentence)
 
     def test_a_transient_theme_read_error_leaves_no_stale_compact_square_colours(self):

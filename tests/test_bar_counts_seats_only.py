@@ -74,7 +74,8 @@ class NoAgentNoSeat(Sandbox):
             return 0, "\n".join(f"{name}\t0" for name in self.panes)
         for command in commands(args):       # a command list, as tmux takes one
             if command[0] == "set-option":   # each seat's own options, by its exact target
-                self.options.setdefault(command[2][1:-1], {})[command[3]] = command[-1]
+                name = next(n for n, (sid, _) in self.sessions.items() if sid == command[2])
+                self.options.setdefault(name, {})[command[3]] = command[-1]
         return 0, ""
 
     def start(self, name, pid, words):

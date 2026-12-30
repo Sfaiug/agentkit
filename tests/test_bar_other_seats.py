@@ -68,8 +68,8 @@ class OtherSeats(Sandbox):
                 self.assertEqual(command[2], statusbar.NEWS)
                 self.server[command[2]] = command[-1]
             elif command[:1] == ["set-option"]:   # each seat's own options, by its exact target
-                self.assertRegex(command[2], r"^=[^:]+:$")
-                self.options.setdefault(command[2][1:-1], {})[command[3]] = command[-1]
+                name = next(name for name, sid in self.ids.items() if sid == command[2])
+                self.options.setdefault(name, {})[command[3]] = command[-1]
             command = []
         return 0, ""
 
@@ -92,7 +92,7 @@ class OtherSeats(Sandbox):
         (sent,) = [args for args, _ in self.calls if statusbar.HIT in args]
         ends = (statusbar.NEED, statusbar.FOLD, statusbar.HIT)
         self.assertEqual([command[2:4] for command in commands(sent) if command[3] in ends],
-                         [[f"={name}:", option] for name in IDS for option in ends])
+                         [[sid, option] for sid in IDS.values() for option in ends])
         found = statusbar.seats()
         self.assertEqual(found[1], ("$1", "orbit-proxies", "needs you"))
         # working and done seats are no one's business on another bar, nor a seat itself
@@ -169,7 +169,7 @@ class OtherSeats(Sandbox):
         def tmux(*args, **kw):
             # fix-api's own write, which read the seats before web came to need you, waits
             if (threading.current_thread().name == "older"
-                    and args[:4] == ("set-option", "-t", "=fix-api:", statusbar.TOLD_END)):
+                    and args[:4] == ("set-option", "-t", IDS["fix-api"], statusbar.TOLD_END)):
                 paused.set()
                 go.wait(10)
             return self.tmux(*args, **kw)

@@ -47,7 +47,7 @@ class BarInOneCall(Sandbox):
         # every seat's bar counts the new one again, and its own bar is whole, in that write
         told = {command[2] for command in commands(self.calls[-1])
                 if command[0] == "set-option" and command[3] == statusbar.NEED}
-        self.assertEqual(told, {f"={name}:" for name in self.seats})
+        self.assertEqual(told, {f"${n}" for n in range(len(self.seats))})
         self.assertIn("set-titles-string", self.calls[-1])
 
     def test_a_changed_word_tells_thirty_bars_in_one_write(self):

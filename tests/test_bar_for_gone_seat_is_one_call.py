@@ -44,7 +44,7 @@ class GoneSeat(Sandbox):
             if command[0] == "set-option":
                 more = command[1] == "-a"
                 target, option, text = command[3 if more else 2:][:3]
-                if target != "=acme:":
+                if target != self.sessions["acme"][0]:
                     return 1, f"no such session: {target}"
                 self.options[option] = self.options.get(option, "") * more + text
         return 0, ""
@@ -66,11 +66,12 @@ class GoneSeat(Sandbox):
                 for name in ("gone-1", "gone-2"):
                     statusbar.redress(orch.ghost(name, {}), {"word": "needs you", "reason": ""})
                 self.assertEqual(wrote.call_count, 0)
-                # a live session in tmux's listing still gets redressed even if handed a ghost dict
+                self.assertEqual([args[0] for args in self.calls], ["list-sessions"])
+                # Only a write rechecks HOME, even if handed a ghost dict for a live session.
                 statusbar.redress(orch.ghost("acme", {}), {"word": "needs you", "reason": ""})
                 self.assertEqual(wrote.call_count, 1)
-        self.assertEqual([args[0] for args in self.calls if args[0] == "list-sessions"],
-                         ["list-sessions"])
+        self.assertEqual([args[0] for args in self.calls],
+                         ["list-sessions", "list-sessions", "set-option"])
         self.assertIn("needs you", self.options[statusbar.TOP])
 
     def test_a_live_seats_text_longer_than_a_message_is_told_in_pieces(self):
