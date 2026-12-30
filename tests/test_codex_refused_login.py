@@ -1,6 +1,7 @@
 """A ChatGPT login the server refuses after codex renews is a logout until replaced; offline."""
 
 import base64, hashlib, json, os, pty, subprocess, tempfile, time, unittest
+from contextlib import contextmanager
 from itertools import product
 from pathlib import Path
 
@@ -26,6 +27,8 @@ if args[-1:] == ["app-server"]:
         sys.exit(1)
     if renew.startswith("{"):
         (home / "auth.json").write_text(renew)
+        if os.environ.get("FAKE_CUT_SHORT"):
+            sys.exit(1)
     if renew == "early":
         (home / "auth.json").write_bytes((fake / "login").read_bytes())
     held = json.loads((home / "auth.json").read_text())["tokens"]["access_token"] if renew.startswith("{") or renew in ("down", "early") else None
@@ -200,33 +203,91 @@ class CodexRefusedLogin(CodexAdapterCase):
                 if renew == "early":
                     self.assertFalse((self.state / "codex-lasted").exists())
 
-    def test_a_late_renewal_lands_only_on_the_original_login(self):
+    def test_only_a_complete_renewal_survives_a_lost_reply(self):
+        auth = self.usual / "auth.json"
+        original = auth.read_text()
+        fresh = auth_doc("renewed").replace("fixture-refresh", "rotated")
+        self.respond(401, {"error": {"code": "token_expired"}})
+        self.respond(200, OK, token="renewed")
+        for saved, expected in ((fresh, fresh), (fresh[:-1], original), (fresh.replace("rotated", ""), original)):
+            with self.subTest(saved=saved):
+                auth.write_text(original)
+                (self.state / "codex-refused").unlink(missing_ok=True)
+                (self.fake / "renew").write_text(saved)
+                _, calls, _ = self.run_adapter("usage", extra_env={"FAKE_CUT_SHORT": "1"})
+                self.assertEqual(auth.read_text(), expected)
+                self.assertEqual([c["token"] for c in calls], ["tok-usual", json.loads(expected)["tokens"]["access_token"]])
+                self.assertEqual(self.run_adapter("auth")[0].returncode, 0)
+
+    def test_renewal_follows_a_link_to_another_volume(self):
+        with tempfile.TemporaryDirectory(dir="/dev/shm" if os.access("/dev/shm", os.W_OK) else None) as other:
+            auth, target = self.usual / "auth.json", Path(other) / "login"
+            target.write_bytes(auth.read_bytes())
+            auth.unlink()
+            auth.symlink_to(target)
+            (self.fake / "renew").write_text(auth_doc("renewed"))
+            self.respond(401)
+            self.respond(200, OK, token="renewed")
+            _, calls, _ = self.run_adapter("usage")
+            self.assertTrue(auth.is_symlink())
+            self.assertEqual(target.read_text(), auth_doc("renewed"))
+            self.assertEqual([c["token"] for c in calls], ["tok-usual", "renewed"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes even without permission")
+    def test_renewal_retries_when_the_home_is_writable_again(self):
+        self.respond(401, {"error": {"code": "token_expired"}})
+        self.respond(200, OK, token="renewed")
+        (self.fake / "renew").write_text(auth_doc("renewed"))
+        self.usual.chmod(0o500)
+        try:
+            _, calls, codex = self.run_adapter("usage")
+        finally:
+            self.usual.chmod(0o700)
+        self.assertEqual((len(calls), codex), (2, []))
+        self.assertEqual(self.run_adapter("auth")[0].returncode, 0)
+        _, calls, _ = self.run_adapter("usage")
+        self.assertEqual([c["token"] for c in calls], ["tok-usual", "renewed"])
+
+    @contextmanager
+    def stalled_renewal(self, account=None):
         self.respond(401, {"error": {"code": "token_expired"}})
         (self.fake / "renew").write_text("stall")
         go, login = self.fake / "go", self.fake / "login"
+        go.unlink(missing_ok=True)
+        proc, curls, [codex] = self.run_adapter("usage", account=account)
+        stage = Path(codex["home"])
+        try:
+            self.assertEqual((bool(json.loads(proc.stdout)["error"]), len(curls)), (True, 2))
+            for verb in (("auth",), ("auth", "seat")):
+                self.assertEqual(self.run_adapter(*verb, account=account)[0].returncode, 0)
+            yield login
+        finally:
+            login.write_text(auth_doc("renewed"))
+            go.touch()
+            deadline = time.monotonic() + 30
+            while stage.exists():
+                self.assertLess(time.monotonic(), deadline, "renewal never finished")
+                time.sleep(.05)
+
+    def test_a_renewal_answered_after_ak_stopped_waiting_still_lands(self):
+        auth = self.usual / "auth.json"
+        with self.stalled_renewal():
+            self.assertEqual(auth.read_text(), auth_doc("tok-usual"))
+        self.assertEqual(auth.read_text(), auth_doc("renewed"))
+
+    def test_a_late_renewal_lands_only_on_the_original_login(self):
         for action, expected in (((), "renewed"), (("login", "again"), "replacement"), (("logout",), None)):
             with self.subTest(action=action):
-                go.unlink(missing_ok=True)
                 self.write_login(self.second, "tok-second")
-                proc, curls, [codex] = self.run_adapter("usage", account="second")
-                self.assertEqual((bool(json.loads(proc.stdout)["error"]), len(curls)), (True, 2))
-                for verb in (("auth",), ("auth", "seat")):
-                    self.assertEqual(self.run_adapter(*verb, account="second")[0].returncode, 0)
-                stage = Path(codex["home"])
-                if action:
-                    login.write_text(auth_doc("replacement", "new@example.test"))
-                    changed = self.run_adapter(*action, account="second", tty=True)[0]
-                    self.assertEqual(changed.returncode, 0, changed.stderr)
-                else:
-                    _, curls, calls = self.run_adapter("usage", account="second")
-                    self.assertEqual((len(curls), calls), (2, []))
-                    self.assertEqual(self.run_adapter("auth", account="second")[0].returncode, 0)
-                login.write_text(auth_doc("renewed"))
-                go.touch()
-                deadline = time.monotonic() + 30
-                while stage.exists():
-                    self.assertLess(time.monotonic(), deadline, "renewal never finished")
-                    time.sleep(.05)
+                with self.stalled_renewal("second") as login:
+                    if action:
+                        login.write_text(auth_doc("replacement", "new@example.test"))
+                        changed = self.run_adapter(*action, account="second", tty=True)[0]
+                        self.assertEqual(changed.returncode, 0, changed.stderr)
+                    else:
+                        _, curls, calls = self.run_adapter("usage", account="second")
+                        self.assertEqual((len(curls), calls), (2, []))
+                        self.assertEqual(self.run_adapter("auth", account="second")[0].returncode, 0)
                 auth = self.second / "auth.json"
                 self.assertEqual(json.loads(auth.read_text())["tokens"]["access_token"] if auth.exists() else None,
                                  expected)

@@ -185,14 +185,16 @@ def ask():
         while (left := end - time.monotonic()) > 0 and select.select([codex.stdout], [], [], left)[0]:
             chunk = os.read(codex.stdout.fileno(), 65536)
             if not chunk:
-                raise SystemExit(1)
+                break
             buf += chunk
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
                 said = json.loads(line)
                 if said.get("id") == "renewed":
                     return said["result"]["authToken"] or ""
-        raise SystemExit(1)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # Codex can save the rotated login before the reply is lost.
+        pass
     finally:
         for pipe in (codex.stdin, codex.stdout):
             try:
@@ -225,6 +227,7 @@ if asking := os.fork():
     said = os.fdopen(answer, "rb").read()
     os.waitpid(asking, 0)
     sys.stdout.buffer.write(said)
+    # A refusal sends a blank line. A local failure sends nothing.
     raise SystemExit(not said)
 os.setsid()
 os.close(answer)
@@ -232,7 +235,7 @@ os.dup2(told, 1)
 os.umask(0o077)
 
 # Let Codex write only its own copy. A logout or a new sign-in wins even after our caller left.
-with tempfile.TemporaryDirectory(dir=auth.parent, prefix=".renew.") as stage:
+with tempfile.TemporaryDirectory(dir=auth.resolve().parent, prefix=".renew.") as stage:
     fresh = Path(stage) / "auth.json"
     fresh.write_bytes(original)
     config = auth.with_name("config.toml")
@@ -240,12 +243,24 @@ with tempfile.TemporaryDirectory(dir=auth.parent, prefix=".renew.") as stage:
         shutil.copyfile(config, Path(stage) / config.name)
     os.environ["CODEX_HOME"] = stage
     token = ask()
-    if fresh.read_bytes() != original:
+    if fresh.is_symlink() or not fresh.is_file():
+        raise SystemExit(1)
+    saved = fresh.read_bytes()
+    if saved != original:
+        doc = json.loads(saved)
+        tokens = doc["tokens"]
+        if not all(isinstance(v, str) and v.strip() for v in
+                   (doc["last_refresh"], tokens["access_token"], tokens["refresh_token"], tokens["id_token"])):
+            raise SystemExit(1)
         fresh.chmod(0o600)
         fcntl.flock(os.open(auth.parent, os.O_RDONLY), fcntl.LOCK_EX)
-        if auth.exists() and os.path.samefile(auth, login.fileno()) and auth.read_bytes() == original:
-            fresh.replace(auth.resolve())
-print(token)
+        target = auth.resolve()
+        if not os.path.samefile(target, login.fileno()) or target.read_bytes() != original:
+            raise SystemExit(124)
+        fresh.replace(target)
+        if token is None:
+            token = tokens["access_token"]
+print(token or "")
 ' "$AUTH" "$ACCESS_TOKEN" codex -c "$STORE" app-server <<<"$old" 2>/dev/null
 }
 
@@ -464,8 +479,8 @@ usage)
         rev=1
         if mkdir -p -- "${REFUSED%/*}"; then printf '%s' "$old" | digest >"$REFUSED"; fi
       fi
-      rrc=0; new=$(renew) || rrc=$?
-      over=$rev; [ "$rrc" -eq 124 ] || [ "$new" = "$old" ] || over=1
+      over=$rev
+      if new=$(renew) && [ "$new" != "$old" ]; then over=1; fi
       [ -r "$AUTH" ] || err "no $AUTH after codex renewal; run 'codex login' once"
       ask
       case "$code" in 401|403)
