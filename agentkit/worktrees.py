@@ -381,7 +381,7 @@ def run_repo_cleanup(wt, run_dir, ended=lambda: None):
         try:
             fh = log_path.open("x")
         except FileExistsError:
-            return                          # it ran once already
+            return False                # another removal claimed it meanwhile
         _run_cleanup_line(wt, run_dir, cmd, fh, state)
         ended()
         after = _checkout(wt, held)

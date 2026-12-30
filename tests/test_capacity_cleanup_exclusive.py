@@ -600,6 +600,33 @@ class CleanupExclusive(unittest.TestCase):
                 self.assertEqual(draft.read_text(), "unsaved changes")
                 self.assertTrue(any(f"left worktree {wt}" in line for line in told), told)
 
+    def test_losing_the_cleanup_claim_during_record_read_refuses_removal(self):
+        draft = self.wt / "draft"
+        read, paths, moved, opened = record._state, retention.process_paths, [], []
+
+        def editor(**kw):
+            if kw.get("own_locks") and not opened:
+                handle = self.enterContext(draft.open("w"))
+                handle.write("unsaved edit")
+                handle.flush()
+                opened.append(handle)
+            return paths(**kw)
+
+        def overlap(path):
+            if path == self.run_dir / "run.json" and not moved:
+                moved.append(self.wt.rename(self.root / "old"))
+                shutil.copytree(moved[0], self.wt)
+                with (patch.object(retention, "process_dirs", return_value=[Path("/proc") / str(os.getpid())]),
+                      patch.object(retention, "process_paths", editor)):
+                    self.assertEqual(gc.sweep(self.told.append), [])
+            return read(path)
+
+        with patch.object(record, "_state", overlap), patch.object(worktrees.worker, "kill_marked"):
+            self.assertIsNone(self.drop("true"))
+        self.assertTrue(moved and opened)
+        self.assertGreater(os.fstat(opened[0].fileno()).st_nlink, 0)
+        self.assertEqual(draft.read_text(), "unsaved edit")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
