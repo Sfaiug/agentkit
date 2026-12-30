@@ -22,6 +22,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+import zlib
 
 REAL_TMUX = shutil.which("tmux")
 REPO = Path(__file__).resolve().parents[1]
@@ -29,7 +30,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.hand_in import scripted
 from fixtures.sandbox import private_sweep
 from fixtures.tick import only_passes
-from agentkit import config, gate, gc, gitcall, host, menu, notify, orch, retention, run, status, update, watch
+from agentkit import closed_stream, config, gate, gc, gitcall, host, menu, notify, orch, retention, run, status, update, watch
 from agentkit import record as run_record
 
 DAY = 86400
@@ -587,18 +588,18 @@ if not review:
     def test_archive_replay_keeps_source_if_either_file_changes(self):
         log, dest, other = (self.root / name for name in ("log.txt", "log.txt.gz", "other"))
         data = b"unique diagnostics"
-        read, sync = gzip.GzipFile.read, os.fsync
+        same, sync = retention._same_contents, os.fsync
         for stage, target in (("compare", dest), ("sync", dest), ("sync", log)):
             with self.subTest(stage=stage, target=target.name):
                 log.write_bytes(data)
                 dest.write_bytes(gzip.compress(data))
                 other.write_bytes(b"replacement")
 
-                def compare(stream, *args, **kwargs):
-                    chunk = read(stream, *args, **kwargs)
-                    if stage == "compare" and not chunk:
+                def compare(*args, **kwargs):
+                    matched = same(*args, **kwargs)
+                    if stage == "compare" and matched:
                         other.replace(target)
-                    return chunk
+                    return matched
 
                 def sync_parent(fd):
                     sync(fd)
@@ -606,10 +607,54 @@ if not review:
                         self.assertEqual(stage, "sync")
                         other.replace(target)
 
-                with patch.object(gzip.GzipFile, "read", compare), patch.object(os, "fsync", sync_parent):
+                with patch.object(retention, "_same_contents", compare), patch.object(os, "fsync", sync_parent):
                     self.assertFalse(retention.compress(log, retention.fingerprint(log)))
                 self.assertEqual(target.read_bytes(), b"replacement")
                 self.assertEqual(log.read_bytes(), data if target == dest else b"replacement")
+
+    def test_archive_replay_keeps_source_when_stream_reader_rejects_archive(self):
+        data = b"worker output\n"
+        packed = gzip.compress(data, mtime=0)
+        bad_flags = bytes([*packed[:3], packed[3] | 0x80, *packed[4:]])
+        hdr = bytes([*packed[:3], packed[3] | 0x02, *packed[4:10]])
+        bad_hcrc = hdr + ((zlib.crc32(hdr) ^ 1) & 0xffff).to_bytes(2, "little") + packed[10:]
+        chunk_data = b"x" * (1024 * 1024)
+        chunk_packed = gzip.compress(chunk_data, mtime=0)
+        rejected = (
+            ("reserved-flag", data, bad_flags),
+            ("bad-hcrc", data, bad_hcrc),
+            ("zero-padding", data, packed + b"\0" * 8),
+            ("chunk-boundary-padding", chunk_data, chunk_packed + b"\0" * 8),
+            ("no-member", b"", b""),
+        )
+        for label, plain, archive in rejected:
+            with self.subTest(rejected=label):
+                directory, _ = self.receipt(f"bad-archive-{label}")
+                log, dest = directory / "log.txt", directory / "log.txt.gz"
+                log.write_bytes(plain)
+                dest.write_bytes(archive)
+                self.assertFalse(retention.same_archive(log))
+                self.assertNotIn(str(log), {item["path"] for item in gc.gc_plan()})
+                self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                self.assertTrue(log.exists())
+                with closed_stream.open_text(log) as stream:
+                    self.assertEqual(stream.read().encode(), plain)
+
+        accepted = (
+            ("empty-member", b"", gzip.compress(b"", mtime=0)),
+            ("multi-member", data + data, packed + packed),
+            ("multi-chunk", chunk_data + data, gzip.compress(chunk_data + data, mtime=0)),
+        )
+        for label, plain, archive in accepted:
+            with self.subTest(accepted=label):
+                log, dest = self.root / f"{label}.log", self.root / f"{label}.log.gz"
+                log.write_bytes(plain)
+                dest.write_bytes(archive)
+                self.assertTrue(retention.same_archive(log))
+                self.assertTrue(retention.compress(log, retention.fingerprint(log)))
+                self.assertFalse(log.exists())
+                with closed_stream.open_text(log) as stream:
+                    self.assertEqual(stream.read().encode(), plain)
 
     def test_archive_replay_refuses_existing_and_arriving_writers(self):
         log, dest = self.root / "log.txt", self.root / "log.txt.gz"
