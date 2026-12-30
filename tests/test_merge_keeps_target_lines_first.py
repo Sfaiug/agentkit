@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_merge_step as fixture
-from agentkit import config, deliver, gitcall, land, roundloop, run
+from agentkit import config, deliver, gitcall, land, roundloop, run, transitions
 
 REAL_TARGET_FAILS = roundloop.target_fails
 
@@ -259,7 +259,7 @@ class ExactTargetLanding(unittest.TestCase):
         self.assertIsNone(self.lp.state["review"])
         self.assertIsNone(fixture.record.read_state(self.lp.run_dir)["verdict"])
 
-    def test_exact_tracking_ref_governs_final_check_integrate_and_land(self):
+    def test_tags_cannot_override_the_target_in_final_check_integrate_or_land(self):
         older = self.lp.base_sha
         run.git(self.wt, "tag", "origin/main", older)
         run.git(self.wt, "tag", "refs/remotes/origin/main", older)
@@ -297,6 +297,19 @@ class ExactTargetLanding(unittest.TestCase):
         self.assertEqual(self.lp.state["step"], "merge")
         self.assertEqual(self.lp.state["state"], "waiting")
         self.assertEqual(self.lp.state["waiting_on"], {"ref": "origin/main", "sha": branch})
+
+    def test_direct_land_checks_main_without_fetching_in_a_dev_only_checkout(self):
+        base = self.lp.base_sha
+        run.git(self.owner, "push", "origin", "HEAD:refs/heads/dev")
+        run.git(self.wt, "config", "remote.origin.fetch", "+refs/heads/dev:refs/remotes/origin/dev")
+        run.git(self.wt, "fetch", ".", "HEAD")
+        note = self.wt / ".git/FETCH_HEAD"
+        before = note.read_bytes(), run.git(self.wt, "show-ref")
+
+        self.assertTrue(deliver.land(self.lp, "origin/main", lambda: True, lambda: True))
+        self.assertFalse(deliver.land(self.lp, "origin/main", lambda: self.advance() != base, self.fail))
+        self.assertEqual(self.lp.state["waiting_on"], {"ref": "origin/main", "sha": base})
+        self.assertEqual((note.read_bytes(), run.git(self.wt, "show-ref")), before)
 
     def test_missing_branch_cannot_use_tags_while_explicit_tip_and_stops_hold(self):
         base = self.lp.base_sha
@@ -371,9 +384,9 @@ class ExactTargetLanding(unittest.TestCase):
             with patch.object(lp, "write", hooked):
                 yield
 
-    def test_direct_land_rejects_checkout_and_remote_switches_during_verify_wait_and_fetch(self):
+    def test_direct_land_rejects_checkout_and_remote_switches_during_verify_wait_and_read(self):
         # Independent evidence for checkout moves during verify and symlink switches during lock wait.
-        other, active, sent, real_fetch = self.root / "other", self.root / "active", [], gitcall.fetch
+        other, active, sent = self.root / "other", self.root / "active", []
         run.git(self.root, "clone", str(self.owner), str(other))
         active.symlink_to(self.wt)
         self.lp.wt = active
@@ -415,7 +428,16 @@ class ExactTargetLanding(unittest.TestCase):
             deliver.land(lp, "origin/main", lambda: roundloop.final_check(lp, "origin/main"),
                          lambda: sent.append("lost") or True)
         self.assertEqual((sent, outer_fetch.exists()), ([], False))
-        # Remote URL switched during verify, during the lock wait, or right after locked fetch.
+
+        def after_read(act):
+            read = transitions.origin_branch_sha
+            def hooked(*args, **kw):
+                tip = read(*args, **kw)
+                act()
+                return tip
+            return patch.object(transitions, "origin_branch_sha", hooked)
+
+        # Remote URL switched during verify, during the lock wait, or right after reading origin.
         for phase in ("verify", "wait", "after"):
             with self.subTest(phase=phase):
                 phase_root, phase_owner, phase_wt, lp = self._fresh_case(f"remote-{phase}")
@@ -427,15 +449,14 @@ class ExactTargetLanding(unittest.TestCase):
                 with ExitStack() as stack:
                     if phase == "wait":
                         stack.enter_context(self._on_lock_wait(lp, start, change))
-                    stack.enter_context(patch.object(
-                        gitcall, "fetch",
-                        lambda *a, **kw: (real_fetch(*a, **kw), change() if phase == "after" else None)[0]))
+                    if phase == "after":
+                        stack.enter_context(after_read(change))
                     with self.assertRaises(config.Error):
                         deliver.land(lp, "origin/main", lambda: (change() if phase == "verify" else None) or True,
                                      lambda: sent.append(phase) or True)
                 self.assertEqual((sent, deliver.turn_path(lp, "origin/main") != start), ([], True))
-        # Replaced lock inode during wait is reacquired; replacement during fetch aborts; EIO fails fast.
-        for when in ("wait", "fetch"):
+        # Replaced lock inode during wait is reacquired; replacement during the read aborts; EIO fails fast.
+        for when in ("wait", "read"):
             with self.subTest(lock_replaced=when):
                 _, _, _, lp = self._fresh_case(f"lock-replaced-{when}")
                 lock_path = deliver.turn_path(lp, "origin/main")
@@ -445,9 +466,8 @@ class ExactTargetLanding(unittest.TestCase):
                         self.assertTrue(deliver.land(lp, "origin/main", lambda: True,
                                                      lambda: self._assert_locked(deliver.turn_path(lp, "origin/main"))))
                 else:
-                    with patch.object(gitcall, "fetch", lambda *a, **kw: (real_fetch(*a, **kw), replace())[0]), \
-                            self.assertRaises(config.Error):
-                        deliver.land(lp, "origin/main", lambda: True, lambda: sent.append("fetch") or True)
+                    with after_read(replace), self.assertRaises(config.Error):
+                        deliver.land(lp, "origin/main", lambda: True, lambda: sent.append("read") or True)
                     self.assertEqual(sent, [])
         _, _, _, lp = self._fresh_case("lock-eio")
         eio_path, real_stat, reads = deliver.turn_path(lp, "origin/main"), os.stat, [0]
