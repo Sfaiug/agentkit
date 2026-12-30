@@ -1512,14 +1512,16 @@ def _slot_wait(state, now):
         return setup, None, setup
 
     try:
-        (at, _, queue, _, _, turns, _), head_since = gate._queue_snapshot()
+        (at, _, queue, _, _, turns, _), head_since = gate._queue_snapshot(strict=True)
         ahead = queue.index(run_id) if run_id in queue else None
         # The saved batch includes priority from a held install. Recomputing it can run Git.
         priority = ahead is not None and any(
             key[0] is False and all(type(bit) is bool for bit in key[:3]) and run_id in pending
             for key, (_, pending) in turns.items())
         mark = None
-        if not started and not priority and (name := transitions.launched_name(state)):
+        name = transitions.launched_name(state)
+        can_pause = name and not started and not priority
+        if can_pause:
             sessions, _, marks = gate._slot_sessions([state])
             mark = marks.get(sessions.get(name))
     except (record.StopRequested, gitcall.Stopped):
@@ -1541,15 +1543,20 @@ def _slot_wait(state, now):
             return slot, since if valid else None, position
         return unknown
 
+    # A peer can put us back first after Play. Without a refusal clock we
+    # can only confirm the original turn, starting when this run queued.
+    if dated and not valid:
+        return unknown
+    if dated or (can_pause and (at or mark is False)):
+        start = since if dated else transitions.first_queued(state)
+        if not at or ahead is None or not 0 < head_since <= start:
+            return unknown
+
     # The oldest receipts kept only a sentence, even for an unlisted run.
     if not dated and kind is None and reason:
         kind = _SLOT_CAUSES.get(reason.partition(" · ")[0])
         state = dict(state, slot_wait_kind=kind)
     elif at and ahead is None:
-        return unknown
-    # A peer may already have put us back first after Play. The gate preserves
-    # head_since across polling gaps, but resets it on displacement.
-    if dated and (not valid or not run_id or (at and not 0 < head_since <= since)):
         return unknown
 
     cause = gate._wait_cause(state)

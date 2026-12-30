@@ -224,6 +224,33 @@ class SeatBar(Sandbox):
             self.assertTask(returning, (0, "waiting"), "waiting for a slot", NOW)
             self.assertEqual(status._activity("acme", returning), ("waiting", gate.slot_line(1) + " · <1m"))
 
+    def test_play_needs_a_fresh_refusal_after_a_peer_restores_first_place(self):
+        self.seat("fix-api")
+        preflight = dict(state="queued", run_id="acme", launched_session="fix-api",
+                         slot_waiting=True, queued_at=NOW - 300)
+        sentence = dict(preflight, slot_wait_reason="waiting for disk · 2 G free, needs 5 G")
+        legacy = dict(sentence, slot_wait_kind="disk")
+        refused = dict(legacy, slot_wait_since=NOW - 300, slot_wait_at=NOW - 60)
+
+        def unconfirmed(note):
+            for state in (preflight, sentence, legacy, refused):
+                self.assertTask(state, (0, "waiting"), "waiting for a slot")
+                self.assertEqual(status._activity("acme", state), ("waiting", note))
+
+        with self.no_census():
+            with patch("time.time", return_value=NOW - 300):
+                gate._save_queue(0, ["acme"])
+            for state in (sentence, legacy):
+                self.assertTask(state, (0, "waiting"), "waiting for disk")
+            config.set_seat_paused("fix-api", True)
+            gate._save_queue(0, ["later"])
+            config.set_seat_paused("fix-api", False)
+            unconfirmed("waiting for a slot")
+            gate._save_queue(0, ["acme", "later"])
+            unconfirmed(gate.slot_line(0))
+            with patch.object(config, "read_regular", side_effect=OSError):
+                unconfirmed("waiting for a slot")
+
     def test_unpausing_a_first_slot_task_clears_paused_without_a_poll(self):
         seat = self.seat("fix-api", was="api-fix")
         config.set_seat_paused("fix-api", True)

@@ -469,7 +469,7 @@ def slot_queue():
     return _queue_snapshot()[0]
 
 
-def _queue_snapshot():
+def _queue_snapshot(*, strict=False):
     """The slot queue and when its head took first place, across polling gaps."""
     try:
         saved = json.loads(config.read_regular(config.RUNS / ".slots.queue").decode())
@@ -481,7 +481,10 @@ def _queue_snapshot():
                 float(saved.get("last_in") or 0))
         head = saved.get("head_since")
         return line, head if run_record.finite_number(head) and 0 < head < line[3] else line[3]
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as exc:
+        # A legacy receipt can predate the file. A failed read cannot confirm it.
+        if strict and not isinstance(exc, FileNotFoundError):
+            raise
         return (0.0, 0, [], 0.0, [], {}, 0.0), 0.0
 
 
