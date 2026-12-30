@@ -59,6 +59,7 @@ def observe(decision):
                      slot_started_at=holder.state["slot_started_at"] if projection else None,
                      remaining_mb=holder.remaining_mb, measured_mb=holder.measured_mb, projection=projection,
                      **(dict(cutoff_ns=holder.cutoff_ns) if projection and "pending" not in projection
+                        and getattr(holder, "launch_peak", ...) is not ...
                         and type(holder.cutoff_ns) is int and holder.cutoff_ns >= 0 else {}))
                 for holder, projection in zip(holders, details["starters"], strict=True)]
     if "growth_mb" in details:
@@ -103,20 +104,23 @@ def _index_samples(launch_readings, by_key):
     indexed = {}
     for key, readings in launch_readings.items():
         n = len(readings)
+        launch_peak = by_key[key]["peak_mb"]
         times, values, later = [0] * n, [None] * n, [None] * n
-        best, peak, blocked = None, 0, False
+        seen, best, peak, has_conflict = set(), None, 0, False
         for i in range(n - 1, -1, -1):
             times[i], mb = readings[i]
             values[i] = mb
             if mb is None:
-                blocked = True
+                has_conflict = True
             else:
+                seen.add(mb)
                 peak = max(peak, mb)
-                if not blocked and (best is None or mb >= best[1]):
+                if best is None or mb >= best[1]:
                     best = times[i], mb
-            later[i] = None if blocked else best
+            # A later conflict cannot exceed a reading that already equals the completed launch peak.
+            later[i] = best if best and (not has_conflict or best[1] == launch_peak) else None
         if n:
-            indexed[key] = times, values, later, peak == by_key[key]["peak_mb"]
+            indexed[key] = times, values, later, seen if peak == launch_peak else None
     return indexed
 
 
@@ -129,8 +133,9 @@ def _since_poll(launch, peak_at_poll, cutoff_ns=None, indexed=None):
             peak - peak_at_poll, dict(basis="since_poll", peak_at_poll_mb=peak_at_poll))
     if not indexed or (split := bisect_right(indexed[0], cutoff_ns)) == 0:
         return False if peak_at_poll is None else None
-    times, values, later, complete = indexed
-    if not complete or split >= len(times) or (sample_mb := values[split - 1]) is None or not (peak_after := later[split]):
+    times, values, later, seen = indexed
+    if (seen is None or (peak_at_poll is not None and peak_at_poll not in seen)
+            or split >= len(times) or (sample_mb := values[split - 1]) is None or not (peak_after := later[split])):
         return None
     later_ns, later_mb = peak_after
     return max(0, later_mb - sample_mb), dict(

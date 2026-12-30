@@ -254,14 +254,13 @@ class CapacityProjectGrowth(Sandbox):
 
     def strip_cutoffs(self, *rows):
         for row in rows:
-            stripped = [{k: v for k, v in s.items() if k != "cutoff_ns"} for s in json.loads(row["starters"])]
-            self._sql("UPDATE memory_comparisons SET starters=? WHERE rowid=?", (json.dumps(stripped), row["rowid"]))
+            self._sql("UPDATE memory_comparisons SET starters=? WHERE rowid=?", (json.dumps([
+                {k: v for k, v in s.items() if k != "cutoff_ns"} for s in json.loads(row["starters"])]), row["rowid"]))
 
     @staticmethod
     def since_sample(peak, sample_mb, sample_ns, later_mb, later_ns, estimate, observed, shortfall):
-        return dict(basis="since_sample", peak_at_poll_mb=peak, sample_at_poll_mb=sample_mb,
-                    sample_at_poll_ns=sample_ns, later_peak_mb=later_mb, later_peak_ns=later_ns,
-                    estimate_mb=estimate, observed_mb=observed, shortfall_mb=shortfall)
+        return dict(basis="since_sample", peak_at_poll_mb=peak, sample_at_poll_mb=sample_mb, sample_at_poll_ns=sample_ns,
+                    later_peak_mb=later_mb, later_peak_ns=later_ns, estimate_mb=estimate, observed_mb=observed, shortfall_mb=shortfall)
 
     def test_forecast_comparison_leaves_real_admission_unchanged(self):
         self.enterContext(patch.object(gate, "SLOT_POLL", 30))
@@ -289,13 +288,11 @@ class CapacityProjectGrowth(Sandbox):
         key = dict(boot="acme", launched_ns=stamp, observed_ns=observed)
         self.assertEqual(json.loads(row["starters"]), [
             dict(run_id="first", role="executor", slot_started_at=NOW - 60, remaining_mb=412, measured_mb=100,
-                 cutoff_ns=observed + 1,
-                 projection=dict(key, run_id="first", startup_mb=337, peak_at_poll_mb=100)),
+                 cutoff_ns=observed + 1, projection=dict(key, run_id="first", startup_mb=337, peak_at_poll_mb=100)),
             dict(run_id="missing", role=None, slot_started_at=None, remaining_mb=512, measured_mb=None,
                  projection=None),
             dict(run_id="retry", role="reviewer", slot_started_at=NOW - 60, remaining_mb=362, measured_mb=150,
-                 cutoff_ns=observed + 1,
-                 projection=dict(key, run_id="retry", growth_mb=162, peak_at_poll_mb=150))])
+                 cutoff_ns=observed + 1, projection=dict(key, run_id="retry", growth_mb=162, peak_at_poll_mb=150))])
 
         roomy = self.unit_readings(4096)
         ok, state = self.probe(OTHER_REPO, dict(roomy, building_cpu_used=1, building_cpu_waited=2))
@@ -754,11 +751,10 @@ class CapacityProjectGrowth(Sandbox):
         self.assertEqual(memory_comparison.evaluate(NOW)[-1]["starters"], [None] * len(bad) + [score])
         self.strip_cutoffs(*self.rows())
         before_old, missing_old, sampled_old = memory_comparison.evaluate(NOW)
-        self.assertEqual(before_old["starters"], [dict(
-            run_id="peer", boot="acme", role="executor", launched_ns=first.stamp[1], observed_ns=first.observed_ns,
-            kind="fallback", first=True, basis="since_poll", peak_at_poll_mb=500, peak_mb=500, growth_mb=420,
-            estimate_mb=0, observed_mb=0, shortfall_mb=0)])
-        self.assertEqual((sampled_old["starters"], missing_old["starters"]), (
+        self.assertEqual((before_old["starters"], sampled_old["starters"], missing_old["starters"]), (
+            [dict(run_id="peer", boot="acme", role="executor", launched_ns=first.stamp[1], observed_ns=first.observed_ns,
+                  kind="fallback", first=True, basis="since_poll", peak_at_poll_mb=500, peak_mb=500, growth_mb=420,
+                  estimate_mb=0, observed_mb=0, shortfall_mb=0)],
             [None] * len(bad) + [dict(base, basis="since_poll", peak_at_poll_mb=180, observed_mb=520, shortfall_mb=520)],
             [dict(base, basis="launch_growth", peak_at_poll_mb=None, observed_mb=590, shortfall_mb=590)]))
 
@@ -855,6 +851,8 @@ class CapacityProjectGrowth(Sandbox):
             self.assertEqual(memory_forecast.project(
                 after_sample.prices, after_sample.state, after_sample.peak, [explicit], at=after_sample.at)[1],
                 (201.25, 1))
+            memory_comparison.observe(after_sample._replace(starters=[explicit]))
+        self.assertNotIn("cutoff_ns", json.loads(self.rows()[-1]["starters"])[0])
 
         # 4) Damaged numeric TEXT isolates per launch; a malformed second row makes its launch ambiguous.
         self.add_starting_worker("damaged", "executor", 1, 500, first.stamp[1] + 1, 8)
@@ -1012,6 +1010,10 @@ class CapacityProjectGrowth(Sandbox):
             if also_poll:
                 poll(465)
 
+        def tied(*mbs):
+            with patch.object(time, "monotonic_ns", return_value=time.monotonic_ns()):
+                for mb in mbs:
+                    sample(mb)
         # First worker: delayed-write sample before cutoff, sample between cutoff and peaks_so_far,
         # dip past startup estimate (0 reserved), later peak < previous high, and no later sample.
         first = launch("executor", 80, NOW - 40)
@@ -1040,6 +1042,7 @@ class CapacityProjectGrowth(Sandbox):
         with patch.object(memory_forecast, "forecast", return_value=(281.25, 0)):
             poll(465)
         sample(445, also_poll=True)
+        tied(200, 210)    # later conflict cannot beat proven 445 launch peak
         retry = launch("reviewer", 135, NOW - 6)
         self.assertEqual(retry.stamp, reviewer.stamp)
         sample(490)    # same-stamp retry stays isolated
@@ -1051,9 +1054,7 @@ class CapacityProjectGrowth(Sandbox):
             sample(mb, also_poll=True)
         conflict = launch("reviewer", 100, NOW - 2)
         sample(443)
-        with patch.object(time, "monotonic_ns", return_value=time.monotonic_ns()):
-            for mb in (120, 121):
-                sample(mb)
+        tied(120, 121)
         with patch.object(memory_forecast, "forecast", return_value=(281.25, 171.875)):
             poll(465)
         poll(465)
@@ -1062,22 +1063,20 @@ class CapacityProjectGrowth(Sandbox):
         history.finish_run("peer", final_state="pass")
         rows = self.rows()
         for row in (*rows[6:9], rows[10]):
-            self.assertEqual((row["admitted"], row["trial_admitted"], row["trial_peak_mb"],
-                              row["trial_starting_mb"]), (0, 1, 281.25, 171.875))
+            self.assertEqual((row["admitted"], row["trial_admitted"], row["trial_peak_mb"], row["trial_starting_mb"]),
+                             (0, 1, 281.25, 171.875))
         self.assertEqual((rows[9]["trial_admitted"], rows[9]["trial_starting_mb"]), (1, 0))
-        # Single read-only transaction with one batched launch_samples query (no per-poll scans).
         real_connect, queries = history._connect, []
         with patch.object(history, "_connect", side_effect=lambda *a, **kw: (
                 db := real_connect(*a, **kw), db.set_trace_callback(queries.append), db)[0]):
             evaluated = memory_comparison.evaluate(NOW)
         self.assertEqual((len(queries), sum("launch_samples" in q for q in queries)), (6, 1))
         (f120a, _), (f300, _), (f120b, _), (f250, _), (f200, _) = self.launch_readings("peer", first.observed_ns)
-        (r443, _), (r120, _), (r121, _), (r445, _) = self.launch_readings("peer", reviewer.observed_ns)
+        (r443, _), (r120, _), (r121, _), (r445, _), _ = self.launch_readings("peer", reviewer.observed_ns)
         (_, _), (b120, _), (b350, _) = self.launch_readings("peer", fallback.observed_ns)
         since = self.since_sample
         def mk(obs, role, **kw):
-            return dict(run_id="peer", boot="acme", role=role, launched_ns=obs.stamp[1],
-                        observed_ns=obs.observed_ns, **kw)
+            return dict(run_id="peer", boot="acme", role=role, launched_ns=obs.stamp[1], observed_ns=obs.observed_ns, **kw)
         first_score = mk(first, "executor", kind="startup", estimate_mb=281.25, observed_mb=300, shortfall_mb=18.75)
         first_fb = mk(first, "executor", kind="fallback", first=True, peak_mb=300, growth_mb=220)
         review_score = mk(reviewer, "reviewer", kind="growth", estimate_mb=171.875, observed_mb=310, shortfall_mb=138.125)
@@ -1102,16 +1101,15 @@ class CapacityProjectGrowth(Sandbox):
             dict(dip_item, cutoff_ns=r120), dict(dip_item, cutoff_ns=reviewer.observed_ns),
             dict(dip_item, cutoff_ns=r445)]), rows[7]["rowid"]))
         self.assertEqual(memory_comparison.evaluate(NOW)[7]["starters"], [
-            dict(review_score, after_poll=since(443, 120, r120, 445, r445, 171.875, 325, 153.125)),
-            review_score, review_score])
+            dict(review_score, after_poll=since(443, 120, r120, 445, r445, 171.875, 325, 153.125)), review_score, review_score])
         for row, item in ((rows[7], dip_item), (rows[11], fb_item)):
             self._sql("UPDATE memory_comparisons SET starters=? WHERE rowid=?", (json.dumps([
                 {k: v for k, v in item.items() if k != "cutoff_ns"}, item]), row["rowid"]))
-        self._sql("DELETE FROM launch_samples WHERE run_id='peer' AND mb IN (445, 443)")
+        self._sql("DELETE FROM launch_samples WHERE run_id='peer' AND mb=443")
         checked = memory_comparison.evaluate(NOW)
         self.assertEqual((checked[7]["starters"], checked[11]["starters"]), (
-            [dict(review_score, after_poll=dict(
-                basis="since_poll", peak_at_poll_mb=443, estimate_mb=171.875, observed_mb=2, shortfall_mb=0)), review_score],
+            [dict(review_score, after_poll=dict(basis="since_poll", peak_at_poll_mb=443, estimate_mb=171.875,
+                                                observed_mb=2, shortfall_mb=0)), review_score],
             [dict(fb_base, basis="since_poll", peak_at_poll_mb=443, estimate_mb=10, observed_mb=0, shortfall_mb=0), None]))
 
     def retry_caller(self):
