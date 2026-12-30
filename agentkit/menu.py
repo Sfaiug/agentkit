@@ -400,7 +400,8 @@ class Live:
         self.passing = threading.Lock()  # held while a pass is going
         self.met = set()                 # the listed seats a pass of this menu's has looked at
         self._met_closed = set()         # seats in `met` last met or seen closed
-        self._look_owed = False          # explicit `look=True` arrived while a pass was going
+        self._focused = False            # whether the pass holding `passing` is a focused pass
+        self._look_owed = False          # explicit `look=True` arrived during a focused pass
         self.asked, self.looking = threading.Event(), False   # a read asked for, and a look
         self.last = None                 # where each read leaves the seats and their groups
         self.fresh_at = 0.0              # on time.monotonic: no warm read begun by then is
@@ -480,6 +481,7 @@ class Live:
         started is the answer.
         """
         if not self.done.is_set() and self.passing.acquire(blocking=False):
+            self._focused = only is not None
             self.looker = threading.Thread(target=self._look,
                                            args=(found, records, self.stamped, only),
                                            daemon=True)
@@ -582,20 +584,23 @@ class Live:
         closed = {seat["name"] for seat in found if _seat_closed(seat)}
         self.met &= listed            # one that went and came back is new
         self._met_closed = (self._met_closed & listed) | (closed & self.met)
-        if look:
-            self._look_owed = True
-        full = self._look_owed or bool(listed - self.met)
+        full = look or self._look_owed or bool(listed - self.met)
         opened = frozenset() if full else frozenset(self._met_closed - closed)
         if not full and not opened:
             return
         started = self.look(found, records) if full else self.look(found, records, only=opened)
-        if started:
-            if full:
-                self.met = listed
-                self._met_closed = closed
-                self._look_owed = False
-            else:
-                self._met_closed -= opened
+        if not started:
+            # Only a focused pass should avoid consuming an explicit refresh; an ordinary full pass
+            # keeps coalescing concurrent explicit refreshes as before.
+            if look and self._focused:
+                self._look_owed = True
+            return
+        if full:
+            self.met = listed
+            self._met_closed = closed
+            self._look_owed = False
+        else:
+            self._met_closed -= opened
 
     def ask(self, look=False):
         """Have everything read again, and with `look` every seat looked at, off the draw."""
@@ -2373,9 +2378,12 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
                     and clock - prev[1] < open_runs.CEILING):
                 next_looked[name] = prev
                 continue
-            seat_row_state(cfg, session, look=True, records=records,
-                           mine=mine.get(name, []), now=at, number=number,
-                           index=index, silent=silent_map)
+            try:
+                seat_row_state(cfg, session, look=True, records=records,
+                               mine=mine.get(name, []), now=at, number=number,
+                               index=index, silent=silent_map)
+            except (config.Error, OSError, ValueError, TypeError, KeyError):
+                continue    # one seat failing must not skip remaining seats in the pass
             if stamp is not None:
                 next_looked[name] = stamp, clock
         if only is None:

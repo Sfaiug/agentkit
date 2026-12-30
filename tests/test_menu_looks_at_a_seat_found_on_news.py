@@ -358,6 +358,64 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
                          ("needs you", "Asked after first live look?"))
         self.assertEqual(peak, 1)
 
+    def test_full_pass_coalesces_refresh_and_focused_pass_isolates_errors(self):
+        """An explicit look during an ordinary full pass stays coalesced, and an error on one
+        opening seat does not skip remaining openings in the same focused pass."""
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        seen, real_state = [], menu.seat_row_state
+        fail_first = [False]
+
+        def spy(cfg, session, look=True, **kw):
+            if look:
+                seen.append((session["name"], kw.get("number")))
+                if session["name"] == "acme-slow":
+                    started.set()
+                    release.wait(30)
+                if fail_first[0] and session["name"] == "acme-api":
+                    raise OSError("locked")
+            return real_state(cfg, session, look=look, **kw)
+
+        # Ordinary full pass coalesces a concurrent explicit refresh and does not replay stale rows.
+        found = [self.seat("acme-exited", exited=True), self.seat("acme-slow")]
+        live = self.menu(found, seat_row_state=spy)
+        live.read(look=True)
+        first = live.looker
+        self.assertTrue(started.wait(30))
+        live.read(look=True)
+        live.away()
+        watch.seat_write("acme-exited", word="working", reason="")
+        release.set()
+        first.join(30)
+        self.assertIs(live.looker, first)
+        self.assertEqual(seen, [("acme-exited", 1), ("acme-slow", 2)])
+        self.assertEqual(watch.seat_read("acme-exited")["word"], "working")
+
+        # Two seats open together; an OSError on the first still lets the second publish.
+        seen.clear()
+        started.clear()
+        release.clear()
+        live.watching.set()
+        found[:] = [self.seat("acme-api", restart="starts fresh", closed=None),
+                    self.seat("acme-docs", restart="starts fresh", closed=None),
+                    self.seat("acme-slow")]
+        live.read(look=True)
+        first = live.looker
+        self.assertTrue(started.wait(30))
+        fail_first[0] = True
+        found[:2] = [self.seat("acme-api"), self.seat("acme-docs")]
+        notify.record("acme-docs", "needs", "Publish docs?")
+        live.read()
+        live.away()
+        release.set()
+        first.join(30)
+        self.assertIsNot(live.looker, first)
+        live.looker.join(30)
+        self.assertEqual(seen[-2:], [("acme-api", 1), ("acme-docs", 2)])
+        self.assertEqual((watch.seat_read("acme-docs")["word"],
+                          watch.seat_read("acme-docs")["reason"]),
+                         ("needs you", "Publish docs?"))
+
 
 if __name__ == "__main__":
     unittest.main()
