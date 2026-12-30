@@ -1529,20 +1529,13 @@ def _slot_wait(state, now):
     except Exception:
         at, queue, turns = None, [], {}
 
-    mark, paused_at = None, None
-    try:
-        ahead, exempt = gate._slot_position(state, started, queue, turns)
-        name = transitions.launched_name(state)
-        can_pause = name and not exempt
-        if can_pause:
-            sessions, _, marks, paused_at = gate._slot_sessions([state], edge_for=name)
-            mark = marks.get(sessions.get(name))
-        elif name:
-            mark = False
-    except (record.StopRequested, gitcall.Stopped):
-        raise
-    except Exception:
-        return paused if saved_pause else (slot, None, slot)
+    ahead, exempt = gate._slot_position(state, started, queue, turns)
+    name = transitions.launched_name(state)
+    can_pause = name and not exempt
+    if can_pause:
+        mark, paused_at = gate._slot_seat(state, name)
+    else:
+        mark, paused_at = (False if name else None), None
 
     if mark:
         # Only the gate's own paused poll resets queued_at to the time of the refusal,

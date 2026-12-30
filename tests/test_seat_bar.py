@@ -388,10 +388,16 @@ class SeatBar(Sandbox):
             setup = dict(legacy, slot_wait_kind="setup", slot_wait_reason="waiting for acme's setup on this machine")
             self.assertSlot(setup, "waiting for setup", setup["slot_wait_reason"])
             self.assertEqual(gate.slot_note(setup), setup["slot_wait_reason"])
-            gate._save_queue(0, ["later", "acme"], turns={})
-            unconfirmed(gate.slot_line(1))
+            played = dict(preflight, slot_wait_kind="paused", slot_wait_reason=gate.slot_line(None))
+            for ahead, queue in ((1, ["later", "acme"]), (0, ["acme", "later"])):
+                gate._save_queue(0, queue, turns={})
+                unconfirmed(gate.slot_line(ahead))
+                with patch.object(gate, "_slot_sessions", side_effect=OSError("seat read failed")) as seat_read:
+                    unconfirmed(gate.slot_line(ahead))
+                    self.assertSlot(played, "waiting for a slot", gate.slot_line(ahead))
+                    self.assertEqual(gate.slot_note(played), gate.slot_line(ahead))
+                    self.assertTrue(seat_read.called)
             with patch.object(gate, "_queue_snapshot", side_effect=OSError):
-                played = dict(preflight, slot_wait_kind="paused", slot_wait_reason=gate.slot_line(None))
                 self.assertSlot(played, "waiting for a slot", "waiting for a slot")
                 self.assertEqual(gate.slot_note(played), "waiting for a slot")
             with patch.object(config, "read_regular", side_effect=OSError):
