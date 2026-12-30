@@ -3,7 +3,8 @@
 Hidden here: the opt-in `run` argv that asks tools/helper/mac.sh to write a one-use notice
 token once on stdout right before starting the container and merge all test output onto stderr,
 the prefix separating that opt-in from an ordinary `run`'s unused image argument, the wire
-format of that notice, and the argument-length budget covering both forms (`arg_bytes`). Both
+format of that notice, the opt-in log reader (`Command.log`) that strips the frame while
+streaming both output pipes, and the argument-length budget covering both forms (`arg_bytes`). Both
 forms reuse the single remote script snapshot already built for the piece so a later script
 update cannot grow an already budgeted command past MAX_ARG_STRLEN.
 
@@ -18,14 +19,55 @@ Wire contract on the dedicated opt-in stdout channel:
 - Argv carries only ASCII `admit=<hex>`, never a NUL byte; tools/helper/mac.sh emits the NUL.
 """
 
+from contextlib import contextmanager
 import os
 import secrets
+import select
 import shlex
+
+from . import gitcall, record
 
 _PREFIX = "admit="
 _NOTICE_PREFIX = b"\0"
 _TOKEN_BYTES = 8    # 16 hex chars: 64-bit one-use token, keeping observed argv <= ordinary argv
 _BUDGET_SLOT = f"{_PREFIX}{'0' * (2 * _TOKEN_BYTES)}"
+_CHUNK = 64 * 1024
+_POLL_RETRIES = 4
+
+
+@contextmanager
+def _optional():
+    """Display callback errors leave the log alone; stops must still propagate."""
+    try:
+        yield
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except Exception:
+        pass
+
+
+def _retry(fn, *args):
+    """Retry a transient poller failure; interrupted calls always retry, stops never do."""
+    left = _POLL_RETRIES
+    while True:
+        try:
+            return fn(*args)
+        except InterruptedError:
+            continue
+        except (gitcall.Stopped, record.StopRequested):
+            raise
+        except Exception:
+            if not left:
+                raise
+            left -= 1
+
+
+def _prefix_start(data, notice):
+    """Index of the longest suffix of `data` that is a prefix of `notice`, or `len(data)`."""
+    for pos in range(max(0, len(data) - len(notice) + 1), len(data)):
+        if data[pos] == notice[0] and notice.startswith(data[pos:]):
+            return pos
+    return len(data)
 
 
 def _ordinary_slot(image):
@@ -67,6 +109,53 @@ class Command(list):
         """Return `(argv, signal)` for merged-log callers that watch stdout for admission."""
         token = secrets.token_hex(_TOKEN_BYTES)
         return self._with_slot(f"{_PREFIX}{token}"), _NOTICE_PREFIX + f"{token}\n".encode("ascii")
+
+    def log(self, proc, notice, on_child):
+        """Yield logged bytes from an observed process's pipes and announce admission once."""
+        # Only stdout carries the notice; stderr carries wrapper diagnostics and merged test output.
+        notice = notice if isinstance(notice, bytes) and notice else None
+        stdout_fd, stderr_fd = proc.stdout.fileno(), proc.stderr.fileno()
+        live = [stdout_fd] if stderr_fd == stdout_fd else [stdout_fd, stderr_fd]
+        poller = None
+        if len(live) > 1:
+            poller = _retry(select.poll)
+            for fd in live:
+                _retry(poller.register, fd, select.POLLIN)
+        pending = b""
+        while live:
+            if len(live) > 1:
+                ready = [fd for fd, _ in _retry(poller.poll) if fd in live]
+                if not ready:
+                    continue
+                # Drain queued stdout before stderr so a banner never interleaves with diagnostics.
+                fd = stdout_fd if stdout_fd in ready else ready[0]
+            else:
+                fd = live[0]
+            try:
+                chunk = os.read(fd, _CHUNK)
+            except InterruptedError:
+                continue
+            if not chunk:
+                live.remove(fd)
+            if fd == stdout_fd and notice:
+                data = pending + chunk
+                if notice in data:
+                    before, _, after = data.partition(notice)
+                    notice, pending = None, b""
+                    if before:
+                        yield before
+                    if on_child is not None:
+                        with _optional():
+                            on_child(proc.pid)
+                    chunk = after
+                elif chunk:
+                    # Forward banner text immediately; only withhold an outstanding frame.
+                    start = _prefix_start(data, notice)
+                    chunk, pending = data[:start], data[start:]
+                else:
+                    chunk, pending = data, b""
+            if chunk:
+                yield chunk
 
 
 def piece(remote, image, tail):
