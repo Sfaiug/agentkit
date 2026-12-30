@@ -394,6 +394,98 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 worker.boxed(["true"], 10, env=dict(os.environ), cwd=self.root, activity=activity, ran=ran)
             self.assertEqual(gate.unfinished(ran, activity, []), hung)
 
+    def test_selected_reports_require_exact_utf8_and_do_not_retry_bad_bytes(self):
+        literal, accent = "test_\ufffd.py", "cas\xe9.py"
+        bad = b"test_\xff.py\ntest_\xfe.py\n"
+        log = self.run_dir / "utf8.log"
+        for present in (False, True):
+            seen = []
+            def finish(_cmd, _limit, *, env, **_kw):
+                Path(env["AK_RAN"]).write_bytes(
+                    bad + (literal.encode() + b"\n" if present else b"") + accent.encode() + b"\n")
+                return 0, "", False
+            with patch.object(worker, "limited", side_effect=finish), log.open("wb") as out:
+                code, _, killed = gate.run_suite(
+                    "sh suite.sh", 10, cwd=self.root, activity=log, output=out,
+                    run_dir=self.run_dir, only=[literal, accent], chosen=[literal, accent],
+                    shard="1/1", seen=seen)
+            self.assertFalse(killed)
+            self.assertEqual((code == 0, literal in seen, accent in seen), (present, present, True))
+        # Malformed bytes in failed/flaky/absent neither blame literal U+FFFD nor crash UTF-8 logs.
+        seen, failures, flaky, absent = [], [], [], []
+        def finish_bad(_cmd, _limit, *, env, **_kw):
+            Path(env["AK_RAN"]).write_bytes(bad + literal.encode() + b"\n")
+            for key in ("AK_FAILED", "AK_FLAKY", "AK_NOT_THERE"):
+                Path(env[key]).write_bytes(bad)
+            return 0, "", False
+        with patch.object(worker, "limited", side_effect=finish_bad), log.open("wb") as out:
+            code, _, killed = gate.run_suite(
+                "sh suite.sh", 10, cwd=self.root, activity=log, output=out,
+                run_dir=self.run_dir, only=[literal], chosen=[literal],
+                shard="1/1", seen=seen, failures=failures, flaky=flaky, absent=absent)
+        self.assertEqual((code, killed), (1, False))
+        for group in (failures, flaky, absent):
+            self.assertNotIn(literal, group)
+        # Genuine UTF-8 absence still passes what the tree holds; malformed bytes do not.
+        for raw_absent, expected in ((bad, []), (literal.encode() + b"\n", [literal])):
+            absent = []
+            def finish_absent(_cmd, _limit, *, env, **_kw):
+                Path(env["AK_NOT_THERE"]).write_bytes(raw_absent)
+                return 2, "", False
+            with patch.object(worker, "limited", side_effect=finish_absent), log.open("wb") as out:
+                gate.run_suite(
+                    "sh suite.sh", 10, cwd=self.root, activity=log, output=out,
+                    run_dir=self.run_dir, only=[literal], shard="1/1", absent=absent)
+            self.assertEqual(absent, expected)
+        # A failing sharded piece with only undecodable bytes in AK_FAILED retries whole.
+        calls, real = [], worker.boxed
+        def spy(cmd, limit, *, env, only=None, **kw):
+            calls.append((env["AK_SHARD"], only))
+            return real(cmd, limit, env=env, only=only, **kw)
+        script = ('if [ "$AK_SHARD" = "1/2" ] && [ ! -e once ]; then '
+                  'touch once; printf "test_\\377.py\\n" >"$AK_FAILED"; exit 1; fi')
+        with patch.object(worker, "boxed", side_effect=spy):
+            code, _, killed = gate.run_suite(
+                script, 15, cwd=self.root, activity=log, output=BytesIO(), run_dir=self.run_dir)
+        self.assertEqual((code, killed), (0, False))
+        self.assertEqual(sorted(calls[:2]), [("1/2", None), ("2/2", None)])
+        self.assertEqual(calls[2:], [("1/2", None)])
+        # A malformed failing case alongside a known target failure stays unresolved, never flaky.
+        from agentkit import land
+        mixed = ('[ "$AK_SHARD" != 2/2 ] || exit 0; printf "a.py\\nb.py\\n" >"$AK_RAN"; '
+                 'if [ -f "$AK_ONLY" ]; then printf "a.py::case_\\377\\nb.py\\n" >"$AK_FAILED"; '
+                 'else printf "a.py\\nb.py\\n" >"$AK_FAILED"; fi; exit 1')
+        flakes, confirmed, pieces, known = [], {}, {}, ["b.py"]
+        code, _, killed = gate.run_suite(
+            mixed, 15, cwd=self.root, activity=log, output=BytesIO(), run_dir=self.run_dir,
+            flaky=flakes, confirmed=confirmed, pieces=pieces, known=known, blamed=True)
+        red = land.red_part([mixed], [code], {mixed: pieces}, {mixed: confirmed},
+                            mixed, False, over=known)
+        self.assertEqual((code, killed), (1, False))
+        self.assertNotIn("over", red)
+        self.assertNotIn("a.py", flakes)
+        self.assertNotIn("tests", red)
+        # Valid UTF-8 failures beside a malformed case still land in confirmed and test_reds.
+        import sqlite3
+        from agentkit import history
+        history.start_run(self.run_dir.name, repo="acme")
+        good = 'printf "cas\\303\\251.py\\ntest_\\357\\277\\275.py\\n" >"$AK_FAILED"'
+        extra = 'printf "cas\\303\\251.py::bad_\\377\\n" >>"$AK_FAILED"'
+        for rnd, cmd in enumerate((
+                f"{good}; {extra}; exit 1",
+                f'[ "$AK_SHARD" != 2/2 ] || exit 0; {good}; cp "$AK_FAILED" "$AK_RAN"; '
+                f'if [ -f "$AK_ONLY" ]; then {extra}; fi; exit 1'), 1):
+            confirmed = {}
+            code, _, killed = gate.run_suite(
+                cmd, 15, cwd=self.root, activity=log, output=BytesIO(), run_dir=self.run_dir,
+                confirmed=confirmed, checked=(self.run_dir, rnd, "tip", "a" * 40))
+            self.assertEqual((code, killed), (1, False))
+            with sqlite3.connect(history.path()) as db:
+                rows = {r[0] for r in db.execute(
+                    "SELECT test FROM test_reds WHERE run_id=? AND round=? AND flaky=0",
+                    (self.run_dir.name, rnd))}
+            self.assertLessEqual({accent, literal}, rows)
+
     def test_a_link_named_as_failed_is_not_followed_out_of_the_box(self):
         secret, failed, activity = self.root / "acme-token", [], self.root / "check.log"
         secret.write_text("acme-secret\n")

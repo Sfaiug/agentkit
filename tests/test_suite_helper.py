@@ -1410,8 +1410,8 @@ class HelperMac(unittest.TestCase):
         away = helper.Away("acme-mac", "key", *[None] * 9)
         out = self.root / "key/ak-key-1-1.out"
         out.mkdir(parents=True)
-        (out / "ran").write_bytes(b"b\r\na\n \t\nb\n x \r\xff")
-        ran = ["b", "a", " x ", "\ufffd"]
+        (out / "ran").write_bytes(b"b\r\na\n \t\nb\n x \r\xff\ncas\xc3\xa9.py\ntest_\xef\xbf\xbd.py")
+        ran = ["b", "a", " x ", "\udcff", "cas\xe9.py", "test_\ufffd.py"]
 
         def select(code, flaky=False, killed=False, connections=1):
             with patch.object(helper, "start", return_value=(away, "")), \
@@ -1430,6 +1430,17 @@ class HelperMac(unittest.TestCase):
         (out / "flaky").write_bytes(b"d")
         probe = [("ran", ran), ("failed", ["a"]), ("absent", ["c"])]
         chosen = [*probe, ("flaky", ["d"])]
+        self.assertEqual(select(1), probe)
+        self.assertEqual(select(1, flaky=True), chosen)
+        with patch.object(verification_delta, "LIMIT", 4):
+            self.assertEqual(select(1, connections=4), probe)
+            self.assertEqual(select(0, flaky=True, connections=5), chosen)
+        (out / "failed").write_bytes(b"a\na\ntest_\xff.py\n")
+        (out / "not-there").write_bytes(b"c\ntest_\xfe.py\n")
+        (out / "flaky").write_bytes(b"d\ntest_\xff.py\ntest_\xef\xbf\xbd.py\n")
+        probe = [("ran", ran), ("failed", ["a", "test_\udcff.py"]),
+                 ("absent", ["c", "test_\udcfe.py"])]
+        chosen = [*probe, ("flaky", ["d", "test_\udcff.py", "test_\ufffd.py"])]
         self.assertEqual(select(1), probe)
         self.assertEqual(select(1, flaky=True), chosen)
         with patch.object(verification_delta, "LIMIT", 4):

@@ -781,19 +781,26 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
                 from . import suite_times
                 into.extend(filter(suite_times.runner_path, names(path)))
             else:
-                into.extend(names(path, errors="replace"))
+                into.extend(names(path))
     return code, text, killed
 
 
-def names(path, *, errors="surrogateescape"):
+def parse_names(raw):
+    """The tests a suite named in one of ak's report files (`AK_RAN` and its kin), one a line,
+    each once and as written, keeping exact UTF-8 and surrogateescaped invalid bytes so an
+    undecodable line never collides with a literal U+FFFD name or vanishes from a report."""
+    text = raw.decode("utf-8", "surrogateescape") if isinstance(raw, bytes) else raw
+    return list(dict.fromkeys(line for line in text.splitlines() if line.strip()))
+
+
+def names(path):
     """The tests a suite named in the file one of ak's variables names it (`AK_RAN` and its
     kin), one a line, each once and as written, since ak hands them back in `AK_ONLY`; none where
     it wrote none there.  Read outside the box, a link could reach a file the box masked, a
     credential: a link names none."""
     if not path.is_file() or path.is_symlink():
         return []
-    return list(dict.fromkeys(line for line in path.read_text(
-        encoding="utf-8", errors=errors).splitlines() if line.strip()))
+    return parse_names(path.read_bytes())
 
 
 def recovered_session(out_dir):

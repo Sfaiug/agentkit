@@ -4005,13 +4005,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             test for test in ran if test in failed]
         if both:
             output.write(f"[named as run (AK_RAN) and as failed (AK_FAILED): {' '.join(both)}]\n"
-                         .encode())
+                         .encode("utf-8", "surrogateescape"))
             code = 1
         clash = replayed is not None and [test for test in gone if any(
             _in_tests(name, [test]) for name in replayed + ran)]
         if clash:
             output.write(f"[named as not there (AK_NOT_THERE) though run (AK_RAN): "
-                         f"{' '.join(clash)}]\n".encode())
+                         f"{' '.join(clash)}]\n".encode("utf-8", "surrogateescape"))
             code = code or 1
             if clashed is not None:
                 clashed.extend(clash)
@@ -4020,7 +4020,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             test, lost)] + _shown_run(only, replayed + ran, failed)
         if live and not code:
             output.write(f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(live))}]\n"
-                         .encode())
+                         .encode("utf-8", "surrogateescape"))
             code = 1
         if only is not None:
             if requested is not None:
@@ -4338,10 +4338,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         observed(shard, code, killed)
                     if there and code and ran_to_end(code) and not killed:
                         tests[:] = helper.failed(there, shard) or []
+                    bad_failed = any(not suite_times.runner_path(t) for t in tests)
+                    if bad_failed:
+                        doubtful = True
                     # A test its own runner saw fail, then pass, may be any piece's: no plain end.
                     if reported:
                         doubtful = True
-                    unclear = (killed or not ran_to_end(code) or bool(code) != bool(tests)
+                    unclear = (killed or not ran_to_end(code) or bad_failed
+                               or bool(code) != bool(tests)
                                or only and (not set(tests) <= set(ran) <= set(only)
                                             or not code and set(ran) != set(only)))
                     if unclear and (killed or not there or code not in (*helper.GONE, helper.FULL)):
@@ -4384,6 +4388,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         local.give(turn)
                 return code, piece, killed, tests, ran
 
+            def retryable(tests):
+                # Keep malformed failures unresolved instead of dropping them or putting bad bytes in AK_ONLY.
+                return tests if tests and all(suite_times.runner_path(t) for t in tests) else []
+
             def steady(tests):
                 passed = tuple(passed_alone)    # sibling retries can add passes
                 return [test for test in tests if not _in_tests(test, passed)]
@@ -4391,7 +4399,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             def stands(result):
                 code, _, killed, tests, _ = result
                 return bool(code and ran_to_end(code) and not killed
-                            and set(steady(tests)) - set(known))
+                            and set(retryable(steady(tests))) - set(known))
 
             def run_alone(shard, only):
                 # A runner may stop on a different test each time. Allow one repeat per
@@ -4548,7 +4556,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             else:
                                 results[index], where[index] = result, there
                                 reserve = ((hold or there) and code and ran_to_end(code)
-                                           and not killed and bool(set(tests) - set(known)))
+                                           and not killed and bool(set(retryable(tests)) - set(known)))
                         finally:
                             pieces_left.done(index, back, turn, alias, reserve)
                         if pieces_left.green:
@@ -4764,7 +4772,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         shutil.copyfile(results[index][1], kept)
                         log(f"WARN AK_SHARD={index + 1}/{count} failed on the suite helper; "
                             f"what it printed there: {kept}")
-                    if ran_to_end(results[index][0]) and results[index][3]:
+                    if ran_to_end(results[index][0]) and retryable(results[index][3]):
                         named[index] = results[index]
                 for index in sorted(set(named) - retried,
                                     key=lambda index: (index != pieces_left.early, index)):
@@ -4881,14 +4889,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         hung, only = (code, piece, killed, tests, ran), tests
                     elif not code:
                         break
-                    elif failed is None or (passed and left and tests and ran_to_end(code)
-                                            and not sure()):
+                    elif failed is None or (passed and left and retryable(tests)
+                                            and ran_to_end(code) and not sure()):
                         if passed:
                             repeated[index] = code, piece, killed, tests, ran
                         failed = piece.read_bytes()
                         # Only a piece whose runner ended it (`ran_to_end`) may narrow to its
                         # named tests: an interrupted piece never reached what follows them.
-                        only = tests if tests and ran_to_end(code) else None
+                        only = retryable(tests) or None if ran_to_end(code) else None
                     else:
                         break
                     if only and stopped_by and index != pieces_left.early:
@@ -5408,7 +5416,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             rest = silence - (window or 0)
             how = "failed"
             handed = only
-            whole = alone = flaked = None
+            whole = alone = flaked = narrow_failed = None
             recorded = set()    # flaky tests already written for this command, so a later write
                                 # never duplicates one reported again on the whole go
             lacked, seen, missing, failures = (
@@ -5451,7 +5459,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     break
                 # a suite split into pieces leaves a row for each piece (`run_suite`)
                 chosen_go = [test for test in handed
-                             if whole is None or test not in again] if chosen else None
+                             if whole is None or test not in narrow_failed] if chosen else None
                 with log_path.open("ab") as progress, history.check(
                         None if split(cmd) else checked, cmd, asked,
                         narrow=whole is not None) as ended:
@@ -5560,7 +5568,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # part of it ran; no failure an interruption cut short makes a test flaky
                     live = _shown_run(only, seen, failures)
                     handed = only + [test for test in live
-                                     if test not in only and _in_tests(test, only)]
+                                     if test not in only and _in_tests(test, only)
+                                     and suite_times.runner_path(test)]
                     replayed, first = seen + live, []
                     continue
                 if missing:
@@ -5574,13 +5583,24 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
-                again = chosen and not killed and [test for test in first if _in_tests(test, handed)]
-                if again:
+                failed_in_handed = chosen and not killed and [
+                    test for test in first if _in_tests(test, handed)]
+                if failed_in_handed:
+                    retry = list(dict.fromkeys(
+                        item for test in failed_in_handed
+                        for item in ([test] if suite_times.runner_path(test)
+                                     else [h for h in handed if _in_tests(test, [h])])))
                     # a test it named as run and not as failed passed: not so one it never reached
-                    narrow = again + [item for item in handed
-                                      if item not in seen and item not in again]
+                    narrow = retry + [item for item in handed
+                                      if item not in seen and item not in retry]
                     if set(handed) - set(narrow):
-                        whole, handed = handed, narrow
+                        whole, handed, narrow_failed = handed, narrow, retry
+                    elif (set(narrow) != set(handed)
+                          and any(not suite_times.runner_path(t) for t in failed_in_handed)):
+                        handed = narrow
+                    again = [test for test in failed_in_handed if suite_times.runner_path(test)]
+                else:
+                    again = []
                 # A whole retry can clear an interruption without proving any named test failed.
                 if killed or not ran_to_end(code):
                     first = []
@@ -5623,7 +5643,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             chunks.append(f"$ {cmd}\n[{'killed at the limit' if killed else f'exit {code}'}]\n"
                           f"{out}".rstrip())
             if flaked is None and first_span is not None and code == 0 and flake:
-                flaked = record_flake((offset, end), first)
+                flaked = record_flake((offset, end),
+                                      [t for t in first if suite_times.runner_path(t)])
             if flaked is not None:
                 chunks.append(flaked)
             fresh = [test for test in dict.fromkeys(flakes) if test not in recorded] if flakes is not None else ()

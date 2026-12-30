@@ -986,7 +986,7 @@ def _flaked(turn, directory, state, scratch, tree, log_path, log, flaky, failed,
             repairs += [{"file": _file(name), **entry["repair"]}] if "repair" in entry else []
         seen = [sight for sight in seen if now - sight["at"] < FLAKY]
         repairs = [repair for repair in repairs if now - repair["at"] < FLAKY]
-        logs, reds = {test: [] for test in flaky}, []     # each test seen, its red's log first
+        logs, reds = {test: [] for test in flaky if suite_times.runner_path(test)}, []     # each test seen, its red's log first
         for red in (red for red in kept.get("red", ()) if now - red["at"] < FLAKY):
             ran = passed.get(red["command"], ()) if red["tree"] == tree else ()
             logs.update((test, [red["log"]]) for test in red["tests"] if ran is None or test in ran)
@@ -1000,8 +1000,9 @@ def _flaked(turn, directory, state, scratch, tree, log_path, log, flaky, failed,
                                          suffix=log_path.suffix)
         os.close(handle)
         shutil.copyfile(log_path, shown)
-        reds += [{"tree": tree, "command": cmd, "tests": named, "at": now, "log": shown}
-                 for cmd, named in failed.items() if named]
+        reds += [{"tree": tree, "command": cmd, "tests": valid, "at": now, "log": shown}
+                 for cmd, named in failed.items()
+                 if (valid := [t for t in named if suite_times.runner_path(t)])]
         tip = None
         for file in dict.fromkeys(map(_file, logs)):
             upstream = _upstream(state)
@@ -1429,34 +1430,40 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         codes, named = pieces.get(cmd, {}), confirmed.get(cmd) or {}
         own = {share: [test for test in named.get(share, ()) if test not in over]
                for share in codes}
+        def probeable(tests):
+            return tests if tests and all(suite_times.runner_path(t) for t in tests) else []
         reds = sorted((share for share, code in codes.items()
                        if code != 0 and (own[share] or not named.get(share))),
-                      key=lambda share: (codes[share] == gate.OUT_OF_MEMORY, not own[share],
+                      key=lambda share: (codes[share] == gate.OUT_OF_MEMORY,
+                                         not probeable(own[share]),
                                          int(share.split("/")[0])))
         if not reds and any(code != 0 for code in codes.values()):
             landed += [test for tests in named.values() for test in tests]
             continue
         killed = any(code is None and not named.get(share) for share, code in codes.items())
-        stopped = reds and own[reds[0]] and len(codes) < int(reds[0].split("/")[1])
+        stopped = reds and probeable(own[reds[0]]) and len(codes) < int(reds[0].split("/")[1])
         cut = {"interrupted": True} if over and any(
             not named.get(share) and not gate.ran_to_end(code) for share, code in codes.items()
         ) or killed and stopped else {}
-        piece = reds[0] if reds and (not killed or cut and own[reds[0]]) else ""
+        piece = reds[0] if reds and (not killed or cut and probeable(own[reds[0]])) else ""
         if piece and codes[piece] == gate.OUT_OF_MEMORY:
             return {"command": cmd, "piece": piece, "short": True, **cut}
-        tests = own[piece] if piece else None
+        tests = probeable(own[piece]) if piece else None
         if tests and parts is not None and not cut:
             # A test every piece runs, red in each, is one question: asked once for each piece,
             # it ran alone on the top rebuilt without the culprit 21 times, passing each time,
             # before that top went whole (14 Nov 2026).
             asked = set()
             for share in reds:
-                still_open = [test for test in own[share] if test not in asked]
+                still_open = [test for test in probeable(own[share]) if test not in asked]
                 if codes[share] != gate.OUT_OF_MEMORY and still_open:
                     parts.append({"command": cmd, "piece": share, "tests": still_open})
                     asked.update(still_open)
-        failed = [] if codes else [test for tests in named.values() for test in tests
-                                   if test not in over]
+        failed = (
+            [test for test in own[piece] if suite_times.runner_path(test)]
+            if piece and not tests
+            else [] if codes else [test for tests in named.values() for test in tests
+                                   if test not in over and suite_times.runner_path(test)])
         return {"command": cmd, "piece": piece, **({"tests": tests} if tests else {}),
                 **({"failed": failed} if failed else {}), **excused, **cut}
     if landed:

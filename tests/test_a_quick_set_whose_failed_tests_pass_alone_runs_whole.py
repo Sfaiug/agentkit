@@ -333,6 +333,39 @@ class QuickSetRunsWholeOnceMore(Sandbox):
                 self.assertEqual(gate.NEEDS_BEFORE in text, note == gate.NEEDS_BEFORE)
                 self.assertEqual(gate.PASSED_ALONE in text, note == gate.PASSED_ALONE)
 
+    def test_malformed_sibling_case_still_retries_valid_utf8_case_by_name(self):
+        body = (
+            'echo file.py >"$AK_RAN"\n'
+            'if [ ! -f seen ]; then\n'
+            '  touch seen\n'
+            '  printf "file.py::case_\\357\\277\\275\\nfile.py::case_\\377\\n" >"$AK_FAILED"\n'
+            '  cat "$AK_FAILED" >>"$AK_RAN"\n'
+            '  exit 1\n'
+            'fi\n'
+            'echo file.py::other >>"$AK_RAN"\n'
+            'exit 0\n')
+        ok, text, flaky, handed = self.run_quick(body, only=("file.py",))
+        self.assertFalse(ok, text)
+        self.assertEqual(handed, [["file.py"], ["file.py::case_\ufffd", "file.py"]])
+        self.assertEqual(flaky, [])
+        # When that retry passes, only the real failed case (never the fallback file) is flaky.
+        pass_body = body.replace('echo file.py::other >>"$AK_RAN"',
+                                 'printf "file.py::case_\\357\\277\\275\\n" >>"$AK_RAN"')
+        (self.root / "seen").unlink()
+        ok, text, flaky, handed = self.run_quick(pass_body, only=("file.py",))
+        self.assertTrue(ok, text)
+        self.assertEqual(handed, [["file.py"], ["file.py::case_\ufffd", "file.py"]])
+        self.assertEqual(flaky, ["file.py::case_\ufffd"])
+        self.assertEqual(self.red_rows(), [("file.py::case_\ufffd", 1)])
+        # Valid file + case failure does not schedule a third whole retry when nothing was left out.
+        warm_body = (
+            'printf "file.py\\nfile.py::test_order\\n" >"$AK_RAN"\n'
+            'if [ -f warm ]; then unlink warm; exit 0; fi\n'
+            'touch warm\ncp "$AK_RAN" "$AK_FAILED"\nexit 1\n')
+        ok, text, flaky, handed = self.run_quick(warm_body, only=("file.py",))
+        self.assertTrue(ok, text)
+        self.assertEqual(handed, [["file.py"], ["file.py"]])
+
 
 if __name__ == "__main__":
     unittest.main()

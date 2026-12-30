@@ -1146,7 +1146,8 @@ def chosen_tests(lp, named, head):
         if ok is not False:
             break
         failed = list(dict.fromkeys(t for dec in reds for t in dec.get("failed", ())))
-        if not failed:
+        checkable = [t for t in failed if suite_times.runner_path(t)]
+        if not checkable:
             break
         if base is None:
             state = getattr(lp, "state", None)
@@ -1157,7 +1158,7 @@ def chosen_tests(lp, named, head):
                 lp.wt, "cat-file", "-t", cand, check=False) == "commit" else ""
         if not base:
             break
-        target = _target_reds(lp, command, failed, base, deadline, log_fn)
+        target = _target_reds(lp, command, checkable, base, deadline, log_fn)
         all_target.extend(t for t in target if t not in all_target)
         if quick and target:
             # A failed review discards the return value and can cancel the remaining groups.

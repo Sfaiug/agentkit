@@ -1055,8 +1055,10 @@ def test_reds(checked, confirmed, flaky, known=()):
     target's own blames nobody, and no row is ever taken out again."""
     if checked is None:
         return
-    tests = [(test, 0) for names in confirmed.values() for test in names if test not in known]
-    tests.extend((test, 1) for test in flaky if test not in known)
+    tests = [(test, 0) for names in confirmed.values() for test in names
+             if test not in known and not re.search(r"[\n\ud800-\udfff]", test)]
+    tests.extend((test, 1) for test in flaky
+                 if test not in known and not re.search(r"[\n\ud800-\udfff]", test))
     if not tests:
         return
     run_dir, round_no, kind, tree, *_ = checked
