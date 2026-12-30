@@ -11,9 +11,11 @@ from contextvars import ContextVar
 from functools import partial
 import os
 from queue import SimpleQueue
+import re
+import stat
 import time
 
-from . import activity, behind, gitcall, handback, history, host, look, record
+from . import activity, behind, box, config, gitcall, handback, history, host, look, record
 
 on_child = ContextVar("on_child", default=None)
 SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
@@ -115,7 +117,11 @@ class _Children:
                 self.finished(piece)
             return
         child = pid, tick, place, activity.time.time()
-        self.updates.put((piece, (child, retry)))
+        report = None if place else box.current_report.get()
+        # worker.boxed uses record.scratch under the run holding the log, which
+        # can be a different run from every member sharing this check.
+        scratch = report and f"{report.parent.parent.name}/{report.parent.name}"
+        self.updates.put((piece, (child, retry, scratch)))
 
     @_optional()
     def finished(self, piece, executed=None):
@@ -147,8 +153,11 @@ class _Children:
                 continue
             fields = {}
             if live:
-                fields["children"] = tuple(child for child, _ in live.values())
-                fields["retries"] = tuple(child[0] for child, retry in live.values() if retry)
+                children, retries, boxes = zip(*live.values())
+                fields["children"] = children
+                fields["retries"] = tuple(child[0] for child, retry in zip(children, retries) if retry)
+                if any(boxes):
+                    fields["boxes"] = boxes
             shown_wait = bool(queued)
             if queued:
                 fields["waiting"] = min(queued.values())
@@ -352,6 +361,36 @@ def _running(directory, kind, matches):
         reports = current
 
 
+@_optional()
+def _ready(scratch):
+    # Never open a reported file or follow links, even under a real run.
+    match = re.fullmatch(r"([a-zA-Z0-9][a-zA-Z0-9._-]*)/(tmp[a-z0-9_]{8})", scratch)
+    if not match:
+        return
+    run, folder = match.groups()
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as opened:
+        parent = os.open(config.RUNS / run, flags)
+        opened.callback(os.close, parent)
+        directory = os.open(folder, flags, dir_fd=parent)
+        opened.callback(os.close, directory)
+        info = os.stat(box.PROCESSES, dir_fd=directory, follow_symlinks=False)
+    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+        return info.st_mtime
+
+
+def _began(boxes, index, started):
+    if not isinstance(boxes, (list, tuple)) or index >= len(boxes):
+        return
+    scratch = boxes[index]
+    if scratch is None:    # plain argv alongside a supervised piece
+        return started
+    ready = look.once(("box", scratch), lambda: _ready(scratch))
+    if ready is not None:
+        # A coarse filesystem clock can precede launch, or disagree with the display clock.
+        return ready if started <= ready <= activity.time.time() else started
+
+
 def _check(reports, kind, matches):
     suspended, waiting, stale = None, None, False
     for work in reports:
@@ -362,7 +401,9 @@ def _check(reports, kind, matches):
         local = info.get("child"), info.get("birth"), None, work.started_at
         children = info.get("children", (local,) if kind == "landing" else ())
         retries = info.get("retries")
-        for item in children if isinstance(children, (list, tuple)) else ():
+        if not isinstance(children, (list, tuple)):
+            children = ()
+        for index, item in enumerate(children):
             if not isinstance(item, (list, tuple)) or len(item) != 4:
                 continue
             pid, birth, place, started = item
@@ -371,10 +412,14 @@ def _check(reports, kind, matches):
                     or not record.finite_number(started) or started < 0):
                 continue
             with _optional():
+                if not place and "boxes" in info:
+                    started = _began(info["boxes"], index, started)
                 child = host.proc_stat(pid)
                 earliest = 0 if "children" in info else birth
                 if not child or child.exited or not earliest <= child.start <= birth:
                     stale = True
+                    continue
+                if started is None:
                     continue
                 # After remote admission the local PID is only the ssh client.
                 if not place and (child.state in ("T", "t") or host.frozen_cgroup(pid)):

@@ -26,7 +26,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
 from test_capacity_reserve_before_slots import descriptors
-from agentkit import (activity, config, deliver, gate, gc, helper, host, land, menu, record, roundloop,
+from agentkit import (activity, box, config, deliver, gate, gc, helper, host, land, menu, record, roundloop,
                       run, suite_times, turns, watch, worker)
 
 SUITE = "test -f base.txt && test ! -f broken.txt"
@@ -847,6 +847,69 @@ class Lander(LanderFixture, unittest.TestCase):
                 paused = menu.task_projection(state, now=200, run_dir=directory)
                 self.assertEqual((paused, paused.reason, paused.since), ((2, "waiting"), "tests suspended", None))
 
+    def test_a_silent_box_starts_for_every_member_at_the_supervisors_touch(self):
+        members = [self.member("first"), self.member("later", 2, more="yes")]
+        saved = [(d, record.read_state(d)) for d in members]
+        checks = land.check_activity
+
+        def tasks():
+            return menu.own_tasks(saved, now=display.time.return_value)
+
+        with (record.scratch(members[0]) as out, patch.object(activity, "time") as display,
+              checks.prepare(saved) as publish, subprocess.Popen(["cat"], stdin=subprocess.PIPE) as child):
+            display.time.return_value = 100
+            with box.command(["true"], os.environ, out, cwd=self.repo) as (_, _, spawn):
+                with descriptors(0):
+                    publish(child.pid)
+                self.assertFalse(spawn["began"]())
+            self.assertIsNone(box.current_report.get())
+            deadline = time.monotonic() + 10
+            while not all(map(activity.current, members)) and time.monotonic() < deadline:
+                time.sleep(.01)
+            for directory in members:
+                work, = activity.current(directory)
+                item, = work.identity["children"]
+                self.assertEqual(len(item), 4)
+            display.time.return_value += worker.BOX_START + 1
+            with patch.object(checks, "_ready", wraps=checks._ready) as read:
+                self.assertEqual(tasks(), [(2, "waiting")] * 2)
+                read.assert_called_once()
+                # No new callback, output or watchdog poll, however late the box.
+                report = Path(out, box.PROCESSES)
+                report.touch()
+                began = display.time.return_value
+                os.utime(report, (began, began))
+                display.time.return_value += 7200
+                active = tasks()
+                self.assertEqual(active, [(2, "moving")] * 2)
+                self.assertEqual([task.since for task in active], [began] * 2)
+                self.assertEqual(read.call_count, 2)
+            child.stdin.close()
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            self.assertEqual(tasks(), [(2, "waiting")] * 2)
+
+    def test_box_evidence_cannot_redirect_the_reader(self):
+        checks = land.check_activity
+        directory = self.member()
+        folder = directory / "tmp12345678"
+        outside = self.root / folder.name
+        outside.mkdir()
+        other = outside / box.PROCESSES
+        other.touch()
+        scratch = f"{directory.name}/{folder.name}"
+        folder.symlink_to(outside)
+        self.assertIsNone(checks._ready(scratch))
+        folder.unlink()
+        folder.mkdir()
+        report = folder / box.PROCESSES
+        report.symlink_to(other)
+        self.assertIsNone(checks._ready(scratch))
+        report.unlink()
+        os.mkfifo(report)
+        self.assertIsNone(checks._ready(scratch))
+        self.assertIsNone(checks._ready(f"../{folder.name}"))
+        self.assertIsNone(checks._ready(str(outside)))
+
     def test_suspended_pieces_leave_executing_siblings_visible(self):
         directory = self.member()
         state = record.read_state(directory)
@@ -883,6 +946,11 @@ class Lander(LanderFixture, unittest.TestCase):
             local = draw()
             self.assertEqual((local, local.reason, local.since),
                              ((2, "moving"), f"retrying tests on {gate.history.machine_name()}", 110))
+            # The first piece is suspended, the second is still building its box.
+            with patch.dict(held.identity, boxes=[None, "fix-api/tmp12345678"]):
+                read.return_value = [held]
+                self.assertEqual(draw().reason, paused.reason)
+                read.return_value = [work]
             frozen.side_effect = OSError
             self.assertEqual(draw().reason, remote.reason)
             frozen.side_effect = record.StopRequested
@@ -1040,6 +1108,7 @@ class Lander(LanderFixture, unittest.TestCase):
             return code if remote else 0, "", False
 
         with (patch.object(activity, "time") as display,
+              patch.object(worker, "boxed", run),
               patch.object(worker, "limited", run),
               patch.object(helper, "start", return_value=(away, "")),
               patch.object(helper, "finish"), patch.object(helper, "piece", return_value=["remote"]),
