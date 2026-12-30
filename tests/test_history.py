@@ -1412,6 +1412,8 @@ class HistoryTests(unittest.TestCase):
         # Archived byte framing and JSON decoding match plain `last_entry` on raw byte edge cases.
         good_line = (json.dumps(valid) + "\n").encode()
         raw_cases = (
+            ("deep-incomplete-tool", good_line + b'{"type":"tool","arguments":' + b"[" * 10000,
+             ("s1", (7, 0, 0, 2), {"anvil": (7, 0, 0, 2)})),
             ("invalid-utf8", good_line + b'{"type":"result","result":"\xff","usage":{"input_tokens":90}}\n',
              ("s1", (7, 0, 0, 2), {"anvil": (7, 0, 0, 2)})),
             ("cr-whitespace", good_line.replace(b', "usage"', b',\r"usage"'),

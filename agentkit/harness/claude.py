@@ -197,7 +197,7 @@ def turn_usage(out):
     events = out / "events.jsonl"
     archived = False
     try:
-        result = last_entry(events, _is_turn_entry)
+        result = last_entry(events, _is_turn_entry, skip=(ValueError, RecursionError))
     except FileNotFoundError:
         result, archived = _archived_turn_entry(events), True
     except OSError:
