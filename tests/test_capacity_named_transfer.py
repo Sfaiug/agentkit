@@ -110,6 +110,24 @@ class NamedTransfer(unittest.TestCase):
             if stamp[2] == stamp[3]:
                 self.assertIs(stamp[2], stamp[3])
 
+    def test_finished_records_share_key_storage(self):
+        expected = {}
+        for i in range(64):
+            name = f"entry-{i}"
+            extra = {"followup": {"run": "entry-0"}} if i % 2 else {}
+            self.put(name, pr=None, review_pr=None, **extra)
+            expected[name] = dict(repo="acme", branch=self.names[name], run_id=name,
+                                  pr=None, review_pr=None, state="pass", **extra)
+        record.prewarm_unended()
+        entries = record._read_named_hints(self.hint, os.path.realpath(config.RUNS))
+        rows = [entries[name][1] for name in expected]
+        self.assertEqual(len({id(row) for row in rows}), len(rows))
+        for row, want in zip(rows, expected.values()):
+            self.assertIs(type(row), dict)
+            self.assertEqual(list(row.items()), list(want.items()))
+        if sys.implementation.name == "cpython":
+            self.assertLess(sum(map(sys.getsizeof, rows)), sum(map(sys.getsizeof, expected.values())))
+
     def test_followups_share_the_parent_name_and_device(self):
         self.put("original")
         for name in ("before", "after"):

@@ -408,6 +408,10 @@ def _named(state):
     return named
 
 
+class _NamedFields:
+    """Its instance dictionaries share one key table on CPython, across the whole archive."""
+
+
 def _read_named_hints(path, root):
     header = 65   # SHA-256 in hex and the newline
     with config.open_regular(path) as file:
@@ -512,9 +516,11 @@ def _read_named_hints(path, root):
                         shared.clear()
                     else:
                         name = shared.setdefault(name, name)
-                        compact = {key: (shared.setdefault(word, word)
-                                         if isinstance(word := value[key], str) else word)
-                                   for key in _NAMED_FIELDS if key in value}
+                        compact = vars(_NamedFields())
+                        for key in _NAMED_FIELDS:
+                            if key in value:
+                                word = value[key]
+                                compact[key] = shared.setdefault(word, word) if isinstance(word, str) else word
                         followup = compact.get("followup")
                         if isinstance(followup, dict) and isinstance(parent := followup.get("run"), str):
                             followup["run"] = shared.setdefault(parent, parent)
