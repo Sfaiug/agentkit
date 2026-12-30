@@ -931,22 +931,35 @@ def after_release(run_dir, finish):
     return False
 
 
-def _in_line(state):
-    """Whether the record holds a place in its line (`land.member`), not woken to fix."""
-    from . import land
-    return land.member(state) and "fix" not in state["waiting_on"]
+def _line_wait(state):
+    """The unmerged landing-line wait dict a record carries, or None."""
+    wait = state.get("waiting_on")
+    if (isinstance(wait, dict) and not state.get("merged")
+            and isinstance(wait.get("line"), str)
+            and finite_number(wait.get("joined"))):
+        return wait
 
 
-def _parked_verdict(state):
+def _line_verdict(state):
+    """The verdict identity a record holds in its line, from saved fields alone.
+
+    A parked member keeps its `land` or `fix` verdict (ignoring `excused`).  A non-waiting
+    record continues a green verdict unless an earlier write recorded departure (`verdict_left`)
+    or an ended state; the write in progress calls this only after `land.member(state)` passed.
+    """
     from . import land
-    if state.get("state") == "waiting" and land.member(state):
-        wait = state["waiting_on"]
-        if not land.unchecked(wait):
-            fix = wait.get("fix")
-            if isinstance(fix, dict):
-                # The target's own failures can be discovered after this verdict.
-                fix = {key: value for key, value in fix.items() if key != "excused"}
-            return wait["line"], wait["joined"], wait.get("land"), fix
+    wait = _line_wait(state)
+    if wait is None or land.unchecked(wait) or state.get("verdict_left"):
+        return None
+    if state.get("state") == "waiting":
+        fix = wait.get("fix")
+        if isinstance(fix, dict):
+            # The target's own failures can be discovered after this verdict.
+            fix = {key: value for key, value in fix.items() if key != "excused"}
+        return wait["line"], wait["joined"], wait.get("land"), fix
+    if land.green_delivery(wait) and state.get("state") not in ENDED:
+        return wait["line"], wait["joined"], wait.get("land"), None
+    return None
 
 
 @contextmanager
@@ -979,7 +992,7 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
     start read from the record on disk, never from a writer's older copy; the ending write
     adds it to the run's history.
     """
-    from . import delivery_intervals, history
+    from . import delivery_intervals, history, land
     with _write_lock(run_dir):
         previous = read_state(run_dir)
         # A copy: `previous` stays the before against which the line starts below are decided.
@@ -987,19 +1000,25 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
             return False
         previous = previous or {}
         now = time.time()
+        member = land.member(state)
         since = previous.get("line_since")
-        if _in_line(state):
+        if member and "fix" not in state["waiting_on"]:
             state["line_since"] = now if since is None else since
         else:
             state.pop("line_since", None)
-        # A green member keeps its place and a red one loses it. Both begin
-        # a new wait at the verdict, even if an older writer later saves again.
+        # A green member keeps its place and a red one loses it. Both begin a new wait at
+        # the verdict, even if an older writer later saves again; leaving the line while
+        # retaining a green wait marks `verdict_left` so a return dates anew.
         state.pop("verdict_at", None)
-        if verdict := _parked_verdict(state):
-            if verdict != _parked_verdict(previous):
-                state["verdict_at"] = now
-            elif "verdict_at" in previous:
-                state["verdict_at"] = previous["verdict_at"]
+        state.pop("verdict_left", None)
+        if member:
+            if verdict := _line_verdict(state):
+                if verdict != _line_verdict(previous):
+                    state["verdict_at"] = now
+                elif "verdict_at" in previous:
+                    state["verdict_at"] = previous["verdict_at"]
+        elif (wait := _line_wait(state)) is not None and land.green_delivery(wait):
+            state["verdict_left"] = True
         record_limits(state)
         tmp = run_dir / temp
         text = json.dumps(state, indent=2)
@@ -1039,7 +1058,6 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
     if (any(waits[0].get(key) != waits[1].get(key) for key in ("line", "joined", "land", "fix"))
             or (previous.get("state") != state.get("state")
                 and state.get("state") not in ACTIVE)):
-        from . import land
         # A wake's bookkeeping must not put another suite ahead of its delivery.
         for name in {wait["line"] for wait in waits if isinstance(wait.get("line"), str)}:
             land.start_line(config.RUNS / name)

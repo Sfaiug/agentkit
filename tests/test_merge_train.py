@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from test_lander import LanderFixture, SUITE, land, record, run, gate
-from agentkit import deliver as delivery, gitcall, menu
+from agentkit import deliver as delivery, gitcall, menu, roundloop, transitions
 
 
 class MergeTrain(LanderFixture, unittest.TestCase):
@@ -332,6 +332,228 @@ class MergeTrain(LanderFixture, unittest.TestCase):
             with record.record(directory) as state:
                 state["state"] = "running"
             self.assertNotIn("verdict_at", record.read_state(directory))
+
+    def test_continuing_green_verdict_keeps_its_decision_time_until_rechecked_or_left(self):
+        tree, owner = "a" * 40, {"pid": 42, "process_identity": {"boot": "fixture", "ticks": 2}}
+        with (patch("time.time", return_value=200000) as clock,
+              patch.object(record, "process_owner", return_value=owner)):
+            directory = self.member("first", joined=1)
+            clock.return_value = 200040
+            with record.record(directory) as state:
+                state["waiting_on"]["land"] = tree
+            self.assertEqual(record.read_state(directory)["verdict_at"], 200040)
+            self.assertNotIn("verdict_left", record.read_state(directory))
+            # Transition from parked green to continuing green checks membership once.
+            clock.return_value = 200100
+            with patch.object(record, "process_active", return_value=False) as active:
+                with record.record(directory) as state:
+                    state.update(state="running", step="merge", finished_at=None, **owner)
+            self.assertEqual(active.call_count, 1)
+            saved = record.read_state(directory)
+            self.assertTrue(land.member(saved))
+            self.assertEqual((saved["verdict_at"], saved["line_since"]), (200040, 200000))
+            # Metadata saves while live do not re-poll process_active or touch tick_resumes,
+            # and ignore stale caller verdict fields.
+            clock.return_value = 200160
+            with (patch.object(record, "process_active", side_effect=[True, OSError("re-poll")]) as active,
+                  patch.object(transitions, "tick_resumes", side_effect=OSError("worktree unavailable"))):
+                with record.record(directory) as state:
+                    state.update(merge_note="pushing", verdict_at=1, verdict_left=True)
+            self.assertEqual(active.call_count, 1)
+            saved = record.read_state(directory)
+            self.assertEqual((saved["verdict_at"], saved["line_since"]), (200040, 200000))
+            self.assertNotIn("verdict_left", saved)
+            # State transitions while continuing (running -> queued -> admitted -> exhausted)
+            # never poll process_active more than land.member(state) itself does.
+            clock.return_value = 200180
+            for mutate, limit, side_effect in (
+                (lambda s: s.update(state="queued"), 2, [True, True, OSError("re-poll")]),
+                (lambda s: s.update(slot_waiting=True), 2, [True, True, OSError("re-poll")]),
+                (gate._let_in, 1, [True, OSError("re-poll")]),
+                (lambda s: s.update(state="exhausted", quota_dry=True), 1, [True, OSError("re-poll")]),
+                (lambda s: s.update(merge_note="waiting on quota"), 1, [True, OSError("re-poll")]),
+            ):
+                with patch.object(record, "process_active", side_effect=side_effect) as active:
+                    with record.record(directory) as state:
+                        mutate(state)
+                self.assertLessEqual(active.call_count, limit)
+                self.assertEqual(record.read_state(directory)["verdict_at"], 200040)
+            # Live worker with missing worktree keeps its clock across worktree restore and repark.
+            clock.return_value = 200220
+            with patch.object(record, "process_active", return_value=True):
+                with record.record(directory) as state:
+                    state.update(state="running", worktree=str(self.root / "gone"))
+                    state.pop("quota_dry", None)
+                self.assertEqual(record.read_state(directory)["verdict_at"], 200040)
+                with record.record(directory) as state:
+                    state["worktree"] = str(self.repo)
+                s = record.read_state(directory)
+                lp = SimpleNamespace(state=s, log=lambda _: None,
+                                     write=lambda: record.save_state(directory, s))
+                clock.return_value = 200260
+                roundloop.park_waiting(lp, "merge retries exhausted", "origin/main")
+            saved = record.read_state(directory)
+            self.assertEqual(saved["verdict_at"], 200040)
+            self.assertEqual(menu.task_projection(saved, now=200400).age, "6m")
+            # Rejoining unchecked clears verdict_at without verdict_left; same tree dates anew.
+            clock.return_value = 200300
+            with record.record(directory) as state:
+                state.update(state="waiting", waiting_on={"line": self.turn.name, "joined": 1})
+            saved = record.read_state(directory)
+            self.assertNotIn("verdict_at", saved)
+            self.assertNotIn("verdict_left", saved)
+            self.assertEqual(saved["line_since"], 200000)
+            clock.return_value = 200540
+            with record.record(directory) as state:
+                state["waiting_on"]["land"] = tree
+            self.assertEqual(record.read_state(directory)["verdict_at"], 200540)
+            clock.return_value = 200560
+            with record.record(directory) as state:
+                state.update(state="running", step="merge", finished_at=None)
+            # Leaving membership marks verdict_left; restoring the worktree in place dates anew.
+            wt = self.root / "wt-return"
+            wt.mkdir()
+            with record.record(directory) as state:
+                state["worktree"] = str(wt)
+            stale_before_departure = record.read_state(directory)
+            clock.return_value = 200595
+            wt.rename(self.root / "wt-offline")
+            with patch.object(record, "process_active", return_value=False):
+                with record.record(directory) as state:
+                    state["merge_note"] = "process died"
+            left = record.read_state(directory)
+            self.assertNotIn("verdict_at", left)
+            self.assertNotIn("line_since", left)
+            self.assertTrue(left.get("verdict_left"))
+            # Even a stale caller dict without verdict_left compares against on-disk departure.
+            clock.return_value = 200598
+            (self.root / "wt-offline").rename(wt)
+            stale_before_departure.update(state="queued", slot_waiting=True, resume_from="running")
+            with patch.object(record, "process_active", return_value=False):
+                record.save_state(directory, stale_before_departure)
+            resumed = record.read_state(directory)
+            self.assertEqual(resumed["verdict_at"], 200598)
+            self.assertNotIn("verdict_left", resumed)
+            # Changing verdict keys while continuing records a fresh verdict time.
+            for now, change in ((200600, {"land": "b" * 40}),
+                                (200620, {"joined": 2}),
+                                (200640, {"line": self.turn.name + "-other"})):
+                clock.return_value = now
+                with record.record(directory) as state:
+                    state["waiting_on"].update(change)
+                self.assertEqual(record.read_state(directory)["verdict_at"], now)
+
+    def test_continuing_green_verdict_clears_on_departures_and_preserves_older_records(self):
+        def continuing(name):
+            with patch("time.time", return_value=200000) as clock:
+                directory = self.member(name, joined=1)
+                clock.return_value = 200040
+                with record.record(directory) as state:
+                    state["waiting_on"]["land"] = "a" * 40
+                clock.return_value = 200100
+                with record.record(directory) as state:
+                    state.update(state="running", step="merge", finished_at=None)
+            return directory
+
+        departures = [
+            ("left-line", lambda s: s.update(worktree=str(self.root / "gone")), True),
+            ("merged", lambda s: s.update(state="pass", merged=True), False),
+            ("left-membership", lambda s: s.pop("waiting_on"), False),
+            ("unchecked", lambda s: s.update(state="waiting",
+                                             waiting_on={"line": self.turn.name, "joined": 1}), False),
+            ("running-fixer", lambda s: s["waiting_on"].update(fix={"line": "required checks failed"}), False),
+            *[(f"ended-{word}", lambda s, word=word: s.update(state=word), True) for word in record.ENDED],
+        ]
+        for label, mutate, keeps_green in departures:
+            with self.subTest(departure=label):
+                directory = continuing(label)
+                with patch("time.time", return_value=200200), record.record(directory) as state:
+                    mutate(state)
+                saved = record.read_state(directory)
+                self.assertNotIn("verdict_at", saved)
+                self.assertEqual(bool(saved.get("verdict_left")), keeps_green)
+        # Resuming after leaving membership (stalled, interrupted without loop_death, or
+        # non-quota exhausted) with the same tree dates anew and clears verdict_left;
+        # merging or losing the green wait also clears verdict_left.
+        for word in ("stalled", "interrupted", "exhausted"):
+            with self.subTest(reenter=word):
+                directory = continuing(f"reenter-{word}")
+                with patch("time.time", return_value=200200), record.record(directory) as state:
+                    state["state"] = word
+                saved = record.read_state(directory)
+                self.assertNotIn("verdict_at", saved)
+                self.assertTrue(saved.get("verdict_left"))
+                with patch("time.time", return_value=200250), record.record(directory) as state:
+                    state.update(state="queued", slot_waiting=True)
+                saved = record.read_state(directory)
+                self.assertEqual(saved["verdict_at"], 200250)
+                self.assertNotIn("verdict_left", saved)
+        for label, mutate in (("merge-clears", lambda s: s.update(state="pass", merged=True)),
+                              ("drop-wait-clears", lambda s: s.pop("waiting_on"))):
+            directory = continuing(label)
+            with record.record(directory) as state:
+                state["state"] = "stalled"
+            self.assertTrue(record.read_state(directory).get("verdict_left"))
+            with record.record(directory) as state:
+                mutate(state)
+            self.assertNotIn("verdict_left", record.read_state(directory))
+        # A routine non-line record save runs no process check.
+        plain = continuing("plain")
+        with record.record(plain) as state:
+            state.pop("waiting_on")
+        with patch.object(record, "process_active", side_effect=AssertionError("unexpected check")):
+            with record.record(plain) as state:
+                state["step"] = "executor"
+        # Older records lacking verdict_at (or both line_since and verdict_at) stay unstamped
+        # through continuing saves, admission and reparking without extra process checks.
+        for label, drop_line_since in (("older", False), ("legacy-both", True)):
+            older = self.member(label, joined=1)
+            raw = record.read_state(older)
+            raw["waiting_on"]["land"] = "a" * 40
+            raw.pop("verdict_at", None)
+            if drop_line_since:
+                raw.update(state="running", step="merge", finished_at=None)
+                raw.pop("line_since", None)
+            (older / "run.json").write_text(json.dumps(raw))
+            with patch("time.time", return_value=200300) as clock:
+                if not drop_line_since:
+                    with record.record(older) as state:
+                        state.update(state="running", step="merge", finished_at=None)
+                    self.assertNotIn("verdict_at", record.read_state(older))
+                clock.return_value = 200320
+                with (patch.object(record, "process_active", side_effect=[True, OSError("re-poll")]) as active,
+                      patch.object(transitions, "tick_resumes", side_effect=OSError("worktree unavailable"))):
+                    with record.record(older) as state:
+                        state["merge_note"] = "still merging"
+                self.assertEqual(active.call_count, 1)
+                self.assertNotIn("verdict_at", record.read_state(older))
+                s = record.read_state(older)
+                lp = SimpleNamespace(state=s, log=lambda _: None,
+                                     write=lambda: record.save_state(older, s))
+                with patch.object(record, "process_active", return_value=True):
+                    roundloop.park_waiting(lp, "merge retries exhausted", "origin/main")
+                self.assertNotIn("verdict_at", record.read_state(older))
+        # Repairing a damaged previous process_identity keeps the prior verdict_at (or its absence).
+        for label, drop_stamp, expected in (("damaged-stamped", False, 200040),
+                                            ("damaged-legacy", True, None)):
+            damaged = continuing(label)
+            raw = record.read_state(damaged)
+            raw["process_identity"] = "corrupt"
+            if drop_stamp:
+                raw.pop("verdict_at", None)
+            (damaged / "run.json").write_text(json.dumps(raw))
+
+            def check_active(saved):
+                if saved.get("process_identity") == "corrupt":
+                    raise record.UnreadableIdentity("bad")
+                return True
+
+            with (patch("time.time", return_value=200400),
+                  patch.object(record, "process_active", side_effect=check_active) as active):
+                with record.record(damaged) as state:
+                    state["process_identity"] = {"boot": "fixture", "ticks": 2}
+            self.assertEqual(active.call_count, 1)
+            self.assertEqual(record.read_state(damaged).get("verdict_at"), expected)
 
     def test_excusing_the_targets_failure_keeps_the_members_fix_wait(self):
         directory = self.member()
