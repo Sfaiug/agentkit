@@ -44,7 +44,7 @@ class LandingReviewSpendsNoRound(Sandbox):
         self.stack.enter_context(patch.object(turns, "call_retrying", side_effect=submitting(self.reviewer)))
         self.stack.enter_context(patch.object(roundloop, "execute", side_effect=self.fixer))
         self.stack.enter_context(patch.object(deliver, "merge_lock",
-                                              side_effect=lambda *a, **_kw: nullcontext()))
+                                              side_effect=lambda *a, **_kw: nullcontext(deliver.turn_path(*a))))
 
     def reviewer(self, cfg, name, body, workspace, out, role, session, log, limit=None, **_kw):
         self.assertEqual(role, "reviewer")

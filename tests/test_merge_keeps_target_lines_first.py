@@ -6,6 +6,7 @@ conflicts still stops in progress for the conflict handling.  Offline: throwaway
 """
 
 from contextlib import ExitStack
+import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -340,6 +341,204 @@ class ExactTargetLanding(unittest.TestCase):
                 roundloop.final_check(self.lp, "origin/main")
             with self.assertRaises(gitcall.Stopped):
                 deliver.land(self.lp, "origin/main", lambda: True, lambda: True)
+
+    def test_direct_land_locks_run_destination_and_scopes_linked_checkout_under_sibling_pin(self):
+        expected = deliver.turn_path(self.lp, "origin/main")
+        other = self.root / "other"
+        run.git(self.root, "clone", str(self.owner), str(other))
+
+        def check_locked():
+            with expected.open("a") as probe:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+
+        with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other)):
+            before = dict(os.environ)
+            self.assertNotEqual(deliver.turn_path(self.lp, "origin/main"), expected)
+            self.assertTrue(deliver.land(self.lp, "origin/main", lambda: True, check_locked))
+            self.assertEqual(dict(os.environ), before)
+            self.assertEqual(gitcall.tool_env()["GIT_DIR"], before["GIT_DIR"])
+
+        # A linked worktree integrates, checks and submits under its main checkout's pin.
+        old = run.git(self.wt, "rev-parse", "HEAD")
+        linked = self.root / "linked"
+        run.git(self.wt, "branch", "-m", "other")
+        run.git(self.wt, "worktree", "add", "-b", "ak/test", str(linked), old)
+        lp, _, _ = fixture.make_loop(self.root, linked)
+        tip = self.advance(**{"new.txt": "update"})
+        delivered = []
+        with patch.dict(os.environ, GIT_DIR=str(self.wt / ".git"), GIT_WORK_TREE=str(self.wt)):
+            before = dict(os.environ)
+            self.assertTrue(deliver.land(
+                lp, "origin/main",
+                lambda: roundloop.integrate(lp, "origin/main") and roundloop.final_check(lp, "origin/main"),
+                lambda: delivered.append(run.git(linked, "rev-parse", "--show-toplevel")) or True))
+            self.assertEqual(dict(os.environ), before)
+            self.assertEqual(gitcall.tool_env()["GIT_DIR"], before["GIT_DIR"])
+        self.assertEqual(delivered, [str(linked)])
+        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), old)
+        self.assertEqual(run.git(linked, "rev-parse", "HEAD^"), tip)
+
+    def test_direct_land_rejects_checkout_and_remote_switches_during_verify_wait_and_fetch(self):
+        # Independent evidence for a checkout move during verify: sibling is neither fetched nor submitted.
+        other = self.root / "other"
+        run.git(self.root, "clone", str(self.owner), str(other))
+        active = self.root / "active"
+        active.symlink_to(self.wt)
+        self.lp.wt = active
+        self.lp.state.update(worktree=str(active), repo=str(active))
+
+        def move_during_verify():
+            archived = self.wt.rename(self.root / "archived")
+            active.unlink()
+            active.symlink_to(archived)
+            other.rename(self.wt)
+            return True
+
+        sent = []
+        with self.assertRaises(config.Error):
+            deliver.land(self.lp, "origin/main", move_during_verify, lambda: sent.append(True) or True)
+        self.assertEqual(sent, [])
+        self.assertFalse((self.wt / ".git/FETCH_HEAD").exists())
+
+        # Independent evidence for a symlink switch after the lock wait starts.
+        wait_root = self.root / "wait-switch"
+        _, owner, wt = fixture.make_repos(wait_root)
+        sibling = wait_root / "other"
+        run.git(wait_root, "clone", str(owner), str(sibling))
+        lp, _, _ = fixture.make_loop(wait_root, wt)
+        lp.wt = wait_root / "active"
+        lp.wt.symlink_to(wt)
+        lp.state.update(worktree=str(lp.wt))
+        wanted = deliver.turn_path(lp, "origin/main")
+        self.assertNotEqual(wanted, deliver.merge_lock_path(str(owner), "origin/main"))
+        with wanted.open("a") as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX)
+            write = lp.write
+
+            def switch_on_wait():
+                write()
+                if lp.state.get("delivery_wait"):
+                    link = wait_root / "next"
+                    link.symlink_to(sibling)
+                    link.replace(lp.wt)
+                    fcntl.flock(busy, fcntl.LOCK_UN)
+
+            with patch.object(lp, "write", switch_on_wait), self.assertRaises(config.Error):
+                deliver.land(lp, "origin/main",
+                             lambda: run.git(lp.wt, "rev-parse", "--show-toplevel") == str(wt),
+                             lambda: sent.append("switched") or True)
+        self.assertEqual(sent, [])
+        self.assertFalse((sibling / ".git/FETCH_HEAD").exists())
+
+        # A lost linked checkout inside a containing repo must not fall back to the outer repo.
+        nest_root = self.root / "nested-loss"
+        _, _, outer = fixture.make_repos(nest_root)
+        inner = outer / "run"
+        run.git(outer, "worktree", "add", "--detach", str(inner), "HEAD")
+        lp, _, _ = fixture.make_loop(nest_root, inner)
+        outer_fetch = outer / ".git/FETCH_HEAD"
+        outer_fetch.unlink(missing_ok=True)
+        with deliver.turn_path(lp, "origin/main").open("a") as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX)
+            write = lp.write
+
+            def lose_on_wait():
+                write()
+                if lp.state.get("delivery_wait"):
+                    (inner / ".git").rename(nest_root / "moved")
+                    fcntl.flock(busy, fcntl.LOCK_UN)
+
+            with patch.object(lp, "write", lose_on_wait), \
+                    patch.dict(os.environ, GIT_DIR=str(inner / ".git"), GIT_WORK_TREE=str(inner)), \
+                    self.assertRaises(config.Error):
+                deliver.land(lp, "origin/main", lambda: roundloop.final_check(lp, "origin/main"),
+                             lambda: sent.append("lost") or True)
+        self.assertEqual(sent, [])
+        self.assertFalse(outer_fetch.exists())
+
+        # Remote URL switched during verify, during the lock wait, or right after locked fetch.
+        for phase in ("verify", "wait", "after"):
+            with self.subTest(phase=phase):
+                phase_root = self.root / f"remote-{phase}"
+                _, phase_owner, phase_wt = fixture.make_repos(phase_root)
+                lp, _, _ = fixture.make_loop(phase_root, phase_wt)
+                different = phase_root / "different.git"
+                run.git(phase_root, "clone", "--bare", str(phase_owner), str(different))
+                start = deliver.turn_path(lp, "origin/main")
+
+                def change_remote():
+                    subprocess.run(["git", "remote", "set-url", "origin", str(different)],
+                                   cwd=phase_wt, check=True)
+
+                def verify():
+                    if phase == "verify":
+                        change_remote()
+                    return True
+
+                real_fetch = gitcall.fetch
+
+                def rotate_fetch(*args, **kwargs):
+                    result = real_fetch(*args, **kwargs)
+                    if phase == "after":
+                        change_remote()
+                    return result
+
+                with ExitStack() as stack:
+                    if phase == "wait":
+                        busy = stack.enter_context(start.open("a"))
+                        fcntl.flock(busy, fcntl.LOCK_EX)
+                        write = lp.write
+
+                        def change_on_wait():
+                            write()
+                            if lp.state.get("delivery_wait"):
+                                change_remote()
+                                fcntl.flock(busy, fcntl.LOCK_UN)
+
+                        stack.enter_context(patch.object(lp, "write", change_on_wait))
+                    stack.enter_context(patch.object(gitcall, "fetch", rotate_fetch))
+                    with self.assertRaises(config.Error):
+                        deliver.land(lp, "origin/main", verify, lambda: sent.append(phase) or True)
+                self.assertEqual(sent, [])
+                self.assertNotEqual(deliver.turn_path(lp, "origin/main"), start)
+
+    def test_direct_land_allows_valid_pin_for_raw_git_and_rejects_stale_core_worktree(self):
+        sibling = self.root / "other"
+        run.git(self.root, "clone", str(self.wt), str(sibling))
+        tip = self.advance(fresh="update")
+        sent = []
+
+        def submit():
+            raw = subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
+                                          cwd=self.wt).removesuffix(b"\n")
+            sent.append((run.git(self.wt, "rev-parse", "--show-toplevel"), raw))
+            return True
+
+        with patch.dict(os.environ, GIT_WORK_TREE=str(self.wt)):
+            before = dict(os.environ)
+            self.assertEqual(run.git(self.wt, "rev-parse", "--show-toplevel"), str(self.wt))
+            self.assertTrue(deliver.land(
+                self.lp, "origin/main",
+                lambda: roundloop.integrate(self.lp, "origin/main")
+                and roundloop.final_check(self.lp, "origin/main"), submit))
+            self.assertEqual(dict(os.environ), before)
+            self.assertEqual(gitcall.tool_env()["GIT_WORK_TREE"], before["GIT_WORK_TREE"])
+        self.assertEqual(sent, [(str(self.wt), os.fsencode(self.wt))])
+        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD^"), tip)
+        self.assertFalse((sibling / "fresh").exists())
+
+        # Stale core.worktree must be refused before any work even under an apparent caller pin.
+        run.git(self.wt, "config", "core.worktree", str(sibling))
+        with patch.dict(os.environ, GIT_WORK_TREE="."):
+            before = dict(os.environ)
+            self.assertEqual(run.git(self.wt, "rev-parse", "--show-toplevel"), str(self.wt))
+            with self.assertRaisesRegex(config.Error, "core.worktree"):
+                deliver.land(self.lp, "origin/main", self.fail, self.fail)
+            self.assertEqual(dict(os.environ), before)
+            self.assertEqual(gitcall.tool_env()["GIT_WORK_TREE"], ".")
+            self.assertIsNone(gitcall.integration.get())
 
 
 if __name__ == "__main__":
