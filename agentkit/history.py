@@ -2132,15 +2132,16 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
             return  # Keep the recorded totals just as when the whole directory is gone.
         # Only launches with a harness receipt participate: old recorded totals stay as written.
         for receipt in sorted(run_dir.glob("round-*/*/harness")):
-            # A count can overflow after some model rows were written. Roll back only that
-            # turn, keeping the ending and any earlier counts.
-            connection.commit()
+            # A count can overflow partway through its model rows. Keep the ending uncommitted
+            # until all turns are tried, so an interrupted recovery still finds a running row.
+            connection.execute("SAVEPOINT turn")
             try:
                 out = receipt.parent
                 role = "reviewer" if out.name.startswith("reviewer") else "executor"
                 _add_turn_tokens(connection, run_id, role, [out], receipt.read_text().strip())
             except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError, config.Error):
-                connection.rollback()
+                connection.execute("ROLLBACK TO turn")
+            connection.execute("RELEASE turn")
 
     # A writer can hold the lock before its record appears. Recheck after it lets go.
     with contextlib.suppress(OSError):

@@ -59,11 +59,15 @@ class KilledTurnTokensCount(unittest.TestCase):
                 raise SystemExit("killed before commit")
             return write(killed, log)
 
-        for count in (self.finally_tokens, self.finish):
+        record.save_state(self.run_dir, {"run_id": "fix-api", "state": "stopped", "finished_at": 30})
+        for count in (self.finally_tokens, self.finish, transitions.history_agree):
             with patch.object(history, "_write", interrupted), self.assertRaises(SystemExit):
                 count()
             self.assertIsNone(history.get("fix-api")["executor_tokens"])
-        self.finish()
+            self.assertEqual(history.running(), ["fix-api"])
+        transitions.history_agree()
+        row = history.get("fix-api")
+        self.assertEqual((row["final_state"], row["executor_tokens"]), ("stopped", 350))
         self.finally_tokens()
         self.assertEqual(history.get("fix-api")["executor_tokens"], 350)
 
