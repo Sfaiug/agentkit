@@ -340,8 +340,10 @@ class CapacityProjectGrowth(Sandbox):
                                      fallback=False))])
 
         def fallback():
+            history.time.time.return_value += .125
             self.assertTrue(self.probe(SMALL_REPO, self.unit_readings(1500))[0])
             row = self.rows()[-1]
+            self.assertEqual((row["at"], row["starting_mb"]), (history.time.time(), 500))
             self.assertEqual((row["trial_starting_mb"], row["trial_starting_count"], row["trial_admitted"]),
                              (500, 1, 1))
             self.assertIsNone(json.loads(row["starters"])[0]["projection"])
@@ -351,6 +353,15 @@ class CapacityProjectGrowth(Sandbox):
         stamp.touch()
         os.utime(stamp, (slot, slot))
         fallback()
+        stat = Path.stat
+
+        def unreadable(path, *args, **kw):
+            if path == stamp:
+                raise OSError("unreadable launch stamp")
+            return stat(path, *args, **kw)
+
+        with patch.object(Path, "stat", unreadable):
+            fallback()
         stamp.unlink()
         grant_id = grant["rowid"]
         self._sql("INSERT INTO memory_comparisons SELECT * FROM memory_comparisons WHERE rowid=?", (grant_id,))
@@ -1001,6 +1012,26 @@ class CapacityProjectGrowth(Sandbox):
             self.assertEqual(item["projection"], dict(
                 run_id="caller", boot="acme", pending=True, grant_id=grant["rowid"], grant_at=grant["at"],
                 queue_since=grant["queue_since"], kind="growth", estimate_mb=price, fallback=growth is None))
+
+    def test_pending_retry_rejects_an_earlier_queue_episode(self):
+        self.seed_launch_history()
+        directory, _, advance, launch, backoff = self.retry_caller()
+        roomy = self.unit_readings(4096)
+        launch(80, 200)
+        backoff(self.unit_readings(400), roomy)
+        grant = self.rows()[-1]
+        advance(-60)
+        launch(120, 200)
+        with patch.object(memory_comparison, "_keep", side_effect=sqlite3.OperationalError("busy")):
+            backoff(roomy)
+        receipt = record.read_state(directory)
+        self.assertEqual(grant["slot_started_at"], receipt["slot_started_at"])
+        self.assertNotEqual(grant["queue_since"], receipt["queued_at"])
+        advance(.125)
+        self.assertFalse(self.probe(SMALL_REPO, self.unit_readings(550), extra=dict(run_id="peer"))[0])
+        poll = self.rows()[-1]
+        self.assertEqual((poll["starting_mb"], poll["trial_starting_mb"], poll["trial_admitted"]), (312, 312, 0))
+        self.assertIsNone(json.loads(poll["starters"])[0]["projection"])
 
     def test_retry_grant_uses_its_own_increment(self):
         self.seed_launch_history()

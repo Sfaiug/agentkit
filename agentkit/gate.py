@@ -118,10 +118,15 @@ AdmissionDecision = namedtuple(
 
 class _LaunchTime(float):
     """Keep the exact launch stamp from the same stat used for the live age check."""
-    def __new__(cls, st):
-        value = super().__new__(cls, st.st_mtime)
-        value.inode, value.ns = st.st_ino, st.st_mtime_ns
+    def __new__(cls, at, ns, inode=None):
+        value = super().__new__(cls, at)
+        value.inode, value.ns = inode, ns
         return value
+
+
+# Both reserve live room indefinitely, but only a known absence can use the trial grant.
+_NO_LAUNCH = _LaunchTime(math.inf, None)
+_UNKNOWN_LAUNCH = _LaunchTime(math.inf, ...)
 
 
 def _replayer(readings, minimum, load_max, frozen, cpu_exempt, task_blocked):
@@ -536,11 +541,13 @@ def _shows_nothing_yet(run):
     life, 9 such held 22 runs in line."""
     try:
         st = (config.RUNS / str(run.get("run_id")) / worker.LAUNCHED).stat()
+    except FileNotFoundError:
+        return _NO_LAUNCH
     except OSError:
-        return math.inf
+        return _UNKNOWN_LAUNCH
     if st.st_mtime < (run.get("slot_started_at") or 0):
-        return math.inf
-    return time.time() - st.st_mtime < STARTING and _LaunchTime(st)
+        return _NO_LAUNCH
+    return time.time() - st.st_mtime < STARTING and _LaunchTime(st.st_mtime, st.st_mtime_ns, st.st_ino)
 
 
 def _run_peak(run, default, forecasts=None):
@@ -562,7 +569,7 @@ def _starting(state, peak, holders=None, forecasts=None, growing=None, observed=
                 if (at := _shows_nothing_yet(other))]
     run_ids = [other.get("run_id") for _, other, _ in starters]
     launch_peaks = (launch_memory.peak_query(
-        [(index, other, getattr(at, "ns", None)) for index, other, at in starters], cutoff_ns)
+        [(index, other, at.ns) for index, other, at in starters], cutoff_ns)
         if observed is not None else None)
     so_far = (history.peaks_so_far(run_ids, launch_peaks)
               if launch_peaks is not None else history.peaks_so_far(run_ids))
@@ -574,8 +581,7 @@ def _starting(state, peak, holders=None, forecasts=None, growing=None, observed=
             growth.append((mb, at))
         if observed is not None and (copied := _copy_for_observe(other)) is not _FAILED:
             observed.append((index, StartingHolder(
-                copied, getattr(at, "ns", None), measured, max(0, mb),
-                getattr(at, "inode", None), cutoff_ns,
+                copied, at.ns, measured, max(0, mb), at.inode, cutoff_ns,
                 launch_peaks.get(index) if launch_peaks is not None else None)))
         else:
             observed = None

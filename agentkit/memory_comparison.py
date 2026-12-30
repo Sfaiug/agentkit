@@ -266,7 +266,9 @@ def pending(db, state, until):
     at, queued = row["at"], row["queue_since"]
     if not (record.finite_number(at) and 0 < at <= slot and at < until):
         return None
-    if queued is not None and _queue_start(queued, at) is None:
+    # The current grant may have missed the write, leaving just the previous episode.
+    entered = state.get("queued_at")
+    if queued != entered or entered is not None and _queue_start(entered, at) is None:
         return None
     kind, estimate, _ = _detail(row)
     if kind and (price := _price(row, kind, estimate)) is not None:

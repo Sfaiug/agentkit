@@ -43,6 +43,8 @@ def _evidence(prices, starters, at):
     until = prices.until if at is None else min(at, prices.until)
     with suppress(OSError, sqlite3.Error), closing(history._connect(readonly=True)) as db:
         for i, (holder, stamp, measured, _, *evidence) in enumerate(starters):
+            if stamp is ...:    # the gate could not read the stamp
+                continue
             inode = evidence[0] if evidence else None
             cutoff_ns = evidence[1] if len(evidence) > 1 else None
             snapshot = evidence[2] if len(evidence) > 2 else ...
