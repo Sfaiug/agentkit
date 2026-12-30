@@ -8,7 +8,7 @@ Offline: temporary HOME, fake check lengths, admission and launches; short local
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import chdir
+from contextlib import chdir, contextmanager
 import json
 import os
 from pathlib import Path
@@ -27,6 +27,19 @@ from agentkit import (config, gate, handback, history, host, land, record, run,
 from fixtures.clock import Clock
 import test_lander_red_main as red_main
 import test_suite_pieces as pieces
+
+
+@contextmanager
+def launching_version(root):
+    installed = root / ".local/bin/ak"
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    installed.symlink_to(REPO / "bin/ak")
+    with tempfile.TemporaryDirectory(dir=root) as folder:
+        version = Path(folder)
+        (version / "bin").mkdir()
+        (version / "bin/ak").symlink_to(REPO / "bin/ak")
+        with patch.object(config, "REPO", version):
+            yield
 
 
 class SplitSuiteRun(unittest.TestCase):
@@ -234,7 +247,8 @@ class SplitSuiteRun(unittest.TestCase):
         self.assertEqual(len(self.spawned), 1)
 
     def test_aks_check_reads_the_branch_and_runs_all_three_pieces_concurrently(self):
-        self.start()
+        with launching_version(self.root):
+            self.start()
         _, body, _ = task.parse_task(self.spawned[0] / "task.md")
         check, = task.done_when(body, self.spawned[0] / "task.md")
         def proof():
@@ -404,6 +418,20 @@ class TidyRun(unittest.TestCase):
             self.assertIn(phrase, body)
         ended = {**record.read_state(self.spawned[0]), "state": "blocked"}
         self.assertFalse(handback.routine_ending(ended))    # typed to the seat, as a split's is
+
+    def test_the_comparison_runs_after_the_launching_version_is_gone(self):
+        with launching_version(self.root):
+            self.start(1)
+        path = self.spawned[0] / "task.md"
+        check, = task.done_when(task.parse_task(path)[1], path)
+        self.commit({"runner.py": RUNNER, CART: "300", TAX: "180", "AGENTS.md":
+                     "---\ntests: python3 runner.py # AK_SHARD\n---\n"}, "main")
+        self.commit({CART: "120", TAX: None})
+        done = subprocess.run(["bash", "-c", check], cwd=self.repo, text=True, timeout=60,
+                              capture_output=True,
+                              env={**os.environ, "STARTED": tempfile.mkdtemp(dir=self.root)})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("480 s on main, 120 s here", done.stdout)
 
     def test_one_a_day_none_while_one_is_open_and_no_file_again_for_90_days(self):
         self.start(1)

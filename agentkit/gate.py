@@ -30,7 +30,7 @@ from . import (alike_tests, behind, check_activity, config, cores, gitcall, hand
                history, host, launch_memory, look, machines, orch, stuck)
 from . import machine_setup, memory_comparison, suite_times, terminal, transitions, turns
 from . import update
-from . import verification_admission
+from . import verification_admission, versions
 from . import waiter
 from . import watch
 from . import worker
@@ -3768,7 +3768,8 @@ def split_suite_run(directory, state, command, seconds, path, log):
     The receipt lives with the green length, shared by every checkout of the repository."""
     if names_shard(command) or seconds <= 120:
         return
-    check = shlex.quote(str(config.REPO / "bin" / "ak")) + " pieces"
+    # The follow-up can outlive the version that scheduled it.
+    check = shlex.join([str(versions.installed_ak()), "pieces"])
     text = (f"The repository's `tests:` suite ran whole for {seconds:g} seconds:\n"
             f"```bash\n{command}\n```\n\n"
             "Make the `tests:` line run only its `AK_SHARD=k/N` share (1-based), and "
@@ -3828,7 +3829,7 @@ def tidy_suite_run(directory, state, command, cwd, path, log):
         files = [first, *alike]
         target = (state.get("target") or state["base"]).removeprefix("origin/")
         default = gitcall.default_base(cwd, log).removeprefix("origin/")
-        check = shlex.join([str(config.REPO / "bin" / "ak"), "cheaper",
+        check = shlex.join([str(versions.installed_ak()), "cheaper",
                             *(["--target", target] if target != default else []), *files])
         text = ("The test suite is at its ceiling, ten minutes of all this machine's processors. "
                 "These test files are alike, each with its last recorded seconds:\n\n"
