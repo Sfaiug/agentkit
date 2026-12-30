@@ -1049,6 +1049,18 @@ def _took_turn(turn, held, members, tests=None, over=()):
         _keep_passes(turn, held.start)
 
 
+@contextmanager
+def _landing_env():
+    # The pass owns the process. Let git discover each checkout from its cwd, from
+    # the first read of ak's commit until the last worker has finished cleaning up.
+    saved = {key: os.environ.pop(key) for key in gitcall.WORKTREE_ENV if key in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
+@_landing_env()
 def check_line(turn, log=lambda _: None):
     """Check ready stacks from the first member without a verdict, under the singleton flock.
 
@@ -1295,7 +1307,8 @@ def _fetch_target(state, *, merged=False):
     repo = Path(state["repo"])
     gitcall.no_auto_gc(repo)
     # The repository's machine-side settings, as a run's own checks get them.
-    os.environ.update(config.repo_env(repo))
+    os.environ.update((key, value) for key, value in config.repo_env(repo).items()
+                      if key not in gitcall.WORKTREE_ENV)
     upstream = _upstream(state)
     if merged:
         # A narrow clone's ordinary fetch can leave this branch before the merges we owe.
