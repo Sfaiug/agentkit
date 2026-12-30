@@ -2081,8 +2081,7 @@ class HelperMac(unittest.TestCase):
         self.assertEqual(resource.getrlimit(resource.RLIMIT_NOFILE), (soft, hard))
 
     def _piece(self, memory=512):
-        away = helper.Away("acme-mac", "key", "acme", NEW, 1, 2, memory, 1, "", "", "")
-        return helper.piece(away, "1/1", ":")
+        return helper.piece(helper.Away("acme-mac", "key", "acme", NEW, 1, 2, memory, 1, "", "", ""), "1/1", ":")
 
     def test_worker_limited_announces_on_locked_admission_and_keeps_ordinary_launches(self):
         for path in ("key/image", "mirrors/acme"):
@@ -2099,14 +2098,12 @@ class HelperMac(unittest.TestCase):
             events, log = [], io.BytesIO()
             (self.fake / "seen").unlink(missing_ok=True)
             def admitted(pid):
-                events.append((pid, os.getpgid(pid)))
-                (self.fake / "seen").touch()
+                events.append((pid, os.getpgid(pid))); (self.fake / "seen").touch()
                 raise OSError("display unavailable")
             with (self.root / "vms.lock").open("a") as hold, ThreadPoolExecutor(1) as pool:
                 fcntl.flock(hold, fcntl.LOCK_EX)
-                job = pool.submit(worker.limited, self._piece(memory), 30, output=log,
-                                  stderr=subprocess.STDOUT, on_child=admitted,
-                                  on_spawn=lambda: events.append("spawn"))
+                job = pool.submit(worker.limited, self._piece(memory), 30, output=log, stderr=subprocess.STDOUT,
+                                  on_child=admitted, on_spawn=lambda: events.append("spawn"))
                 try:
                     deadline = time.monotonic() + 15
                     while not (events and any((self.root / "key").glob("*.admit"))):
@@ -2119,53 +2116,73 @@ class HelperMac(unittest.TestCase):
                     fcntl.flock(hold, fcntl.LOCK_UN)
                 result = job.result(timeout=15)
             pid = int((self.fake / "pid").read_text())
-            self.assertEqual((before, result, events),
-                             (["spawn"], (code, "", False),
-                              ["spawn"] if code == helper.FULL else ["spawn", (pid, pid)]))
+            self.assertEqual((before, result, events), (["spawn"], (code, "", False),
+                             ["spawn"] if code == helper.FULL else ["spawn", (pid, pid)]))
             self.assertEqual(log.getvalue(), b"" if code == helper.FULL else b"mac\x00out\nerr\n")
 
-        # Ordinary launches, non-merged calls, and no-on_child helper pieces keep existing timing.
-        (self.fake / "seen").touch()
+        # Wait for mac.sh's background lock holder to exit before temp cleanup, then check ordinary paths.
+        with (self.root / "vms.lock").open("a") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+        (self.fake / "ssh").write_text('#!/bin/bash\neval "set -- $2"; printf "%s" "$7"\n')
         for cmd, want, kw in (
                 (["bash", "-c", "printf ok"], ["child", "spawn"], {"stderr": subprocess.STDOUT}),
                 (self._piece(), ["child", "spawn"], {"stderr": subprocess.DEVNULL}),
                 (self._piece(), ["spawn"], {"stderr": subprocess.STDOUT})):
             order, log = [], io.BytesIO()
             cb = (lambda _: order.append("child")) if "child" in want else None
-            worker.limited(cmd, 15, output=log, on_child=cb,
-                           on_spawn=lambda: order.append("spawn"), **kw)
+            worker.limited(cmd, 15, output=log, on_child=cb, on_spawn=lambda: order.append("spawn"), **kw)
             self.assertEqual(order, want)
             if cb is None:
-                self.assertEqual(log.getvalue(), b"mac\x00out\nerr\n")
+                self.assertEqual(log.getvalue(), NEW.encode())
 
     def test_worker_limited_fallback_stops_failed_transport_and_no_retry(self):
         cmd = self._piece()
         _, notice = cmd.observed()
         (self.fake / "ssh").write_text(
             '#!/bin/bash\necho run >>"$FAKE/calls"\neval "set -- $2"\necho "$7"; exit 9\n')
-        real_pipe, pipe_n = os.pipe, [0]
+        real_pipe, real_open, pipe_n, open_n = os.pipe, io.open, [0], [0]
         def enomem_pipe():
             pipe_n[0] += 1
-            if pipe_n[0] == 2:
-                raise OSError(errno.ENOMEM, "no pipe mem")
+            if pipe_n[0] == 2: raise OSError(errno.ENOMEM, "no pipe mem")
             return real_pipe()
+        def oom_stderr(*a, **kw):
+            open_n[0] += 1
+            if open_n[0] == 2:
+                if a and isinstance(a[0], int): os.close(a[0])
+                raise MemoryError("stderr buffer")
+            return real_open(*a, **kw)
         for ctx in (patch.object(cmd, "observed", side_effect=OSError("no token")),
                     patch.object(select, "poll", side_effect=MemoryError("poll")),
-                    descriptors(4), patch.object(os, "pipe", enomem_pipe)):
-            pipe_n[0], log, events = 0, io.BytesIO(), []
+                    descriptors(4), patch.object(os, "pipe", enomem_pipe),
+                    patch.object(io, "open", oom_stderr)):
+            pipe_n[0] = open_n[0] = 0
+            log, events = io.BytesIO(), []
             (self.fake / "calls").unlink(missing_ok=True)
             with ctx:
-                result = worker.limited(cmd, 10, output=log, stderr=subprocess.STDOUT,
-                                        on_child=events.append)
+                result = worker.limited(cmd, 10, output=log, stderr=subprocess.STDOUT, on_child=events.append)
             self.assertEqual((result, log.getvalue(), events, (self.fake / "calls").read_text()),
                              ((9, "", False), f"{NEW}\n".encode(), [], "run\n"))
 
+        # Post-fork ENOMEM on Popen's exec-status read propagates without retrying the launched child.
+        (self.fake / "calls").unlink(missing_ok=True)
+        real_read, post_fork = os.read, []
+        def errpipe_enomem(fd, n):
+            if n == 50000 and not post_fork:
+                post_fork.append(fd); raise OSError(errno.ENOMEM, "exec status read")
+            return real_read(fd, n)
+        with patch.object(os, "read", errpipe_enomem), self.assertRaises(OSError) as err:
+            worker.limited(cmd, 10, output=io.BytesIO(), stderr=subprocess.STDOUT, on_child=lambda _: None)
+        self.assertEqual(err.exception.errno, errno.ENOMEM)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try: os.waitpid(-1, 0)
+            except ChildProcessError: break
+        self.assertEqual((self.fake / "calls").read_text(), "run\n")
+
         # Non-pipe launch errors never fall back or retry; failed transport preserves diagnostics.
-        with patch.object(subprocess, "Popen",
-                          side_effect=FileNotFoundError(errno.ENOENT, "no ssh")) as popen, \
+        with patch.object(subprocess, "Popen", side_effect=FileNotFoundError(errno.ENOENT, "no ssh")) as popen, \
                 self.assertRaises(FileNotFoundError):
-            worker.limited(cmd, 10, output=io.BytesIO(), stderr=subprocess.STDOUT,
-                           on_child=lambda _: None)
+            worker.limited(cmd, 10, output=io.BytesIO(), stderr=subprocess.STDOUT, on_child=lambda _: None)
         self.assertEqual(popen.call_count, 1)
 
         err_log = self.fake / "transport.log"
@@ -2174,12 +2191,10 @@ class HelperMac(unittest.TestCase):
                    f"os.write(1, b'banner'+{notice[:6]!r})\n"
                    f"while (not p.exists() or p.stat().st_size < 6) and time.monotonic() < d: time.sleep(.01)\n"
                    f"os.write(2, b'ssh: fail\\n')\n"
-                   f"while p.stat().st_size < 16 and time.monotonic() < d: time.sleep(.01)\n"
-                   f"os._exit(255)\n"]
+                   f"while p.stat().st_size < 16 and time.monotonic() < d: time.sleep(.01)\nos._exit(255)\n"]
         events = []
         with err_log.open("wb") as out, patch.object(cmd, "observed", return_value=(bad_ssh, notice)):
-            result = worker.limited(cmd, 10, output=out, stderr=subprocess.STDOUT,
-                                    on_child=events.append)
+            result = worker.limited(cmd, 10, output=out, stderr=subprocess.STDOUT, on_child=events.append)
         self.assertEqual((result, events, err_log.read_bytes()),
                          ((255, "", False), [], b"bannerssh: fail\n" + notice[:6]))
 
@@ -2187,40 +2202,48 @@ class HelperMac(unittest.TestCase):
         for target in ((cmd, "observed"), (select, "poll")):
             for error in (record.StopRequested, gitcall.Stopped):
                 with patch.object(*target, side_effect=error), self.assertRaises(error):
-                    worker.limited(cmd, 10, output=io.BytesIO(), stderr=subprocess.STDOUT,
-                                   on_child=lambda _: None)
+                    worker.limited(cmd, 10, output=io.BytesIO(), stderr=subprocess.STDOUT, on_child=lambda _: None)
 
         sleep_ssh = [sys.executable, "-c", f"import os, time; os.write(1, {notice!r}); time.sleep(30)"]
         children, real_poll = [], select.poll
         class Track(subprocess.Popen):
             def __init__(self, *a, **kw):
-                super().__init__(*a, **kw)
-                children.append(self)
-
+                super().__init__(*a, **kw); children.append(self)
         def bad_reg(action):
             class BadPoll:
-                def __init__(self):
-                    self._p = real_poll()
-                def register(self, *a):
-                    action()
-                def __getattr__(self, name):
-                    return getattr(self._p, name)
+                def __init__(self): self._p = real_poll()
+                def register(self, *a): action()
+                def __getattr__(self, name): return getattr(self._p, name)
             return patch.object(select, "poll", BadPoll)
-
         for exc, setup in (
-                (record.StopRequested, lambda: ExitStack()),
-                (gitcall.Stopped, lambda: ExitStack()),
+                (record.StopRequested, ExitStack), (gitcall.Stopped, ExitStack),
                 (MemoryError, lambda: bad_reg(lambda: (_ for _ in ()).throw(MemoryError("reg")))),
                 (KeyboardInterrupt, lambda: bad_reg(lambda: signal.raise_signal(signal.SIGINT)))):
             children.clear()
             on_child = (lambda _p, e=exc: (_ for _ in ()).throw(e("stop"))) if exc in (record.StopRequested, gitcall.Stopped) else (lambda _p: None)
             with patch.object(subprocess, "Popen", Track), \
-                    patch.object(cmd, "observed", return_value=(sleep_ssh, notice)), setup(), \
-                    self.assertRaises(exc):
+                    patch.object(cmd, "observed", return_value=(sleep_ssh, notice)), setup(), self.assertRaises(exc):
                 worker.limited(cmd, 10, output=io.BytesIO(), stderr=subprocess.STDOUT, on_child=on_child)
-            self.assertEqual(len(children), 1)
-            self.assertIsNotNone(children[0].poll())
-            self.assertTrue(children[0].stdout.closed and children[0].stderr.closed)
+            self.assertEqual((len(children), children[0].poll() is not None,
+                              children[0].stdout.closed, children[0].stderr.closed), (1, True, True, True))
+
+        # SIGINT on return from piece_activity.launch still kills, reaps and closes pipes.
+        def hit_launch(frame, event, _arg):
+            if event == "line" and frame.f_globals is vars(helper.piece_activity) and children:
+                signal.raise_signal(signal.SIGINT)
+            return hit_launch
+        for target in (cmd, [sys.executable, "-c", "import time; time.sleep(30)"]):
+            children.clear()
+            with patch.object(subprocess, "Popen", Track), \
+                    patch.object(cmd, "observed", return_value=(sleep_ssh, notice)), \
+                    self.assertRaises(KeyboardInterrupt):
+                sys.settrace(hit_launch)
+                try:
+                    worker.limited(target, 10, output=io.BytesIO(), stderr=subprocess.STDOUT, on_child=lambda _: None)
+                finally:
+                    sys.settrace(None)
+            self.assertEqual((len(children), children[0].poll() is not None, children[0].stdout.closed,
+                              children[0].stderr is None or children[0].stderr.closed), (1, True, True, True))
 
     def test_worker_limited_watchdog_counts_banners_and_stops_silent_pieces(self):
         cmd, log, go = self._piece(), self.fake / "log", self.fake / "go"
@@ -2232,30 +2255,23 @@ class HelperMac(unittest.TestCase):
         def silent_clock():
             if threading.current_thread() is not owner:
                 ticks[0] += 1
-                if ticks[0] > 1:
-                    return 20.0
+                if ticks[0] > 1: return 20.0
             return 0.0
         with (log.open("wb") as out, patch.object(worker, "ACTIVITY_POLL", 0.01),
               patch.object(worker.time, "monotonic", silent_clock),
               patch.object(cmd, "observed", return_value=([sys.executable, "-c", "import time; time.sleep(30)"], notice))):
-            result = worker.limited(cmd, 100, silence=10, activity=log, output=out,
-                                    stderr=subprocess.STDOUT, on_child=events.append,
-                                    on_timeout=lambda why, _pid: reasons.append(why))
+            result = worker.limited(cmd, 100, silence=10, activity=log, output=out, stderr=subprocess.STDOUT,
+                                    on_child=events.append, on_timeout=lambda why, _pid: reasons.append(why))
         self.assertEqual((result, reasons, events), ((worker.TIMEOUT, "", True), ["silence"], []))
 
         # Banner resets silence; stripped notice writes nothing so post-admission silence still fires.
         events, reasons, phase = [], [], [0]
         def banner_clock():
-            if threading.current_thread() is owner:
-                return 0.0
-            if events:
-                return 25.0
+            if threading.current_thread() is owner: return 0.0
+            if events: return 25.0
             if phase[0] == 0 and log.exists() and log.stat().st_size == len(banner):
-                phase[0] = 1
-                return 8.0
-            if phase[0]:
-                go.touch()
-                return 14.0
+                phase[0] = 1; return 8.0
+            if phase[0]: go.touch(); return 14.0
             return 8.0
         prog = (f"import os, pathlib, time; os.write(1, {banner!r}); d = time.monotonic() + 10\n"
                 f"while not pathlib.Path({str(go)!r}).exists() and time.monotonic() < d: time.sleep(.01)\n"
@@ -2263,9 +2279,8 @@ class HelperMac(unittest.TestCase):
         with (log.open("wb") as out, patch.object(worker, "ACTIVITY_POLL", 0.01),
               patch.object(worker.time, "monotonic", banner_clock),
               patch.object(cmd, "observed", return_value=([sys.executable, "-c", prog], notice))):
-            result = worker.limited(cmd, 100, silence=10, activity=log, output=out,
-                                    stderr=subprocess.STDOUT, on_child=events.append,
-                                    on_timeout=lambda why, _pid: reasons.append(why))
+            result = worker.limited(cmd, 100, silence=10, activity=log, output=out, stderr=subprocess.STDOUT,
+                                    on_child=events.append, on_timeout=lambda why, _pid: reasons.append(why))
         self.assertEqual((result, reasons, len(events), log.read_bytes()),
                          ((worker.TIMEOUT, "", True), ["silence"], 1, banner))
 

@@ -27,6 +27,7 @@ import secrets
 import select
 import shlex
 import subprocess
+import threading
 
 from . import gitcall, record
 
@@ -170,35 +171,63 @@ def piece(remote, image, tail):
     return Command(argv, head, suffix)
 
 
+_POPEN = subprocess.Popen
+_FORKED = threading.local()
+
+
+class _TrackFork:
+    def __init__(self, *args, **kwargs):
+        try:
+            super().__init__(*args, **kwargs)
+        except BaseException:
+            _FORKED.value = getattr(self, "_child_created", True)
+            raise
+
+
+class _ObservedPopen(_TrackFork, _POPEN):
+    pass
+
+
+def _attempt_class(popen):
+    if popen is _POPEN:
+        return _ObservedPopen
+    if isinstance(popen, type) and issubclass(popen, _POPEN):
+        return type("_ObservedPopen", (_TrackFork, popen), {})
+    return popen
+
+
 def _consume(cmd, proc, notice, on_child):
     with proc.stderr:
         yield from cmd.log(proc, notice, on_child)
 
 
-def launch(cmd, on_child, output, **kwargs):
-    """Start `cmd`, opting a merged-log helper piece into stdout admission framing."""
+def launch(spawn, cmd, on_child, output, **kwargs):
+    """Start `cmd` via `spawn`, opting a merged-log helper piece into stdout admission framing."""
     if output is not None:
         kwargs["stdout"] = subprocess.PIPE
     if (isinstance(cmd, Command) and on_child is not None and output is not None
             and kwargs.get("stderr") == subprocess.STDOUT):
-        observed = None
+        observed = attempt = None
         with _optional():
             argv, notice = cmd.observed()
             if argv and isinstance(notice, bytes) and notice:
                 select.poll()
+                attempt = _attempt_class(subprocess.Popen)
                 observed = argv, notice
         if observed:
+            _FORKED.value = True
             try:
-                proc = subprocess.Popen(observed[0], **{**kwargs, "stderr": subprocess.PIPE})
-            except OSError as exc:
-                # Extra pipe can exhaust descriptors or memory before exec. Never retry a running ssh.
-                if exc.errno not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
+                proc = spawn(observed[0], popen=attempt, **{**kwargs, "stderr": subprocess.PIPE})
+            except (MemoryError, OSError) as exc:
+                # Only fall back when Popen proved no child was forked before failing on the extra pipe.
+                if _FORKED.value or (isinstance(exc, OSError)
+                                     and exc.errno not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM)):
                     raise
             else:
-                return proc, None, _consume(cmd, proc, observed[1], on_child)
+                return None, _consume(cmd, proc, observed[1], on_child)
         on_child = None    # Without a notice we cannot claim the piece started.
-    proc = subprocess.Popen(cmd, **kwargs)
-    return proc, on_child, None if output is None else iter(lambda: proc.stdout.read1(_CHUNK), b"")
+    proc = spawn(cmd, **kwargs)
+    return on_child, None if output is None else iter(lambda: proc.stdout.read1(_CHUNK), b"")
 
 
 def arg_bytes(argv):

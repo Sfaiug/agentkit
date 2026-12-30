@@ -597,15 +597,19 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     # run, and sweeping it would take the siblings of this process with it.
     if run_id and run_id == os.environ.get(RUN_MARKER):
         run_id = None
-    proc, on_child, chunks = piece_activity.launch(cmd, on_child, output, start_new_session=True,
-                                                   **kwargs)
     expired, finished = threading.Event(), threading.Event()
+    proc = monitor = None
 
     def end():
         if stop is None:
             kill_group(proc, run_id)
         else:
             stop(proc, KILL_GRACE)
+
+    def spawn(argv, *, popen=None, **kw):
+        nonlocal proc
+        proc = (popen or subprocess.Popen)(argv, start_new_session=True, **kw)
+        return proc
 
     def watch_output():
         last, seen, longest, held, bound = started, previous, 0, started, False
@@ -652,8 +656,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         if quiet is not None:
             quiet.append(max(longest, clock() - last))
 
-    monitor = None
     try:
+        on_child, chunks = piece_activity.launch(spawn, cmd, on_child, output, **kwargs)
         if on_child is not None:
             on_child(proc.pid)
         if on_spawn is not None:
@@ -673,6 +677,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
             proc.wait()
             out = ""
     except BaseException:
+        if proc is None:
+            raise
         # The group has its own session, so an interrupted caller must stop it too.
         end()
         try:
