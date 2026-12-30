@@ -113,7 +113,7 @@ def _walk(repo, env, tip, targets, width):
             while remaining:
                 wait = deadline - time.monotonic()
                 if wait <= 0 or not poll.poll(wait * 1000):
-                    return None
+                    raise subprocess.TimeoutExpired(args, gitcall.local_cap())
                 chunk = os.read(proc.stdout.fileno(), 65536)
                 if not chunk:
                     eof = not pending
@@ -163,14 +163,14 @@ def _walk(repo, env, tip, targets, width):
         ok = (proc.returncode == 0 and not unseen if eof else
               proc.returncode == 0 or (terminated and proc.returncode == -signal.SIGTERM)
               or (killed and proc.returncode == -signal.SIGKILL))
-        return (found, child) if ok and (found := set(targets) - remaining) else None
+        return (set(targets) - remaining, child) if ok else None
 
 
-def proven(git, tip, claims):
-    """Claimed merge IDs backed by intact local Git objects and a real parent chain to tip."""
+def _prove(git, tip, claims, inspect=None):
+    """(found, inspected) on a verified pack, (set(), None) when none reach tip, or None."""
     ctx = getattr(git, "_context", None)
     if ctx is None or not _oid(tip) or not isinstance(claims, Mapping):
-        return set()
+        return None
     repo, env = ctx
     width, valid = len(tip), {}
     for merge, cited in claims.items():
@@ -179,10 +179,10 @@ def proven(git, tip, claims):
             if all(_oid(oid, width) for oid in deps):
                 valid[merge] = deps
     if not valid:
-        return set()
+        return set(), None
     try:
-        if not (walked := _walk(repo, env, tip, valid, width)):
-            return set()
+        if not (walked := _walk(repo, env, tip, valid, width)) or not walked[0]:
+            return None if walked is None else (set(), None)
         found, child = walked
         witness = {tip}
         for merge in found:
@@ -199,25 +199,38 @@ def proven(git, tip, claims):
                        input="".join(f"{oid}\n" for oid in sorted(needed)).encode("ascii"))
             digest = pack.stdout[:-1].decode("ascii") if pack.stdout.endswith(b"\n") else ""
             if pack.returncode or pack.stderr or not _oid(digest, width):
-                return set()
+                return None
             stem = f"{prefix}-{digest}"
             verify = git("index-pack", "--threads=1", "--verify", "--fsck-objects", f"{stem}.pack")
             if verify.returncode or verify.stdout or verify.stderr or not _idx_oids(repo / f"{stem}.idx", needed, width):
-                return set()
+                return None
             # Re-read witness parents solely from the verified pack (no alternates).
-            recheck = subprocess.run(
-                ["git", "-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted", "--parents", "--stdin"],
-                cwd=repo, env={**env, "GIT_OBJECT_DIRECTORY": str(pack_dir)},
-                input="".join(f"{oid}\n" for oid in sorted(witness)).encode("ascii"),
+            pack_env = {**env, "GIT_OBJECT_DIRECTORY": str(pack_dir)}
+            pack_git = lambda *args, input=b"": subprocess.run(
+                ["git", *args], cwd=repo, env=pack_env, input=input,
                 capture_output=True, timeout=gitcall.local_cap())
+            recheck = pack_git("-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted", "--parents", "--stdin",
+                               input="".join(f"{oid}\n" for oid in sorted(witness)).encode("ascii"))
             if recheck.returncode or recheck.stderr or not recheck.stdout.endswith(b"\n"):
-                return set()
+                return None
             parents = {}
             for raw in recheck.stdout[:-1].split(b"\n"):
                 tokens = raw.decode("ascii").split(" ")
                 if not tokens or not all(_oid(t, width) for t in tokens) or tokens[0] in parents:
-                    return set()
+                    return None
                 parents[tokens[0]] = set(tokens[1:])
-            return found if parents.keys() == witness and all(n in parents[child[n]] for n in witness if n != tip) else set()
+            if not (parents.keys() == witness and all(n in parents[child[n]] for n in witness if n != tip)):
+                return None
+            return (found, None) if inspect is None else (None if (got := inspect(pack_git, found)) is None else (found, got))
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def proven(git, tip, claims):
+    """Claimed merge IDs backed by intact local Git objects and a real parent chain to tip."""
+    try:
+        return (proved := _prove(git, tip, claims)) and proved[0] or set()
+    except subprocess.TimeoutExpired:
         return set()
