@@ -288,7 +288,8 @@ class FreshReviewerCopy(unittest.TestCase):
         gitcall.git(self.root, "clone", "-q", str(repo), str(owner))
         (owner / "owner.txt").write_text("owner staged\n")
         gitcall.git(owner, "add", "owner.txt")
-        repo_cached = gitcall.git(repo, "diff", "--cached", "--name-status")
+        repo_cached = gitcall.git(repo, "diff", "--cached", "--raw", "--full-index", "-z",
+                                  decode=bytes)
         before_repo = (work(repo, exact=True), head, (repo / ".git/index").read_bytes(),
                        gitcall.git(repo, "for-each-ref"))
         before_owner = (work(owner, exact=True), gitcall.git(owner, "remote"),
@@ -315,8 +316,9 @@ class FreshReviewerCopy(unittest.TestCase):
                         ce = {**gitcall._worktree_env(copy), "GIT_CONFIG": None}
                         self.assertEqual(copy, self.round / "review-checkout")
                         self.assertEqual(gitcall.git(copy, "rev-parse", "HEAD", env=ce), head)
-                        self.assertEqual(gitcall.git(copy, "diff", "--cached", "--name-status",
-                                                     env=ce), repo_cached)
+                        self.assertEqual(gitcall.git(copy, "diff", "--cached", "--raw",
+                                                     "--full-index", "-z", env=ce, decode=bytes),
+                                         repo_cached)
                         self.assertEqual(gitcall.git(copy, "symbolic-ref",
                                                      "refs/remotes/origin/HEAD", env=ce),
                                          "refs/remotes/origin/main")
