@@ -1306,16 +1306,13 @@ def cmd_status(argv):
     from . import menu
     resolved = {}
 
-    def superseding(states):
-        # Whether a run was superseded asks every record, whichever run or job is shown, but
-        # never the smoke suite's own, as on the menu.
+    def superseding(states=None):
+        # A replacement can come from any seat. Only a listing already has all the records.
+        if states is None:
+            states = map(_listed_record, run_record.run_dirs())
         return transitions.supersession_index(
             state for state in states if state and not menu.smoke_run(state, resolved))
 
-    # A look by id reads every record for the index; a listing hands it the records it reads
-    # for its rows below, each read once, on a home of thousands of runs.
-    index = (superseding(map(_listed_record, run_record.run_dirs()))
-             if wanted and not machine else None)
     if wanted:
         for directory, job in receipts:
             if directory.name == wanted:
@@ -1324,6 +1321,7 @@ def cmd_status(argv):
                         "record": str(jobs.receipt_path(directory)),
                         "logs": str(directory / "log.txt")}}, indent=2))
                     return 0
+                index = superseding()
                 print(gate.host_status_line())
                 alive = jobs.reap_job(directory, job)
                 shown = jobs.job_now(job, alive, transitions.report_config(), index, reap=_reap)
@@ -1367,6 +1365,7 @@ def cmd_status(argv):
         return look.once(run_record._seen(directory), lambda: _listed_record(directory))
 
     records = [(directory, saved(directory)) for directory in dirs]
+    index = None
     if not wanted and not machine:
         index = superseding(state for _, state in records)
     if seat:
@@ -1377,9 +1376,13 @@ def cmd_status(argv):
         if state and not wanted and menu.smoke_run(state, resolved):
             continue
         state = _reap(directory, state) if state else {"run_id": directory.name, "state": "unreadable"}
-        if wanted and not machine and looked:
-            # the look that just acknowledged an ending still shows it as it found it
-            state = {**state, "recovery_acknowledged_at": None}
+        if wanted and not machine:
+            # A resume can change the record before _reap. A merged run has no replacement.
+            if not state.get("merged"):
+                index = superseding()
+            if looked:
+                # the look that just acknowledged an ending still shows it as it found it
+                state = {**state, "recovery_acknowledged_at": None}
         # An admitted error or merge wait still belongs to the tick. Once admission
         # ends it ages out of the listing like any other ending, stale stamp or not.
         kind = state.get("state")

@@ -173,7 +173,7 @@ def _pass(turn):
         took = kept.get("took") or []
         held = SimpleNamespace(moved=None, fruitless=0 if kept.get("moved") else kept.get(
             "fruitless", 0) + bool(kept.get("started") and not record.process_active(kept)),
-            waited=False, idle=host.IdleReading.of(kept.get("idle")), suite_hold=None,
+            waited=False, idle=host.IdleReading.of(kept.get("idle")), next_idle=None, suite_hold=None,
             prior_hold=kept.get("held_stack"), held_stack=None)
         counted = {"fruitless": held.fruitless} if held.fruitless else {}
         started = time.time()
@@ -191,21 +191,21 @@ def _pass(turn):
             spent = time.time() - started
             checked = spent >= CHECKED and not held.waited
             fruitless = 0 if held.moved else held.fruitless + (held.moved is False and checked)
+            idle = held.idle if held.waited else held.next_idle
             _keep_passes(turn, {"took": (took + [spent])[-20:] if checked else took,
                                 **({"fruitless": fruitless} if fruitless else {}),
                                 **({"yielded": held.start["yielded"]} if "yielded" in held.start else {}),
                                 **({"suite_hold": held.suite_hold} if held.suite_hold else {}),
                                 **({"held_stack": held.held_stack} if held.held_stack else {}),
-                                **({"idle": held.idle._asdict()} if held.waited and held.idle
-                                   else {})})
+                                **({"idle": idle._asdict()} if idle else {})})
 
 
 def passes(turn):
     """The line's passes (`_pass`): `took`, the seconds of its last passes that checked
-    something, `fruitless` while the last of those moved nobody, `idle` and `held_stack` where the last held a
-    suite off, `suite_hold` for display only, `yielded` for the members that let an overdue tip
-    go first and still wait, and while one runs its `started`, process and, once it wrote a
-    verdict, `moved`."""
+    something, `fruitless` while the last of those moved nobody, `idle` where a suite still waits,
+    `held_stack` where the last held a suite off, `suite_hold` for display only, `yielded` for the
+    members that let an overdue tip go first and still wait, and while one runs its `started`,
+    process and, once it wrote a verdict, `moved`."""
     try:
         data = json.loads(turn.with_suffix(".passes").read_text())
     except (OSError, ValueError, RecursionError):
@@ -1532,7 +1532,8 @@ def _prove_tip(turn, held, log):
         if scratch is None:
             return log(f"WARN {text.splitlines()[-1]}")
         suite = gitcall.declared_suite(scratch, ref=tip)
-        if suite and not proven(suite):
+        checked = suite and not proven(suite)
+        if checked:
             if suite != early and wait(scratch, suite):
                 return
             _admitted(turn, held, runs)
@@ -1562,7 +1563,11 @@ def _prove_tip(turn, held, log):
                     behind.failed(turn, left)
                 return result
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
-    behind.settle(turn, [merge["run"] for merge in owed])
+    more = behind.settle(turn, [merge["run"] for merge in owed])
+    if checked and more:
+        # A newer merge already waits. Count only idle time after this suite finished.
+        from . import host
+        held.next_idle = host.idle_reading()
     log(f"{upstream} at {tip[:12]} settles the {len(left)} merged ahead of its whole suite")
 
 
@@ -2243,14 +2248,14 @@ def _waits_for_company(turn, held, stacks, checks, suite, log, since=None):
 
 def _idle_mean(held):
     """The processors the host had idle on average since the line's kept reading (`held.idle`),
-    a Fraction, or None: the host unread, no reading kept, or one of another start of the host
-    (its boot clock or idle ticks above now's) or under IDLE_SPAN old.  The host is read once a pass, and
-    `held.idle` left as what the pass keeps should it wait: the kept reading where that is under
-    IDLE_SPAN old or the host unread, else now's."""
+    a Fraction, or None if either reading is missing, their tick rates differ, the boot clock
+    or idle counter moved backwards, or less than IDLE_SPAN elapsed.  Admission reads the host
+    once a pass and leaves `held.idle` as what the pass keeps should it wait: the kept reading
+    where that is under IDLE_SPAN old or the host unread, else now's."""
     from . import host
     if "mean" not in vars(held):
         now, kept, held.mean = host.idle_reading(), held.idle, None
-        if now and kept and kept.boot_ns <= now.boot_ns and (
+        if now and kept and kept.clk_tck == now.clk_tck and kept.boot_ns <= now.boot_ns and (
                 kept.cpu_idle_ticks <= now.cpu_idle_ticks):
             if now.boot_ns - kept.boot_ns < IDLE_SPAN * 10**9:
                 return None

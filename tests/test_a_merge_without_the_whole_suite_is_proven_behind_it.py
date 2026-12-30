@@ -611,6 +611,42 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertTrue(all(call.args[0] == SUITE for call in fits.call_args_list))
         self.assertEqual((len(self.checks), self.owed()), (1, []))
 
+    def test_a_merge_during_the_suite_counts_idle_time_from_its_pass(self):
+        self.merge("fix-a")
+        since = behind.owed(self.turn)[0]["at"]
+        check = self.gate_run
+
+        def merging(*args, **kw):
+            now.return_value += 70
+            self.merge("fix-b")
+            now.return_value += 90
+            return check(*args, **kw)
+
+        def reading():
+            seconds = int(now.return_value - since)
+            return host.IdleReading(seconds * 10**9, seconds * 3 * 100, 100)
+
+        with (patch.dict(os.environ, {"AK_MAX_RUNS": "4"}),
+              patch.object(land, "CHECKED", 60),
+              patch.object(gate, "fits_whole", return_value=False),
+              patch.object(gate, "green_seconds", return_value=1200),
+              patch.object(gate, "green_cpus", return_value=3),
+              patch.object(time, "time", return_value=since + 5) as now,
+              patch.object(host, "idle_reading", side_effect=reading)):
+            land.check_line(self.turn)
+            self.assertEqual(self.checks, [])
+            now.return_value += 60
+            with patch.object(self, "gate_run", merging):
+                land.check_line(self.turn)
+            self.assertEqual(land.passes(self.turn)["took"], [160])
+            now.return_value += 59
+            land.check_line(self.turn)
+            self.assertEqual((len(self.checks), self.owed()), (1, ["fix-b"]))
+            now.return_value += 1
+            land.check_line(self.turn)
+            self.assertEqual((len(self.checks), self.owed()), (2, []))
+            self.assertNotIn("idle", land.passes(self.turn))
+
     def test_hold_rereads_a_changed_tip_and_falls_back_to_scratch_when_unread(self):
         self.merge("fix-api")
         when = behind.owed(self.turn)[0]["at"]

@@ -30,6 +30,35 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
 
 class ReadsEachRecordOnce(unittest.TestCase):
+    def test_one_merged_run_needs_no_supersession_search(self):
+        with Home() as home:
+            failed, merged = "20261203-0900-api", "20261204-0900-api"
+            now = time.time()
+            home.write(f".agentkit/runs/{failed}/run.json", {
+                "run_id": failed, "title": "fix api", "launched_session": SEAT,
+                "state": "fail", "verdict": "FAIL", "finished_at": now - DAY})
+            home.write(f".agentkit/runs/{merged}/run.json", {
+                "run_id": merged, "title": "fix api", "launched_session": OTHER,
+                "state": "pass", "verdict": "PASS", "merged": True, "finished_at": now})
+
+            def status(run_id, *args):
+                opens = home.write("opens.log", "")
+                done = home.run(sys.executable, "-c", AUDIT, AK, "run", "status", run_id, *args,
+                                env={"AGENTKIT_SESSION": SEAT, "RUN_OPENS": str(opens)})
+                self.assertEqual(done.code, 0, done.err)
+                self.assertIn(run_id, done.out)
+                return done.out, {Path(line).parent.name for line in opens.read_text().splitlines()}
+
+            for view in ((), ("--plain",), ("--why",), ("--json",)):
+                with self.subTest(view=view):
+                    _, opened = status(merged, *view)
+                    self.assertEqual(opened, {merged})
+
+            # The first look at a failure reads done only because another seat replaced it.
+            out, opened = status(failed)
+            self.assertIn(merged, opened)
+            self.assertIn("✓ done", next(line for line in out.splitlines() if line.startswith(failed)))
+
     def test_another_seats_runs_are_each_opened_once(self):
         with Home() as home:
             now = time.time()

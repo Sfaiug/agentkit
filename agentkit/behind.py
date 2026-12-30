@@ -44,9 +44,10 @@ def prove(turn, runs):
 
 
 def settle(turn, runs):
-    """Drop the merges of `runs`; one owed since stays."""
+    """Drop the merges of `runs` and report whether any unproven merge remains."""
     with _writing(turn) as kept:
         kept[:] = [merge for merge in kept if merge["run"] not in runs]
+        return any(not merge.get("proven") for merge in kept)
 
 
 def failed(turn, attempted):
