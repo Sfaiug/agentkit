@@ -735,9 +735,39 @@ def run_key(value):
     return None
 
 
-def update_run(run_id, *, log=None, check=None, **fields):
+def merge_matches(run_id, current, connection=None):
+    """Compare only facts the row already has. Read the record after the row, since another
+    follower can have recorded the first live time while this probe was running."""
+    if connection is None:
+        try:
+            with contextlib.closing(_connect(readonly=True)) as db:
+                return merge_matches(run_id, current, db)
+        except (OSError, sqlite3.Error, ValueError):
+            return False
+    have = {row[1] for row in connection.execute("PRAGMA table_info(runs)")}
+    fields = ", ".join(key if key in have else "NULL"
+                       for key in ("repo", "finished_at", "merge_sha", "live_at"))
+    row = connection.execute(f"SELECT {fields} FROM runs WHERE run_id=?", (run_id,)).fetchone()
+    state = current()
+    if not row:
+        return False
+    repo, finished, sha, live = row
+
+    def agrees(stamp, saved):
+        return (stamp is None or record.finite_number(stamp)) and (saved is None or saved == stamp)
+
+    return ((repo is None or repo == _repo_name(state.get("repo")))
+            and agrees(state.get("finished_at"), finished)
+            and (sha is None or sha == record.merge_sha(state))
+            and agrees(state.get("live_at"), live))
+
+
+def update_run(run_id, *, log=None, check=None, accept=None, **fields):
     """Update known row fields, silently retaining unknown state keys; False where `check` called it off."""
-    return _write(lambda connection: _update(connection, run_id, fields), log, check)
+    def update(connection):
+        if not accept or accept(connection):
+            _update(connection, run_id, fields)
+    return _write(update, log, check)
 
 
 def blame_merge(sha, source, *, log=None):
@@ -947,7 +977,8 @@ def _early_failures(code, names):
 
 
 @contextlib.contextmanager
-def check(checked, command, requested_at, place=None, narrow=False, changes=False, *, guard=None):
+def check(checked, command, requested_at, place=None, narrow=False, changes=False, *,
+          guard=None, accept=None):
     """The row of one check (`CHECKS_SCHEMA`), written as it starts, so a check that never
     returns -- killed, interrupted, its process gone -- keeps one: the caller sets in the dict
     this yields the `exit` it returned and, for a command reaped here, what it used
@@ -959,7 +990,8 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
     With `changes`, a live probe's, the row comes as it ends, and only where its answer is new
     (`_changed`): a merge is asked every 15 seconds until it is live and well, which was 47,506
     of a day's 56,703 rows, 432 of them with something new to say (28 Dec 2026).
-    Its optional guard can still reject the answer inside the write, even on a repeat.
+    Its optional guard can still reject the answer inside the write, even on a repeat or
+    where `accept` declined the receipt.
     A run with no row keeps no checks. After the write, `check` identifies the recorded row
     for measurements that arrive later (`helper_costs`)."""
     ended, row = {}, None
@@ -987,9 +1019,12 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
             def finish(connection):
                 nonlocal row
                 if changes:
-                    row = _changed(connection, values, ended.get("exit"))
-                    if guard:
-                        guard()
+                    try:
+                        if not accept or accept(connection):
+                            row = _changed(connection, values, ended.get("exit"))
+                    finally:
+                        if guard:
+                            guard()
                     if not row:
                         return
                 finished = time.time()
