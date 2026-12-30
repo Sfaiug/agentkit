@@ -293,6 +293,42 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             land.check_line(self.turn)
         self.assertEqual((len(self.checks), self.owed()), (1, []))
 
+    def test_only_held_merges_show_the_wait_until_the_gate_takes_over(self):
+        first = self._done_merge("fix-a")
+        since = behind.owed(self.turn)[0]["at"]
+        with (patch.dict(os.environ, {"AK_MAX_RUNS": "4"}),
+              patch.object(gate, "fits_whole", return_value=False) as fits,
+              patch.object(gate, "green_seconds", return_value=100),
+              patch.object(time, "time", return_value=since + 200) as now):
+            last = self._done_merge("fix-b")
+            land.check_line(self.turn)
+            now.return_value += 61
+            land.check_line(self.turn)
+            self.assertEqual(list(statusbar._details(bar_tasks.read("seat"))),
+                             [("waiting", "1-2 waiting for test capacity 1m")])
+            state = record.read_state(first)
+            limit = time.strftime("%H:%M", time.localtime(since + 300))
+            self.assertEqual(status._activity(first, state),
+                             ("waiting", f"waiting for test capacity 1m · hold ends by {limit}"))
+            for change in (dict(pid=9999), dict(merge_sha="a" * 40), dict(finished_at=1)):
+                self.assertEqual(menu.task_projection(state | change, run_dir=first).reason,
+                                 "waiting for suite")
+            late = self._done_merge("late")
+            self.assertEqual(menu.task_projection(record.read_state(late), run_dir=late).reason,
+                             "waiting for suite")
+            behind.prove(self.turn, [last.name])
+            self.assertIsNone(menu.task_projection(record.read_state(last), run_dir=last))
+            expired = menu.task_projection(state, run_dir=first, now=since + 300)
+            self.assertEqual(expired.reason, "waiting for suite")
+
+            def queued(*_args, **_kw):
+                self.assertEqual(menu.task_projection(state, run_dir=first).reason, "waiting for suite")
+                raise InterruptedError
+
+            fits.return_value = True
+            with patch.object(gate, "list_turn", queued), self.assertRaises(InterruptedError):
+                land.check_line(self.turn)
+
     def overdue(self, **files):
         self.merge("fix-a", **files)
         self.late()

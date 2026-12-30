@@ -7,11 +7,13 @@ import os
 import sqlite3
 import subprocess
 import sys
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
+from agentkit import behind, menu, status
 from agentkit import (config, delivery_latency, gitcall, history, landing_history, machines, owner,
                       suite_times, verification, verification_delta, verification_history, verification_patterns,
                       verification_repair, verification_result, verification_trial, verification_worker)
@@ -102,6 +104,128 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         for raw in (one, two):
             self.assert_alert(raw, [1, 1, 3], flaky=True)
         self.assert_no_maintenance()
+
+    def test_only_the_covered_attempts_wait_for_capacity_from_their_first_refusal(self):
+        first = self.member("first", **{"a.txt": "a"})
+        last = self.member("last", joined=2, **{"b.txt": "b"})
+        self.advance()
+        members = [(d, record.read_state(d)) for d in (first, last)]
+        state = members[0][1]
+
+        def held():
+            return {t.run: t.since for t in menu.own_tasks(members) if t.reason == gate.GATE_WAIT}
+
+        with (patch.dict(os.environ, {"AK_MAX_RUNS": "1"}),
+              patch.object(land.time, "time", return_value=100) as now,
+              patch.object(gate, "green_seconds", return_value=600),
+              patch.object(gate, "fits_whole", return_value=False) as fits,
+              patch.object(gate, "whole_checks_that_fit", return_value=2) as limit,
+              patch.object(land, "_idle_mean", return_value=None)):
+            land.check_line(self.turn)
+            self.assertEqual(held(), {"first": 100})
+            now.return_value = 183
+            limit.return_value = 1
+            # The next pass has started and is still deciding.
+            fits.side_effect = lambda *_: self.assertEqual(held(), {"first": 100})
+            land.check_line(self.turn)
+            fits.side_effect = None
+            with patch.object(behind, "read_receipt", wraps=behind.read_receipt) as read:
+                self.assertEqual(held(), {"first": 100, "last": 183})
+                read.assert_called_once_with(self.turn.with_suffix(".passes"))
+            self.assertIn("waiting for test capacity 1m", status.parked_line(state))
+            wait = state["waiting_on"]
+            for change in (dict(pid=10), dict(review=dict(state["review"], verdict="FAIL")),
+                           dict(review=dict(state["review"], head_sha="another")),
+                           dict(waiting_on=dict(wait, joined=2)), dict(waiting_on=dict(wait, fix={})),
+                           dict(waiting_on=dict(wait, land="green"))):
+                task = menu.task_projection(state | change, run_dir=first)
+                self.assertNotEqual(task.reason, gate.GATE_WAIT)
+            with patch.object(land.check_activity, "running", return_value=("running tests", 180)):
+                self.assertEqual(held(), {})
+            limit.return_value = 2
+            land.check_line(self.turn)
+            self.assertEqual(held(), {"first": 100})
+            with patch.object(land.check_activity, "_attempt", side_effect=MemoryError):
+                land.check_line(self.turn)
+            self.assertEqual(held(), {})
+            self.assertEqual(self.checks, [])
+
+    def test_a_refusal_replaces_the_batch_while_the_first_check_queues(self):
+        members = [self.member(name, joined=i, **{name + ".txt": name})
+                   for i, name in enumerate(("first", "middle", "last"), 1)]
+        self.advance()
+        complete = land.as_completed
+
+        def held():
+            tasks = menu.own_tasks([(d, record.read_state(d)) for d in members])
+            return {t.run: t.since for t in tasks if t.reason == gate.GATE_WAIT}
+
+        def split(remaining):
+            admitted, refused = Event(), Event()
+
+            def fits():
+                yield True
+                self.assertTrue(admitted.wait(10))
+                yield False
+
+            def waiting(jobs):
+                refused.set()
+                return complete(jobs)
+
+            def queued(*_args, **_kw):
+                before = held()
+                admitted.set()
+                self.assertEqual(before, remaining)
+                self.assertTrue(refused.wait(10))
+                self.assertEqual(held(), {"middle": 100})
+                raise InterruptedError
+
+            with (patch.object(gate, "whole_checks_that_fit", return_value=3),
+                  patch.object(gate, "fits_whole", side_effect=fits()),
+                  patch.object(gate, "list_turn", queued), patch.object(land, "as_completed", waiting),
+                  self.assertRaises(InterruptedError)):
+                land.check_line(self.turn)
+            self.assertEqual(held(), {"middle": 100})
+
+        with (patch.dict(os.environ, {"AK_MAX_RUNS": "1"}),
+              patch.object(land.time, "time", return_value=100) as now,
+              patch.object(gate, "green_seconds", return_value=600),
+              patch.object(land, "_idle_mean", return_value=None)):
+            split({})
+            now.return_value = 183
+            with (patch.object(gate, "whole_checks_that_fit", return_value=1),
+                  patch.object(gate, "fits_whole", return_value=False)):
+                land.check_line(self.turn)
+            self.assertEqual(held(), {"first": 183, "middle": 100, "last": 183})
+            now.return_value = 248
+            split({"middle": 100, "last": 183})
+
+    def test_bad_pass_data_neither_holds_a_task_nor_needs_repair_on_display(self):
+        first = self.member("first")
+        state = record.read_state(first)
+        path = self.turn.with_suffix(".passes")
+        with patch.object(land.time, "time", return_value=100), land._pass(self.turn) as held:
+            held.window = 100, 200
+            land.check_activity.hold(held, [(first, state)])
+
+        def reason():
+            return menu.task_projection(state, now=150, run_dir=first).reason
+
+        self.assertEqual(reason(), gate.GATE_WAIT)
+        valid = path.read_bytes()
+        for raw in (b"{", b'{"suite_hold":[]}', valid + b" " * (1 << 20)):
+            path.write_bytes(raw)
+            self.assertEqual(reason(), "waiting to land")
+            self.assertEqual(path.read_bytes(), raw)
+        path.unlink()
+        other = self.root / "other"
+        other.write_bytes(valid)
+        path.symlink_to(other)
+        self.assertEqual(reason(), "waiting to land")
+        self.assertTrue(path.is_symlink())
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with patch.object(behind, "read_receipt", side_effect=stop):
+                self.assertRaises(stop, reason)
 
     def failed_stack(self):
         first = self.member("first", **{"broken.txt": "broken"})
