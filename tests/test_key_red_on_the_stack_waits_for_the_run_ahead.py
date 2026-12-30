@@ -28,9 +28,11 @@ from fixtures.gitrig import Rig
 SUITE = "echo SUITE-SAW $(git log --format=%s | tr '\\n' '|'); test ! -e caller.txt || cmp caller.txt api.txt"
 SAW = re.compile(r"^SUITE-SAW (.*)$", re.M)
 # The rename writes the new name; the call copies whatever name api.txt holds, and a turn that
-# finds its call already there is the fixer, which first notes what the target's main holds.
+# finds its call already there is the fixer. Record its actual parent and the name it sees:
+# fetching the target for integration can leave origin/main at the original commit.
 WORK = ('case $(git branch --show-current) in *rename*) echo hello >api.txt;; '
-        '*) [ ! -e caller.txt ] || git show origin/main:api.txt >>{fixed}; cp api.txt caller.txt;; '
+        '*) [ ! -e caller.txt ] || (git rev-parse HEAD^; git show HEAD:api.txt) >>{fixed}; '
+        'cp api.txt caller.txt;; '
         'esac; git add -A; git commit -qm "$(git branch --show-current)"')
 # The first's `pr merge` waits for the test's word, and the log says when it ended.
 HOLD = """#!/bin/sh
@@ -114,7 +116,8 @@ class RedOnTheStackWaitsForTheRunAhead(unittest.TestCase):
     def test_the_seconds_fixer_starts_once_the_first_has_merged_on_its_main(self):
         self.assertTrue(self.stacked, self.outputs())
         self.assertFalse(self.early, self.fixed.read_text() if self.early else "")
-        self.assertEqual(self.fixed.read_text().split(), ["hello"], self.outputs())
+        self.assertEqual(self.fixed.read_text().split(),
+                         [self.rig.origin("rev-parse", "main^"), "hello"], self.outputs())
 
     def test_the_seconds_re_review_reads_its_own_file_alone(self):
         reviews = [Path(call["argv"][3]).read_text() for call in self.fakes["codex"].runs()
