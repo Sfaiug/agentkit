@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 from contextlib import closing, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -864,6 +865,19 @@ class HistoryTests(unittest.TestCase):
         (turn / "events.jsonl.gz.gz").write_bytes(gzip.compress(line(88)))
         archive.unlink()
         self.assertIsNone(history.event_tokens(archive))
+        # Searchable-only directories still allow direct access to plain and archived streams.
+        restricted = self.home / "searchable"
+        restricted.mkdir()
+        plain_r = restricted / "events.jsonl"
+        plain_r.write_bytes(line(94))
+        restricted.chmod(0o300)
+        try:
+            self.assertEqual(history.event_tokens(plain_r), 94)
+            plain_r.unlink()
+            (restricted / "events.jsonl.gz").write_bytes(gzip.compress(line(95)))
+            self.assertEqual(history.event_tokens(plain_r), 95)
+        finally:
+            restricted.chmod(0o700)
 
     def test_event_tokens_rejects_corrupt_truncated_and_unsafe_archives(self):
         # Multiple buffer chunks ensure early valid lines are yielded before late truncation.
@@ -873,7 +887,14 @@ class HistoryTests(unittest.TestCase):
                 "id": "m", "usage": {"input_tokens": 22}}}) + "\n").encode() * 300
             + (json.dumps({"type": "result", "usage": {"total_tokens": 33}}) + "\n").encode()
         )
-        packed = gzip.compress(body)
+        buf = io.BytesIO()
+        with gzip.GzipFile(filename="events.jsonl", mode="wb", fileobj=buf, mtime=0) as packed_fh:
+            packed_fh.write(body)
+        packed = buf.getvalue()
+        bad_flags = packed[:3] + bytes([packed[3] ^ 0x80]) + packed[4:]
+        fname_end = packed.index(b"\0", 10) + 1
+        hdr = packed[:3] + bytes([packed[3] | 2]) + packed[4:fname_end]
+        bad_hcrc = hdr + ((zlib.crc32(hdr) ^ 1) & 0xffff).to_bytes(2, "little") + packed[fname_end:]
         corrupt = (
             ("empty", b""),
             ("plain", body),
@@ -883,7 +904,12 @@ class HistoryTests(unittest.TestCase):
             ("trunc-1", packed[:-1]),
             ("bad-crc", packed[:-8] + bytes([packed[-8] ^ 0xff]) + packed[-7:]),
             ("bad-isize", packed[:-1] + bytes([packed[-1] ^ 0xff])),
-            ("bad-deflate", packed[:12] + bytes([packed[12] ^ 0xff]) + packed[13:]),
+            ("bad-deflate", packed[:fname_end + 2] + bytes([packed[fname_end + 2] ^ 0xff])
+             + packed[fname_end + 3:]),
+            ("bad-flags", bad_flags),
+            ("bad-hcrc", bad_hcrc),
+            ("second-bad-flags", packed + bad_flags),
+            ("second-bad-hcrc", packed + bad_hcrc),
             ("trailing-junk", packed + b"junk"),
         )
         for label, data in corrupt:
@@ -896,7 +922,7 @@ class HistoryTests(unittest.TestCase):
 
         outside = self.home / "outside.gz"
         outside.write_bytes(packed)
-        # Archive symlink, hard link, directory, FIFO, and foreign owner are all refused.
+        # Archive symlink, hard link, directory, FIFO, linked ancestor, and foreign owner are refused.
         for label, setup in (
                 ("symlink", lambda d: (d / "events.jsonl.gz").symlink_to(outside)),
                 ("hardlink", lambda d: os.link(outside, d / "events.jsonl.gz")),
@@ -909,6 +935,13 @@ class HistoryTests(unittest.TestCase):
                 turn.mkdir()
                 setup(turn)
                 self.assertIsNone(history.event_tokens(turn / "events.jsonl"))
+        other_run = self.home / "other-run" / "executor"
+        other_run.mkdir(parents=True)
+        (other_run / "events.jsonl.gz").write_bytes(packed)
+        linked_round = self.home / "round-1"
+        linked_round.symlink_to(other_run.parent, target_is_directory=True)
+        self.assertIsNone(history.event_tokens(linked_round / "executor" / "events.jsonl"))
+        self.assertIsNone(history.event_tokens(other_run / ".." / "executor" / "events.jsonl"))
         turn = self.home / "unsafe-owner"
         turn.mkdir()
         (turn / "events.jsonl.gz").write_bytes(packed)
