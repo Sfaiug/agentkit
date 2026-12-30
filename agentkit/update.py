@@ -955,7 +955,7 @@ def update_once(where, **kw):
         # a refusal comes before any pull, so origin is asked afresh: a stale origin/main
         # would hold a new commit to the one already said
         _git("fetch", "--quiet", "origin", "main", timeout=FETCH_CAP)
-        head = _origin_main()
+        head = _origin_tip("main")
         record = config.STATE / f"agentkit-said-{where}"
         try:
             if record.read_text().strip() == head:
@@ -1032,11 +1032,11 @@ def go_live(log, now=None):
             _live_passes(lock, log, now)
 
 
-def _origin_main(timeout=FETCH_CAP, *, strict=False):
+def _origin_tip(branch, *, timeout=FETCH_CAP, strict=False):
     from . import release_batch
     # Keep tracking-ref probes local: in a partial clone show-ref otherwise lazy-fetches
     # a missing object from the promisor remote.
-    code, oid = _git("show-ref", "--verify", "--hash", "refs/remotes/origin/main",
+    code, oid = _git("show-ref", "--verify", "--hash", f"refs/remotes/origin/{branch}",
                      timeout=timeout, strict=strict,
                      env={"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""})
     return oid if not code and release_batch._id(oid) else ""
@@ -1045,7 +1045,7 @@ def _origin_main(timeout=FETCH_CAP, *, strict=False):
 def _fetch_origin():
     args = ("fetch", "--quiet", "--prune", "origin", "main",
             "+refs/heads/live*:refs/remotes/origin/live*")
-    before = _origin_main(strict=True)
+    before = _origin_tip("main", strict=True)
     deadline = time.monotonic() + FETCH_CAP
     if not _git(*args, timeout=FETCH_CAP)[0]:
         return True
@@ -1053,7 +1053,7 @@ def _fetch_origin():
     # non-zero; retry once within the remaining budget only on a clean ref change.
     if not before or (remaining := min(FETCH_CAP, deadline - time.monotonic())) <= 0:
         return False
-    after = _origin_main(timeout=remaining, strict=True)
+    after = _origin_tip("main", timeout=remaining, strict=True)
     if not after or after == before or (remaining := min(FETCH_CAP, deadline - time.monotonic())) <= 0:
         return False
     return not _git(*args, timeout=remaining)[0]
@@ -1069,7 +1069,7 @@ def _live_passes(lock, log, now=None, previous=None):
         # pass, so a failed install is still tried just once per tick.
         lock.truncate(0)
         fetched = _fetch_origin()
-        tip = _origin_main() if fetched else ""
+        tip = _origin_tip("main") if fetched else ""
         if previous is not None and (not fetched or tip == previous):
             return
         previous = tip
@@ -1271,13 +1271,18 @@ def live_target(log=None, *, fetched=True, pushes=None):
 
 
 def _published():
-    return _git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/live^{commit}")[1]
+    # Even a full ref name passed to rev-parse can fall back to a local branch.
+    oid = _origin_tip("live")
+    if not oid:
+        return ""
+    code, commit = _git("rev-parse", "--verify", "--quiet", f"{oid}^{{commit}}")
+    return commit if not code else ""
 
 
 def _live_target(failed, hold, pushes=None):
     # Owner, 25 Dec 2026, on going live right after approval, full suite and live checks
     # following with automatic undo: "I guess you convinced me. You'll do the work now."
-    tip = _origin_main()
+    tip = _origin_tip("main")
     if (tip and not _git("cat-file", "-e", f"{tip}:tests/live.sh")[0]
             and not (may_push() if pushes is None else pushes)):
         tip = _published()
@@ -1551,7 +1556,7 @@ def live_tick(log, now, fetched, pushes=None):
         reds += 1
         if not (record and (record["typed"] or record["told"])):
             episode = (commit, check, code)
-    if pushes and (not (main := _origin_main())
+    if pushes and (not (main := _origin_tip("main"))
                    or _git("merge-base", "--is-ancestor", tip, main)[0]):
         fetched = False    # never publish a checkout's own commits
     if (pushes and fetched and release_batch._id(passed)
