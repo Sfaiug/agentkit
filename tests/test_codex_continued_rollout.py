@@ -404,6 +404,150 @@ class RefusedTurn(Sandbox):
         away.rename(rollout)
         self.assertEqual([codex.tokens(p) for p in (first, *retries, last)], [1100, 880, 220, 660])
 
+    def _stamp_reports(self, outs):
+        for i, out in enumerate(outs):
+            report = out / box.PROCESSES
+            if not report.exists():
+                report.write_text("{}")
+                at = (out / "events.jsonl").stat().st_mtime + 1
+                os.utime(report, (at, at))
+            (out / "model").write_text("astra" if i in (0, 3) else "sol")
+
+    def test_archived_retries_match_plain_across_mixed_and_archived_threads(self):
+        first, retries, last, _ = self.thread("acme")
+        outs = [first, *retries, last]
+        self._stamp_reports(outs)
+
+        def snapshot():
+            codex._rolled.cache_clear()
+            return ([(codex.tokens(p), codex.turn_usage(p)) for p in outs],
+                    list(codex.later_turns(outs[1])),
+                    list(codex.token_counts(first.parent.parent, archived=True)))
+
+        plain = snapshot()
+        self.assertEqual([t for t, _ in plain[0]], [1100, 880, 220, 660])
+        self.assertEqual(plain[1], [outs[2], last])
+        for i in (2, 0, 1, 3):
+            stream = outs[i] / "events.jsonl"
+            self.assertTrue(retention.compress(stream, retention.fingerprint(stream)))
+            self.assertEqual(snapshot(), plain)
+        # Plain-only recount excludes archived retries and completed turns.
+        self.assertEqual(list(codex.token_counts(first.parent.parent)), [])
+        # Replay protection holds for archived retries counted after a later turn.
+        for run, before in (("fix-api", 2860), ("missing-first", 1760), ("new", 1760), ("old", 2860)):
+            history.start_run(run)
+            kept = [last] if run == "missing-first" else [first, last]
+            with nullcontext() if run == "new" else patch.object(codex, "_rolled", return_value=None):
+                history.add_turn_tokens(run, "executor", kept, harness="codex")
+            if run == "old":
+                history._write(lambda db: db.execute("DELETE FROM turn_usage WHERE run_id=?", (run,)))
+            self.assertEqual(history.get(run)["executor_tokens"], before)
+            history.add_turn_tokens(run, "executor", outs, harness="codex")
+            self.assertEqual(history.get(run)["executor_tokens"], 2860)
+
+    def test_archived_retry_requires_nonempty_regular_report_and_rollout(self):
+        cases = ("missing", "empty", "symlink", "dir", "fifo")
+        target = self.root / "report-target"
+        target.write_text("{}")
+        os.utime(target, (T + 1350,) * 2)
+        for kind in cases:
+            with self.subTest(kind=kind):
+                first, retries, last, _ = self.thread(f"run-{kind}")
+                retry = retries[1]
+                stream = retry / "events.jsonl"
+                self.assertTrue(retention.compress(stream, retention.fingerprint(stream)))
+                report = retry / box.PROCESSES
+                report.unlink()
+                if kind == "empty":
+                    report.write_text("")
+                    os.utime(report, (T + 1350,) * 2)
+                elif kind == "symlink":
+                    report.symlink_to(target)
+                elif kind == "dir":
+                    report.mkdir()
+                    os.utime(report, (T + 1350,) * 2)
+                elif kind == "fifo":
+                    os.mkfifo(report)
+                    os.utime(report, (T + 1350,) * 2)
+                # Neither archive nor directory timestamps establish exit.
+                os.utime(retry / "events.jsonl.gz", (T + 1350,) * 2)
+                os.utime(retry, (T + 1350,) * 2)
+                codex._rolled.cache_clear()
+                with patch.object(codex, "_rolled", wraps=codex._rolled) as spy:
+                    self.assertIsNone(codex.tokens(retry))
+                    self.assertIsNone(codex.turn_usage(retry))
+                    self.assertEqual(list(codex.later_turns(retry)), [])
+                    self.assertEqual(spy.call_args_list, [])
+                self.assertEqual(codex.tokens(last), 880)
+                self.assertEqual(list(codex.later_turns(retries[0])), [last])
+                self.assertNotIn(stream, [p for p, _, _ in codex.token_counts(first.parent.parent, archived=True)])
+        # Valid report without native rollout still leaves the archived retry unknown.
+        first, retries, last, rollout = self.thread("no-rollout")
+        self._stamp_reports([first, *retries, last])
+        for out in retries:
+            stream = out / "events.jsonl"
+            self.assertTrue(retention.compress(stream, retention.fingerprint(stream)))
+        rollout.unlink()
+        codex._rolled.cache_clear()
+        self.assertEqual([codex.tokens(p) for p in (first, *retries, last)], [1100, None, None, 1760])
+        self.assertEqual([codex.turn_usage(p) for p in retries], [None, None])
+        self.assertEqual(list(codex.later_turns(retries[0])), [])
+
+    def test_archived_retry_validates_gzip_preserves_plain_and_delays_rollouts(self):
+        first, retries, last, rollout = self.thread("acme")
+        self._stamp_reports([first, *retries, last])
+        # Truncated archived retry with a valid report cannot claim the thread or query rollouts.
+        broken = self.turn("acme/round-2/reviewer", T + 1700)
+        report = broken / box.PROCESSES
+        report.write_text("{}")
+        os.utime(report, (T + 1701,) * 2)
+        path = broken / "events.jsonl"
+        packed = gzip.compress(path.read_bytes() + b"{}\n" * 5000)
+        path.unlink()
+        (broken / "events.jsonl.gz").write_bytes(packed[:-1])
+        # Unrelated archived retry and future archived retry stay untouched during earlier reads.
+        other = self.turn("acme/round-1/reviewer", T - 50, thread="other")
+        orep = other / box.PROCESSES
+        orep.write_text("{}")
+        os.utime(orep, (T - 49,) * 2)
+        for out in (other, *retries):
+            stream = out / "events.jsonl"
+            self.assertTrue(retention.compress(stream, retention.fingerprint(stream)))
+        away = rollout.rename(rollout.with_suffix(".away"))
+        codex._rolled.cache_clear()
+        with patch.object(codex, "_rolled", wraps=codex._rolled) as spy:
+            self.assertIsNone(codex.tokens(broken))
+            self.assertIsNone(codex.turn_usage(broken))
+            self.assertEqual(list(codex.later_turns(broken)), [])
+            self.assertEqual(codex.tokens(first), 1100)
+            self.assertEqual(codex.turn_usage(first)[2], {"astra": (600, 0, 400, 100)})
+            self.assertEqual(list(codex.later_turns(first)), [])
+            self.assertEqual(spy.call_args_list, [])
+        # Archived completed turn still short-circuits later_turns without querying earlier retries.
+        archived_done = self.turn("acme/round-3/executor", T + 1800, (3000, 1000, 300))
+        dstream = archived_done / "events.jsonl"
+        self.assertTrue(retention.compress(dstream, retention.fingerprint(dstream)))
+        with patch.object(codex, "_rolled", wraps=codex._rolled) as spy:
+            self.assertEqual(list(codex.later_turns(archived_done)), [])
+            self.assertEqual(spy.call_args_list, [])
+        # Rollout arrives later; cached misses were never recorded for future archived retries.
+        away.rename(rollout)
+        self.assertEqual([codex.tokens(p) for p in (*retries, last)], [880, 220, 660])
+        # Plain file (and dangling symlink) always wins over an archived retry sibling.
+        (retries[1] / "events.jsonl").write_text("")
+        self.assertIsNone(codex.tokens(retries[1]))
+        self.assertIsNone(codex.turn_usage(retries[1]))
+        self.assertEqual(list(codex.later_turns(retries[1])), [])
+        (retries[1] / "events.jsonl").unlink()
+        (retries[1] / "events.jsonl").symlink_to(self.root / "missing-plain")
+        self.assertIsNone(codex.tokens(retries[1]))
+        self.assertIsNone(codex.turn_usage(retries[1]))
+        self.assertEqual(list(codex.later_turns(retries[1])), [])
+        # Plain-only token_counts ignores archived retries even when plain turns surround them.
+        (retries[1] / "events.jsonl").unlink()
+        self.assertEqual(list(codex.token_counts(first.parent.parent)), [
+            (first / "events.jsonl", 1100, 1100), (last / "events.jsonl", 2860, 1760)])
+
 
 if __name__ == "__main__":
     unittest.main()

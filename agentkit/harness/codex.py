@@ -95,17 +95,17 @@ def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
     """
     from .. import history
 
-    # Ordering needs only the header. Looking up a later plain turn's rollout now
-    # could cache a miss before it comes home. Archives must be read to the end.
+    # Ordering needs only the header. Looking up a later turn's rollout now could
+    # cache a miss before it comes home. Archives must be read to the end.
     @functools.cache
     def header(path):
         if path.is_file():
             thread = _thread_of(path)
             if thread or path.is_file():
-                return thread, None
+                return thread, None, None
         if archived:
             return _archived_turn(path)
-        return None, None
+        return None, None, None
 
     want = header(target)[0] if target is not None else None
     if target is not None and not want:
@@ -116,10 +116,11 @@ def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
 
     latest = {}
     for path in history.event_paths(run_dir, archive_group=group if archived else None):
-        thread, turn = header(path)
+        thread, turn, ended = header(path)
         if not thread or (want is not None and thread != want):
             continue
-        turn = turn or _thread_usage(path, archived=archived)
+        retry = (thread, ended) if ended is not None else None
+        turn = turn or _thread_usage(path, archived=archived, retry=retry)
         if turn and turn.total is not None:
             yield turn, latest.get(thread)
             latest[thread] = turn
@@ -141,6 +142,16 @@ def _thread_of(path):
                 return _thread_id(event)
 
 
+def _archived_end(out):
+    """Exit time from a nonempty regular box process report; archive and folder times are not."""
+    from .. import box
+    with contextlib.suppress(OSError):
+        report = (out / box.PROCESSES).lstat()
+        if stat.S_ISREG(report.st_mode) and report.st_size:
+            return report.st_mtime
+    return None
+
+
 def _archived_turn(path):
     """Collect both ends while counting, accepting neither until the gzip footer checks out."""
     from .. import history
@@ -155,9 +166,12 @@ def _archived_turn(path):
 
     with contextlib.suppress(*closed_stream.STREAM_ERRORS):
         total = history.read_event_tokens(path, observe=observe)
-        if started and done and (thread := _thread_id(started)):
-            return thread, _Turn(path, total, _by_type(_running(done.get("usage"))), True)
-    return None, None
+        if started and (thread := _thread_id(started)):
+            if done:
+                return thread, _Turn(path, total, _by_type(_running(done.get("usage"))), True), None
+            if (ended := _archived_end(path.parent)) is not None:
+                return thread, None, ended
+    return None, None, None
 
 
 def tokens(out):
@@ -176,7 +190,9 @@ def tokens(out):
 def later_turns(out):
     """Only a turn with no usage could be included in another, up to the next usage."""
     last = Path(out) / "events.jsonl"
-    if not last.is_file() or _completed_counts(last) is not None:
+    if _completed_counts(last) is not None:
+        return
+    if not last.is_file() and _archived_turn(last)[2] is None:
         return
     for turn, earlier in _thread_turns(last.parent.parent.parent, target=last):
         if earlier and earlier.path == last:
@@ -211,17 +227,27 @@ def turn_usage(out):
     return None, False, {launched_model(out): counts}
 
 
-def _thread_usage(events, *, archived=True):
+def _thread_usage(events, *, archived=True, retry=None):
     """The thread total and its four counts at the end of this turn."""
     from .. import history
     if counts := _completed_counts(events):
         return _Turn(events, history.event_tokens(events), counts, True)
     # Cleanup can unlink the plain name between the header and tail reads.
-    if archived and not events.is_file():
-        return _archived_turn(events)[1]
-    with contextlib.suppress(OSError):
-        if counts := _rolled(events, history.turn_end(events.parent)):
+    if not events.is_file():
+        if not archived:
+            return None
+        if retry is None:
+            thread, turn, ended = _archived_turn(events)
+            if turn:
+                return turn
+            retry = (thread, ended) if thread and ended is not None else None
+        if retry and (counts := _rolled(events, retry[1], retry[0])):
             return _Turn(events, sum(counts), counts, False)
+        return None
+    with contextlib.suppress(OSError):
+        if (thread := _thread_of(events)) and (ended := history.turn_end(events.parent)) is not None:
+            if counts := _rolled(events, ended, thread):
+                return _Turn(events, sum(counts), counts, False)
 
 
 def _completed_counts(events):
@@ -243,11 +269,11 @@ SETTLE = 5
 
 
 @functools.lru_cache(maxsize=256)
-def _rolled(events, ended):
+def _rolled(events, ended, thread=None):
     """Read each rollout once per turn, as every later turn asks for its predecessors."""
     from glob import escape, iglob
     from . import entries, moment, token_counts
-    if ended is None or not (thread := _thread_of(events)) or "/" in thread:
+    if ended is None or not (thread := thread or _thread_of(events)) or "/" in thread:
         return None
     root, last = Path.home() / ".codex" / "sessions", None
     for name in iglob(f"*/*/*/rollout-*-{escape(thread)}*.jsonl", root_dir=root):
