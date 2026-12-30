@@ -902,7 +902,8 @@ def _protected(tree, dirs, run_dir, protect):
     # Look on both sides of the Git checks, which also catch already closed saves.
     def busy():
         return retention.busy(tree, retention.process_paths())
-    if busy() or (protect and (protect(tree, dirs) or busy())):
+    if (busy() or (protect and protect(tree, dirs))
+            or (protect and dirs is not None and busy())):
         worktrees.refuse(tree, run_dir)
         return True
     return False
