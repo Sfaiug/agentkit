@@ -29,7 +29,6 @@ class Removal:
         original = self.observed.get(child.parent)
         if code != errno.EACCES or original is None or original.st_mode & stat.S_IWUSR:
             return False
-        expected = self.observed[child]
         with ExitStack() as stack:
             chain = []
 
@@ -67,8 +66,7 @@ class Removal:
                 if (not os.path.samestat(folder, original) or folder.st_uid != os.getuid()
                         or folder.st_gid != original.st_gid or folder.st_mode != (original.st_mode | write)):
                     return False
-                return (os.path.samestat(os.lstat(child.name, dir_fd=parent), expected)
-                        and unchanged(entry))
+                return unchanged(parent, entry)
 
             mode = stat.S_IMODE(original.st_mode)
             # chmod silently drops setgid outside our groups, even on restore.

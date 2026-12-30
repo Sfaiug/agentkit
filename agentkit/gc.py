@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -1897,12 +1898,31 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     changed = (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP)
 
+    def watch_folder(fd, events=0):
+        # IN_MOVE_SELF stays armed on the folders we descend through.
+        # Outside the tree, changes to siblings (e.g. in /tmp) are normal.
+        return libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x800 | events) >= 0
+
+    def unchanged():
+        # Removing an emptied folder retires its watch (IN_IGNORED). Any
+        # other event, including queue overflow, invalidates the inventory.
+        while True:
+            try:
+                events = os.read(queue, 4096)
+            except BlockingIOError:
+                return True
+            for _, mask, _, size in struct.iter_unpack("iIII", events):
+                if mask != 0x8000 or size:
+                    return False
+
     def open_dir(path, parent):
         expected = retention._stat_fingerprint(observed[path])
         opened = os.open(path.name, flags, dir_fd=parent)
         same = False
         try:
-            same = retention._stat_fingerprint(os.fstat(opened)) == expected
+            # IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE
+            same = (watch_folder(opened, 0x1ca)
+                    and retention._stat_fingerprint(os.fstat(opened)) == expected)
             return opened if same else None
         finally:
             if not same:
@@ -1915,19 +1935,14 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
         original = retention._stat_fingerprint(observed[path])
         before = links.get(original, observed[path])
 
-        def verified(entry):
-            # A writer can finish an in-place save between fstat and readlink.
-            # IN_ONESHOT consumes the watch on IN_MODIFY or IN_ATTRIB. An
-            # unreadable file can only be watched through its parent.
-            watch = None
-            if stat.S_ISREG(before.st_mode):
-                for fd in (entry, parent):
-                    watch = libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x80000006)
-                    if watch >= 0:
-                        break
-                else:
-                    return False
-            info = os.fstat(entry)
+        def verified(folder, entry):
+            # A folder may already have moved before we began watching it.
+            if (not os.path.samestat(os.fstat(entry), before)
+                    or os.readlink(f"/proc/self/fd/{entry}") != str(path)):
+                return False
+            # Recheck the name after the location lookup. Memory-mapped
+            # writes can change the fingerprint without an IN_MODIFY event.
+            info = os.lstat(path.name, dir_fd=folder)
             if path in children:
                 # Emptying a directory changes its times, size and link count.
                 if (not os.path.samestat(info, before) or info.st_uid != before.st_uid
@@ -1935,13 +1950,11 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
                     return False
             elif retention._stat_fingerprint(info) != retention._stat_fingerprint(before):
                 return False
-            # The held name includes every ancestor, even one moved behind a link.
-            return (os.readlink(f"/proc/self/fd/{entry}") == str(path)
-                    and (watch is None or libc.inotify_rm_watch(queue, watch) == 0))
+            return unchanged()
 
         entry = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
         try:
-            if not verified(entry):
+            if not verified(parent, entry):
                 return False
             try:
                 operation(path.name, dir_fd=parent)
@@ -1968,12 +1981,14 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
     libc = ctypes.CDLL(None)
     if not hasattr(libc, "inotify_init1"):
         return False
-    queue = libc.inotify_init1(os.O_CLOEXEC)
+    queue = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
     if queue < 0:
         return False
     parent_fd = fd = None
     try:
         parent_fd = os.open(root.parent, flags)
+        if not watch_folder(parent_fd):
+            return False
         fd = open_dir(root, parent_fd)
         if fd is None:
             return False
