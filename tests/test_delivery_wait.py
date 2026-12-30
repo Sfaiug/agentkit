@@ -287,7 +287,8 @@ class DeliveryWait(unittest.TestCase):
 
         with path.open("a") as holder:
             flock(holder, fcntl.LOCK_EX)
-            with patch.object(gitcall, "fetch", return_value=(0, "")), \
+            with patch.object(gitcall, "integration_checkout"), \
+                    patch.object(gitcall, "fetch", return_value=(0, "")), \
                     patch.object(delivery.fcntl, "flock", side_effect=observe_wait):
                 waiter = threading.Thread(target=land, daemon=True)
                 waiter.start()

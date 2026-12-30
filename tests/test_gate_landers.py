@@ -474,7 +474,8 @@ class GateLanders(unittest.TestCase):
             return True
 
         # `fetch` runs inside gitcall: its git_out is gitcall's own, beside run's
-        with patch.object(gitcall, "git", return_value="base0001"), \
+        with patch.object(gitcall, "integration_checkout"), \
+                patch.object(gitcall, "git", return_value="base0001"), \
                 patch.object(run, "git_out", return_value=(0, "")), \
                 patch.object(gitcall, "git_out", return_value=(0, "")):
             self.assertTrue(run.land(lp, "origin/main", verify, deliver))

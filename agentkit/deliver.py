@@ -14,8 +14,10 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -1773,6 +1775,40 @@ def land_from_line(lp, upstream, deliver):
     return rejoin_line(lp, upstream, "landing fixes passed review")
 
 
+_HELD_LOCK = ContextVar("_HELD_LOCK", default=None)
+_ENV_LOCK, _ENV_DEPTH, _ENV_SAVED = threading.Lock(), 0, {}
+
+
+@contextmanager
+def _delivery_env():
+    """Keep caller Git checkout pins out of raw subprocesses; only the last exit restores them."""
+    global _ENV_DEPTH, _ENV_SAVED
+    with _ENV_LOCK:
+        if _ENV_DEPTH == 0:
+            _ENV_SAVED = {key: os.environ[key] for key in gitcall.REDIRECTS if key in os.environ}
+        os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+        for key in gitcall.REDIRECTS - {"GIT_NO_REPLACE_OBJECTS"}:
+            os.environ.pop(key, None)
+        _ENV_DEPTH += 1
+    try:
+        yield
+    finally:
+        with _ENV_LOCK:
+            _ENV_DEPTH -= 1
+            if _ENV_DEPTH == 0:
+                os.environ.update(_ENV_SAVED)
+                for key in gitcall.REDIRECTS - _ENV_SAVED.keys():
+                    os.environ.pop(key, None)
+                _ENV_SAVED = {}
+
+
+def _same_lock_file(lock, path):
+    try:
+        return os.path.samestat(os.fstat(lock.fileno()), os.stat(path))
+    except FileNotFoundError:
+        return False
+
+
 def land(lp, upstream, verify, deliver):
     """Consume a line verdict, or verify once before taking the delivery lock.
 
@@ -1780,17 +1816,41 @@ def land(lp, upstream, verify, deliver):
     """
     if (lp.state.get("waiting_on") or {}).get("line"):
         return join_line(lp, upstream, deliver)
-    with landing_weight(lp), landing_mark(lp):
+    wt = Path(lp.wt).absolute()
+
+    def check_checkout():
+        if not lp.wt or Path(lp.wt).absolute() != wt:
+            raise config.Error(f"Git checkout changed during verification at {wt}")
+
+    with _delivery_env(), gitcall.integration_checkout(wt), landing_weight(lp), landing_mark(lp):
+        destination = turn_path(lp, upstream)
+        gitcall.check_integration(hold_head=False)
         if not verify():
             return False
+        check_checkout()
+        gitcall.check_integration(hold_head=True)
+        if turn_path(lp, upstream) != destination:
+            raise config.Error("delivery destination changed during verification")
         if lp.state.get("step") != "merge":
             _merge_step(lp)
-        with merge_lock(lp, upstream):
-            gitcall.fetch(lp.wt, "origin", "--prune", check=True)
-            tip = gitcall.upstream_tip(lp.wt, upstream)
+        with merge_lock(lp, upstream) as locked:
+            def check_destination():
+                check_checkout()
+                gitcall.check_integration()
+                held = _HELD_LOCK.get()
+                if (locked != destination or turn_path(lp, upstream) != locked
+                        or (held and (held[0] != locked or not _same_lock_file(held[1], locked)))):
+                    raise config.Error("delivery destination changed during verification")
+
+            check_destination()
+            gitcall.fetch(wt, "origin", "--prune", check=True)
+            tip = gitcall.upstream_tip(wt, upstream)
+            check_destination()
             if tip != lp.base_sha:
                 return roundloop.park_waiting(lp, f"{upstream} changed since verification",
                                     upstream, lp.base_sha)
+            # Delivery itself may reintegrate (e.g. a BEHIND retry) while keeping the checkout root.
+            gitcall.check_integration(hold_head=False)
             return deliver()
 
 
@@ -1815,7 +1875,8 @@ def merge_lock(lp, upstream):
             raise config.Error(f"saved landing line {saved!r} is not a genuine lock name")
     else:
         turn = turn_path(lp, upstream)
-    with turn.open("a") as lock:
+    with ExitStack() as held:
+        lock = held.enter_context(turn.open("a"))
         try:
             while True:
                 # Only the first and the next behind it ask for the lock: the next wakes the
@@ -1829,6 +1890,12 @@ def merge_lock(lp, upstream):
                         lp.state["delivery_wait"] = os.getpid()
                         lp.write()
                         fcntl.flock(lock, fcntl.LOCK_EX)
+                    if not _same_lock_file(lock, turn):
+                        # Stale-lock cleanup replaced the path while waiting; lock the current inode.
+                        held.close()
+                        lock = held.enter_context(turn.open("a"))
+                        run_record.stop_check(lp.run_dir)
+                        continue
                     ahead = members_ahead(lp, turn)
                     if not ahead:
                         break
@@ -1841,7 +1908,8 @@ def merge_lock(lp, upstream):
         finally:
             if lp.state.pop("delivery_wait", None) is not None:
                 lp.write()
-        yield
+        held.callback(_HELD_LOCK.reset, _HELD_LOCK.set((turn, lock)))
+        yield turn
 
 
 def prioritize(lp):
