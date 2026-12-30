@@ -220,6 +220,20 @@ class LiveChecks(LiveInstall, unittest.TestCase):
         subprocess.run(cmd, env=env, check=True, timeout=60)
         return new, next(check for commit, check in self.checks() if commit == new)
 
+    @patch.object(update, "may_push", return_value=False)
+    def test_a_local_branch_cannot_stand_in_for_a_missing_publication(self, _push):
+        new = self.merge("second")
+        git(self.clone, "fetch", "origin", "main:refs/heads/refs/remotes/origin/live")
+        self.tick()
+        self.assertEqual(self.checks(), [])
+
+        git(self.origin, "update-ref", "refs/heads/live", new)
+        self.tick()
+        self.assertEqual((self.finish(new) / "exit").read_text(), "0\n")
+        git(self.origin, "update-ref", "-d", "refs/heads/live")
+        self.tick()
+        self.assertEqual((self.head(), self.count("installs")), (self.first, 0))
+
     def test_the_check_runs_on_the_new_install(self):
         new = self.merge("second")
         self.assertEqual(self.tick(), [f"agentkit is live at {new[:12]}",
