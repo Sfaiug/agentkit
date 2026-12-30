@@ -401,7 +401,8 @@ class OnceApproved(Approving):
         def verify(loop):
             self.assertEqual(self.weights[-1], top)
             self.assertEqual(gitcall.git(loop.wt, "rev-parse", "HEAD^"), tip)
-            gitcall.git(loop.wt, "commit", "--allow-empty", "-m", "regenerated")
+            with gitcall.moving_head():
+                gitcall.git(loop.wt, "commit", "--allow-empty", "-m", "regenerated")
             loop.validation = gitcall.commit_identity(loop.wt)
             return True, ""
         with patch.object(deliver, "_origin_ready", return_value=True), \
