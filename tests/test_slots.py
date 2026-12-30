@@ -379,6 +379,10 @@ class Slots(unittest.TestCase):
             self.assertEqual(menu.task_projection(state).since, 10000)
             clock.return_value = 11031
             self._refused(state, since=10000)
+            gate._save_queue(0, ["later"])
+            with patch.object(time, "time", return_value=9999):
+                gate._save_queue(0, ["acme", "later"])
+            self._refused(state, since=11031)
 
     def test_refusal_clock_queue_transitions_poll_gap_setup_and_pause(self):
         state_dir = config.HOME / "state"

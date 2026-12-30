@@ -1552,7 +1552,7 @@ def _slot_wait(state, now):
         return unknown
 
     if dated:
-        if not valid or ahead is None or not 0 < head_since <= since:
+        if not valid or ahead is None or not 0 < head_since <= last:
             return unknown
     elif can_pause and (at or mark is False) and (ahead is None or not reason):
         return unknown
@@ -1571,7 +1571,7 @@ def _slot_wait(state, now):
         # An undated resume can inherit the previous worker's retry mark and reason.
         if not dated and started and (state.get("resume_from") or not _retry_mark(state)):
             return slot, queued, position
-        return cause[1], since if valid else None, reason.strip()
+        return cause[1], since if dated and head_since <= since else None, reason.strip()
     if dated or kind == "count":
         return unknown
     return slot, queued, position

@@ -950,16 +950,14 @@ def _wait_cause(state):
     return (kind, head) if kind else None
 
 
-def _same_place(previous, run_id, ahead, last):
-    (at, _, queue, *_), head_since, _ = previous
-    if not at:
-        return True
+def _same_place(previous, run_id, ahead, since):
+    (_, _, queue, *_), head_since, unconfirmed = previous
     if run_id not in queue:
         return ahead is None
     if queue[0] != run_id:
         return bool(ahead)
     # A peer can put us back first after Play between two refusals.
-    return ahead == 0 and head_since <= last
+    return ahead == 0 and not unconfirmed and 0 < head_since <= since
 
 
 def _record_refusal(state, prior, ahead, now=None):
@@ -973,7 +971,7 @@ def _record_refusal(state, prior, ahead, now=None):
         and state.get("state") in (None, "queued") and state.get("slot_waiting") is not False
         and run_record.finite_number(prev_since) and run_record.finite_number(prev_at)
         and run_record.finite_number(now) and 0 < prev_since <= prev_at <= now
-        and _same_place(previous, state.get("run_id") or "", ahead, prev_at)
+        and _same_place(previous, state.get("run_id") or "", ahead, prev_since)
         and not prev_since < transitions.slot_started(state) <= now
         and not (prev_at if cause[0] == "paused" else prev_since) < prev_queued <= now
     )
