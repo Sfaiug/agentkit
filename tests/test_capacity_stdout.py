@@ -64,8 +64,9 @@ class CapacityStdout(unittest.TestCase):
         run_dir = receipt("20990101-0002-acme-fix")
         log = run_dir / "log.txt"
         inode = log.stat().st_ino
+        # Only the queue should delay the resume. Live CPU pressure can change its receipt.
         env = {**home.env, "PYTHONIOENCODING": encoding, config.RUN_DIR_ENV: str(run_dir),
-               "AK_MAX_RUNS": "1", "AK_SLOT_POLL": "0.1", "AK_MIN_FREE_MB": "0", "AK_MAX_LOAD": "0"}
+               "AK_MAX_RUNS": "1", "AK_SLOT_POLL": "0.1", "AK_HOST_READINGS": "{}"}
         with record.recovery_lock(run_dir), log.open("a") as own:
             child = subprocess.Popen([sys.executable, AK, "run", "resume", run_dir.name],
                                      env=env, cwd=home.path, start_new_session=True,
