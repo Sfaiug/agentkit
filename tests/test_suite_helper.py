@@ -1425,6 +1425,16 @@ class HelperMac(unittest.TestCase):
 
         self.assertEqual(select(0, flaky=True),
                          [("ran", ran), ("failed", []), ("absent", []), ("flaky", [])])
+        (out / "failed").write_bytes(b"a\na")
+        (out / "not-there").write_bytes(b"c")
+        (out / "flaky").write_bytes(b"d")
+        probe = [("ran", ran), ("failed", ["a"]), ("absent", ["c"])]
+        chosen = [*probe, ("flaky", ["d"])]
+        self.assertEqual(select(1), probe)
+        self.assertEqual(select(1, flaky=True), chosen)
+        with patch.object(verification_delta, "LIMIT", 4):
+            self.assertEqual(select(1, connections=4), probe)
+            self.assertEqual(select(0, flaky=True, connections=5), chosen)
         (out / "failed").write_bytes(b"a\na\ntest_\xff.py\n")
         (out / "not-there").write_bytes(b"c\ntest_\xfe.py\n")
         (out / "flaky").write_bytes(b"d\ntest_\xff.py\ntest_\xef\xbf\xbd.py\n")

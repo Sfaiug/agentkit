@@ -450,6 +450,20 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         self.assertEqual((code, killed), (0, False))
         self.assertEqual(sorted(calls[:2]), [("1/2", None), ("2/2", None)])
         self.assertEqual(calls[2:], [("1/2", None)])
+        # A malformed failing case alongside a known target failure stays unresolved, never flaky.
+        from agentkit import land
+        mixed = ('[ "$AK_SHARD" != 2/2 ] || exit 0; printf "a.py\\nb.py\\n" >"$AK_RAN"; '
+                 'if [ -f "$AK_ONLY" ]; then printf "a.py::case_\\377\\nb.py\\n" >"$AK_FAILED"; '
+                 'else printf "a.py\\nb.py\\n" >"$AK_FAILED"; fi; exit 1')
+        flakes, confirmed, pieces, known = [], {}, {}, ["b.py"]
+        code, _, killed = gate.run_suite(
+            mixed, 15, cwd=self.root, activity=log, output=BytesIO(), run_dir=self.run_dir,
+            flaky=flakes, confirmed=confirmed, pieces=pieces, known=known, blamed=True)
+        red = land.red_part([mixed], [code], {mixed: pieces}, {mixed: confirmed},
+                            mixed, False, over=known)
+        self.assertEqual((code, killed), (1, False))
+        self.assertNotIn("over", red)
+        self.assertNotIn("a.py", flakes)
 
     def test_a_link_named_as_failed_is_not_followed_out_of_the_box(self):
         secret, failed, activity = self.root / "acme-token", [], self.root / "check.log"

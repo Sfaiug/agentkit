@@ -187,6 +187,18 @@ class TargetRedQuickTests(Sandbox):
         dw = (lp.round_dir / "donewhen.log").read_text()
         self.assertTrue("FAIL  test_rows broke" in dw and "test_sums" in dw)
 
+    def test_malformed_failure_still_checks_representable_failures_on_base(self):
+        head = self.commit(
+            {"t/test_rows": 'printf "test_rows::bad_\\377\\n" >>"$AK_FAILED"\nexit 1\n'},
+            "breaks-rows")
+        with patch.object(gate, "places", return_value=1), \
+                patch.object(gate, "_piece_fits", return_value=True):
+            ok, log = roundloop.chosen_tests(
+                self.make_lp(), ("bash suite.sh", ["test_sums", "test_rows"]), head)
+        self.assertIs(ok, False)
+        self.assertEqual(self.red_rows(), ["test_rows"])
+        self.assertIn("target red on ", log)
+
 
 if __name__ == "__main__":
     unittest.main()

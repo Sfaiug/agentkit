@@ -4070,8 +4070,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                               quiet=measured.quiet if measured else None, failed=failed,
                               flaky=flaky, used=used, **prepare, **kwargs)
         observed("", result[0], result[2])
-        confirmed["1/1"] = ([t for t in failed if suite_times.runner_path(t)]
-                            if result[0] > 0 else [])
+        confirmed["1/1"] = (failed if result[0] > 0
+                            and all(suite_times.runner_path(t) for t in failed) else [])
         if named is not None and result[0] > 0:
             named.extend(failed)
         if measured and not result[2] and result[0] != SUITE_BUSY:
@@ -4339,16 +4339,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         observed(shard, code, killed)
                     if there and code and ran_to_end(code) and not killed:
                         tests[:] = helper.failed(there, shard) or []
-                    # Unrepresentable bytes cannot be retried via AK_ONLY or confirmed as a name.
-                    bad_failed = [t for t in tests if not suite_times.runner_path(t)]
+                    bad_failed = any(not suite_times.runner_path(t) for t in tests)
                     if bad_failed:
                         doubtful = True
-                        if code:
-                            tests[:] = [t for t in tests if suite_times.runner_path(t)]
                     # A test its own runner saw fail, then pass, may be any piece's: no plain end.
                     if reported:
                         doubtful = True
-                    unclear = (killed or not ran_to_end(code) or bool(bad_failed)
+                    unclear = (killed or not ran_to_end(code) or bad_failed
                                or bool(code) != bool(tests)
                                or only and (not set(tests) <= set(ran) <= set(only)
                                             or not code and set(ran) != set(only)))
@@ -4392,6 +4389,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         local.give(turn)
                 return code, piece, killed, tests, ran
 
+            def retryable(tests):
+                # Keep malformed failures unresolved instead of dropping them or putting bad bytes in AK_ONLY.
+                return tests if tests and all(suite_times.runner_path(t) for t in tests) else []
+
             def steady(tests):
                 passed = tuple(passed_alone)    # sibling retries can add passes
                 return [test for test in tests if not _in_tests(test, passed)]
@@ -4399,7 +4400,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             def stands(result):
                 code, _, killed, tests, _ = result
                 return bool(code and ran_to_end(code) and not killed
-                            and set(steady(tests)) - set(known))
+                            and set(retryable(steady(tests))) - set(known))
 
             def run_alone(shard, only):
                 # A runner may stop on a different test each time. Allow one repeat per
@@ -4556,7 +4557,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             else:
                                 results[index], where[index] = result, there
                                 reserve = ((hold or there) and code and ran_to_end(code)
-                                           and not killed and bool(set(tests) - set(known)))
+                                           and not killed and bool(set(retryable(tests)) - set(known)))
                         finally:
                             pieces_left.done(index, back, turn, alias, reserve)
                         if pieces_left.green:
@@ -4772,7 +4773,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         shutil.copyfile(results[index][1], kept)
                         log(f"WARN AK_SHARD={index + 1}/{count} failed on the suite helper; "
                             f"what it printed there: {kept}")
-                    if ran_to_end(results[index][0]) and results[index][3]:
+                    if ran_to_end(results[index][0]) and retryable(results[index][3]):
                         named[index] = results[index]
                 for index in sorted(set(named) - retried,
                                     key=lambda index: (index != pieces_left.early, index)):
@@ -4862,7 +4863,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         if code and (steady(tests) or not tests):
                             alones[shard] = "its failed tests failed again, run alone"
                             results[index] = code, piece, killed, tests, ran
-                            confirmed[shard] = steady(tests)
+                            confirmed[shard] = retryable(steady(tests))
                             yield shard
                         if hung:
                             # what hung needs what ran before it, and the piece's own goes,
@@ -4889,14 +4890,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         hung, only = (code, piece, killed, tests, ran), tests
                     elif not code:
                         break
-                    elif failed is None or (passed and left and tests and ran_to_end(code)
-                                            and not sure()):
+                    elif failed is None or (passed and left and retryable(tests)
+                                            and ran_to_end(code) and not sure()):
                         if passed:
                             repeated[index] = code, piece, killed, tests, ran
                         failed = piece.read_bytes()
                         # Only a piece whose runner ended it (`ran_to_end`) may narrow to its
                         # named tests: an interrupted piece never reached what follows them.
-                        only = tests if tests and ran_to_end(code) else None
+                        only = retryable(tests) or None if ran_to_end(code) else None
                     else:
                         break
                     if only and stopped_by and index != pieces_left.early:
