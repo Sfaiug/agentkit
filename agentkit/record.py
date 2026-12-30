@@ -350,11 +350,19 @@ def named_runs(exclude=None):
             yield directory, parsed.current(os.path.join(directory, "run.json"), _named)
 
 
+def read_current(run_dir):
+    """Read-only `read_state`: reuse a confirmed whole parse already held in `parsed`, else
+    parse fresh without retaining it.  The caller only reads the returned record."""
+    state = parsed.current(os.path.join(run_dir, "run.json"), _state)
+    if state is not None:
+        return state
+    return read_state(run_dir if isinstance(run_dir, Path) else Path(run_dir))
+
+
 def sweep_records():
     """A read-only pass, reusing whole records the tick already has without retaining any more."""
     for directory in run_dirs():
-        state = parsed.current(os.path.join(directory, "run.json"), _state) or read_state(directory)
-        if state:
+        if state := read_current(directory):
             yield directory, state
 
 
