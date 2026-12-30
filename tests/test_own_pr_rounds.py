@@ -705,14 +705,23 @@ class OwnPrRounds(OwnPr):
     def test_resumed_landing_fetch_keeps_project_settings_out_of_every_write(self):
         self.check_failed_landing_fetch(True)
 
+    def test_explicit_fetch_settings_stay_out_of_checked_and_stopped_errors(self):
+        key = "remote.origin.uploadpack"
+        # Git echoes the missing command. The second name triggers the prompt detector.
+        for private, error in (("acme-unavailable-upload-pack", config.Error),
+                               ("acme-unavailable-askpass", gitcall.Stopped)):
+            indexed = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": private}
+            for env in (indexed, {k.encode(): v.encode() for k, v in indexed.items()},
+                        {b"GIT_CONFIG_PARAMETERS": f"'{key}={private}'".encode()}):
+                with self.subTest(env=env):
+                    with self.assertRaisesRegex(error, "git fetch origin") as caught:
+                        gitcall.fetch(self.repo, "origin", check=True, env=env)
+                    self.assertIs(type(caught.exception), error)
+                    self.assertNotIn(private, str(caught.exception))
+
     def test_fetch_keeps_raw_output_out_of_exceptions_only_with_inline_settings(self):
         private = "acme-unavailable-upload-pack"
         key = "remote.origin.uploadpack"
-        env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": private}
-        with self.assertRaisesRegex(config.Error, "git fetch origin failed") as explicit:
-            gitcall.fetch(self.repo, "origin", check=True, env=env)
-        self.assertNotIn(private, str(explicit.exception))
-
         with patch.dict(os.environ, GIT_CONFIG_PARAMETERS=f"'{key}={private}'"), \
                 patch.object(run, "fetch", gitcall.fetch):
             code, out = gitcall.fetch(self.repo, "origin")
@@ -725,16 +734,11 @@ class OwnPrRounds(OwnPr):
                 gitcall.fetch(self.repo, "origin", check=True)
             self.assertNotIn(private, str(checked.exception))
 
-            self.git("config", key, private)
-            with self.assertRaisesRegex(config.Error, private):
-                gitcall.fetch(self.repo, "origin", check=True, env={"GIT_CONFIG_PARAMETERS": None})
-
-        # A refused prompt is classified on the original diagnostic, too.
-        with patch.object(gitcall, "tool_run", return_value=(1, private, "terminal prompts disabled")):
-            with self.assertRaisesRegex(gitcall.Stopped, "git fetch origin stopped") as stopped:
-                gitcall.fetch(self.repo, "origin", env=env)
-            self.assertNotIn(private, str(stopped.exception))
-            self.assertNotIn("terminal prompts disabled", str(stopped.exception))
+            self.git("config", key, "acme-local-uploader")
+            for count in (None, "0", "00", "   0", "+0", b"-0"):
+                env = {"GIT_CONFIG_PARAMETERS": None, "GIT_CONFIG_COUNT": count}
+                with self.subTest(count=count), self.assertRaisesRegex(config.Error, "acme-local-uploader"):
+                    gitcall.fetch(self.repo, "origin", check=True, env=env)
 
     def test_inline_values_leave_pull_ref_and_lock_retries_intact(self):
         lock = self.repo / ".git/refs/remotes/origin/main.lock"

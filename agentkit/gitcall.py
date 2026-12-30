@@ -288,9 +288,13 @@ def git_out(repo, *args, timeout=None, env=None, before_retry=None):
 def fetch_diagnostic(out, env=None):
     """Git can echo inline settings in pieces. Hide the whole diagnostic only when
     reporting a failure, since ref lock and missing pull ref retries need the original."""
-    call = {**tool_env(), **(env or {})}
-    if call.get("GIT_CONFIG_PARAMETERS") or call.get("GIT_CONFIG_COUNT") not in (None, "", "0"):
-        return "check the inline Git settings (Git output hidden)"
+    for name, value in {**tool_env(), **(env or {})}.items():
+        if not value:
+            continue
+        key = os.fsencode(name)
+        if key == b"GIT_CONFIG_PARAMETERS" or (
+                key == b"GIT_CONFIG_COUNT" and not re.fullmatch(rb"\s*[+-]?0+", os.fsencode(value))):
+            return "check the inline Git settings (Git output hidden)"
     return out
 
 
