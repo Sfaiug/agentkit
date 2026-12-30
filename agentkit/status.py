@@ -885,21 +885,53 @@ def size_summary_line(repo):
     return line
 
 
-def _if_free(directory, operation, *args):
+def _if_free(directory, operation, *args, **kwargs):
     # A Git filter can ask for status while the save holding this lock waits for Git.
     with ExitStack() as held:
         try:
             held.enter_context(run_record.recovery_lock(directory, wait=False))
         except OSError:  # Even a read-only runs directory can show the last receipt.
             return None
-        return operation(directory, *args)
+        return operation(directory, *args, **kwargs)
+
+
+def _status_active(state):
+    """Status-only liveness check: leave a live PID alone when a partial or damaged
+    fingerprint neither identifies nor disproves it."""
+    saved = state.get("process_identity")
+    if saved is None or (isinstance(saved, dict)
+                         and isinstance(saved.get("boot"), str) and saved["boot"].strip()
+                         and type(saved.get("ticks")) is int):
+        return run_record.process_active(state)
+    pid = state.get("pid")
+    if not host.alive(pid):
+        return False
+    current = host.process_identity(pid)
+    if current is None:
+        stat = host.proc_stat(pid)
+        return stat is None or not stat.exited
+    if isinstance(saved, dict) and isinstance(current, dict):
+        boot, cur_boot = saved.get("boot"), current.get("boot")
+        if (isinstance(boot, str) and boot.strip()
+                and isinstance(cur_boot, str) and cur_boot.strip() and boot != cur_boot):
+            return False
+        ticks, cur_ticks = saved.get("ticks"), current.get("ticks")
+        if type(ticks) is int and type(cur_ticks) is int and ticks != cur_ticks:
+            return False
+    raise run_record.UnreadableIdentity("incomplete process_identity")
 
 
 def _reap(directory, state):
+    seen = [None]
+
+    def active(current):
+        seen[0] = current
+        return _status_active(current)
+
     try:
-        current = _if_free(directory, handback.reap, state)
+        current = _if_free(directory, handback.reap, state, active=active)
     except run_record.UnreadableIdentity:
-        current = None  # As for a busy lock, show the latest receipt without recovery.
+        current = seen[0]  # Show the locked receipt without acting on the PID.
     return current if current is not None else run_record.read_state(directory) or state
 
 

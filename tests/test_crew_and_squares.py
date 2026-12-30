@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_capacity_reserve_before_slots import descriptors  # noqa: E402
 from agentkit import (activity, bar_tasks, behind, check_activity, config, deliver, gc, gitcall,  # noqa: E402
-                      history, host, menu, record, status, terminal, watch)
+                      handback, history, host, menu, record, status, terminal, turns, watch)
 
 SEAT = "acme-api"
 NOW = 1_800_000_000
@@ -942,6 +942,124 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                 self.assertIn("neighbor", out.getvalue())
                 self.assertIn("damaged", out.getvalue())
                 self.assertEqual((damaged / "run.json").read_bytes(), before)
+
+    def test_partial_worker_identity_is_left_alone_by_status_without_proving_work(self):
+        self.stack.enter_context(patch("time.time", return_value=float(NOW)))
+        birth = {"boot": "a", "ticks": 19, "started_at": NOW - 60}
+        self.ended("good-run", merged=True, finished_at=NOW - 60, tree_stopped=[None, None])
+        broken = self.ended("broken", merged=True, pid=4567, started_at=NOW - 90, finished_at=NOW - 30,
+                            process_identity="unavailable", tree_stopped=[4567, "unavailable"])
+        partial_end = self.ended("ended-partial", merged=True, pid=4567, started_at=NOW - 90,
+                                 finished_at=NOW - 30, process_identity={"boot": "a"})
+        acme = config.RUNS / "acme"
+        acme.mkdir()
+        job = config.JOBS / "job-acme"
+        job.mkdir(parents=True)
+        (job / "job.json").write_text(json.dumps({
+            "job_id": job.name, "seat": None, "started_at": NOW - 60, "finished_at": None,
+            "pid": 99999999, "process_identity": None,
+            "tasks": [{"name": "a.md", "state": "running", "run_id": acme.name}]}))
+        before_broken = (broken / "run.json").read_bytes()
+        before_partial_end = (partial_end / "run.json").read_bytes()
+        partials = [
+            ("missing-ticks", {"boot": "a", "started_at": NOW - 60}),
+            ("missing-boot", {"ticks": 19, "started_at": NOW - 60}),
+            ("empty-dict", {}),
+            ("bad-ticks", {"boot": "a", "ticks": "19"}),
+            ("blank-boot", {"boot": " ", "ticks": 19}),
+        ]
+        with patch.object(host, "alive", side_effect=lambda p: p == 4567), \
+                patch.object(host, "process_identity", return_value=birth), \
+                patch.object(host, "boot_id", return_value="a"), \
+                patch.object(turns, "stop_run_tree") as stop:
+            for label, saved in partials:
+                record.save_state(acme, {"run_id": acme.name, "title": "acme", "state": "running",
+                                         "pid": 4567, "started_at": NOW - 60, "step": "executor",
+                                         "step_at": NOW - 30, "process_identity": saved,
+                                         "worktree": str(self.root)})
+                before_acme = (acme / "run.json").read_bytes()
+                for args in ([], ["--plain"], ["--why"], ["--history"], ["--json"],
+                             ["--history", "--json"], [acme.name], [job.name]):
+                    with self.subTest(case=label, args=args), redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(status.cmd_status(args), 0)
+                        text = out.getvalue()
+                        if "--json" in args:
+                            by_id = {row["run_id"]: row for row in json.loads(text)}
+                            self.assertEqual(by_id["acme"]["state"], "running")
+                            self.assertIn("good-run", by_id)
+                        elif args == [job.name]:
+                            self.assertIn("a.md running acme", text)
+                        elif args != [acme.name]:
+                            self.assertIn("good-run", text)
+                    self.assertEqual((acme / "run.json").read_bytes(), before_acme)
+                    self.assertEqual((broken / "run.json").read_bytes(), before_broken)
+                    self.assertEqual((partial_end / "run.json").read_bytes(), before_partial_end)
+                    stop.assert_not_called()
+                current = record.read_state(acme)
+                self.assertEqual(menu.task_projection(current, now=NOW, run_dir=acme)[1], "waiting")
+                if label in ("missing-ticks", "missing-boot"):
+                    self.assertFalse(record.process_active(current))
+            # Direct handback.reap (non-status callers) keeps its existing semantics.
+            record.save_state(acme, {"run_id": acme.name, "state": "running", "pid": 4567,
+                                     "started_at": NOW - 60, "process_identity": {"boot": "a"},
+                                     "worktree": str(self.root)})
+            self.assertEqual(handback.reap(acme, {})["state"], "interrupted")
+            self.assertTrue(stop.called)
+
+    def test_status_reap_observes_disproved_reuse_exit_zombie_legacy_and_locked_updates(self):
+        self.stack.enter_context(patch("time.time", return_value=float(NOW)))
+        birth = {"boot": "a", "ticks": 19, "started_at": NOW - 60}
+        zombie = host.ProcStat("Z", 1, 19, 1)
+        cases = [
+            ("partial-wrong-boot", 4567, {"boot": "old", "started_at": NOW - 60}, NOW - 60),
+            ("partial-wrong-ticks", 4567, {"ticks": 20, "started_at": NOW - 60}, NOW - 60),
+            ("complete-wrong-ticks", 4567, {"boot": "a", "ticks": 20}, NOW - 60),
+            ("complete-wrong-boot", 4567, {"boot": "old", "ticks": 19}, NOW - 60),
+            ("exited-partial", 4568, {"boot": "a"}, NOW - 60),
+            ("zombie-partial", 4569, {"boot": "a"}, NOW - 60),
+            ("legacy-reused", 4567, None, NOW - 300),
+        ]
+        with patch.object(host, "alive", side_effect=lambda p: p in (4567, 4569)), \
+                patch.object(host, "process_identity",
+                             side_effect=lambda p: birth if p == 4567 else None), \
+                patch.object(host, "proc_stat",
+                             side_effect=lambda p: zombie if p == 4569 else None), \
+                patch.object(host, "boot_id", return_value="a"), \
+                patch.object(turns, "stop_run_tree") as stop:
+            for name, pid, ident, started in cases:
+                with self.subTest(case=name):
+                    d = config.RUNS / name
+                    d.mkdir()
+                    record.save_state(d, {"run_id": name, "state": "running", "pid": pid,
+                                          "started_at": started, "process_identity": ident,
+                                          "worktree": str(self.root)})
+                    stop.reset_mock()
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(status.cmd_status(["--json"]), 0)
+                    self.assertEqual(record.read_state(d)["state"], "interrupted")
+                    self.assertTrue(stop.called)
+            # A changed receipt read under the recovery lock wins over the listing snapshot.
+            locked = config.RUNS / "locked-update"
+            locked.mkdir()
+            record.save_state(locked, {"run_id": locked.name, "title": "updated", "state": "running",
+                                       "pid": 4567, "started_at": NOW - 60,
+                                       "process_identity": {"boot": "a"}, "worktree": str(self.root)})
+            stale = {"run_id": locked.name, "title": "stale", "state": "running",
+                     "pid": 4567, "started_at": NOW - 60, "process_identity": {"boot": "a"}}
+            stop.reset_mock()
+            with patch.object(record, "read_state", wraps=record.read_state) as reads:
+                shown = status._reap(locked, stale)
+            self.assertEqual((shown["title"], shown["state"]), ("updated", "running"))
+            self.assertEqual(reads.call_count, 2)  # Only handback.reap's own reads, none after.
+            stop.assert_not_called()
+            # Changing on disk to a disproved identity under the lock still reaps despite a partial snapshot.
+            record.save_state(locked, {"run_id": locked.name, "title": "reused", "state": "running",
+                                       "pid": 4567, "started_at": NOW - 60,
+                                       "process_identity": {"boot": "old", "ticks": 19},
+                                       "worktree": str(self.root)})
+            shown = status._reap(locked, stale)
+            self.assertEqual(shown["state"], "interrupted")
+            self.assertTrue(stop.called)
 
     def test_bad_finish_keeps_the_other_runs_in_status_and_history(self):
         self.stack.enter_context(patch("time.time", return_value=float(NOW)))

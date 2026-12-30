@@ -517,10 +517,10 @@ class Parked(unittest.TestCase):
         directory = self.receipt("acme", error_retry_at=self.now + 300, error="transport failed")
         reap = handback.reap
 
-        def tick_then_reap(run_dir, state):
+        def tick_then_reap(run_dir, state, **_kw):
             with record.record(run_dir) as current:
                 transitions.drop_error_retry(current)
-            return reap(run_dir, state)
+            return reap(run_dir, state, **_kw)
 
         with patch.object(handback, "reap", tick_then_reap), redirect_stdout(io.StringIO()) as out:
             self.assertEqual(status.cmd_status([directory.name]), 0)
