@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -215,6 +216,97 @@ class Loop(Sandbox):
             with patch.object(handback, "_systemctl_fields",
                               return_value=("success", f"/{CGROUP}", policy)):
                 self.assertEqual(handback.memory_cap_reason(state), reason, policy)
+
+    def test_free_pages_before_a_model_turn(self):
+        cfg = {"models": {"w": {"harness": "claude", "model": "m", "effort": "e",
+                                "provider": "p"}},
+               "providers": {"p": {}}}
+        size_t, c_int = object(), object()
+
+        def allocator(events, outcome=1):
+            def load(name):
+                if isinstance(outcome, tuple) and outcome[0] == "load":
+                    raise outcome[1]
+                if outcome == "missing":
+                    return SimpleNamespace()
+
+                class Trim:
+                    argtypes = None
+                    restype = None
+
+                    def __call__(self, pad):
+                        events.append(("trim", name, self.argtypes, self.restype,
+                                       type(pad), pad))
+                        if isinstance(outcome, BaseException):
+                            raise outcome
+                        return outcome
+
+                return SimpleNamespace(malloc_trim=Trim())
+
+            return SimpleNamespace(CDLL=load, c_size_t=size_t, c_int=c_int)
+
+        with self.subTest("once before the first worker and not on retries"):
+            events = []
+            out = self.run_dir / "round-1" / "executor"
+
+            def turn(_cfg, _model, _body, _ws, target, _role, session, **_kw):
+                events.append(("worker", session))
+                target.mkdir(parents=True, exist_ok=True)
+                return ((1, "", None, False) if session
+                        else (0, "## Summary\nall done", "fresh-sid", False))
+
+            with patch.dict(sys.modules, {"ctypes": allocator(events, 1)}), \
+                    patch.object(worker, "call", side_effect=turn):
+                got = turns.call_retrying(cfg, "w", "do the thing", self.root, out,
+                                          "executor", "lost-sid", self.lines.append)
+            self.assertEqual(got, (0, "## Summary\nall done", "fresh-sid", False))
+            self.assertEqual(events, [
+                ("trim", None, (size_t,), c_int, int, 0),
+                ("worker", "lost-sid"),
+                ("worker", None),
+            ])
+
+        for label, fake_ctypes, expected_trims in (
+                ("no pages returned", 0, 1),
+                ("missing malloc_trim symbol", "missing", 0),
+                ("ctypes import fails", None, 0),
+                ("CDLL(None) fails with OSError", ("load", OSError("no libc")), 0),
+                ("CDLL(None) fails with TypeError", ("load", TypeError("unsupported")), 0),
+                ("malloc_trim call raises", OSError("trim failed"), 1)):
+            with self.subTest(label):
+                events = []
+                out = self.run_dir / "round-2" / "executor"
+
+                def turn(*_args, **_kw):
+                    events.append(("worker",))
+                    return 0, "## Summary\nall done", "sid", False
+
+                module = None if fake_ctypes is None else allocator(events, fake_ctypes)
+                with patch.dict(sys.modules, {"ctypes": module}), \
+                        patch.object(worker, "call", side_effect=turn):
+                    got = turns.call_retrying(cfg, "w", "do the thing", self.root, out,
+                                              "executor", None, self.lines.append)
+                self.assertEqual(got, (0, "## Summary\nall done", "sid", False))
+                self.assertEqual([item[0] for item in events],
+                                 ["trim"] * expected_trims + ["worker"])
+
+        with self.subTest("stopped run still raises before trimming or starting a worker"):
+            events = []
+            state = record.read_state(self.run_dir)
+            state["state"] = "stopped"
+            record.save_state(self.run_dir, state)
+            out = self.run_dir / "round-3" / "executor"
+
+            def turn(*_args, **_kw):
+                events.append(("worker",))
+                return 0, "## Summary\nall done", "sid", False
+
+            with patch.dict(sys.modules, {"ctypes": allocator(events, 1)}), \
+                    patch.object(worker, "call", side_effect=turn):
+                with self.assertRaises(record.StopRequested):
+                    turns.call_retrying(cfg, "w", "do the thing", self.root, out,
+                                        "executor", None, self.lines.append)
+            self.assertEqual(events, [])
 
 
 if __name__ == "__main__":

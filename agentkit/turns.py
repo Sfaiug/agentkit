@@ -1126,6 +1126,24 @@ def note_turn_meters(cfg, name, out_dir, account):
         pass
 
 
+def _trim_free_heap():
+    """Offer already free heap pages back to the system allocator when GNU malloc_trim exists.
+
+    A worker turn may run for minutes while this controller waits; trimming once before the
+    first worker releases pages left by setup or test selection without forcing Python GC or
+    configuring child allocators.  Best effort: an unavailable interface or failed call never
+    affects the turn, and ctypes stays out of ordinary command startup.
+    """
+    try:
+        import ctypes
+        trim = ctypes.CDLL(None).malloc_trim
+        trim.argtypes = (ctypes.c_size_t,)
+        trim.restype = ctypes.c_int
+        trim(0)
+    except Exception:
+        pass
+
+
 def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit=None,
                   fresh_body=None, resume_note=None, handover=None, previous=None, findings=None,
                   base=None, checks=None, where=lambda _checkout: "", carry_records=False,
@@ -1232,6 +1250,8 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         """
         nonlocal account, span, last_dir, last_sid
         run_record.stop_check(run_dir)
+        if not calls:
+            _trim_free_heap()
         account = usage.account(cfg, entry["provider"], model=name)[0]
         began = time.time()
         named = env if account is None else {**env, **config.account_env(account)}
