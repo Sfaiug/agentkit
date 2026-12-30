@@ -22,6 +22,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.akseat import plan_line
 from fixtures.hand_in import submitting
 from fixtures.landing import landing
+from fixtures.sandbox import SHM
 from agentkit import (box, config, deliver, gate, gc, gitcall, hand_in, handback, host, orch, plan,
                       run, status, turns, watch, worker)
 from agentkit import record
@@ -41,7 +42,7 @@ def end_runs_going():
 
 class OwnPr(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-own-pr-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-own-pr-", dir=SHM)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
