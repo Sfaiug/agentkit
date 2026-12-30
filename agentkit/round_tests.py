@@ -311,20 +311,25 @@ def _solo_matches(wt, past, times, selected, labels, git_paths, waiting_on, revi
     if not protected(leader):
         return None
 
+    def eligible(other):
+        return (_whole_file(other) and other not in git_paths
+                and _regular(wt, other) and protected(other))
+
     def runner_up():
+        runner_up.omitted = None
         if len(ranked) < 2:
             return None
         next_count, other, next_runs = ranked[1]
         third = ranked[2][0] if len(ranked) > 2 else 0
         if next_count < 2 or next_count < 2 * third or shared_paths(next_runs):
             return None
-        combined = Fraction(str(times[leader])) + Fraction(str(times[other]))
-        if combined > budget * len(runs.keys() | next_runs.keys()) / len(all_runs):
+        allowance = budget * len(runs.keys() | next_runs.keys()) / len(all_runs)
+        if Fraction(str(times[leader])) + Fraction(str(times[other])) > allowance:
+            runner_up.omitted = lambda: (other, allowance) if eligible(other) else None
             return None
-        if not _whole_file(other) or other in git_paths or not _regular(wt, other) or not protected(other):
-            return None
-        return [other]
+        return [other] if eligible(other) else None
 
+    runner_up.omitted = None
     return leader, runner_up
 
 
@@ -403,6 +408,7 @@ def _publish(context, at, repository_id, line, proposals, observe, shadow):
             return
         panels = {field: found for field, found in observe().items() if found}
         arguments = panels.pop("argument_matches", None)
+        timed_second = panels.pop("timed_second_matches", None)
         body = encode(payload | panels, compact=False)
         if not body and "solo_matches" in panels:
             added = not seen.isdisjoint(panels["solo_matches"])
@@ -429,7 +435,8 @@ def _publish(context, at, repository_id, line, proposals, observe, shadow):
             panels, body = {}, roster
         # Append trials in priority order, keeping only those that fit.
         omissions = _observed(shadow, items) if shadow else None
-        for key, value in (("shadow_omissions", omissions), ("argument_matches", arguments)):
+        for key, value in (("shadow_omissions", omissions), ("argument_matches", arguments),
+                           ("timed_second_matches", timed_second)):
             if value is not None and (compact := _observed(encode, payload | panels | {key: value})):
                 panels[key], body = value, compact
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -832,7 +839,7 @@ def chosen(lp):
                              None if changed is None else moved | origins.keys() | changed,
                              lp.state.get("waiting_on"), reviewed_edits)
 
-        second = None
+        second = omitted = None
         if sharded:
             if choice := _observed(additional):
                 add(*choice)
@@ -840,8 +847,26 @@ def chosen(lp):
             elif matches := solo():
                 # All panels describe the omissions before these additions.
                 add(matches[0], "solo_failure")
-                if second := _observed(matches[1]):
-                    add(second[0], "second_failure")
+                try:
+                    second = matches[1]()
+                except (gitcall.Stopped, record.StopRequested):
+                    raise
+                except Exception:
+                    pass
+                else:
+                    if second:
+                        add(second[0], "second_failure")
+                    elif callable(check := getattr(matches[1], "omitted", None)):
+                        omitted = matches[0], check
+
+        def timed_second_matches():
+            if not omitted or not (candidate := omitted[1]()):
+                return
+            from . import verification_selection
+            leader, (other, allowance) = omitted[0], candidate
+            return verification_selection.timed_second(
+                lp.wt, repo, repository_id, line, since, at, context[1], lp.state.get("change"),
+                trees()[1], leader, other, Fraction(str(times[leader])), allowance)
 
         def argument_matches():
             if deferred:
@@ -867,6 +892,7 @@ def chosen(lp):
                 "module_matches": _observed(modules),
                 "solo_matches": [found[0]] if found else None,
                 "second_matches": second,
+                "timed_second_matches": _observed(timed_second_matches),
                 "argument_matches": _observed(argument_matches)}
 
         def shadow(items):
