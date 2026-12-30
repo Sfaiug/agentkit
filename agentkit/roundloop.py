@@ -1229,13 +1229,14 @@ def restore_review_checkout(lp, stage):
 
     A run killed after its own rebase resumes on the commit it made (`pinned_head`)."""
     head = pinned_head(lp.state)
-    if gitcall.git(lp.wt, "rev-parse", "HEAD") != head:
+    env = gitcall.reset_env(lp.wt)
+    if gitcall.git(lp.wt, "rev-parse", "HEAD", env=env) != head:
         raise config.Error(f"review checkout HEAD changed during {stage}; cannot review the pinned PR head")
-    rc, why = gitcall.git_out(lp.wt, "diff", "--quiet", head)
+    rc, why = gitcall.git_out(lp.wt, "diff", "--quiet", head, env=env)
     if rc == 1:
         path = lp.run_dir / f"{stage}-changes.patch"
-        path.write_text(gitcall.git(lp.wt, "diff", "--binary", head))
-        gitcall.git(lp.wt, "restore", f"--source={head}", "--staged", "--worktree", "--", ".")
+        path.write_text(gitcall.git(lp.wt, "diff", "--binary", head, env=env))
+        gitcall.git(lp.wt, "restore", f"--source={head}", "--staged", "--worktree", "--", ".", env=env)
         lp.log(f"WARN {stage} changed tracked files; saved {path} and restored the PR head")
     elif rc != 0:
         raise config.Error(f"cannot inspect the review checkout after {stage}: {why}")
