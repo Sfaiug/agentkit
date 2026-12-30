@@ -1065,6 +1065,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
         self.assertIn("waiting for health <1m", text)
 
     def test_status_why_json_and_precedence_preserve_existing_contracts(self):
+        config.save_session(self.cfg, SEAT, "opus", ["astra"])
         pr = "https://github.com/acme/widget/pull/12"
         owner = record.process_owner()
         run_dir = config.RUNS / "20261229-0900-review-pr-widget-12"

@@ -285,9 +285,10 @@ class SeatBar(Sandbox):
         sentence = dict(named, slot_wait_reason=steady)
         del sentence["slot_wait_kind"]
         with self.no_census():
-            for queue in ([], ["peer"]):
-                with patch("time.time", return_value=NOW - 400):
-                    gate._save_queue(0, queue)
+            for queue in (None, [], ["peer"]):
+                if queue is not None:
+                    with patch("time.time", return_value=NOW - 400):
+                        gate._save_queue(0, queue)
                 self.assertSlot(state, "waiting for memory", memory)
                 self.assertSlot(named, "waiting for memory", memory)
                 self.assertSlot(sentence, "waiting for steady readings", steady)
