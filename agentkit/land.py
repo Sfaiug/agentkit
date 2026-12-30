@@ -1514,13 +1514,13 @@ def _scratch_env(wt):
 
 def _absent_sparse(wt, env):
     """Skip-worktree paths intentionally absent on entry, including in populated submodules."""
-    # check-rules can still read leftover patterns after sparse checkout is disabled.
-    sparse = gitcall.git_out(wt, "config", "--bool", "--get", "core.sparseCheckout", env=env) == (0, "true")
-    if not sparse and not Path(wt, ".gitmodules").is_file():
-        return frozenset()
     submodules = []
     absent = {path for tag, _, path in gitcall.index_entries(wt, env, submodules)
-              if sparse and tag.upper() == "S" and not os.path.lexists(Path(wt, path))}
+              if tag.upper() == "S" and not os.path.lexists(Path(wt, path))}
+    # check-rules can still read leftover patterns after sparse checkout is disabled.
+    if absent and gitcall.git_out(wt, "config", "--bool", "--get", "core.sparseCheckout",
+                                  env=env) != (0, "true"):
+        absent.clear()
     if absent:
         included = gitcall.git(wt, "sparse-checkout", "check-rules", "-z", env=env,
                                data=os.fsencode("\0".join(absent) + "\0"), decode=gitcall.probe_decode)
@@ -1536,15 +1536,15 @@ def _clean_checkout(wt, env=None, excused=(), prefix=""):
     and newly missing skip-worktree paths; only `excused` paths may stay absent."""
     diff = ("-c", "core.ignoreStat=false", "-c", "core.fsmonitor=false",
             "diff", "--no-ext-diff", "--quiet", "--ignore-submodules=none")
-    if (gitcall.git_out(wt, *diff, "HEAD", "--", env=env)[0]
-            or gitcall.git_out(wt, *diff, "--cached", "HEAD", "--", env=env)[0]):
-        return False
+
     def wanted(path):
         return prefix + path not in excused or os.path.lexists(Path(wt, path))
 
     try:
         submodules = []
-        if gitcall.hidden_edits(wt, env or {}, wanted, submodules=submodules):
+        if (gitcall.hidden_edits(wt, env or {}, wanted, submodules=submodules)
+                or gitcall.git_out(wt, *diff, "HEAD", "--", env=env)[0]
+                or gitcall.git_out(wt, *diff, "--cached", "HEAD", "--", env=env)[0]):
             return False
         # Git's --ignore-submodules=none only overrides ignore settings one level down.
         for path in submodules:
@@ -1554,7 +1554,7 @@ def _clean_checkout(wt, env=None, excused=(), prefix=""):
         return True
     except gitcall.Stopped:
         raise
-    except config.Error:
+    except (config.Error, OSError):
         return False
 
 

@@ -489,6 +489,7 @@ class RedOnTheTip(unittest.TestCase):
         init = "git -c protocol.file.allow=always submodule update --init -q"
         move = init + " && git -C lib checkout -q HEAD^"
         rejected(move)
+        rejected(move + " && rm lib/.git")
         rejected(move + " && git add lib && git -C lib checkout -q -")
         wt = rejected(init + " --recursive && git -C lib/vendor checkout -q HEAD^")
         vendor = wt / "lib/vendor"
@@ -498,6 +499,31 @@ class RedOnTheTip(unittest.TestCase):
         run.git(vendor, "sparse-checkout", "set", "--no-cone", "/base.txt")
         self.assertFalse(land._clean_checkout(wt, env))
         self.assertTrue(land._clean_checkout(wt, env, land._absent_sparse(wt, env)))
+
+    def test_a_sparse_gitlink_without_gitmodules_must_be_inside_the_checkout(self):
+        (self.repo / "docs").mkdir()
+        self.advance(**{"docs/help": "example\n"})
+        pin = run.git(self.repo, "rev-parse", "HEAD")
+        run.git(self.repo, "update-index", "--add", "--cacheinfo", "160000", pin, "deps/lib")
+        run.git(self.repo, "commit", "-qm", "build-managed dependency")
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        wt, error = land._scratch(self.repo, self.base, self.stack)
+        self.assertFalse(error)
+        env = gitcall.reset_env(wt)
+        self.assertTrue(land._clean_checkout(wt, env))    # empty, uninitialized
+        run.git(wt, "clone", "--sparse", "-q", str(self.remote), "deps/lib")
+        excused = land._absent_sparse(wt, env)
+        self.assertEqual(excused, {"deps/lib/docs/help"})
+        self.assertTrue(land._clean_checkout(wt, env, excused))
+
+        for path in (wt / "deps/lib", wt / "deps"):
+            sibling = path.rename(self.root / path.name)
+            path.symlink_to(sibling)
+            with patch.object(land, "_scratch_env", side_effect=AssertionError("followed link")):
+                self.assertRaises(config.Error, land._absent_sparse, wt, env)
+                self.assertFalse(land._clean_checkout(wt, env, excused))
+            path.unlink()
+            sibling.rename(path)
 
     def test_a_branch_the_members_check_checked_out_keeps_its_commit(self):
         run.git(self.repo, "branch", "kept")

@@ -598,6 +598,7 @@ class WaitHistory(unittest.TestCase):
         for module, name, options in (
                 (config, "max_gates", {"return_value": 1}),
                 (gitcall, "commit_identity", {"return_value": {"head_sha": "a", "tree_sha": "b"}}),
+                (land, "_absent_sparse", {"return_value": ()}),
                 (land, "_clean_checkout", {"return_value": True}),
                 (gate, "run_done_when", {"return_value": (True, "passed")}),
                 (land, "start_line", {"return_value": False})):
@@ -641,6 +642,7 @@ class WaitHistory(unittest.TestCase):
         for module, name, options in (
                 (config, "max_gates", {"return_value": 1}),
                 (gitcall, "commit_identity", {"return_value": {"head_sha": "a", "tree_sha": "b"}}),
+                (land, "_absent_sparse", {"return_value": ()}),
                 (land, "_clean_checkout", {"return_value": True}),
                 (gate, "run_done_when", {"return_value": (True, "passed")}),
                 (land, "start_line", {"return_value": False})):

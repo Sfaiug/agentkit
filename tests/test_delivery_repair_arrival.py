@@ -155,7 +155,8 @@ class RepairArrivalRules(Sandbox):
                 pieces[SUITE], _ = {"1/2": 1, "2/2": 0}, (flaky.append("t/target.sh::case_1"), exits.extend([RED, [0]]))
                 return False, "FAIL t/target.sh"
             with (patch.object(gitcall, "commit_identity", return_value={"head_sha": "a" * 40, "tree_sha": "b" * 40}), patch.object(land, "_flaked"),
-                  patch.object(gate, "gate_turn"), patch.object(gate, "run_done_when", side_effect=fake_dw), patch.object(land, "_clean_checkout", side_effect=[True, not moved])):
+                  patch.object(gate, "gate_turn"), patch.object(gate, "run_done_when", side_effect=fake_dw),
+                  patch.object(land, "_absent_sparse", return_value=()), patch.object(land, "_clean_checkout", side_effect=[True, not moved])):
                 return land._check_tree(self.root, {"repo": str(self.root), "target": "main", "waiting_on": {"line": ".merge-acme.lock", "joined": 1}}, self.root, "b" * 40, [SUITE], lambda _: None, SUITE)
         self.assertEqual((check_tree(False).get("hint"), check_tree(True).get("hint")), ("t/target.sh", None))
 
@@ -171,7 +172,8 @@ class RepairArrivalRules(Sandbox):
             for name in ("ahead", "own", "shares"):
                 (config.RUNS / name / "run.json").write_text(json.dumps({"run_id": name, "state": "stopped" if name == stopped else "waiting", **landed}))
             with (patch.object(gitcall, "commit_identity", return_value={"head_sha": "a" * 40, "tree_sha": "b" * 40}), patch.object(land, "_flaked"),
-                  patch.object(gate, "gate_turn"), patch.object(gate, "run_done_when", side_effect=checks), patch.object(land, "_clean_checkout", return_value=True)):
+                  patch.object(gate, "gate_turn"), patch.object(gate, "run_done_when", side_effect=checks),
+                  patch.object(land, "_absent_sparse", return_value=()), patch.object(land, "_clean_checkout", return_value=True)):
                 return land._check_tree(own, state, self.root, "b" * 40, [SUITE], lambda _: None, SUITE, batch=(["ahead", "own", "shares"], 3))
         self.assertEqual([answer(name) for name in ("ahead", "own")], [None, None])
         self.assertTrue(all("fix" in answer(name) for name in ("shares", None)))

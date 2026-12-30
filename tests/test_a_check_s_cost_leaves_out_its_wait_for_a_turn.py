@@ -43,6 +43,7 @@ class ACheckSCostLeavesOutItsWaitForATurn(unittest.TestCase):
                     (config, "HOME", root / ".agentkit"),
                     (land, "time", SimpleNamespace(monotonic=lambda: now[0])),
                     (gitcall, "commit_identity", lambda _, **_kw: {"head_sha": "c0", "tree_sha": "t0"}),
+                    (land, "_absent_sparse", lambda *_args: ()),
                     (land, "_clean_checkout", lambda *_args: True),
                     (land, "_flaked", lambda *_args: None),
                     (gate, "gate_turn", turn), (gate, "run_done_when", check),
