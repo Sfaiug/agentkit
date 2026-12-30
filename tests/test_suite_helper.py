@@ -2142,6 +2142,103 @@ class HelperMac(unittest.TestCase):
             worker.limited(cmd, 15, output=log, on_child=cb, on_spawn=lambda: order.append("spawn"), **kw)
             self.assertEqual((order, log.getvalue()), (want, want_log))
 
+    def test_worker_limited_ctrl_c_on_either_side_of_fork(self):
+        fork = subprocess._fork_exec
+        cmd, argv = self._piece(), ["true"]
+
+        def interrupt(*args):
+            if before:
+                signal.raise_signal(signal.SIGINT)
+            pid = fork(*args)
+            started.append(pid)
+            if not before:
+                signal.raise_signal(signal.SIGINT)   # Popen doesn't have the PID yet
+            return pid
+
+        # Leave exactly enough descriptors for the launch pipes, including
+        # the ordinary fallback when the observed helper needs too many.
+        for target, free in ((cmd, 6), (cmd, 4), (argv, 4)):
+            for before in (True, False):
+                started = []
+                with descriptors(free), patch.object(cmd, "observed", return_value=(argv, b"notice")), \
+                        patch.object(subprocess, "_fork_exec", interrupt), self.assertRaises(KeyboardInterrupt):
+                    worker.limited(target, 10, output=io.BytesIO(), stderr=subprocess.STDOUT,
+                                   on_child=lambda _: None)
+                for pid in started:
+                    with self.assertRaises(ChildProcessError):
+                        os.waitpid(pid, 0)
+                self.assertEqual(len(started), 0 if before else 1)
+
+    def test_worker_limited_adopting_another_threads_child_does_not_defer_ctrl_c(self):
+        resumed = []
+        with ThreadPoolExecutor(1) as pool:
+            sibling = pool.submit(subprocess.Popen, ["true"]).result()
+            self.addCleanup(sibling.wait)
+
+            def interrupt(event, *args):
+                if event == "subprocess.Popen":
+                    pool.shutdown()
+                    signal.raise_signal(signal.SIGINT)
+                    resumed.append(event)
+
+            with patch.object(sys, "audit", interrupt), self.assertRaises(KeyboardInterrupt):
+                worker.limited(["true"], 10)
+        self.assertFalse(resumed)
+
+    def test_worker_limited_reaps_a_child_interrupted_inside_popen(self):
+        read = os.read
+        handler = signal.getsignal(signal.SIGINT)
+        profile = sys.getprofile()
+        cmd, sleep = self._piece(), ["sleep", "30"]
+
+        class Interrupt(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                def interrupt(fd, size):
+                    data = read(fd, size)
+                    if not data and self.pid:   # EOF on the exec-status pipe
+                        children.append(self)
+                        profiles.append(sys.getprofile())
+                        signal.raise_signal(signal.SIGINT)
+                    return data
+
+                with patch.object(os, "read", interrupt):
+                    super().__init__(*args, **kwargs)
+
+        def launch(*_):
+            worker.limited(target, 10, cwd=self.fake if tracing else None, output=io.BytesIO(),
+                           stderr=subprocess.STDOUT, on_child=lambda _: None,
+                           on_spawn=lambda: self.fail("spawn announced"))
+
+        # A check at a debugger prompt runs inside a trace callback, where
+        # CPython suppresses nested profiling events.
+        for target, tracing in ((cmd, False), (sleep, False), (cmd, True), (sleep, True)):
+            children, profiles = [], []
+            try:
+                with patch.object(subprocess, "Popen", Interrupt), \
+                        patch.object(cmd, "observed", return_value=(sleep, b"notice")), \
+                        self.assertRaises(KeyboardInterrupt):
+                    if tracing:
+                        previous = sys.gettrace()
+                        try:
+                            sys.settrace(launch)
+                            (lambda: None)()
+                        finally:
+                            sys.settrace(previous)
+                    else:
+                        launch()
+                child, = children
+                self.assertIsNotNone(child.returncode)
+                self.assertTrue(child.stdout.closed)
+                if child.stderr is not None:
+                    self.assertTrue(child.stderr.closed)
+                self.assertIs(signal.getsignal(signal.SIGINT), handler)
+                self.assertEqual(profiles, [profile])
+                self.assertIs(sys.getprofile(), profile)
+            finally:
+                for child in children:
+                    child.kill()
+                    child.wait()
+
     def test_worker_limited_fallback_stops_failed_transport_and_no_retry(self):
         cmd = self._piece()
         _, notice = cmd.observed()
