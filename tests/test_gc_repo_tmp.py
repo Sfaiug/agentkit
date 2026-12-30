@@ -611,6 +611,191 @@ class GcRepoTmp(Sandbox):
         self.assertEqual(gc.gc(lambda _: None), [str(old)])
         self.assertFalse(old.exists())
 
+    def test_replaced_top_level_entries_stay_while_idle_siblings_go(self):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        first = self.entry(base, "a")
+        idle_dir = self.entry(base, "b")
+        first_file = base / "c"
+        first_file.write_text("original\n")
+        self.touch(first_file)
+        idle_file = base / "d"
+        idle_file.write_text("idle\n")
+        self.touch(idle_file)
+        other_dir = self.entry(self.var_tmp, "unrelated-dir")
+        (other_dir / "inner").write_text("incoming-dir\n")
+        self.touch(other_dir / "inner")
+        self.touch(other_dir)
+        other_file = self.var_tmp / "unrelated-file"
+        other_file.write_text("incoming-file\n")
+        self.touch(other_file)
+        self.now += 3 * DAY
+
+        scan = gc.tmp_tree_newest
+        swapped_dir = []
+        swapped_file = []
+
+        def swap(path, **kw):
+            if path == idle_dir and not swapped_dir:
+                swapped_dir.append(first.rename(self.var_tmp / "archive-dir"))
+                other_dir.rename(first)
+            result = scan(path, **kw)
+            if path == first_file and not swapped_file:
+                swapped_file.append(first_file.rename(self.var_tmp / "archive-file"))
+                other_file.rename(first_file)
+            return result
+
+        with patch.object(gc, "tmp_tree_newest", swap), \
+                patch.object(gc, "tmp_listdir", wraps=gc.tmp_listdir) as listed, \
+                patch.object(gc, "pack_repositories"):
+            removed = gc.gc(lambda _: None, automatic=True)
+        self.assertEqual(set(removed), {str(idle_dir), str(idle_file)})
+        self.assertEqual((first / "inner").read_text(), "incoming-dir\n")
+        self.assertEqual((self.var_tmp / "archive-dir" / "inner").read_text(), "temp\n")
+        self.assertEqual(first_file.read_text(), "incoming-file\n")
+        self.assertEqual((self.var_tmp / "archive-file").read_text(), "original\n")
+        self.assertFalse(idle_dir.exists() or idle_file.exists())
+        # The replacement directory was rejected by fingerprint before walking it.
+        self.assertEqual(sum(call.args == (first,) for call in listed.call_args_list), 1)
+
+    def test_replaced_nested_claude_session_and_scratch_root_stay_while_siblings_go(self):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        proj = base / f"claude-{os.getuid()}" / "acme"
+        proj.mkdir(parents=True)
+        after_scan = self.entry(proj, "ended-a")
+        before_sibling = self.entry(proj, "ended-b")
+        idle = self.entry(proj, "ended-c")
+        live = self.entry(proj, "live")
+        self.process(opened=[live / "inner"])
+        other_a = self.entry(self.var_tmp, "other-a")
+        other_b = self.entry(self.var_tmp, "other-b")
+        (other_a / "inner").write_text("replacement-a\n")
+        (other_b / "inner").write_text("replacement-b\n")
+        self.touch(other_a / "inner")
+        self.touch(other_a)
+        self.touch(other_b / "inner")
+        self.touch(other_b)
+        self.now += 3 * DAY
+
+        scan = gc.tmp_tree_newest
+        moved_a, moved_b = [], []
+
+        def swap_session(path, **kw):
+            if path == idle and not moved_b:
+                moved_b.append(before_sibling.rename(self.var_tmp / "archive-b"))
+                other_b.rename(before_sibling)
+            result = scan(path, **kw)
+            if path == after_scan and not moved_a:
+                moved_a.append(after_scan.rename(self.var_tmp / "archive-a"))
+                other_a.rename(after_scan)
+            return result
+
+        with patch.object(gc, "tmp_tree_newest", swap_session), \
+                patch.object(gc, "pack_repositories"):
+            removed = gc.gc(lambda _: None, automatic=True)
+        self.assertEqual(removed, [str(idle)])
+        self.assertFalse(idle.exists())
+        self.assertTrue((live / "inner").is_file())
+        self.assertEqual((after_scan / "inner").read_text(), "replacement-a\n")
+        self.assertEqual((before_sibling / "inner").read_text(), "replacement-b\n")
+        self.assertEqual((self.var_tmp / "archive-a" / "inner").read_text(), "temp\n")
+        self.assertEqual((self.var_tmp / "archive-b" / "inner").read_text(), "temp\n")
+
+        # Whole claude-<uid> tree replaced after its age scan is neither listed nor removed.
+        (config.ENV / "acme.env").unlink()
+        base2 = self.var_tmp / "ak-beta"
+        base2.mkdir()
+        self.repo("beta", base2)
+        scratch = self.entry(base2, f"claude-{os.getuid()}")
+        idle_top = self.entry(base2, "z")
+        other_scratch = self.entry(self.var_tmp, "other-scratch")
+        (other_scratch / "inner").write_text("replacement-root\n")
+        self.touch(other_scratch / "inner")
+        self.touch(other_scratch)
+        self.now += 3 * DAY
+        moved_root = []
+
+        def swap_root(path, **kw):
+            result = scan(path, **kw)
+            if path == scratch and not moved_root:
+                moved_root.append(scratch.rename(self.var_tmp / "archive-root"))
+                other_scratch.rename(scratch)
+            return result
+
+        with patch.object(gc, "tmp_tree_newest", swap_root), \
+                patch.object(gc, "tmp_listdir", wraps=gc.tmp_listdir) as listed, \
+                patch.object(gc, "pack_repositories"):
+            removed = gc.gc(lambda _: None, automatic=True)
+        self.assertEqual(removed, [str(idle_top)])
+        self.assertFalse(idle_top.exists())
+        self.assertEqual((scratch / "inner").read_text(), "replacement-root\n")
+        self.assertEqual((self.var_tmp / "archive-root" / "inner").read_text(), "temp\n")
+        # Planned listing (live check + age walk) ran twice; removal skipped listing replacement.
+        self.assertEqual(sum(call.args == (scratch,) for call in listed.call_args_list), 2)
+
+    def test_recreated_directory_with_restored_mtime_and_recycled_inode_stays(self):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        first = self.entry(base, "a")
+        target = self.entry(base, "b")
+        old = self.entry(self.var_tmp, "unrelated")
+        self.now += 3 * DAY
+        seen = []
+
+        def report(msg):
+            if "gc: remove tmp-entry" in msg and not seen:
+                previous = target.stat()
+                (target / "inner").rename(self.var_tmp / "saved")
+                target.rmdir()
+                target.mkdir()
+                old.rename(target / "restored")
+                os.utime(target, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+                seen.append(previous)
+
+        with patch.object(gc, "pack_repositories"):
+            removed = gc.gc(report, automatic=True)
+        self.assertEqual(removed, [str(first)])
+        self.assertFalse(first.exists())
+        self.assertTrue((target / "restored" / "inner").is_file())
+        self.assertTrue((self.var_tmp / "saved").is_file())
+
+        # Even if the filesystem recycles the exact inode alongside an identical mtime,
+        # the stat fingerprint still distinguishes the recreated directory.
+        reused = self.entry(base, "reused")
+        reused_old = self.entry(self.var_tmp, "reused-old")
+        self.now += 3 * DAY
+        plan = [self.planned()[str(reused)]]
+        before = reused.lstat()
+        (reused / "inner").unlink()
+        reused.rmdir()
+        reused.mkdir()
+        reused_old.rename(reused / "restored")
+        os.utime(reused, ns=(before.st_atime_ns, before.st_mtime_ns))
+        real_lstat = Path.lstat
+
+        def recycled(path):
+            info = real_lstat(path)
+            if path == reused:
+                fields = list(info)
+                fields[1] = before.st_ino
+                return os.stat_result(fields)
+            return info
+
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                patch.object(Path, "lstat", recycled):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertTrue((reused / "restored" / "inner").is_file())
+
+        # A candidate lacking a recorded identity is refused rather than removed blindly.
+        missing_id = [{k: v for k, v in plan[0].items() if k != "identity"}]
+        with patch.object(gc, "gc_candidates", return_value=iter(missing_id)):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertTrue((reused / "restored" / "inner").is_file())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
