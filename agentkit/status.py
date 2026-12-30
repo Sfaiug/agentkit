@@ -484,7 +484,16 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
                 return None
             word, note = _retry_activity(state, directory.name, now, index)
             return word, terminal.plain(note)
-        if kind == "exhausted":
+        if kind == "pass":
+            # Skip history before asking the bar about a possible live check.
+            if not state.get("merged") or state.get("live_at") or not state.get("health"):
+                return None
+            from . import watch
+            now = time.time() if now is None else now
+            ended = state.get("finished_at")
+            if not run_record.finite_number(ended) or not 0 <= now - ended <= watch.AFTER_MERGE_WINDOW:
+                return None
+        elif kind == "exhausted":
             if transitions.exhausted_wait(state) != "window":
                 return None
         elif kind not in (*run_record.ACTIVE, "waiting_login"):
@@ -509,6 +518,8 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
             if not age and (saved := run_record.text(state, "slot_wait_reason")):
                 return "waiting", terminal.plain(saved)
         if activity is None:
+            if kind == "pass":
+                return None
             return "unknown", "activity unavailable"
         word = "waiting" if activity == "waiting" else "working"
         if activity == "waiting" and reason == "waiting for tests":
@@ -536,7 +547,10 @@ def status_state_word(state, index=None, owed=False, *, activity=None):
         return "needs you"
     if activity is not None:
         return activity[0]
-    if isinstance(state, dict) and (state.get("state") == "running" or transitions.landing_line(state)):
+    kind = state.get("state")
+    if kind in ("pass", "stopped"):
+        return "done"
+    if kind == "running" or transitions.landing_line(state):
         return _activity(None, state, need_note=False)[0]
     word = menu.run_state_word(state)
     return "done" if word == "needs you" and transitions.settled(state, index) else word
@@ -728,7 +742,7 @@ def _recovery_line(state, run_id):
 
 
 def status_details(directory, state, providers=None, cfg=None, index=None, owed="",
-                   *, tolerate_config_error=False, activity=None):
+                   *, tolerate_config_error=False, activity=...):
     """The lines indented under one status row: result, record, workspace,
     and -- where the run waits -- why it stopped and what reopens it.
 
@@ -756,10 +770,9 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
     if stalled:
         lines.append(f"  {stalled}")
     lines.extend(death_lines(state))
-    if activity is None and (state.get("state") in (*run_record.ACTIVE, "waiting_login", "exhausted")
-                             or transitions.landing_line(state)):
+    if activity is ...:
         activity = _activity(directory, state, providers=providers, cfg=cfg)
-    if state.get("state") in run_record.ACTIVE and activity[1]:
+    if activity and state.get("state") in (*run_record.ACTIVE, "pass") and activity[1]:
         lines.append(f"  {activity[1]}")
     resumed = resume_age(state)
     if resumed:
