@@ -2047,7 +2047,11 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
                    "on_timeout": lambda why, _pid: stops.append(why),
                    "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL}
             limit = 3600 * state.get("ceiling_hours", record.CEILING_HOURS)
-            code, killed, named = piece(limit, ended, on_child=on_child, on_wait=on_wait, **how)
+            try:
+                code, killed, named = piece(limit, ended, on_child=on_child, on_wait=on_wait, **how)
+            finally:
+                if on_wait:
+                    publish.finished(None)
             ended["exit"] = None if killed else code
         if stops == ["silence"] and gate.unfinished(tests, log_path, named["failed"]):
             return False

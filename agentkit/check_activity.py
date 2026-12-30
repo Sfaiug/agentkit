@@ -281,16 +281,26 @@ class Placement:
     def __init__(self, publish):
         self.publish, self.waiting = publish, False
 
+    @_optional()
     def __call__(self, waiting):
         if self.publish and self.waiting != waiting:
             self.waiting = waiting
-            (self.publish.blocked if waiting else self.publish.finished)(self)
+            if waiting:
+                self.publish.blocked(self)
+            else:
+                self.publish.finished(self)
 
 
 @_optional()
 def _close(report):
     # One failed cleanup must never replace a stop from another member.
     report.close()
+
+
+def _open(opened, scope):
+    report = ExitStack()
+    opened.callback(_close, report)
+    return report.enter_context(scope)
 
 
 @contextmanager
@@ -303,10 +313,8 @@ def waiting(reason=None):
                 opened, since = ExitStack(), activity.time.time()
                 for directory, kind, attempt in children.members:
                     with _optional():
-                        report = ExitStack()
-                        opened.callback(_close, report)
-                        report.enter_context(activity.scope(directory, kind, attempt=attempt,
-                                                            waiting=since, reason=reason))
+                        _open(opened, activity.scope(directory, kind, attempt=attempt,
+                                                     waiting=since, reason=reason))
         yield
     finally:
         if opened is not None:
@@ -499,11 +507,9 @@ def prepare(members, *, isolating=False, kind="landing", identify=_attempt, admi
                     if not (attempt := identify(state)):
                         continue
                     group.members.append((directory, kind, attempt))
-                    report = ExitStack()
-                    opened.callback(_close, report)
                     progress = activity.progress(directory, kind, clear_on_error=admission,
                                                  attempt=attempt, isolating=isolating)
-                    reports.append(report.enter_context(progress))
+                    reports.append(_open(opened, progress))
             children = opened.enter_context(group.reporting(reports)) if reports else None
         with _optional():
             token = on_child.set(children)

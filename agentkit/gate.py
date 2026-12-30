@@ -3145,7 +3145,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             slot = give_back(slot)
             began = time.monotonic()
             counted = (time.time(), began)
-            waiting.enter_context(check_activity.waiting())
+            if until is None:    # a split already reports its wait from the first poll
+                waiting.enter_context(check_activity.waiting())
             said = f"waiting for a heavy suite turn · {held} running · {max(0, limit - held)} more fit"
             if log is not None:
                 log(f"done-when: {said}")
@@ -5042,20 +5043,22 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     return over() or not (pieces_left.waiting or pieces_left.out) or not (
                         here or pieces_left.there)
 
-                def until(seconds):    # a turn here is wanted while a piece waits
-                    with pieces_left.cond:
-                        return pieces_left.cond.wait_for(
-                            lambda: ended() or not pieces_left.mine(None), seconds)
-
                 blocked = check_activity.Placement(publish)
+
+                def until(seconds):    # a turn here is wanted while a piece waits
+                    def enough():
+                        done = ended() or not pieces_left.mine(None)
+                        blocked(not done)
+                        return done
+
+                    with pieces_left.cond:
+                        return pieces_left.cond.wait_for(enough, seconds)
 
                 def waited():    # True once a piece waited a poll, False once none may come
                     with pieces_left.cond:
                         while not ended():
-                            blocked(bool(pieces_left.mine(None)))
                             if not until(GATE_POLL):
                                 return True
-                            blocked(False)
                             pieces_left.cond.wait_for(
                                 lambda: ended() or pieces_left.mine(None), GATE_POLL)
                     return False

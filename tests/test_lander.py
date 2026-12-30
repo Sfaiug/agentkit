@@ -691,9 +691,41 @@ class Lander(LanderFixture, unittest.TestCase):
             return self.check(*args, **kw)
 
         with (patch.dict(os.environ, {"AK_MAX_RUNS": ""}),
-              patch.object(gate, "run_done_when", side_effect=check)):
+              patch.object(gate, "run_done_when", side_effect=check) as ran,
+              patch.object(land.check_activity, "waiting", wraps=land.check_activity.waiting) as waiting):
             land.check_line(self.turn)
+        ran.assert_called_once()
+        waiting.assert_not_called()
         self.assertIn("land", self.wait(directory))
+
+    def test_setup_wait_ends_before_the_gate_even_if_a_display_fails(self):
+        first, later = self.member("first"), self.member("later", 2, more="yes")
+        saved = [(d, record.read_state(d)) for d in (first, later)]
+        self.advance()
+        scope = activity.scope
+
+        def display(directory, *args, **kw):
+            if directory == first:
+                raise OSError
+            return scope(directory, *args, **kw)
+
+        def poll(_seconds):
+            self.assertEqual(menu.own_tasks(saved[:1])[0].reason, "waiting to land")
+            self.assert_display(saved[1:], "waiting for machine setup", 800, "5m")
+
+        with (patch.object(gate.machine_setup, "pending", side_effect=[True, True, False]),
+              patch.object(activity, "time") as clock, patch.object(activity, "scope", display),
+              patch.object(land, "time", wraps=time) as land_clock):
+            clock.time.return_value = 800
+            land_clock.sleep.side_effect = poll
+            land.check_line(self.turn)
+            land_clock.sleep.assert_called_once()
+        for directory, _ in saved:
+            self.assertIn("land", self.wait(directory))
+            self.assertEqual(activity.current(directory), [])
+        with land.check_activity.prepare(saved), patch.object(activity, "scope", side_effect=record.StopRequested):
+            with self.assertRaises(record.StopRequested), land.check_activity.waiting():
+                self.fail("continued after stop")
 
     def test_a_heavy_turn_wait_never_marks_a_member_even_if_it_resumes(self):
         directory = self.member()
@@ -1256,13 +1288,13 @@ class Lander(LanderFixture, unittest.TestCase):
         saved = [(directory, record.read_state(directory))]
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
         away = helper.Away("acme-helper", "key", "acme", "img", 2, 2, 820, 2, "", "", "")
-        admit, release = self.root / "admit", self.root / "release"
+        admit, running, release = (self.root / name for name in ("admit", "running", "release"))
 
         def piece(_away, shard, _cmd):
             if shard == "1/4":
                 return remote("true", before=f'until test -e "{admit}"; do sleep .02; done; ')
-            if shard == "2/4":
-                return remote(f'until test -e "{release}"; do sleep .02; done')
+            if shard == "4/4":
+                return remote(f'touch "{running}"; until test -e "{release}"; do sleep .02; done')
             return remote("true")
 
         def until(condition):
@@ -1280,8 +1312,9 @@ class Lander(LanderFixture, unittest.TestCase):
             display.time.return_value = 800
             job = pool.submit(land.check_line, self.turn)
             try:
-                until(lambda: any(w.identity.get("waiting") == 800 and w.identity.get("children")
-                                  for w in activity.current(directory)))
+                until(lambda: running.exists() and any(
+                    w.identity.get("waiting") == 800 and w.identity.get("children")
+                    for w in activity.current(directory)))
                 self.moving(lambda: menu.own_tasks(saved))
                 self.assert_display(saved, "running tests on acme-helper", 800, "5m", "moving")
                 display.time.return_value = 1000
