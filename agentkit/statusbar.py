@@ -45,10 +45,13 @@ button is a `range=user` of its word, and a click there does what it says
 which is nothing.
 """
 
+from contextlib import suppress
 import fcntl
 import hashlib
 import itertools
 import os
+import re
+import time
 
 from . import config, look, motion, orch, record, seat_options, seat_switch, terminal, update
 
@@ -102,10 +105,11 @@ def _cut(option, room, prefix="0", otherwise=""):
 
 def _end(option):
     """That right end, lit while `NEWS` is set and names a session other than the bar's own, as
-    tmux reads `#{session_name}` each time it draws the bar.  Set is told by a comparison, as
+    tmux reads `#S` each time it draws the bar.  Set is told by a comparison, as
     tmux reads a seat named `0` as false."""
     news = "#{" + NEWS + "}"
-    return ("#{?#{&&:#{!=:" + news + ",},#{!=:" + news + ",#{session_name}}},"
+    # The short form of session_name at both widths leaves room for the task digest.
+    return ("#{?#{&&:#{!=:" + news + ",},#{!=:" + news + ",#S}},"
             "#{" + LIT[option] + "},#{" + option + "}}")
 
 
@@ -317,8 +321,18 @@ def _details(tasks):
         start = end + 1
 
 
+def _task_text(tasks):
+    from . import menu
+    return menu.squares(tasks, tmux=True), list(_details(tasks))
+
+
 def whys(info):
-    """Line two, one version for each of `WHYS`, as tmux text: every task's squares
+    return _whys(info)[0]
+
+
+def _whys(info):
+    """Line two, one version for each of `WHYS`, and the task text they share for `TOLD`.
+    Each as tmux text: every task's squares
     (`menu.squares`) -- then, where it needs you, the reason no chat shows, or what an idle seat
     has yet to be told, alone where no task is in flight -- with task explanations after that,
     then without them, then those squares alone; the last two again with the squares
@@ -328,17 +342,19 @@ def whys(info):
     "if we dont need it, lets remove it"); once a turn runs past it (`in_turn`), the bar says it."""
     from . import menu
     reason, tasks = "", info.get("tasks") or []
+    drawn = _task_text(tasks)
     if (info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn"))
             or info.get("word") == "idle" and info.get("sentence")):
         reason = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
         if not tasks:   # no squares to keep over it: cut, never dropped, on the narrowest client
-            return [reason] * len(WHYS)
-    every, few, least = (menu.squares(tasks, tmux=True, most=most) for most in (None, 6, 1))
-    compact = [version for squares in (every, few, least)
-               for version in ("   ".join(filter(None, (squares, reason))), squares)]
+            return [reason] * len(WHYS), drawn
+    every, details = drawn
+    few, least = (menu.squares(tasks, tmux=True, most=most) for most in (6, 1))
     # Each choice carries its own squares: even a redraw between two set-options on a
     # long write cannot put an old explanation beside new squares.
-    details = list(_details(tasks))
+    compact = [version for squares in (every, few, least)
+               for version in ("   ".join(filter(None, (squares, reason))), squares)]
+
     # A grey square alone cannot tell a queue from a stall. When space runs out,
     # keep the waits first, still printing the selected labels in square order.
     def waits_first(indices):
@@ -348,7 +364,8 @@ def whys(info):
     priority = waits_first(order)
     shortest = sorted(order, key=lambda i: terminal.cells(details[i][1]))
     choices = (order, sorted(priority[:2]), priority[:1], waits_first(shortest)[:1], shortest[:1])
-    return ["   ".join([compact[0], *(details[i][1] for i in pick)]) for pick in choices] + compact
+    versions = ["   ".join([compact[0], *(details[i][1] for i in pick)]) for pick in choices]
+    return versions + compact, drawn
 
 
 def sessions():
@@ -453,6 +470,24 @@ def _digest(told):
     return hashlib.sha256(repr(told).encode()).hexdigest()[:16]
 
 
+def _with_tasks(digest, drawn):
+    # Bind the two parts so a damaged options digest cannot still vouch for the tasks.
+    return f"{digest}.{_digest((digest, drawn))}"
+
+
+def told_tasks(told, tasks):
+    """Whether a completed redress showed these squares and explanations, even if none."""
+    match = isinstance(told, str) and re.fullmatch(r"([0-9a-f]{16})\.[0-9a-f]{16}", told)
+    if not match:
+        return False
+    try:
+        return told == _with_tasks(match[1], _task_text(tasks))
+    except record.StopRequested:
+        raise
+    except Exception:  # noqa: BLE001 - a task we cannot draw proves nothing
+        return False
+
+
 def _ends(listed, only):
     """The command lists that tell line one's right end, on that seat's bar or on every seat's,
     where the words as they stand now would say other than `listed` shows it told."""
@@ -477,7 +512,7 @@ def _ends(listed, only):
     return lists
 
 
-def _own(own, listed):
+def _own(own, listed, task_text):
     """The command lists that tell each session its `own` options, where they would say other
     than `listed` shows it told.  On a session the listing shows gone -- no server is up, or it
     lists others -- nothing is told: tmux would refuse the call on every draw a stopped seat is
@@ -491,12 +526,14 @@ def _own(own, listed):
     for target in dict.fromkeys(option[0] for option in own):
         options = [option for option in own if option[0] == target]
         digest = _digest(options)
+        if task_text is not None:
+            digest = _with_tasks(digest, task_text)
         if listed == [] or told.get(target, digest) != digest:
             lists.append(((), [(target, TOLD, ""), *options, (target, TOLD, digest)]))
     return lists
 
 
-def _tell(only=None, own=()):
+def _tell(only=None, own=(), task_text=None):
     """Write line one's right end on that seat's bar, or on every seat's, then the caller's
     `own` options, each (target, option, text), and bind its click: one tmux call however many
     seats there are, where a call per seat made every start and every changed word wait on each
@@ -516,7 +553,7 @@ def _tell(only=None, own=()):
     other than the live install's as it is now tells nothing (`update.publishes`).
     """
     listed = look.once("listed, for the bars", sessions)
-    mine = _own(own, listed)
+    mine = _own(own, listed, task_text)
     if not mine and not _ends(listed or [], only):
         return listed is not None
     config.ensure_dirs()
@@ -527,15 +564,26 @@ def _tell(only=None, own=()):
         # a seat gone since it was listed fails its own list and no other's (`orch.tmux_lists`)
         told = [*_ends(listed or [], only), *mine]
         if told:
-            orch.tmux_options(told, [CLICK], socket=orch.socket_name())
+            try:
+                orch.tmux_options(told, [CLICK], socket=orch.socket_name())
+            finally:
+                if mine:   # A partial write can leave a reader's last TOLD out of date too.
+                    with suppress(OSError):
+                        # Consecutive seats can finish within one filesystem clock tick.
+                        before = os.fstat(lock.fileno())
+                        stamp = max(time.time_ns(), before.st_mtime_ns + 1)
+                        os.utime(lock.fileno(), ns=(before.st_atime_ns, stamp))
     return True
 
 
 def dress(name):
     """A new seat's bar, before its first word: its name; and every other seat's bar counts
-    it again, since a seat opened under a name that needed you needs you still.  Never raises."""
+    it again, since a seat opened under a name that needed you needs you still.
+    Only a stop propagates."""
     try:
         _write(name, every=True)
+    except record.StopRequested:
+        raise
     except Exception:  # noqa: BLE001 - dressing a bar never breaks the seat beneath it
         pass
 
@@ -572,7 +620,8 @@ def redress(session, answer, records=None, mine=None):
                 "in_turn": answer.get("in_turn") or answer.get("aside"),
                 "tasks": (menu.seat_tasks(name, records) if mine is None
                           else menu.own_tasks(mine))}
-        _write(name, word, lasts, whys(info), progress=progress)
+        versions, drawn = _whys(info)
+        _write(name, word, lasts, versions, progress=progress, task_text=drawn)
     except record.StopRequested:
         raise
     except Exception:  # noqa: BLE001 - dressing a bar never breaks the draw or the tick beneath it
@@ -595,7 +644,7 @@ def _options(name, word):
     return OPTIONS, seat_options.on_bar({**config.marks(name), "word": word})
 
 
-def _write(name, word=None, lasts=None, versions=(), every=False, progress=(0, 0)):
+def _write(name, word=None, lasts=None, versions=(), every=False, progress=(0, 0), task_text=None):
     """Set the bar on that seat's own session, never the server's or another seat's: a seat
     whose session is gone is not written (`_tell`), and one gone mid-draw fails its `set-option`
     quietly.  `={name}:` is that session alone: tmux reads a plain name as the start of any
@@ -618,4 +667,5 @@ def _write(name, word=None, lasts=None, versions=(), every=False, progress=(0, 0
           [(f"={name}:", option, value)
            for option, value in (*layout(), *zip(TOPS, tops), (CUT, cut), *zip(WHYS, whys_drawn),
                                  (KEY, key), _options(name, word),
-                                 *zip(ASKS, asks(name, progress)), ("set-titles-string", title))])
+                                 *zip(ASKS, asks(name, progress)), ("set-titles-string", title))],
+          task_text=task_text)
