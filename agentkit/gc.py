@@ -1126,12 +1126,14 @@ def _run_dir_for(state, run_dir, wt):
 
 def _checkout_idle(state, own_locks, run_dir=None):
     # Project cleanup can let a reader open run output while the checkout itself stays idle.
-    # Once the checkout is confirmed gone, keep only the original checkout check before branch removal.
+    # Only consult tree_missing when run activity would veto removal, so idle branch cleanup
+    # never fails on a lookup of the removed checkout while busy output fails closed.
     wt = Path(state["worktree"])
-    directory = _run_dir_for(state, run_dir, wt) if not worktrees.tree_missing(wt) else None
+    directory = _run_dir_for(state, run_dir, wt)
     paths = retention.process_paths(own_locks=(*own_locks, *_run_locks(directory)))
-    return not retention.busy(wt, paths) and (
-        directory is None or not retention.busy(directory, paths))
+    if retention.busy(wt, paths):
+        return False
+    return directory is None or not retention.busy(directory, paths) or worktrees.tree_missing(wt)
 
 
 def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=None):
@@ -2097,8 +2099,8 @@ def sweep_merged_state(directory, paths, left, *, allow_missing=False, check_run
             or Path(worktree) != config.WT / directory.name or Path(repo) == Path(worktree)):
         return None
     wt = Path(worktree)
-    if (worktrees.under_code(wt) or retention.busy(wt, paths)
-            or (check_run and retention.busy(directory, paths)) or str(wt) in left):
+    if (worktrees.under_code(wt) or retention.busy(wt, paths) or str(wt) in left
+            or (check_run and retention.busy(directory, paths) and not worktrees.tree_missing(wt))):
         return None
     if retention.present(wt):
         if not retention.safe(wt):
@@ -2110,8 +2112,7 @@ def sweep_merged_state(directory, paths, left, *, allow_missing=False, check_run
 
 def _sweep_ready(item, path, *, own_locks=(), allow_missing=False, check_run=False):
     """Revalidate a planned sweep item against live process activity and current state."""
-    check_run = check_run and item["kind"] == "merged-worktree" and not worktrees.tree_missing(path)
-    if check_run:
+    if check_run and item["kind"] == "merged-worktree":
         own_locks = (*own_locks, *_run_locks(item["run"]))
     paths = retention.process_paths(own_locks=own_locks)
     left = leftovers()
