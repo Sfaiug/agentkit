@@ -1464,8 +1464,7 @@ def may_be_going(state):
     """An error needs a retry time. Only the whole record can tell if it is still admitted."""
     word = state.get("state")
     if word == "error":
-        at = state.get("error_retry_at")
-        return isinstance(at, (int, float)) and not isinstance(at, bool)
+        return run_record.finite_number(state.get("error_retry_at"))
     return word in run_record.GOING
 
 
@@ -1535,7 +1534,7 @@ def tick_admission(state, now=None):
         seat = launched_session(state)
         if not seat or not config.session_path(seat).is_file():
             return ""
-    except config.Error:
+    except (config.Error, OSError, ValueError):
         return ""
     return (f"session {seat} exists; ending under 24h old; "
             "not handed back, carded or acknowledged")

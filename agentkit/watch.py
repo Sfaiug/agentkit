@@ -11164,7 +11164,7 @@ def awaiting_live(state, now=None):
     now = time.time() if now is None else now
     finished = state.get("finished_at")
     if (not state.get("merged") or state.get("live_at") or not state.get("repo")
-            or not isinstance(finished, (int, float)) or isinstance(finished, bool)
+            or not run_record.finite_number(finished)
             or not 0 <= now - finished <= AFTER_MERGE_WINDOW):
         return False
     # A damaged non-dict `health` cannot be awaited for display, though monitoring keeps it unknown.

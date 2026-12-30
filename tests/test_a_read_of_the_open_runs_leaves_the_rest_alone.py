@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, open_runs, parsed
+from agentkit import config, menu, open_runs, parsed, record, transitions, watch
 
 RUNS = 6000
 OPEN = 5
@@ -189,6 +189,139 @@ class ReadOfTheOpenRuns(Sandbox):
         self.assertEqual(sorted(run.name for run in told[-1][0]),
                          sorted(directory.name for directory in self.open if directory != gone))
         self.assertEqual(told[-1][1], [gone.name])
+
+
+class UnchangedWaitAndRetryOpenRuns(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.stack.enter_context(patch.object(parsed, "FRESH", 0))
+        self.stack.enter_context(patch.object(open_runs, "SHARE", 1e-9))
+        self.now = time.time_ns() / 1e9
+        self.stack.enter_context(patch.object(time, "time", lambda: self.now))
+        config.session_path("acme").write_text("{}")
+
+    def case(self, name, *, ago=7200, **extra):
+        directory = config.RUNS / name
+        write(directory, ago=ago, **{"launched_session": "acme", **extra})
+        return directory
+
+    def test_unchanged_health_and_retry_stay_open_beside_damaged_and_settled_records(self):
+        config.session_path("old-acme").write_text(json.dumps({"renamed": "acme"}))
+        base_health = dict(merged=True, finished_at=self.now - 7200, health={"command": "true"})
+        base_retry = dict(state="error", finished_at=self.now - 7200, error_retry_at=self.now - 15)
+        self.case("ordinary", finished_at=self.now - 7200)
+        self.case("health", **base_health)
+        self.case("deploy", **base_health, deployed="true")
+        self.case("retry", **base_retry)
+        self.case("renamed-retry", **{**base_retry, "launched_session": "old-acme"})
+        for name, extra in (
+            ("done", {**base_health, "live_at": self.now - 1}),
+            ("expired-health", {**base_health, "finished_at": self.now - 20000}),
+            ("stopped-health", {**base_health, "state": "stopped"}),
+            ("huge-health", {**base_health, "finished_at": 10**400}),
+            ("nan-health", {**base_health, "finished_at": float("nan")}),
+            ("bad-health-field", {**base_health, "health": "true"}),
+            ("empty-health", {**base_health, "health": {}}),
+            ("unscheduled-error", dict(state="error", finished_at=self.now - 7200)),
+            ("handed-back-retry", {**base_retry, "handed_back": self.now - 10}),
+            ("notified-retry", {**base_retry, "recovery_notified": self.now - 10}),
+            ("acked-retry", {**base_retry, "recovery_acknowledged_at": self.now - 10}),
+            ("expired-retry", {**base_retry, "finished_at": self.now - 90000}),
+            ("expired-since-retry", {**base_retry, "error_since": self.now - 90000}),
+            ("missing-session-retry", {**base_retry, "launched_session": "gone"}),
+            ("huge-retry-at", {**base_retry, "error_retry_at": 10**400}),
+            ("huge-retry-ended", {**base_retry, "finished_at": 10**400}),
+            ("nul-session-retry", {**base_retry, "launched_session": "bad\0name"}),
+        ):
+            self.case(name, **extra)
+
+        reader = open_runs.Reader()
+        shown = reader.read(menu.attended, lambda *_: None)
+        expected = {"health", "deploy", "retry", "renamed-retry"}
+        self.assertEqual({d.name for d, _ in reader.split[2]}, expected)
+        self.assertEqual({d.name for d in reader.open}, expected)
+        self.assertEqual({d.name for d, _ in reader.split[1]} | expected,
+                         {d.name for d, _ in shown})
+        self.assertFalse(watch.awaiting_live({**base_health, "repo": "r", "finished_at": 10**400}))
+        self.assertFalse(transitions.may_be_going({**base_retry, "error_retry_at": 10**400}))
+        with patch.object(transitions, "going", side_effect=record.StopRequested):
+            with self.assertRaises(record.StopRequested):
+                open_runs._open(config.RUNS / "retry", record.read_state(config.RUNS / "retry",
+                                                                         shared=True))
+
+    def test_historic_runs_do_not_query_session_or_watch(self):
+        for n in range(10):
+            self.case(f"plain-{n}", finished_at=self.now - WEEK)
+            self.case(f"merged-{n}", merged=True, finished_at=self.now - WEEK)
+            self.case(f"live-{n}", merged=True, finished_at=self.now - 7200, live_at=self.now - 1,
+                      health={"command": "true"})
+            self.case(f"stopped-{n}", state="stopped", merged=True, finished_at=self.now - 7200,
+                      health={"command": "true"})
+            self.case(f"err-plain-{n}", state="error", finished_at=self.now - 7200)
+            self.case(f"err-old-{n}", state="error", finished_at=self.now - WEEK,
+                      error_retry_at=self.now - 15)
+            self.case(f"err-settled-{n}", state="error", finished_at=self.now - 7200,
+                      error_retry_at=self.now - 15, handed_back=self.now - 10)
+        reader = open_runs.Reader()
+        with patch.object(transitions, "launched_session",
+                          wraps=transitions.launched_session) as session_calls, \
+                patch.object(watch, "awaiting_live", wraps=watch.awaiting_live) as live_calls, \
+                patch.object(watch, "verifying", wraps=watch.verifying) as probe_calls:
+            reader.read(menu.attended, lambda *_: None)
+        self.assertEqual(session_calls.call_count, 0)
+        self.assertEqual(live_calls.call_count, 0)
+        self.assertEqual(probe_calls.call_count, 0)
+        self.assertEqual(reader.split[2], [])
+
+    def test_transition_to_rest_stays_consistent_with_split_fold_and_full_read_timing(self):
+        self.case("ordinary", finished_at=self.now - 7200, title="Fix A")
+        health = self.case("health", merged=True, finished_at=self.now - 7200,
+                           health={"command": "true"}, title="Fix A")
+        retry = self.case("retry", state="error", finished_at=self.now - 7200,
+                          error_retry_at=self.now - 15, title="Fix B")
+        live_done = self.case("live-done", merged=True, finished_at=self.now - 7200,
+                              health={"command": "true"}, title="Fix C")
+
+        def assert_fold_matches(shown):
+            silent = {d.name: age for d, s in shown
+                      for age in [menu.silent_for_run(d, s, now=self.now)] if age}
+            self.assertEqual(menu.FOLDS.of(shown, self.now),
+                             (transitions.supersession_index(shown),
+                              transitions.runs_by_seat(shown), silent))
+
+        first = read()
+        reader = menu._RUN_RECORDS.reader
+        rest0 = reader.split[1]
+        self.assertEqual({d.name for d, _ in reader.split[2]}, {"health", "retry", "live-done"})
+        assert_fold_matches(first)
+
+        # Health expires, retry's session closes, and live-done records live_at (still >1h mtime).
+        self.now += 4000
+        config.session_path("acme").unlink()
+        write(live_done, ago=11200, launched_session="acme", merged=True,
+              finished_at=self.now - 7200, live_at=self.now - 1, health={"command": "true"},
+              title="Fix C")
+        incremental = read()
+        self.assertIs(reader.split[1], rest0)          # resting list stays the same until full read
+        self.assertEqual(reader.open, set())           # all three stopped being open immediately
+        self.assertEqual({d.name for d, _ in reader.split[2]}, {"health", "retry", "live-done"})
+        self.assertEqual(dict(reader.split[2])[live_done]["live_at"], self.now - 1)
+        assert_fold_matches(incremental)
+
+        # Next incremental read looks at none of the expired/settled runs.
+        with patch.object(record, "read_state", wraps=record.read_state) as reads:
+            self.assertIs(read(), incremental)
+        self.assertEqual(reads.call_count, 0)
+
+        # By the next full read (CEILING), all three move into rest and leave split[2].
+        with later():
+            after_full = read()
+        self.assertEqual(reader.split[2], [])
+        self.assertEqual({d.name for d, _ in reader.split[1]},
+                         {"ordinary", "health", "retry", "live-done"})
+        self.assertNotIn(health, reader.open)
+        self.assertNotIn(retry, reader.open)
+        assert_fold_matches(after_full)
 
 
 if __name__ == "__main__":
