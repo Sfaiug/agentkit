@@ -719,6 +719,16 @@ class OwnPrRounds(OwnPr):
                     self.assertIs(type(caught.exception), error)
                     self.assertNotIn(private, str(caught.exception))
 
+    def test_unchecked_fetch_stops_without_exposing_stdout_or_stderr(self):
+        private = "acme-unavailable-upload-pack"
+        env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "remote.origin.uploadpack",
+               "GIT_CONFIG_VALUE_0": private}
+        with patch.object(gitcall, "tool_run", return_value=(1, private, "terminal prompts disabled")):
+            with self.assertRaisesRegex(gitcall.Stopped, "git fetch origin stopped") as stopped:
+                gitcall.fetch(self.repo, "origin", env=env)
+        self.assertNotIn(private, str(stopped.exception))
+        self.assertNotIn("terminal prompts disabled", str(stopped.exception))
+
     def test_fetch_keeps_raw_output_out_of_exceptions_only_with_inline_settings(self):
         private = "acme-unavailable-upload-pack"
         key = "remote.origin.uploadpack"
