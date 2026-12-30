@@ -12,7 +12,7 @@ import pickle
 import re
 import subprocess
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
@@ -140,6 +140,20 @@ class SeatBar(Sandbox):
             state.update(step_at=NOW - 20)
             self.assertTask(state, (1, "moving"), "reviewing", NOW - 20)
 
+    def assertSlot(self, state, reason, note, since=None):
+        self.assertTask(state, (0, "waiting"), reason, since)
+        self.assertEqual(status._activity("acme", state), ("waiting", note))
+
+    @contextmanager
+    def no_census(self):
+        with ExitStack() as stack:
+            reads = [stack.enter_context(patch.object(module, name, side_effect=AssertionError(name)))
+                     for module, name in ((gate, "slot_counts"), (gate, "_slot_census"), (gate, "slot_order"),
+                                          (update, "first_place"), (gitcall, "git"))]
+            yield
+            for read in reads:
+                read.assert_not_called()
+
     def test_only_a_retry_at_the_front_shows_its_resource_wait(self):
         seat = self.seat("fix-api")
         config.set_seat_paused("fix-api", True)
@@ -147,22 +161,96 @@ class SeatBar(Sandbox):
                      pid=42, transient_wait=dict(reason="retry", pid=42, since=NOW - 3800, until=NOW - 200),
                      queued_at=NOW - 200, slot_wait_kind="cpu",
                      slot_wait_reason="waiting for the runs' CPU · 3 cores waiting, 1 running")
-        gate._save_queue(1, ["acme"])
-        with patch.object(gate, "_slot_sessions") as sessions, patch.object(gate, "_slot_census") as census:
-            self.assertTask(state, (0, "waiting"), "waiting for a slot", NOW - 200)
-            state["slot_started_at"] = NOW - 4000
-            self.assertTask(state, (0, "waiting"), "waiting for the runs' CPU")
+        with self.no_census():
+            for queue in (["acme"], ["first", "acme"]):
+                gate._save_queue(1, queue, poller="acme")
+                self.assertSlot(state, "paused", gate.slot_line(None))
+        state["slot_started_at"] = NOW - 4000
+        with self.no_census(), patch.object(gate, "_slot_sessions") as sessions:
+            self.assertSlot(state, "waiting for a slot", gate.slot_line(1))
+            gate._save_queue(1, ["acme"], poller="acme")
+            self.assertSlot(state, "waiting for the runs' CPU", state["slot_wait_reason"])
             for bad in (None, [], 4, " ", "waiting for ???", gate.slot_line(0)):
                 self.assertTask(dict(state, slot_wait_reason=bad), (0, "waiting"), "waiting for a slot", NOW - 200)
-            gate._save_queue(1, ["first", "acme"])
-            self.assertTask(state, (0, "waiting"), "waiting for a slot", NOW - 200)
             sessions.assert_not_called()
-            census.assert_not_called()
-        with patch.object(gate, "slot_queue", side_effect=RuntimeError):
-            self.assertTask(state, (0, "waiting"), "waiting for a slot", NOW - 200)
+        with patch.object(gate, "_queue_snapshot", side_effect=RuntimeError):
+            self.assertTask(state, (0, "waiting"), "waiting for a slot")
         for stop in (record.StopRequested, gitcall.Stopped):
-            with patch.object(gate, "slot_queue", side_effect=stop), self.assertRaises(stop):
+            with patch.object(gate, "_queue_snapshot", side_effect=stop), self.assertRaises(stop):
                 statusbar.redress(seat, {"word": "working"}, mine=[("acme", state)])
+
+    def test_slot_refusal_needs_a_matching_interval_and_cause(self):
+        self.seat("fix-api")
+        state = dict(state="queued", run_id="acme", launched_session="fix-api", slot_waiting=True,
+                     queued_at=NOW - 500, slot_wait_kind="disk", slot_wait_since=NOW - 130,
+                     slot_wait_at=NOW - 10, slot_wait_reason="waiting for disk · 2 G free, needs 5 G")
+        with patch("time.time", return_value=NOW - 200):
+            gate._save_queue(1, ["acme"], poller="acme")
+        note = state["slot_wait_reason"]
+        with self.no_census():
+            for change in ({}, dict(slot_started_at=NOW - DAY, resume_from="error"),
+                           dict(slot_started_at=NOW - DAY, pid=42, transient_wait=dict(reason="retry", pid=42))):
+                self.assertSlot(dict(state, **change), "waiting for disk", note + " · 2m", NOW - 130)
+            older = dict(state, slot_wait_since=NOW - 300)
+            self.assertSlot(older, "waiting for disk", note)
+            for change in (dict(slot_wait_since=NOW - 5), dict(older, slot_wait_at=NOW - 250),
+                           dict(slot_wait_at=NOW + 1), dict(slot_wait_at=None),
+                           dict(slot_wait_since=True), dict(slot_started_at=NOW - 80), dict(queued_at=NOW - 80),
+                           dict(slot_wait_kind="memory"), dict(slot_wait_reason="waiting for memory · 3 G free")):
+                self.assertSlot(dict(state, **change), "waiting for a slot", gate.slot_line(0))
+            preflight = {key: value for key, value in state.items() if not key.startswith("slot_wait_")}
+            config.set_seat_paused("fix-api", True)
+            for bit in (None, 0, True, False):
+                key = (bit, True, True, "fix-api", "")
+                gate._save_queue(1, ["acme"], turns={key: (0, ["acme"])})
+                if bit is False:
+                    self.assertSlot(state, "waiting for disk", note + " · 2m", NOW - 130)
+                else:
+                    self.assertTask(preflight, (0, "waiting"), "paused")
+                    self.assertSlot(state, "paused", gate.slot_line(None))
+            config.set_seat_paused("fix-api", False)
+            gate._save_queue(1, ["first", "acme"])
+            self.assertTask(preflight, (0, "waiting"), "waiting for a slot")
+            returning = dict(state, slot_started_at=NOW - DAY, resume_from="interrupted")
+            self.assertTask(returning, (0, "waiting"), "waiting for a slot")
+            returning.update(slot_wait_kind="count", slot_wait_reason=gate.slot_line(2),
+                             slot_wait_since=NOW, slot_wait_at=NOW)
+            self.assertSlot(returning, "waiting for a slot", gate.slot_line(1) + " · <1m", NOW)
+
+    def test_play_needs_a_fresh_refusal_after_a_peer_restores_first_place(self):
+        self.seat("fix-api")
+        preflight = dict(state="queued", run_id="acme", launched_session="fix-api",
+                         slot_waiting=True, queued_at=NOW - 300)
+        sentence = dict(preflight, slot_wait_reason="waiting for disk · 2 G free, needs 5 G")
+        legacy = dict(sentence, slot_wait_kind="disk")
+        refused = dict(legacy, slot_wait_since=NOW - 300, slot_wait_at=NOW - 60)
+
+        def unconfirmed(note):
+            for state in (preflight, sentence, legacy, refused):
+                self.assertSlot(state, "waiting for a slot", note)
+
+        with self.no_census():
+            with patch("time.time", return_value=NOW - 299):
+                gate._save_queue(0, ["acme"], poller="acme")
+            for state in (sentence, legacy):
+                self.assertSlot(state, "waiting for disk", state["slot_wait_reason"])
+            config.set_seat_paused("fix-api", True)
+            with patch.object(gate, "_queue_snapshot", side_effect=OSError):
+                self.assertSlot(legacy, "paused", gate.slot_line(None))
+            gate._save_queue(0, ["later"])
+            self.assertTask(preflight, (0, "waiting"), "paused")
+            config.set_seat_paused("fix-api", False)
+            unconfirmed("waiting for a slot")
+            priority = (False, True, True, "fix-api", "")
+            for turns in ({}, {priority: (0, ["acme"])}):
+                with patch("time.time", return_value=refused["slot_wait_since"]):
+                    gate._save_queue(0, ["acme", "later"], turns=turns)
+                unconfirmed(gate.slot_line(0))
+            with patch.object(gate, "_queue_snapshot", side_effect=OSError):
+                played = dict(preflight, slot_wait_kind="paused", slot_wait_reason=gate.slot_line(None))
+                self.assertSlot(played, "waiting for a slot", "waiting for a slot")
+            with patch.object(config, "read_regular", side_effect=OSError):
+                unconfirmed("waiting for a slot")
 
     def test_unpausing_a_first_slot_task_clears_paused_without_a_poll(self):
         seat = self.seat("fix-api", was="api-fix")
@@ -177,11 +265,7 @@ class SeatBar(Sandbox):
         config.set_seat_paused("fix-api", False)
         saved = state["slot_wait_reason"]
         notes = (saved, saved + " ", None, [], ["paused"], 4, "broken")
-        with patch.object(gate, "slot_counts", side_effect=AssertionError("census")), \
-                patch.object(gate, "_slot_census", side_effect=AssertionError("census")), \
-                patch.object(gate, "slot_order", side_effect=AssertionError("priority")), \
-                patch.object(update, "first_place", side_effect=AssertionError("first_place")), \
-                patch.object(gitcall, "git", side_effect=AssertionError("git")):
+        with self.no_census():
             for note in notes:
                 self.assertTask(dict(state, slot_wait_reason=note), (1, "waiting"), "waiting for a slot")
             missing = {key: value for key, value in state.items() if key != "slot_wait_reason"}
@@ -199,17 +283,13 @@ class SeatBar(Sandbox):
             for note in (saved, ["setup"], 4, "   "):
                 self.assertEqual(status._activity(config.RUNS / "acme", dict(setup, slot_wait_reason=note), NOW),
                                  ("waiting", "waiting for setup"), note)
-        for note in notes:
-            self.assertEqual(status._activity(config.RUNS / "acme", dict(state, slot_wait_reason=note), NOW),
-                             ("waiting", "waiting for a slot · 0 ahead"), note)
-        # Unpaused waits do not flip on pause or invoke priority/git lookups.
-        config.set_seat_paused("fix-api", True)
-        with patch.object(gate, "_slot_sessions", side_effect=AssertionError("sessions")), \
-                patch.object(gate, "slot_order", side_effect=AssertionError("priority")), \
-                patch.object(gitcall, "git", side_effect=AssertionError("git")):
+            for note in notes:
+                self.assertEqual(status._activity(config.RUNS / "acme", dict(state, slot_wait_reason=note), NOW),
+                                 ("waiting", "waiting for a slot"), note)
+            config.set_seat_paused("fix-api", True)
             self.assertTask(dict(state, slot_wait_kind="memory",
                                  slot_wait_reason="waiting for memory · 4 G free, needs 5 G"),
-                            (1, "waiting"), "waiting for a slot", NOW - 200)
+                            (1, "waiting"), "paused")
         # Unreadable marks keep paused; stops still propagate through redress.
         config.session_path("fix-api").write_text("{")
         self.assertTask(state, (1, "waiting"), "paused")
@@ -232,8 +312,8 @@ class SeatBar(Sandbox):
         old.mkdir()
         with patch.object(update, "_git", return_value=(0, "acme/widget")):
             for case, task, owner, expected in (
-                ("own", base, None, ("waiting", "waiting for a slot · 0 ahead")),
-                ("peer", peer, "fix-api", ("waiting", "waiting for a slot · 1 ahead")),
+                ("own", base, None, gate.slot_line(0)),
+                ("peer", peer, "fix-api", gate.slot_line(1)),
             ):
                 with self.subTest(case=case):
                     record.save_state(old, dict(
@@ -241,12 +321,12 @@ class SeatBar(Sandbox):
                         queued_at=NOW - 800, started_at=NOW - 800,
                         repo=self.repo, launched_session=owner))
                     with patch.object(gitcall, "git", return_value="https://github.com/acme/widget.git"):
-                        self.assertEqual(status._activity(config.RUNS / "fix", task, NOW), expected)
+                        self.assertEqual(gate.slot_note(task), expected)
                     with patch.object(gitcall, "git", side_effect=gitcall.Stopped("git timed out")):
                         with self.assertRaises(gitcall.Stopped):
                             update.first_place(task)
                         with self.assertRaises(gitcall.Stopped):
-                            status._activity(config.RUNS / "fix", task, NOW)
+                            gate.slot_note(task)
             # Non-stop config errors on an unreadable earlier contender still skip it.
             record.save_state(old, dict(
                 state="queued", run_id="old", slot_waiting=True,
@@ -290,14 +370,11 @@ class SeatBar(Sandbox):
                 try:
                     with patch.object(subprocess, "run", fake_run):
                         mode[0] = "ok"
-                        self.assertEqual(status._activity(config.RUNS / "review", task, NOW),
-                                         ("waiting", gate.slot_line(0)))
+                        self.assertEqual(gate.slot_note(task), gate.slot_line(0))
                         mode[0] = "mismatch"
-                        self.assertEqual(status._activity(config.RUNS / "review", task, NOW),
-                                         ("waiting", gate.slot_line(1)))
+                        self.assertEqual(gate.slot_note(task), gate.slot_line(1))
                         mode[0] = name
-                        self.assertEqual(status._activity(config.RUNS / "review", task, NOW),
-                                         ("waiting", "waiting for a slot"))
+                        self.assertEqual(gate.slot_note(task), "waiting for a slot")
                         # Outside display, _git and first_place keep returning (1, "") / False on timeout.
                         self.assertEqual(update._git(name), (1, ""))
                         self.assertFalse(update.first_place(task))
@@ -306,8 +383,9 @@ class SeatBar(Sandbox):
                         self.assertEqual(status._activity(config.RUNS / "review", task, NOW),
                                          ("waiting", gate.slot_line(0)))
                         (config.RUNS / ".slots.queue").unlink()
-                    # The bar still avoids priority lookups on Play.
-                    with patch.object(update, "first_place", side_effect=AssertionError("first_place")):
+                    with self.no_census():
+                        self.assertEqual(status._activity(config.RUNS / "review", task, NOW),
+                                         ("waiting", "waiting for a slot"))
                         self.assertTask(task, (1, "waiting"), "waiting for a slot")
                 finally:
                     receipt.unlink()

@@ -427,14 +427,14 @@ def seat_full(seat, launches):
             + (f"`ak wait {first[1]}`, then launch again" if first else "launch one at a time"))
 
 
-def _save_queue(running, queue, let_in=None, turns=None):
+def _save_queue(running, queue, let_in=None, turns=None, *, poller=None):
     """Under slot_lock: the queue as this poll decided it, for the waiters behind its first,
     since when that first has waited there while polled (`first_in_line`), how long the last
     20 firsts waited there before they were let in (`let_in`, the state this poll lets in), kept
     across gaps in the polling, and when the last run went in."""
     path, now = config.RUNS / ".slots.queue", time.time()
     waits = first_in_line(now)
-    saved, head_since = _queue_snapshot()
+    saved, head_since, unconfirmed = _queue_snapshot()
     took = saved[4]
     turns = saved[5] if turns is None else turns
     # A stall's wait is no pace: counted, each one let in would raise the next one's bar.
@@ -452,9 +452,13 @@ def _save_queue(running, queue, let_in=None, turns=None):
             batches.append([*seat, count, pending])
     snapshot = {"at": now, "running": running, "queue": queue, "since": since,
                 "took": took, "last_in": now if let_in else saved[6], "turns": batches}
+    # A peer can restore first place after Play without confirming the displayed refusal.
+    same_head = queue[:1] == saved[2][:1]
+    if queue and queue[0] != poller and (not same_head or unconfirmed):
+        snapshot["head_unconfirmed"] = True
     # A gap restarts the stall clock even if a peer polls first. Keep the earlier
     # start for refusal receipts only while the same run still heads the queue.
-    if queue and queue[:1] == saved[2][:1] and 0 < head_since < since:
+    if queue and same_head and 0 < head_since < since:
         snapshot["head_since"] = head_since
     temp = path.with_name(".slots.queue.tmp")
     temp.write_text(json.dumps(snapshot))
@@ -469,8 +473,8 @@ def slot_queue():
     return _queue_snapshot()[0]
 
 
-def _queue_snapshot():
-    """The slot queue and when its head took first place, across polling gaps."""
+def _queue_snapshot(*, strict=False):
+    """Queue, uninterrupted start at the front and whether the head still needs to poll."""
     try:
         saved = json.loads(config.read_regular(config.RUNS / ".slots.queue").decode())
         line = (float(saved["at"]), int(saved["running"]),
@@ -480,9 +484,13 @@ def _queue_snapshot():
                  for turn in saved.get("turns", []) if len(turn) == 7},
                 float(saved.get("last_in") or 0))
         head = saved.get("head_since")
-        return line, head if run_record.finite_number(head) and 0 < head < line[3] else line[3]
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
-        return (0.0, 0, [], 0.0, [], {}, 0.0), 0.0
+        since = head if run_record.finite_number(head) and 0 < head < line[3] else line[3]
+        return line, since, saved.get("head_unconfirmed", False)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as exc:
+        # A legacy receipt can predate the file. A failed read cannot confirm it.
+        if strict and not isinstance(exc, FileNotFoundError):
+            raise
+        return (0.0, 0, [], 0.0, [], {}, 0.0), 0.0, None
 
 
 def first_in_line(now):
@@ -942,16 +950,14 @@ def _wait_cause(state):
     return (kind, head) if kind else None
 
 
-def _same_place(previous, run_id, ahead, last):
-    (at, _, queue, *_), head_since = previous
-    if not at:
-        return True
+def _same_place(previous, run_id, ahead, since):
+    (_, _, queue, *_), head_since, unconfirmed = previous
     if run_id not in queue:
         return ahead is None
     if queue[0] != run_id:
         return bool(ahead)
     # A peer can put us back first after Play between two refusals.
-    return ahead == 0 and head_since <= last
+    return ahead == 0 and not unconfirmed and 0 < head_since <= since
 
 
 def _record_refusal(state, prior, ahead, now=None):
@@ -965,7 +971,7 @@ def _record_refusal(state, prior, ahead, now=None):
         and state.get("state") in (None, "queued") and state.get("slot_waiting") is not False
         and run_record.finite_number(prev_since) and run_record.finite_number(prev_at)
         and run_record.finite_number(now) and 0 < prev_since <= prev_at <= now
-        and _same_place(previous, state.get("run_id") or "", ahead, prev_at)
+        and _same_place(previous, state.get("run_id") or "", ahead, prev_since)
         and not prev_since < transitions.slot_started(state) <= now
         and not (prev_at if cause[0] == "paused" else prev_since) < prev_queued <= now
     )
@@ -1002,7 +1008,8 @@ def _claim_slot(state, readings=None, launch=False):
     running = len(holders)
     # The host gates judge a stall on this poll's queue. A green going straight in never
     # heads that queue: publishing it there would restart the real wait and record a zero.
-    saved = _save_queue(running, queue, turns=turns) if (not green or ahead != 0 or launch) else None
+    saved = (_save_queue(running, queue, turns=turns, poller=state.get("run_id"))
+             if not green or ahead != 0 or launch else None)
     if setup:
         return _record_refusal(state, prior, ahead)
     is_first = not slot_order(state)[0]
@@ -1361,7 +1368,13 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             wait_kind = state.get("slot_wait_kind") or (None if wait_kind == "paused" else wait_kind)
             run_record.save_state(run_dir, state)
         if not announced:
-            print(slot_note(state), flush=True)
+            try:
+                note = slot_note(state)
+            except (run_record.StopRequested, gitcall.Stopped):
+                raise
+            except Exception:
+                note = "waiting for a slot"
+            print(note, flush=True)
             redress(state)
             announced = True
             counted = counted or (time.time(), time.monotonic())

@@ -439,7 +439,7 @@ def _projection(directory, state, now):
         if (not isinstance(projected, tuple) or len(projected) < 2
                 or projected[1] not in ("moving", "waiting", "spent")):
             return None, "", ""
-        reason = getattr(projected, "reason", None)
+        reason = getattr(projected, "slot_note", None) or getattr(projected, "reason", None)
         age = getattr(projected, "age", None)
         reason = terminal.plain(reason).strip() if isinstance(reason, str) else ""
         age = terminal.plain(age).strip() if isinstance(age, str) else ""
@@ -500,11 +500,7 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
             return "out of usage", (reason or "exhausted") + duration
         if kind == "queued":
             if state.get("slot_waiting") is not False:
-                slot = gate.slot_note(state)
-                # The live queue can already show a pause while the receipt still dates a slot.
-                if slot.partition(" · ")[0] == reason:
-                    slot += duration
-                return "waiting", slot
+                return "waiting", (reason or "waiting for a slot") + duration
             # A clock correction can put the release before the worker's recorded birth.
             if not age and (saved := run_record.text(state, "slot_wait_reason")):
                 return "waiting", terminal.plain(saved)

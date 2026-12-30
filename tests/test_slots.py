@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, gate, gc, handback, history, host, machine_setup, retry_slot, run  # noqa: E402
-from agentkit import record, watch
+from agentkit import gitcall, menu, record, status, statusbar, watch
 
 
 HEALTHY = {"free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
@@ -225,6 +225,20 @@ class Slots(unittest.TestCase):
             with self.assertRaisesRegex(record.StopRequested, "another process"):
                 gate.wait_for_slot(directory)
 
+    def test_failed_announcement_lookup_does_not_stop_admission(self):
+        for error in (record.StopRequested, gitcall.Stopped, OSError):
+            directory, _ = self._put_queued("acme", 10000, pid=os.getpid())
+            (directory / "log.txt").touch()
+            with patch.object(time, "time", return_value=10001), patch.object(gate, "_sleep_poll"), \
+                    patch.object(gate, "slot_note", side_effect=error), \
+                    patch.object(gc, "disk_short", side_effect=[(2048, 5120), None]), \
+                    patch.object(host, "host_readings", return_value=HEALTHY):
+                if error is OSError:
+                    self.assertEqual(gate.wait_for_slot(directory)["state"], "running")
+                else:
+                    with self.assertRaises(error):
+                        gate.wait_for_slot(directory)
+
     def test_wait_receipt_needs_only_one_free_descriptor(self):
         log = config.RUNS / "log.txt"
         with log.open("w") as preflight:
@@ -301,11 +315,16 @@ class Slots(unittest.TestCase):
             self._refused(state, since=10000)
             clock.return_value = 10125
             self._refused(state, since=10000)
+            task = menu.task_projection(state)
+            self.assertEqual((task.reason, task.age), ("waiting for disk", "2m"))
+            self.assertIn("waiting for disk 2m", statusbar.whys({"tasks": [task]})[0])
+            self.assertEqual(status._activity("acme", state)[1], state["slot_wait_reason"] + " · 2m")
             clock.return_value = 10205
             self._refused(state, since=10205, readings={**HEALTHY, "free_mb": 1024})
             clock.return_value = 10250
             self._refused(state, since=10205, readings={**HEALTHY, "free_mb": 2048})
             clock.return_value = 10300
+            self.assertEqual(status._activity("acme", state)[1], state["slot_wait_reason"] + " · 1m")
             self.assertTrue(gate.claim_slot(state, readings=HEALTHY))
             self.assertFalse({"slot_wait_since", "slot_wait_at"}.intersection(state))
         for override in ({"run_depth": 1}, {"run_depth": 0}):
@@ -332,6 +351,8 @@ class Slots(unittest.TestCase):
                 self.assertEqual(state["slot_wait_kind"], "count")
                 clock.return_value = 10090
                 self._refused(state, since=10060, readings={**HEALTHY, "task_room": (1, 2, [(20, [0])])})
+                task = menu.task_projection(state)
+                self.assertEqual((task.reason, task.since), ("waiting for thread slots", 10060))
             clock.return_value = 10120
             self._refused(state, since=10120, readings={**HEALTHY, "free_mb": 1024})
             gate._save_queue(1, ["acme"], let_in={"run_id": "other"})
@@ -342,6 +363,8 @@ class Slots(unittest.TestCase):
                 clock.return_value = 10140
                 self._refused(state, since=10130, readings={**HEALTHY, "free_mb": 3800})
                 self.assertEqual(state["slot_wait_kind"], "memory")
+                task = menu.task_projection(state)
+                self.assertEqual((task.reason, task.since), ("waiting for steady readings", 10130))
 
     def test_disk_wait_survives_a_peer_polling_first_after_a_gap(self):
         directory, state = self._put_queued("acme", 9000)
@@ -353,8 +376,13 @@ class Slots(unittest.TestCase):
             for clock.return_value in (11000, 11030):
                 self._refused(peer, since=11000)
             self.assertEqual(gate.slot_queue()[2:4], (["acme", "later"], 11000))
+            self.assertEqual(menu.task_projection(state).since, 10000)
             clock.return_value = 11031
             self._refused(state, since=10000)
+            gate._save_queue(0, ["later"])
+            with patch.object(time, "time", return_value=9999):
+                gate._save_queue(0, ["acme", "later"])
+            self._refused(state, since=11031)
 
     def test_refusal_clock_queue_transitions_poll_gap_setup_and_pause(self):
         state_dir = config.HOME / "state"
@@ -383,6 +411,8 @@ class Slots(unittest.TestCase):
             self.assertEqual(gate.slot_queue()[3], 10600)
             clock.return_value = 10605
             self._refused(state, since=10090)
+            legacy = {key: value for key, value in state.items() if key not in gate.SLOT_WAIT_CLOCK}
+            self.assertEqual(status._activity(d, legacy), ("waiting", state["slot_wait_reason"]))
             # Peers can both drop and restore the disk waiter between its own polls.
             record.save_state(d, state)
             later = dict(run_id="later", state="queued", slot_waiting=True, queued_at=10500)
@@ -390,12 +420,19 @@ class Slots(unittest.TestCase):
             clock.return_value = 10610
             self.assertFalse(gate.claim_slot(later))
             self.assertEqual(gate.slot_queue()[2], ["later"])
+            self.assertIsNone(menu.task_projection(state).age)
+            self.assertEqual(status._activity(d, state), ("waiting", gate.slot_line(None)))
             config.set_seat_paused("fix-api", False)
+            self.assertEqual(status._activity(d, state), ("waiting", "waiting for a slot"))
             clock.return_value = 10615
             self.assertFalse(gate.claim_slot(later))
             self.assertEqual(gate.slot_queue()[2:4], (["acme", "later"], 10615))
+            self.assertIsNone(menu.task_projection(state).age)
+            self.assertEqual(status._activity(d, state), ("waiting", gate.slot_line(0)))
+            self.assertEqual(status._activity(d, legacy), ("waiting", gate.slot_line(0)))
             clock.return_value = 10620
             self._refused(state, since=10620)
+            self.assertEqual(menu.task_projection(state).age, "<1m")
             # Displaced from first place resets.
             self._put_queued("urgent", 10500, first=True)
             clock.return_value = 10630
@@ -406,6 +443,8 @@ class Slots(unittest.TestCase):
             self._refused(state, since=10660)
             clock.return_value = 10690
             self._refused(state, since=10660)
+            self.assertEqual(menu.task_projection(state).since, 10660)
+            self.assertEqual(status._activity(d, state), ("waiting", gate.slot_line(None) + " · <1m"))
             config.set_seat_paused("fix-api", False)
             # Setup waits off the queue continuously.
             with patch.object(machine_setup, "pending", return_value=True):
@@ -413,6 +452,8 @@ class Slots(unittest.TestCase):
                 self._refused(state, since=10720)
                 clock.return_value = 10750
                 self._refused(state, since=10720)
+                self.assertEqual(menu.task_projection(state).since, 10720)
+                self.assertEqual(status._activity(d, state)[1], state["slot_wait_reason"] + " · <1m")
 
     def test_refusal_clock_ignores_invalid_intervals_launch_and_resets_on_new_attempt_or_backoff(self):
         with patch.object(gc, "disk_short", return_value=None), \
