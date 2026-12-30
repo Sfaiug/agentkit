@@ -11800,6 +11800,21 @@ def _detach_record(state):
     return root
 
 
+def _private_record(run_dir, state):
+    """Detach containers only when `state` is the shared cached record for `run_dir`."""
+    return (_detach_record(state)
+            if parsed.written(os.path.join(run_dir, "run.json"), run_record._state, state) is not None
+            else state)
+
+
+def _needs_private_read(run_dir):
+    """Whether `run.json` exists and was not cached as None (e.g. shared read hit frame limit)."""
+    path = os.path.join(run_dir, "run.json")
+    stamp = parsed._restat(path)
+    kept = parsed.kept(path, run_record._state) if stamp is not None else None
+    return stamp is not None and (kept is None or kept[0] != stamp)
+
+
 def after_merge_revert(statuses, probes, key, now, dry_run, log):
     """Only the newest merge whose deployment passes now may undo a broken live release, and
     none at or past a merge of unknown health: its record may not be its own, nor its
@@ -11809,19 +11824,18 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
                           and probes.get((key, sha, "deployed"), (False,))[0]
                           for _, _, _, st, sha, *_ in statuses):
         return None
-    for i in range(len(statuses) - 1, -1, -1):
-        release = statuses[i]
-        finished, name, directory, st, sha, pr_url, verdict, check, url = release
+    for release in reversed(statuses):
+        _, _, directory, st, sha, pr_url, verdict, _, _ = release
         if verdict == "unknown":
             return None
         if not sha or not st.get("deployed"):
             continue
-        st = _detach_record(st)
-        release = statuses[i] = (finished, name, directory, st, sha, pr_url, verdict, check, url)
-        deployed = after_merge_deployed(directory, st, key, sha, now, probes)
+        working = _private_record(directory, st)
+        deployed = after_merge_deployed(directory, working, key, sha, now, probes)
         if deployed is None:
             return None
         if deployed:
+            st = working
             break
     else:
         return None
@@ -11884,7 +11898,7 @@ def discover_deployments(projects, probes, now, log):
             if time.monotonic() >= until:
                 return
             try:
-                if after_merge_deployed(directory, _detach_record(st), key, sha, now, probes):
+                if after_merge_deployed(directory, _private_record(directory, st), key, sha, now, probes):
                     break
             except PASS_ERRORS as exc:
                 log(f"WARN run {directory.name}'s deployment could not be asked: {exc}")
@@ -11973,16 +11987,32 @@ def after_merge_checks(state, dry_run, log, now=None):
     # Every run's, one read for every merged run's question about its seat (`handback.rides`):
     # one read each was 5167 files read 200 times a tick (30 Oct 2026).
     records = []
+    mutable = set()
+
+    def _working(index):
+        # Shared records are read-only; detach containers once while keeping `records` in step.
+        run_dir, st = records[index]
+        if index not in mutable:
+            st = _detach_record(st)
+            records[index] = (run_dir, st)
+            mutable.add(index)
+        return st
+
     with run_record.share_strings():
         for run_dir in directories:
-            st = run_record.read_state(run_dir, shared=True)
             index = len(records)
+            st = run_record.read_state(run_dir, shared=True)
+            if st is None and _needs_private_read(run_dir):
+                st = run_record.read_state(run_dir)
+                if st is not None:
+                    mutable.add(index)
             records.append((run_dir, st or {}))
             if st and isinstance(st.get("undone"), dict):
                 try:
                     if (updated := _tell_undone(run_dir, st, dry_run, log, now)) is not None:
                         st = updated
                         records[index] = (run_dir, st)
+                        mutable.add(index)
                 except PASS_ERRORS as exc:
                     log(f"WARN run {run_dir.name}'s revert notice could not be delivered: {exc}")
             if not st or not st.get("merged"):
@@ -12038,8 +12068,7 @@ def after_merge_checks(state, dry_run, log, now=None):
                 statuses.append((finished, name, run_dir, st, None, pr_url,
                                  verdict[0] if verdict else "unknown", None, None))
                 continue
-            st = _detach_record(st)
-            records[index] = (run_dir, st)
+            st = _working(index)
             try:
                 health = after_merge_health(run_dir, st, key, sha, pr_url, now,
                                             dry_run, log, probes, records)
@@ -12051,6 +12080,16 @@ def after_merge_checks(state, dry_run, log, now=None):
                 expired_health.append((run_dir, dict(st)))
             verdict, check, url = health or ("ignored", None, None)
             statuses.append((finished, name, run_dir, st, sha, pr_url, verdict, check, url))
+        if not dry_run and any(st.get("health_failures", 0) >= REVERT_FAILURES
+                               and probes.get((key, sha, "deployed"), (False,))[0]
+                               for _, _, _, st, sha, *_ in statuses):
+            # Keep `records` and `statuses` sharing one working copy if revert probes a merge.
+            for i in range(len(statuses) - 1, -1, -1):
+                entry = statuses[i]
+                if entry[6] == "unknown":
+                    break
+                if entry[4] and entry[3].get("deployed"):
+                    statuses[i] = (*entry[:3], _working(found[i][3]), *entry[4:])
         try:
             reverting = after_merge_revert(statuses, probes, key, now + (time.time() - started), dry_run, log)
         except PASS_ERRORS as exc:
