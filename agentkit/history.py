@@ -722,6 +722,24 @@ def update_run(run_id, *, log=None, check=None, **fields):
     return _write(lambda connection: _update(connection, run_id, fields), log, check)
 
 
+def record_delivery(run_dir, state, log, *, live=False):
+    """A misplaced run.json cannot replace either run's receipt. A passing probe recorded
+    under the directory itself can still fill in a missing receipt for that merge."""
+    run, sha = run_dir.name, state["merge_sha"]
+    if (state.get("run_id") or run) == run:
+        if live:
+            update_run(run, live_at=state["live_at"], log=log)
+        else:
+            update_run(run, merge_sha=sha, log=log)
+    elif live and record.finite_number(state["live_at"]):
+        _write(lambda db: db.execute(
+            "UPDATE runs SET merge_sha=:sha, live_at=:at WHERE run_id=:run AND final_state='pass' "
+            "AND (merge_sha IS NULL OR merge_sha=:sha) AND (live_at IS NULL OR live_at=:at) "
+            "AND EXISTS (SELECT 1 FROM checks WHERE run_id=:run AND kind='health' AND tree=:sha "
+            "AND exit=0 AND runs.finished_at<=started_at AND started_at<=finished_at AND finished_at<=:at)",
+            {"run": run, "sha": sha, "at": state["live_at"]}), log)
+
+
 def blame_merge(sha, source, *, log=None):
     """Mark the run that merged `sha` broken after merge, once; return its id, if known."""
     def blame(connection):

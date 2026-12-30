@@ -479,8 +479,16 @@ class HealthAfterMerge(unittest.TestCase):
             with record.record(earlier) as st:
                 st["run_id"] = confirmed.name
             self.tick(NOW + 1)
-        proven, _ = history.run_evidence([earlier.name, confirmed.name], now=NOW + 1)
-        self.assertEqual(proven, {earlier.name: (first, NOW + 1), confirmed.name: (second, NOW)})
+        expected = {earlier.name: (first, NOW + 1), confirmed.name: (second, NOW)}
+        self.assertEqual(history.run_evidence(expected, now=NOW + 1, exact_live=True)[0], expected)
+
+        (earlier / "run.json").write_bytes((confirmed / "run.json").read_bytes())
+        self.tick(NOW + 2)
+        self.assertEqual(history.run_evidence(expected, now=NOW + 2, exact_live=True)[0], expected)
+        history.update_run(earlier.name, merge_sha=None, live_at=None)
+        self.tick(NOW + 3)
+        row = history.get(earlier.name)
+        self.assertEqual((row["merge_sha"], row["live_at"]), (None, None))
 
     def test_a_live_change_is_recorded_on_the_run_and_the_seat_is_never_told(self):
         """Whatever the seat's last notice: a change being live is nothing of its to decide."""

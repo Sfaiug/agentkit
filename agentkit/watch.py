@@ -11450,8 +11450,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
             with run_record.record(run_dir) as current:
                 current["merge_sha"] = sha
             st["merge_sha"] = sha
-        # Like the probe, both writes belong to the directory even if run.json names another run.
-        history.update_run(run_dir.name, merge_sha=sha, log=log)
+        history.record_delivery(run_dir, st, log)
     inside = after_merge_window(st, now)
     if ((not st.get("live_at") or st.get("deployed"))
             and ("health" not in st or "deployed" not in st)
@@ -11545,7 +11544,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
 
 def live_passed(run_dir, st, now, log, records=None):
     """The tick and the detached follower deliver a pass under the same delivery lock."""
-    history.update_run(run_dir.name, live_at=st["live_at"], log=log)
+    history.record_delivery(run_dir, st, log, live=True)
     # A prompt may have carried the notice since this tick read the run. The deciding,
     # typing and mark share its delivery lock, so either path tells it once.
     with handback.delivery_lock(run_dir):
