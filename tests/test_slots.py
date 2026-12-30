@@ -818,9 +818,52 @@ class Slots(unittest.TestCase):
                 gate.claim_slot(record.read_state(directory))
             self.assertEqual(menu.task_projection(state).reason, "waiting for a slot")
             self.assertEqual(status._activity(directory, state), ("waiting", gate.slot_line(0)))
+            self.assertEqual(gate.slot_note(state), gate.slot_line(0))
             fresh = record.read_state(directory)
             self._refused(fresh, since=10000)
             self.assertEqual(menu.task_projection(fresh).reason, "waiting for disk")
+            self.assertEqual(gate.slot_note(fresh), fresh["slot_wait_reason"])
+
+    def test_older_queue_after_play_and_stopped_host_check_cannot_revive_undated_disk(self):
+        clock = self._seat_wait(9400)
+        disk = "waiting for disk · 2 G free, needs 5 G"
+        directory, _ = self._put_queued(
+            "acme", 9000, launched_session="fix-api", slot_wait_kind="disk", slot_wait_reason=disk)
+        _, peer = self._put_queued("later", 9200)
+        queue_file = config.RUNS / ".slots.queue"
+        gate._save_queue(0, ["acme"], poller="acme")
+        clock.return_value = 9500
+        config.set_seat_paused("fix-api", True)
+        self.assertFalse(gate.claim_slot(peer))
+        clock.return_value = 9600
+        config.set_seat_paused("fix-api", False)
+        clock.return_value = 9610
+        self.assertFalse(gate.claim_slot(peer))
+        restored = json.loads(queue_file.read_text())
+
+        def display():
+            receipt = record.read_state(directory)
+            return (menu.task_projection(receipt).reason, status._activity(directory, receipt)[1],
+                    gate.slot_note(receipt))
+
+        expected = ("waiting for a slot", gate.slot_line(0), gate.slot_line(0))
+        self.assertEqual(display(), expected)
+        with patch.object(config, "followed_session", side_effect=OSError):
+            self.assertEqual(display(), expected)
+        clock.return_value = 9620
+        with patch.object(gate, "_host_admits", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            gate.claim_slot(record.read_state(directory))
+        self.assertEqual(display(), expected)
+        with patch.object(config, "followed_session", side_effect=OSError):
+            self.assertEqual(display(), expected)
+        queue_file.write_text(json.dumps(
+            {k: restored[k] for k in ("at", "running", "queue", "since", "took", "last_in", "turns")}))
+        self.assertEqual(display(), expected)
+        fresh = record.read_state(directory)
+        self._refused(fresh, since=9620)
+        record.save_state(directory, fresh)
+        self.assertEqual(display(), ("waiting for disk", f"{disk} · <1m", disk))
 
     def test_returning_first_needs_its_own_saved_refusal_even_at_the_same_time(self):
         directory, state = self._put_queued("acme", 9000)

@@ -317,36 +317,86 @@ class SeatBar(Sandbox):
         self.seat("fix-api")
         preflight = dict(state="queued", run_id="acme", launched_session="fix-api",
                          slot_waiting=True, queued_at=NOW - 300)
-        sentence = dict(preflight, slot_wait_reason="waiting for disk · 2 G free, needs 5 G")
+        disk = "waiting for disk · 2 G free, needs 5 G"
+        sentence = dict(preflight, slot_wait_reason=disk)
         legacy = dict(sentence, slot_wait_kind="disk")
+        started_only = {k: v for k, v in legacy.items() if k != "queued_at"} | {"started_at": NOW - 300}
         refused = dict(legacy, slot_wait_since=NOW - 300, slot_wait_at=NOW - 60)
+        queue_file = config.RUNS / ".slots.queue"
 
-        def unconfirmed(note):
-            for state in (preflight, sentence, legacy, refused):
+        def unconfirmed(note, *, check_note=True):
+            for state in (preflight, sentence, legacy, started_only, refused):
                 self.assertSlot(state, "waiting for a slot", note)
+                if check_note:
+                    self.assertEqual(gate.slot_note(state), note)
+
+        def strip_queue():
+            saved = json.loads(queue_file.read_text())
+            queue_file.write_text(json.dumps(
+                {k: saved[k] for k in ("at", "running", "queue", "since", "took", "last_in", "turns")}))
 
         with self.no_census():
+            with patch("time.time", return_value=NOW - 400):
+                config.set_seat_paused("fix-api", True)
+            with patch("time.time", return_value=NOW - 350):
+                config.set_seat_paused("fix-api", False)
             with patch("time.time", return_value=NOW - 299):
                 gate._save_queue(0, ["acme"], poller="acme")
-            for state in (sentence, legacy):
-                self.assertSlot(state, "waiting for disk", state["slot_wait_reason"])
-            config.set_seat_paused("fix-api", True)
+            strip_queue()
+            for state in (sentence, legacy, started_only):
+                self.assertSlot(state, "waiting for disk", disk)
+                self.assertEqual(gate.slot_note(state), disk)
+            with patch("time.time", return_value=NOW - 100):
+                config.set_seat_paused("fix-api", True)
             with patch.object(gate, "_queue_snapshot", side_effect=OSError):
                 self.assertSlot(legacy, "paused", gate.slot_line(None))
             gate._save_queue(0, ["later"])
             self.assertTask(preflight, (0, "waiting"), "paused")
-            config.set_seat_paused("fix-api", False)
-            unconfirmed("waiting for a slot")
+            with patch("time.time", return_value=NOW - 50):
+                config.set_seat_paused("fix-api", False)
+            unconfirmed("waiting for a slot", check_note=False)
             priority = (False, True, True, "fix-api", "")
             for turns in ({}, {priority: (0, ["acme"])}):
                 with patch("time.time", return_value=refused["slot_wait_since"]):
                     gate._save_queue(0, ["acme", "later"], turns=turns)
                 unconfirmed(gate.slot_line(0))
+            with patch.object(config, "followed_session", side_effect=OSError):
+                unconfirmed(gate.slot_line(0))
+            with patch.object(config, "seat_paused_at", side_effect=AttributeError):
+                unconfirmed(gate.slot_line(0))
+            # An older queue lacking poller and head_unconfirmed still cannot revive an undated refusal.
+            with patch("time.time", return_value=NOW - 10):
+                gate._save_queue(0, ["acme", "later"], turns={})
+            strip_queue()
+            for state in (sentence, legacy, started_only):
+                self.assertSlot(state, "waiting for a slot", gate.slot_line(0))
+                self.assertEqual(gate.slot_note(state), gate.slot_line(0))
+            for exempt in (dict(legacy, first=True), dict(legacy, waiting_on={"land": {}})):
+                self.assertSlot(exempt, "waiting for disk", disk)
+                self.assertEqual(gate.slot_note(exempt), disk)
+            with patch("time.time", return_value=NOW - 10):
+                gate._save_queue(0, ["acme", "later"], turns={priority: (0, ["acme"])})
+            strip_queue()
+            self.assertSlot(legacy, "waiting for disk", disk)
+            self.assertEqual(gate.slot_note(legacy), disk)
+            setup = dict(legacy, slot_wait_kind="setup", slot_wait_reason="waiting for acme's setup on this machine")
+            self.assertSlot(setup, "waiting for setup", setup["slot_wait_reason"])
+            self.assertEqual(gate.slot_note(setup), setup["slot_wait_reason"])
+            gate._save_queue(0, ["later", "acme"], turns={})
+            unconfirmed(gate.slot_line(1))
             with patch.object(gate, "_queue_snapshot", side_effect=OSError):
                 played = dict(preflight, slot_wait_kind="paused", slot_wait_reason=gate.slot_line(None))
                 self.assertSlot(played, "waiting for a slot", "waiting for a slot")
+                self.assertEqual(gate.slot_note(played), "waiting for a slot")
             with patch.object(config, "read_regular", side_effect=OSError):
                 unconfirmed("waiting for a slot")
+            for stop in (record.StopRequested, gitcall.Stopped):
+                for obj, attr in ((gate, "_queue_snapshot"), (gate, "_slot_sessions"), (config, "seat_paused_at")):
+                    with patch.object(obj, attr, side_effect=stop), self.assertRaises(stop):
+                        gate.slot_note(legacy)
+        config.set_seat_paused("fix-api", True)
+        with patch.object(gate, "_queue_snapshot", side_effect=OSError):
+            self.assertEqual(gate.slot_note(legacy), gate.slot_line(None))
 
     def test_unpausing_a_first_slot_task_clears_paused_without_a_poll(self):
         seat = self.seat("fix-api", was="api-fix")
