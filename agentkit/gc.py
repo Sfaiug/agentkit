@@ -298,12 +298,12 @@ def tmp_tree_newest(path, *, observe=None):
     return newest
 
 
-def untouched(path, now, paths, age):
+def untouched(path, now, paths, age, *, observe=None):
     """Why that entry goes, or None when it stays: ours alone (`tmp_tree_newest`), nothing in
     it changed for `age`, and held by nobody."""
     if retention.busy(path, paths):
         return None
-    newest = tmp_tree_newest(path)
+    newest = tmp_tree_newest(path, observe=observe)
     if newest is None or not retention.expired(newest, now, age):
         return None
     return f"untouched for {int((now - newest) // 86400)} days"
@@ -486,6 +486,36 @@ def home_entries(folder, age, now, paths):
                    "why": why}
         elif retention.safe(path) and path.is_dir():
             yield from home_entries(path, age, now, paths)
+
+
+def remove_home_entry(path, *, automatic):
+    age = home_entry_age(path, automatic=automatic)
+    entries = {}
+    if age is None or not untouched(path, time.time(), held_home_paths(), age,
+                                    observe=entries.__setitem__):
+        return False
+    if not stat.S_ISDIR(entries[path].st_mode):
+        if path.is_symlink():
+            return False
+        retention.remove(path)
+        return not retention.present(path)
+
+    # A writer can open the next task after any unlink. Work backwards through the
+    # checked tree so only rmdir can remove a directory, even if new files arrive.
+    for child, before in reversed(entries.items()):
+        if retention.busy(path, held_home_paths()):
+            return False
+        with retention.reading(child.parent, directory=True) as parent:
+            current = os.stat(child.name, dir_fd=parent, follow_symlinks=False)
+            if not os.path.samestat(before, current):
+                return False
+            if stat.S_ISDIR(before.st_mode):
+                os.rmdir(child.name, dir_fd=parent)
+            elif before.st_ctime_ns == current.st_ctime_ns:
+                os.unlink(child.name, dir_fd=parent)
+            else:
+                return False
+    return not retention.present(path)
 
 
 def stale_conversations(now):
@@ -1696,24 +1726,21 @@ def gc(report, automatic=False):
                         done = True
                     elif item["kind"] == "harness-entries":
                         done = retention.prune_harness(path)
-                    elif item["kind"] in ("tmp-entry", "home-entry") or item.get("tmp"):
+                    elif item["kind"] == "home-entry":
+                        done = remove_home_entry(path, automatic=automatic)
+                    elif item["kind"] == "tmp-entry" or item.get("tmp"):
+                        if tmp_inventory is None:
+                            paths, table = tmp_processes()
+                            tmp_inventory = paths, tmp_harness_rules(table)
+                        paths, rules = tmp_inventory
                         remove = None
-                        if item["kind"] == "home-entry":
-                            age = home_entry_age(path, automatic=automatic)
-                            ok = age is not None and untouched(
-                                path, time.time(), held_home_paths(), age) is not None
+                        if item["kind"] == "tmp-entry":
+                            why, _ = tmp_top_stale(path, time.time(), paths, rules,
+                                                   automatic=automatic)
+                            ok = why is not None
                         else:
-                            if tmp_inventory is None:
-                                paths, table = tmp_processes()
-                                tmp_inventory = paths, tmp_harness_rules(table)
-                            paths, rules = tmp_inventory
-                            if item["kind"] == "tmp-entry":
-                                why, _ = tmp_top_stale(path, time.time(), paths, rules,
-                                                       automatic=automatic)
-                                ok = why is not None
-                            else:
-                                ok = any((remove := rule(path, time.time(), paths, kind=item["kind"]))
-                                         for rule in rules)
+                            ok = any((remove := rule(path, time.time(), paths, kind=item["kind"]))
+                                     for rule in rules)
                         if not ok or path.is_symlink():
                             continue
                         if remove:

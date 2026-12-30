@@ -139,6 +139,24 @@ class GcHome(Sandbox):
         self.assertTrue(task.exists())
         self.assertTrue(fetched.exists())
 
+    def test_a_task_opened_while_removing_its_project_stays(self):
+        project = config.HOME / "tasks" / "acme"
+        tasks = [self.made(project / name) for name in ("draft.md", "fix.md")]
+        self.now += 31 * DAY
+        self.assertEqual(self.planned(automatic=True), {str(project)})
+        unlink = os.unlink
+
+        def after_unlink(*args, **kwargs):
+            unlink(*args, **kwargs)
+            remaining = [task for task in tasks if task.exists()]
+            if len(remaining) == 1:
+                self.holds(remaining[0])
+
+        with patch.object(os, "unlink", after_unlink):
+            removed = gc.gc(lambda _: None, automatic=True)
+        self.assertEqual(sum(task.exists() for task in tasks), 1)
+        self.assertNotIn(str(project), removed)
+
     def test_a_process_whose_handles_cannot_be_read_keeps_everything(self):
         notes = self.made(config.HOME / "handover.md")
         (self.proc / "1234").mkdir()
