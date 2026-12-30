@@ -91,9 +91,17 @@ def _thread_turns(run_dir, *, archived=True):
     """Each counted turn and its thread's latest earlier one, in reporting order."""
     from .. import history
 
+    # Ordering a mixed round needs the thread before we count the turn.
+    @functools.cache
+    def read(path):
+        return _worker_turn(path, archived=archived)
+
+    def group(path):
+        return read(path)[0]
+
     latest = {}
-    for path in history.event_paths(run_dir, archived=archived):
-        thread, turn = _worker_turn(path, archived=archived)
+    for path in history.event_paths(run_dir, archive_group=group if archived else None):
+        thread, turn = read(path)
         if turn and turn.total is not None:
             yield turn, latest.get(thread)
             latest[thread] = turn
@@ -151,7 +159,7 @@ def tokens(out):
     for path, _, spent in token_counts(events.parent.parent.parent, archived=True):
         if path == events:
             return spent
-    thread, turn = _worker_turn(events, standalone=True)
+    thread, turn = _worker_turn(events)
     if not thread and events.is_file():
         return history.event_tokens(events)
     return turn and turn.total
@@ -210,7 +218,8 @@ def _completed_counts(events):
     totals for its thread, or None where it has none."""
     from . import last_entry
     try:
-        done = last_entry(events, lambda entry: entry.get("type") == "turn.completed")
+        done = last_entry(events, lambda entry: entry.get("type") == "turn.completed",
+                          skip=(ValueError, RecursionError))
     except OSError:
         return None
     if done is None:

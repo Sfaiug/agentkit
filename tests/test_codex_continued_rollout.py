@@ -159,7 +159,7 @@ class ContinuedRollout(Sandbox):
 
 class RefusedTurn(Sandbox):
     """A turn without a `turn.completed` counts only its own growth of its thread's rollout."""
-    def turn(self, folder, at, done=None):
+    def turn(self, folder, at, done=None, *, thread="t"):
         out = self.root / folder
         out.mkdir(parents=True)
         (out / "model").write_text("astra")
@@ -167,7 +167,7 @@ class RefusedTurn(Sandbox):
         ended = [{"type": "turn.completed", "usage": usage}] if done else [
             {"type": "error", "message": "flagged"}, {"type": "turn.failed"}]
         (out / "events.jsonl").write_text("".join(
-            json.dumps(event) + "\n" for event in [{"type": "thread.started", "thread_id": "t"},
+            json.dumps(event) + "\n" for event in [{"type": "thread.started", "thread_id": thread},
                                                     *ended]))
         os.utime(out / "events.jsonl", (at, at))
         return out
@@ -216,6 +216,27 @@ class RefusedTurn(Sandbox):
             self.assertEqual(history.get(run)["executor_tokens"], before)
             history.add_turn_tokens(run, "executor", (first, *refused, later), harness="codex")
             self.assertEqual(history.get(run)["executor_tokens"], 2860)
+
+    def test_plain_report_without_a_thread_uses_the_generic_counter(self):
+        out = self.turn("acme/round-1/executor", T)
+        tool = '{"type":"tool","arguments":' + "[" * 10000 + "0" + "]" * 10000 + "}\n"
+        (out / "events.jsonl").write_text(tool + '{"type":"result","usage":{"total_tokens":37}}\n')
+        with patch.object(harness, "last_entry", side_effect=AssertionError("searched for a Codex turn")):
+            self.assertEqual(codex.tokens(out), 37)
+        self.assertIsNone(codex.turn_usage(out))
+
+    def test_another_threads_late_box_report_cannot_move_an_archived_retry(self):
+        other = self.turn("acme/round-1/executor", T, (100, 0, 10), thread="other")
+        first = self.turn("acme/round-1/reviewer", T + 100, (1000, 400, 100))
+        retry = self.turn("acme/round-1/reviewer-retry1", T + 200, (2600, 900, 260))
+        for out, at in ((other, T + 301), (first, T + 101), (retry, T + 201)):
+            report = out / box.PROCESSES
+            report.write_text("{}")
+            os.utime(report, (at, at))
+        path = retry / "events.jsonl"
+        self.assertTrue(retention.compress(path, retention.fingerprint(path)))
+        self.assertEqual([codex.tokens(out) for out in (first, retry)], [1100, 1760])
+        self.assertEqual(codex.turn_usage(retry)[2], {"astra": (1100, 0, 500, 160)})
 
     def test_compression_preserves_growth_across_retries_and_numeric_rounds(self):
         first = self.turn("acme/round-2/executor", T, (1000, 400, 100))

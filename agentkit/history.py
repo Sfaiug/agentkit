@@ -2975,8 +2975,8 @@ def peaks_so_far(run_ids):
         return {}
 
 
-def event_paths(run_dir, *, archived=False):
-    """Logical worker event paths in reporting order."""
+def event_paths(run_dir, *, archive_group=None):
+    """Logical worker event paths, including archives when given a retry grouping."""
     rounds = {}
     for out in Path(run_dir).glob("round-*/*"):
         path = out / "events.jsonl"
@@ -2986,7 +2986,7 @@ def event_paths(run_dir, *, archived=False):
             try:
                 plain.append((path.stat().st_mtime_ns, str(path), path))
             except FileNotFoundError:
-                if archived and (out / "events.jsonl.gz").is_file():
+                if archive_group and (out / "events.jsonl.gz").is_file():
                     packed.append((_worker_stamp(out), str(path), path))
         except (OSError, ValueError):
             continue
@@ -2994,16 +2994,21 @@ def event_paths(run_dir, *, archived=False):
     paths = []
     for number in sorted(rounds):
         plain, packed = rounds[number]
-        # Never reorder plain events. Insert archives by comparing box exits on both
-        # sides: one exit can tie the next retry's last event on a coarse clock.
-        packed.sort(reverse=True)
+        if not plain or not packed:
+            paths.extend(path for _, _, path in sorted(plain or packed))
+            continue
+        # A box exit can tie the next retry's last event. Compare exits only within
+        # a group so an unrelated late report cannot move an archive ahead of it.
+        pending = {}
+        for item in sorted(packed, reverse=True):
+            pending.setdefault(archive_group(item[2]), []).append(item)
         for at, name, path in sorted(plain):
-            if packed:
+            if waiting := pending.get(archive_group(path)):
                 end = _worker_stamp(path.parent, at)
-                while packed and packed[-1][:2] < (end, name):
-                    paths.append(packed.pop()[2])
+                while waiting and waiting[-1][:2] < (end, name):
+                    paths.append(waiting.pop()[2])
             paths.append(path)
-        paths.extend(path for _, _, path in reversed(packed))
+        paths.extend(path for _, _, path in sorted(item for group in pending.values() for item in group))
     return paths
 
 
