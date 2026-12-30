@@ -56,8 +56,14 @@ def _lock(fd, held, changing):
     address = libc.mmap(None, size, prot, flags, fd, ctypes.c_long(0))
     if not address or address == ctypes.c_void_p(-1).value:
         raise OSError("cannot map activity")
-    pointer = ctypes.c_void_p(address)
-    held.callback(libc.munmap, pointer, size)
+    owner, pointer = os.getpid(), ctypes.c_void_p(address)
+
+    @held.callback
+    def unmap():
+        # Even cleanup can fork. The child may already be reusing this address.
+        if os.getpid() == owner:
+            libc.munmap(pointer, size)
+
     if libc.madvise(pointer, size, mmap.MADV_DONTFORK):
         raise OSError("cannot keep activity local to its writer")
     return address, libc
@@ -112,31 +118,35 @@ def _remove_published(path, directory, payload):
             return
         if opened.st_mode & 0o300 != 0o300:
             os.chmod(f"/proc/self/fd/{fd}", 0o700)
-        if not os.path.samestat(os.lstat(path.name, dir_fd=fd), payload):
+        current = os.lstat(path.name, dir_fd=fd)
+        # An empty file may be mid-restore. Leave it to GC but retire its mapping.
+        if not current.st_size or not os.path.samestat(current, payload):
             return
         os.unlink(path.name, dir_fd=fd)
         if os.path.samestat(folder.lstat(), opened):
             os.rmdir(folder)
     finally:
-        os.close(fd)
+        with suppress(*_ERRORS):    # a close error must not replace a stop
+            os.close(fd)
 
 
 @contextmanager
 def _report(run_dir, kind, identity, changing, clear_on_error=True):
     owner, held = os.getpid(), ExitStack()
-    guard = threading.Lock()
+    guard, cleanup = threading.Lock(), threading.Lock()
     folder = address = published = None
 
     def release():
         nonlocal folder, address
-        # A fork inherits the callbacks but the mapping address is free for the child's use.
         if os.getpid() != owner:
             return
         with guard:
-            mine, folder, address = folder, None, None
-        if mine is None:
-            return
-        with suppress(*_ERRORS):
+            address = None
+        # Exit must wait for a failed clear to unmap. Late updates must not wait on I/O.
+        with cleanup, suppress(*_ERRORS):
+            mine, folder = folder, None
+            if mine is None:
+                return
             if published is None:
                 held.close()
                 clear_report(mine)
@@ -175,11 +185,6 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                 return
             except _ERRORS:
                 address = None
-        # A truncated file already shows nothing. Otherwise retire it now.
-        with suppress(*_ERRORS):
-            current = published.lstat()
-            if not current.st_size and os.path.samestat(current, payload):
-                return
         release()
 
     try:

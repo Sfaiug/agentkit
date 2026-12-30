@@ -21,6 +21,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -393,8 +394,61 @@ class CrewAndSquares(Sandbox):
         self.assertEqual(os.listdir(directory / "old"), [])
         self.assertTrue(folder.is_dir())
 
+    def test_fork_during_unlink_leaves_the_childs_mapping_alone(self):
+        directory = self.ended("checks")
+        child, unlink = None, os.unlink
+        held = ExitStack()
+
+        def fork(name, **kw):
+            nonlocal child
+            child = os.fork()
+            if not child:
+                held.enter_context(activity.scope(directory, "child"))
+                return
+            unlink(name, **kw)
+
+        try:
+            with patch.object(os, "unlink", fork), activity.scope(directory, "parent"):
+                self.assertTrue(activity.current(directory))
+            if child == 0:
+                self.assertIn("child", [w.kind for w in activity.current(directory)])
+                held.close()
+                os._exit(0)
+        finally:
+            if child == 0:
+                os._exit(1)
+        self.assertEqual(os.waitpid(child, 0), (child, 0))
+
+    def test_exit_waits_for_a_failed_clear_to_retire_the_previous_wait(self):
+        directory = self.ended("checks")
+        opening, proceed = threading.Event(), threading.Event()
+        real_open = os.open
+
+        def slow_open(*args, **kw):
+            opening.set()
+            proceed.wait(0.1)
+            return real_open(*args, **kw)
+
+        with activity.progress(directory, "worker") as show:
+            show(waiting=123)
+            with patch.object(activity, "_copy", side_effect=OSError), patch.object(os, "open", slow_open):
+                thread = threading.Thread(target=show)
+                thread.start()
+                self.assertTrue(opening.wait(10))
+                show()
+        try:
+            self.assertEqual(activity.current(directory), [])
+        finally:
+            proceed.set()
+            thread.join()
+
     def test_failed_clear_retires_once_even_when_unlink_stops(self):
         directory = self.ended("checks")
+        close = os.close
+
+        def close_error(fd):
+            close(fd)
+            raise OSError
 
         def stop(*args, **kw):
             with patch.object(activity, "_copy", side_effect=AssertionError):
@@ -405,7 +459,8 @@ class CrewAndSquares(Sandbox):
             show(child=22)
             report, = directory.glob("*/*.progress.json")
             with (patch.object(activity, "_copy", side_effect=OSError),
-                  patch.object(os, "unlink", stop), self.assertRaises(record.StopRequested)):
+                  patch.object(os, "unlink", stop), patch.object(os, "close", close_error),
+                  self.assertRaises(record.StopRequested)):
                 show()
             self.assertEqual(activity.current(directory), [])
             report.unlink()
@@ -417,8 +472,12 @@ class CrewAndSquares(Sandbox):
         with activity.progress(directory, "test", clear_on_error=False) as show:
             show(child=22)
             report, = directory.glob("*/*.progress.json")
-            report.write_bytes(b"")
-            show()
+            raw = report.read_bytes()
+            with report.open("wb") as restore:
+                show()
+                restore.write(raw)
+            show(child=44)
+            self.assertEqual(activity.current(directory), [])
             report.unlink()
             report.parent.rmdir()
             report.parent.mkdir()
