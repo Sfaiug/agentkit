@@ -201,6 +201,58 @@ print(json.dumps([os.getpid(), os.environ[{waiter.SLOT_WAIT_ENV!r}], os.getenv({
                                      f"{BASE} {self.now}")])
         self.assertEqual(history.get("acme")["slot_wait_seconds"], self.now - (BASE + 5))
 
+    def test_promotion_during_handoff(self):
+        for case in ("free", "busy", "lost"):
+            with self.subTest(case=case):
+                self.path.write_text(json.dumps(self.original))
+                args, returned, sleeps = [], [], []
+                self.now = BASE + 5    # second in a pair; place 0 polls at BASE + 20
+                self.line("first")
+                self.assertTrue(run.pickup_while_queued(self.target, (BASE, self.now),
+                                                        execv=lambda _, argv: args.extend(argv)))
+                self.now += 1
+                self.line()
+                if case == "lost":
+                    record.save_state(self.target, {**self.original, **self.other_owner})
+                before_wait = history.get("acme")["slot_wait_seconds"]
+                before = self.path.read_text()
+                count = waiter.count
+
+                with self.lock.open("a") as lock:
+                    if case == "busy":
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+
+                    def sleep(delay):
+                        sleeps.append(delay)
+                        self.assertEqual((case, history.get("acme")["slot_wait_seconds"]), ("busy", before_wait))
+                        fcntl.flock(lock, fcntl.LOCK_UN)
+                        self.now += delay
+                        self.line()
+
+                    def resume(_, argv):
+                        self.locked()
+                        self.assertNotIn(waiter.SLOT_LAUNCH_ENV, os.environ)
+                        returned.append((argv, os.environ[waiter.SLOT_WAIT_ENV]))
+                        raise SystemExit(0)
+
+                    clock = Clock(sleep)
+                    clock.time = clock.monotonic = lambda: self.now
+                    with patch.object(waiter, "time", clock), patch.object(waiter.os, "execv", resume), \
+                            patch.object(waiter, "count", side_effect=lambda *a: (self.locked(), count(*a))[1]), \
+                            patch.object(waiter, "head", side_effect=AssertionError("unexpected git probe")):
+                        with self.assertRaises(SystemExit) as exit:
+                            waiter.main(args[4:])
+                        self.assertIn(exit.exception.code, (None, 0))
+                billed = history.get("acme")["slot_wait_seconds"] - before_wait
+                if case == "lost":
+                    self.assertEqual((sleeps, returned, billed, self.path.read_text()), ([], [], 0, before))
+                else:
+                    expected_sleeps = [14.0] if case == "busy" else []
+                    expected_at = BASE + (20 if case == "busy" else 6)
+                    self.assertEqual((sleeps, self.now, billed), (expected_sleeps, expected_at, expected_at - (BASE + 5)))
+                    self.assertEqual(returned, [([sys.executable, str(config.REPO / "bin" / "ak"), *sys.argv[1:]],
+                                                 f"{BASE} {expected_at}")])
+
 
 if __name__ == "__main__":
     unittest.main()

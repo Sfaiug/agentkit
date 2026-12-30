@@ -3,6 +3,7 @@ step before their ordinary poll, bounding extra reads across static lines while 
 polls and accounting unchanged.  Offline: injected clocks, temporary queue and history files, no
 real-time assertions."""
 
+import fcntl
 import itertools
 import json
 import os
@@ -255,7 +256,9 @@ class NextLightweightWaiter(unittest.TestCase):
                     extra += len(opened.call_args_list) - 2
             self.assertEqual(extra, expected_extra)
 
-        for label, line in (("first", ["20990101-0000-acme-outside"]), ("absent", ["20990101-0000-acme-other"])):
+        for label, line, waited, sleeps in (
+                ("first", ["20990101-0000-acme-outside"], 0.0, []),
+                ("absent", ["20990101-0000-acme-other"], 30.0, [30.0])):
             with self.subTest(place=label):
                 run_id, start = "20990101-0000-acme-outside", BASE
                 self.write_queue(start, line)
@@ -268,7 +271,7 @@ class NextLightweightWaiter(unittest.TestCase):
                                     head_fn=lambda _: (heads.append(clock.mono), "newrev")[1])
                 self.assertEqual((clock.mono, counts, heads, connects, clock.sleeps,
                                   [os.fspath(c.args[0]) for c in opened.call_args_list]),
-                                 (start + 30.0, [start + 30.0], [], [], [30.0], [str(self.queue)] * 2))
+                                 (start + waited, [start + waited], [], [], sleeps, [str(self.queue)] * 2))
 
     def test_no_early_return_for_invalid_stale_missing_or_reordered_queue(self):
         start, put = BASE + 5.0, lambda text: self.queue.write_text(text, encoding="utf-8")
@@ -378,6 +381,132 @@ class NextLightweightWaiter(unittest.TestCase):
             execs = self.run_waiter(run_id, 30.0, clock, began=start, since=start)
         self.assertEqual((clock.mono, execs[0][2], history.get(run_id)["slot_wait_seconds"]),
                          (start + 6.0, f"{start} {start}", 0.0))
+
+    def test_promotion_during_handoff(self):
+        start, delay = BASE + 5.0, 25.0  # place 0 polls at BASE + 30.0
+        queue_reads = lambda opened: [os.fspath(c.args[0]) for c in opened.call_args_list
+                                      if os.fspath(c.args[0]) == str(self.queue)]
+
+        # Confirmed promotion on entry returns without sleeping, billing handoff wait.
+        run_id, _ = self.pair("handoff-ok", BASE)
+        self.write_queue(start, [run_id, "20990101-0002-acme-b"])
+        clock, heads = FakeClock(start, FakeClock.advance), []
+        with patch("builtins.open", wraps=open) as opened, \
+                patch.object(waiter, "_promoted", wraps=waiter._promoted) as promoted:
+            execs = self.run_waiter(run_id, 30.0, clock, began=BASE, since=start - 1.5, version="oldrev",
+                                    head_fn=lambda _: heads.append(clock.mono) or "newrev")
+        self.assertEqual((clock.mono, clock.sleeps, heads, promoted.call_count, len(queue_reads(opened))),
+                         (start, [], [], 1, 2))
+        self.assertAlmostEqual(history.get(run_id)["slot_wait_seconds"], 1.5, places=6)
+        self.assertEqual(execs, [(LAUNCH[0], list(LAUNCH), f"{BASE} {start}")])
+
+        # Busy history on immediate return still preserves the uncounted cursor.
+        run_id, _ = self.pair("handoff-busy-db", BASE)
+        self.write_queue(start, [run_id])
+        clock = FakeClock(start, FakeClock.advance)
+        with waiter.writing(self.db):
+            execs = self.run_waiter(run_id, 30.0, clock, began=BASE, since=start - 1.5)
+        self.assertEqual((clock.sleeps, execs[0][2], history.get(run_id)["slot_wait_seconds"]),
+                         ([], f"{BASE} {start - 1.5}", 0.0))
+
+        # Behind on entry makes no extra confirmation read.
+        run_id, line = self.pair("handoff-behind", BASE)
+        behind_start = BASE + 12.0  # offset 15.0 -> 3.0s left, under one probe step
+        self.write_queue(behind_start, line)
+        clock, heads = FakeClock(behind_start, lambda c, s: (c.advance(s), self.write_queue(c.wall, line))), []
+        with patch("builtins.open", wraps=open) as opened, \
+                patch.object(waiter, "_promoted", wraps=waiter._promoted) as promoted:
+            self.run_waiter(run_id, 30.0, clock, began=BASE, since=behind_start, version="oldrev",
+                            head_fn=lambda _: heads.append(clock.mono) or "newrev")
+        self.assertEqual((clock.sleeps, heads, promoted.call_count, len(queue_reads(opened))),
+                         ([3.0], [behind_start + 3.0], 0, 2))
+
+        # Stale or ambiguous snapshots at place 0 fall back to the ordinary delay and wake path.
+        stale_or_ambiguous = (
+            ("stale", lambda r: json.dumps({"at": start - 30.0, "queue": [r]}), True),
+            ("future", lambda r: json.dumps({"at": start + 0.5, "queue": [r]}), True),
+            ("repeated-queue", lambda r: f'{{"at": {start}, "queue": ["ahead", "{r}"], "queue": ["{r}"]}}', True),
+            ("duplicate-ids", lambda r: json.dumps({"at": start, "queue": [r, r]}), False),
+            ("nan-hint", lambda r: f'{{"at": {start}, "queue": ["{r}"], "took": [NaN]}}', True),
+            ("empty-id", lambda r: json.dumps({"at": start, "queue": [r, ""]}), True),
+        )
+        for name, raw, wakes_at_poll in stale_or_ambiguous:
+            with self.subTest(entry=name):
+                run_id, _ = self.pair(f"handoff-{name}", start)
+                self.queue.write_text(raw(run_id), encoding="utf-8")
+                heads = []
+                clock = FakeClock(start, FakeClock.advance)
+                with patch("builtins.open", wraps=open) as opened:
+                    execs = self.run_waiter(run_id, 30.0, clock, began=start, since=start,
+                                            version="" if wakes_at_poll else "oldrev",
+                                            head_fn=lambda _: heads.append(clock.mono) or "newrev")
+                self.assertEqual((clock.mono, clock.sleeps, heads, len(queue_reads(opened)),
+                                  history.get(run_id)["slot_wait_seconds"], execs[0][2]),
+                                 (start + delay, [delay], [] if wakes_at_poll else [start + delay],
+                                  3, delay, f"{start} {start + delay}"))
+
+        # Line changed between _schedule and _promoted keeps the ordinary delay and wake path.
+        def replace_queue(at, line):
+            tmp = self.root / ".slots.queue.next"
+            tmp.write_text(json.dumps({"at": at, "queue": line}), encoding="utf-8")
+            tmp.replace(self.queue)
+
+        for name, change, wakes_at_poll in (
+                ("moved-behind", lambda r: replace_queue(start, ["20990101-0000-acme-a", r]), False),
+                ("absent", lambda r: replace_queue(start, ["20990101-0000-acme-a"]), True),
+                ("missing", lambda r: self.queue.unlink(), True)):
+            with self.subTest(changed=name):
+                run_id, _ = self.pair(f"handoff-{name}", start)
+                self.write_queue(start, [run_id])
+                heads, seen, real_open = [], [0], open
+
+                def shift_after_schedule(path, *a, fn=change, r=run_id, **kw):
+                    is_queue = os.fspath(path) == str(self.queue)
+                    if is_queue:
+                        seen[0] += 1
+                    file = real_open(path, *a, **kw)
+                    if is_queue and seen[0] == 1:
+                        fn(r)
+                    return file
+
+                clock = FakeClock(start, FakeClock.advance)
+                with patch("builtins.open", side_effect=shift_after_schedule):
+                    execs = self.run_waiter(run_id, 30.0, clock, began=start, since=start,
+                                            version="" if wakes_at_poll else "oldrev",
+                                            head_fn=lambda _: heads.append(clock.mono) or "newrev")
+                self.assertEqual((clock.mono, clock.sleeps, heads, seen[0],
+                                  history.get(run_id)["slot_wait_seconds"], execs[0][2]),
+                                 (start + delay, [delay], [] if wakes_at_poll else [start + delay],
+                                  3, delay, f"{start} {start + delay}"))
+
+        # Busy recovery lock defers without spinning, then keeps the ordinary staggered deadline.
+        run_id, _ = self.pair("handoff-busy-lock", BASE)
+        receipt = {"run_id": run_id, "state": "queued", "slot_waiting": True, "pid": os.getpid(),
+                   "process_identity": {"boot": "b1", "ticks": 42}}
+        (self.root / "run.json").write_text(json.dumps(receipt), encoding="utf-8")
+        lock_path = self.root / ".recovery.lock"
+        os.environ[waiter.SLOT_LAUNCH_ENV] = json.dumps([str(lock_path), waiter.launch_identity(receipt, run_id)])
+        self.write_queue(start, [run_id])
+        counts, real_count = [], waiter.count
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+
+            def release_on_sleep(c, s):
+                self.assertEqual((counts, history.get(run_id)["slot_wait_seconds"]), ([], 0.0))
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                c.advance(s)
+                self.write_queue(c.wall, [run_id])
+
+            clock = FakeClock(start, release_on_sleep)
+            with patch("builtins.open", wraps=open) as opened, \
+                    patch.object(waiter, "_promoted", wraps=waiter._promoted) as promoted, \
+                    patch.object(waiter, "count", side_effect=lambda *a: (counts.append(clock.mono), real_count(*a))[1]):
+                execs = self.run_waiter(run_id, 30.0, clock, began=BASE, since=start - 1.5)
+        self.assertEqual((clock.mono, clock.sleeps, counts, promoted.call_count, len(queue_reads(opened))),
+                         (start + delay, [delay], [start + delay], 1, 4))
+        self.assertAlmostEqual(history.get(run_id)["slot_wait_seconds"], delay + 1.5, places=6)
+        self.assertEqual(execs, [(LAUNCH[0], list(LAUNCH), f"{BASE} {start + delay}")])
+        self.assertNotIn(waiter.SLOT_LAUNCH_ENV, os.environ)
 
     def test_standalone_isolated_waiter_wakes_in_same_process(self):
         (run_id, _), report = self.pair("proc", BASE), self.root / "exec.json"
