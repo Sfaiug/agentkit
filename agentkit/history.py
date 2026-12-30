@@ -1517,7 +1517,8 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
 def _in_a_later_one(connection, plugin, run_id, out, counted):
     """A later turn kept before rollout counts were available may include this one's share."""
     uncounted = 0
-    for later, spent in plugin.later_turn_counts(out, counted):
+    for later, spent in plugin.later_turn_counts(
+            out, lambda turns: _recorded_usage(connection, run_id, turns)):
         turn = str(later.resolve())
         if turn not in counted:
             if spent is not None:

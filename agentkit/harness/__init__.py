@@ -1522,11 +1522,11 @@ class Harness:
         hook = self._hook("later_turns")
         return hook(Path(out)) if hook else ()
 
-    def later_turn_counts(self, out, counted):
-        """(turn, spent) for later turns up to the relevant `counted` one."""
+    def later_turn_counts(self, out, recorded):
+        """(turn, spent) for later turns, accounting for `recorded(turns)` where needed."""
         hook = self._hook("later_turn_counts")
         if hook:
-            return hook(Path(out), counted)
+            return hook(Path(out), recorded)
         return ((later, self.tokens(later)) for later in self.later_turns(out))
 
     def turn_meters(self, out):

@@ -87,17 +87,6 @@ def token_counts(run_dir, *, archived=False):
         yield turn.path, turn.total, max(0, turn.total - (earlier.total if earlier else 0))
 
 
-def _header(path, *, archived=True):
-    """Thread identity and any archive-verified turn or exit without querying rollouts."""
-    if path.is_file():
-        thread = _thread_of(path)
-        if thread or path.is_file():
-            return thread, None, None
-    if archived:
-        return _archived_turn(path)
-    return None, None, None
-
-
 def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
     """Each counted turn and its thread's latest earlier one, in reporting order.
 
@@ -108,7 +97,15 @@ def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
 
     # Ordering needs only the header. Looking up a later turn's rollout now could
     # cache a miss before it comes home. Archives must be read to the end.
-    header = functools.cache(lambda path: _header(path, archived=archived))
+    @functools.cache
+    def header(path):
+        if path.is_file():
+            thread = _thread_of(path)
+            if thread or path.is_file():
+                return thread, None, None
+        if archived:
+            return _archived_turn(path)
+        return None, None, None
 
     want = header(target)[0] if target is not None else None
     if target is not None and not want:
@@ -200,55 +197,24 @@ def later_turns(out):
         yield later
 
 
-def later_turn_counts(out, counted):
-    """(turn, spent) for later turns up to the counted completion, else first counted retry."""
-    yield from _later_turns(out, counted=counted)
+def later_turn_counts(out, recorded):
+    """(turn, spent) for later turns, excluding already-recorded shares of missing retries."""
+    yield from _later_turns(out, recorded)
 
 
-def _later_turns(out, *, counted=None):
+def _later_turns(out, recorded=None):
     last = Path(out) / "events.jsonl"
     if _completed_counts(last) is not None or (not last.is_file() and _archived_turn(last)[2] is None):
         return
-    limit = _later_limit(last, counted) if counted is not None else None
-    if counted is not None and limit is None:
-        return
-    for turn, earlier, _ in _thread_turns(last.parent.parent.parent, target=last):
+    for turn, earlier, missed in _thread_turns(last.parent.parent.parent, target=last):
         if earlier and earlier.path == last:
             last = turn.path
-            yield last.parent, max(0, turn.total - earlier.total)
-            if last == limit or turn.completed:
+            spent = max(0, turn.total - earlier.total)
+            if recorded is not None and turn.completed and missed:
+                spent = max(0, spent - sum(recorded(missed)))
+            yield last.parent, spent
+            if turn.completed:
                 return
-
-
-def _later_limit(start, counted):
-    """Find how far to inspect without querying rollouts for uncounted later retries."""
-    from .. import history
-
-    header = functools.cache(_header)
-    if not (want := header(start)[0]):
-        return None
-    seen, first = False, None
-    for path in history.event_paths(start.parent.parent.parent, archive_group=lambda p: header(p)[0]):
-        thread, turn, ended = header(path)
-        if thread != want:
-            continue
-        if not seen:
-            seen = path == start
-            continue
-        if turn is not None:
-            completed = turn.completed
-        elif ended is not None:
-            completed = False
-        else:
-            completed = (_completed_counts(path) is not None if path.is_file()
-                         else bool((found := _archived_turn(path)[1]) and found.completed))
-        if str(path.parent.resolve()) in counted:
-            if completed:
-                return path
-            first = first or path
-        if completed:
-            return first
-    return first
 
 
 def turn_usage(out):
@@ -332,31 +298,46 @@ SETTLE = 5
 
 
 @functools.lru_cache(maxsize=256)
-def _rolled(events, ended, thread=None):
-    """Read each rollout once per turn, as every later turn asks for its predecessors."""
-    from glob import escape, iglob
+def _rollout_counts(path, ino, mtime_ns, ctime_ns, size):
+    """Cached `(timestamp, counts)` entries for one rollout file version."""
     from . import entries, moment, token_counts
+    found = []
+    for entry in entries(path, (b'"token_count"',)):
+        payload = entry.get("payload")
+        info = payload.get("info") if isinstance(payload, dict) else None
+        at = moment(entry.get("timestamp"))
+        if (entry.get("type") == "event_msg" and isinstance(info, dict)
+                and payload.get("type") == "token_count"
+                and (counts := token_counts(info.get("total_token_usage"), RUNNING))
+                and at is not None):
+            found.append((at, _by_type(counts)))
+    return tuple(found)
+
+
+def _rolled(events, ended, thread=None):
+    """Read each rollout version once without caching stale hits or misses across changes."""
+    from glob import escape, iglob
     if ended is None or not (thread := thread or _thread_of(events)) or "/" in thread:
         return None
     root, last = Path.home() / ".codex" / "sessions", None
     for name in iglob(f"*/*/*/rollout-*-{escape(thread)}*.jsonl", root_dir=root):
         path = root / name
-        if not path.is_file():
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
             continue
         if not path.stem.endswith(f"-{thread}") and not (
                 f"-{thread}_" in path.name and proven(thread, path)):
             continue
-        for entry in entries(path, (b'"token_count"',)):
-            payload = entry.get("payload")
-            info = payload.get("info") if isinstance(payload, dict) else None
-            at = moment(entry.get("timestamp"))
-            if (entry.get("type") == "event_msg" and isinstance(info, dict)
-                    and payload.get("type") == "token_count"
-                    and (counts := token_counts(info.get("total_token_usage"), RUNNING))
-                    and at is not None and at <= ended + SETTLE
-                    and (last is None or at >= last[0])):
-                last = at, _by_type(counts)
+        for at, counts in _rollout_counts(path, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size):
+            if at <= ended + SETTLE and (last is None or at >= last[0]):
+                last = at, counts
     return last and last[1]
+
+
+_rolled.cache_clear = _rollout_counts.cache_clear
 
 
 def seat_conversations(remote):
