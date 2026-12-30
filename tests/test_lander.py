@@ -880,6 +880,7 @@ class Lander(LanderFixture, unittest.TestCase):
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
         (config.HOME / config.CONFIG_NAME).write_text("max_gates = 9\n")
         launch = worker.limited
+        last_sibling = iter((False, False, True))
 
         def tasks():
             return menu.own_tasks([(directory, record.read_state(directory))], now=1120)
@@ -892,7 +893,7 @@ class Lander(LanderFixture, unittest.TestCase):
             result = launch(*args, **kw)
             if shard == "1/4":
                 self.assertEqual(tasks(), [(2, "waiting")])
-            elif shard == "4/4":
+            elif next(last_sibling):
                 try:
                     active, = self.moving(tasks)
                     self.assertEqual(active.reason, f"running tests on {gate.history.machine_name()}")
