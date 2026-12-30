@@ -315,12 +315,16 @@ def _dir_identity(path, held, flags=0):
     return info.st_dev, info.st_ino
 
 
+def _private_dir(wt):
+    dot = wt / ".git"
+    return retention.git_pointer(wt, dot.read_bytes()) if dot.is_file() else dot
+
+
 def _checkout_entry(wt, held):
     """The directory, git private dir, and raw HEAD bytes without spawning git. None if uncertain."""
-    dot = wt / ".git"
     try:
         try:
-            private_dir = retention.git_pointer(wt, dot.read_bytes()) if dot.is_file() else dot
+            private_dir = _private_dir(wt)
             head = (private_dir / "HEAD").read_bytes()
             with suppress(FileNotFoundError):
                 head += (private_dir / "reftable" / "tables.list").read_bytes()
@@ -337,11 +341,9 @@ def _checkout_entry(wt, held):
 
 def _checkout(wt, held):
     """The directory, registration and branch. None if uncertain, () if gone."""
-    dot = wt / ".git"
     try:
         try:
-            private = _dir_identity(
-                retention.git_pointer(wt, dot.read_bytes()) if dot.is_file() else dot, held)
+            private = _dir_identity(_private_dir(wt), held)
         except FileNotFoundError:
             checkout = None    # a plain directory or a pruned registration
         else:
@@ -734,11 +736,10 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
 
     A kept branch takes the checkout's committable work first, without repository hooks;
     a checkout whose work cannot reach that branch stays. The repo's `cleanup:` line runs
-    while the checkout is still there, and what it wrote is saved the same way; then
-    `git worktree remove --force`; then what git left of
-    the run's own tree under ~/.agentkit/wt -- a registration pruned, a repo cloned
-    afresh -- and `git worktree prune` for what git still lists; the branch last, since
-    it is checked out in the tree.  A branch already gone is not a failure worth warning
+    while the checkout is still there, and what it wrote is saved the same way. After
+    `git worktree remove --force`, only an unregistered directory under ~/.agentkit/wt
+    goes by hand. The branch goes last, since it is checked out in the tree.
+    A branch already gone is not a failure worth warning
     about.  A loop that is still alive, and anything under ~/code, is not this run's to
     delete.  `ak run stop`, `ak run clean`, an ending and the collector all come here.
 
@@ -889,12 +890,15 @@ def _take_checkout(state, wt, log, keep_branch, missing_only, *,
             log(f"WARN could not remove worktree {wt}: {exc}")
             return False
         if code != 0 and wt.parent == config.WT and retention.safe(wt):
+            # A refusal (including a user lock) leaves a checkout to retry. A pruned
+            # registration can still leave its .git file pointing nowhere.
+            if own_locks and not tree_missing(_private_dir(wt)):
+                return _refuse(state, wt, log, out, run_dir)
             if only_if is not None and not only_if(state, own_locks):
                 return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
             shutil.rmtree(wt, ignore_errors=True)
-    if missing_only or code != 0:
-        # `git worktree remove` already deleted this registration; a repo-wide prune would drop
-        # an inaccessible sibling's admin dir and index.
+    # Pruning after an attempt on a present tree can drop an inaccessible sibling's index.
+    if not own_locks and (missing_only or code != 0):
         try:
             run.git(repo, "worktree", "prune", check=False, env=env)
         except run.Stopped as exc:

@@ -507,26 +507,30 @@ class GcSweep(Sandbox):
         self.assertTrue(running_wt.is_dir())
         self.assertIn("no eligible artifacts", self.gc())
 
-    def test_unregistered_directory_is_removed_and_pruned(self):
+    def test_unregistered_directory_goes_without_retiring_a_missing_sibling(self):
         directory, wt, branch = self.receipt("orphan", self.repo)
         # git forgot the checkout, the way a repo cloned afresh forgets every old one
         shutil.rmtree(self.repo / ".git" / "worktrees" / "orphan")
         self.assertNotIn(str(wt), self.listed(self.repo))
         self.assertTrue(wt.is_dir())
         self.assertNotIn(str(wt), {item["path"] for item in gc.gc_plan()})
-        # and a registration whose directory already went is what the prune is for
-        stale, stale_wt, _ = self.receipt("stale", self.repo)
+        stale, stale_wt, stale_branch = self.receipt("stale", self.repo)
         shutil.rmtree(stale_wt)
         self.assertIn(str(stale_wt), self.listed(self.repo))
-        out = self.gc()
+        with self.closed_sibling("unregistered"):
+            out = self.gc()
         self.assertFalse(wt.exists())
         self.assertIn(f"gc: remove merged-worktree {wt}", out)
         self.assertIn("removed 1 merged worktree and 0 smoke sandboxes", out)
-        self.assertNotIn(str(stale_wt), self.listed(self.repo))
+        self.assertIn(str(stale_wt), self.listed(self.repo))
+        self.assertTrue(self.branch_exists(self.repo, stale_branch))
         self.assertFalse(self.branch_exists(self.repo, branch))
         self.assertTrue((directory / "result.md").is_file())
         self.assertEqual((self.repo / "tracked").read_text(), "base\n")
         self.assertIn("no eligible artifacts", self.gc())
+        self.assertTrue(worktrees.stop_checkout(run_record.read_state(stale), self.fail))
+        self.assertNotIn(str(stale_wt), self.listed(self.repo))
+        self.assertFalse(self.branch_exists(self.repo, stale_branch))
 
     def test_passed_suite_leaves_no_sandbox(self):
         own = self.sandbox("smoke-20260922-100000", finished=False)
@@ -1490,21 +1494,69 @@ class GcSweep(Sandbox):
                 self.assertFalse(self.branch_exists(self.repo, branch))
                 self.assertEqual(directory.exists(), collect is gc.sweep)
 
-    def test_successful_merged_removal_keeps_closed_siblings_staged_work(self):
+    def stage_only(self, wt):
+        tracked = wt / "tracked"
+        original = tracked.read_bytes()
+        tracked.write_text("only staged\n")
+        self.git(wt, "add", "tracked")
+        tracked.write_bytes(original)
+        self.assertEqual(self.git(wt, "show", ":tracked"), "only staged")
+
+    @contextmanager
+    def closed_sibling(self, tag):
         if os.geteuid() == 0:
             self.skipTest("root reads a chmod 000 directory")
+        alpha = self.seat(self.repo, f"alpha-{tag}")
+        self.stage_only(alpha)
+        alpha.chmod(0)
+        try:
+            yield
+        finally:
+            alpha.chmod(0o755)
+        self.assertTrue((self.repo / ".git/worktrees" / alpha.name / "index").is_file())
+        self.assertTrue((alpha / ".git").is_file())
+        self.assertEqual(self.git(alpha, "show", ":tracked"), "only staged")
+
+    def test_git_refusal_keeps_the_checkout_and_its_staged_edit(self):
+        _, wt, branch = self.receipt("refused", self.repo)
+        self.stage_only(wt)
+        git_out = run.git_out
+        attempts = []
+
+        def decline(repo, *args, **kw):
+            if args[:2] == ("worktree", "remove"):
+                attempts.append(args[-1])
+                return 128, "refused"
+            return git_out(repo, *args, **kw)
+
+        with patch.object(run, "git_out", decline):
+            self.assertEqual(gc.sweep(lambda _: None), [])
+        self.assertEqual(attempts, [str(wt)])
+        self.assertEqual((wt / "tracked").read_text(), "base\n")
+        self.assertEqual(self.git(wt, "show", ":tracked"), "only staged")
+        self.assertTrue(self.branch_exists(self.repo, branch))
+        self.assertNotIn(str(wt), gc.leftovers())
+
+    def test_locked_checkout_with_build_output_and_closed_sibling_can_retry(self):
+        with self.closed_sibling("locked"):
+            _, wt, branch = self.receipt("locked", self.repo)
+            self.locked_tree(wt)
+            self.git(self.repo, "worktree", "lock", "--reason", "keep me", str(wt))
+            self.assertEqual(gc.sweep(lambda _: None), [])
+            self.assertEqual((self.repo / ".git/worktrees/locked/locked").read_text().strip(), "keep me")
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            self.assertEqual((wt / "tracked").read_text(), "base\n")
+            self.assertTrue((wt / ".git").is_file())
+            self.assertNotIn(str(wt), gc.leftovers())
+            self.git(self.repo, "worktree", "unlock", str(wt))
+            gc.sweep(lambda _: None)
+            self.assertFalse((wt / "tracked").exists())
+            self.assertIn(str(wt), gc.leftovers())
+
+    def test_successful_merged_removal_keeps_closed_siblings_staged_work(self):
         self_proc = [Path("/proc") / str(os.getpid())]
         for collect in (gc.sweep, gc.gc, worktrees.stop_checkout):
-            with self.subTest(collect=collect.__name__):
-                name = f"alpha-{collect.__name__}"
-                alpha = self.seat(self.repo, name)
-                self.addCleanup(lambda p=alpha: p.exists() and p.chmod(0o755))
-                original = (alpha / "tracked").read_text()
-                (alpha / "tracked").write_text("only staged\n")
-                self.git(alpha, "add", "tracked")
-                (alpha / "tracked").write_text(original)
-                self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
-                alpha.chmod(0)
+            with self.subTest(collect=collect.__name__), self.closed_sibling(collect.__name__):
                 directory, beta, branch = self.receipt(f"beta-{collect.__name__}", self.repo)
                 with (patch.object(retention, "process_dirs", return_value=self_proc),
                       patch.object(run, "git", wraps=run.git) as git_call):
@@ -1519,27 +1571,13 @@ class GcSweep(Sandbox):
                 self.assertFalse(beta.exists())
                 self.assertFalse(self.branch_exists(self.repo, branch))
                 self.assertNotIn(str(beta), self.listed(self.repo))
-                alpha.chmod(0o755)
-                self.assertTrue((self.repo / ".git" / "worktrees" / name / "index").is_file())
-                self.assertTrue((alpha / ".git").is_file())
-                self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
 
     def test_orphan_removal_keeps_closed_siblings_staged_work(self):
-        if os.geteuid() == 0:
-            self.skipTest("root reads a chmod 000 directory")
         self_proc = [Path("/proc/self").resolve()]
         for automatic in (False, True):
             tag = "auto" if automatic else "manual"
-            with self.subTest(automatic=automatic):
+            with self.subTest(automatic=automatic), self.closed_sibling(tag):
                 (config.STATE / "gc.json").unlink(missing_ok=True)
-                alpha = self.seat(self.repo, f"alpha-{tag}")
-                self.addCleanup(lambda p=alpha: p.exists() and p.chmod(0o755))
-                original = (alpha / "tracked").read_text()
-                (alpha / "tracked").write_text("only staged\n")
-                self.git(alpha, "add", "tracked")
-                (alpha / "tracked").write_text(original)
-                self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
-                alpha.chmod(0)
                 beta = self.aged(self.seat(self.repo, f"beta-{tag}"), 2 * DAY)
                 making = config.WT / f"making-{tag}"
                 self.git(self.repo, "worktree", "add", "-q", "--lock", "--reason", gitcall.MAKING,
@@ -1559,10 +1597,6 @@ class GcSweep(Sandbox):
                     self.assertTrue(self.branch_exists(self.repo, f"seat/{wt.name}"))
                     self.git(self.repo, "switch", "-q", f"seat/{wt.name}")
                     self.git(self.repo, "switch", "-q", "main")
-                alpha.chmod(0o755)
-                self.assertTrue((self.repo / ".git/worktrees" / alpha.name / "index").is_file())
-                self.assertTrue((alpha / ".git").is_file())
-                self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
 
     def test_orphan_keeps_an_index_saved_after_clean_status(self):
         draft = self.repo / "draft"
@@ -1700,23 +1734,23 @@ class GcSweep(Sandbox):
     def test_collector_rechecks_before_fallback_and_refuses_for_the_pass(self):
         old = time.time() - 35 * DAY
         directory, wt, branch = self.receipt("old", self.repo, started_at=old, finished_at=old)
+        shutil.rmtree(self.repo / ".git/worktrees" / wt.name)
         git_out = run.git_out
 
-        def refuse(repo, *args, **kw):
-            if args[:2] == ("worktree", "remove"):
+        def during_git(repo, *args, **kw):
+            result = git_out(repo, *args, **kw)
+            if args[:2] == ("worktree", "remove") and args[-1] == str(wt):
                 held.callback(os.close, os.open(wt, os.O_RDONLY | os.O_DIRECTORY))
-                return 1, "refused"
-            return git_out(repo, *args, **kw)
+            return result
 
         with (patch.object(retention, "process_dirs", return_value=[Path("/proc") / str(os.getpid())]),
               worktrees.removal_pass() as refused):
-            with ExitStack() as held, patch.object(run, "git_out", refuse):
+            with ExitStack() as held, patch.object(run, "git_out", during_git):
                 self.assertEqual(gc.gc(lambda _: None), [])
             self.assertIn(wt, refused)
             self.assertIn(directory, refused)
             self.assertEqual(gc.gc(lambda _: None), [])
         self.assertTrue((wt / "tracked").is_file())
-        self.assertIn(f"worktree {wt}\n", self.listed(self.repo))
         self.assertTrue(self.branch_exists(self.repo, branch))
         self.assertTrue((directory / "run.json").is_file())
         self.assertIn(str(directory), gc.gc(lambda _: None))
@@ -1728,19 +1762,20 @@ class GcSweep(Sandbox):
         old = time.time() - 35 * DAY
         directory, wt, _ = self.receipt("old", self.repo, started_at=old, finished_at=old)
         locked = self.locked_tree(wt)
-        self.git(self.repo, "worktree", "lock", str(wt))
         scratch_dir, work = self.scratch("old-scratch", 35 * DAY)
         scratch_locked = self.locked_tree(work)
         orphan = config.WT / "old-orphan"
         orphan_locked = self.locked_tree(orphan)
         self.aged(orphan, 2 * DAY)
 
-        git, rmtree, clear = run.git, shutil.rmtree, gc.clear_tree
+        git_out, rmtree, clear = run.git_out, shutil.rmtree, gc.clear_tree
+        opened = []
 
-        def during_prune(repo, *args, **kw):
-            if args[:2] == ("worktree", "prune") and locked.exists():
-                held.enter_context((locked / "layer").open("a"))
-            return git(repo, *args, **kw)
+        def during_git(repo, *args, **kw):
+            result = git_out(repo, *args, **kw)
+            if args[:2] == ("worktree", "remove") and args[-1] == str(wt):
+                opened.append(held.enter_context((locked / "layer").open("a")))
+            return result
 
         def during_scratch_rmtree(path, *args, **kw):
             try:
@@ -1763,10 +1798,11 @@ class GcSweep(Sandbox):
         with (patch.object(retention, "process_dirs", return_value=self_proc),
               worktrees.removal_pass() as refused):
             with (ExitStack() as held,
-                  patch.object(run, "git", during_prune),
+                  patch.object(run, "git_out", during_git),
                   patch.object(shutil, "rmtree", during_scratch_rmtree),
                   patch.object(gc, "clear_tree", during_orphan_clear)):
                 self.assertEqual(gc.gc(lambda _: None), [])
+                self.assertEqual(len(opened), 1)
                 state = run_record.read_state(scratch_dir)
                 self.assertIsNone(gc.drop_tree(state, work, lambda _: None, with_run=True))
             self.assertTrue({wt, directory, work, scratch_dir, orphan} <= refused)
@@ -2818,17 +2854,13 @@ class GcSweep(Sandbox):
                 handle.write("in progress")
                 handle.flush()
 
-            git_out, git, remove = run.git_out, run.git, retention.remove
+            git_out, remove = run.git_out, retention.remove
 
             def during_git(repo, *args, **kw):
-                if args[:2] == ("worktree", "remove") and args[-1] == str(pruned_wt):
-                    keep_open(pruned_wt)
-                return git_out(repo, *args, **kw)
-
-            def during_prune(repo, *args, **kw):
-                if args[:2] == ("worktree", "prune") and Path(repo) == self.other and partial_wt.exists():
-                    keep_open(partial_wt)
-                return git(repo, *args, **kw)
+                result = git_out(repo, *args, **kw)
+                if args[:2] == ("worktree", "remove") and Path(args[-1]) in (pruned_wt, partial_wt):
+                    keep_open(Path(args[-1]))
+                return result
 
             def during_remove(path, **kw):
                 try:
@@ -2839,9 +2871,9 @@ class GcSweep(Sandbox):
                     raise
 
             with (patch.object(run, "git_out", during_git),
-                  patch.object(run, "git", during_prune),
                   patch.object(retention, "remove", during_remove)):
                 self.gc()
+            self.assertEqual(set(opened), {pruned_wt, partial_wt, box})
             for path, handle in opened.items():
                 self.assertGreater(os.fstat(handle.fileno()).st_nlink, 0, path)
                 self.assertTrue(os.path.samefile(handle.name, handle.fileno()), path)
