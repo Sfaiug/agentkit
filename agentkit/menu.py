@@ -1556,7 +1556,7 @@ def _slot_wait(state, now):
     unknown = slot, None, position
     if saved_pause:
         return paused if mark is None and ahead is None else unknown
-    if at is None or (ahead == 0 and unconfirmed):
+    if at is None or (ahead == 0 and not gate._head_confirmed(state, unconfirmed)):
         return unknown
     if ahead:
         if kind == "count" and re.fullmatch(r"waiting for a slot · [1-9][0-9]* ahead", reason):
