@@ -498,6 +498,30 @@ class ChecksBoxed(unittest.TestCase):
                 activity=log, output=wrap_out(fh) if wrap_out else fh, stderr=subprocess.STDOUT, **kw)
         return code, killed, log.read_text()
 
+    def test_large_times_are_written_in_parts(self):
+        times = json.dumps({f"tests/test_{n}_λ.py": 1.5 for n in range(12000)}) + "\r\n"
+        (self.root / "expected").write_text(times)
+        opened, sizes = Path.open, []
+
+        def watch(path, *args, **kwargs):
+            stream = opened(path, *args, **kwargs)
+            if path.name == "AK_TIMES" and stream.writable():
+                write = stream.write
+
+                def measured(text):
+                    sizes.append(len(text))
+                    return write(text)
+
+                stream.write = measured
+            return stream
+
+        with patch.object(Path, "open", watch):
+            cmd = ["bash", "-c", 'cmp "$AK_TIMES" expected']
+            code, killed, output = self.run_boxed(cmd, "parts", times=times)
+        self.assertEqual((code, killed), (0, False), output)
+        self.assertEqual(sum(sizes), len(times))
+        self.assertLess(max(sizes), len(times))
+
     def test_frozen_times_supplies_exact_immutable_bytes_for_offline_check(self):
         popen = subprocess.Popen
         for name, raw in (("large", '{"\u03bb":0}\r\n\r' + " " * 136000), ("empty", "")):
