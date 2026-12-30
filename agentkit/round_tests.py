@@ -389,18 +389,20 @@ def _publish(context, at, repository_id, line, proposals, observe):
             return
         panels = {field: found for field, found in observe().items() if found}
         body = encode(payload | panels, compact=False)
-        if not body and "second_matches" in panels:
-            panels.pop("second_matches")
-            body = encode(payload | panels, compact=False)
         if not body and "solo_matches" in panels:
             added = not seen.isdisjoint(panels["solo_matches"])
             if added:
                 body = encode(payload | panels)
+                if not body and "second_matches" in panels:
+                    panels.pop("second_matches")
+                    body = encode(payload | panels)
             if not body:
                 # The module rule still sees the solo winner as an omitted reader.
                 seen.difference_update(panels.pop("solo_matches"))
+                panels.pop("second_matches", None)
                 body = encode(payload | panels, compact=added)
         if not body:
+            panels.pop("second_matches", None)
             # Keep both observations for a selected module reader as long as they fit.
             if seen.isdisjoint(panels.get("module_matches", ())):
                 panels.pop("module_matches", None)

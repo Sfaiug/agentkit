@@ -2074,12 +2074,18 @@ class SelectionEvidence(Selection):
             _, updated = self._receipt(head, waiting_on={"fixed": True})
             self.assertEqual((updated["second_matches"], len(calls)), (["style.test"], 2))
         without_second = {k: v for k, v in saved.items() if k != "second_matches"}
-        for limit in (len(json.dumps(without_second, sort_keys=True).encode()) + 1,
-                      len(json.dumps(without_second, sort_keys=True, separators=(",", ":")).encode()) + 1):
+        compact_full = len(json.dumps(saved, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()) + 1
+        compact_no_second = len(json.dumps(without_second, sort_keys=True, ensure_ascii=False,
+                                           separators=(",", ":")).encode()) + 1
+        pretty_no_second = len(json.dumps(without_second, sort_keys=True).encode()) + 1
+        # When compacting keeps all prior evidence plus second_matches, retain it; only drop it when tight.
+        for limit, want in ((pretty_no_second, saved), (compact_full, saved),
+                            (compact_no_second, without_second)):
             path.unlink()
             with (patch.object(history, "round_audit", return_value=({}, rows)),
                   patch.object(verification_selection, "RECEIPT", limit)):
-                self.assertEqual(self._receipt(head), (chosen, without_second))
+                self.assertEqual(self._receipt(head), (chosen, want))
+                self.assertLessEqual(path.stat().st_size, limit)
         # Non-stop runner-up error preserves the winner and solo_matches; stop signals propagate.
         for exc in (RuntimeError("boom"), record.StopRequested("stop"), gitcall.Stopped("stop")):
             path.unlink(missing_ok=True)

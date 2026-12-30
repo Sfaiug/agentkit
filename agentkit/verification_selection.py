@@ -114,10 +114,14 @@ def _receipt(db, run, suite, began, measured):
                 "LIMIT ?", (run, number, head, written, merged, CHECKS))
             if not any(matches(command) for command, in commands):
                 return None
-        return {key: _files(saved[key] if key == "tests" else saved.get(key, []),
-                            key in ("tests", "path_matches"),
-                            limit=1 if key in ("solo_matches", "second_matches") else None)
-                for key in ("tests", *PANELS)}
+        files = {key: _files(saved[key] if key == "tests" else saved.get(key, []),
+                             key in ("tests", "path_matches"),
+                             limit=1 if key in ("solo_matches", "second_matches") else None)
+                 for key in ("tests", *PANELS)}
+        if files["second_matches"] and not any(
+                type(item) is dict and item.get("reason") == "solo_failure" for item in saved["tests"]):
+            return None
+        return files
     # Whatever cannot be read as such a receipt leaves only this run unknown.
     except Exception:
         return None
