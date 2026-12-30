@@ -1582,15 +1582,15 @@ def gc(report, automatic=False):
                         # the second look, and the tree stays, or finds the tree gone.
                         directory = config.RUNS / path.name
                         recovery = directory / record.RECOVERY_LOCK
-                        if retention.present(directory) and (
-                                not retention.safe(directory) or recovery.is_symlink()
-                                or (recovery.exists() and not retention.safe(recovery))):
+                        locked = retention.present(directory)
+                        if locked and (
+                                not retention.safe(directory)
+                                or (retention.present(recovery) and not retention.safe(recovery))):
                             continue
-                        paths = retention.process_paths()   # before our own lock is open
-                        with (record.recovery_lock(directory) if retention.present(directory)
-                              else nullcontext()):
+                        with (record.recovery_lock(directory) if locked else nullcontext()):
                             if item.get("empty") and not orphan_empty(path):
                                 continue
+                            paths = retention.process_paths(own_locks=(recovery,) if locked else ())
                             rechecked = stale_worktree(path, time.time(), paths, leftovers(),
                                                        automatic=automatic)
                             if (not rechecked or rechecked["kind"] != item["kind"]
@@ -1718,25 +1718,26 @@ def gc(report, automatic=False):
                             only_if=lambda job: job_aged_out(directory, job, time.time()))
                     elif "job" in item:
                         directory = Path(item["job"])
-                        if not retention.safe(directory):
+                        recovery = directory / record.RECOVERY_LOCK
+                        if (not retention.safe(directory)
+                                or (retention.present(recovery) and not retention.safe(recovery))):
                             continue
-                        paths = retention.process_paths()
                         with record.recovery_lock(directory):
                             job = jobs.read_job_safely(directory)
                             tasks = (job or {}).get("tasks")
                             if (jobs.job_fingerprint(directory) != item["state_identity"]
                                     or retention.writer_active(job or {})
-                                    or retention.busy(directory, paths)
                                     or not isinstance(tasks, list) or not tasks
-                                    or not all(task.get("state") in jobs.JOB_TERMINAL for task in tasks)):
+                                    or not all(task.get("state") in jobs.JOB_TERMINAL for task in tasks)
+                                    or retention.busy(directory, retention.process_paths(own_locks=(recovery,)))):
                                 continue
                             retention.remove(directory, directory=True)
                             done = not directory.exists()
                     else:
                         directory = Path(item["run"])
-                        paths = retention.process_paths()
                         recovery = directory / record.RECOVERY_LOCK
-                        if recovery.is_symlink() or (recovery.exists() and not retention.safe(recovery)):
+                        if (not retention.safe(directory)
+                                or (retention.present(recovery) and not retention.safe(recovery))):
                             continue
                         with record.recovery_lock(directory):
                             state = retention.read_json(directory / "run.json")
@@ -1746,12 +1747,13 @@ def gc(report, automatic=False):
                                 retention.fingerprint(directory / "run.json") == item["state_identity"])
                             worktree = (state or {}).get("worktree")
                             if (not same or retention.writer_active(state or {})
-                                    or retention.busy(directory, paths)
+                                    or not worktrees.provably_final(state or {})):
+                                continue
+                            paths = retention.process_paths(own_locks=(recovery,))
+                            if (retention.busy(directory, paths)
                                     or (isinstance(worktree, str) and retention.busy(Path(worktree), paths))
                                     or (not item.get("loose")
                                         and not collectible_worktree(directory, state))):
-                                continue
-                            if not worktrees.provably_final(state or {}):
                                 continue
                             if item["action"] == "compress":
                                 done = retention.compress(path, item["identity"])

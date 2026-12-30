@@ -4,7 +4,8 @@ Offline. Checkouts are tiny git repos under the test's own HOME, and nothing her
 the real ~/.agentkit. Pids are either dead or this process; nothing signals anything.
 """
 
-from contextlib import contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
+import gzip
 import io
 import json
 import os
@@ -995,6 +996,124 @@ class GcSweep(Sandbox):
                 self.assertEqual(result.read_text(), "before and after")
                 # Only the collector's own lock descriptors remain on the next pass.
                 self.assertIn(str(directory), gc.gc(lambda _: None))
+
+    def test_recovery_lock_cleanup_rechecks_open_output(self):
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        old = time.time() - 9 * DAY
+        job = config.JOBS / "acme"
+        job.mkdir(parents=True)
+        gc.jobs.save_job(job, dict(tasks=[dict(state="passed")], pid=DEAD, finished_at=old))
+        (job / "log.txt").write_text("job\n")
+        logged, _, _ = self.receipt("archived", self.repo)
+        self.receipt("merged", self.repo)
+        self.receipt("ended", self.repo, state="fail", verdict="FAIL", merged=False, finished_at=old)
+        self.receipt("unmerged", self.repo, merged=False, merge_note="PR closed", finished_at=old)
+        (config.RUNS / "orphan").mkdir()
+        orphan = config.WT / "orphan"
+        orphan.mkdir()
+        (orphan / "tracked").write_text("orphan\n")
+        self.aged(orphan, 3 * DAY)
+        # Idle controls: one with a run lock, and an orphan without a run directory.
+        _, idle_wt, _ = self.receipt("idle", self.other)
+        bare = config.WT / "orphan-bare"
+        bare.mkdir()
+        (bare / "tracked").write_text("bare\n")
+        self.aged(bare, 3 * DAY)
+        targets = {"merged-log": logged / "log.txt", "finished-job": job / "log.txt",
+                   **{f"{name}-worktree": config.WT / name / "tracked"
+                      for name in ("merged", "ended", "unmerged", "orphan")}}
+        plan = gc.gc_plan()
+        controls = [next(i for i in plan if i["path"] == str(p)) for p in (idle_wt, bare)]
+        lock = run_record.recovery_lock
+        for kind, target in targets.items():
+            scope = target.parent
+            expected = str(target if kind == "merged-log" else scope)
+            item = next(i for i in plan if i["kind"] == kind and i["path"] == expected)
+            opened = []
+
+            def append_before_lock(directory, **kw):
+                if not opened and Path(directory).name == scope.name:
+                    opened.append(target.open("a"))
+                return lock(directory, **kw)
+
+            batch = [item, *controls] if kind == "merged-log" else [item]
+            with (self.subTest(kind),
+                  patch.object(gc, "gc_candidates", return_value=batch),
+                  patch.object(retention, "process_paths", wraps=retention.process_paths) as scan,
+                  patch.object(run_record, "recovery_lock", append_before_lock)):
+                removed = gc.gc(lambda _: None)
+            self.assertEqual(len(opened), 1)
+            stream = opened[0]
+            try:
+                self.assertEqual(scan.call_count, len(batch))
+                self.assertNotIn(expected, removed)
+                if kind == "merged-log":
+                    self.assertIn(str(idle_wt), removed)
+                    self.assertIn(str(bare), removed)
+                    self.assertFalse(idle_wt.exists())
+                    self.assertFalse(bare.exists())
+                    self.assertFalse((config.RUNS / "orphan-bare").exists())
+                    self.assertFalse(target.with_name(target.name + ".gz").exists())
+                    stream.write("late\n")
+                    stream.flush()
+                self.assertEqual(os.fstat(stream.fileno()).st_nlink, 1)
+                self.assertTrue(os.path.samefile(stream.name, stream.fileno()))
+            finally:
+                stream.close()
+        # Once released, only the collector's own lock remains and all six clean up.
+        removed = gc.gc(lambda _: None)
+        for kind, target in targets.items():
+            expected = str(target if kind == "merged-log" else target.parent)
+            self.assertIn(expected, removed)
+            self.assertFalse(target.exists())
+        self.assertEqual(gzip.decompress((logged / "log.txt.gz").read_bytes()), b"log\nlate\n")
+
+    def test_recovery_lock_scan_keeps_extra_foreign_and_unreadable_inventory(self):
+        old = time.time() - 9 * DAY
+        job = config.JOBS / "acme"
+        job.mkdir(parents=True)
+        gc.jobs.save_job(job, dict(tasks=[dict(state="passed")], pid=DEAD, finished_at=old))
+        logged, _, _ = self.receipt("archived", self.repo)
+        (config.RUNS / "orphan").mkdir()
+        orphan = config.WT / "orphan"
+        orphan.mkdir()
+        self.aged(orphan, 3 * DAY)
+        bare = config.WT / "bare"
+        bare.mkdir()
+        self.aged(bare, 3 * DAY)
+        plan = [i for i in gc.gc_plan() if i["path"] in {
+            str(job), str(logged / "log.txt"), str(orphan), str(bare)}]
+        locked_plan = [item for item in plan if item["path"] != str(bare)]
+        self.assertEqual(len(locked_plan), 3)
+        locks = [directory / run_record.RECOVERY_LOCK
+                 for directory in (job, logged, config.RUNS / "orphan")]
+        # Unavailable process information refuses every candidate inside its lock.
+        with (patch.object(gc, "gc_candidates", return_value=plan),
+              patch.object(retention, "process_dirs", side_effect=OSError("no proc"))):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        # A second descriptor in this process holding the same lock name keeps each target.
+        self_proc = Path("/proc") / str(os.getpid())
+        with ExitStack() as held:
+            for lock_path in locks:
+                held.enter_context(lock_path.open("a"))
+            with (patch.object(gc, "gc_candidates", return_value=locked_plan),
+                  patch.object(retention, "process_dirs", return_value=[self_proc])):
+                self.assertEqual(gc.gc(lambda _: None), [])
+        # A different process holding the same lock name keeps each target.
+        other = self.root / "proc" / str(DEAD)
+        (other / "fd").mkdir(parents=True)
+        for index, lock_path in enumerate(locks, start=3):
+            (other / "fd" / str(index)).symlink_to(lock_path)
+        with (patch.object(gc, "gc_candidates", return_value=locked_plan),
+              patch.object(retention, "process_dirs", return_value=[self_proc, other])):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        # Without those extra holders, this process's own lock is discounted and all four go.
+        with (patch.object(gc, "gc_candidates", return_value=plan),
+              patch.object(retention, "process_dirs", return_value=[self_proc])):
+            removed = gc.gc(lambda _: None)
+        self.assertCountEqual(removed, [item["path"] for item in plan])
+        self.assertFalse((config.RUNS / "bare").exists())
 
     def scratch(self, name, age, **extra):
         directory, work = config.RUNS / name, config.WORK / name
