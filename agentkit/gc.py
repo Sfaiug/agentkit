@@ -745,7 +745,7 @@ def orphan_empty(wt):
         return None
 
 
-def holds_work(wt, dirs, *, automatic=False):
+def holds_work(wt, dirs, *, automatic):
     """Whether removing a Git checkout no run owns could lose work not yet committed, as git
     sees it.
 
@@ -897,7 +897,11 @@ def stale_worktrees(now, paths, *, automatic=False):
             if (item := stale_worktree(wt, now, paths, left, automatic=automatic))]
 
 
-def _protected(tree, dirs, run_dir, protect):
+def clear_tree(tree, report, *, protect=None, run_dir=None):
+    """Everything of a tree this user can remove, then git's registration of it in the
+    repository git names (`orch.git_dirs`), whatever the layout, unlocked first: git never
+    prunes a locked one, and one ak was still making is."""
+    dirs = orch.git_dirs(tree)
     # A buffered writer open during registration can close as status returns.
     # Look on both sides of the Git checks, which also catch already closed saves.
     def busy():
@@ -905,16 +909,6 @@ def _protected(tree, dirs, run_dir, protect):
     if (busy() or (protect and protect(tree, dirs))
             or (protect and dirs is not None and busy())):
         worktrees.refuse(tree, run_dir)
-        return True
-    return False
-
-
-def clear_tree(tree, report, *, protect=None, run_dir=None):
-    """Everything of a tree this user can remove, then git's registration of it in the
-    repository git names (`orch.git_dirs`), whatever the layout, unlocked first: git never
-    prunes a locked one, and one ak was still making is."""
-    dirs = orch.git_dirs(tree)
-    if _protected(tree, dirs, run_dir, protect):
         return False
     retention.remove(tree, directory=True, ignore_errors=True)
     if dirs is not None and dirs[1] and dirs[0].is_dir():
@@ -958,9 +952,10 @@ def left_behind(tree, report, *, run_dir=None, cleared=False):
     if not clearable(tree) or not unremovable(tree):
         return True
     if cleared:
-        # A second recursive removal could take a draft that arrived since the first.
-        # If .git survived, check for work before recommending manual removal.
-        if _protected(tree, orch.git_dirs(tree), run_dir, holds_work):
+        # Our own deletions can dirty the checkout or take .git. Report what
+        # remains without trying to distinguish it from a new save or deleting again.
+        if retention.busy(tree, retention.process_paths()):
+            worktrees.refuse(tree, run_dir)
             return None
     elif not clear_tree(tree, report, run_dir=run_dir):
         return None
@@ -970,8 +965,8 @@ def left_behind(tree, report, *, run_dir=None, cleared=False):
     if str(tree) not in left:
         left[str(tree)] = time.time()
         config._write_json(config.STATE / "gc-leftovers.json", left)
-        report(f"gc: left {tree}: it holds files this user cannot remove; "
-               f"`sudo rm -rf {tree}` takes them, and gc will not try again")
+        report(f"gc: left {tree}: this user could not remove everything. "
+               "Check the remaining files. gc will not try again.")
     return True
 
 

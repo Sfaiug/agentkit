@@ -919,7 +919,7 @@ class GcSweep(Sandbox):
             self.aged(path, 2 * DAY)
         out = self.gc()
         self.assertEqual(out.count(f"gc: left {wt}: "), 1, out)
-        self.assertIn(f"`sudo rm -rf {wt}` takes them", out)
+        self.assertIn("Check the remaining files. gc will not try again.", out)
         self.assertFalse((wt / "src").exists())     # what this user owns is gone already
         self.assertTrue((locked / "layer").exists())
         self.assertIn(str(wt), gc.leftovers())
@@ -1256,32 +1256,47 @@ class GcSweep(Sandbox):
         for tree in (wt, work, orphan):
             self.assertIn(str(tree), gc.leftovers())
 
-    def test_partial_orphan_removal_never_retries_over_a_new_save(self):
+    def test_partial_orphan_removal_reports_once_and_keeps_new_saves(self):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
         self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        (self.repo / ".git" / "info" / "exclude").write_text("build/\n")
         for automatic in (False, True):
             with self.subTest(automatic=automatic):
-                wt = self.seat(self.repo, "auto" if automatic else "manual")
-                (wt / "src").mkdir()
-                note = wt / "src" / "note"
-                note.write_text("original")
-                self.git(wt, "add", "src/note")
-                self.git(wt, "commit", "-qm", "note")
-                self.aged(wt, 2 * DAY)
-                wt.chmod(0o555)
-                self.addCleanup(wt.chmod, 0o755)
-                git_dirs = orch.git_dirs
+                tag = "auto" if automatic else "manual"
+                idle, saved, cut = [self.seat(self.repo, f"{tag}-{name}")
+                                    for name in ("idle", "saved", "cut")]
+                # A read-only root keeps .git but loses the contents of src.
+                for wt in (idle, saved):
+                    (wt / "src").mkdir()
+                    (wt / "src" / "note").write_text("original")
+                    self.git(wt, "add", "src/note")
+                    self.git(wt, "commit", "-qm", "note")
+                    self.aged(wt, 2 * DAY)
+                    wt.chmod(0o555)
+                    self.addCleanup(wt.chmod, 0o755)
+                self.locked_tree(cut)
+                self.aged(cut, 2 * DAY)
+                remove = retention.remove
+                saves = {saved: saved / "src" / "note", cut: cut / "tracked"}
 
-                def save_after_removal(path):
-                    if path == wt and not note.exists():
+                def save_after_removal(path, **kw):
+                    remove(path, **kw)
+                    if note := saves.pop(path, None):
+                        self.assertFalse(note.exists())
                         note.write_text("rescued draft")
-                    return git_dirs(path)
 
-                with patch.object(orch, "git_dirs", save_after_removal):
-                    self.assertNotIn(str(wt), gc.gc(lambda _: None, automatic=automatic))
-                self.assertEqual(note.read_text(), "rescued draft")
-                self.assertNotIn(str(wt), gc.leftovers())
+                logs = []
+                with patch.object(retention, "remove", save_after_removal):
+                    self.assertEqual(gc.gc(logs.append, automatic=automatic), [])
+                self.assertFalse((idle / "src" / "note").exists())
+                self.assertFalse((cut / ".git").exists())
+                for note in (saved / "src" / "note", cut / "tracked"):
+                    self.assertEqual(note.read_text(), "rescued draft")
+                for wt in (idle, saved, cut):
+                    self.assertIn(str(wt), gc.leftovers())
+                    self.assertEqual(sum(f"gc: left {wt}:" in line for line in logs), 1)
+                    self.assertFalse(any(f"sudo rm -rf {wt}" in line for line in logs))
 
     def test_orphan_worktree_stays_if_writer_starts_during_final_git_queries(self):
         self.stack.enter_context(patch.object(retention, "process_dirs",
