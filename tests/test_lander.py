@@ -847,13 +847,16 @@ class Lander(LanderFixture, unittest.TestCase):
                 paused = menu.task_projection(state, now=200, run_dir=directory)
                 self.assertEqual((paused, paused.reason, paused.since), ((2, "waiting"), "tests suspended", None))
 
-    def published(self, directory, *children):
+    def published(self, directory, *children, since=None):
         deadline = time.monotonic() + 10
         while True:
-            rows = [row for work in activity.current(directory) for row in work.identity.get("children", ())]
-            if [row[0] for row in rows] == [child.pid for child in children]:
-                return rows
-            self.assertLess(time.monotonic(), deadline, rows)
+            reports = activity.current(directory)
+            for work in reports:
+                rows = work.identity.get("children", ())
+                if ([row[0] for row in rows] == [child.pid for child in children]
+                        and (since is None or work.identity.get("since") == [since] * len(rows))):
+                    return rows
+            self.assertLess(time.monotonic(), deadline, reports)
             time.sleep(.01)
 
     def test_overlapping_pieces_keep_the_age_of_their_own_work(self):
@@ -924,47 +927,52 @@ class Lander(LanderFixture, unittest.TestCase):
         def starts():
             return [task.since for task in menu.own_tasks(saved, now=500)]
 
-        for scenario in ("overlap", "gap", "second ready first"):
+        def published(*children, since=None):
+            for directory in members:
+                self.published(directory, *children, since=since)
+
+        for scenario in ("overlap", "second ready first", "paused", "exited", "finished"):
             with (self.subTest(scenario=scenario), patch.object(activity, "time") as display,
-                  land.check_activity.prepare(saved) as publish, ExitStack() as second):
-                expected = [130 if scenario == "overlap" else 240] * len(saved)
-                with ExitStack() as first:
-                    a, one = launch(first, "one", 100)
-                    if scenario != "second ready first":
-                        ready(one, 130)
-                    b, two = launch(second, "two", 200)
-                    for directory in members:
-                        self.published(directory, a, b)
-                    if scenario != "gap":
-                        ready(two, 240)
-                    if scenario == "overlap":
-                        with patch.object(host, "frozen_cgroup", side_effect=lambda pid: pid == a.pid):
-                            self.assertEqual(starts(), expected)
+                  land.check_activity.prepare(saved) as publish, ExitStack() as second, ExitStack() as first):
+                since = 130 if scenario == "overlap" else 240
+                expected = [since] * len(saved)
+                a, one = launch(first, "one", 100)
+                if scenario != "second ready first":
+                    ready(one, 130)
+                b, two = launch(second, "two", 200)
+                published(a, b)
+                held = patch.object(host, "frozen_cgroup", side_effect=lambda pid: pid == a.pid)
+                if scenario == "paused":
+                    second.enter_context(held)
+                if scenario in ("exited", "finished"):
+                    first.close()
+                if scenario == "finished":
+                    publish.finished("one")
+                    published(b)
+                overlap = scenario in ("overlap", "second ready first")
+                if not overlap:
+                    self.assertEqual(menu.own_tasks(saved), [(2, "waiting")] * 2)
+                ready(two, 240)
+                if overlap:
                     if scenario == "second ready first":
                         ready(one, 260)
-                        deadline = time.monotonic() + 10
-                        while starts() != expected:
-                            self.assertLess(time.monotonic(), deadline)
-                            time.sleep(.01)
+                    # Keep both running until the writer has witnessed the overlap.
+                    published(a, b, since=since)
+                    self.assertEqual(starts(), expected)
+                    second.enter_context(held)
+                self.assertEqual(starts(), expected)
+                if scenario == "finished":
+                    continue
+                first.close()
                 self.assertFalse(one.exists())
-                survivors = [b]
-                if scenario == "gap":
-                    self.assertEqual(menu.own_tasks(saved), [(2, "waiting")] * 2)
-                if scenario == "overlap":
-                    self.assertEqual(starts(), expected)
-                    # A helper launch can update the report while the first box is being reaped.
-                    remote = second.enter_context(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
-                    publish(remote.pid, "remote", "acme-helper")
-                    survivors.append(remote)
-                    for directory in members:
-                        self.published(directory, a, *survivors)
-                    self.assertEqual(starts(), expected)
+                self.assertEqual(starts(), expected)
+                # A helper launch can update the report while the first box is being reaped.
+                remote = second.enter_context(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
+                publish(remote.pid, "remote", "acme-helper")
+                published(a, b, remote)
+                self.assertEqual(starts(), expected)
                 publish.finished("one")
-                for directory in members:
-                    self.published(directory, *survivors)
-                if scenario == "gap":
-                    self.assertEqual(menu.own_tasks(saved), [(2, "waiting")] * 2)
-                    ready(two, 240)
+                published(b, remote)
                 self.assertEqual(starts(), expected)
 
     def test_a_silent_box_starts_for_every_member_at_the_supervisors_touch(self):

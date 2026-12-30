@@ -102,7 +102,7 @@ def _paused(pid, place, child):
     return not place and (child.state in ("T", "t") or host.frozen_cgroup(pid))
 
 
-def _overlap(live, since, ending=None, at=None):
+def _overlap(live, since):
     """Keep the start only on pieces that can carry it to the next handoff."""
     groups = {}
     for piece, (child, retry, _) in live.items():
@@ -111,30 +111,31 @@ def _overlap(live, since, ending=None, at=None):
     for pieces in groups.values():
         if len(pieces) < 2:
             continue
-        active, building = {}, {}
-        cutoff = at if ending in pieces else None
+        # Check liveness after all the touches. The first command could
+        # exit while we look for a later box's readiness.
+        started = {}
         for piece in pieces:
-            if piece == ending:
-                continue
-            previous = since.pop(piece, None)
-            (pid, birth, place, started), _, scratch = live[piece]
+            child, _, scratch = live[piece]
             with _optional():
-                began = _began(scratch, started)
+                started[piece] = _began(scratch, child[3])
+        active, building = {}, []
+        for piece, began in started.items():
+            previous = since.pop(piece, None)
+            (pid, birth, place, _), _, scratch = live[piece]
+            with _optional():
                 child = _process(pid, birth)
                 if not child or _paused(pid, place, child):
                     continue
                 if began is None:
-                    building[piece] = scratch
-                elif previous is None or cutoff is not None and began > cutoff:
-                    active[piece] = began
+                    building.append(scratch)
                 else:
-                    active[piece] = previous
+                    active[piece] = began if previous is None else previous
         if active:
-            # A sibling can pause or lose its scratch before finished(). Give
-            # the reader the interval now. Only a ready box can use or carry it.
-            since.update(dict.fromkeys((*active, *building), min(active.values())))
-        elif len(building) > 1:
-            pending.update(building.values())
+            since.update(dict.fromkeys(active, min(active.values())))
+        # A pause or exit can precede finished(). Only share the interval
+        # once we see the commands running together, in either launch order.
+        if len(active) + len(building) > 1:
+            pending.update(building)
     return pending
 
 
@@ -183,11 +184,7 @@ class _Children:
     @_optional()
     def finished(self, piece, executed=None):
         self.spawned.pop(piece, None)
-        # A delayed writer may see a box that only came up after this exit.
-        ended = -1
-        with _optional():
-            ended = activity.time.time()
-        self.updates.put((piece, ended))
+        self.updates.put((piece, None))
         if executed is not None:
             self.executed.add(executed)
 
@@ -214,7 +211,7 @@ class _Children:
                 yield live, queued, since
                 continue
             queued.pop(piece, None)
-            if isinstance(launch, tuple):
+            if launch is not None:
                 # An unsplit command never overlaps another command.
                 if piece is None or None in live:
                     live.clear()
@@ -223,10 +220,10 @@ class _Children:
                 live[piece] = launch
                 pending = _overlap(live, since)
             elif piece in live:
-                if any(scratch for _, _, scratch in live.values()):
-                    pending = _overlap(live, since, piece, launch)
                 del live[piece]
                 since.pop(piece, None)
+                if pending:
+                    pending = _overlap(live, since)
             yield live, queued, since
 
     def write(self, reports):
