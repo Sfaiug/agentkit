@@ -1,12 +1,13 @@
 """A full landing saves only the costs of the suite its checked tree declares."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from decimal import Decimal
 from fractions import Fraction
 import hashlib
 import json
 import math
 import os
+import sqlite3
 import time
 import unittest
 from unittest.mock import patch
@@ -16,9 +17,10 @@ from test_delivery_local_objects import git
 from fixtures.akline import rules
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
-from agentkit import (config, deliver, gate, gitcall, history, land, machines, record, run, suite_maintenance,
-                      suite_times, verification, verification_admission, verification_history,
-                      verification_patterns, verification_result, verification_service, worker)
+from agentkit import (config, deliver, gate, gitcall, history, land, landing_history, machines, record, run,
+                      suite_maintenance, suite_times, verification, verification_admission,
+                      verification_history, verification_patterns, verification_result,
+                      verification_service, worker)
 from agentkit.verification_admission import measured, source, turn
 
 PROJECT = "abcd1234abcd"
@@ -549,6 +551,30 @@ class CostRecord(LandingHistoryFixture, unittest.TestCase):
                          "FROM landing_decisions ORDER BY rowid")
         self.assertEqual(json.loads(rows[0][2])["repository_id"], PROJECT)
         self.assertEqual(rows[1:], [("pass", 2, None)] * 3 + [(None, 2, None)])
+
+    def test_clean_full_checks_record_an_identical_pair_outside_the_slow_budget(self):
+        cmd = NEW.replace(
+            "22.0s)'",
+            "22.0s)'; echo 'PASS  a.py (4.0s)'; echo 'PASS  b.py (3.0s)'; echo 'PASS  c.py (0.25s)'")
+        blobs = []
+        for name in ("first", "last"):
+            member = self.member(name, **{"AGENTS.md": rules(cmd), "a.py": "same", "b.py": "same",
+                                          "c.py": name, f"{name}.txt": name})
+            land.check_line(self.turn)
+            tree = self.wait(member)["land"]
+            blobs.append(run.git(self.repo, "rev-parse", f"{tree}:a.py"))
+            record.save_state(member, {"state": "pass"})
+        rows = self.rows("SELECT decision, outcome, maintenance FROM landing_decisions ORDER BY rowid")
+        self.assertEqual((len(rows), len(set(blobs))), (2, 1))
+        for decision, outcome, raw in rows:
+            self.assertEqual((decision, outcome), ("check", "pass"))
+            files = json.loads(raw)["files"]
+            self.assertEqual([name for name, _, _ in files], ["base.txt", "a.py", "b.py"])
+            self.assertEqual(files[1:], [["a.py", blobs[0], 4.0], ["b.py", blobs[0], 3.0]])
+        with closing(sqlite3.connect(history.path())) as db:
+            seen = landing_history.spend(db, self.turn.name, PROJECT, cmd, 0, time.time() + 1)
+        self.assertEqual(set(seen), {"base.txt", "a.py", "b.py"})
+        self.assertEqual((seen["a.py"][0], seen["b.py"][0]), (blobs[0], blobs[0]))
 
 
 if __name__ == "__main__":

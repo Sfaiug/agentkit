@@ -1,5 +1,6 @@
 """Which test files cost a piece of a clean split, and which versions the suite measured."""
 
+import errno
 from fractions import Fraction
 import hashlib
 import json
@@ -8,9 +9,11 @@ from pathlib import PurePosixPath
 import re
 import subprocess
 
-from . import config, gitcall, local_objects, record
+from . import config, gitcall, local_objects, record, suite_times
 
 _REGULAR = ("100644", "100755")
+# Git refuses a .git component in any ASCII case; .g\u0131t and .G\u0130T are ordinary names.
+_GIT_DIR = re.compile(r"(?:^|/)\.git(?:/|\Z)", re.I | re.A)
 # What no log the inventory reads can name: a NUL, U+FFFD, or a surrogate UTF-8 cannot hold.
 _UNREAD = re.compile(r"[\x00\ud800-\udfff\ufffd]")
 # Each code point past 7, 11 and 16 bits takes one more UTF-8 byte.
@@ -31,10 +34,14 @@ def observation(cwd, tree, clean_timings):
             return None
         _, _, total, pieces = report
         suite = hashlib.sha256(command.encode()).hexdigest()
+        if pair := _duplicate_pair(cwd, tree, report, files):
+            seen = {name for name, _, _ in files}
+            if extra := [entry for entry in pair if entry[0] not in seen]:
+                files = sorted([*files, *extra], key=lambda entry: (-entry[2], entry[0]))
         _keep(repository, tree, suite, report)
         return {"repository_id": repository, "suite": suite,
                 "total": total, "pieces": pieces, "files": files}
-    except record.StopRequested:
+    except (gitcall.Stopped, record.StopRequested):
         raise
     except Exception:
         return None
@@ -59,7 +66,7 @@ def _keep(repository, tree, suite, report):
         _size(body, verification_delta.LIMIT)
         data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         orch.replace_file(_snapshot(repository), data)
-    except record.StopRequested:
+    except (gitcall.Stopped, record.StopRequested):
         raise
     except Exception:
         pass    # an optional hint: the maintenance record stands without it
@@ -117,6 +124,86 @@ def _size(value, room):
 def _file(name):
     return (not re.search(r"::|[#\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffd]", name)
             and all(part not in ("", ".", "..") for part in name.split("/")))
+
+
+def _history_name(name):
+    return (type(name) is str and _file(name) and not _GIT_DIR.search(name)
+            and suite_times.PASSED.fullmatch(suite_times.passed(name, 0)) is not None)
+
+
+def _listed_blobs(result, names, tree):
+    """{Name: blob} of regular files among `names` from one `ls-tree -z` result, or None."""
+    if result.returncode or (result.stdout and not result.stdout.endswith(b"\0")):
+        return None
+    if not result.stdout:
+        return {}
+    wanted, blobs, width = {name.encode(): name for name in names}, {}, len(tree)
+    for entry in result.stdout[:-1].split(b"\0"):
+        meta, sep, raw_path = entry.partition(b"\t")
+        if not sep:
+            return None
+        if (path := wanted.get(raw_path)) is None:
+            continue
+        try:
+            mode, kind, oid = meta.decode("ascii").split(" ")
+        except (UnicodeDecodeError, ValueError):
+            return None
+        if mode in _REGULAR:
+            if kind != "blob" or oid == tree or not local_objects._oid(oid, width) or path in blobs:
+                return None
+            blobs[path] = oid
+    return blobs
+
+
+def _duplicate_pair(cwd, tree, report, files):
+    """At most one pair of distinct positive singly timed regular files sharing a blob on `tree`.
+
+    A shared blob is a reason to compare files, never proof that two tests do the same work.
+    In descending seconds then ascending path order, take the first repeated blob with its
+    first path (the pair with the greatest smaller cost). Preserve `files` if unavailable.
+    """
+    try:
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tree or "", re.I):
+            return ()
+        unique, shared, _, pieces = report
+        if not (isinstance(unique, dict) and isinstance(shared, dict)
+                and _usable(unique, shared, pieces)):
+            return ()
+        names = sorted((name for name, seconds in unique.items() if seconds > 0 and _history_name(name)),
+                       key=lambda name: (-unique[name], name))
+        if len(names) < 2 or set(names) <= {name for name, _, _ in files}:
+            return ()
+        tree = tree.lower()
+        digest = (hashlib.sha1 if len(tree) == 40 else hashlib.sha256)(b"tree 0\0")
+        if tree == digest.hexdigest():
+            return ()
+        seen, pending = {}, [names]
+        with local_objects.reader(cwd, digest.name) as (git, _):
+            while pending:
+                chunk = pending.pop()
+                try:
+                    result = git("--literal-pathspecs", "ls-tree", "-z", "--full-tree", tree, "--",
+                                 *(name.encode() for name in chunk))
+                except OSError as exc:
+                    if exc.errno == errno.E2BIG and len(chunk) > 1:
+                        mid = len(chunk) // 2
+                        pending.append(chunk[mid:])
+                        pending.append(chunk[:mid])
+                        continue
+                    return ()
+                if (found := _listed_blobs(result, chunk, tree)) is None:
+                    return ()
+                for name in chunk:
+                    if (blob := found.get(name)) is None:
+                        continue
+                    if (first := seen.get(blob)) is not None:
+                        return [(first, blob, unique[first]), (name, blob, unique[name])]
+                    seen[blob] = name
+        return ()
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except (config.Error, OSError, RuntimeError, TypeError, ValueError, subprocess.TimeoutExpired):
+        return ()
 
 
 def expensive(cwd, tree, report):
