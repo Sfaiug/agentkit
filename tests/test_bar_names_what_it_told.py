@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, look, orch, statusbar, watch
+from agentkit import config, look, menu, orch, record, statusbar, watch
 from agentkit.guard import commands
 
 SEATS = ("acme", "beta", "gamma")
@@ -40,6 +40,8 @@ class NamesWhatItTold(Sandbox):
             watch.seat_write(name, word="idle", reason="", word_since=None)
         self.look()
         self.calls.clear()
+        self.marker = config.STATE / "statusbar.lock"
+        os.utime(self.marker, (300, 300))
 
     def logged(self, *args, **kw):
         self.calls.append(args)
@@ -61,6 +63,57 @@ class NamesWhatItTold(Sandbox):
         return {command[2] for args in self.calls for command in commands(args)
                 if command[0] == "set-option"}
 
+    def told(self):
+        return next(row[3] for row in statusbar.sessions() if row[1] == "acme")
+
+    def test_tasks_match_the_drawn_squares_and_labels_in_order(self):
+        task = menu.Task(2, "moving", "fix-api", "checking health", 50, 130)
+        pair = (2, "moving")
+        with patch.object(menu, "seat_tasks", return_value=[task, pair]) as project:
+            statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
+        project.assert_called_once_with("acme", [])
+        self.assertGreater(self.marker.stat().st_mtime, 300)
+        self.assertIn("1 checking health 1m", self.option("acme", statusbar.DETAILS[0]))
+        told = self.told()
+        same = menu.Task(2, "moving", "another", "checking  health", 60, 145)
+        self.assertTrue(statusbar.told_tasks(told, [same, pair]))
+        for changed in ([pair, task], [task], [task, (1, "moving")], [task, (2, "waiting")],
+                        [menu.Task(2, "moving", "fix-api", "running tests", 50, 130), pair],
+                        [menu.Task(2, "moving", "fix-api", "checking health", 50, 175), pair]):
+            self.assertFalse(statusbar.told_tasks(told, changed))
+        with patch.object(menu, "own_tasks", return_value=[same, pair]) as project:
+            statusbar.redress({"name": "acme"}, {"word": "needs you", "reason": "Pick"}, mine=[])
+        project.assert_called_once_with([])
+        changed = self.told()
+        self.assertNotEqual(told, changed)
+        self.assertTrue(statusbar.told_tasks(changed, [task, pair]))
+
+    def test_an_empty_list_needs_a_complete_task_digest_too(self):
+        def draw():
+            statusbar.redress({"name": "acme"}, {"word": "idle", "reason": "Ready"}, records=[])
+
+        draw()
+        told = self.told()
+        self.assertTrue(statusbar.told_tasks(told, []))
+        corrupt = ("0" if told[0] != "0" else "1") + told[1:]
+        for unknown in ("", None, "a" * 16, told[:-1], corrupt, told + "0"):
+            self.assertFalse(statusbar.told_tasks(unknown, []))
+        os.utime(self.marker, (400, 400))
+        draw()
+        self.assertEqual(self.marker.stat().st_mtime, 400)
+        statusbar._tell("acme", [("=acme:", statusbar.OPTIONS, "menu")])
+        self.assertGreater(self.marker.stat().st_mtime, 400)
+        self.assertFalse(statusbar.told_tasks(self.told(), []))
+
+    def test_a_display_error_proves_nothing_and_a_stop_propagates(self):
+        statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
+        told = self.told()
+        with patch.object(menu, "squares", side_effect=OSError):
+            self.assertFalse(statusbar.told_tasks(told, []))
+        with patch.object(menu, "squares", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            statusbar.told_tasks(told, [])
+
     def test_a_pass_over_bars_that_stayed_lists_once_and_writes_nothing(self):
         self.assertEqual(self.tmux("new-session", "-d", "-s", "by-hand", "sleep 600")[0], 0)
         with patch.object(statusbar.fcntl, "flock") as lock, look.one_look():
@@ -74,6 +127,7 @@ class NamesWhatItTold(Sandbox):
         watch.seat_write("beta", word="needs you", reason="", word_since=None)
         statusbar.retell({"name": "beta"})
         self.assertEqual(self.written(), {"=acme:", "=gamma:"})
+        self.assertEqual(self.marker.stat().st_mtime, 300)
         self.assertIn("1 other seat needs you", self.option("acme", statusbar.NEED))
         self.calls.clear()
         self.look()      # each own options' digest is true still, and each right end's
@@ -98,11 +152,22 @@ class NamesWhatItTold(Sandbox):
 
     def test_own_options_refused_part_way_come_right_on_the_next_look_whatever_it_says(self):
         self.refused = ("=acme:", statusbar.TOPS[1])
-        self.look("working")
+        statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
         self.assertIn("working", self.option("acme", statusbar.TOP))
+        self.assertEqual(self.told(), "")
+        self.assertGreater(self.marker.stat().st_mtime, 300)
         self.refused = None
         self.look()      # what it told before the refused one, whose digest it had
         self.assertIn("idle", self.option("acme", statusbar.TOP))
+
+    def test_a_failed_timestamp_cannot_hide_a_stop_during_the_write(self):
+        with patch.object(orch, "tmux_options", side_effect=record.StopRequested), \
+                patch.object(os, "utime", side_effect=OSError) as touch:
+            with self.assertRaises(record.StopRequested):
+                statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
+            with self.assertRaises(record.StopRequested):
+                statusbar.dress("acme")
+        self.assertEqual(touch.call_count, 2)
 
     def test_a_right_end_refused_part_way_comes_right_on_the_next_look_whatever_it_says(self):
         self.refused = ("=acme:", statusbar.FOLD)
