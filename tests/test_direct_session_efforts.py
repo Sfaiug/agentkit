@@ -207,6 +207,27 @@ class DirectSessionWrites(DirectSessionEfforts):
                 with self.subTest(table=table):
                     self.refused(config.load_session, self.cfg, "fix-api")
 
+    def test_boolean_repairs_persist_over_numeric_marks(self):
+        config.save(self.cfg)
+        for bad in (1, 1.0):
+            with self.subTest(bad=bad):
+                self.save_seat(seat_paused=bad, seat_paused_at=500, seat_first=bad, filed=0)
+                self.assertEqual(config.marks("fix-api"), {"paused": False, "first": False})
+                with patch.object(config.time, "time", return_value=500):
+                    self.assertIs(config.set_seat_paused("fix-api", True)["seat_paused"], True)
+                self.assertIs(config.set_seat_first("fix-api", True)["seat_first"], True)
+                self.assertEqual(config.marks("fix-api"), {"paused": True, "first": True})
+                on_disk = json.loads(self.seat.read_text())
+                self.assertIs(on_disk["seat_paused"], True)
+                self.assertIs(on_disk["seat_first"], True)
+                with patch.object(config, "_write_json", side_effect=AssertionError):
+                    self.assertIs(config.set_seat_paused("fix-api", True)["seat_paused"], True)
+                    self.assertIs(config.set_seat_first("fix-api", True)["seat_first"], True)
+                self.assertIs(config.update_session("fix-api", filed=False)["filed"], False)
+                self.assertIs(json.loads(self.seat.read_text())["filed"], False)
+                with patch.object(config, "_write_json", side_effect=AssertionError):
+                    self.assertIs(config.update_session("fix-api", filed=False)["filed"], False)
+
 
 if __name__ == "__main__":
     unittest.main()

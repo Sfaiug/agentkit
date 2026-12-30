@@ -2768,6 +2768,17 @@ def remember_defaults(record):
     return ""
 
 
+def _same_json(left, right):
+    """Equal as JSON values, without Python equating bools with 0 and 1."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_json(left[k], right[k]) for k in left)
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def update_session(name, change=None, /, *, wait=True, **fields):
     """Merge fields into an existing session record, or those `change` makes of it as it stands
     under its lock; a session with no record is left alone.  Without `wait`, raises `RecordBusy`
@@ -2814,7 +2825,7 @@ def update_session(name, change=None, /, *, wait=True, **fields):
             if isinstance(submitted, dict):
                 if merged := _preserve_empty_roles(data.get(field), stored, submitted):
                     data[field] = merged
-        if data == previous:
+        if _same_json(data, previous):
             return data
         if fields.keys() & {"orchestrator", "workers", "reviewers"}:
             try:        # a model the seat takes on runs at its entry's efforts as of now
@@ -2839,7 +2850,7 @@ def change_efforts(name, change):
         if "efforts" in data:
             data["efforts"] = _worded(data["efforts"])
         efforts = change(data)
-        if efforts != data.get("efforts"):
+        if not _same_json(efforts, data.get("efforts")):
             data["efforts"] = efforts
             _write_json(path, data, prepare=False)
     return data
@@ -2863,9 +2874,9 @@ def change_session(name, change):
         raw_table = returned.get(field) if isinstance(returned, dict) else None
         changed = own_efforts(cfg["models"], name, returned)
         changed = role_choices.checked(changed, path, cfg, previous=data, prior_record=record)
-        if changed == record:
+        if _same_json(changed, record):
             return changed
-        whole = any(changed.get(k) != record.get(k) or (k in changed) != (k in record)
+        whole = any(not _same_json(changed.get(k), record.get(k)) or (k in changed) != (k in record)
                     for k in ("orchestrator", "workers", "reviewers"))
         # The file goes on naming a model the config no longer has until its lists are written.
         gone = {k: [name for name in data[k] if name not in cfg["models"]]
@@ -2877,25 +2888,25 @@ def change_session(name, change):
             changed = {**changed, current_roles.GIVEN: noted[current_roles.GIVEN]}
         if whole:
             written = changed
-            if field in data and changed.get(field) == record.get(field):
+            if field in data and _same_json(changed.get(field), record.get(field)):
                 written = {**changed, field: data[field]}
         else:
             # Non-membership edits validate over effective marks without persisting
             # temporary fallbacks or erasing raw empty tables on unrelated roles.
             written = dict(data)
             for key in (record.keys() | changed.keys()) - {field}:
-                if changed.get(key) != record.get(key) or (key in changed) != (key in record):
+                if not _same_json(changed.get(key), record.get(key)) or (key in changed) != (key in record):
                     if key in changed:
                         written[key] = changed[key]
                     else:
                         written.pop(key, None)
-            if changed.get(field) != record.get(field):
+            if not _same_json(changed.get(field), record.get(field)):
                 touched = raw_table if isinstance(raw_table, dict) else ()
                 if table := _preserve_empty_roles(changed.get(field), data.get(field), touched):
                     written[field] = table
                 else:
                     written.pop(field, None)
-        if written != data:
+        if not _same_json(written, data):
             _write_json(path, written, prepare=False)
     return changed
 
