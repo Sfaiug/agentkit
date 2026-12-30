@@ -945,6 +945,24 @@ class SuitePieces(unittest.TestCase):
         self.assertNotIn("FAIL: timing", prompts.first_failure(text))
         self.assertIn("flaky:", text)
 
+    def test_a_failed_retry_can_stop_at_its_first_failure_but_must_have_run_it(self):
+        for ran in ("first", "second"):
+            command = (
+                'if [ -n "$AK_ONLY" ]; then '
+                '  if [ ! -f waited ]; then touch waited; exit 75; fi; '
+                f'  echo {ran} > "$AK_RAN"; echo first > "$AK_FAILED"; exit 1; '
+                'elif [ "$AK_SHARD" = 2/2 ]; then '
+                '  printf "first\\nsecond\\n" > "$AK_RAN"; cp "$AK_RAN" "$AK_FAILED"; exit 1; fi')
+            attempts = []
+            (self.root / "waited").unlink(missing_ok=True)
+            with self.subTest(ran=ran), patch.object(gate, "busy_turn", return_value=0) as busy:
+                ok, text = self.check([command], split_attempts=attempts)
+                self.assertFalse(ok, text)
+                busy.assert_called_once()
+                retry = ("2/2", True, {"first"}) if ran == "first" else None
+                self.assertCountEqual(attempts, [("1/2", False, set()),
+                                                 ("2/2", False, {"first", "second"}), retry, retry])
+
     def test_a_busy_retry_repeats_only_its_piece_without_spending_another_retry(self):
         calls = Counter()
         def limited(cmd, limit, env, output, **_kw):
@@ -964,8 +982,10 @@ class SuitePieces(unittest.TestCase):
     def test_a_silent_piece_cannot_borrow_its_siblings_output(self):
         command = ('if test "$AK_SHARD" = 1/2; then sleep 3; '
                    'else for i in $(seq 50); do echo active; sleep 0.02; done; fi')
-        ok, text = self.check([command, "echo after"], silence=0.15)
+        attempts = []
+        ok, text = self.check([command, "echo after"], silence=0.15, split_attempts=attempts)
         self.assertFalse(ok)
+        self.assertIn(None, attempts)
         self.assertIn("stopped after 0.0025 min of silence", text)
         self.assertIn("--- AK_SHARD=1/2 ---\n[killed at the limit]", text)
         self.assertNotIn("$ echo after", text)

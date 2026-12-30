@@ -254,14 +254,34 @@ class SuiteHelper(unittest.TestCase):
         self.assertEqual(len((self.fake / "images").read_text().splitlines()), 4)
 
     def test_what_the_helper_loses_or_fails_runs_here_on_a_turn(self):
-        for codes, warn in (({2: helper.LOST}, []), ({2: 1}, ["WARN AK_SHARD=2/6"])):
+        for codes, warn in (({2: helper.LOST}, []), ({2: helper.FULL}, []),
+                            ({2: 1}, ["WARN AK_SHARD=2/6"])):
             with self.subTest(codes=codes):
-                text, warned = self.check(codes)
+                attempts = []
+                text, warned = self.check(codes, split_attempts=attempts)
+                passed = [(f"{i}/6", False, set()) for i in range(1, 7)]
+                self.assertCountEqual(attempts, passed if codes[2] == helper.FULL else passed + [None])
                 self.assertIn("--- AK_SHARD=2/6 ---\n[exit 0]\npiece 2/6", text)
                 self.assertIn("helper ran 1/6", text)
                 self.assertNotIn("acme broke", text)
                 self.assertEqual(len(self.turns), 1)
                 self.assertEqual([line[:17] for line in warned], warn)
+
+    def test_helper_reports_can_disqualify_an_attempt_without_changing_the_result(self):
+        def reports(away, shard):
+            return {"1/6": (b"a", b"a", b"", b""),   # exited zero
+                    "2/6": None,                       # unreadable flakes
+                    "3/6": (b"b", b"", b"", b""),     # busy after running b
+                    "5/6": (b"c", b"", b"c", b"")}.get(shard, (b"",) * 4)
+
+        def failed(away, shard, named="failed"):
+            return None if named == "flaky" else []
+
+        attempts, flakes = [], []
+        with patch.object(helper, "reports", reports), patch.object(helper, "failed", failed):
+            self.check({3: gate.SUITE_BUSY, 4: gate.SUITE_BUSY}, split_attempts=attempts, flaky=flakes)
+        self.assertEqual(flakes, ["c"])
+        self.assertCountEqual(attempts, [None] * 3 + [(f"{i}/6", False, set()) for i in range(3, 7)])
 
     def test_the_log_says_which_pieces_the_helper_lost_or_that_every_piece_passed_there(self):
         passed, lost = ("every piece passed on the suite helper acme-mac",
