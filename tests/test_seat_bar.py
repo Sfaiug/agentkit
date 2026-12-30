@@ -175,12 +175,13 @@ class SeatBar(Sandbox):
         self.assertTask(state, (1, "waiting"), "paused")
         config.set_seat_paused("fix-api", False)
         saved = state["slot_wait_reason"]
+        notes = (saved, saved + " ", None, [], ["paused"], 4, "broken")
         with patch.object(gate, "slot_counts", side_effect=AssertionError("census")), \
                 patch.object(gate, "_slot_census", side_effect=AssertionError("census")), \
                 patch.object(gate, "slot_order", side_effect=AssertionError("priority")), \
                 patch.object(update, "first_place", side_effect=AssertionError("first_place")), \
                 patch.object(gitcall, "git", side_effect=AssertionError("git")):
-            for note in (saved, None, [], 4, "broken"):
+            for note in notes:
                 self.assertTask(dict(state, slot_wait_reason=note), (1, "waiting"), "waiting for a slot")
             missing = {key: value for key, value in state.items() if key != "slot_wait_reason"}
             self.assertTask(missing, (1, "waiting"), "waiting for a slot")
@@ -193,9 +194,9 @@ class SeatBar(Sandbox):
                               dict(state, slot_waiting=False)):
                 self.assertTask(unchanged, (1, "waiting"), "paused")
             self.assertTask(dict(state, slot_wait_kind="setup"), (1, "waiting"), "waiting for setup")
-        for note in (saved, None, []):
+        for note in notes:
             self.assertEqual(status._activity(config.RUNS / "acme", dict(state, slot_wait_reason=note), NOW),
-                             ("waiting", "waiting for a slot · 0 ahead"))
+                             ("waiting", "waiting for a slot · 0 ahead"), note)
         # Unpaused waits do not flip on pause or invoke priority/git lookups.
         config.set_seat_paused("fix-api", True)
         with patch.object(gate, "_slot_sessions", side_effect=AssertionError("sessions")), \
