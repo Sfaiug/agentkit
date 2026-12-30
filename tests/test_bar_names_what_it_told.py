@@ -71,8 +71,9 @@ class NamesWhatItTold(Sandbox):
     def told(self):
         return next(row[3] for row in statusbar.sessions() if row[1] == "acme")
 
-    def set_home(self, name, path):
-        self.assertEqual(self.tmux("set-environment", "-t", f"={name}:", "HOME", str(path))[0], 0)
+    def set_home(self, name, path, check=True):
+        rc = self.tmux("set-environment", "-t", f"={name}:", "HOME", str(path))[0]
+        return self.assertEqual(rc, 0) if check else rc
 
     def test_only_tasks_change_and_normal_redress_agrees_at_every_width(self):
         rec = statusbar.reconcile_tasks
@@ -184,25 +185,24 @@ class NamesWhatItTold(Sandbox):
                          (False, "", long_answer["reason"]))
 
     def test_a_rename_newer_bar_or_changed_home_during_read_cancels_the_write(self):
-        rec = statusbar.reconcile_tasks
+        rec, task, moved = statusbar.reconcile_tasks, [menu.Task(0, "moving", "fix-api", "ok")], []
         for name in SEATS:
             statusbar.redress(dict(name=name), dict(word="working"), mine=[])
-        task = [menu.Task(0, "moving", "fix-api", "building")]
         wanted = dict.fromkeys(SEATS, task)
 
         def read(name):
             if name == "acme":
-                self.assertEqual(self.tmux("rename-session", "-t", "=acme:", "moved")[0], 0)
+                moved.append(self.tmux("rename-session", "-t", "=acme:", "moved")[0])
                 self.start_seat(name)
             elif name == "beta":
                 statusbar.redress(dict(name=name), dict(word="idle", reason="Ready"), mine=[])
                 statusbar.redress(dict(name=name), dict(word="working"), mine=[])
             else:
-                self.set_home("gamma", str(self.root) + " ")
+                moved.append(self.set_home("gamma", str(self.root) + " ", False))
             return task
 
-        self.assertEqual((rec(wanted, read), self.told(), self.option("beta", statusbar.WHY)),
-                         (False, "", ""))
+        self.assertEqual((rec(wanted, read), moved, self.told(),
+                          self.option("beta", statusbar.WHY)), (False, [0, 0], "", ""))
         self.assertTrue(all(statusbar.told_tasks(self.option(n, statusbar.TOLD), [])
                             for n in ("moved", "beta", "gamma")))
         # A later task-only refresh restoring identical text invalidates a delayed read too.
@@ -224,8 +224,7 @@ class NamesWhatItTold(Sandbox):
             self.assertEqual((restarted, self.told()), ([original], original))
 
     def test_the_last_home_keeps_its_colon_and_trailing_space_and_can_move_during_read(self):
-        rec, alias = statusbar.reconcile_tasks, self.root / "current: "
-        task = [menu.Task(0, "moving", "fix-api")]
+        rec, alias, task = statusbar.reconcile_tasks, self.root / "current: ", [(0, "moving")]
         alias.symlink_to(self.root)
         self.set_home("gamma", alias)
         statusbar.redress(dict(name="gamma"), dict(word="working"), mine=[])
@@ -235,16 +234,18 @@ class NamesWhatItTold(Sandbox):
         with patch.dict(os.environ, HOME=str(alias)):
             self.assertEqual((rec(wanted, wanted.get), rec(wanted, self.fail)), (False, True))
         self.assertFalse(rec({}, lambda _: (alias.unlink(), alias.symlink_to(config.STATE), [])[2]))
+        self.assertEqual(alias.resolve(), config.STATE.resolve())
         self.assertTrue(statusbar.told_tasks(self.option("gamma", statusbar.TOLD), task))
         # Multiline HOME values neither split a listing nor get folded by source-file quoting.
         for name, suffix, trimmed in (("acme", "\n ", "\n"), ("beta", "\\\n", "")):
             statusbar.redress(dict(name=name), dict(word="idle", reason="Ready"), mine=[])
-            local, foreign = self.root / (name + suffix), self.root / (name + trimmed)
+            local, foreign, moved = self.root / (name + suffix), self.root / (name + trimmed), []
             local.symlink_to(self.root)
             foreign.mkdir()
             self.set_home(name, local)
-            self.assertFalse(rec({name: task}, lambda _: (self.set_home(name, foreign), task)[1]))
-            self.assertEqual(self.option(name, statusbar.WHY), "Ready")
+            self.assertFalse(rec({name: task}, lambda n: (
+                moved.append(self.set_home(name, foreign, False)), task)[1] if n == name else None))
+            self.assertEqual((moved, self.option(name, statusbar.WHY)), ([0], "Ready"))
             self.set_home(name, local)
             self.assertFalse(rec({name: task}, lambda _: task))
             self.assertTrue(statusbar.told_tasks(self.option(name, statusbar.TOLD), task))
