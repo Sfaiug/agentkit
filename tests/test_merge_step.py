@@ -249,6 +249,8 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             ("hidden-before", "touch ran_light && grep -x debug work.txt",
              "touch ran_heavy && grep -x debug work.txt", False, False),
             ("hidden-between", hide, "touch ran_heavy && grep -x debug work.txt", False, False),
+            ("mode-between", "git config core.fileMode false && chmod +x work.txt",
+             "touch ran_heavy && test -x work.txt", False, False),
             ("index-between", index_only,
              "touch ran_heavy && git show :work.txt | grep -x debug", False, False),
             ("skip-between", "git update-index --skip-worktree work.txt && rm work.txt",
