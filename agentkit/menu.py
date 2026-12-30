@@ -1698,7 +1698,11 @@ def own_tasks(mine, now=None):
         projected = task_projection(state, now=now, run_dir=run_dir)
         if projected is not None:
             found.append(projected)
-    return sorted(found, key=lambda task: (task[0], task[1] == "waiting"))
+    return ordered_tasks(found)
+
+
+def ordered_tasks(tasks):
+    return sorted(tasks, key=lambda task: (task[0], task[1] == "waiting"))
 
 
 def _paint(text, kind, tmux=False):

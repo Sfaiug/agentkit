@@ -20,8 +20,95 @@ import unittest
 from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
-from agentkit import config, menu, watch, warm
+from agentkit import activity, bar_tasks, config, gitcall, menu, parsed, record, watch, warm
+from fixtures.sandbox import Sandbox
 import test_harness_stop_parity as stop_fixture
+
+
+class BarTasks(Sandbox):
+    def receipt(self, run, state, **fields):
+        directory = config.RUNS / run
+        directory.mkdir(exist_ok=True)
+        path = directory / "run.json"
+        path.write_text(json.dumps(dict(state=state, launched_session="acme") | fields))
+        return path
+
+    def warm(self):
+        self.enterContext(patch.object(parsed, "FRESH", 0))
+        menu.run_records(cache=False, rest_may_lag=True)
+        return menu._RUN_RECORDS.reader
+
+    def test_a_failed_refresh_cannot_erase_a_resume_since_the_fork(self):
+        mine = self.receipt("parser", "pass", launched_session="before")
+        other = self.receipt("archive", "pass", launched_session="beta")
+        for path in (mine, other):
+            os.utime(path, (1000, 1000))
+        reader = self.warm()
+        self.assertFalse(reader.open)
+        config.session_path("before").write_text('{"renamed":"acme"}')
+        self.receipt("parser", "running", launched_session="before", step="reviewer")
+        self.receipt("new", "running", step="executor")
+        stat, seen = os.stat, []
+
+        def once(path, *args, **kwargs):
+            if str(path) == str(mine) and mine not in seen:
+                seen.append(mine)
+                raise OSError(5, "I/O error")
+            if str(path) == str(other):
+                seen.append(other)
+            return stat(path, *args, **kwargs)
+
+        with patch.object(os, "stat", once):
+            self.assertIsNone(bar_tasks.read("acme"))
+            self.assertEqual([task.reason for task in bar_tasks.read("acme")], ["building", "reviewing"])
+        self.assertEqual(seen, [mine])
+        self.assertEqual(reader.found[mine.parent][0]["state"], "pass")
+
+    def test_unconfirmed_is_distinct_from_no_tasks(self):
+        path = self.receipt("parser", "running")
+        self.warm()
+        with patch.object(os, "scandir", side_effect=PermissionError):
+            self.assertIsNone(bar_tasks.read("acme"))
+        with patch.object(record, "read_state", side_effect=PermissionError):
+            self.assertIsNone(bar_tasks.read("acme"))
+        path.unlink()
+        self.assertEqual(bar_tasks.read("acme"), [])
+
+    def test_a_bad_sibling_cannot_hide_a_health_check(self):
+        sha = "a" * 40
+        path = self.receipt("parser", "pass", merged=True, merge_sha=sha, repo=str(self.root),
+                            finished_at=9900, health={"command": "true"})
+        self.receipt("error", "error", error={"message": "bad"}, finished_at=9800)
+        self.receipt("broken", "running", started_at=["bad"])
+        self.receipt("bad-owner", "running", launched_session="bad\0name")
+        reader = self.warm()
+        with activity.scope(path.parent, "health", pid=None, merge_sha=sha, finished_at=9900,
+                            interrupted_at=None):
+            self.assertEqual([task.reason for task in bar_tasks.read("acme")], ["checking health"])
+            grouped = bar_tasks.by_seat(reader.split[2])
+            self.assertEqual([task.reason for task in grouped["acme"]], ["checking health"])
+        self.assertEqual([task.reason for task in bar_tasks.read("acme")], ["waiting for health"])
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with patch.object(menu, "task_projection", side_effect=stop):
+                with self.assertRaises(stop):
+                    bar_tasks.read("acme")
+                with self.assertRaises(stop):
+                    bar_tasks.by_seat(reader.split[2])
+
+    def test_grouped_and_fresh_reads_keep_menu_order_and_ownership(self):
+        self.receipt("a", "queued")
+        self.receipt("b", "running", step="reviewer")
+        self.receipt("c", "running", step="executor", launched_session=None, session="before")
+        self.receipt("d", "running", step="executor")
+        self.receipt("e", "running", launched_session="beta")
+        self.receipt("hidden", "running", unattended=True)
+        self.receipt("smoke", "running", repo=str(config.TMP / "smoke-test"))
+        reader = self.warm()
+        config.session_path("before").write_text('{"renamed":"acme"}')
+        groups = bar_tasks.by_seat(reader.split[2])
+        self.assertEqual({name: [task.run for task in tasks] for name, tasks in groups.items()},
+                         {"acme": ["c", "d", "a", "b"], "beta": ["e"]})
+        self.assertEqual([task.run for task in bar_tasks.read("acme")], ["c", "d", "a", "b"])
 
 
 class ReviewEdges(unittest.TestCase):
