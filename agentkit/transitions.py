@@ -1889,17 +1889,26 @@ def _git_nosystem(env):
 
 def _default_system_config(wt, base, env):
     """System config file reported by the selected `git` binary, or None when disabled."""
-    probe_env = {**env, "GIT_DIR": os.devnull, "GIT_WORK_TREE": None, "GIT_CONFIG_GLOBAL": "",
-                 "GIT_CONFIG_COUNT": None, "GIT_CONFIG_PARAMETERS": None}
-    code, out, err = gitcall.tool_run(["git", "var", "GIT_CONFIG_SYSTEM"],
-                                      env=probe_env, decode=bytes)
+    if not base.is_dir():
+        return None
+    code, out, err = gitcall.tool_run(["git", "-C", str(wt), "var", "GIT_CONFIG_SYSTEM"],
+                                      env=env, decode=bytes)
     if gitcall.stopped(code, err):
         raise gitcall.Stopped(f"git var stopped in {wt}")
     if code == 0 and out.endswith(b"\n"):
         raw = out.removesuffix(b"\n")
         return base / os.fsdecode(raw) if raw else None
     if code == 1 and not out:
-        return Path("/etc/gitconfig") if "unknown variable" in err else None
+        return None
+    if code == 129:
+        # Git < 2.42 lacks `git var GIT_CONFIG_SYSTEM` and exits 129 with usage.
+        edit_env = {**env, "GIT_EDITOR": "sh -c 'printf \"%s\" \"$1\"' _"}
+        ecode, eout, eerr = gitcall.tool_run(
+            ["git", "-C", str(wt), "config", "--system", "--edit"],
+            env=edit_env, decode=bytes)
+        if gitcall.stopped(ecode, eerr):
+            raise gitcall.Stopped(f"git config stopped in {wt}")
+        return base / os.fsdecode(eout) if ecode == 0 and eout else None
     raise config.Error(f"cannot read origin config in {wt}")
 
 
