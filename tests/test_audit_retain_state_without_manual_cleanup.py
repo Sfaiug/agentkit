@@ -560,6 +560,56 @@ if not review:
         self.assertEqual(gc.gc(lambda _: None), [])
         self.assertEqual(log.read_bytes(), b"different unique content")
 
+    def test_archive_replay_retries_failed_directory_sync(self):
+        log, dest = self.root / "log.txt", self.root / "log.txt.gz"
+        data = b"diagnostics\n" * 1000
+        log.write_bytes(data)
+        ident, sync = retention.fingerprint(log), os.fsync
+
+        def fail_parent(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.ENOSPC, "directory sync failed")
+            return sync(fd)
+
+        with patch.object(os, "fsync", fail_parent):
+            for attempt in ("publish", "replay"):
+                with self.assertRaises(OSError, msg=attempt) as err:
+                    retention.compress(log, ident)
+                self.assertEqual(err.exception.errno, errno.ENOSPC)
+                self.assertEqual(log.read_bytes(), data)
+                self.assertEqual(gzip.decompress(dest.read_bytes()), data)
+        published = retention.fingerprint(dest)
+        self.assertTrue(retention.compress(log, ident))
+        self.assertFalse(log.exists())
+        self.assertEqual(retention.fingerprint(dest), published)
+
+    def test_archive_replay_keeps_source_if_either_file_changes(self):
+        log, dest, other = (self.root / name for name in ("log.txt", "log.txt.gz", "other"))
+        data = b"unique diagnostics"
+        read, sync = gzip.GzipFile.read, os.fsync
+        for stage, target in (("compare", dest), ("sync", dest), ("sync", log)):
+            with self.subTest(stage=stage, target=target.name):
+                log.write_bytes(data)
+                dest.write_bytes(gzip.compress(data))
+                other.write_bytes(b"replacement")
+
+                def compare(stream, *args, **kwargs):
+                    chunk = read(stream, *args, **kwargs)
+                    if stage == "compare" and not chunk:
+                        other.replace(target)
+                    return chunk
+
+                def sync_parent(fd):
+                    sync(fd)
+                    if stat.S_ISDIR(os.fstat(fd).st_mode):
+                        self.assertEqual(stage, "sync")
+                        other.replace(target)
+
+                with patch.object(gzip.GzipFile, "read", compare), patch.object(os, "fsync", sync_parent):
+                    self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                self.assertEqual(target.read_bytes(), b"replacement")
+                self.assertEqual(log.read_bytes(), data if target == dest else b"replacement")
+
     def test_unknown_processes_live_worktrees_and_partial_state_prevent_collection(self):
         directory, wt = self.receipt("busy-checkout")
         temp = self.ephemeral("smoke-unknown")
