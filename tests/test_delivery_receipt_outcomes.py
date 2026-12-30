@@ -407,6 +407,14 @@ class DeliveryReceipts(Sandbox):
         self.assertEqual(verification_selection.compare(1)["extra"]["second_matches"], 2)
         with patch.object(verification_selection, "MEMBERS", 1):
             self.assertEqual(verification_selection.compare(1)["extra"]["second_matches"], 1)
+        # A runner-up in the roster counts as selected even if its observation did not fit.
+        for panels in ({"second_matches": ["bad.t"]}, {}):
+            self.propose(["ok.t", "bad.t"],
+                         tests=[{"name": "ok.t", "reason": "solo_failure", "estimated_seconds": 3},
+                                {"name": "bad.t", "reason": "second_failure", "estimated_seconds": 2}],
+                         solo_matches=["ok.t"], **panels)
+            got = verification_selection.compare(1)
+            self.assertEqual((got["selected"], got["extra"]["second_matches"]), (2, 1))
 
     def test_measured_requires_each_exact_case_once_before_counting_files_and_panels(self):
         self.failed_tip()
