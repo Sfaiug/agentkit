@@ -1359,20 +1359,33 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         run.git(rt, "config", "includeIf.onbranch:alt.path", str(m_cfg))
         check(rt, lambda: run.git(rt, "symbolic-ref", "HEAD", "refs/heads/alt"))
 
-        # In-place overwrite of a reftable .ref table during git var GIT_CONFIG_SYSTEM.
+        # In-place overwrite (including >1 MiB mmap with unchanged timestamps) of a reftable table.
+        import mmap
         import shutil
         rt_in, rt_alt = self.root / "reftable-inplace", self.root / "reftable-alt"
-        for target, branch in ((rt_in, "main"), (rt_alt, "alt")):
-            run.git(self.root, "clone", "--ref-format=reftable", "-b", "main", str(origin), str(target))
-            run.git(target, "branch", "alt")
-            if branch != "main":
-                run.git(target, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+        run.git(self.root, "init", "--ref-format=reftable", "-b", "main", str(rt_in))
+        run.git(rt_in, "config", "core.logAllRefUpdates", "false")
+        run.git(rt_in, "remote", "add", "origin", str(origin))
+        run.git(rt_in, "fetch", "origin")
+        tip = run.git(origin, "rev-parse", "HEAD")
+        run.git(rt_in, "branch", "main", tip)
+        run.git(rt_in, "branch", "test", tip)
+        subprocess.run(["git", "-C", str(rt_in), "update-ref", "--stdin"],
+                       input="".join(f"create refs/tags/v{i:05} {tip}\n" for i in range(45000)),
+                       text=True, check=True)
+        run.git(rt_in, "config", "includeIf.onbranch:test.path", str(m_cfg))
+        shutil.copytree(rt_in, rt_alt)
+        run.git(rt_alt, "symbolic-ref", "HEAD", "refs/heads/test")
+        for target in (rt_in, rt_alt):
             run.git(target, "pack-refs", "--all")
-        run.git(rt_in, "config", "includeIf.onbranch:alt.path", str(m_cfg))
         (rt_in_name,) = (rt_in / ".git/reftable/tables.list").read_text().splitlines()
         (rt_alt_name,) = (rt_alt / ".git/reftable/tables.list").read_text().splitlines()
-        check(rt_in, lambda: shutil.copyfile(rt_alt / ".git/reftable" / rt_alt_name,
-                                             rt_in / ".git/reftable" / rt_in_name))
+        rt_in_table = rt_in / ".git/reftable" / rt_in_name
+        rt_alt_bytes = (rt_alt / ".git/reftable" / rt_alt_name).read_bytes()
+        self.assertGreater(rt_in_table.stat().st_size, gitcall.METADATA_CAP)
+        self.assertEqual(rt_in_table.stat().st_size, len(rt_alt_bytes))
+        with rt_in_table.open("r+b") as fh, mmap.mmap(fh.fileno(), 0) as table:
+            check(rt_in, lambda: table.__setitem__(slice(None), rt_alt_bytes))
 
         # Linked worktree .git and commondir swaps during git var GIT_CONFIG_SYSTEM and git_dir.
         other = self.root / "other"

@@ -1732,7 +1732,7 @@ def _files_head_chain(own, common):
 
 
 def _reftable_table_id(reftable, name):
-    """Bounded identity of one table file named in `reftable/tables.list`."""
+    """Identity of one table file named in `reftable/tables.list`."""
     if b"/" in name or b"\0" in name or name in (b".", b".."):
         raise config.Error("invalid reftable entry")
     fid = _config_file_id(reftable / os.fsdecode(name))
@@ -1742,16 +1742,13 @@ def _reftable_table_id(reftable, name):
         finfo = os.fstat(fh.fileno())
         if not stat.S_ISREG(finfo.st_mode) or gitcall._stat_id(finfo) != fid[1][2]:
             raise config.Error("reftable entry changed while reading")
-        digest = None
-        if finfo.st_size <= gitcall.METADATA_CAP:
-            data = fh.read(gitcall.METADATA_CAP + 1)
-            after = os.fstat(fh.fileno())
-            if (len(data) != finfo.st_size
-                    or (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
-                        finfo.st_size, finfo.st_mtime_ns, finfo.st_ctime_ns
-                    )):
-                raise config.Error("reftable entry changed while reading")
-            digest = hashlib.sha256(data).digest()
+        digest = hashlib.file_digest(fh, "sha256").digest()
+        after = os.fstat(fh.fileno())
+        if (fh.tell() != finfo.st_size
+                or (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
+                    finfo.st_size, finfo.st_mtime_ns, finfo.st_ctime_ns
+                )):
+            raise config.Error("reftable entry changed while reading")
     return name, fid, finfo.st_size, finfo.st_mtime_ns, digest
 
 
