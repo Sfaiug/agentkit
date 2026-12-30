@@ -433,7 +433,7 @@ class Parked(unittest.TestCase):
                     self.assertIn("usage exhausted · 3m", text)
                     self.assertEqual(text.split().count("3m"), 1)
                     if "--plain" not in args:
-                        self.assertIn(terminal.state_text("working"), text)
+                        self.assertIn(terminal.state_text("out of usage"), text)
             with patch.object(staffing, "waiting", side_effect=record.StopRequested):
                 with self.assertRaises(record.StopRequested):
                     status.status_details(directory, record.read_state(directory))

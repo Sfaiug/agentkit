@@ -335,14 +335,24 @@ class Listings(Sandbox):
         # hour, straight through the real reader: nobody needs to act on it
         sentence = staffing.waiting(state)
         self.assertTrue(sentence.startswith("waiting"), sentence)
-        # A run that resumes itself is still working on `ak run status`.
-        self.assertEqual(menu.run_state_word(state), "working")
+        # A scheduled resume keeps the task visible while its usage is spent.
+        self.assertEqual(menu.run_state_word(state), "out of usage")
         # ak run status reads the same word from the same table
         table = self.status([])
         row = next(line for line in table.splitlines()
                    if "Wait for a window" in line)
-        self.assertIn("● working", row)
+        self.assertIn("○ out of usage", row)
         self.assertNotIn(sentence, row)
+        with patch.object(terminal, "colour_depth", return_value=24):
+            for width in (160, 48):
+                _, groups = status.status_rows([(directory, state)], width)
+                self.assertIn(terminal.state_cell("out of usage"), " ".join(groups[0]))
+        for executor, reviewer, worker in (("acme-builder-12", "astra-1", "acme-builder-12/astra-1"),
+                                           ("astra", "astra", "astra/astra self-reviewed")):
+            run = dict(state, executor=executor, reviewer=reviewer)
+            _, groups = status.status_rows([(directory, run)], 40)
+            self.assertIn("  " + worker, "\n".join(groups[0]))
+            self.assertTrue(all(terminal.cells(line) <= 40 for line in groups[0]))
         one = self.status([waiting_id])
         self.assertIn(sentence, one)
         self.assertNotIn("offers recovery", one)

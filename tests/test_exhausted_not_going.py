@@ -62,7 +62,7 @@ class ExhaustedNotGoing(Sandbox):
                                 error="every provider is out of budget", title="Parked on a window")
         self.assertEqual(transitions.exhausted_wait(state), "window")
         self.assertTrue(transitions.going(state))
-        self.assertEqual(menu.run_state_word(state), "working")
+        self.assertEqual(menu.run_state_word(state), "out of usage")
         found = self.decide()
         self.assertEqual((found["word"], found["reason"], found["since"]),
                          ("working", "1 running · Parked on a window", NOW - 3600))

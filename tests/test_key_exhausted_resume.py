@@ -1,7 +1,7 @@
 """A run whose provider window runs out mid-run waits `exhausted`, and the tick resumes it.
 
 A spent usage window is no failure of the work: the run stops where it was, `exhausted`, with
-its checkout and round, and it still reads `working`, since ak moves it on without the owner.
+its checkout and round, and reads `out of usage` until ak moves it on.
 Each tick checks it against the usage it has read: once the window it ran dry on has refilled,
 the tick resumes it on the same checkout and round with the same executor, saying `resumed
 <id>: <provider> window refilled`; once another marked worker has room instead, it hands the
@@ -114,7 +114,7 @@ class WindowRefills(unittest.TestCase):
         self.assertTrue(Path(self.dry["worktree"]).is_dir())
 
     def test_it_reads_working_while_it_waits(self):
-        self.assertIn("● working", self.row)
+        self.assertIn("○ out of usage", self.row)
 
     def test_once_the_window_refills_the_tick_resumes_it(self):
         self.assertIn(f"resumed {self.run_dir.name}: anthropic window refilled",
@@ -159,7 +159,7 @@ class AnotherWorker(unittest.TestCase):
         self.assertEqual([state["state"] for state in self.before], ["exhausted"] * 2)
         self.assertNotIn("resumed", self.idle)
         for line in self.rows:
-            self.assertIn("● working", line)
+            self.assertIn("○ out of usage", line)
 
     def test_once_another_worker_has_room_the_tick_hands_the_run_to_it(self):
         self.assertIn(f"resumed {self.handed.name}: openai window refilled",

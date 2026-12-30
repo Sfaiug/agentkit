@@ -686,7 +686,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
         self.assertEqual(menu.run_state_word(done_live[1], NOW), "done")
         spent = run("spent", state="exhausted", quota_dry=True, review_pr=pr)
         self.assertEqual(menu.own_tasks([spent], NOW), [(1, "spent")])
-        self.assertEqual(menu.run_state_word(spent[1], NOW), "working")
+        self.assertEqual(menu.run_state_word(spent[1], NOW), "out of usage")
         with patch.object(host, "frozen_cgroup", side_effect=record.StopRequested):
             with self.assertRaises(record.StopRequested):
                 menu.run_state_word(run("live-worker", state="running", **owner)[1], NOW)

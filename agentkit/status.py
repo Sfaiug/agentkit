@@ -431,7 +431,7 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
         if kind == "exhausted":
             if not summary:
                 reason = _provider_wait(state, providers, cfg, now) or reason
-            return "working", (reason or "exhausted") + duration
+            return "out of usage", (reason or "exhausted") + duration
         if kind == "queued":
             if state.get("slot_waiting") is not False:
                 slot = gate.slot_note(state)
@@ -575,10 +575,9 @@ def status_rows(found, width, index=None, cfg=None, owed=(), *, activities=None)
         header = terminal.table_row(STATUS_HEADERS, widths, "", ["dim"] * 6)
     groups = []
     for row, line in zip(rows, state_texts):
-        word = row[2]
-        kind = terminal.state_colour(word)
         cell = status_id_cell(row[0], id_room)
         if not narrow:
+            kind = terminal.state_colour(row[2])
             titled = terminal.title_lines(row[1], title_room)
             group = [terminal.table_row([cell, titled[0], line, row[3], row[4], row[5]],
                                         widths, "", [None, None, kind, None, None, None])]
@@ -589,21 +588,14 @@ def status_rows(found, width, index=None, cfg=None, owed=(), *, activities=None)
             group = [terminal.table_row([cell, titled[0]], [id_room, first_room])]
             if len(titled) > 1:
                 group.append(" " * (id_room + gutter) + titled[1])
-            # the tail is measured plain and printed coloured: a cut never
-            # touches a styled cell, and the state itself is never cut
-            plain = [line, row[3], row[4], row[5]]
-            if terminal.cells("  " + "  ".join(plain)) <= width:
-                plain[0] = terminal.state_cell(word)
-                group.append(("  " + "  ".join(plain)).rstrip())
-            else:
-                head, rest = plain[:2], plain[2:]
-                head_line = "  " + "  ".join(head)
-                if terminal.cells(head_line) > width:
-                    over = terminal.cells(head_line) - width
-                    head[1] = terminal.cut(head[1], max(1, terminal.cells(head[1]) - over))
-                head[0] = terminal.state_cell(word)
-                group.append(("  " + "  ".join(head)).rstrip())
-                group.append(("  " + "  ".join(rest)).rstrip())
+            tail = "  " + terminal.state_cell(row[2])
+            worker = terminal.wrap(row[3], width - gutter)
+            for part in (*worker, "  ".join(row[4:])):
+                if terminal.cells(tail + "  " + part) > width:
+                    group.append(tail)
+                    tail = ""
+                tail += "  " + part
+            group.append(tail)
         groups.append(group)
     return header, groups
 

@@ -228,9 +228,8 @@ class Projects(Sandbox):
         for name in ("parked", "stuck-run"):
             state = run_record.read_state(config.RUNS / name)
             self.assertFalse(menu.v5o_needs_look(state, now=NOW), name)
-        # ak run status reads the same word from the same table.
         self.assertEqual(menu.run_state_word(run_record.read_state(config.RUNS / "parked")),
-                         "working")
+                         "out of usage")
 
     def test_v5ak_g_the_tally_counts_endings_the_row_never_names(self):
         seat = self.seat("atoll-fix", "atoll")
