@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gc, gitcall, prompts, roundloop, run
+from agentkit import config, gc, gitcall, prompts, roundloop, run, worker
 from agentkit import record
 
 
@@ -66,7 +66,7 @@ class FromRunTakesTheTarget(unittest.TestCase):
         self.git(cwd, "commit", "-qm", "acme change")
         return self.git(cwd, "rev-parse", "HEAD")
 
-    def start(self, target=None, prior=None):
+    def start(self, target=None, prior=None, on_round=None):
         if prior is None:
             directory = config.RUNS / f"fix-api-{len(list(config.RUNS.iterdir()))}"
             directory.mkdir()
@@ -83,12 +83,67 @@ class FromRunTakesTheTarget(unittest.TestCase):
                 "--exec": None, "--review": None}
 
         def rounds(lp, **_kw):
+            if on_round:
+                on_round(lp)
             raise AtRound(lp)
 
         with patch.object(run, "rounds", side_effect=rounds):
             with self.assertRaises(AtRound) as caught:
                 run.loop(self.cfg, directory, task, opts, self.logs.append, prior)
         return caught.exception.lp
+
+    def test_first_and_resumed_proofs_ignore_a_sibling_checkout(self):
+        sibling = self.root / "sibling"
+        self.git(self.root, "clone", "-q", str(self.repo), str(sibling))
+        tip = self.commit(sibling, "draft", "committed\n")
+        draft = sibling / "draft"
+        draft.write_text("staged\n")
+        self.git(sibling, "add", "draft")
+        draft.write_text("working\n")
+        directory = sibling / ".git"
+        pointers = {"GIT_DIR": str(directory), "GIT_COMMON_DIR": str(directory),
+                    "GIT_WORK_TREE": str(sibling), "GIT_IMPLICIT_WORK_TREE": "1",
+                    "GIT_INDEX_FILE": str(directory / "index"), "GIT_PREFIX": "sub/",
+                    "GIT_CONFIG": str(directory / "config")}
+        config.ENV.mkdir(exist_ok=True, parents=True)
+        project = config.ENV / "acme.env"
+
+        def check(lp, head):
+            self.assertEqual(self.git(lp.wt, "rev-parse", "--show-toplevel"), str(lp.wt))
+            self.assertEqual(self.git(lp.wt, "rev-parse", "HEAD"), head)
+            self.assertEqual(self.git(lp.wt, "config", "--get", "acme.test"), "allowed")
+            self.git(lp.wt, "cat-file", "-e", tip)  # available only through the object pool
+            self.assertEqual(os.environ["ACME_PROJECT_VAR"], "kept")
+            self.assertFalse(pointers.keys() & os.environ.keys())
+            lp.rnd = 1
+            lp.round_dir.mkdir(exist_ok=True)
+            with patch.object(worker, "kill_marked"):
+                proof = prompts.proof_on(lp, "git rev-parse HEAD && git show :carried.txt",
+                                         lp.round_dir / "proof.log", head)
+            self.assertEqual(proof["returncode"], 0, proof)
+            self.assertIn(head, proof["output"])
+            self.assertIn("saved work", proof["output"])
+
+        def checked_start(caller, head, prior=None):
+            with patch.dict(os.environ, caller, GIT_ALTERNATE_OBJECT_DIRECTORIES=str(directory / "objects"),
+                            GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="acme.test", GIT_CONFIG_VALUE_0="allowed"):
+                before = {k: os.environ.get(k) for k in pointers}
+                lp = self.start(prior=prior, on_round=lambda lp: check(lp, head))
+                self.assertEqual({k: os.environ.get(k) for k in pointers}, before)
+            self.assertEqual(self.git(sibling, "rev-parse", "HEAD"), tip)
+            self.assertEqual(self.git(sibling, "show", ":draft"), "staged")
+            self.assertEqual(draft.read_text(), "working\n")
+            return lp
+
+        index = {"GIT_INDEX_FILE": pointers["GIT_INDEX_FILE"]}
+        for source, caller in (("caller", pointers), ("index", index), ("project", {})):
+            with self.subTest(source=source):
+                settings = pointers if source == "project" else {}
+                project.write_text("ACME_PROJECT_VAR=kept\n" + "".join(
+                    f"{k}={v}\n" for k, v in settings.items()))
+                first = checked_start(caller, self.previous)
+                head = self.commit(first.wt, "later", "round one\n")
+                checked_start(caller, head, first.state)
 
     def test_round_one_carries_the_fresh_target_and_the_saved_work(self):
         fresh = self.commit(self.origin, "fixed.txt", "target fix\n")

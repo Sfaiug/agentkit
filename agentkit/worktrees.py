@@ -395,7 +395,7 @@ def _run_cleanup_line(wt, run_dir, cmd, fh):
                 for key in gitcall.project_env(wt):
                     env.pop(key, None)
                 if repo:
-                    env.update(run._pr_repo_env(repo) if state.get("review_pr")
+                    env.update(run._run_repo_env(repo) if state.get("review_pr")
                                else config.repo_env(repo))
                 env[worker.RUN_MARKER] = mark
                 proc = subprocess.run(["bash", "-c", cmd], cwd=str(wt), stdout=fh,
