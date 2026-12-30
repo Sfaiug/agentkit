@@ -534,20 +534,45 @@ class CapacityProjectGrowth(Sandbox):
         self.add_history(500, SMALL_REPO)
         held, launch, poll = self.peer_launches(None)
         first = launch("executor", 80, NOW - 6)
-        poll(650)    # The first sample creates launch_memory.
+        poll(650)
+        saved = []
+        with patch.object(gate, "observe_admission", saved.append):
+            poll(650)
+
+        # The sampler creates launch_memory just as the observer reads its absence.
+        samples = []
+
+        class Reader(sqlite3.Connection):
+            def execute(self, sql, *args):
+                try:
+                    return super().execute(sql, *args)
+                finally:
+                    if "launch_memory" in sql and not samples:
+                        samples.append(history.sample_rss("peer"))
+
+        connect = sqlite3.connect
+
+        def interleave(path, *args, **kw):
+            if "mode=ro" in str(path):
+                kw["factory"] = Reader
+            return connect(path, *args, **kw)
+
         held.return_value = 180
-        self.assertEqual(history.sample_rss("peer"), 180)
+        with patch.object(sqlite3, "connect", interleave):
+            memory_comparison.observe(saved[0])
+        self.assertEqual(samples, [180])
         poll(650)
         history.time.time.return_value += 1
         held.return_value = 700
         self.assertEqual(history.sample_rss("peer"), 700)
         history.finish_run("peer", final_state="pass")
 
-        before, after = memory_comparison.evaluate(NOW)
+        before, during, after = memory_comparison.evaluate(NOW)
         score = dict(run_id="peer", boot="acme", role="executor", launched_ns=first.stamp[1],
                      observed_ns=first.observed_ns, kind="fallback", first=True, peak_mb=700, growth_mb=620)
         self.assertEqual(before["starters"], [dict(score, basis="launch_growth", peak_at_poll_mb=None,
                                                    estimate_mb=500, observed_mb=620, shortfall_mb=120)])
+        self.assertEqual(during["starters"], before["starters"])
         self.assertEqual(after["starters"], [dict(score, basis="since_poll", peak_at_poll_mb=180,
                                                   estimate_mb=320, observed_mb=520, shortfall_mb=200)])
 
