@@ -2352,8 +2352,32 @@ class GcSweep(Sandbox):
                 self.assertTrue(retention.remove_ephemeral(item))
                 self.assertFalse(target.exists() or receipt.exists())
 
+        # A writer open before the lease that flushes and closes during the process scan
+        # is still caught by the post-scan tree check for both directories and files.
+        for label, make_target in (
+                ("dir-close", lambda: (box := self.sandbox("smoke-close", age=3 * DAY), box / "fixture")),
+                ("file-close", lambda: (view := ephemeral_file("view-close.txt"), view))):
+            with self.subTest(case=label):
+                target, output = make_target()
+                receipt = retention.marker(target)
+                item = plan_for(target)
+                with output.open("a") as writer:
+                    def close_during_scan():
+                        if not writer.closed:
+                            writer.write("new output")
+                            writer.close()
+                        return self_proc
+
+                    with (patch.object(retention, "process_dirs", close_during_scan),
+                          patch.object(retention, "process_paths",
+                                       wraps=retention.process_paths) as scan):
+                        self.assertFalse(retention.remove_ephemeral(item))
+                    self.assertEqual(scan.call_count, 1)
+                self.assertTrue(output.read_bytes().endswith(b"new output"))
+                self.assertTrue(receipt.is_file())
+
         # Unavailable inventory, changed snapshot and contested lease stay conservative and
-        # skip unnecessary process scans.
+        # do not run extra process scans.
         guarded = self.sandbox("smoke-guarded", age=3 * DAY)
         receipt = retention.marker(guarded)
         item = plan_for(guarded)
@@ -2370,7 +2394,7 @@ class GcSweep(Sandbox):
         (guarded / "fixture").write_text("changed\n")
         with patch.object(retention, "process_paths", wraps=retention.process_paths) as scan:
             self.assertFalse(retention.remove_ephemeral(item))
-        self.assertEqual(scan.call_count, 0)
+        self.assertEqual(scan.call_count, 1)
         self.assertTrue(guarded.is_dir() and receipt.is_file())
 
 if __name__ == "__main__":
