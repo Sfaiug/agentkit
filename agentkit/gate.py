@@ -4173,7 +4173,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
               clean_start=None, git_env=None, append_summary=True, retrying=False,
-              split_attempts=None, snapshot=None, **kwargs):
+              split_attempts=None, snapshot=None, concurrent=False, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -4263,7 +4263,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     if publish and not split:
         kwargs["on_child"] = publish.bind(retry=retrying)
     elif snapshot and not split:
-        prepare["reporting"] = functools.partial(check_activity.worker_box, run_dir, snapshot, retrying)
+        prepare["reporting"] = functools.partial(
+            check_activity.worker_box, run_dir, snapshot, retrying, concurrent=concurrent)
     if shard is not None:
         label, share = go_label(shard, only, chosen), shard if only is None else "1/1"
         if log is not None:
@@ -5718,12 +5719,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     A check of kind `chosen` that is one command, clean on its first go (`_run_suite`'s
     `clean_start`), leaves in its `history.check` dict as `selected` the seconds of each of `only`.
     """
-    # A fallback still belongs to the slot that asked the helper. Chosen
-    # tests and the base proof can run alongside a model.
-    if run_dir is None or chosen or (checked and checked[2] == "base-proof"):
+    # A fallback still belongs to the slot that asked the helper.
+    if run_dir is None or chosen:
         snapshot = None
     elif snapshot is ...:
         snapshot = check_activity.worker_state(run_dir)
+    concurrent = bool(snapshot and checked and checked[2] == "base-proof")
     if clean_timings is not None:
         clean_timings.clear()
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
@@ -5836,6 +5837,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest, append_summary=False,
                         retrying=first_span is not None, snapshot=snapshot,
+                        concurrent=concurrent,
                         silence=rest if first_span is not None else window or silence,
                         on_timeout=stopped, cwd=str(cwd), output=progress,
                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,

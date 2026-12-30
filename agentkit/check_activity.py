@@ -308,7 +308,7 @@ def prepare_worker(run_dir, snapshot):
 
 
 @contextmanager
-def worker_box(run_dir, snapshot, retry):
+def worker_box(run_dir, snapshot, retry, *, concurrent=False):
     """Each local piece owns its scope before launch, outside the watchdog."""
     opened = ExitStack()
     try:
@@ -316,7 +316,7 @@ def worker_box(run_dir, snapshot, retry):
             report = box.current_report.get()
             if report and (attempt := _own_worker(run_dir, snapshot)):
                 opened.enter_context(activity.scope(
-                    run_dir, "worker", attempt=attempt, retry=retry,
+                    run_dir, "worker", attempt=attempt, retry=retry, concurrent=concurrent,
                     launcher=threading.get_native_id(), report=str(report)))
         yield
     finally:
@@ -604,7 +604,9 @@ def _check(reports, kind, matches):
                     stale = True
                     continue
                 if _paused(pid, place, child):
-                    suspended = SUSPENDED
+                    # A paused check says nothing about a reviewer working alongside it.
+                    if not info.get("concurrent"):
+                        suspended = SUSPENDED
                     continue
                 since = _at(info.get("since"), index)
                 if record.finite_number(since) and 0 <= since <= started:
