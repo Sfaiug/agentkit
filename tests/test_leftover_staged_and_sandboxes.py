@@ -307,10 +307,19 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         return (run.git(repo, "rev-parse", "ak/save"),
                 gitcall.git_bytes(wt, "ls-files", "--stage", "-z"))
 
+    def record(self, state):
+        config.RUNS.mkdir(parents=True, exist_ok=True)
+        run_dir = Path(tempfile.mkdtemp(dir=config.RUNS))
+        (run_dir / "run.json").write_text(json.dumps(state))
+        return run_dir
+
+    def drop(self, state, **kw):
+        return worktrees.drop_checkout(state, self.logs.append, run_dir=self.record(state), **kw)
+
     def settle(self, state):
+        merged = {**state, "state": "pass", "merged": True}
         with patch("agentkit.browser.close_owned"):
-            worktrees.settle_run({**state, "state": "pass", "merged": True},
-                                 self.root, self.logs.append)
+            worktrees.settle_run(merged, self.record(merged), self.logs.append)
 
     def assert_refused(self, repo, wt, state, settles=False):
         """No way of saving the checkout touches its branch or index, nor does a merged run's
@@ -320,7 +329,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
             with gitcall.leftover_tree(wt, artifacts):
                 pass
         gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
-        self.assertFalse(worktrees.drop_checkout(dict(state), self.logs.append, keep_branch=True))
+        self.assertFalse(self.drop(dict(state), keep_branch=True))
         if not settles:
             self.settle(state)
         self.assertEqual(self.held(repo, wt), before)
@@ -373,8 +382,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                         gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
                         self.assertEqual(run.git(wt, "show", f":{output}"), "generated")
                     else:
-                        self.assertTrue(worktrees.drop_checkout(state, self.logs.append,
-                                                                keep_branch=True), self.logs)
+                        self.assertTrue(self.drop(state, keep_branch=True), self.logs)
                         self.assertFalse(wt.exists())
                     self.assertEqual(contents(repo, "ak/save"), expected)
 
@@ -411,7 +419,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                         pass
                 with self.assertRaisesRegex(config.Error, "ambiguous"):
                     gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
-                self.assertFalse(worktrees.drop_checkout(state, self.logs.append, keep_branch=True))
+                self.assertFalse(self.drop(state, keep_branch=True))
                 self.assertTrue(state["checkout_kept"])
                 self.assertEqual(self.held(repo, wt), before)
                 self.assertEqual({p.name: p.read_bytes() for p in wt.iterdir()}, files)
@@ -425,7 +433,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
             (wt / lf).write_text("generated\n")
         state["artifacts"] = receipt(labels)
         before = self.held(repo, wt)
-        self.assertFalse(worktrees.drop_checkout(state, self.logs.append, keep_branch=True))
+        self.assertFalse(self.drop(state, keep_branch=True))
         self.assertEqual(self.held(repo, wt), before)
         self.assertEqual((wt / cr).read_text(), "old\n")
 
@@ -473,8 +481,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                         self.assertFalse(wt.exists(), self.logs)
                         continue
                     if action == "remove":
-                        self.assertTrue(worktrees.drop_checkout(state, self.logs.append,
-                                                                keep_branch=True), self.logs)
+                        self.assertTrue(self.drop(state, keep_branch=True), self.logs)
                         self.assertFalse(wt.exists())
                     else:
                         gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
@@ -545,12 +552,10 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 (wt / "guide").mkdir()
                 (wt / "guide/README.md").write_text("new\n")
                 before = self.held(repo, wt)
-                self.assertFalse(worktrees.drop_checkout(dict(state), self.logs.append,
-                                                         keep_branch=True))
+                self.assertFalse(self.drop(dict(state), keep_branch=True))
                 self.assertEqual(self.held(repo, wt), before)
                 gitcall.commit_leftovers(wt, self.logs.append, (), state)
-                self.assertTrue(worktrees.drop_checkout(state, self.logs.append, keep_branch=True),
-                                self.logs)
+                self.assertTrue(self.drop(state, keep_branch=True), self.logs)
                 self.assertEqual(
                     run.git(repo, "ls-tree", "-r", "--name-only", "ak/save").splitlines(),
                     [".gitignore", "app.py"] if ignore else ["app.py", "guide/README.md"])
@@ -587,8 +592,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                     run.git(wt, "mv", "draft", new)
                     run.git(wt, "add", "app.py")
                     if case == "initialized":
-                        self.assertFalse(worktrees.drop_checkout(dict(state), self.logs.append,
-                                                                 keep_branch=True))
+                        self.assertFalse(self.drop(dict(state), keep_branch=True))
                         self.assert_commits_staged_tree(wt)
                         continue
                     if case == "deinitialized":
@@ -651,7 +655,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                         run.git(wt, "ls-tree", "-r", "--name-only", "HEAD").splitlines(),
                         sorted(["app.py", "todo.md", *controls[case]]))
                     with patch("agentkit.browser.close_owned"):
-                        worktrees.settle_run(merged, self.root, self.logs.append)
+                        worktrees.settle_run(merged, self.record(merged), self.logs.append)
                     self.assertFalse(wt.exists())
                     continue
                 before = (run.git(repo, "rev-parse", "ak/save"),
@@ -664,13 +668,13 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                         with gitcall.leftover_tree(wt, artifacts):
                             pass
                     gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
-                    self.assertFalse(
-                        worktrees.drop_checkout(state, self.logs.append, keep_branch=True))
+                    self.assertFalse(self.drop(state, keep_branch=True))
                     # a checkout git cannot read, its pointer gone, holds as well
+                    run_dir = self.record(merged)
                     (wt / ".git").rename(wt.parent / "pointer")
-                    worktrees.settle_run(merged, self.root, self.logs.append)
+                    worktrees.settle_run(merged, run_dir, self.logs.append)
                     (wt.parent / "pointer").rename(wt / ".git")
-                    worktrees.settle_run(merged, self.root, self.logs.append)
+                    worktrees.settle_run(merged, run_dir, self.logs.append)
                 self.assertEqual((run.git(repo, "rev-parse", "ak/save"),
                                   gitcall.git_bytes(wt, "ls-files", "--stage", "-z")), before)
                 self.assertEqual(os.path.lexists(wt / name), kept)
@@ -757,8 +761,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                             pass
                     gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
                     self.assertEqual(snapshot(), before)
-                    self.assertFalse(worktrees.drop_checkout(dict(state), self.logs.append,
-                                                             keep_branch=True))
+                    self.assertFalse(self.drop(dict(state), keep_branch=True))
                     self.assertEqual(snapshot(), before)
                 elif replacement != "link":
                     with gitcall.leftover_tree(wt, artifacts) as (tree, _index):
@@ -769,7 +772,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                                      ["app.py", *moved])
                     self.assertEqual(run.git(wt, "status", "--porcelain"), "A  report.csv")
                 with patch("agentkit.browser.close_owned"):
-                    worktrees.settle_run(state, self.root, self.logs.append)
+                    worktrees.settle_run(state, self.record(state), self.logs.append)
                 if excluded or change:
                     self.assertEqual(snapshot(), before)
                 else:
@@ -898,7 +901,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                         pass
                 gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
                 with patch("agentkit.browser.close_owned"):
-                    worktrees.settle_run(state, self.root, self.logs.append)
+                    worktrees.settle_run(state, self.record(state), self.logs.append)
                 self.assertTrue(wt.exists(), self.logs)
                 self.assertEqual((run.git(repo, "rev-parse", "ak/save"),
                                   gitcall.git_bytes(wt, "ls-files", "--stage", "-z")), before)

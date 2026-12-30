@@ -176,7 +176,7 @@ def _drop_told(state, log, run_dir=None, told=None):
             except (config.Error, OSError) as exc:
                 log(gitcall.shown(f"WARN left worktree {wt}: {exc}"))
                 return
-        drop_checkout(state, log, keep_branch=False, told=told)
+        drop_checkout(state, log, keep_branch=False, told=told, run_dir=run_dir)
         return
     if state.get("state") in (*run_record.FAILED, "stopped"):
         if resume_holds_tree(state, run_dir) or state.get("checkout_kept"):
@@ -301,7 +301,8 @@ def drop_unrecorded_checkout(repo, wt, branch, log):
     the guard.  The worktree and branch it just made go here instead of orphaning
     a checkout nobody names.  Best effort, like the stop's own removal.
     """
-    stop_checkout({"repo": str(repo), "worktree": str(wt), "branch": branch}, log)
+    return _stop_checkout({"repo": str(repo), "worktree": str(wt), "branch": branch}, log,
+                          recorded=False)
 
 
 CLEANUP_LIMIT = 600
@@ -480,6 +481,10 @@ def _owner(state, wt, run_dir):
         if (not isinstance(run_id, str) or Path(run_id).name != run_id or run_id == ".."
                 or run_dir is not None and run_dir.name != run_id):
             raise ValueError(f"invalid run id {run_id!r}")
+        if run_dir is None:
+            run_dir = config.RUNS / run_id
+    if run_dir is not None and run_dir.is_symlink():
+        raise ValueError(f"linked run directory {run_dir}")
     root = config.WT.resolve()
     names = {path.name for path in (wt, wt.resolve())
              if path.parent.resolve() == root and path.name not in ("", "..")}
@@ -705,6 +710,12 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
     With `missing_only`, finish interrupted cleanup and retire the registration and branch
     without removing a tree that returns under the same name.
     """
+    return _stop_checkout(state, log, keep_branch=keep_branch, told=told, run_dir=run_dir,
+                          missing_only=missing_only, only_if=only_if, recorded=True)
+
+
+def _stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
+                   missing_only=False, only_if=None, recorded=True):
     if missing_only and not tree_missing(Path(state["worktree"])):
         return None
     if not checkout_removable(state):
@@ -725,14 +736,21 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
             held.callback(os.close, own := os.open(wt, os.O_RDONLY | os.O_DIRECTORY))
             fcntl.flock(own, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return _refuse(state, wt, log, "another removal of it is still going")
+            return _refuse(state, wt, log, "another removal of it is still going", run_dir)
         except OSError:
             pass                        # nothing there to have to itself
+        own_locks = (wt,) if own is not None else ()
         try:
+            if not recorded:
+                return _take_checkout(state, wt, log, keep_branch, missing_only,
+                                      own_locks=own_locks, only_if=only_if)
+            run_dir = _owner(state, wt, run_dir)
+            if not run_dir:
+                return _refuse(state, wt, log, "its run cannot be verified")
             return _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
-                                    own_locks=(wt,) if own is not None else (), only_if=only_if)
+                                    own_locks=own_locks, only_if=only_if)
         except (OSError, RuntimeError, ValueError) as exc:
-            return _refuse(state, wt, log, exc)
+            return _refuse(state, wt, log, exc, run_dir)
 
 
 def refuse(*paths):
@@ -742,10 +760,10 @@ def refuse(*paths):
         refused.update(Path(path) for path in paths if path is not None)
 
 
-def _refuse(state, wt, log, why):
+def _refuse(state, wt, log, why, run_dir=None):
     """None, and the checkout and its run's record stay for the rest of the pass (`removal_pass`)."""
     run_id = state.get("run_id")
-    refuse(wt, config.RUNS / run_id if isinstance(run_id, str) and run_id else None)
+    refuse(wt, run_dir, config.RUNS / run_id if isinstance(run_id, str) and run_id else None)
     # An OSError here would send the collector into its fallback removal.
     with suppress(OSError):
         log(f"WARN left worktree {wt}: {why}")
@@ -756,18 +774,12 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
     """Hold the checkout throughout, but let the project's command ask for its run's status."""
     with ExitStack() as held:
         if keep_branch:
-            current = _preserving(held, state, wt, run_dir)
-            run_dir = current.run_dir if current is not None else None
-        else:
-            run_id = state.get("run_id")
-            run_dir = config.RUNS / run_id if isinstance(run_id, str) and run_id else None
-        if run_dir and (run_dir / "cleanup.log").exists():
+            current = _claim(held, run_dir)
+            _check_preservation(state, current, wt)
+        if (run_dir / "cleanup.log").exists():
             worker.kill_marked(_line_mark(wt))     # the ak that ran it can have been killed
         if keep_branch and wt.exists() and not preserve_checkout(state, wt, log, current=current):
             return False
-    if not run_dir:
-        return _take_checkout(state, wt, log, keep_branch, missing_only,
-                              own_locks=own_locks, only_if=only_if)
 
     with ExitStack() as receipt:
         current = None
@@ -779,16 +791,16 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
         cleaned = None if missing_only else run_repo_cleanup(wt, run_dir, settle)
         if cleaned is False:
             return _refuse(state, wt, log,
-                           "could not confirm the same checkout and branch after cleanup")
+                           "could not confirm the same checkout and branch after cleanup", run_dir)
         if current is None:     # no cleanup line to call settle
             settle()
         if told or not _same_ending(state, current):
             keep_branch = _branch_stays(told or state, current, run_dir)
             if keep_branch is None:
-                return _refuse(state, wt, log, "its run was kept or moved on during cleanup")
+                return _refuse(state, wt, log, "its run was kept or moved on during cleanup", run_dir)
             if not keep_branch:
                 removed = _take_checkout(current, wt, log, keep_branch, missing_only,
-                                         own_locks=own_locks, only_if=only_if)
+                                         own_locks=own_locks, only_if=only_if, run_dir=run_dir)
                 if "branch_removed" in current:
                     state["branch_removed"] = current["branch_removed"]
                 return removed
@@ -797,17 +809,18 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
             if cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
                 return False
         return _take_checkout(state, wt, log, keep_branch, missing_only,
-                              own_locks=own_locks, only_if=only_if)
+                              own_locks=own_locks, only_if=only_if, run_dir=run_dir)
 
 
-def _take_checkout(state, wt, log, keep_branch, missing_only, *, own_locks=(), only_if=None):
+def _take_checkout(state, wt, log, keep_branch, missing_only, *,
+                   own_locks=(), only_if=None, run_dir=None):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
     from . import run
     repo, branch = state.get("repo"), state.get("branch")
     env = gitcall.project_env(repo)
     if not missing_only:
         if only_if is not None and not only_if(state, own_locks):
-            return _refuse(state, wt, log, "it is in use or no longer eligible")
+            return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
         try:
             code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt), env=env)
         except run.Stopped as exc:
@@ -815,7 +828,7 @@ def _take_checkout(state, wt, log, keep_branch, missing_only, *, own_locks=(), o
             return False
         if code != 0 and wt.parent == config.WT and retention.safe(wt):
             if only_if is not None and not only_if(state, own_locks):
-                return _refuse(state, wt, log, "it is in use or no longer eligible")
+                return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
             shutil.rmtree(wt, ignore_errors=True)
     try:
         run.git(repo, "worktree", "prune", check=False, env=env)
@@ -830,7 +843,7 @@ def _take_checkout(state, wt, log, keep_branch, missing_only, *, own_locks=(), o
     if keep_branch:
         return True
     if only_if is not None and not only_if(state, own_locks):
-        return _refuse(state, wt, log, "it is in use or no longer eligible")
+        return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
     dropped = drop_local_branch(repo, branch, log)
     if dropped:
         state["branch_removed"] = branch
