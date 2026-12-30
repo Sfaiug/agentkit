@@ -53,6 +53,14 @@ class ReadsEachRecordOnce(unittest.TestCase):
                     _, opened = self.status(home, target)
                     self.assertEqual(opened, {target})
 
+            # Reaping can turn the same running record into an interruption before display.
+            home.write(f".agentkit/runs/{target}/run.json", {
+                "run_id": target, "title": "fix api", "launched_session": SEAT,
+                "state": "running", "started_at": now - DAY, "pid": 0})
+            out, opened = self.status(home, target)
+            self.assertIn(other, opened)
+            self.assertIn("✓ done", next(line for line in out.splitlines() if line.startswith(target)))
+
     def test_one_merged_run_needs_no_supersession_search(self):
         with Home() as home:
             failed, merged = "20261203-0900-api", "20261204-0900-api"
