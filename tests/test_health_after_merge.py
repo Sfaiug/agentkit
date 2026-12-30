@@ -482,7 +482,20 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertCountEqual([call.args[1:3] for call in self.probes.call_args_list],
                               [(monitored, "true"), (monitored, "exit 0")])
 
-    def test_colliding_run_ids_are_excluded_from_settled_pass_shortcut(self):
+    def test_active_merge_with_stale_id_keeps_its_proof_separate_from_expired_delivery(self):
+        old_sha = self.declare("true")
+        old = self.merged(old_sha, "old", age=watch.AFTER_MERGE_WINDOW - 60)
+        with patch.object(history, "time", watch.time):
+            self.tick()
+            new_sha = self.declare("exit 0")
+            new = self.merged(new_sha, "new", age=0)
+            with record.record(new) as st:
+                st["run_id"] = old.name
+            self.tick(NOW + 120)
+        proofs, _ = history.run_evidence([old.name, new.name], now=NOW + 120, exact_live=True)
+        self.assertEqual(proofs, {old.name: (old_sha, NOW), new.name: (new_sha, NOW + 120)})
+
+    def test_colliding_run_ids_preserve_each_delivery_proof(self):
         with self.subTest("earlier run claims later run's id"):
             first = self.merged(self.declare("exit 0 # earlier"), "run-a", age=700)
             second = self.merged(self.declare("true"), "run-b", age=600)
