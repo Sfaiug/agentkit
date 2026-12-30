@@ -4467,6 +4467,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             early = replay = retries = None
             failed_alone, passed_alone = Counter(), {}    # test -> log of its pass
             starts, helper_starts, first_shards = 0, 0, set()
+            executed = set()
             doubtful = False    # a go ended no plain way or named a flake, or a piece went whole again
 
             def over():
@@ -4489,6 +4490,24 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                or _attempt_unclear(code, killed, tests)[1])
                     note_attempt(shard, None, tests, unclear)
                 return reports
+
+            @contextmanager
+            def reporting(piece, shard, there):
+                place, retry = there and there.alias, shard in executed
+                callbacks = {}
+                with ExitStack() as opened:
+                    with check_activity._optional():
+                        if publish:
+                            callbacks["on_child"] = publish.bind(piece, place, retry=retry)
+                        elif snapshot and there:
+                            callbacks["on_child"], callbacks["on_wait"] = opened.enter_context(
+                                check_activity.worker_command(run_dir, snapshot, place, wait=True, retry=retry))
+                        elif snapshot:
+                            callbacks["reporting"] = functools.partial(
+                                check_activity.worker_box, run_dir, snapshot, retry)
+                    if snapshot and there and not publish:
+                        run_record.stop_check(run_dir)
+                    yield callbacks
 
             def attempt(shard, only=None, first=False, there=None, turn=None, why=None,
                         speculative=False):
@@ -4590,20 +4609,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     own[worker.RUN_MARKER] += f"/piece-{shard.replace('/', '-')}"
                 try:
                     kills = measure.oom("oom_kill")
-                    with history.check(checked, f"AK_SHARD={shard} {command}",
-                                       asked_at.get(shard, asked), there and there.alias,
-                                       narrow=only is not None) as ended:
+                    with reporting(piece, shard, there) as callbacks, history.check(
+                            checked, f"AK_SHARD={shard} {command}", asked_at.get(shard, asked),
+                            there and there.alias, narrow=only is not None) as ended:
                         here = {} if there else {"cpu": measure.cpu, "quiet": measure.quiet,
                                                  "times": times, "only": only, "failed": tests,
                                                  "ran": ran, "flaky": reported, "used": ended,
                                                  **prepare}
                         code, killed = None, False
-                        if publish:
-                            share = split_id, shard
-                            here["on_child"] = publish.bind(piece, there and there.alias, share=share)
-                        elif snapshot and not there:
-                            here["reporting"] = functools.partial(
-                                check_activity.worker_box, run_dir, snapshot, not first)
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)
@@ -4611,15 +4624,18 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 left, cwd=str(cwd), activity=piece, output=stream,
                                 env=own, abort=abort,
                                 on_timeout=stopped, silence=silence if first else later or silence,
-                                **here, **kwargs)
+                                **here, **callbacks, **kwargs)
                         except (OSError, subprocess.SubprocessError):
                             if not speculative or only is None:
                                 raise
                         finally:
-                            if publish:
+                            with check_activity._optional():
                                 # A lost piece ran, even with first-go limits again. A refusal didn't.
                                 refused = code in (None, SUITE_BUSY) or there and code == helper.FULL
-                                publish.finished(piece, share if killed or not refused else None)
+                                if killed or not refused:
+                                    executed.add(shard)
+                                if publish:
+                                    publish.finished(piece)
                             if reported and flaky is not None and not speculative:
                                 flaky.extend(reported)
                             # Only FULL guarantees no box could replace a previous receipt.

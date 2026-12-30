@@ -145,13 +145,12 @@ class _Children:
 
     def __init__(self, admission=False):
         self.updates = SimpleQueue()
-        self.executed = set()
         self.admission = admission
         self.spawned = {}
 
     @_optional()
-    def bind(self, piece=None, place=None, *, retry=False, share=None):
-        return partial(self, piece=piece, place=place, retry=retry or share in self.executed)
+    def bind(self, piece=None, place=None, *, retry=False):
+        return partial(self, piece=piece, place=place, retry=retry)
 
     @_optional()
     def wait(self, piece):
@@ -183,11 +182,9 @@ class _Children:
         self.updates.put((piece, (child, retry, scratch)))
 
     @_optional()
-    def finished(self, piece, executed=None):
+    def finished(self, piece):
         self.spawned.pop(piece, None)
         self.updates.put((piece, None))
-        if executed is not None:
-            self.executed.add(executed)
 
     def _changes(self):
         live, queued, since = {}, {}, {}
@@ -327,15 +324,21 @@ def worker_box(run_dir, snapshot, retry):
 
 
 @contextmanager
-def worker_command(run_dir, snapshot, place):
-    """Publish one admitted remote worker command without queuing or a writer thread."""
+def worker_command(run_dir, snapshot, place, *, wait=False, retry=False):
+    """Publish one remote worker command without a writer thread."""
     opened = on_child = on_wait = None
     try:
         with _optional():
             if attempt := _own_worker(run_dir, snapshot):
                 opened = ExitStack()
-                show = opened.enter_context(activity.progress(
-                    run_dir, "worker", clear_on_error=True, attempt=attempt, isolating=False))
+                show = opened.enter_context(activity.progress(run_dir, "worker", attempt=attempt))
+                # Only a round waits for its pieces. A chosen test can overlap a model.
+                if wait:
+                    show(waiting=activity.time.time())
+                    show_child = show.bind("children", retry=retry)
+                else:
+                    def show_child(children):
+                        show(children=children)
                 spawned = None
 
                 @_optional()
@@ -345,9 +348,11 @@ def worker_command(run_dir, snapshot, place):
 
                 @_optional()
                 def on_child(pid):
+                    if wait and spawned is None:    # plain ssh launch, no admission protocol
+                        return
                     tick = _tick() if spawned is None else spawned
                     if not _exited(pid, admission=True):
-                        show(children=((pid, tick, place, activity.time.time()),))
+                        show_child(((pid, tick, place, activity.time.time()),))
         yield on_child, on_wait
     finally:
         if opened is not None:
@@ -579,7 +584,6 @@ def _check(reports, kind, matches):
                 stale = True
                 continue
             children = (child,)
-            retries = (child[0],) if info.get("retry") else ()
         if not isinstance(children, (list, tuple)):
             children = ()
         for index, item in enumerate(children):
@@ -609,7 +613,8 @@ def _check(reports, kind, matches):
                 if record.finite_number(since) and 0 <= since <= started:
                     started = since
                 reason = "isolating a failure" if info.get("isolating") else "running tests"
-                if isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries):
+                if (kind == "worker" and info.get("retry") or
+                        isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries)):
                     reason = "retrying tests"
                 return (f"{reason} on {history.machine_name(place)}", started), False
         since = info.get("waiting")
