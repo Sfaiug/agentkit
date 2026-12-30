@@ -487,6 +487,37 @@ def module_references(checkout, before, after, edited, timed, readers):
     return matched
 
 
+class _Matched(list):
+    """Carry the reviewed tree's verified reader bytes alongside a single match."""
+
+    def __init__(self, path, body):
+        super().__init__([path])
+        self.body = body
+
+
+def _assignment_changes(edits):
+    changed, remaining = defaultdict(set), MAX_COMBINATIONS
+    for left, right in edits.values():
+        old = Counter(match.groups() for match in _ASSIGNMENT.finditer(left))
+        new = Counter(match.groups() for match in _ASSIGNMENT.finditer(right))
+        if (remaining := remaining - len(old) - len(new)) < 0:
+            return None, 0
+        risen = {key for key, _ in new - old}
+        for key, value in old - new:
+            if key != value and key in risen:
+                changed[key].add(value)
+    return changed, remaining
+
+
+def _has_assignment_change(checkout, before, after, edited):
+    if (not local_objects._oid(before) or not local_objects._oid(after, len(before))
+            or not _valid_paths(edited, MAX_CHANGED, suite_maintenance._file) or not edited):
+        return False
+    if (files := _reference_blobs(checkout, before, after, sorted(set(edited)), [])) is None:
+        return False
+    return bool(_assignment_changes(files[0])[0])
+
+
 def assignment_references(checkout, before, after, edited, readers):
     """The sole unchanged reader quoting a key and old value whose assignment pair fell while
     another pair for that key rose in an in-place edited text file."""
@@ -499,16 +530,9 @@ def assignment_references(checkout, before, after, edited, readers):
     if (files := _reference_blobs(checkout, before, after, sorted(edited), peers)) is None:
         return None
     edits, same = files
-    changed, remaining = defaultdict(set), MAX_COMBINATIONS
-    for left, right in edits.values():
-        old = Counter(match.groups() for match in _ASSIGNMENT.finditer(left))
-        new = Counter(match.groups() for match in _ASSIGNMENT.finditer(right))
-        if (remaining := remaining - len(old) - len(new)) < 0:
-            return None
-        risen = {key for key, _ in new - old}
-        for key, value in old - new:
-            if key != value and key in risen:
-                changed[key].add(value)
+    changed, remaining = _assignment_changes(edits)
+    if changed is None:
+        return None
     if not changed:
         return []
     wanted = set(changed).union(*changed.values())
@@ -523,7 +547,7 @@ def assignment_references(checkout, before, after, edited, readers):
             matched.append(path)
             if len(matched) > 1:
                 return []
-    return matched
+    return _Matched(matched[0], same[matched[0]]) if matched else []
 
 
 def verified_reader(checkout, tree, seen, winner):
