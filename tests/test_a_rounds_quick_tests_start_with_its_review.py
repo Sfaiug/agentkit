@@ -27,7 +27,7 @@ class QuickTests(Approving):
         self.enterContext(account_home(self.root))
         self.lp.turn_limit = 30
         self.enterContext(patch.object(host, "cpu_count", return_value=2))
-        self.enterContext(patch.object(suite_times, "handed", return_value='{"slow":10,"red":10}'))
+        self.enterContext(patch.object(suite_times, "snapshot", return_value=("acme", '{"slow":10,"red":10}')))
         self.enterContext(patch.object(gate, "places", return_value=2))
         self.enterContext(patch.object(gate, "_piece_fits", return_value=True))
 
@@ -366,7 +366,7 @@ class OnceApproved(Approving):
         gate.write_suite_cost(self.path, {"mem_mb": 501, "quiet": [7]})
 
     def check(self, times, group, reviewer, places):
-        with patch.object(suite_times, "handed", return_value=json.dumps(times)), \
+        with patch.object(suite_times, "snapshot", return_value=("acme", json.dumps(times))), \
                 patch.object(gate, "places", side_effect=places), \
                 patch.object(gate, "run_done_when", side_effect=group), \
                 patch.object(round_tests, "chosen", return_value=("suite", list(times))), \
@@ -589,7 +589,7 @@ class OnceApproved(Approving):
             quick = roundloop._QuickTests(self.lp, ("suite", tests), self.head)
             quick.promote()
             with patch.object(worker, "boxed", side_effect=boxed), \
-                    patch.object(suite_times, "handed", return_value=json.dumps(dict.fromkeys(tests, 10))):
+                    patch.object(suite_times, "snapshot", return_value=("acme", json.dumps(dict.fromkeys(tests, 10)))):
                 ok, text = quick.run()
                 self.assertTrue(ok, text)
             return self.away.call_args.args[1]

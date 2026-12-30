@@ -896,7 +896,8 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
     stop_check()
     budget = max(0.0, deadline - clock())
     snapshot = quick.snapshot if quick else check_activity.worker_state(lp.run_dir)
-    times = suite_times.handed(lp.wt)
+    timing = suite_times.snapshot(lp.wt)
+    times = timing[1]
     cost_path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
     mem = max(gate.chosen_peaks(cost_path), default=mem)
     cost = cpus, mem
@@ -999,10 +1000,11 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             # Only local boxes yield their CPU and pause their clocks during review.
             if quick:
                 gitcall._RUN_CONTEXT.check = quick
-            result = gate.run_done_when(
-                [command], lp.wt, logs[index], None, max(0.0, deadlines[index] - clock()), log_fn,
-                only=groups[index], confirmed=confirmed_dicts[index], deciding=decidings[index],
-                checked=group_checked, **common)
+            with gate._record(snapshot=timing):
+                result = gate.run_done_when(
+                    [command], lp.wt, logs[index], None, max(0.0, deadlines[index] - clock()), log_fn,
+                    only=groups[index], confirmed=confirmed_dicts[index], deciding=decidings[index],
+                    checked=group_checked, **common)
             gate.keep_chosen_peak(cost_path, decidings[index].get("peak_mb"))
             if quick and result[0] is False and not quick.cancelled:
                 quick.reds[index] = result[1]
