@@ -1475,7 +1475,12 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         # GIT_CONFIG_SYSTEM: active when NOSYSTEM is unset/falsy, ignored when NOSYSTEM is truthy.
         sys_cfg = self.root / "system.cfg"
         sys_cfg.touch()
-        for nosys in ("", "0", "00"):
+        # Binary literals depend on the host's Git and C library.
+        zeros = ["", "0", "00"]
+        if gitcall.tool_run(["git", "-C", str(wt), "config", "--list"],
+                            env={"GIT_CONFIG_NOSYSTEM": "0b0", "GIT_CONFIG_SYSTEM": str(sys_cfg)})[0] == 0:
+            zeros.append("0b0")
+        for nosys in zeros:
             check_refused(sys_cfg, {"GIT_CONFIG_SYSTEM": str(sys_cfg), "GIT_CONFIG_NOSYSTEM": nosys,
                                     "GIT_CONFIG_GLOBAL": ""})
         for nosys in ("1", "010"):
@@ -1529,38 +1534,39 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         tools_git.unlink()
         other_sys = self.root / "other-system.cfg"
         other_sys.touch()
-        # A workspace-aware wrapper selects tools_cfg for this repo's GIT_DIR and other_sys elsewhere.
+        # A wrapper overrides the caller's profile with a relative symlink for this repo's GIT_DIR.
         tools_git.write_text(
-            f'#!/bin/sh\ncase "$GIT_DIR" in\n  "{self.root}"/*) export GIT_CONFIG_SYSTEM="{tools_cfg}" ;;\n'
+            f'#!/bin/sh\ncase "$GIT_DIR" in\n  "{self.root}"/*) export GIT_CONFIG_SYSTEM="../{link_cfg.name}" ;;\n'
             f'  *) export GIT_CONFIG_SYSTEM="{other_sys}" ;;\nesac\nexec "{real_git}" "$@"\n'
         )
         tools_git.chmod(0o755)
-        check_refused(tools_cfg, {"HOME": str(home), "GIT_CONFIG_GLOBAL": "", "PATH": tools_path})
-        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
+        profile = dict(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path, GIT_CONFIG_SYSTEM=str(other_sys))
+        check_refused(link_cfg, profile)
+        with clean_env(**profile), \
                 patch.object(gitcall, "run_capped", side_effect=transient_rewrite(other_sys)):
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
         # Older Git (< 2.42) exits 129 on `git var GIT_CONFIG_SYSTEM` and falls back to `--system --edit`,
         # honoring both an active wrapper profile and a wrapper's GIT_CONFIG_NOSYSTEM=1.
-        def older_git(cmd, *args, **kwargs):
-            if cmd[-2:] == ["var", "GIT_CONFIG_SYSTEM"]:
-                return real_run([*cmd[:-1], "UNKNOWN_VARIABLE"], *args, **kwargs)
-            return real_run(cmd, *args, **kwargs)
-        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
-                patch.object(gitcall, "run_capped", side_effect=older_git):
-            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        def older_git(during):
+            def intercept(cmd, *args, **kwargs):
+                if cmd[-2:] == ["var", "GIT_CONFIG_SYSTEM"]:
+                    return real_run([*cmd[:-1], "UNKNOWN_VARIABLE"], *args, **kwargs)
+                return during(cmd, *args, **kwargs)
+            return patch.object(gitcall, "run_capped", side_effect=intercept)
+
+        with clean_env(**profile, GIT_CONFIG_NOSYSTEM=zeros[-1]):
+            with older_git(real_run):
+                self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+            with older_git(swap_link):
+                self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))
         tools_git.write_text(
             f'#!/bin/sh\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM="{tools_cfg}"\nexec "{real_git}" "$@"\n'
         )
         with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path, GIT_TRACE="1"):
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
 
-        def older_during(cmd, *args, **kwargs):
-            if cmd[-2:] == ["var", "GIT_CONFIG_SYSTEM"]:
-                return real_run([*cmd[:-1], "UNKNOWN_VARIABLE"], *args, **kwargs)
-            return transient_rewrite(tools_cfg)(cmd, *args, **kwargs)
-
         with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
-                patch.object(gitcall, "run_capped", side_effect=older_during):
+                older_git(transient_rewrite(tools_cfg)):
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
 
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
