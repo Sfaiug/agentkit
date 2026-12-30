@@ -10,13 +10,15 @@ from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
+import stat
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, menu, motion, parsed, terminal  # noqa: E402
+from agentkit import (config, handback, land, look, menu, motion, open_runs, orch, parsed,
+                      record, status, terminal, transitions)  # noqa: E402
 
 REAL_DEPTH = terminal.colour_depth
 
@@ -90,6 +92,88 @@ class NoWorkTwice(Sandbox):
                           records=[], clock=clock)
                 self.assertEqual(grew.call_count, 0)
                 self.assertEqual(clock.grows, {})
+
+    def test_ensure_dirs_leaves_settled_directories_unstamped(self):
+        config.ensure_dirs()
+        with patch.object(os, "chmod", wraps=os.chmod) as chmods:
+            config.ensure_dirs()
+            self.assertEqual(chmods.call_count, 0)
+        os.chmod(config.RUNS, 0o755)
+        config.ensure_dirs()
+        self.assertEqual(stat.S_IMODE(os.stat(config.RUNS).st_mode), 0o700)
+
+    def test_look_reuses_unchanged_gone_seats_and_skips_row_layout(self):
+        found = [
+            {"name": "acme-api", "repo": "", "path": "", "created": 9000},
+            {"name": "acme-docs", "repo": "", "path": "", "created": 9001, "resumable": True},
+        ]
+        live = menu.Live(self.cfg)
+        self.addCleanup(live.close)
+        live.read_from = found, []
+        live.met = {session["name"] for session in found}
+        now = [100.0]
+        seen = []
+
+        def announce(_cfg, session, **_kw):
+            seen.append(session["name"])
+            return {"word": "idle", "reason": "", "since": None}
+
+        with patch.object(menu, "seat_row_state", side_effect=announce), \
+                patch.object(menu, "v5o_seat_info", side_effect=AssertionError("no row layout")), \
+                patch.object(menu.time, "monotonic", side_effect=lambda: now[0]):
+            live.passing.acquire()
+            live._look(found, [], {"acme-api": ("a1",), "acme-docs": ("d1",)})
+            self.assertEqual(seen, ["acme-api", "acme-docs"])
+            seen.clear()
+            now[0] += 10.0
+            live.passing.acquire()
+            live._look(found, [], {"acme-api": ("a1",), "acme-docs": ("d1",)})
+            self.assertEqual(seen, ["acme-api"])
+            seen.clear()
+            now[0] += 5.0
+            live.passing.acquire()
+            live._look(found, [], {"acme-api": ("a1",), "acme-docs": ("d2",)})
+            self.assertEqual(seen, ["acme-api", "acme-docs"])
+            seen.clear()
+            now[0] += open_runs.CEILING
+            live.passing.acquire()
+            live._look(found, [], {"acme-api": ("a1",), "acme-docs": ("d2",)})
+            self.assertEqual(seen, ["acme-api", "acme-docs"])
+
+    def test_landing_ordinal_and_other_going_scan_once_per_pass(self):
+        wait = {"state": "waiting", "merged": False,
+                "waiting_on": {"line": ".merge-acme.lock", "joined": 1}}
+        runs = [(config.RUNS / "r1", {**wait, "run_id": "r1", "launched_session": "acme-api"}),
+                (config.RUNS / "r2", {**wait, "run_id": "r2", "launched_session": "acme-docs"})]
+        ended = [{"run_id": "e1", "launched_session": "acme-api", "state": "pass"},
+                 {"run_id": "e2", "launched_session": "acme-docs", "state": "pass"}]
+        with look.one_look(), \
+                patch.object(record, "runs", return_value=runs), \
+                patch.object(land, "line", wraps=land.line) as lined, \
+                patch.object(transitions, "runs_by_seat", wraps=transitions.runs_by_seat) as by_seat:
+            self.assertIn("1st in line", status._landing_ordinal(runs[0][1], "r1", ".merge-acme.lock"))
+            self.assertIn("2nd in line", status._landing_ordinal(runs[1][1], "r2", ".merge-acme.lock"))
+            self.assertEqual(lined.call_count, 1)
+            self.assertEqual(len(handback._other_going(ended[0])), 1)
+            self.assertEqual(len(handback._other_going(ended[1])), 1)
+            self.assertEqual(by_seat.call_count, 1)
+
+    def test_session_aliases_resolves_direct_pointers_without_rewalking(self):
+        for old, target in (("old", "acme-api"), ("older", "old"), ("dangling", "missing"),
+                            ("loop-a", "loop-b"), ("loop-b", "loop-a")):
+            config._write_json(config.session_path(old), {"renamed": target}, prepare=False)
+        with look.one_look(), \
+                patch.object(config, "followed_session", wraps=config.followed_session) as walked:
+            self.assertEqual(config.session_aliases(), {
+                "old": "acme-api", "older": "acme-api", "dangling": "missing",
+                "loop-a": "loop-a", "loop-b": "loop-b"})
+            self.assertNotIn("old", [call.args[0] for call in walked.call_args_list])
+
+    def test_by_project_resolves_each_repo_once(self):
+        infos = [{"name": f"s{n}", "repo": "/tmp/acme"} for n in range(10)]
+        with patch.object(orch, "checkout_of", return_value=None) as resolved:
+            menu.by_project(infos, {})
+            self.assertEqual(resolved.call_count, 1)
 
 
 if __name__ == "__main__":

@@ -409,6 +409,8 @@ class Live:
         self._primed_hub = False         # `last` is the server's, its stamp unknown (`watch`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
         self.kept = {}                   # each seat's row as its reads last decided it
+        self.stamped = {}                # snapshot of `kept`'s stamps under `reading`, for `_look`
+        self._looked = {}                # each gone seat's (stamp, clock) as `_look` last announced it
         self.said = []                   # warnings no notice has shown yet (`loop`)
         try:                             # its reads' slowest lately, the last menu's (`hand_on`)
             self.slowest = float(os.environ.pop(SLOWEST, 0))
@@ -475,18 +477,41 @@ class Live:
         started is the answer.
         """
         if not self.done.is_set() and self.passing.acquire(blocking=False):
-            self.looker = threading.Thread(target=self._look, args=(found, records), daemon=True)
+            self.looker = threading.Thread(target=self._look, args=(found, records, self.stamped),
+                                           daemon=True)
             self.looker.start()
             return True
         return False
 
-    def _look(self, found, records):
+    def _look(self, found, records, stamped=None):
         try:
             with look.one_look():      # a pass of its own, off the read's thread (`rows`)
                 held = _RUN_RECORDS    # the read's, as `records` are: a look reads no runs itself
                 if held is not None and held.root[:3] == (config.RUNS, config.STATE, os.getpid()):
                     held.reader.lend()
-                v5o_groups(self.cfg, found, records)
+                at, clock = time.time(), time.monotonic()
+                records = list(records) if not isinstance(records, list) else records
+                index, mine, silent_map = FOLDS.of(records, at)
+                # Announce only; row layout and progress belong to reads. Unchanged gone seats have
+                # no tmux pane to capture, so reuse their last announcement up to open_runs.CEILING.
+                looked = {}
+                for number, session in enumerate(found, 1):
+                    if session.get("closed"):
+                        continue
+                    name = session["name"]
+                    gone = any(session.get(key) for key in orch.CLOSED) and not session.get("exited")
+                    stamp = stamped.get(name) if gone and stamped else None
+                    prev = self._looked.get(name) if gone else None
+                    if (stamp is not None and prev is not None and prev[0] == stamp
+                            and clock - prev[1] < open_runs.CEILING):
+                        looked[name] = prev
+                        continue
+                    seat_row_state(self.cfg, session, look=True, records=records,
+                                   mine=mine.get(name, []), now=at, number=number,
+                                   index=index, silent=silent_map)
+                    if stamp is not None:
+                        looked[name] = stamp, clock
+                self._looked = looked
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             pass    # a seat that cannot be looked at keeps what its record says
         finally:
@@ -534,6 +559,7 @@ class Live:
             if self.leaves != leaves:
                 return
             self.read_from = found, records
+            self.stamped = {name: entry[0] for name, entry in self.kept.items()}
             self.meet(look)
             # begun before a warm read drawn since, it is not drawn over it but on a reloaded config
             if read_started >= self.fresh_at or cfg is not self._drawn_cfg:
@@ -2396,9 +2422,12 @@ def by_project(infos, stands, unfiled=UNFILED):
     twice and a run can never make one: {str(checkout) or None: {"name", "checkout", "seats"}},
     each project where its first seat is, the seats under none headed `unfiled`.  `stands` is
     what `orch.listed` answered for the read asking."""
-    groups = {}
+    groups, homes = {}, {}
     for info in infos:
-        checkout = orch.checkout_of(info["repo"], stands=stands)
+        repo = info["repo"]
+        if repo not in homes:
+            homes[repo] = orch.checkout_of(repo, stands=stands)
+        checkout = homes[repo]
         groups.setdefault(str(checkout) if checkout else None,
                           {"name": orch.project_name(checkout, unfiled), "seats": [],
                            "checkout": checkout})["seats"].append(info)

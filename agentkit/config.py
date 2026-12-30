@@ -2268,7 +2268,8 @@ def _session_json(path):
     (`look`), whoever walks or follows it, and a write in it shows by the next; where that read
     found no file, lstat asks again each time, as a rename may install one meanwhile.  A failed
     read is an Error caused by an OSError only where a retry may read the file."""
-    found = look.once(("session file", path), lambda: _session_read(path))
+    key = os.fspath(path)
+    found = look.once(("session file", key), lambda: _session_read(key))
     if not isinstance(found, OSError):
         return found
     clean = isinstance(found, FileNotFoundError)    # the read ran, and found no file there
@@ -2404,7 +2405,7 @@ def _followed(name, read):
     once."""
     seen = [name]
     for _ in range(RENAME_HOPS + 1):    # RENAME_HOPS renames, then the name after the last
-        data = read(session_path(name))
+        data = read(seat_file_str("session", name))
         if not _rename_pointer(data):
             return name, data
         name = normalize_session(data["renamed"])
@@ -2688,7 +2689,7 @@ def _mark_alias_change(path):
             _write_json(marker, os.urandom(16).hex(), prepare=False)
             after = _read_marker(marker)
             if kept and "stamp" in kept and kept["stamp"][1] == before and isinstance(after, bytes):
-                kept.setdefault("changed", set()).add(path)
+                kept.setdefault("changed", set()).add(os.fspath(path))
                 kept["stamp"] = kept["stamp"][0], after
                 return
     except OSError:
@@ -3020,12 +3021,26 @@ def _session_file(path, record, read=_session_json):
     return data if isinstance(data, dict) and ("renamed" not in data) == record else None
 
 
+def _all_session_files():
+    """((name, record) list, (name, pointer) list) for every readable session file, read once in a
+    pass (`look`)."""
+    def read():
+        records, pointers = [], []
+        for name, path in seat_files("session"):
+            try:
+                data = _session_json(path)
+            except Error:
+                continue
+            if isinstance(data, dict):
+                (pointers if "renamed" in data else records).append((name, data))
+        return records, pointers
+    return look.once("session files all", read)
+
+
 def _session_files(record):
     """(name, contents) for every session file that is a record (`record`) or a rename pointer,
     listed once in a pass (`look`)."""
-    return look.once(("session files", record), lambda: [
-        (name, data) for name, path in seat_files("session")
-        if (data := _session_file(path, record)) is not None])
+    return _all_session_files()[0 if record else 1]
 
 
 def session_records():
@@ -3069,8 +3084,16 @@ def session_aliases():
     they are as its first ask on this thread found them (`look`), so only read.
     """
     def follow():
+        records, pointers = _all_session_files()
+        direct = {name for name, _ in records
+                  if normalize_session(name) == name and name not in ("", ".", "..")}
         found = {}
-        for name, _ in _session_files(record=False):
+        for name, data in pointers:
+            # One-hop pointer to an already-read record resolves without re-walking Path lookups.
+            if (normalize_session(name) == name and _rename_pointer(data)
+                    and (target := normalize_session(data["renamed"])) in direct):
+                found[name] = target
+                continue
             try:
                 found[name], _ = followed_session(name)
             except Error:
@@ -3103,8 +3126,9 @@ def aliases_of(name):
                                 for each, path in _seat_files("session", seen))
             found = {}
             if "stamp" in kept and stamp[1] == kept["stamp"][1]:
-                plain = {(p, ino) for _, p, ino, lnk in kept.get("entries", ()) if not lnk}
-                same = {p for _, p, ino, lnk in entries if not lnk and (p, ino) in plain} - kept.get("changed", set())
+                plain = {(os.fspath(p), ino) for _, p, ino, lnk in kept.get("entries", ()) if not lnk}
+                same = {os.fspath(p) for _, p, ino, lnk in entries
+                        if not lnk and (os.fspath(p), ino) in plain} - kept.get("changed", set())
                 found = {key: was for key, was in kept.get("found", {}).items() if key[1] in same}
             with look.aside(), look.one_look(found):
                 aliases = {each: destination(each) for each, path, _, linked in entries
@@ -4021,7 +4045,10 @@ def provider_harness(cfg, provider):
 
 def _ensure_dir(path):
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(path, 0o700)   # a dir someone else created stays 0700 too
+    # Skip chmod when already 0o700: an unconditional chmod bumps st_ctime_ns and invalidates
+    # parsed.py directory caches (STATE, RUNS) on every look pass.
+    if stat.S_IMODE(os.stat(path).st_mode) != 0o700:
+        os.chmod(path, 0o700)   # a dir someone else created stays 0700 too
 
 
 def ensure_dirs():
