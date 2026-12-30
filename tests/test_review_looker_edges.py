@@ -83,14 +83,19 @@ class BarTasks(Sandbox):
         self.receipt("error", "error", error={"message": "bad"}, finished_at=9800)
         self.receipt("broken", "pass", merged=True, finished_at=["bad"], repo=str(self.root),
                      health={"command": "true"})
+        self.receipt("builder", "running", started_at=["bad"], step="executor")
         self.receipt("bad-owner", "running", launched_session="bad\0name")
         reader = self.warm()
+
+        def check(reason):
+            for tasks in (bar_tasks.read("acme"), bar_tasks.by_seat(reader.split[2])["acme"]):
+                self.assertEqual([(task.run, task.reason) for task in tasks],
+                                 [("builder", "building"), ("parser", reason)])
+
         with activity.scope(path.parent, "health", pid=None, merge_sha=sha, finished_at=9900,
                             interrupted_at=None):
-            self.assertEqual([task.reason for task in bar_tasks.read("acme")], ["checking health"])
-            grouped = bar_tasks.by_seat(reader.split[2])
-            self.assertEqual([task.reason for task in grouped["acme"]], ["checking health"])
-        self.assertEqual([task.reason for task in bar_tasks.read("acme")], ["waiting for health"])
+            check("checking health")
+        check("waiting for health")
         for stop in (record.StopRequested, gitcall.Stopped):
             with patch.object(menu, "task_projection", side_effect=stop):
                 with self.assertRaises(stop):
