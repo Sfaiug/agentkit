@@ -337,7 +337,7 @@ class ExactTargetLanding(unittest.TestCase):
         self.assertEqual(self._land_after_rewrite(tip, tip), (True, [True]))
         self.assertEqual((self.wt / "fresh").read_text(), "present")
 
-    def test_direct_integration_borrows_no_ref_in_a_dev_only_checkout(self):
+    def test_direct_integration_leaves_shared_refs_alone_in_a_dev_only_checkout(self):
         wt, owner, base = self.wt, self.owner, self.lp.base_sha
         run.git(owner, "push", "origin", "main:dev")
         run.git(wt, "config", "remote.origin.fetch", "+refs/heads/dev:refs/remotes/origin/dev")
@@ -377,9 +377,23 @@ class ExactTargetLanding(unittest.TestCase):
         with patch.object(gitcall, "fetch", delete):
             self.assertFalse(roundloop.integrate(self.lp, "origin/release"))
         self.assertTrue(self.lp.state["merge_failed"])
-        self.assertEqual(self.lp.state["merge_note"], "origin/release does not exist on origin; nothing to merge into")
+        self.assertEqual(self.lp.state["merge_note"],
+                         "origin/release does not exist on origin; nothing to merge into")
 
-    def test_a_shallow_answer_needs_the_local_parents_even_with_a_commit_graph(self):
+    def test_a_successful_fetch_cannot_switch_the_advertised_tip(self):
+        fetch, before = gitcall.fetch, run.git(self.wt, "rev-parse", "HEAD")
+
+        def move(*args, **kwargs):
+            self.advance()
+            return fetch(*args, **kwargs)
+
+        with patch.object(gitcall, "fetch", move):
+            self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
+        self.assertTrue(self.lp.state["merge_failed"])
+        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), before)
+        self.assertNotIn("target_sha", self.lp.state)
+
+    def test_a_shallow_answer_needs_the_local_parents_and_can_borrow_them(self):
         self.advance()
         tip = self.advance(fresh="present")
         proxy = self.root / "proxy.git"
@@ -392,6 +406,32 @@ class ExactTargetLanding(unittest.TestCase):
         with patch.dict(os.environ, GIT_ALTERNATE_OBJECT_DIRECTORIES=str(self.owner / ".git/objects")):
             self.assertTrue(roundloop.integrate(self.lp, "origin/main"))
             self.assertEqual(self.lp.base_sha, tip)
+
+    def test_only_history_already_in_head_can_stop_at_a_shallow_boundary(self):
+        tip = self.advance()
+        run.git(self.wt, "fetch", "origin")
+        shallow = self.wt / ".git/shallow"
+        shallow.write_text(tip + "\n")
+        self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
+        self.assertTrue(self.lp.state["merge_failed"])
+        shallow.write_text(self.lp.base_sha + "\n")
+        self.assertTrue(roundloop.integrate(self.lp, "origin/main"))
+        self.assertEqual(self.lp.base_sha, tip)
+
+    def test_stopped_object_check_hides_even_part_of_an_inline_setting(self):
+        real = gitcall.run_capped
+
+        def stop(cmd, **kwargs):
+            if cmd[3:4] == ["cat-file"]:
+                return subprocess.CompletedProcess(cmd, 1, "acme-left", "acme-right: terminal prompts disabled")
+            return real(cmd, **kwargs)
+
+        with patch.dict(os.environ, GIT_CONFIG_PARAMETERS="'acme.profile=acme-left-acme-right'"), \
+                patch.object(gitcall, "run_capped", stop), self.assertRaises(gitcall.Stopped) as error:
+            roundloop.integrate(self.lp, "origin/main")
+        self.assertNotIn("acme-left", str(error.exception))
+        self.assertNotIn("acme-right", str(error.exception))
+        self.assertFalse(self.lp.state["merge_failed"])
 
     def test_direct_land_checks_main_without_fetching_in_a_dev_only_checkout(self):
         base = self.lp.base_sha

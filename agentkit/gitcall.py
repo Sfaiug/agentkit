@@ -2486,14 +2486,14 @@ def _integration_identity(wt, writing):
 def check_target_objects(wt, tip):
     """A shallow server can return success with only part of the target history."""
     env = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
-    if (git(wt, "cat-file", "-t", tip, env=env) != "commit"
+    if (git(wt, "rev-parse", "--verify", f"{tip}^{{commit}}", env=env) != tip
             or git(wt, "cat-file", "-t", f"{tip}^{{tree}}", env=env) != "tree"):
         raise config.Error(f"cannot confirm target commit and tree at {tip}")
     # Git treats shallow boundaries as roots. Only history already in HEAD may stop there.
     shallow = integration.get().identity[-1]
     roots = git(wt, "-c", "core.commitGraph=false", "rev-list",
                 "--max-parents=0" if shallow else "--quiet", tip, "--not", "HEAD", "--", env=env)
-    if shallow and set(roots.encode().split()).intersection(shallow[2].split()):
+    if shallow and set(roots.encode().split()).intersection(shallow[2].lower().split()):
         raise config.Error(f"incomplete shallow history for {tip}")
 
 

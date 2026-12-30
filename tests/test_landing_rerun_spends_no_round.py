@@ -262,8 +262,10 @@ class LandingRerunSpendsNoRound(unittest.TestCase):
                 parked["launched_session"] = "acme"
                 pending = copy.deepcopy(parked["review_pending"])
                 for reason, fault in (
-                    ("git fetch origin failed", patch.object(gitcall, "fetch", return_value=(1, "origin unavailable"))),
-                    ("origin/main does not exist on origin", patch.object(deliver, "remote_tip", return_value=(0, None, ""))),
+                    ("git fetch origin failed",
+                     patch.object(gitcall, "fetch", return_value=(1, "origin unavailable"))),
+                    ("origin/main does not exist on origin",
+                     patch.object(deliver, "remote_tip", return_value=(0, None, ""))),
                 ):
                     with self.subTest(reason=reason):
                         record.save_state(self.run_dir, copy.deepcopy(parked))
