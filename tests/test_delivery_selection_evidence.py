@@ -1247,6 +1247,21 @@ class SelectionEvidence(Selection):
         with patch.dict(self.times, {"edited.t": 2}):
             del self.times["rule.t"]
             self.assertNotIn("assignment_matches", self._receipt(head)[1])
+        # A later revert cannot hide a reviewed test edit or its tie against another reader.
+        self._commit({"first.t": "check(color=BLUE)\n", "second.t": "check(size=LARGE)\n",
+                      "colors.t": "scan('*.t', 'color', 'BLUE')\n",
+                      "sizes.t": "scan('*.t', 'size', 'LARGE')\n"}, "reverted base")
+        self.base = self.head()
+        self._commit({"first.t": "check(color=BLUE) # note\n", "second.t": "check(size=SMALL)\n"}, "one")
+        one = self.head()
+        self._commit({"first.t": "check(color=RED)\n"}, "two")
+        two = self.head()
+        self._commit({"second.t": "check(size=LARGE)\n"}, "later revert")
+        self.times = {"first.t": 1, "second.t": 1, "colors.t": 3, "sizes.t": 4, "limit.py": 299}
+        with patch.object(round_tests, "_ranked", return_value=["second.t", "limit.py"]):
+            receipts = [self._receipt(h)[1] for h in (one, two)]
+        self.assertEqual([r["pattern_matches"] for r in receipts], [["colors.t", "sizes.t"]] * 2)
+        self.assertEqual([r.get("assignment_matches", []) for r in receipts], [["sizes.t"], []])
 
     def test_assignment_references_pair_literal_assignments_and_quoted_names(self):
         v = verification_patterns

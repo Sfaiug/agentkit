@@ -966,7 +966,7 @@ def chosen(lp):
             add(choice, "timed_second_failure")
 
         def assignments():
-            if not sharded or not edited or not (matches := patterns()["pattern_matches"]):
+            if not sharded or not (matches := patterns()["pattern_matches"]):
                 return
             readers = list(dict.fromkeys(
                 path for name in matches
@@ -974,11 +974,14 @@ def chosen(lp):
                 and landing_history._label(path := verification_patterns._DOT.sub("", name))))
             eligible = {path for path in readers
                         if path in times and _whole_file(path) and _regular(lp.wt, path) and distinct(path)}
-            if not eligible:
+            if not eligible or not (reviewed := reviewed_edits()):
                 return
-            before, after = trees()
-            if after and (found := verification_patterns.assignment_references(
-                    lp.wt, before, after, edited, readers)) and len(found) == 1 and found[0] in eligible:
+            changed_tests = timed_edits(reviewed.content)
+            peers = [path for path in readers if path not in reviewed.in_place and path not in reviewed.unavailable]
+            if not changed_tests or eligible.isdisjoint(peers):
+                return
+            found = verification_patterns.assignment_references(lp.wt, *trees(), changed_tests, peers)
+            if found and len(found) == 1 and found[0] in eligible:
                 return found
 
         def observe():
