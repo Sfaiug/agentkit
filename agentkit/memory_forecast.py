@@ -34,9 +34,11 @@ def forecast(lifetime_mb, k, starts, growth):
     return estimate(starts), estimate(growth, allow_zero=True)
 
 
-def _launches(prices, starters):
+def _launches(prices, starters, at):
     if not starters or not prices.runs:
         return
+    # History may have been read after the poll we will score.
+    until = prices.until if at is None else min(at, prices.until)
     with suppress(OSError, sqlite3.Error), closing(history._connect(readonly=True)) as db:
         for i, (holder, stamp, measured, _, *evidence) in enumerate(starters):
             repo = history._checkout_path(holder.get("repo"))
@@ -45,7 +47,7 @@ def _launches(prices, starters):
             if measured is not None and (not record.finite_number(measured) or measured < 0):
                 continue
             with suppress(sqlite3.Error, UnicodeError, OverflowError):
-                launch = launch_memory.current(db, holder, stamp, prices.since, prices.until, *evidence)
+                launch = launch_memory.current(db, holder, stamp, prices.since, until, *evidence)
                 if launch:
                     yield i, repo, measured, *launch
 
@@ -67,12 +69,12 @@ def _incoming_checkout(state):
     return None
 
 
-def project(prices, state, peak, starters):
+def project(prices, state, peak, starters, *, at=None):
     """Trial incoming peak and remaining reservations. None in the details marks a live price."""
     starters = distinct_starters(starters)
     incoming = _incoming_checkout(state)
     continuing = launch_memory.continuing(state)
-    launches = list(_launches(prices, starters))
+    launches = list(_launches(prices, starters, at))
     wanted = {repo for _, repo, *_ in launches}
     if incoming:
         wanted.add(incoming)

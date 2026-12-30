@@ -76,6 +76,9 @@ def _key(run_id, boot, launched, observed):
     return dict(run_id=run_id, boot=boot, launched_ns=launched, observed_ns=observed)
 
 
+_CONFLICT = object()
+
+
 def current(db, state, launched, since, until, inode=None, cutoff_ns=None):
     """The unique local launch. Only later workers can be priced before a sample."""
     checked = _valid_launch(state, launched, since, until)
@@ -83,19 +86,23 @@ def current(db, state, launched, since, until, inode=None, cutoff_ns=None):
         return None
     run_id, boot, slot, role = checked
 
-    # A retry can touch the stamp twice at the same nanosecond. Don't guess between
-    # conflicting measurements or let a newer marker stand in for the gate's launch.
+    # A newer marker can invalidate the only sample even when the stamp is identical.
+    marker = published(state, (inode, launched), cutoff_ns, since, until, conflict=_CONFLICT)
+    if marker is _CONFLICT:
+        return None
+
+    # Include the marker's exact key even if its stored role or slot disagrees.
     rows = db.execute(
-        "SELECT observed_ns, first, baseline_mb, peak_mb FROM launch_memory "
-        "WHERE launched_ns=? AND run_id=? AND boot=? AND slot_started_at=? AND role=? LIMIT 2",
-        (launched, run_id, boot, slot, role)).fetchall()
+        "SELECT observed_ns, first, baseline_mb, peak_mb, slot_started_at, role FROM launch_memory "
+        "WHERE launched_ns=? AND run_id=? AND boot=? AND ((slot_started_at=? AND role=?) OR observed_ns=?) LIMIT 2",
+        (launched, run_id, boot, slot, role, marker[1]["observed_ns"] if marker else None)).fetchall()
     if len(rows) > 1:
         return None
-    marker = published(state, (inode, launched), cutoff_ns, since, until) if inode is not None else None
     if not rows:
         return marker if marker and not marker[0] else None
-    observed, first, baseline, peak = rows[0]
-    if (type(observed) is int and observed >= 0 and (cutoff_ns is None or observed <= cutoff_ns)
+    observed, first, baseline, peak, saved_slot, saved_role = rows[0]
+    if (saved_slot == slot and saved_role == role
+            and type(observed) is int and observed >= 0 and (cutoff_ns is None or observed <= cutoff_ns)
             and first in (0, 1) and _measured(baseline, peak)):
         sample = first, _key(run_id, boot, launched, observed)
         if not marker or marker == sample:
@@ -107,8 +114,8 @@ def _current_stamp(owner):
     return owner.stamp((owner.run_dir / worker.LAUNCHED).lstat())
 
 
-def published(state, stamp, cutoff_ns, since, until):
-    """The first-worker flag and exact observation key from a live launch marker, if valid."""
+def published(state, stamp, cutoff_ns, since, until, *, conflict=None):
+    """Return a live marker's first-worker flag and key, or `conflict` for a replacement."""
     if not (isinstance(stamp, tuple) and len(stamp) == 2
             and type(stamp[0]) is int and stamp[0] >= 0
             and type(cutoff_ns) is int and cutoff_ns >= 0):
@@ -122,15 +129,18 @@ def published(state, stamp, cutoff_ns, since, until):
         return None
     with suppress(Exception):
         owner = identity(run_id, pid, state)
-        if not owner or _current_stamp(owner) != stamp:
+        if not owner:
             return None
+        if _current_stamp(owner) != stamp:
+            return conflict
         found = launch_marker.read(owner, stamp)
         if not found:
             return None
         first, observed = found
         # Recheck after reading the marker so a replacement mid-read cannot vouch for the snapshot.
-        if (type(first) is int and first in (0, 1) and type(observed) is int and 0 <= observed <= cutoff_ns
-                and identity(run_id, pid, state) == owner and _current_stamp(owner) == stamp):
+        if type(first) is int and first in (0, 1) and type(observed) is int and observed >= 0:
+            if observed > cutoff_ns or identity(run_id, pid, state) != owner or _current_stamp(owner) != stamp:
+                return conflict
             return first, _key(run_id, boot, stamp[1], observed)
     return None
 

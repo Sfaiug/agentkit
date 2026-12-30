@@ -271,10 +271,11 @@ class CapacityProjectGrowth(Sandbox):
                           row["startup_mb"]), (337, 911, 3, 337))
         key = dict(boot="acme", launched_ns=stamp, observed_ns=observed)
         self.assertEqual(json.loads(row["starters"]), [
-            dict(run_id="first", role="executor", remaining_mb=412, measured_mb=100,
+            dict(run_id="first", role="executor", slot_started_at=NOW - 60, remaining_mb=412, measured_mb=100,
                  projection=dict(key, run_id="first", startup_mb=337)),
-            dict(run_id="missing", role=None, remaining_mb=512, measured_mb=None, projection=None),
-            dict(run_id="retry", role="reviewer", remaining_mb=362, measured_mb=150,
+            dict(run_id="missing", role=None, slot_started_at=None, remaining_mb=512, measured_mb=None,
+                 projection=None),
+            dict(run_id="retry", role="reviewer", slot_started_at=NOW - 60, remaining_mb=362, measured_mb=150,
                  projection=dict(key, run_id="retry", growth_mb=162))])
 
         roomy = self.unit_readings(4096)
@@ -351,7 +352,7 @@ class CapacityProjectGrowth(Sandbox):
         self.enterContext(patch.object(host, "process_cgroup", return_value=f"/runs.slice/{unit.name}"))
         return unit.stem, self.enterContext(patch.object(host, "held_mb"))
 
-    def test_trial_reserves_growth_before_the_first_sample(self):
+    def starting_peer(self):
         self.seed_launch_history(500, 180, 20)
         scope, held = self.local_unit("peer")
         peer = dict(self.add_holder("peer", SMALL_REPO), pid=os.getpid(), scope=scope)
@@ -379,6 +380,46 @@ class CapacityProjectGrowth(Sandbox):
         launch("executor", 80, NOW - 40)
         held.return_value = 500
         self.assertEqual(history.sample_rss("peer"), 500)
+        return held, launch, poll
+
+    def test_trial_rejects_conflicting_launch_evidence(self):
+        held, launch, poll = self.starting_peer()
+        reviewer = launch("reviewer", 110, NOW - 6)
+        slot = reviewer.identity.slot_started_at
+        for role, at in (("reviewer", slot + 1), ("executor", slot)):
+            self.add_launch("peer", role, 0, reviewer.stamp[1], at, 960, reviewer.observed_ns)
+            poll()
+            self._sql("DELETE FROM launch_memory WHERE run_id='peer' AND observed_ns=?", (reviewer.observed_ns,))
+
+        held.return_value = 273
+        self.assertEqual(history.sample_rss("peer"), 273)
+        # A retry between the cutoff and stat leaves just its predecessor's sample.
+        retry = launch("reviewer", 120, NOW - 6)
+        self.assertEqual(retry.stamp, reviewer.stamp)
+        with patch.object(gate.time, "monotonic_ns", return_value=reviewer.observed_ns), \
+                patch.object(history, "peaks_so_far", return_value={}):
+            poll()
+
+        # The stamp is one nanosecond past the poll, already visible at the history read.
+        launch("reviewer", 110, NOW)
+        recent = history.recent_peak_rss_mb
+
+        def later(prices):
+            history.time.time.return_value += .1
+            return recent(prices)
+
+        with patch.object(history, "recent_peak_rss_mb", later):
+            poll()
+        history.finish_run("peer", final_state="pass")
+        cases = (("wrong slot", 0), ("wrong role", 0), ("same-time retry", 500), ("late launch", 0))
+        for row, (case, live) in zip(memory_comparison.evaluate(NOW), cases, strict=True):
+            with self.subTest(case=case):
+                self.assertEqual((row["trial_starting_mb"], row["trial_admitted"]), (live, live == 0))
+                self.assertEqual(row["starters"], [dict(run_id="peer", role="reviewer", kind="fallback",
+                                                        remaining_mb=live)])
+
+    def test_trial_reserves_growth_before_the_first_sample(self):
+        held, launch, poll = self.starting_peer()
         previous = launch("reviewer", 110, NOW - 6)
         saved = []
         with patch.object(gate, "observe_admission", saved.append):
@@ -415,13 +456,16 @@ class CapacityProjectGrowth(Sandbox):
                               row["trial_peak_mb"], row["trial_starting_mb"], row["trial_starting_count"]),
                              (0, live, 0, 281.25, 171.875, 1))
             self.assertEqual(json.loads(row["starters"]), [
-                dict(run_id="peer", role="reviewer", measured_mb=measured, remaining_mb=live,
+                dict(run_id="peer", role="reviewer", slot_started_at=reviewer.identity.slot_started_at,
+                     measured_mb=measured, remaining_mb=live,
                      projection=dict(key, growth_mb=171.875))])
         self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[None]] * 3)
         history.time.time.return_value += 1
         history.finish_run("peer", final_state="pass")
         score = dict(key, role="reviewer", kind="growth", estimate_mb=171.875, observed_mb=163, shortfall_mb=0)
         self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[score]] * 3)
+        self._sql("UPDATE launch_memory SET slot_started_at=slot_started_at+1 WHERE run_id='peer'")
+        self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[None]] * 3)
 
     def test_retry_grant_uses_its_own_increment(self):
         self.seed_launch_history()
