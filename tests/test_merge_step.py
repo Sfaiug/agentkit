@@ -1294,6 +1294,30 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         resource.setrlimit(resource.RLIMIT_NOFILE, (64, limits[1]))
         self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
 
+    def test_origin_change_while_finishing_the_last_config_read_invalidates_the_tip(self):
+        origin, owner, wt = make_repos(self.root)
+        mirror = self.root / "mirror.git"
+        run.git(self.root, "clone", "--bare", str(origin), str(mirror))
+        old = transitions.origin_branch_sha(wt, "origin/main")
+        run.git(owner, "commit", "--allow-empty", "-m", "advance main")
+        run.git(owner, "push", "origin", "main")
+        self.assertNotEqual(transitions.origin_branch_sha(wt, "origin/main"), old)
+
+        paths = transitions._top_level_configs
+        reads = 0
+
+        def redirect(*args, **kwargs):
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                run.git(wt, "remote", "set-url", "origin", str(mirror))
+            return paths(*args, **kwargs)
+
+        with patch.object(transitions, "_top_level_configs", redirect):
+            with self.assertRaises(config.Error):
+                transitions.origin_branch_sha(wt, "origin/main")
+        self.assertEqual(transitions.origin_branch_sha(wt, "origin/main"), old)
+
     def test_upstream_sha_reads_exact_origin_advertisement_in_narrow_clone(self):
         origin, owner, _ = make_repos(self.root)
         run.git(owner, "push", "origin", "HEAD:refs/heads/dev")

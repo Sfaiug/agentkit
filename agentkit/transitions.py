@@ -2037,6 +2037,9 @@ def _origin_settings(wt, env):
         if wt_cfg not in files:
             files[wt_cfg] = file_id(wt_cfg, optional=True)
         worktree = own
+    # Finding the remaining paths can run Git after we sampled the active config.
+    if any(file_id(path, optional=True) != before for path, before in files.items()):
+        raise config.Error("origin changed")
     return url, configured, files, onbranch, (dot_id, gitdir_id, cd_ptr, worktree)
 
 
