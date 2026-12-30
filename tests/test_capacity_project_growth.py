@@ -226,12 +226,12 @@ class CapacityProjectGrowth(Sandbox):
         self._sql("INSERT INTO launch_memory VALUES (?, 'acme', ?, ?, ?, ?, ?, 100, ?)",
                   (name, slot, at, observed, role, first, peak))
 
-    def seed_launch_history(self):
+    def seed_launch_history(self, lifetime=512, startup=256, growth=0):
         self._sql(launch_memory.SCHEMA)
         for i in range(4):
-            name = self.add_history(512, SMALL_REPO)
-            self.add_launch(name, "executor", 1, (NOW - 200 + i) * 10**9, NOW - 300, 256)
-            self.add_launch(name, "reviewer", 0, (NOW - 100 + i) * 10**9, NOW - 300, 100)
+            name = self.add_history(lifetime, SMALL_REPO)
+            self.add_launch(name, "executor", 1, (NOW - 200 + i) * 10**9, NOW - 300, startup)
+            self.add_launch(name, "reviewer", 0, (NOW - 100 + i) * 10**9, NOW - 300, 100 + growth)
 
     def add_starting_worker(self, name, role, first, measured, stamp, observed=0):
         holder = self.add_holder(name, SMALL_REPO, measured=measured)
@@ -241,25 +241,26 @@ class CapacityProjectGrowth(Sandbox):
         os.utime(directory / worker.LAUNCHED, ns=(stamp, stamp))
         self.add_launch(name, role, first, stamp, holder["slot_started_at"], measured, observed)
 
+    def rows(self):
+        with closing(sqlite3.connect(history.path())) as db:
+            db.row_factory = sqlite3.Row
+            return list(db.execute("SELECT * FROM memory_comparisons ORDER BY rowid"))
+
     def test_forecast_comparison_leaves_real_admission_unchanged(self):
         self.enterContext(patch.object(gate, "SLOT_POLL", 30))
         self.seed_launch_history()
         stamp, observed = (NOW - 10) * 10**9 + 1, 2**58 + 1
+        self.enterContext(patch.object(gate.time, "monotonic_ns", return_value=observed + 1))
         self.add_starting_worker("first", "executor", True, 100, stamp, observed)
         self.add_starting_worker("retry", "reviewer", False, 150, stamp, observed)
         (config.RUNS / "latest").symlink_to("first")
         self.add_holder("missing", SMALL_REPO)
 
-        def rows():
-            with closing(sqlite3.connect(history.path())) as db:
-                db.row_factory = sqlite3.Row
-                return list(db.execute("SELECT * FROM memory_comparisons ORDER BY rowid"))
-
         prior = dict(queued_at=NOW - 10, slot_started_at=NOW - 900, process_identity={"boot": "prior", "ticks": 2})
         ok, state = self.probe(SMALL_REPO, self.unit_readings(1300), extra=prior)
         self.assertFalse(ok)
         self.assertEqual((state["slot_wait_kind"], gate.slot_queue()[2]), ("unit memory", ["caller"]))
-        row, = rows()
+        row, = self.rows()
         self.assertEqual((row["run_id"], row["at"], row["queue_since"], row["incoming_boot"],
                           row["slot_started_at"], row["slot_boot"]), ("caller", NOW, NOW - 10, "prior", None, None))
         self.assertEqual((row["admitted"], row["trial_admitted"], row["free_mb"], row["min_free_mb"]),
@@ -280,7 +281,7 @@ class CapacityProjectGrowth(Sandbox):
         ok, state = self.probe(OTHER_REPO, dict(roomy, building_cpu_used=1, building_cpu_waited=2))
         self.assertFalse(ok)
         self.assertEqual(state["slot_wait_kind"], "cpu")
-        cpu = rows()[-1]
+        cpu = self.rows()[-1]
         self.assertEqual((cpu["admitted"], cpu["trial_admitted"], cpu["startup_mb"]), (0, 0, None))
 
         def owner():
@@ -292,7 +293,7 @@ class CapacityProjectGrowth(Sandbox):
             ok, state = self.probe(SMALL_REPO, roomy, extra=prior)
         self.assertTrue(ok)
         self.assertEqual((state["state"], state["slot_started_at"], gate.slot_queue()[2]), ("running", NOW + 2.25, []))
-        _, _, grant = rows()
+        _, _, grant = self.rows()
         self.assertEqual((grant["at"], grant["queue_since"], grant["incoming_boot"], grant["admitted"],
                           grant["trial_admitted"], grant["slot_started_at"], grant["slot_boot"]),
                          (NOW + 2, NOW - 10, "prior", 1, 1, state["slot_started_at"], "acme"))
@@ -302,7 +303,7 @@ class CapacityProjectGrowth(Sandbox):
         busy.assert_called_once_with(history.path(), wait=False)
         with patch.object(memory_forecast, "project", side_effect=RuntimeError):
             self.assertFalse(self.probe(SMALL_REPO, self.unit_readings(1300))[0])
-        self.assertEqual(len(rows()), 3)
+        self.assertEqual(len(self.rows()), 3)
 
     def test_trial_matches_a_grant_after_priority_work_goes_first(self):
         self.seed_launch_history()
@@ -341,32 +342,108 @@ class CapacityProjectGrowth(Sandbox):
         for poll in (previous, missing, invalid):
             self.assertIsNone(poll["startup"])
 
+    def local_unit(self, name):
+        unit = self.root / f"runs.slice/agentkit-run-{name}.scope"
+        unit.mkdir(parents=True)
+        self.addCleanup(launch_memory.clear_launch)
+        self.enterContext(patch.dict(os.environ, AK_CGROUP_ROOT=str(self.root)))
+        self.enterContext(patch.object(orch, "run_slice_cgroup", return_value=unit.parent))
+        self.enterContext(patch.object(host, "process_cgroup", return_value=f"/runs.slice/{unit.name}"))
+        return unit.stem, self.enterContext(patch.object(host, "held_mb"))
+
+    def test_trial_reserves_growth_before_the_first_sample(self):
+        self.seed_launch_history(500, 180, 20)
+        scope, held = self.local_unit("peer")
+        peer = dict(self.add_holder("peer", SMALL_REPO), pid=os.getpid(), scope=scope)
+        history.start_run("peer", started_at=peer["slot_started_at"])
+        directory = config.RUNS / "peer"
+        touch = Path.touch
+
+        def launch(role, baseline, at):
+            def stamp(path):
+                touch(path)
+                ns = at * 10**9 + 1
+                os.utime(path, ns=(ns, ns))
+
+            record.save_state(directory, dict(peer, step=role, step_at=at))
+            held.return_value = baseline
+            with patch.object(Path, "touch", stamp):
+                launch_memory.launch(directory, role)
+            return launch_memory.snapshot()
+
+        def poll():
+            with patch.object(launch_memory, "_current", None):
+                ok, _ = self.probe(SMALL_REPO, self.unit_readings(400), extra=dict(process_identity=BIRTH))
+            self.assertFalse(ok)
+
+        launch("executor", 80, NOW - 40)
+        held.return_value = 500
+        self.assertEqual(history.sample_rss("peer"), 500)
+        previous = launch("reviewer", 110, NOW - 6)
+        saved = []
+        with patch.object(gate, "observe_admission", saved.append):
+            poll()
+        # A retry can replace the marker after unlock without changing even the stamp's low bits.
+        reviewer = launch("reviewer", 110, NOW - 6)
+        self.assertEqual(previous.stamp, reviewer.stamp)
+        self.assertNotEqual(previous.observed_ns, reviewer.observed_ns)
+        old, = saved
+        with patch.object(launch_memory, "_current", None):
+            memory_comparison.observe(old)
+        stale, = self.rows()
+        self.assertEqual((stale["trial_starting_mb"], stale["trial_admitted"]), (0, 1))
+        self.assertIsNone(json.loads(stale["starters"])[0]["projection"])
+
+        poll()
+        with patch.object(history, "peaks_so_far", return_value={}):
+            poll()
+        self.assertEqual(memory_comparison.evaluate(NOW)[-1]["starters"], [None])
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(db.execute("SELECT role, peak_mb FROM launch_memory WHERE run_id='peer'").fetchall(),
+                             [("executor", 500)])
+        history.time.time.return_value += 30
+        held.return_value = 273
+        self.assertEqual(history.sample_rss("peer"), 273)
+        # Even a unique sampler row cannot identify a launch that postdates the poll.
+        with patch.object(launch_memory, "_current", None):
+            _, _, details = memory_forecast.project(old.prices, old.state, old.peak, old.starters)
+        self.assertEqual(details["starters"], [None])
+        poll()
+        key = dict(run_id="peer", boot="acme", launched_ns=reviewer.stamp[1], observed_ns=reviewer.observed_ns)
+        for row, measured, live in zip(self.rows()[1:], (500, None, 500), (0, 500, 0), strict=True):
+            self.assertEqual((row["admitted"], row["starting_mb"], row["trial_admitted"],
+                              row["trial_peak_mb"], row["trial_starting_mb"], row["trial_starting_count"]),
+                             (0, live, 0, 281.25, 171.875, 1))
+            self.assertEqual(json.loads(row["starters"]), [
+                dict(run_id="peer", role="reviewer", measured_mb=measured, remaining_mb=live,
+                     projection=dict(key, growth_mb=171.875))])
+        self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[None]] * 3)
+        history.time.time.return_value += 1
+        history.finish_run("peer", final_state="pass")
+        score = dict(key, role="reviewer", kind="growth", estimate_mb=171.875, observed_mb=163, shortfall_mb=0)
+        self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[score]] * 3)
+
     def test_retry_grant_uses_its_own_increment(self):
         self.seed_launch_history()
         directory = config.RUNS / "caller"
         directory.mkdir()
         (directory / "log.txt").touch()
-        unit = self.root / "runs.slice/agentkit-run-caller.scope"
-        unit.mkdir(parents=True)
+        scope, held = self.local_unit("caller")
         owner = dict(pid=os.getpid(), process_identity=BIRTH)
         tight, roomy = self.unit_readings(400), self.unit_readings(4096)
 
         def advance(delay):
             history.time.time.return_value += delay
 
-        for ctx in (patch.dict(os.environ, AK_CGROUP_ROOT=str(self.root)),
-                    patch.object(orch, "run_slice_cgroup", return_value=unit.parent),
-                    patch.object(host, "process_cgroup", return_value=f"/runs.slice/{unit.name}"),
-                    patch.object(host, "boot_id", return_value=BIRTH["boot"]),
+        for ctx in (patch.object(host, "boot_id", return_value=BIRTH["boot"]),
                     patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, BIRTH["ticks"], 0)),
                     patch.object(record, "process_owner", return_value=owner),
                     patch.object(gate, "SLOT_POLL", 30), patch.object(gate, "time", Clock(advance)),
                     patch.object(turns, "time", Clock(advance))):
             self.enterContext(ctx)
-        held = self.enterContext(patch.object(host, "held_mb"))
         history.start_run("caller")
         ok, state = self.probe(SMALL_REPO, roomy, extra=dict(
-            owner, scope=unit.stem, queued_at=NOW, step="reviewer", step_at=NOW))
+            owner, scope=scope, queued_at=NOW, step="reviewer", step_at=NOW))
         self.assertTrue(ok)
         record.save_state(directory, state)
 

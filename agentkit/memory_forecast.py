@@ -38,12 +38,14 @@ def _launches(prices, starters):
     if not starters or not prices.runs:
         return
     with suppress(OSError, sqlite3.Error), closing(history._connect(readonly=True)) as db:
-        for i, (holder, stamp, measured, _) in enumerate(starters):
+        for i, (holder, stamp, measured, _, *evidence) in enumerate(starters):
             repo = history._checkout_path(holder.get("repo"))
-            if not repo or stamp is None or not record.finite_number(measured) or measured < 0:
+            if not repo or stamp is None:
+                continue
+            if measured is not None and (not record.finite_number(measured) or measured < 0):
                 continue
             with suppress(sqlite3.Error, UnicodeError, OverflowError):
-                launch = launch_memory.current(db, holder, stamp, prices.since, prices.until)
+                launch = launch_memory.current(db, holder, stamp, prices.since, prices.until, *evidence)
                 if launch:
                     yield i, repo, measured, *launch
 
@@ -78,11 +80,11 @@ def project(prices, state, peak, starters):
     predictions = {repo: forecast(prices.get(repo, prices.global_peak), prices.k, *streams)
                    for repo, streams in inputs.items()}
     price = predictions.get(incoming, (None, None))[1 if continuing else 0]
-    remaining = [live for _, _, _, live in starters]
+    remaining = [live for _, _, _, live, *_ in starters]
     details = [None] * len(starters)
     for i, repo, measured, first, key in launches:
         start, growth = predictions.get(repo, (None, None))
-        if first and start is not None:
+        if first and start is not None and measured is not None:
             remaining[i] = max(0, start - measured)
             details[i] = dict(key, startup_mb=start)
         elif not first and growth is not None:
