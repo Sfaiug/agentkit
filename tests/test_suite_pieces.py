@@ -1202,21 +1202,24 @@ class SuitePieces(unittest.TestCase):
     def overlap_split(self, mode, *, blamed=True, chosen=None):
         turns = [self.stack.enter_context((self.root / f"ov-{mode}-{i}").open("a"))
                  for i in range(3)]
-        returned, queues, calls, confirmed, flaky, errors = [], [], [], {}, [], []
+        returned, queues, calls, confirmed, flaky, offered, errors = [], [], [], {}, [], [], []
         begun = threading.Barrier(3, timeout=10)
         alone_started, release_alone, release_third = (threading.Event() for _ in range(3))
         shed_one, shed_two, fourth_started, can_readmit = (threading.Event() for _ in range(4))
-        helper_took, local_resumed = threading.Event(), threading.Event()
+        offer_helper, helper_took, local_resumed, prior_oom = (threading.Event() for _ in range(4))
         away = helper.Away("vm", "k", "acme", "img", 1, 1, 820, 1, "", "", "")
+        no_pause = not blamed or chosen or mode == "prior_oom"
 
         class Queue(gate._Pieces):
             def __init__(queue, *args, **kwargs):
                 super().__init__(*args, **kwargs)
                 queues.append(queue)
 
-        def give_back(slots):
-            returned.extend(slots)
-            (shed_one if len(returned) == 1 else shed_two).set()
+            def spare(queue):
+                before = len(returned)
+                super().spare()
+                if len(returned) > before:
+                    (shed_one if len(returned) == 1 else shed_two).set()
 
         def boxed(*_args, env, only, ran, failed, on_timeout, abort, **_kw):
             if only:
@@ -1242,7 +1245,8 @@ class SuitePieces(unittest.TestCase):
                     failed.extend(only)
                     return 1, "", False
                 ran.extend(only)
-                if mode in ("confirm", "last", "oom", "control_tip", "control_chosen"):
+                if mode in ("confirm", "last", "oom", "prior_oom", "slow_helper",
+                            "control_tip", "control_chosen"):
                     failed.extend(only)
                     return 1, "", False
                 return 0, "", False
@@ -1251,6 +1255,8 @@ class SuitePieces(unittest.TestCase):
             if shard in ("1/6", "2/6", "3/6") and calls.count(shard) == 1:
                 begun.wait()
             if shard == "1/6" and calls.count("1/6") == 1:
+                if mode == "prior_oom":
+                    prior_oom.set()
                 ran.append("a")
                 failed.append("a")
                 return 1, "", False
@@ -1263,13 +1269,12 @@ class SuitePieces(unittest.TestCase):
                         time.sleep(0.01)
                 else:
                     self.assertTrue(release_third.wait(10))
-            elif shard == "4/6":
-                fourth_started.set()
+            elif shard in ("4/6", "5/6", "6/6"):
+                if shard == "4/6":
+                    fourth_started.set()
                 local_resumed.set()
-                if not blamed or chosen:
+                if no_pause or mode == "helper":
                     self.assertTrue(release_third.wait(10))
-            elif shard in ("5/6", "6/6"):
-                local_resumed.set()
             return 0, "", False
 
         def limited(*_args, env, **_kw):
@@ -1278,10 +1283,20 @@ class SuitePieces(unittest.TestCase):
             self.assertTrue(release_third.wait(10))
             return 0, "", False
 
+        def ask(*_args, useful, **_kw):
+            if not offer_helper.is_set() or helper_took.is_set():
+                return None, "no room"
+            if mode == "slow_helper":
+                if not offered:
+                    offered.append(useful("vm"))
+                    helper_took.set()
+                return (away, None) if offered[0] else (None, "slow")
+            return (away, None) if mode == "helper" else (None, "no room")
+
         def drive():
             try:
                 self.assertTrue(alone_started.wait(10))
-                if not blamed or chosen:
+                if no_pause:
                     self.assertTrue(fourth_started.wait(10))
                     self.assertEqual((returned, hold.uneven), ([], False))
                     release_alone.set()
@@ -1291,7 +1306,11 @@ class SuitePieces(unittest.TestCase):
                 self.assertEqual(sorted(c for c in calls if "/6" in c), ["1/6", "2/6", "3/6"])
                 self.assertTrue(hold.uneven)
                 self.assertEqual((queues[0].waiting, queues[0].sendable()), ([3, 4, 5], [3, 4, 5]))
-                if mode in ("confirm", "flake_alone"):
+                if mode in ("confirm", "flake_alone", "slow_helper"):
+                    if mode == "slow_helper":
+                        offer_helper.set()
+                        self.assertTrue(helper_took.wait(10))
+                        self.assertEqual(offered, [False])
                     release_alone.set()
                     self.assertTrue(shed_two.wait(10))
                     self.assertFalse(fourth_started.is_set())
@@ -1304,6 +1323,7 @@ class SuitePieces(unittest.TestCase):
                     release_alone.set()
                 elif mode == "helper":
                     can_readmit.set()
+                    offer_helper.set()
                     self.assertTrue(helper_took.wait(10) and local_resumed.wait(10))
                     release_alone.set()
                     release_third.set()
@@ -1320,14 +1340,13 @@ class SuitePieces(unittest.TestCase):
                     ev.set()
 
         more = lambda *_: ([returned.pop()] if can_readmit.is_set() and returned else [], 3)
-        hold = gate._GateHold(ExitStack(), list(turns), more=more, give_back=give_back,
+        hold = gate._GateHold(ExitStack(), list(turns), more=more, give_back=returned.extend,
                               cost=(0.8, 410))
         driver = threading.Thread(target=drive, daemon=True)
         driver.start()
-        oom = lambda _m, kind="oom": int(mode == "oom" and kind == "oom" and alone_started.is_set())
-        ask = (lambda *_, **__: (away, None)
-               if mode == "helper" and shed_one.is_set() and not helper_took.is_set()
-               else (None, "no room"))
+        oom = lambda _m, kind="oom": int(kind == "oom" and (
+            mode == "oom" and alone_started.is_set() or mode == "prior_oom" and prior_oom.is_set()))
+        pace = lambda *_: ({history.machine_name(): 10, "vm": 90}, {"vm": 2})
         try:
             with patch.object(gate._GATE_HELD, "hold", hold, create=True), \
                     patch.object(gate, "_Pieces", Queue), \
@@ -1335,6 +1354,7 @@ class SuitePieces(unittest.TestCase):
                     patch.object(gate, "GATE_POLL", 0.01), \
                     patch.object(gate, "busy_turn", return_value=0), \
                     patch.object(gate._SuiteMeasure, "oom", oom), \
+                    patch.object(history, "suite_pace", pace), \
                     patch.object(host, "cpu_room", return_value=0), \
                     patch.object(helper, "start", ask), patch.object(helper, "finish"), \
                     patch.object(helper, "piece", return_value=[]), \
@@ -1353,20 +1373,21 @@ class SuitePieces(unittest.TestCase):
         return result, calls, confirmed, flaky
 
     def test_overlap_pause_handles_confirmation_pass_last_original_interrupted_and_controls(self):
-        for mode in ("confirm", "flake_alone", "green", "last", "helper",
-                     "signal", "silence", "busy", "launch", "wrong", "oom", "ceiling"):
+        for mode in ("confirm", "flake_alone", "green", "last", "helper", "slow_helper",
+                     "signal", "silence", "busy", "launch", "wrong", "oom", "prior_oom", "ceiling"):
             with self.subTest(mode=mode):
                 (code, text, killed), calls, confirmed, flaky = self.overlap_split(mode)
                 whole = [c.removeprefix("there:") for c in calls if "/6" in c]
-                if mode == "confirm":
+                if mode in ("confirm", "slow_helper"):
                     self.assertEqual((code, killed, confirmed, sorted(whole)),
                                      (1, False, {"1/6": ["a"]}, ["1/6", "2/6", "3/6"]))
                     self.assertIn("not finished, AK_SHARD=1/6's failed tests having failed "
                                   "again alone: AK_SHARD=4/6 AK_SHARD=5/6 AK_SHARD=6/6", text)
+                    self.assertFalse(any(c.startswith("there:") for c in calls))
                 elif mode == "last":
                     self.assertEqual((code, killed, confirmed), (1, False, {"1/6": ["a"]}))
                     self.assertIn("4/6", whole)
-                elif mode == "oom":
+                elif mode in ("oom", "prior_oom"):
                     self.assertEqual((code, killed, confirmed, sorted(whole)),
                                      (1, False, {"1/6": ["a"]}, [f"{k}/6" for k in range(1, 7)]))
                 elif mode == "ceiling":

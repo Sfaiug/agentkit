@@ -1963,7 +1963,7 @@ class _Pieces:
         self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
         self.cond, self.hold = threading.Condition(), None
         self.red, self.early, self.stopped, self.held = None, None, False, False
-        self.pause_early, self.pausing = False, False
+        self.pause_early, self.pausing = None, False
         self.green = False    # the named go passed and its whole replay can still compete
 
     def sendable(self, alias=None):
@@ -1971,11 +1971,11 @@ class _Pieces:
         return [index for index in self.waiting
                 if index != self.early and alias not in self.lost.get(index, ())]
 
-    def mine(self, there):
+    def mine(self, there, *, paused=True):
         if self.held:
             return []
         if not there:
-            if self.pausing:
+            if paused and self.pausing:
                 return []
             return sorted((index for index in self.waiting
                            if index == self.early or not (self.defer and self.there)),
@@ -1990,7 +1990,7 @@ class _Pieces:
             if not waiting:
                 return False
             places = [(there, set(mine)) for there in self.out.values()
-                      if (there or not self.defer) and (mine := self.mine(there))]
+                      if (there or not self.defer) and (mine := self.mine(there, paused=False))]
         try:
             first = preparations[alias] + times[alias]
             seconds = [times[history.machine_name(there)] for there, _ in places]
@@ -2029,7 +2029,7 @@ class _Pieces:
                         if mine[0] != self.early:    # only first goes keep places waiting
                             self.out[mine[0]] = there
                         elif (self.pause_early and not there and self.hold
-                              and self.out and self.waiting):
+                              and self.out and self.waiting and self.pause_early()):
                             # Pause new local originals while this retry overlaps running ones.
                             self.pausing = True
                         full = not there and self.there > 0
@@ -4995,7 +4995,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     with pieces_left.cond:
                         vms = min(there.count, len(pieces_left.sendable(there.alias)))
                         pieces_left.there += vms
-                        pieces_left.pause_early = False
+                        pieces_left.pause_early = None
                         if pieces_left.pausing:
                             pieces_left.pausing = False
                             pieces_left.cond.notify_all()
@@ -5039,7 +5039,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             count += joining if home else 0
             results, where, pieces_left = [None] * count, [None] * count, _Pieces(
                 range(count), defer=not home)
-            pieces_left.pause_early = bool(blamed and not chosen and not only and not away)
+            pieces_left.pause_early = (
+                (lambda: not measure.short())
+                if blamed and not chosen and not only and not away else None)
             pull(hold or not away)    # the hold's turns decide how many run here at once
             # Those on the helper held none of this host's memory, nor needed its CPU.
             ran = [result for result, there in zip(results, where) if result and not there]
