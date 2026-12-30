@@ -2,6 +2,7 @@
 
 from contextlib import suppress
 import errno
+import json
 import os
 from pathlib import Path
 import shutil
@@ -14,7 +15,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall
+from agentkit import config, gitcall, record
 
 SANDBOX = f"{gitcall.SANDBOX_PREFIX}fixture"
 
@@ -140,6 +141,31 @@ class FreshReviewerCopy(unittest.TestCase):
 
         with gitcall.reviewer_checkout(repo, out, self.logs.append) as checkout:
             self.assertEqual(work(checkout), work(repo))
+
+    def test_disposable_indexes_belong_to_the_reviewing_run(self):
+        repo = self.make_repo()
+        runs = self.root.resolve() / "runs"
+        run = runs / "fix-api"
+        git, indexes = gitcall.git, set()
+        maker = {"pid": 42, "process_identity": {"boot": "boot", "ticks": 5}}
+        self.enterContext(patch.object(record, "process_owner", return_value=maker))
+
+        def watch(wt, command, *args, **kwargs):
+            name = (kwargs.get("env") or {}).get("GIT_INDEX_FILE")
+            if command == "write-tree" and name:
+                folder = Path(name).parent
+                self.assertEqual(folder.parent, run)
+                self.assertEqual(json.loads((folder / record.SCRATCH).read_text()), maker)
+                indexes.add(folder)
+            return git(wt, command, *args, **kwargs)
+
+        with patch.object(config, "RUNS", runs), patch.object(gitcall, "git", watch):
+            out = run / "round-1" / "reviewer"
+            with gitcall.reviewer_checkout(repo, out, self.logs.append) as copy:
+                self.assertEqual(len(indexes), 2)
+                self.assertEqual(sum(p.exists() for p in indexes), 1)
+                self.assertFalse(any(copy.rglob(record.SCRATCH)))
+            self.assertFalse(any(p.exists() for p in indexes))
 
     def test_same_round_retry_cleans_interrupted_checkout_without_following_links(self):
         repo = self.make_repo()
