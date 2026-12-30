@@ -1481,8 +1481,9 @@ def _slot_wait(state):
     if kind == "setup":
         return "waiting for setup", None
     slot = "waiting for a slot", state.get("queued_at")
+    # A resume can inherit the previous worker's slot and retry mark.
     if (state.get("state") != "queued" or state.get("slot_waiting") is not True
-            or not transitions.slot_started(state)):
+            or state.get("resume_from") or not transitions.slot_started(state) or not _retry_mark(state)):
         return slot
     run_id, reason = record.text(state, "run_id"), record.text(state, "slot_wait_reason")
     if not run_id or not reason:
@@ -1492,7 +1493,9 @@ def _slot_wait(state):
     from . import gate
     try:
         note = gate.slot_note(dict(run_id=run_id, slot_wait_reason=reason))
-        label = note.partition(" · ")[0]
+        label, separator, detail = note.partition(" · ")
+        if separator and not detail.strip():
+            return slot
     except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:

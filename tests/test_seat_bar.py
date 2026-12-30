@@ -116,6 +116,11 @@ class SeatBar(Sandbox):
         note = "waiting for memory · 4 G free, needs 5 G"
         held = dict(state, slot_wait_kind="memory", slot_wait_reason=note)
         self.assertTask(held, (1, "waiting"), "waiting for memory")
+        for changes in (dict(resume_from="error", transient_wait=None), dict(resume_from="queued"),
+                        dict(transient_wait=dict(retry, pid=owner["pid"] + 1)),
+                        dict(slot_wait_reason="waiting for memory · ")):
+            with self.subTest(changes=changes):
+                self.assertTask(dict(held, **changes), (1, "waiting"), "waiting for a slot", NOW - 200)
         self.assertEqual(status._activity(config.RUNS / "acme", held), ("waiting", note))
         bar = statusbar.whys({"tasks": menu.own_tasks([("acme", held)])})[0]
         self.assertTrue(re.sub(r"#\[[^\]]*\]", "", bar).endswith("waiting for memory"))
@@ -134,10 +139,11 @@ class SeatBar(Sandbox):
             state.update(step_at=NOW - 20)
             self.assertTask(state, (1, "moving"), "reviewing", NOW - 20)
 
-    def test_only_a_returning_worker_at_the_front_shows_its_resource_wait(self):
+    def test_only_a_retry_at_the_front_shows_its_resource_wait(self):
         seat = self.seat("fix-api")
         config.set_seat_paused("fix-api", True)
         state = dict(state="queued", run_id="acme", launched_session="fix-api", slot_waiting=True,
+                     pid=42, transient_wait=dict(reason="retry", pid=42, since=NOW - 3800, until=NOW - 200),
                      queued_at=NOW - 200, slot_wait_kind="cpu",
                      slot_wait_reason="waiting for the runs' CPU · 3 cores waiting, 1 running")
         gate._save_queue(1, ["acme"])
