@@ -411,6 +411,7 @@ class Live:
         self._tried_hub = False          # subscribed, or tried, since the menu was last back
         self._primed_hub = False         # `last` is the server's, its stamp unknown (`watch`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
+        self._read_from_at = None        # monotonic time `read_from` began (`read`, `_take_hub`)
         self.kept = {}                   # each seat's row as its reads last decided it
         self.stamped = {}                # snapshot of `kept`'s stamps under `reading`, for `_look`
         self._looked = {}                # each gone seat's (stamp, clock) as `_look` last announced it
@@ -494,7 +495,8 @@ class Live:
         try:
             with look.one_look():      # a pass of its own, off the read's thread (`rows`)
                 held = _RUN_RECORDS    # the read's, as `records` are: a look reads no runs itself
-                if held is not None and held.root[:3] == (config.RUNS, config.STATE, os.getpid()):
+                if (records is not None and held is not None
+                        and held.root[:3] == (config.RUNS, config.STATE, os.getpid())):
                     held.reader.lend()
                 if only is None and not unvisited:
                     v5o_groups(self.cfg, found, records, looked=self._looked, stamped=stamped)
@@ -551,8 +553,9 @@ class Live:
         with self.reading:
             if self.leaves != leaves:
                 return
-            self.read_from = found, records
-            self.stamped = {name: entry[0] for name, entry in self.kept.items()}
+            if self._read_from_at is None or read_started >= self._read_from_at:
+                self.read_from, self._read_from_at = (found, records), read_started
+                self.stamped = {name: entry[0] for name, entry in self.kept.items()}
             self.meet(look)
             # begun before a warm read drawn since, it is not drawn over it but on a reloaded config
             if read_started >= self.fresh_at or cfg is not self._drawn_cfg:
@@ -692,6 +695,13 @@ class Live:
             self.watching.clear()
         self.hub.close()
 
+    def _take_hub(self, fresh, read_at):
+        """Accept a newer warm server frame under `reading` and schedule any look its seats owe."""
+        self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
+        switches_handed(fresh[1])
+        self.read_from, self._read_from_at, self.stamped = (fresh[0], None), read_at, {}
+        self.meet()
+
     def back(self):
         """The owner is back: the menu draws at once what the last read left, or the warm server's
         read where that began after it, waited on for HUB_WAIT at most (`_hub_wait`); and the
@@ -701,8 +711,7 @@ class Live:
             fresh, read_at = got
             with self.reading:
                 if read_at > self.fresh_at:     # never an older read over a newer one
-                    self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
-                    switches_handed(fresh[1])
+                    self._take_hub(fresh, read_at)
         self.watching.set()
         self._tried_hub = False
         self.owed = None                 # none was owed while away: its wait starts here
@@ -739,8 +748,7 @@ class Live:
             if not (self.watching.is_set() and self.last is not None
                     and (read_at > self.fresh_at or catch_up and self._primed_hub)):
                 return False             # never an older read over a newer one
-            self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
-            switches_handed(fresh[1])
+            self._take_hub(fresh, read_at)
         return True
 
     def recorded(self):

@@ -8,6 +8,7 @@ attach; no tmux server and no seat.
 """
 
 import io
+import itertools
 import sys
 import threading
 from contextlib import redirect_stdout
@@ -16,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, notify, orch, watch
+from agentkit import config, menu, notify, orch, warm, watch
 
 SEAT = "fix-api"
 
@@ -414,6 +415,115 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         self.assertEqual((seen, self.said("acme-docs")),
                          ([("acme-api", 1), ("acme-docs", 2)],
                           ("needs you", "After aborted full pass?")))
+
+    def test_warm_frame_opening_schedules_focused_look_before_owner_enters(self):
+        """Warm frames accepted by `apply_hub` or `back` schedule a focused opening look even
+        when `away()` suspends the local reader right away or another pass is still in flight."""
+        real_state = menu.seat_row_state
+        for source in ("apply_hub", "back"):
+            with self.subTest(source=source), \
+                    patch.object(menu.time, "monotonic", side_effect=itertools.count(100.0, 1.0)):
+                config.notify_path(SEAT).unlink(missing_ok=True)
+                seats = [self.seat(SEAT, restart="starts fresh", closed=None),
+                         self.seat("acme-exited", exited=True)]
+                looked = []
+                hold, in_pass, release = [False], threading.Event(), threading.Event()
+                self.addCleanup(release.set)
+
+                def spy(cfg, session, look=True, **facts):
+                    if look:
+                        looked.append((session["name"], facts.get("number")))
+                        if hold[0] and session["name"] == "acme-exited":
+                            in_pass.set()
+                            release.wait(30)
+                    return real_state(cfg, session, look=look, **facts)
+
+                live = self.menu(seats, seat_row_state=spy)
+                live.read(look=True)
+                live.looker.join(30)
+                self.assertIn("reopen", self.said(SEAT)[1])
+                watch.seat_write("acme-exited", word="needs you", reason="untouched exited")
+                looked.clear()
+
+                if source == "back":
+                    live.away()
+                seats[0] = self.seat(SEAT)
+                notify.record(SEAT, "needs", "Ship it?")
+                found, _, groups = menu.rows(self.cfg, kept={})
+                with patch.object(warm, "latest_stamped",
+                                  return_value=([found, groups], menu.time.monotonic())):
+                    getattr(live, source)()
+                self.assertEqual(live.last[0], seats)
+                live.away()
+                orch.seen_by_user(SEAT, live.last[0][0])
+                live.looker.join(30)
+                self.assertEqual((looked, self.said(SEAT), self.said("acme-exited")[1]),
+                                 ([(SEAT, 1)], ("needs you", "Ship it?"), "untouched exited"))
+
+                # Opening learned from a warm frame while a pass is in flight still runs after it.
+                live.watching.set()
+                seats[0] = self.seat(SEAT, restart="starts fresh", closed=None)
+                config.notify_path(SEAT).unlink(missing_ok=True)
+                hold[0] = True
+                live.read(look=True)
+                first = live.looker
+                self.assertTrue(in_pass.wait(30))
+                if source == "back":
+                    live.away()
+                seats[0] = self.seat(SEAT)
+                notify.record(SEAT, "needs", "Open during pass?")
+                found, _, groups = menu.rows(self.cfg, kept={})
+                with patch.object(warm, "latest_stamped",
+                                  return_value=([found, groups], menu.time.monotonic())):
+                    getattr(live, source)()
+                live.away()
+                orch.seen_by_user(SEAT, live.last[0][0])
+                hold[0] = False
+                release.set()
+                self.next_look(live, first)
+                self.assertEqual(self.said(SEAT), ("needs you", "Open during pass?"))
+
+    def test_stale_local_read_does_not_clobber_newer_warm_frame_opening(self):
+        """A slower local `read()` begun before a newer warm frame must not overwrite `read_from`
+        with its stale closed listing or drop the warm frame's queued opening look."""
+        seats = [self.seat(SEAT, restart="starts fresh", closed=None), self.seat("acme-slow")]
+        in_pass, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        hold, real_state, real_rows = [False], menu.seat_row_state, menu.rows
+
+        def spy_state(cfg, session, look=True, **facts):
+            if look and hold[0] and session["name"] == "acme-slow":
+                in_pass.set()
+                release.wait(30)
+            return real_state(cfg, session, look=look, **facts)
+
+        with patch.object(menu.time, "monotonic", side_effect=itertools.count(100.0, 1.0)):
+            live = self.menu(seats, seat_row_state=spy_state)
+            live.read(look=True)
+            live.looker.join(30)
+            hold[0] = True
+            live.read(look=True)
+            first = live.looker
+            self.assertTrue(in_pass.wait(30))
+
+            def racing_rows(cfg, kept=None):
+                stale = real_rows(cfg, kept)
+                seats[0] = self.seat(SEAT)
+                notify.record(SEAT, "needs", "Fresh warm?")
+                fresh_found, _, fresh_groups = real_rows(cfg, kept={})
+                with patch.object(warm, "latest_stamped",
+                                  return_value=([fresh_found, fresh_groups], menu.time.monotonic())):
+                    self.assertTrue(live.apply_hub())
+                return stale
+
+            with patch.object(menu, "rows", side_effect=racing_rows):
+                live.read()
+            live.away()
+            orch.seen_by_user(SEAT, live.last[0][0])
+            hold[0] = False
+            release.set()
+            self.next_look(live, first)
+            self.assertEqual(self.said(SEAT), ("needs you", "Fresh warm?"))
 
 
 if __name__ == "__main__":
