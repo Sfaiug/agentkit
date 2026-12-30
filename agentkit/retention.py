@@ -655,7 +655,7 @@ def remove_tmp_file(path, expected, *, guard=None, check=None):
             if (os.readlink(f"/proc/self/fd/{fd}") != str(path)
                     or fingerprint(path) != expected):
                 return False
-            if not (guard(matches) if guard else matches()) or not quiet(False):
+            if not (guard(matches) if guard else matches()) or (check is not None and not quiet(False)):
                 return False
             move(path.name, private)
             removed = False
@@ -1140,12 +1140,15 @@ def _quiet_watches(*targets):
         if any(watch < 0 for watch in watches):
             yield None
             return
-        events = select.poll()
-        events.register(queue, select.POLLIN)
+        def quiet(disarm=True):
+            if disarm:
+                return all(libc.inotify_rm_watch(queue, watch) == 0 for watch in watches)
+            events = select.poll()
+            events.register(queue, select.POLLIN)
+            return not events.poll(0)
+
         # Test each watch itself so a full event queue cannot mask a removed oneshot watch.
-        yield lambda disarm=True: (
-            all(libc.inotify_rm_watch(queue, watch) == 0 for watch in watches)
-            if disarm else not events.poll(0))
+        yield quiet
 
 
 def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, leases=()):

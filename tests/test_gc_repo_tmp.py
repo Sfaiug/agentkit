@@ -1000,6 +1000,34 @@ class GcRepoTmp(Sandbox):
         self.assertEqual(report.read_text(), "stale")
         archived.rmdir()
 
+    def test_unreadable_reports_keep_existing_path_on_sibling_activity_and_immediate_retry(self):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        other = base / ".log"
+        other.write_text("other")
+        reports = [base / "locked", base / "write-only"]
+        for path, mode in zip(reports, (0, 0o200)):
+            path.write_text("stale")
+            path.chmod(mode)
+        self.now = max(gc.tmp_changed(path.lstat()) for path in reports) + gc.TMP_AGE
+        lookup = os.lstat
+        opened = []
+
+        def read_sibling(name, *, dir_fd=None):
+            info = lookup(name, dir_fd=dir_fd)
+            if dir_fd is not None and name in ("locked", "write-only"):
+                opened.append(other.read_text())
+            return info
+
+        with (patch.object(retention, "process_dirs", return_value=[Path("/proc/self").resolve()]),
+              patch.object(gc, "pack_repositories")):
+            with patch.object(os, "lstat", read_sibling):
+                self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+            self.assertEqual(len(opened), 2)
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertTrue(all(path.exists() for path in reports))
+
     def test_replaced_nested_claude_session_and_scratch_root_stay_while_siblings_go(self):
         base = self.var_tmp / "ak-acme"
         base.mkdir()
