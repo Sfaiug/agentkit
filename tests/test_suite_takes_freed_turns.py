@@ -5,7 +5,7 @@ Offline: temporary HOME, fake turn files under it, injected host readings.
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import fcntl
 import json
 import os
@@ -20,7 +20,8 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
-from agentkit import activity, box, config, gate, gitcall, helper, history, host, menu, record, worker
+from agentkit import activity, box, check_activity, config, gate, gitcall, helper, history, host, menu
+from agentkit import piece_activity, record, worker
 
 _REAL_BOXED = worker.boxed
 
@@ -29,6 +30,12 @@ _REAL_BOXED = worker.boxed
 ROOM = {"cpus": 4, "load": 0, "free_mb": 1700, "slice_cpu_quota": 4, "slice_cpu_used": 0,
         "slice_memory_high_mb": 1700, "slice_memory_used_mb": 0}
 SUITE = 'echo "${AK_SHARD}"'
+AWAY = helper.Away("acme-mac", "key", "repo", "image", 1, 1, 410, 1, "main", "", "")
+
+
+def remote(command, before=""):
+    tail = f'; {before}printf "\\0%s\\n" "${{slot#admit=}}"; {command}'
+    return piece_activity.Command(["bash", "-c", "slot=image" + tail], "slot=", tail)
 
 
 class SuiteTakesFreedTurns(unittest.TestCase):
@@ -236,6 +243,107 @@ for _ in range(600):
         self.assertEqual(activity.current(run_dir), [])
         with patch.object(activity, "current", return_value=late):
             self.assertEqual(menu.task_projection(state, run_dir=run_dir).reason, gate.GATE_WAIT)
+
+    def test_a_remote_shard_needs_admission_and_outlasts_a_local_freeze_and_gate_wait(self):
+        self.hold_others(4)
+        run_dir = config.RUNS / "acme"
+        waiting, admit, running, release, next_piece = (
+            self.root / name for name in ("waiting", "admit", "running", "release", "next"))
+
+        def piece(_there, shard, _cmd):
+            if not shard.startswith("1/"):
+                return ["bash", "-c", self.command(f"touch {next_piece}")]
+            return remote(f'touch {running}; until test -e {release}; do sleep .02; done',
+                          before=f'touch {waiting}; until test -e {admit}; do sleep .02; done; ')
+
+        sent = iter([AWAY])
+        with (patch.object(helper, "start", side_effect=lambda *a, **kw: (next(sent, None), "none")),
+              patch.object(helper, "piece", side_effect=piece),
+              patch.object(helper, "finish"), ThreadPoolExecutor(1) as pool):
+            job = pool.submit(self.suite, "acme")
+            try:
+                self.until(job, lambda: waiting.exists() and gate.gate_turn_note(record.read_state(run_dir)))
+                state = record.read_state(run_dir)
+                alone = state.copy()
+                del alone["gate_turn"]
+                frozen = dict(alone, frozen_since=time.time())
+                self.assertEqual(menu.task_projection(state, run_dir=run_dir).reason, gate.GATE_WAIT)
+                self.assertEqual(menu.task_projection(alone, run_dir=run_dir), (0, "waiting"))
+                self.assertEqual(menu.task_projection(frozen, run_dir=run_dir), (0, "waiting"))
+                admit.touch()
+                with patch.object(host, "frozen_cgroup", return_value="/held"):
+                    self.until(job, lambda: running.exists() and
+                               menu.task_projection(frozen, run_dir=run_dir)[1] == "moving")
+                    task, = menu.own_tasks([(run_dir, state)])
+                    self.assertEqual((task, task.reason), ((0, "moving"), "running tests on acme-mac"))
+                    self.assertIsNotNone(task.since)
+                    for other in (dict(frozen, slot_started_at=30), dict(frozen, launch_pending=True)):
+                        self.assertEqual(menu.task_projection(other, run_dir=run_dir), (0, "waiting"))
+                    late = activity.current(run_dir)
+                release.touch()
+                self.until(job, next_piece.exists)
+                self.assertEqual(menu.task_projection(state, run_dir=run_dir).reason, gate.GATE_WAIT)
+                with patch.object(activity, "current", return_value=late):
+                    self.assertEqual(menu.task_projection(state, run_dir=run_dir).reason, gate.GATE_WAIT)
+            finally:
+                admit.touch()
+                release.touch()
+                (self.root / "go").touch()
+                self.free_others()
+            self.assertTrue(job.result()[0])
+        self.assertEqual(activity.current(run_dir), [])
+
+    def test_only_a_lost_shard_is_retrying_on_the_next_helper(self):
+        self.hold_others(4)
+        other = AWAY._replace(alias="acme-linux", key="other")
+        go = self.root / "go"
+
+        def start(*_a, **_kw):
+            if threading.current_thread().name == gate.ASKING:
+                return None, "none"
+            return next(offers, None), "none"
+
+        def piece(there, shard, _cmd):
+            if there == AWAY:
+                return ["bash", "-c", f"exit {code}"]
+            if not shard.startswith("1/"):
+                return ["true"]
+            return remote(self.command("true"))
+
+        with (patch.object(helper, "start", start), patch.object(helper, "piece", piece),
+              patch.object(helper, "finish"), ThreadPoolExecutor(1) as pool):
+            for code, action in ((helper.FULL, "running"), (helper.LOST, "retrying")):
+                name = f"acme-{code}"
+                run_dir = config.RUNS / name
+                offers = iter([AWAY, other])
+                go.unlink(missing_ok=True)
+                job = pool.submit(self.suite, name)
+                try:
+                    self.until(job, lambda: check_activity.running_worker(run_dir, record.read_state(run_dir)))
+                    task = menu.task_projection(record.read_state(run_dir), run_dir=run_dir)
+                    self.assertEqual(task.reason, f"{action} tests on acme-linux")
+                finally:
+                    go.touch()
+                self.assertTrue(job.result()[0])
+
+    def test_remote_display_errors_leave_the_command_and_stops_alone(self):
+        @contextmanager
+        def display(*_a, **_kw):
+            def show(**fields):
+                if "children" in fields:
+                    raise failure("admission")
+            yield show
+            raise OSError("cleanup")
+
+        with (patch.object(gate, "_home_tests", return_value=False),
+              patch.object(helper, "start", return_value=(AWAY, "")), patch.object(helper, "finish"),
+              patch.object(helper, "piece", return_value=remote("head -c 262144 /dev/zero >&2")),
+              patch.object(activity, "progress", display)):
+            failure = OSError
+            self.assertTrue(self.suite("acme")[0])
+            failure = record.StopRequested
+            with self.assertRaisesRegex(record.StopRequested, "admission"):
+                self.suite("stopped")
 
     def test_pinned_and_fallback_boxes_belong_to_the_slot_that_asked(self):
         run_dir = config.RUNS / "acme"
