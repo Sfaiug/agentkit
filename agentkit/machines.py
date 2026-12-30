@@ -22,7 +22,7 @@ import sys
 import time
 import urllib.parse
 
-from . import config, gitcall, readings
+from . import config, gitcall, look, readings
 from . import record as run_record
 
 HERE = "this one"
@@ -179,6 +179,12 @@ def stand_in_labels(found, cfg, record):
     return {host: label(host, hosts, cfg=cfg, record=record, host=host) for host in hosts}
 
 
+def helper_label(name):
+    """The display name and probe host from the same reading, even across an address change."""
+    record = look.once(_record, _record)
+    return label(name, record=record), _said_host(record, name)
+
+
 def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
     """What ak calls `name` to a person: `[machine_names]` by probe host name, else `this one`
     for `HERE`, else its short ssh address, or `name` on a collision."""
@@ -190,8 +196,11 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
               if isinstance(k, str) and k and isinstance(v, str) and v.strip()}
              if isinstance(cfg.get(NAMES), dict) else {})
     listed = _listed(cfg)
-    if record is None and (table or names is None and name != HERE and name not in listed):
+    unlisted = names is None and host is None and name != HERE and name not in listed
+    if record is None and (table or unlisted):
         record = _record()
+    if unlisted and (who := _said_host(record, name)):
+        name = next((other for other in listed if _said_host(record, other) == who), name)
 
     def given(item, h=None):
         if not table:

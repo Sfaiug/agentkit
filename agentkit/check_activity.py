@@ -13,7 +13,7 @@ import os
 from queue import SimpleQueue
 import time
 
-from . import activity, behind, gitcall, history, host, look, machines, record
+from . import activity, behind, gitcall, history, host, look, machines, record, terminal
 
 on_child = ContextVar("on_child", default=None)
 SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
@@ -193,20 +193,51 @@ def _running(directory, kind, matches):
 
 def _machine(place):
     if not place:
-        return history.machine_name()
+        return history.machine_name(), None
 
     def label():
-        shown = place    # A bad machine record cannot hide an admitted check.
         with _optional():
-            shown = machines.label(place)
-        # The local host and helpers removed mid-test may not appear in Machines.
-        taken = look.once(_machine, lambda: {history.machine_name().casefold()})
-        if shown.casefold() in taken:
-            shown = place if place.casefold() not in taken else f"{place} (remote)"
-        taken.add(shown.casefold())
-        return shown
+            return machines.helper_label(place)
+        return place, None    # A bad machine record cannot hide an admitted check.
 
     return look.once((_machine, place), label)
+
+
+class _Check(tuple):
+    """Keep the machine behind a reason until all checks on this bar are known."""
+
+    def __new__(cls, action, started, place):
+        shown, host = _machine(place)
+        prefix = f"{action} on "
+        check = super().__new__(cls, (prefix + shown, started))
+        check.machine = prefix, place or "", terminal.plain(shown).casefold(), host
+        return check
+
+
+def distinguish(tasks):
+    """Only different active hosts competing for the same visible name need addresses."""
+    busy = {}
+    for task in tasks:
+        if machine := getattr(task, "machine", None):
+            prefix, place, shown, host = machine
+            identity = (host, None if host else place)
+            busy.setdefault(shown, {}).setdefault(identity, []).append((task, prefix, place))
+    taken = set(busy)
+    for hosts in busy.values():
+        if len(hosts) < 2:
+            continue
+        for group in hosts.values():
+            place = min(place for _, _, place in group)
+            if not place:
+                continue
+            name = place
+            number = 1
+            while (key := terminal.plain(name).casefold()) in taken:
+                name = f"{place} (remote)" if number == 1 else f"{place} (remote {number})"
+                number += 1
+            taken.add(key)
+            for task, prefix, _ in group:
+                task.reason = prefix + name
 
 
 def _check(reports, kind, matches):
@@ -240,5 +271,5 @@ def _check(reports, kind, matches):
                 reason = "isolating a failure" if info.get("isolating") else "running tests"
                 if isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries):
                     reason = "retrying tests"
-                return (f"{reason} on {_machine(place)}", started), False
+                return _Check(reason, started, place), False
     return suspended, stale

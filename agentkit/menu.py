@@ -1699,7 +1699,9 @@ def task_projection(state, now=None, run_dir=None):
         if check is check_activity.SUSPENDED:
             return Task(2, "waiting", run, "tests suspended")
         if check:
-            return Task(2, "moving", run, *check, now)
+            task = Task(2, "moving", run, *check, now)
+            task.machine = check.machine
+            return task
 
     owed = behind.for_run(run, state) if run_dir is not None else None
     suite = owed and check_task(check_activity.running_behind(run_dir, state, owed))
@@ -1797,7 +1799,9 @@ def own_tasks(mine, now=None):
 
 
 def ordered_tasks(tasks):
-    return sorted(tasks, key=lambda task: (task[0], task[1] == "waiting"))
+    tasks = sorted(tasks, key=lambda task: (task[0], task[1] == "waiting"))
+    check_activity.distinguish(tasks)
+    return tasks
 
 
 def _paint(text, kind, tmux=False):

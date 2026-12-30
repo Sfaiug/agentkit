@@ -27,7 +27,7 @@ from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
 from test_capacity_reserve_before_slots import descriptors
 from agentkit import (activity, config, deliver, gate, gc, helper, host, land, menu, record, roundloop,
-                      run, suite_times, turns, watch, worker)
+                      run, statusbar, suite_times, turns, watch, worker)
 
 SUITE = "test -f base.txt && test ! -f broken.txt"
 ONCE = "test -f tip.txt && test -f work.txt"
@@ -867,7 +867,7 @@ class Lander(LanderFixture, unittest.TestCase):
 
         with (patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, 10, 1)),
               patch.object(activity, "current", return_value=[work, behind]),
-              patch.object(checks.machines, "label", wraps=checks.machines.label) as label):
+              patch.object(checks.machines, "helper_label", wraps=checks.machines.helper_label) as label):
             with checks.look.one_look():
                 self.assertEqual(draw().reason, "running tests on runner")
                 self.assertEqual(draw().since, 120)
@@ -897,25 +897,44 @@ class Lander(LanderFixture, unittest.TestCase):
 
     def test_active_helpers_stay_distinct_after_removal_and_beside_local_tests(self):
         east, west = "ak@runner.east.test", "ak@runner.west.test"
-        runs = [(d, record.read_state(d)) for d in (self.member("parser"), self.member("cli"))]
+        runs = [(d, record.read_state(d)) for d in map(self.member, ("parser", "cli", "api"))]
+        cfg = config.HOME / config.CONFIG_NAME
+        readings = config.STATE / "machines.json"
 
-        def reasons(*places):
+        def draw(*places):
             live = {}
             for pid, ((directory, state), place) in enumerate(zip(runs, places), 11):
                 live[directory] = [activity.Work("landing", 130, dict(
                     attempt=land.check_activity._attempt(state), children=[(pid, 10, place, 120)]))]
             with patch.object(activity, "current", side_effect=live.get):
-                return {task.reason for task in menu.own_tasks(runs, now=200)}
+                return menu.own_tasks(runs[:len(places)], now=200)
+
+        def reasons(*places):
+            return {task.reason for task in draw(*places)}
 
         with (patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, 10, 1)),
-              patch.object(host, "frozen_cgroup", return_value=False)):
+              patch.object(host, "frozen_cgroup", return_value=False),
+              patch("socket.gethostname", return_value="runner")):
             self.assertEqual(len(reasons(east, west)), 2)
-            (config.HOME / config.CONFIG_NAME).write_text(f'[machines."{west}"]\n')
+            listed = f'[machines."{west}"]\n'
+            cfg.write_text(listed)
             self.assertEqual(reasons(west, west), {"running tests on runner"})
-            with patch.object(gate.history, "machine_name", return_value="runner"):
-                self.assertEqual(reasons(west, None), {"running tests on runner", f"running tests on {west}"})
-                self.assertEqual(reasons(None, "runner"),
-                                 {"running tests on runner", "running tests on runner (remote)"})
+            self.assertEqual(reasons(west, None, None), {"running tests on runner", f"running tests on {west}"})
+            self.assertEqual(reasons(None, "runner"),
+                             {"running tests on runner", "running tests on runner (remote)"})
+            readings.write_text(json.dumps({a: {"said": {"name": "acme-mini"}} for a in (east, west)}))
+            self.assertEqual(reasons(east, west), {"running tests on runner"})
+            cfg.write_text(listed + '[machine_names]\nacme-mini = "Runner"\n')
+            for order in ((west, east), (east, west)):
+                self.assertEqual([task.reason for task in draw(*order)], ["running tests on Runner"] * 2)
+
+            readings.write_text(json.dumps({west: {"said": {"name": "acme-mini"}},
+                                            "runner": {"said": {"name": "acme-west"}}}))
+            for names, places in [('acme-mini = "runner (remote)"', (west, "runner", None)),
+                                  ('acme-mini = "Mac Mini"\nacme-west = "Mac  Mini"', (west, "runner"))]:
+                cfg.write_text(listed + '[machines.runner]\n[machine_names]\n' + names)
+                for order in (places, places[::-1]):
+                    self.assertEqual(len(list(statusbar._details(draw(*order)))), len(order))
 
     def test_suspended_pieces_leave_executing_siblings_visible(self):
         directory = self.member()
