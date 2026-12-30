@@ -234,7 +234,7 @@ def _snapshot(file, limit):
         file.seek(0)
 
 
-def _read(path):
+def _read(path, match=None):
     # Shared locks keep two readers of a stale file from mistaking one another for the writer.
     with config.open_regular(path, nofollow=True) as file:
         try:
@@ -263,6 +263,14 @@ def _read(path):
     if not (isinstance(work.kind, str) and work.kind.strip() and isinstance(work.identity, dict)
             and record.finite_number(work.started_at) and work.started_at >= 0):
         return
+    # Check writer liveness after closing the report so the last descriptor is free for /proc.
+    if match:
+        if mapping is not None and mapping[0] != int(match.group(1)):
+            return
+        if not writer_alive(match):
+            return
+    elif mapping is not None and not _pid_alive(mapping[0]):
+        return
     if not locked and (mapping is None or not _mapped(resolved, *mapping)):
         return
     return work
@@ -272,14 +280,17 @@ def report_folder(name):
     return name == ".activity" or bool(REPORT.fullmatch(name))    # older writers shared one folder
 
 
-def writer_alive(match):
-    """Without birth ticks keep any living PID. A probe can be an ak watch process,
-    so the run command cannot identify it."""
-    pid, ticks = map(int, match.groups())
+def _pid_alive(pid, ticks=0):
     if not host.alive(pid):
         return False
     proc = host.proc_stat(pid)
     return proc is None or (not proc.exited and (not ticks or proc.start == ticks))
+
+
+def writer_alive(match):
+    """Without birth ticks keep any living PID. A probe can be an ak watch process,
+    so the run command cannot identify it."""
+    return _pid_alive(*map(int, match.groups()))
 
 
 def clear_report(folder, *, parent=None):
@@ -299,8 +310,9 @@ def current(run_dir):
             folder = Path(run_dir) / name
             if folder.is_symlink():
                 continue
+            match = REPORT.fullmatch(name)
             for path in folder.glob("*.json"):
                 with suppress(OSError, ValueError, RecursionError, TypeError):
-                    if work := _read(path):
+                    if work := _read(path, match):
                         found.append(work)
     return found
