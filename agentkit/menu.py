@@ -1718,11 +1718,8 @@ def task_projection(state, now=None, run_dir=None):
     if transitions.landing_line(state):
         line = state["waiting_on"]
         if "fix" in line or "land" in line:
-            at, joined = state.get("verdict_at"), line.get("joined")
-            if not (record.finite_number(at) and record.finite_number(joined) and joined <= at):
-                at = None
             reason = "waiting for a fix" if "fix" in line else "waiting to merge"
-            return Task(2, "waiting", run, reason, at, now)
+            return Task(2, "waiting", run, reason, state.get("verdict_at"), now)
         if run_dir is not None and (check := check_task(check_activity.running(run_dir, state))):
             return check
         return held_task() or Task(2, "waiting", run, "waiting to land",

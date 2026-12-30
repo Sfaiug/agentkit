@@ -413,7 +413,7 @@ def _landing_ordinal(state, name, line):
     suffix = ("th" if 10 <= place % 100 <= 20 else
               {1: "st", 2: "nd", 3: "rd"}.get(place % 10, "th"))
     target = (run_record.text(state, "target") or run_record.text(state, "base") or "main").removeprefix("origin/")
-    return f"waiting · {place}{suffix} in line to land on {target}"
+    return f"{place}{suffix} in line to land on {target}"
 
 
 def _landing_activity(directory, state, now=None, run_id=None, *, need_ordinal=True):
@@ -434,17 +434,20 @@ def _landing_activity(directory, state, now=None, run_id=None, *, need_ordinal=T
         return "working", "" if note == "working" else note
     if activity == "spent":
         return "out of usage", " ".join(part for part in (reason or "out of usage", age) if part)
+    note = ""
     if activity == "waiting" and reason not in ("", "waiting", "waiting to land"):
-        return "waiting", " ".join(part for part in (reason, age) if part)
-    if not need_ordinal:
-        return "waiting", ""
+        note = " ".join(part for part in (reason, age) if part)
+    if not need_ordinal or (note and not landing.green_delivery(state["waiting_on"])):
+        return "waiting", note
     try:
         ordinal = terminal.plain(_landing_ordinal(state, name, line))
     except (run_record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
         ordinal = ""
-    return "waiting", ordinal or transitions.tick_admission(state, now=now)
+    if ordinal:
+        return "waiting", f"{note or 'waiting'} · {ordinal}"
+    return "waiting", note or transitions.tick_admission(state, now=now)
 
 
 def _projection(directory, state, now):

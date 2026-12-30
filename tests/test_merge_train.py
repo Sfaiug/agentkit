@@ -308,9 +308,10 @@ class MergeTrain(LanderFixture, unittest.TestCase):
     def test_verdict_wait_dates_from_the_decision_even_on_a_later_save(self):
         with patch("time.time", return_value=10000) as clock:
             directory = self.member("first", joined=10000)
-            for now, verdict, since in ((10100, {"land": "a" * 40}, 10100),
-                                        (10200, {"land": "a" * 40}, 10100),
-                                        (10300, {"fix": {"line": "required check failed"}}, 10300)):
+            # A clock correction can put both decisions before the recorded join.
+            for now, verdict, since in ((9990, {"land": "a" * 40}, 9990),
+                                        (9992, {"land": "a" * 40}, 9990),
+                                        (9995, {"fix": {"line": "required check failed"}}, 9995)):
                 clock.return_value = now
                 with record.record(directory) as state:
                     state["waiting_on"].update(verdict)
@@ -318,7 +319,7 @@ class MergeTrain(LanderFixture, unittest.TestCase):
                 saved = record.read_state(directory)
                 self.assertEqual(saved["verdict_at"], since)
                 self.assertEqual(menu.task_projection(saved).since, since)
-                for bad in (None, 42, True, [], now + 1):
+                for bad in (None, 0, -1, True, [], now + 1):
                     self.assertIsNone(menu.task_projection(dict(saved, verdict_at=bad)).age)
                 self.assertEqual(saved.get("line_since"), None if "fix" in verdict else 10000)
                 clock.return_value = since - 10
