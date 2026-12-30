@@ -409,6 +409,8 @@ class Live:
         self._primed_hub = False         # `last` is the server's, its stamp unknown (`watch`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
         self.kept = {}                   # each seat's row as its reads last decided it
+        self.stamped = {}                # snapshot of `kept`'s stamps under `reading`, for `_look`
+        self._looked = {}                # each gone seat's (stamp, clock) as `_look` last announced it
         self.said = []                   # warnings no notice has shown yet (`loop`)
         try:                             # its reads' slowest lately, the last menu's (`hand_on`)
             self.slowest = float(os.environ.pop(SLOWEST, 0))
@@ -475,18 +477,19 @@ class Live:
         started is the answer.
         """
         if not self.done.is_set() and self.passing.acquire(blocking=False):
-            self.looker = threading.Thread(target=self._look, args=(found, records), daemon=True)
+            self.looker = threading.Thread(target=self._look, args=(found, records, self.stamped),
+                                           daemon=True)
             self.looker.start()
             return True
         return False
 
-    def _look(self, found, records):
+    def _look(self, found, records, stamped=None):
         try:
             with look.one_look():      # a pass of its own, off the read's thread (`rows`)
                 held = _RUN_RECORDS    # the read's, as `records` are: a look reads no runs itself
                 if held is not None and held.root[:3] == (config.RUNS, config.STATE, os.getpid()):
                     held.reader.lend()
-                v5o_groups(self.cfg, found, records)
+                v5o_groups(self.cfg, found, records, looked=self._looked, stamped=stamped)
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             pass    # a seat that cannot be looked at keeps what its record says
         finally:
@@ -534,6 +537,7 @@ class Live:
             if self.leaves != leaves:
                 return
             self.read_from = found, records
+            self.stamped = {name: entry[0] for name, entry in self.kept.items()}
             self.meet(look)
             # begun before a warm read drawn since, it is not drawn over it but on a reloaded config
             if read_started >= self.fresh_at or cfg is not self._drawn_cfg:
@@ -2248,7 +2252,8 @@ FOLDS = Folds()
 
 
 @look.one_look()
-def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=None):
+def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=None,
+               looked=None, stamped=None):
     """The projects and their seats, in the order their numbers go (`orch.numbered`).
 
     A project is a checkout under ~/code, or agentkit's own at ~/agentkit -- one of
@@ -2281,6 +2286,29 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
     if not isinstance(records, list):
         records = list(records)
     index, mine, silent_map = FOLDS.of(records, at)
+    if looked is not None and look:
+        # Background look pass (`Live._look`): announce seats without computing discarded row layout,
+        # and reuse unchanged gone seats (which have no tmux pane) up to open_runs.CEILING.
+        clock, next_looked = time.monotonic(), {}
+        for number, session in enumerate(found, 1):
+            if session.get("closed"):
+                continue
+            name = session["name"]
+            gone = any(session.get(key) for key in orch.CLOSED) and not session.get("exited")
+            stamp = stamped.get(name) if gone and stamped else None
+            prev = looked.get(name) if gone else None
+            if (stamp is not None and prev is not None and prev[0] == stamp
+                    and clock - prev[1] < open_runs.CEILING):
+                next_looked[name] = prev
+                continue
+            seat_row_state(cfg, session, look=True, records=records,
+                           mine=mine.get(name, []), now=at, number=number,
+                           index=index, silent=silent_map)
+            if stamp is not None:
+                next_looked[name] = stamp, clock
+        looked.clear()
+        looked.update(next_looked)
+        return [], [], 0, silent_map
     jobs_cache = {}
     infos = []
     keeping = kept is not None and not look
@@ -2396,9 +2424,12 @@ def by_project(infos, stands, unfiled=UNFILED):
     twice and a run can never make one: {str(checkout) or None: {"name", "checkout", "seats"}},
     each project where its first seat is, the seats under none headed `unfiled`.  `stands` is
     what `orch.listed` answered for the read asking."""
-    groups = {}
+    groups, homes = {}, {}
     for info in infos:
-        checkout = orch.checkout_of(info["repo"], stands=stands)
+        repo = info["repo"]
+        if repo not in homes:
+            homes[repo] = orch.checkout_of(repo, stands=stands)
+        checkout = homes[repo]
         groups.setdefault(str(checkout) if checkout else None,
                           {"name": orch.project_name(checkout, unfiled), "seats": [],
                            "checkout": checkout})["seats"].append(info)

@@ -522,8 +522,13 @@ def _landing_ordinal(state, name, line):
         return ""
     if (view := look.once(("landing records", config.RUNS), _landing_view)) is None:
         return ""
-    with look.aside(), look.one_look(view):
-        ahead = [directory.name for directory, _ in landing.line(config.RUNS / line)]
+
+    def order():
+        with look.aside(), look.one_look(view):
+            return [directory.name for directory, _ in landing.line(config.RUNS / line)]
+
+    # A pass shares one frozen landing view, so a line's order is identical for every member in it.
+    ahead = look.once(("landing ordinal", config.RUNS, line), order)
     place = ahead.index(name) + 1 if name in ahead else len(ahead) + 1
     suffix = ("th" if 10 <= place % 100 <= 20 else
               {1: "st", 2: "nd", 3: "rd"}.get(place % 10, "th"))
