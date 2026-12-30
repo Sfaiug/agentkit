@@ -7,7 +7,6 @@ from collections import defaultdict, deque
 from contextlib import closing
 from itertools import groupby
 import json
-from operator import itemgetter
 import sqlite3
 import time
 
@@ -168,7 +167,46 @@ def _incoming(row, kind, estimate, grants, launches):
             return dict(score, fallback=estimate is None, delayed=not row["admitted"], grant_at=grant["at"])
 
 
-def _starter(item, by_key, row, lower, upper):
+_PENDING_KEYS = frozenset(("run_id", "boot", "pending", "grant_id", "grant_at",
+                           "queue_since", "kind", "estimate_mb", "fallback"))
+
+
+def _pending_spec(item, projection, row, run, boot):
+    if projection.keys() != _PENDING_KEYS or projection["pending"] is not True:
+        return None
+    slot, grant_at, at = item.get("slot_started_at"), projection["grant_at"], row["at"]
+    if not (record.finite_number(slot) and 0 < slot <= at
+            and record.finite_number(grant_at) and 0 < grant_at <= slot and grant_at < at):
+        return None
+    grant_id, queued = projection["grant_id"], projection["queue_since"]
+    if type(grant_id) is not int or grant_id <= 0:
+        return None
+    if queued is not None and _queue_start(queued, grant_at) is None:
+        return None
+    kind, fallback, estimate = projection["kind"], projection["fallback"], projection["estimate_mb"]
+    if kind not in ("startup", "growth") or type(fallback) is not bool:
+        return None
+    if not (record.finite_number(estimate)
+            and (estimate > 0 or estimate == 0 and kind == "growth" and not fallback)):
+        return None
+    key = (run, boot, slot) if kind == "startup" else (run, boot, slot, grant_id, queued)
+    return kind, key, estimate, fallback, grant_at
+
+
+def _pending(item, projection, row, run, boot, launches):
+    if not (spec := _pending_spec(item, projection, row, run, boot)):
+        return None
+    kind, key, estimate, fallback, grant_at = spec
+    launch = launches[kind].get(key)
+    # A worker already launched before this poll cannot prove a pending reservation.
+    if (not launch or launch["launched_ns"] < launch_memory._ns(row["at"], round_up=True)
+            or row["at"] > launch["finished_at"]):
+        return None
+    if score := _score(launch, estimate):
+        return dict(score, pending=True, fallback=fallback, grant_at=grant_at)
+
+
+def _starter(item, launches, by_key, row, lower, upper):
     if not isinstance(item, dict) or "projection" not in item:
         return None
     run, role = record.text(item, "run_id"), record.text(item, "role")
@@ -189,6 +227,8 @@ def _starter(item, by_key, row, lower, upper):
     boot = row["boot"]
     if not boot or boot != projection.get("boot"):
         return None
+    if "pending" in projection:
+        return _pending(item, projection, row, run, boot, launches)
     stamp, observed = projection.get("launched_ns"), projection.get("observed_ns")
     if type(stamp) is not int or type(observed) is not int or not lower < stamp <= upper:
         return None
@@ -276,28 +316,39 @@ def pending(db, state, until):
                     queue_since=queued, kind=kind, estimate_mb=price, fallback=estimate is None)
 
 
-def _starters(row, items, by_key, window):
+def _pending_slots(rows, details):
+    # A pending poll can arrive after evaluate(since) even when its grant predates since.
+    for row, (_, _, items) in zip(rows, details):
+        boot = row["boot"]
+        if not (boot and items):
+            continue
+        for item in items:
+            if (isinstance(item, dict) and isinstance(proj := item.get("projection"), dict)
+                    and "pending" in proj
+                    and (run := record.text(item, "run_id")) and run == proj.get("run_id")
+                    and boot == proj.get("boot")
+                    and _pending_spec(item, proj, row, run, boot)):
+                yield item["slot_started_at"]
+
+
+def _starters(row, items, launches, by_key, window):
     if items is not None:
         at = row["at"]
         lower, upper = launch_memory._ns(at - window), launch_memory._ns(at)
-        return [_starter(item, by_key, row, lower, upper) for item in items]
+        return [_starter(item, launches, by_key, row, lower, upper) for item in items]
 
 
-def _compare(rows, launches, by_key, window):
+def _compare(rows, details, launches, by_key, window):
     grants = {}
     samples = defaultdict(lambda: (deque(), deque()))
     # Work backwards. Polls at the same instant are never evidence for one another.
-    for at, group in groupby(reversed(rows), itemgetter("at")):
+    for at, group in groupby(zip(reversed(rows), reversed(details)), lambda pair: pair[0]["at"]):
         polls = list(group)
-        kinds = []
-        for row in polls:
-            row["boot"] = _boot(row)
-            kind, estimate, items = _detail(row)
-            kinds.append(kind)
+        for row, (kind, estimate, items) in polls:
             row["startup"] = row["growth"] = None
             if kind:
                 row[kind] = _incoming(row, kind, estimate, grants, launches[kind])
-            row["starters"] = _starters(row, items, by_key, window)
+            row["starters"] = _starters(row, items, launches, by_key, window)
             times, lows = samples[row["boot"]]
             while times and times[0] > at + window:
                 times.popleft()
@@ -306,7 +357,7 @@ def _compare(rows, launches, by_key, window):
             row["sample_count"] = len(times)
             row["min_headroom_mb"] = lows[0][1] if lows else None
 
-        for row, kind in zip(polls, kinds):
+        for row, (kind, _, _) in polls:
             if row["admitted"] == 1 and (key := _episode(row)):
                 grants[key] = None if key in grants or kind is None else (kind, row)
             boot = row["boot"]
@@ -346,11 +397,16 @@ def evaluate(since):
             rows = [dict(row) for row in polls]
             if not rows:
                 return []
-            first_by_slot, by_key = launch_memory.completed(db, since - gate.STARTING)
-            retries = launch_memory.completed_retries(db, since, by_key)
+            details = []
+            for row in rows:
+                row["boot"] = _boot(row)
+                details.append(_detail(row))
+            slots = list(_pending_slots(rows, details))
+            first_by_slot, by_key = launch_memory.completed(db, min([since - gate.STARTING, *slots]))
+            retries = launch_memory.completed_retries(db, min([since, *slots]), by_key)
     except (OSError, sqlite3.Error):
         return []
-    _compare(rows, {"startup": first_by_slot, "growth": retries}, by_key, gate.STARTING)
+    _compare(rows, details, {"startup": first_by_slot, "growth": retries}, by_key, gate.STARTING)
     for row in rows:
         del row["rowid"]
     return rows

@@ -993,6 +993,184 @@ class CapacityProjectGrowth(Sandbox):
 
         return directory, held, advance, launch, backoff
 
+    def test_pending_grant_matches_its_worker(self):
+        self.seed_launch_history(500, 900, 20)
+        owner = dict(pid=os.getpid(), process_identity=BIRTH)
+        roomy = self.unit_readings(4096)
+
+        def advance(delay):
+            history.time.time.return_value += delay
+
+        for ctx in (patch.object(host, "boot_id", return_value=BIRTH["boot"]),
+                    patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, BIRTH["ticks"], 0)),
+                    patch.object(record, "process_owner", return_value=owner),
+                    patch.object(gate, "SLOT_POLL", 30), patch.object(gate, "time", Clock(advance)),
+                    patch.object(turns, "time", Clock(advance))):
+            self.enterContext(ctx)
+        touch = Path.touch
+
+        def stamp_at(ns):
+            def touch_ns(path):
+                touch(path)
+                os.utime(path, ns=(ns, ns))
+            return touch_ns
+
+        def start_pending(name, repo, *, extra=None, wait=0.25):
+            directory = config.RUNS / name
+            directory.mkdir()
+            (directory / "log.txt").touch()
+            scope, held = self.local_unit(name)
+            grant_at = history.time.time()
+            history.start_run(name, started_at=grant_at)
+            ok, state = self.probe(repo, roomy, extra=dict(
+                owner, run_id=name, scope=scope, queued_at=grant_at - 1, **(extra or {})))
+            self.assertTrue(ok)
+            state.pop("trial_repo", None)
+            record.save_state(directory, state)
+            grant = self.rows()[-1]
+            advance(wait)
+            self.assertTrue(self.probe(SMALL_REPO, roomy, extra=dict(owner, run_id="waiter"))[0])
+            return directory, state, held, grant, self.rows()[-1]
+
+        def run_worker(directory, state, held, role, baseline, peak, launch_ns):
+            record.save_state(directory, dict(state, step=role, step_at=state["slot_started_at"]))
+            held.return_value = baseline
+            with patch.object(Path, "touch", stamp_at(launch_ns)):
+                launch_memory.launch(directory, role)
+            held.return_value = peak
+            self.assertEqual(history.sample_rss(state["run_id"]), peak)
+            return launch_memory.snapshot()
+
+        # 1) Learned 900 MiB startup still preparing checkout (> STARTING before poll) -> 880 MiB, 0 shortfall.
+        prep_dir, prep_state, prep_held, prep_grant, prep_poll = start_pending(
+            "prep", None, extra=dict(review_pr="acme/fixture#1", trial_repo=SMALL_REPO),
+            wait=gate.STARTING + 10)
+        self.assertIsNone(json.loads(prep_poll["starters"])[0]["role"])
+        self.assertEqual(memory_comparison.evaluate(NOW)[-1]["starters"], [None])
+        advance(1)
+        prep_launch = run_worker(
+            prep_dir, prep_state, prep_held, "executor", 100, 880, int(history.time.time() * 10**9))
+        self.assertEqual(memory_comparison.evaluate(NOW)[-1]["starters"], [None])
+        advance(1)
+        history.finish_run("prep", final_state="pass")
+        self.drop_holders("prep")
+
+        # 2) Fallback 500 MiB startup -> 880 MiB at the exact poll instant -> 380 MiB miss, fallback=True.
+        fb_dir, fb_state, fb_held, fb_grant, fb_poll = start_pending("fb", OTHER_REPO)
+        fb_launch = run_worker(
+            fb_dir, fb_state, fb_held, "executor", 100, 880, launch_memory._ns(fb_poll["at"], round_up=True))
+        history.finish_run("fb", final_state="pass")
+        self.drop_holders("fb")
+
+        # 3) A worker launched 1 ns before the pending poll cannot prove a pending start.
+        advance(1)
+        early_dir, early_state, early_held, _, early_poll = start_pending("early", SMALL_REPO)
+        run_worker(early_dir, early_state, early_held, "executor", 100, 880,
+                   launch_memory._ns(early_poll["at"], round_up=True) - 1)
+        history.finish_run("early", final_state="pass")
+        self.drop_holders("early")
+
+        # 4) Continuing retries (learned 15, zero 0, fallback 500) match their own worker's increase,
+        # not the 880 MiB startup peak or a subsequent worker in the same slot.
+        advance(1)
+        caller_dir, caller_held, _, retry_launch, backoff = self.retry_caller()
+        retry_launch(100, 880)
+        retry_cases = []
+        for growth, expected, is_fallback in ((15, 15, False), (0, 0, False), (None, 500, True)):
+            with patch.object(memory_forecast, "forecast", return_value=(900, growth)):
+                backoff(roomy)
+            grant = self.rows()[-1]
+            advance(0.125)
+            self.assertFalse(self.probe(
+                SMALL_REPO, self.unit_readings(400), extra=dict(owner, run_id="peer"))[0])
+            poll = self.rows()[-1]
+            advance(0.25)
+            obs = retry_launch(135, 155)
+            retry_launch(160, 400)    # second worker in the same slot must not replace the grant's worker
+            retry_cases.append((grant, poll, obs, expected, is_fallback))
+        advance(1)
+        history.finish_run("caller", final_state="pass")
+
+        # Single read transaction regardless of how many pending polls are evaluated.
+        real_connect, queries = history._connect, []
+
+        def trace_connect(*args, **kw):
+            db = real_connect(*args, **kw)
+            db.set_trace_callback(queries.append)
+            return db
+
+        with patch.object(history, "_connect", side_effect=trace_connect):
+            all_rows = memory_comparison.evaluate(NOW)
+        self.assertEqual(len(queries), 4)
+        by_at = {row["at"]: row for row in all_rows}
+
+        prep_score = dict(
+            run_id="prep", boot="acme", role="executor", launched_ns=prep_launch.stamp[1],
+            observed_ns=prep_launch.observed_ns, kind="startup", estimate_mb=900, observed_mb=880,
+            shortfall_mb=0, pending=True, fallback=False, grant_at=prep_grant["at"])
+        fb_score = dict(
+            run_id="fb", boot="acme", role="executor", launched_ns=fb_launch.stamp[1],
+            observed_ns=fb_launch.observed_ns, kind="startup", estimate_mb=500, observed_mb=880,
+            shortfall_mb=380, pending=True, fallback=True, grant_at=fb_grant["at"])
+        self.assertEqual(by_at[prep_poll["at"]]["starters"], [prep_score])
+        self.assertEqual(by_at[fb_poll["at"]]["starters"], [fb_score])
+        self.assertEqual(by_at[early_poll["at"]]["starters"], [None])
+        # evaluate(since) starting after the grant still matches the pending startup and retry polls.
+        self.assertEqual(memory_comparison.evaluate(prep_poll["at"])[0]["starters"], [prep_score])
+        self.assertEqual(memory_comparison.evaluate(fb_poll["at"])[0]["starters"], [fb_score])
+
+        for grant, poll, obs, expected, is_fallback in retry_cases:
+            score = dict(
+                run_id="caller", boot="acme", role="reviewer", launched_ns=obs.stamp[1],
+                observed_ns=obs.observed_ns, kind="growth", estimate_mb=expected, observed_mb=20,
+                shortfall_mb=max(0, 20 - expected), pending=True, fallback=is_fallback,
+                grant_at=grant["at"])
+            self.assertEqual(by_at[poll["at"]]["starters"], [score])
+            self.assertEqual(memory_comparison.evaluate(poll["at"])[0]["starters"], [score])
+
+        # Ambiguity, wrong boot/slot, broken retry links and inconsistent saved evidence score None.
+        self.add_launch("prep", "executor", 1, int((prep_grant["slot_started_at"] + 1) * 10**9),
+                        prep_grant["slot_started_at"], 700, 99)
+        self.assertEqual(memory_comparison.evaluate(prep_poll["at"])[0]["starters"], [None])
+        self._sql("DELETE FROM launch_memory WHERE run_id='prep' AND observed_ns=99")
+
+        retry_grant, retry_poll, retry_obs, _, _ = retry_cases[0]
+        self._sql("INSERT INTO retry_launches SELECT run_id, boot, slot_started_at, launched_ns, ?, "
+                  "grant_id, queue_since FROM retry_launches WHERE grant_id=?",
+                  (retry_obs.observed_ns + 1, retry_grant["rowid"]))
+        self.assertEqual(memory_comparison.evaluate(retry_poll["at"])[0]["starters"], [None])
+        self._sql("DELETE FROM retry_launches WHERE grant_id=? AND observed_ns=?",
+                  (retry_grant["rowid"], retry_obs.observed_ns + 1))
+
+        item = json.loads(retry_poll["starters"])[0]
+        proj = item["projection"]
+        bad = [
+            dict(item, slot_started_at=item["slot_started_at"] + 0.01),
+            dict(item, slot_started_at=retry_poll["at"] + 1),
+            dict(item, run_id="other"),
+            dict(item, projection=dict(proj, boot="other")),
+            dict(item, projection=dict(proj, pending=False)),
+            dict(item, projection=dict(proj, extra=1)),
+            dict(item, projection=dict(proj, grant_id=0)),
+            dict(item, projection=dict(proj, grant_id=True)),
+            dict(item, projection=dict(proj, grant_id=retry_grant["rowid"] + 999)),
+            dict(item, projection=dict(proj, grant_at=retry_poll["at"])),
+            dict(item, projection=dict(proj, queue_since=retry_grant["at"] + 1)),
+            dict(item, projection=dict(proj, queue_since=None)),
+            dict(item, projection=dict(proj, fallback=1)),
+            dict(item, projection=dict(proj, kind="startup")),
+            dict(item, projection=dict(proj, kind="startup", estimate_mb=0)),
+            dict(item, projection=dict(proj, fallback=True, estimate_mb=0)),
+        ]
+        self._sql("UPDATE memory_comparisons SET starters=? WHERE rowid=?",
+                  (json.dumps(bad + [item]), retry_poll["rowid"]))
+        self.assertEqual(
+            memory_comparison.evaluate(retry_poll["at"])[0]["starters"],
+            [None] * len(bad) + [dict(
+                run_id="caller", boot="acme", role="reviewer", launched_ns=retry_obs.stamp[1],
+                observed_ns=retry_obs.observed_ns, kind="growth", estimate_mb=15, observed_mb=20,
+                shortfall_mb=5, pending=True, fallback=False, grant_at=retry_grant["at"])])
+
     def test_pending_retry_keeps_growth_despite_a_previous_high(self):
         self.seed_launch_history()
         _, _, advance, launch, backoff = self.retry_caller()
