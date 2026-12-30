@@ -1126,9 +1126,9 @@ def _observe_admin(admin, admin_fd):
         return None
 
 
-def _points_to(admin, tree):
+def _points_to(admin, tree, raw=None):
     # Resolve the back-pointer's parent on both sides of checkout removal.
-    back = retention.read_bytes(admin / "gitdir").rstrip(b"\r\n")
+    back = (retention.read_bytes(admin / "gitdir") if raw is None else raw).rstrip(b"\r\n")
     if not back.endswith(b"/.git") or b"\0" in back:
         raise ValueError(f"invalid backlink in {admin}")
     checkout = (admin / os.fsdecode(back)).parent
@@ -1177,7 +1177,36 @@ def _retire_worktree_registration(tree, target, verify=None):
             and _remove_observed(admin, entries))
 
 
-def _run_registration(common, tree, ref):
+def _unfinished_detached_sibling(admin, tree, raw_head):
+    # An interrupted `git worktree add` can leave a detached entry with a zero-byte
+    # gitdir and no index; only a different admin directory with no operation state
+    # can be unrelated here, since Git skips empty-gitdir entries on branch deletion.
+    target = tree.name
+    if (not target or not retention.safe(admin)
+            or re.fullmatch(rf"{re.escape(target)}[0-9]*", admin.name) is not None
+            or re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?\r?\n?", raw_head) is None):
+        return False
+    allowed_files = {"HEAD", "gitdir", "commondir", "locked", "index.lock"}
+    with retention.reading(admin, directory=True) as fd:
+        names = set(os.listdir(fd))
+    if not names <= (allowed_files | {"logs", "refs"}):
+        return False
+    files = [admin / name for name in names & (allowed_files - {"HEAD", "gitdir"})]
+    if "refs" in names:
+        with retention.reading(admin / "refs", directory=True) as fd:
+            if os.listdir(fd):
+                return False
+    if "logs" in names:
+        with retention.reading(admin / "logs", directory=True) as fd:
+            log_names = set(os.listdir(fd))
+        if not log_names <= {"HEAD"}:
+            return False
+        if "HEAD" in log_names:
+            files.append(admin / "logs" / "HEAD")
+    return all(retention.safe(path) and stat.S_ISREG(path.lstat().st_mode) for path in files)
+
+
+def _run_registration(common, tree, ref, skipped=None):
     # Git's listing skips unreadable entries. A second backlink, or a branch
     # registered at another path, makes the missing checkout ambiguous.
     folder = common / "worktrees"
@@ -1187,7 +1216,17 @@ def _run_registration(common, tree, ref):
     with retention.reading(folder, directory=True) as fd:
         for name in os.listdir(fd):
             admin = folder / name
-            matches = _points_to(admin, tree)
+            raw_gitdir = retention.read_bytes(admin / "gitdir")
+            if raw_gitdir == b"":
+                raw_head = retention.read_bytes(admin / "HEAD")
+                if _unfinished_detached_sibling(admin, tree, raw_head):
+                    if skipped is not None:
+                        skipped[admin] = (retention.fingerprint(admin),
+                                          retention.fingerprint(admin / "gitdir"),
+                                          retention.fingerprint(admin / "HEAD"))
+                    continue
+                raise ValueError(f"invalid backlink in {admin}")
+            matches = _points_to(admin, tree, raw_gitdir)
             head = retention.read_bytes(admin / "HEAD").rstrip(b"\r\n")
             if matches != (head == os.fsencode(f"ref: {ref}")) or (matches and found is not None):
                 raise ValueError(f"conflicting registration in {admin}")
@@ -1206,14 +1245,17 @@ def retire_missing_checkout(repo, tree, branch):
         raise ValueError(f"unsafe repository at {repo}")
     ref = f"refs/heads/{branch}"
     tip = retention.git_ref(common, ref)
+    skipped = {}
+    admin = _run_registration(common, tree, ref, skipped)
 
     def verify(*, expected=None, commit=tip):
+        current_skipped = {}
         if (commit != tip or gitcall._registration(repo) != registration
-                or _run_registration(common, tree, ref) != expected
+                or _run_registration(common, tree, ref, current_skipped) != expected
+                or current_skipped != skipped
                 or retention.git_ref(common, ref) != tip or _present_state(tree) is not False):
             raise ValueError("repository, branch or checkout changed")
 
-    admin = _run_registration(common, tree, ref)
     if admin is not None:
         with ExitStack() as held:
             target = _pin_registration(admin, held)
