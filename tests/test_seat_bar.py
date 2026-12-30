@@ -217,6 +217,39 @@ class SeatBar(Sandbox):
             for read in reads:
                 read.assert_not_called()
 
+    def test_pause_exempt_workers_use_the_saved_position_without_ranking_peers(self):
+        self.seat("fix-api")
+        config.set_seat_paused("fix-api", True)
+        base = dict(state="queued", run_id="acme", launched_session="fix-api", slot_waiting=True)
+        exempt = (dict(first=True), dict(waiting_on={"fix": {}}), dict(waiting_on={"land": {}}),
+                  dict(slot_started_at=NOW - DAY))
+        slot = "waiting for a slot"
+        disk = "waiting for disk · 2 G free, needs 5 G"
+
+        def check(state, note, reason=slot, since=None):
+            with patch.object(gate, "_read_queue", wraps=gate._read_queue) as read:
+                self.assertEqual(gate.slot_note(state), note)
+                self.assertSlot(state, reason, note + (" · <1m" if since else ""), since)
+                self.assertEqual(read.call_count, 3)  # once each for the note, bar and status
+
+        with self.no_census(), patch.object(gate, "_slot_sessions") as sessions:
+            for queue, note in ((["peer"], slot), (["peer", "acme"], gate.slot_line(1)),
+                                (["acme"], gate.slot_line(0))):
+                gate._save_queue(0, queue, poller=queue[0], turns={})
+                for extra in exempt:
+                    with self.subTest(queue=queue, extra=extra):
+                        state = dict(base, **extra)
+                        check(state, note)
+                        check(dict(state, slot_wait_kind="paused", slot_wait_reason=gate.slot_line(None)), note)
+                        if queue[0] == "acme":
+                            held = dict(state, slot_wait_kind="disk", slot_wait_reason=disk,
+                                        slot_wait_since=NOW, slot_wait_at=NOW)
+                            check(held, disk, "waiting for disk", NOW)
+            priority = (False, True, True, "fix-api", "")
+            gate._save_queue(0, ["peer", "acme"], turns={priority: (0, ["acme"])})
+            check(base, gate.slot_line(1))
+            sessions.assert_not_called()
+
     def test_only_a_retry_at_the_front_shows_its_resource_wait(self):
         seat = self.seat("fix-api")
         config.set_seat_paused("fix-api", True)
@@ -335,10 +368,9 @@ class SeatBar(Sandbox):
             self.assertTask(missing, (1, "waiting"), "waiting for a slot")
             bar = statusbar.whys({"tasks": menu.own_tasks([("acme", state)], NOW)})[0]
             self.assertTrue(re.sub(r"#\[[^\]]*\]", "", bar).endswith("waiting for a slot"))
-            # Only a first-slot queued task with a readable playing seat clears the pause.
+            self.assertTask(dict(state, slot_started_at=NOW - 500), (1, "waiting"), "waiting for a slot")
             for unchanged in (dict(state, launched_session=None),
                               dict(state, launched_session="no-such-seat"),
-                              dict(state, slot_started_at=NOW - 500),
                               dict(state, slot_waiting=False)):
                 self.assertTask(unchanged, (1, "waiting"), "paused")
             setup = dict(state, slot_wait_kind="setup")
@@ -423,8 +455,10 @@ class SeatBar(Sandbox):
                         state="queued", run_id="old", slot_waiting=True,
                         queued_at=NOW - 800, started_at=NOW - 800,
                         repo=self.repo, launched_session=owner))
-                    with patch.object(gitcall, "git", return_value="https://github.com/acme/widget.git"):
+                    with patch.object(gitcall, "git", return_value="https://github.com/acme/widget.git"), \
+                            patch.object(gate, "_read_queue", wraps=gate._read_queue) as read:
                         self.assertEqual(gate.slot_note(task), expected)
+                        read.assert_called_once()
                     with patch.object(gitcall, "git", side_effect=gitcall.Stopped("git timed out")):
                         with self.assertRaises(gitcall.Stopped):
                             update.first_place(task)
