@@ -11441,25 +11441,23 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
     return probes[probe][0]
 
 
+def _update_merge_history(run_dir, st, log, **fields):
+    # Legacy records lack an id. A conflicting id could mean the whole file was moved.
+    if st.get("run_id") in (None, "", run_dir.name):
+        history.update_run(run_dir.name, log=log, **fields)
+
+
 def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes, records=None):
     """Keep the merge commit `sha` on the run and its history row, for the next tick and the
     scoreboard; then follow the merge's declaration in its original checkout. A project with
     `deployed:` stays under observation after its first healthy pass, for a possible revert."""
-    from . import history
-
-    def _touch_history():
-        # A write to another run's history key invalidates any earlier settled snapshot for it.
-        if cached := probes.get("proven"):
-            cached.pop(history.run_key(st.get("run_id") or run_dir.name), None)
-
     if not dry_run:
         if st.get("merge_sha") != sha:
             with run_record.record(run_dir) as current:
                 current["merge_sha"] = sha
             st["merge_sha"] = sha
         # every tick: history swallows a write that failed, and the next tick repeats it
-        _touch_history()
-        history.update_run(st.get("run_id") or run_dir.name, merge_sha=sha, log=log)
+        _update_merge_history(run_dir, st, log, merge_sha=sha)
     inside = after_merge_window(st, now)
     if ((not st.get("live_at") or st.get("deployed"))
             and ("health" not in st or "deployed" not in st)
@@ -11527,7 +11525,6 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 st.update(current)
                 if st.get("live_at") and st.get("health") == (
                         {"command": command} if st.get("deployed") else None):
-                    _touch_history()
                     return live_passed(run_dir, st, now, log, records)  # what a pass leaves
                 health = st.get("health") or {}
                 if health.get("command") != command or ("output" in health) != observed:
@@ -11549,13 +11546,12 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
         if not st.get("live_notified"):
             log(f"would tell its launching seat: {handback.live_sentence(st, run_dir)}")
         return "passed", None, None
-    _touch_history()
     return live_passed(run_dir, st, now, log, records)
 
 
 def live_passed(run_dir, st, now, log, records=None):
     """The tick and the detached follower deliver a pass under the same delivery lock."""
-    history.update_run(st.get("run_id") or run_dir.name, live_at=st["live_at"], log=log)
+    _update_merge_history(run_dir, st, log, live_at=st["live_at"])
     # A prompt may have carried the notice since this tick read the run. The deciding,
     # typing and mark share its delivery lock, so either path tells it once.
     with handback.delivery_lock(run_dir):
@@ -11961,7 +11957,7 @@ def after_merge_checks(state, dry_run, log, now=None):
 
     directories = run_record.run_dirs()
     grouped = {}
-    notified, claimed, expired, expired_claimed = set(), set(), {}, set()
+    notified, expired, expired_claimed = set(), {}, set()
     probes = {"clock": (started, now)}  # retain an injected tick time while its probes advance
     # Every run's, one read for every merged run's question about its seat (`handback.rides`):
     # one read each was 5167 files read 200 times a tick (30 Oct 2026).
@@ -12000,10 +11996,7 @@ def after_merge_checks(state, dry_run, log, now=None):
         key = parsed[3]
         grouped.setdefault(key, []).append(
             (finished, run_dir.name, run_dir, st, pr_url))
-        if run_id != run_dir.name:
-            if claim and claim != run_dir.name:
-                claimed.add(claim)
-        elif not dry_run and st.get("live_notified"):
+        if run_id == run_dir.name and not dry_run and st.get("live_notified"):
             live_at = st.get("live_at")
             if inside:
                 if (not st.get("deployed") and "health" not in st
@@ -12016,11 +12009,9 @@ def after_merge_checks(state, dry_run, log, now=None):
                        or run_record.finite_number(st["started_at"]) and st["started_at"] <= finished)
                   and live_at and run_record.finite_number(live_at) and finished <= live_at <= now):
                 expired[run_dir.name] = (st.get("repo"), finished, st.get("merge_sha"), live_at)
-    # A pass with nothing left to monitor may still owe history a lost or skewed write, or share
-    # an id with another record in this tick. One exact snapshot spares unambiguous settled runs
-    # two history writes and a delivery lock each tick.
-    proven, _ = history.run_evidence(notified - claimed, now=now, exact_live=True)
-    probes["proven"] = proven
+    # A pass with nothing left to monitor may still owe history a lost or skewed write.
+    # One exact snapshot spares settled runs two history writes and a delivery lock each tick.
+    proven, _ = history.run_evidence(notified, now=now, exact_live=True)
     if expired:
         candidates = ({name: receipt for name, receipt in expired.items() if name not in expired_claimed}
                       if expired_claimed else expired)
