@@ -205,6 +205,22 @@ class AdmissionRecords(Sandbox):
         refusal = run.capture_launch(launch, {"--review-pr": SPELLED.strip()})[1]
         self.assertTrue(refusal.startswith(f"run {ended[0]} on "), refusal)
 
+    def test_damaged_process_identity_does_not_block_or_crash_admission(self):
+        for bad in ("unavailable", 123, True, ["a"]):
+            with self.subTest(process_identity=bad):
+                self.put(HOLDS, state="running", launched_session="fix-api", run_depth=0,
+                         pid=os.getpid(), process_identity=bad,
+                         gate_turn={"pid": os.getpid(), "since": 1})
+                saved = (config.RUNS / HOLDS / "run.json").read_bytes()
+                with self.assertRaises(record.UnreadableIdentity):
+                    record.process_active(state(HOLDS))
+                self.assertIsNone(gate.slot_place(state(HOLDS)))
+                (counts, holders, _, before, frozen, _), admits = self.same()
+                self.assertEqual((counts, holders, before, frozen), ((0, 0, []), [], False, 0))
+                self.assertEqual([admitted for admitted, _ in admits], [True, True, False, False])
+                self.assertTrue(all(admitted or reason for admitted, reason in admits))
+                self.assertEqual((config.RUNS / HOLDS / "run.json").read_bytes(), saved)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -321,12 +321,21 @@ def host_status_line():
         f"\nseats holding {cores.FLOOR:g} of a core or more: {held}" if held else "")
 
 
+def _verified_active(state):
+    """Whether `state`'s recorded process is verified live; damaged fingerprints count as none,
+    so one damaged record neither crashes admission nor probes an unverified PID."""
+    try:
+        return run_record.process_active(state)
+    except run_record.UnreadableIdentity:
+        return False
+
+
 def slot_place(state):
     """`holding` for a top-level run holding its slot, `waiting` for one waiting for it, a dead
     waiter included, which the tick resumes; else None."""
     if state.get("run_depth", 0):
         return None
-    if state.get("state") == "running" and run_record.process_active(state):
+    if state.get("state") == "running" and _verified_active(state):
         return "holding"
     if state.get("state") == "queued" and state.get("slot_waiting"):
         return "waiting"
@@ -1821,7 +1830,7 @@ def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, hold
         turn = other.get("gate_turn")
         if not isinstance(turn, dict) or turn.get("pid") != other.get("pid"):
             continue
-        if not run_record.process_active(other):
+        if not _verified_active(other):
             continue
         landing = bool(turn.get("landing"))
         if landing and directory.name in filed:
