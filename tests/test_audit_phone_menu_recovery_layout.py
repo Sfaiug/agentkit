@@ -989,6 +989,44 @@ class Phone(Sandbox):
             menu.v5o_groups(self.cfg, closed_rows, records=[], look=True)
         self.assertLessEqual(calls.count("list-sessions"), 1, calls)
 
+    def test_stale_row_in_c_locale_and_after_reopening_on_another_harness(self):
+        # Under LC_ALL=C, tmux must keep tab delimiters intact so open_seat sees the live seat.
+        self.seat("c-seat")
+        with patch.dict(os.environ, {"LANG": "C", "LC_ALL": "C"}):
+            row = next(s for s in orch.listing(reconcile=False) if s["name"] == "c-seat")
+            result = menu.seat_row_state(self.cfg, row, look=True, records=[], number=3)
+        self.assertEqual((result["reason"], watch.seat_read("c-seat").get("reason")), (ASKED, ASKED))
+        bar = run_tmux(self.env, "show-options", "-t", "=c-seat:")
+        bar.check_returncode()
+        self.assertNotIn("session closed", bar.stdout)
+
+        # A lost seat reopened on another harness during a pass reads its fresh record, not the
+        # pass's cached session file.
+        name = "switched"
+        config.save_session(self.cfg, name, "astra", ["opus"],
+                            {"cwd": str(self.home), "created": time.time()})
+        with look.one_look():
+            old = next(s for s in orch.listing(reconcile=False) if s["name"] == name)
+            self.assertEqual(watch.seat_model(self.cfg, name)[0], "codex")
+            look.once("listed, for the bars", statusbar.sessions)
+            with look.aside():
+                config.update_session(name, orchestrator="opus", workers=["astra"])
+                orch.start(name, self.home,
+                           ["sh", "-c", 'cat "$1"; exec sleep 600', "sh",
+                            str(REPO / "tests/fixtures/claude-question-pane.txt")])
+                current = orch.find(name)
+                deadline = time.monotonic() + HANG
+                while "Esc to cancel" not in watch.pane_text(current):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.02)
+                expected = menu.seat_row_state(self.cfg, current, look=True, records=[], number=1)
+            actual = menu.seat_row_state(self.cfg, old, look=True, records=[], number=1)
+        self.assertEqual((actual["word"], actual["reason"]),
+                         (expected["word"], expected["reason"]))
+        self.assertEqual((watch.seat_read(name)["word"], watch.seat_read(name)["reason"]),
+                         (expected["word"], expected["reason"]))
+        self.assertNotIn("idle", run_tmux(self.env, "show-options", "-t", f"={name}:").stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

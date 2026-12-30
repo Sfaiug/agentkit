@@ -3969,13 +3969,10 @@ def _open_record_seat(session):
     return {**live_row, **({"repo": session["repo"]} if "repo" in session else {})}
 
 
-def _publish_bar(session, answer, records, mine, changed, refreshed):
-    # A record-only row that turned out to be live can arrive inside a look whose earlier
-    # statusbar listing missed it; publish outside that stale pass cache.
-    with (look.aside() if refreshed else nullcontext()):
-        statusbar.redress(session, answer, records=records, mine=mine)
-        if changed:
-            statusbar.retell(session, news=answer["word"] == "needs you")
+def _outside_stale_look():
+    # A record-only row that turned out to be live can arrive inside a look whose cached
+    # session file, harness or statusbar listing predates the reopened seat.
+    return look.aside()
 
 
 def announce_state(session, cfg=None, look=False, **facts):
@@ -4003,10 +4000,11 @@ def announce_state(session, cfg=None, look=False, **facts):
     looked = facts.pop("looked", False)
     dismissed = facts.pop("dismissed", None)
     held = facts.pop("held", False)
-    with announcing(name):
-        refreshed = (live_row := _open_record_seat(session)) is not None
-        if refreshed:
+    with ExitStack() as stack:
+        stack.enter_context(announcing(name))
+        if (live_row := _open_record_seat(session)) is not None:
             session = live_row
+            stack.enter_context(_outside_stale_look())
         if read:
             with suppress(config.Error, OSError, ValueError):
                 facts["records"] = read()
@@ -4035,8 +4033,9 @@ def announce_state(session, cfg=None, look=False, **facts):
                 and not session.get("legacy") and not any(session.get(key) for key in orch.CLOSED)
                 and (ids := _lone_queue(facts["live"]))):
             notify.observe_displayed(name, ids)
-        _publish_bar(session, answer, facts.get("records"), facts.get("mine"),
-                     previous.get("word") != answer["word"], refreshed)
+        statusbar.redress(session, answer, records=facts.get("records"), mine=facts.get("mine"))
+        if previous.get("word") != answer["word"]:
+            statusbar.retell(session, news=answer["word"] == "needs you")
     return answer
 
 

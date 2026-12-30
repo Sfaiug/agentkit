@@ -1749,7 +1749,7 @@ def open_seat(name):
     socket = socket_name()
     rc, out = tmux_out("list-panes", "-s", "-t", f"={name}:", "-F",
                        f"{_SESSION_FIELDS}\t{_HOME_PATH}\t#{{pane_dead}}",
-                       socket=socket, errors="surrogateescape")
+                       socket=socket, utf8=True, errors="surrogateescape")
     if rc != 0 or not out:
         return None
     alive, row = False, None
