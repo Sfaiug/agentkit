@@ -1284,14 +1284,16 @@ class SuitePieces(unittest.TestCase):
             return 0, "", False
 
         def ask(*_args, useful, **_kw):
-            if not offer_helper.is_set() or helper_took.is_set():
+            if not offer_helper.is_set() or offered:
                 return None, "no room"
             if mode == "slow_helper":
-                if not offered:
-                    offered.append(useful("vm"))
-                    helper_took.set()
+                offered.append(useful("vm"))
+                helper_took.set()
                 return (away, None) if offered[0] else (None, "slow")
-            return (away, None) if mode == "helper" else (None, "no room")
+            if mode == "helper":
+                offered.append(True)
+                return away, None
+            return None, "no room"
 
         def drive():
             try:
@@ -1358,6 +1360,7 @@ class SuitePieces(unittest.TestCase):
                     patch.object(host, "cpu_room", return_value=0), \
                     patch.object(helper, "start", ask), patch.object(helper, "finish"), \
                     patch.object(helper, "piece", return_value=[]), \
+                    patch.object(helper, "failed", return_value=[]), \
                     patch.object(worker, "boxed", boxed), patch.object(worker, "limited", limited):
                 result = gate.run_suite(
                     SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log",
