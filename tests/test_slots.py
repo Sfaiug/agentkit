@@ -385,6 +385,71 @@ class Slots(unittest.TestCase):
                 gate._save_queue(0, ["acme", "later"])
             self._refused(state, since=11031)
 
+    def test_clock_steps_back_during_disk_check_and_a_peer_polls_before_the_receipt(self):
+        directory, state = self._put_queued(
+            "acme", 9500, slot_wait_kind="paused", slot_wait_reason=gate.slot_line(None),
+            slot_wait_since=9500, slot_wait_at=9500)
+        _, peer = self._put_queued("later", 9515)
+        clock = self.enterContext(patch.object(time, "time", return_value=9520))
+
+        def disk():
+            clock.return_value = 9200
+            self.assertFalse(gate.claim_slot(peer))
+            return 0, 5120
+
+        with patch.object(gc, "disk_short", side_effect=disk):
+            self.assertFalse(gate.claim_slot(state))
+        record.save_state(directory, state)
+        self.assertEqual(gate.slot_queue()[:4], (9200, 0, ["acme", "later"], 9520))
+        self.assertEqual(menu.task_projection(state).since, 9200)
+        # A pinned peer can preserve only a boolean veto and the scheduler's new start.
+        clock.return_value = 9400
+        self.assertFalse(gate.claim_slot(peer))
+        self.assertEqual(gate.slot_queue()[3], 9400)
+        self.assertIs(gate._queue_snapshot()[2], False)
+        task = menu.task_projection(record.read_state(directory))
+        self.assertEqual((task.reason, task.since), ("waiting for disk", 9200))
+        self.assertIn("waiting for disk 3m", statusbar.whys({"tasks": [task]})[0])
+        clock.return_value = 9600
+        with patch.object(gc, "disk_short", return_value=(2048, 5120)):
+            state = record.read_state(directory)
+            self._refused(state, since=9200)
+            self.assertEqual(state["queued_at"], 9500)
+            self.assertEqual(gate._queue_snapshot()[1], 9200)
+            self.assertEqual(gate.slot_queue()[3], 9600)
+            self.assertEqual(status._activity(directory, state), ("waiting", state["slot_wait_reason"] + " · 6m"))
+            clock.return_value = 9650
+            self._refused(state, since=9200)
+
+    def test_clock_step_past_last_sample_keeps_only_the_same_head_and_start(self):
+        directory, state = self._put_queued("acme", 9000)
+        _, peer = self._put_queued("later", 9150)
+        self.enterContext(patch.object(gc, "disk_short", return_value=(0, 5120)))
+        clock = self.enterContext(patch.object(time, "time", return_value=9200))
+        self._refused(state, since=9200)
+        clock.return_value = 9520
+        self._refused(state, since=9200)
+        record.save_state(directory, state)
+        clock.return_value = 9210
+        self.assertFalse(gate.claim_slot(peer))
+        clock.return_value = 9400
+        self.assertTrue(gate.claim_slot(dict(run_id="merge", waiting_on={"land": {}})))
+        self.assertEqual(gate.slot_queue()[2:4], (["acme", "later"], 9400))
+        state = record.read_state(directory)
+        self.assertEqual(menu.task_projection(state).since, 9200)
+        for change in (dict(slot_started_at=9300), dict(slot_wait_at=9100), dict(queued_at=9100)):
+            self.assertIsNone(menu.task_projection(dict(state, **change)).since)
+        self._refused(state, since=9200)
+        self.assertEqual(menu.task_projection(state).since, 9200)
+        for bad in (True, float("nan"), 9100, 9300, 9450):
+            self.assertIsNone(menu.task_projection(dict(state, slot_wait_since=bad)).since)
+        with patch.object(time, "time", return_value=9150):
+            self.assertIsNone(menu.task_projection(state).since)
+            self._refused(state.copy(), since=9150)
+        gate._save_queue(0, ["later", "acme"])
+        gate._save_queue(0, ["acme", "later"])
+        self._refused(state, since=9400)
+
     def test_interrupted_return_cannot_restore_an_undated_refusal(self):
         self.enterContext(patch.object(time, "time", return_value=10000))
         self.enterContext(patch.object(gc, "disk_short", return_value=(2048, 5120)))
