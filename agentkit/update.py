@@ -1032,6 +1032,30 @@ def go_live(log, now=None):
             _live_passes(lock, log, now)
 
 
+def _origin_main(timeout=FETCH_CAP):
+    from . import release_batch
+    code, oid = _git("show-ref", "--verify", "--hash", "refs/remotes/origin/main",
+                     timeout=timeout, strict=True)
+    return oid if not code and release_batch._id(oid) else ""
+
+
+def _fetch_origin():
+    args = ("fetch", "--quiet", "--prune", "origin", "main",
+            "+refs/heads/live*:refs/remotes/origin/live*")
+    before = _origin_main()
+    deadline = time.monotonic() + FETCH_CAP
+    if not _git(*args, timeout=FETCH_CAP)[0]:
+        return True
+    # A concurrent fetch moving refs/remotes/origin/main can make this fetch exit
+    # non-zero; retry once within the remaining budget only on a clean ref change.
+    if not before or (remaining := min(FETCH_CAP, deadline - time.monotonic())) <= 0:
+        return False
+    after = _origin_main(timeout=remaining)
+    if not after or after == before or (remaining := min(FETCH_CAP, deadline - time.monotonic())) <= 0:
+        return False
+    return not _git(*args, timeout=remaining)[0]
+
+
 def _live_passes(lock, log, now=None, previous=None):
     config.migrate_policy()     # `ak watch --go-live` comes here without bin/ak's or the tick's
     versions.finish(agentkit_dir())
@@ -1041,8 +1065,7 @@ def _live_passes(lock, log, now=None, previous=None):
         # A merge during this pass left the move to us. Only a new tip gets another
         # pass, so a failed install is still tried just once per tick.
         lock.truncate(0)
-        fetched = not _git("fetch", "--quiet", "--prune", "origin", "main",
-                           "+refs/heads/live*:refs/remotes/origin/live*", timeout=FETCH_CAP)[0]
+        fetched = _fetch_origin()
         tip = _git("rev-parse", "origin/main")[1] if fetched else ""
         if previous is not None and (not fetched or tip == previous):
             return
