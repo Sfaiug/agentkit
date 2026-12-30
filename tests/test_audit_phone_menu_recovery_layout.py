@@ -955,6 +955,9 @@ class Phone(Sandbox):
                        "#{pane_dead}").stdout.strip() != "1":
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.05)
+        dead_row = orch.own_seat("dead-seat")
+        self.assertIsNotNone(dead_row)
+        self.assertTrue(dead_row["exited"])
         self.assertIsNone(orch.open_seat("dead-seat"))
         notify.record("dead-seat", "needs", ASKED)
         self.assertIn("session closed", menu.seat_row_state(
@@ -962,11 +965,28 @@ class Phone(Sandbox):
 
         # Uncertain tmux reads stay conservative.
         for bad in ((124, "tmux did not answer"), (0, ""), (0, "malformed"),
-                    (0, f"other\t/\t1\t0\t1\t$0\t{self.home}\t0"),
-                    (0, f"acme\t/\t1\t0\t1\tbad\t{self.home}\t0"),
-                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t?"),
-                    (0, "acme\t/\t1\t0\t1\t$0\t/foreign/home\t0")):
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t0"),
+                    (0, f"other\t/\t1\t0\t1\t$0\t{self.home}\t123\t0"),
+                    (0, f"acme\t/\t1\t0\t1\tbad\t{self.home}\t123\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t?"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\tbad\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t0\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t4294967295\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t{'9' * 4301}\t0"),
+                    (0, "acme\t/\t1\t0\t1\t$0\t/foreign/home\t123\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t0\n"
+                        f"acme\t/\t1\t0\t1\t$1\t{self.home}\t124\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t0\n"
+                        f"acme\t/\t1\t0\t1\t$0\t{self.home}\tbad\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t1\n"
+                        f"acme\t/other\t1\t0\t1\t$0\t{self.home}\t124\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t1\n"
+                        f"acme\t/\t2\t0\t1\t$0\t{self.home}\t124\t1"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t1\n"
+                        f"acme\t/\t1\t1\t1\t$0\t{self.home}\t124\t0")):
             with patch.object(orch, "tmux_out", return_value=bad):
+                self.assertIsNone(orch.own_seat("acme"))
                 self.assertIsNone(orch.open_seat("acme"))
 
         # A menu full of closed sessions never runs a server listing per record.
@@ -1028,6 +1048,166 @@ class Phone(Sandbox):
         self.assertEqual((watch.seat_read(name)["word"], watch.seat_read(name)["reason"]),
                          (expected["word"], expected["reason"]))
         self.assertNotIn("idle", run_tmux(self.env, "show-options", "-t", f"={name}:").stdout)
+
+    def test_open_seat_confines_the_unmarked_check_to_the_exact_session(self):
+        agent = self.root / "agents" / "claude"
+        agent.parent.mkdir(exist_ok=True)
+        agent.write_text("import pathlib, sys, time\n"
+                         "if len(sys.argv) > 1: pathlib.Path(sys.argv[1]).write_text('ok')\n"
+                         "time.sleep(600)\n")
+        agent_cmd = (sys.executable, str(agent))
+
+        def wait_for(check):
+            deadline = time.monotonic() + HANG
+            while not check():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+
+        self.seat("acme-shell-extra")
+        run_tmux(self.env, "new-session", "-d", "-s", "acme-shell",
+                 "sh", "-c", "exec sleep 600").check_returncode()
+        run_tmux(self.env, "new-session", "-d", "-s", "acme-tagged",
+                 "-e", "AK_TMUX_OWNER=acme-shell-extra", *agent_cmd).check_returncode()
+        run_tmux(self.env, "new-session", "-d", "-s", "acme-recorded",
+                 "sh", "-c", "exec sleep 600").check_returncode()
+
+        calls, real_tmux = [], orch.tmux_out
+
+        def spy(*args, **kw):
+            calls.append(args)
+            return real_tmux(*args, **kw)
+
+        def assert_exact(target):
+            self.assertFalse(any(a[:2] == ("list-panes", "-a") or a[:1] == ("list-sessions",)
+                                 for a in calls), calls)
+            panes = [a for a in calls if a[:1] == ("list-panes",)]
+            self.assertEqual(len(panes), 1, calls)
+            self.assertEqual(panes[0][:4], ("list-panes", "-s", "-t", f"={target}:"))
+            calls.clear()
+
+        with patch.object(orch, "tmux_out", side_effect=spy), \
+                patch.object(orch, "live_panes", side_effect=AssertionError("scanned server")):
+            # Unmarked shell with no record stays absent and never scans every pane.
+            self.assertIsNone(orch.open_seat("acme-shell"))
+            assert_exact("acme-shell")
+            self.assertIsNone(orch.own_seat("acme-shell"))
+            assert_exact("acme-shell")
+
+            # Prefix of live seats never matches an absent exact name.
+            self.assertIsNone(orch.own_seat("acme-she"))
+            assert_exact("acme-she")
+
+            # Tagged side session running a harness is excluded via its own session id only.
+            self.assertIsNone(orch.open_seat("acme-tagged"))
+            assert_exact("acme-tagged")
+
+            # Saved session record admits an unmarked shell even inside a stale look.
+            with look.one_look():
+                self.assertNotIn("acme-recorded", config.session_records())
+                config.save_session(self.cfg, "acme-recorded", "astra", ["opus"],
+                                    {"cwd": str(self.home), "created": time.time()})
+                row = orch.open_seat("acme-recorded")
+            self.assertTrue(row and row["name"] == "acme-recorded" and not row["exited"])
+            assert_exact("acme-recorded")
+
+            # A newly opened hand-made harness refreshes a held process reading from its own PID.
+            hand_ready = self.root / "agents" / "hand.ready"
+            with orch.one_reading():
+                orch.processes()
+                run_tmux(self.env, "new-session", "-d", "-s", "acme-hand",
+                         *agent_cmd, str(hand_ready)).check_returncode()
+                wait_for(hand_ready.exists)
+                hand = orch.open_seat("acme-hand")
+            self.assertTrue(hand and hand["name"] == "acme-hand" and not hand["exited"])
+            assert_exact("acme-hand")
+
+            # Process-table failure preserves server listing semantics: untagged stays a seat,
+            # tagged stays excluded.
+            with patch.object(orch, "processes", return_value=None):
+                fallback = orch.open_seat("acme-shell")
+                self.assertTrue(fallback and fallback["name"] == "acme-shell" and not fallback["exited"])
+                assert_exact("acme-shell")
+                self.assertIsNone(orch.open_seat("acme-tagged"))
+                assert_exact("acme-tagged")
+
+            # Multiple panes: a dead pane plus a live shell is still agentless; adding a live
+            # harness pane turns it into a live seat without scanning the server.
+            run_tmux(self.env, "new-session", "-d", "-s", "acme-multi",
+                     "sh", "-c", "exec sleep 600").check_returncode()
+            run_tmux(self.env, "set-option", "-t", "=acme-multi:", "remain-on-exit",
+                     "on").check_returncode()
+            run_tmux(self.env, "respawn-pane", "-k", "-t", "=acme-multi:",
+                     "sh", "-c", "exit 0").check_returncode()
+            wait_for(lambda: run_tmux(self.env, "display-message", "-p", "-t", "=acme-multi:",
+                                      "#{pane_dead}").stdout.strip() == "1")
+            run_tmux(self.env, "split-window", "-d", "-t", "=acme-multi:",
+                     "sh", "-c", "exec sleep 600").check_returncode()
+            self.assertIsNone(orch.open_seat("acme-multi"))
+            assert_exact("acme-multi")
+            multi_ready = self.root / "agents" / "multi.ready"
+            run_tmux(self.env, "split-window", "-d", "-t", "=acme-multi:",
+                     *agent_cmd, str(multi_ready)).check_returncode()
+            wait_for(multi_ready.exists)
+            multi = orch.open_seat("acme-multi")
+            self.assertTrue(multi and multi["name"] == "acme-multi" and not multi["exited"])
+            assert_exact("acme-multi")
+
+            # A real marked seat with a retained dead pane is confirmed exited by own_seat
+            # and not live by open_seat.
+            config.save_session(self.cfg, "retained-dead", "astra", ["opus"],
+                                {"cwd": str(self.home), "created": time.time()})
+            with patch.object(orch, "hook_options", return_value={**orch.hook_options(), "pane-died": ""}):
+                orch.start("retained-dead", self.home, ["sh", "-c", "exit 0"])
+            wait_for(lambda: run_tmux(self.env, "display-message", "-p", "-t", "=retained-dead:",
+                                      "#{pane_dead}").stdout.strip() == "1")
+            calls.clear()
+            dead = orch.own_seat("retained-dead")
+            self.assertTrue(dead and dead["name"] == "retained-dead" and dead["exited"])
+            assert_exact("retained-dead")
+            self.assertIsNone(orch.open_seat("retained-dead"))
+            assert_exact("retained-dead")
+
+        # A tagged side session closing between list-panes and its owner check stays absent,
+        # even when a held process table still holds its harness PID.
+        side_ready = self.root / "agents" / "side.ready"
+        run_tmux(self.env, "new-session", "-d", "-s", "acme-closing",
+                 "-e", "AK_TMUX_OWNER=acme-shell-extra", *agent_cmd,
+                 str(side_ready)).check_returncode()
+        wait_for(side_ready.exists)
+
+        def close_before_tag(*args, **kw):
+            if args[:1] == ("source-file",):
+                run_tmux(self.env, "kill-session", "-t", "=acme-closing").check_returncode()
+            return real_tmux(*args, **kw)
+
+        with orch.one_reading():
+            orch.processes()
+            self.assertIsNone(orch.open_seat("acme-closing"))
+            with patch.object(orch, "tmux_out", side_effect=close_before_tag):
+                self.assertIsNone(orch.open_seat("acme-closing"))
+
+        # Hidden owner tags still exclude a side harness, while an unrelated multiline variable
+        # containing an AK_TMUX_OWNER= line never hides a real hand-started harness.
+        run_tmux(self.env, "set-environment", "-h", "-t", "=acme-hand:",
+                 "AK_TMUX_OWNER", "acme-shell-extra").check_returncode()
+        self.assertIsNone(orch.open_seat("acme-hand"))
+        run_tmux(self.env, "set-environment", "-u", "-t", "=acme-hand:",
+                 "AK_TMUX_OWNER").check_returncode()
+        run_tmux(self.env, "set-environment", "-t", "=acme-hand:", "LAUNCH_SCRIPT",
+                 "#!/bin/sh\nAK_TMUX_OWNER=acme-shell-extra\nexec claude").check_returncode()
+        still_hand = orch.open_seat("acme-hand")
+        self.assertTrue(still_hand and still_hand["name"] == "acme-hand" and not still_hand["exited"])
+
+        # Dead pane with empty PID is accepted; paired with a live pane it is live.
+        dead_line = f"acme\t/\t1\t0\t1\t$0\t{self.home}\t\t1"
+        live_line = f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t0"
+        with patch.object(orch, "tmux_out", return_value=(0, dead_line)):
+            dead_only = orch.own_seat("acme")
+            self.assertTrue(dead_only and dead_only["exited"])
+            self.assertIsNone(orch.open_seat("acme"))
+        with patch.object(orch, "tmux_out", return_value=(0, f"{dead_line}\n{live_line}")):
+            mixed = orch.open_seat("acme")
+            self.assertTrue(mixed and not mixed["exited"])
 
 
 if __name__ == "__main__":
