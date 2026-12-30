@@ -2,7 +2,7 @@
 
 A run is open when it has no readable record, its state is not in `record.ENDED`, its record
 was written within the hour or too freshly for `parsed` to keep, or it can still show a scheduled
-error retry or live health check; otherwise it is at rest.  A read
+error retry, post-merge suite or live health check; otherwise it is at rest.  A read
 looks at the open runs, resolving the paths only of a record that changed, and at the run
 directories as one list of strings.  A full read looks at every run again, its paths resolved again
 and itself classified again, so a run at rest that moved, or a symlink that did, shows by then.
@@ -15,7 +15,7 @@ from pathlib import Path
 import threading
 import time
 
-from . import config, look, parsed, record, transitions
+from . import behind, config, gitcall, look, parsed, record, transitions
 
 # The owner's call on 2 Nov 2026, to bring an idle screen near 0.05 cores: the screen re-reads only
 # the runs that can change, and a row may show a run at rest stale until the next full read.
@@ -117,7 +117,7 @@ def _open(directory, state):
     if state is None or state.get("state") not in record.ENDED:
         return True
     written = parsed.written(directory / "run.json", record._state, state)
-    if written is None or time.time_ns() - written < WRITTEN:
+    if written is None or time.time_ns() - written < WRITTEN or behind.for_run(directory.name, state):
         return True
     try:
         if has_retry(state) and transitions.going(state):
@@ -125,7 +125,7 @@ def _open(directory, state):
         if has_health_check(state):
             from . import watch
             return watch.awaiting_live(state)
-    except record.StopRequested:
+    except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
         return False
@@ -141,11 +141,12 @@ class Reader:
         self.open = set()      # those a read looks at
         self.every, self.shown = [], []       # every run's (directory, record), and `attended`'s
         self.split = None, [], []   # `shown`, those of it at rest at the last full read -- the
-                                    # same list until the next, or until one of them goes -- and
+                                    # same list until the next, or until one goes or reopens -- and
                                     # the others, in its order: a new tuple every read
                                     # (`menu.Folds`)
         self.due = 0.0         # when the next full read is, on time.monotonic
 
+    @look.one_look()
     def read(self, attended, save):
         """The (directory, record) of each run `attended(record, resolved)` holds, `resolved` being
         this read's, and asked only on a full read or of a record changed since this reader last
@@ -167,6 +168,16 @@ class Reader:
             self.open.difference_update(before.values())
             went = [run.name for run in before.values() if self.found.pop(run, None)]
         looked, resolved = list(self.listed.values()) if full else list(self.open), {}
+        reopened = False
+        if not full:
+            # A receipt unreadable at the full read can bring a resting run back on the next pass.
+            for name in behind.pending():
+                directory = self.listed.get(os.path.join(config.RUNS, name))
+                if directory in self.open or not (held := self.found.get(directory)):
+                    continue
+                if behind.for_run(name, held[0]):
+                    looked.append(directory)
+                    reopened = True
         for directory in looked:
             state, held = record.read_state(directory, shared=True), self.found.get(directory)
             if state is None:
@@ -182,11 +193,11 @@ class Reader:
                           for directory in self.listed.values() if directory in self.found]
             self.shown = [run for run in self.every if self.found[run[0]][1]]
         _, rest, moving = self.split
-        if full:
+        if full or reopened:
             rest = [run for run in self.shown if run[0] not in self.open]
         elif went and any(directory not in self.found for directory, _ in rest):
             rest = [run for run in rest if run[0] in self.found]
-        if moved or went or full:
+        if moved or went or full or reopened:
             resting = {directory for directory, _ in rest}
             moving = [run for run in self.shown if run[0] not in resting]
         self.split = self.shown, rest, moving

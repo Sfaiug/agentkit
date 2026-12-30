@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, open_runs, parsed, record, transitions, watch
+from agentkit import behind, config, deliver, gitcall, menu, open_runs, parsed, record, transitions, watch
 
 RUNS = 6000
 OPEN = 5
@@ -204,6 +204,73 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         directory = config.RUNS / name
         write(directory, ago=ago, **{"launched_session": "acme", **extra})
         return directory
+
+    def test_a_missed_receipt_reopens_just_its_merges_on_the_next_read(self):
+        turn = deliver.merge_lock_path("acme", "origin/main")
+        one = self.case("one", merged=True, delivery_origin="acme", target="main", live_at=self.now)
+        two = self.case("two", on_target=True, final_check={"where": "landing"})
+        self.case("unrelated", merged=True)
+        behind.owe(turn, "a" * 40, "one")
+        behind.owe(turn, None, "two")
+        path = turn.with_suffix(".behind")
+        saved = path.read_bytes()
+        reader = open_runs.Reader()
+
+        def scan():
+            reader.read(menu.attended, lambda *_: None)
+            return [d for d, _ in reader.split[2]]
+
+        with patch.object(config, "open_regular", side_effect=OSError) as failed:
+            self.assertEqual(scan(), [])
+        failed.assert_called_once_with(path, nofollow=True)
+        with (patch.object(os, "scandir", side_effect=AssertionError),
+              patch.object(config, "open_regular", wraps=config.open_regular) as opened,
+              patch.object(record, "read_state", wraps=record.read_state) as reads):
+            self.assertEqual(scan(), [one, two])
+        opened.assert_called_once_with(path, nofollow=True)
+        self.assertCountEqual([c.args[0] for c in reads.call_args_list], [one, two])
+        self.assertEqual([d.name for d, _ in reader.split[1]], ["unrelated"])
+        self.assertEqual(path.read_bytes(), saved)
+        behind.prove(turn, ["one"])
+        scan()
+        self.assertEqual(reader.open, {two})
+        behind.settle(turn, ["two"])
+        scan()
+        self.assertFalse(reader.open)
+        with later():
+            self.assertEqual(scan(), [])
+
+    def test_only_a_matching_unproven_receipt_keeps_an_old_merge_open(self):
+        turn = deliver.merge_lock_path("acme", "origin/main")
+        for name, fields in (
+            ("valid", {"delivery_origin": "acme", "base": "origin/main"}),
+            ("stopped", {"state": "stopped"}),
+            ("later", {"started_at": self.now + 1}),
+            ("bad-start", {"started_at": True}),
+            ("another", {"run_id": "valid"}),
+            ("unmerged", {"merged": False}),
+            ("landing", {"final_check": {"where": "landing"}}),
+            ("target", {"delivery_origin": "acme", "target": "release"}),
+            ("origin", {"delivery_origin": "other", "target": "main"}),
+            ("bad-origin", {"delivery_origin": ["acme"], "target": "main"}),
+            ("proven", {}),
+        ):
+            self.case(name, **{"merged": True, **fields})
+            behind.owe(turn, None, name)
+        behind.prove(turn, ["proven"])
+        deliver.merge_lock_path("other", "origin/main").with_suffix(".behind").write_text("{")
+        reader = open_runs.Reader()
+        reader.read(menu.attended, lambda *_: None)
+        self.assertEqual([d.name for d, _ in reader.split[2]], ["valid"])
+
+        row = dict(run="valid", commit=None, at=self.now)
+        turn.with_suffix(".behind").write_text(json.dumps([
+            "broken", dict(row, at=True), dict(row, commit="bad"), dict(row, proven=0), {"run": "valid"}]))
+        reader.read(menu.attended, lambda *_: None)
+        self.assertFalse(reader.open)
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with patch.object(config, "open_regular", side_effect=stop), self.assertRaises(stop):
+                reader.read(menu.attended, lambda *_: None)
 
     def test_unchanged_health_and_retry_stay_open_beside_damaged_and_settled_records(self):
         config.session_path("old-acme").write_text(json.dumps({"renamed": "acme"}))
