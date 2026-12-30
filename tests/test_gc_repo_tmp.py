@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gc, orch, retention
+from agentkit import config, file_blocks, gc, orch, retention
 
 DAY = 86400
 
@@ -115,6 +115,78 @@ class GcRepoTmp(Sandbox):
         gc.gc(lambda _: None)
         self.assertTrue(held.is_dir())
         self.assertTrue(nested.is_dir())
+
+    def preview_entries(self):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        first = self.entry(base, "first")
+        second = self.entry(base, "second")
+        data = first / "data"
+        data.write_bytes(b"x" * 16384)
+        self.now += 3 * DAY
+        plan = self.planned()
+        self.assertEqual(set(plan), {str(first), str(second)})
+        return data, second, [plan[str(first)], plan[str(second)]]
+
+    def test_preview_excludes_a_link_saved_outside_both_entries(self):
+        data, second, plan = self.preview_entries()
+        scan = os.scandir
+
+        def publish(fd):
+            if os.path.samestat(os.fstat(fd), second.stat()):
+                os.link(data, self.root / "saved")
+            return scan(fd)
+
+        stable = sum((entry / "inner").stat().st_blocks for entry in (data.parent, second))
+        with patch.object(os, "scandir", publish):
+            self.assertEqual(file_blocks.estimate(plan), (stable * 512, True))
+        self.assertEqual(data.stat().st_nlink, 2)
+
+    def test_preview_checks_single_links_after_shared_names(self):
+        data, second, plan = self.preview_entries()
+        copy = second / "copy"
+        os.link(second / "inner", copy)
+        saved = self.root / "saved"
+        opening = os.open
+        seen = False
+
+        def publish(name, flags, **kwargs):
+            nonlocal seen
+            if name == copy.name:
+                if seen:
+                    os.link(data, saved)
+                    os.link(data, self.root / "new")
+                    os.replace(self.root / "new", copy)
+                seen = True
+            return opening(name, flags, **kwargs)
+
+        with patch.object(os, "open", publish):
+            estimate = file_blocks.estimate(plan)
+        self.assertTrue(saved.samefile(data))
+        self.assertEqual(estimate, ((data.parent / "inner").stat().st_blocks * 512, True))
+
+    def test_preview_rejects_a_file_moved_to_a_direct_input_after_a_marker(self):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        first = self.entry(base, "first")
+        second = base / "second"
+        second.write_text("temp\n")
+        self.now += 3 * DAY
+        plan = self.planned()
+        lookup = os.lstat
+
+        def move(name, **kwargs):
+            if name == second.name and (first / "inner").exists():
+                (first / "marker").touch()
+                (first / "inner").replace(second)
+            return lookup(name, **kwargs)
+
+        with patch.object(os, "lstat", move):
+            estimate = file_blocks.estimate([plan[str(first)], plan[str(second)]])
+        self.assertFalse((first / "inner").exists())
+        self.assertEqual(estimate, (0, True))
 
     def test_recent_entry_stays(self):
         base = self.var_tmp / "ak-acme"
