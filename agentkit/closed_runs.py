@@ -19,6 +19,7 @@ import math
 from . import config, handback, history, orch, record
 
 HINT = "closed-runs.json"
+_VERSION = 2    # bump when `_settled` or `ReceiptFacts` changes so older hints re-parse
 ReceiptFacts = namedtuple("ReceiptFacts", "sandbox merged")
 
 
@@ -28,8 +29,8 @@ def _number(value):
 
 
 def _digest(start, data, sandbox, merged):
-    # a number's repr holds no newline, so the first one ends it
-    digest = hashlib.sha256(b"%r\n%d%d\n" % (start, sandbox, merged))
+    # a number's repr holds no newline, so each field ends cleanly
+    digest = hashlib.sha256(b"v%d\n%r\n%d%d\n" % (_VERSION, start, sandbox, merged))
     digest.update(data)
     return digest.hexdigest()
 

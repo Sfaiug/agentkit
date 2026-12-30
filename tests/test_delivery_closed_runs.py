@@ -157,6 +157,23 @@ class ClosedRuns(Sandbox):
         self.hint.mkdir()                                           # unreadable and unwritable
         self.assertEqual(self.read(remember=True)[0], self.cold)
 
+    def test_pre_upgrade_hint_is_rechecked_under_current_settlement_rules(self):
+        directory = self.ended("interrupted-owed", state="error", started_at=100,
+                               finished_at=float("-inf"), interrupted_at=99500, handed_back=93000)
+        data = (directory / "run.json").read_bytes()
+        old_digest = hashlib.sha256(b"%r\n%d%d\n" % (100, False, False) + data).hexdigest()
+        self.hint.write_text(json.dumps({"interrupted-owed": [100, old_digest, False, False]}))
+        cached, save = closed_runs.pending(13600)
+        self.assertIn("interrupted-owed", [run.name for run, _ in cached])
+        cached_health = watch.runs_health(cached, 100000)
+        save()
+        self.assertNotIn("interrupted-owed", json.loads(self.hint.read_text()))
+        self.hint.unlink()
+        fresh_health = watch.runs_health(closed_runs.pending(13600)[0], 100000)
+        self.assertEqual(cached_health, fresh_health)
+        self.assertIn("1 ending owed",
+                      watch.runs_health([(d, s) for d, s in cached if d == directory], 100000)[0])
+
 
 class NightTotals(Sandbox):
     def setUp(self):
