@@ -1832,6 +1832,28 @@ class HelperMac(unittest.TestCase):
             self.assertIsNone(declined)
             self.assertIn("MAX_ARG_STRLEN", why)
 
+        # Ordinary setup budgets without drawing a live notice token, and `.observed()` reuses
+        # the script snapshot from `helper.piece()` even if `mac.sh` grows on disk afterward.
+        tools = shutil.copytree(helper.TOOLS, self.fake / "tools")
+        real_hex = helper.secrets.token_hex
+        flaky_hex = lambda size: (_ for _ in ()).throw(OSError("no token")) if size == 8 else real_hex(size)
+        with patch.object(helper, "TOOLS", tools), patch.object(helper.secrets, "token_hex", flaky_hex):
+            started, why = helper.start(1, 512, self.repo, lambda _: None, "true #")
+            self.assertIsNotNone(started, why)
+            helper.finish(started)
+            base_line = helper.piece(started._replace(cpus=wide, memory_mb=wide),
+                                     f"{wide}/{wide}", "true #")[-1]
+            near_limit = "true #" + "x" * (helper.MAX_ARG_STRLEN - 1 - len(os.fsencode(base_line)))
+            started, why = helper.start(1, 512, self.repo, lambda _: None, near_limit)
+            self.assertIsNotNone(started, why)
+            helper.finish(started)
+            built = helper.piece(started, "1/1", near_limit)
+        with (tools / "mac.sh").open("a") as fh:
+            fh.write("\n# updated helper documentation\n" * 24)
+        obs_after, _ = built.observed()
+        self.assertLessEqual(len(os.fsencode(obs_after[-1])), len(os.fsencode(built[-1])))
+        self.assertLess(len(os.fsencode(obs_after[-1])), helper.MAX_ARG_STRLEN)
+
 
 if __name__ == "__main__":
     unittest.main()

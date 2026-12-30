@@ -603,8 +603,7 @@ def piece(away, shard, command):
             away.default, away.programs, command)
     return piece_activity.piece(
         lambda slot: _remote(away.alias, "run", away.key, slot, *tail),
-        lambda slot: _line("run", away.key, slot, *tail),
-        away.image)
+        away.image, tail)
 
 
 def failed(away, shard, named="failed"):
