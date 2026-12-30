@@ -53,11 +53,13 @@ def _discover_env(env):
     return {key: value for key, value in os.environ.items() if key not in env}
 
 
-def _remote(alias, verb, *args, **kwargs):
+def _remote(alias, verb, *args, checkout=None, **kwargs):
     argv = [*machines.ssh(alias), _line(verb, *args)]
     if not kwargs:
         return argv
-    return subprocess.run(argv, capture_output=True, env=_discover_env(gitcall.base_env(".")), **kwargs)
+    if checkout is None:
+        checkout = gitcall.base_env(".")
+    return subprocess.run(argv, capture_output=True, env=_discover_env(checkout), **kwargs)
 
 
 def _line(verb, *args):
@@ -231,7 +233,7 @@ def _recipe(cwd, repo, ref=None, *, resolved=False, env=None):
     return f"ak-helper-{repo}:{digest.hexdigest()[:12]}", files
 
 
-def room(alias, piece_cpus, piece_mem_mb, least_mb=0, turns=False):
+def room(alias, piece_cpus, piece_mem_mb, least_mb=0, turns=False, *, checkout=None):
     """((pieces, CPUs each, MiB each, most pieces), reason): a fit, or (None, why it cannot run
     there). With `turns`, only a machine whose probe says `turns 1` fits. Its CPUs less its
     load, split equally, as VMs time-share them; the memory ak's VMs
@@ -239,7 +241,7 @@ def room(alias, piece_cpus, piece_mem_mb, least_mb=0, turns=False):
     one-CPU VM's kernel hands a terminal's bytes over late and the suite's terminal tests read
     them at once, and `each_mb`. The most pieces are its CPUs' fit with no load."""
     try:
-        probe = _remote(alias, "probe", text=True, timeout=30)
+        probe = _remote(alias, "probe", checkout=checkout, text=True, timeout=30)
         if probe.returncode:
             return None, failure(probe.returncode)
         readings = {key: float(value) for key, value in
@@ -420,7 +422,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     aliases = [alias for alias in aliases if not longs[fresh] or not longs[trees.get(alias, fresh)]]
     if not aliases:
         return None, longs[fresh]
-    rooms = {alias: room(alias, piece_cpus, piece_mem_mb, _least(repo), bool(turn))
+    rooms = {alias: room(alias, piece_cpus, piece_mem_mb, _least(repo), bool(turn), checkout=env)
              for alias in aliases}
     handed = {name: (0o644, text.encode()) for name, text in (files or {}).items()}
 
@@ -561,7 +563,7 @@ def places(piece_cpus, piece_mem_mb, cwd):
             return 0
     except (config.Error, ValueError):
         return 0
-    return sum(fit[0] for fit, _ in (room(alias, piece_cpus, piece_mem_mb, _least(repo))
+    return sum(fit[0] for fit, _ in (room(alias, piece_cpus, piece_mem_mb, _least(repo), checkout=env)
                                      for alias in aliases) if fit)
 
 

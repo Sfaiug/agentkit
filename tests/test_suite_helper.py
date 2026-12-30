@@ -664,7 +664,7 @@ class SuiteHelper(unittest.TestCase):
                             helper, "_recipe", lambda *a, m=move, o=orig, **k: (o(*a, **k), m())[0]))
                     elif when == "room":
                         stack.enter_context(patch.object(
-                            helper, "room", lambda *a, m=move: (m(), ((1, 2, 4096, 1), ""))[1]))
+                            helper, "room", lambda *a, m=move, **_kw: (m(), ((1, 2, 4096, 1), ""))[1]))
                         (config.HOME / config.CONFIG_NAME).write_text(
                             '[machines."acme-mac"]\nwork = ["turns"]\n')
                     elif when == "turn":
