@@ -321,6 +321,21 @@ class RepeatedChosenFlakes(Sandbox):
             obj = self.loose(repo, gone); saved = obj.read_bytes(); obj.unlink()
             self.assertEqual(chosen_flakes.repeated(repo, tip, pair), good)
             obj.write_bytes(saved)
+        # Corrupt or wrong-content merge parent (first parent) still keeps the intact sibling route to base.
+        merge_bad = self.step(repo, "merge-side-first", side, first)
+        side_rows = [self.row(base, base, 1), self.row(first, first, 2), self.row(side, side, 3)]
+        side_obj = self.loose(repo, side); side_saved = side_obj.read_bytes(); side_obj.unlink()
+        intact = chosen_flakes.repeated(repo, merge_bad, side_rows)
+        self.assertEqual([r[5] for r, _ in intact["t/d/check.py"][1]], [2, 1])
+        first_bytes = self.loose(repo, first).read_bytes()
+        for damaged in (first_bytes[:6], first_bytes):
+            side_obj.write_bytes(damaged)
+            self.assertEqual(chosen_flakes.repeated(repo, merge_bad, side_rows), intact)
+        side_obj.write_bytes(side_saved)
+        # A damaged commit-graph cache cannot hide intact local objects.
+        self.git(repo, "update-ref", "HEAD", tip); self.git(repo, "commit-graph", "write", "--reachable")
+        graph = repo / ".git/objects/info/commit-graph"; gdata = graph.read_bytes()[:8]; graph.unlink(); graph.write_bytes(gdata)
+        self.assertEqual(chosen_flakes.repeated(repo, tip, pair), good); graph.unlink()
         outside = [self.step(repo, f"off-{i}") for i in range(6)]
         def count_git(rows, expect):
             seen, real = [], subprocess.Popen
@@ -356,6 +371,18 @@ class RepeatedChosenFlakes(Sandbox):
             bad = self.git(repo, "commit-tree", self.git(repo, "hash-object", "--literally", "-w", "-t", "tree", "--stdin", data=raw), "-p", a, "-m", "bad")
             bad_row = self.row(bad, b, 9, ":foo?.sh::m")
             self.assertEqual(chosen_flakes.repeated(repo, b, [sh_pair[0], bad_row]), {})
+            self.assertEqual(chosen_flakes.repeated(repo, b, [*pair, *other, *sh_pair, bad_row]), expected)
+        # High-bit modes that Git normalizes (300644, 300755, 240000) cannot establish a review tree.
+        blob_t = bytes.fromhex(self.git(repo, "rev-parse", f"{b}:t/d/check.py"))
+        mk_tree = lambda mode, name, raw_oid: self.git(repo, "hash-object", "--literally", "-w", "-t", "tree", "--stdin",
+                                                       data=(f"{mode} {name}\0").encode() + raw_oid)
+        for parent_mode, leaf_mode in (("40000", "300644"), ("40000", "300755"), ("240000", "100644")):
+            d_tree = mk_tree(leaf_mode, "check.py", blob_t)
+            t_tree = mk_tree(parent_mode, "d", bytes.fromhex(d_tree))
+            root = mk_tree("40000", "t", bytes.fromhex(t_tree))
+            bad = self.git(repo, "commit-tree", root, "-p", a, "-m", "high-bit")
+            bad_row = self.row(bad, b, 9, "t/d/check.py::bad")
+            self.assertEqual(chosen_flakes.repeated(repo, b, [pair[0], bad_row]), {})
             self.assertEqual(chosen_flakes.repeated(repo, b, [*pair, *other, *sh_pair, bad_row]), expected)
         target = self.loose(repo, self.git(repo, "rev-parse", f"{old}:t"))
         truth, lie, stale = target.read_bytes(), self.loose(repo, self.git(repo, "rev-parse", f"{b}:t")).read_bytes(), self.row(old, b, 8)

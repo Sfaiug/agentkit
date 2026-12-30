@@ -1,7 +1,6 @@
 """Runner-reported flakes in chosen checks of a reviewed head that reached merge."""
 
 from collections.abc import Iterable
-import hashlib
 from itertools import groupby
 import math
 from pathlib import Path
@@ -12,6 +11,7 @@ import subprocess
 from . import config, history, land, local_objects, look, record, suite_maintenance, transitions
 
 _SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_MODES = {b"40000", b"100644", b"100755", b"120000", b"160000"}
 
 # Keep even unusable checks in the join. Dropping one could hide a second attempt.
 _CANDIDATES = """
@@ -175,47 +175,51 @@ def _resolve(git, tip, items, width):
         leaf = resolved.get(f"{commit}:{path}")
         if not all(s and s[1] == "tree" for s in subs) or not leaf or leaf[1] != "blob":
             return None
-        parent = subs[-1][0] if subs else root[0]
-        return root[0], parent, leaf[0], {commit, root[0], *(s[0] for s in subs), leaf[0]}
+        trees = (root[0], *(s[0] for s in subs))
+        return root[0], leaf[0], trees, {commit, *trees, leaf[0]}
 
-    matched = [(path, row, found[1][0], found[0][2], tuple(x[1] for x in found), set().union(*(x[3] for x in found)))
+    matched = [(path, row, found[1][0], found[0][1], tuple(x[0] for x in found),
+                tuple(t for x in found for t in x[2]), set().union(*(x[3] for x in found)))
                for path, row in items if all(found := [chain(c, path) for c in (tip, row[3], row[4])])
-               and found[0][2] == found[1][2] == found[2][2]]
+               and found[0][1] == found[1][1] == found[2][1]]
     root = resolved.get(f"{tip}^{{tree}}")
     return matched, (root[0] if resolved.get(tip) == (tip, "commit") and root and root[1] == "tree" else None)
 
 
-def _regular_blobs(pack_git, empty, wanted):
-    timed_out = []
+def _read_trees(pack_git, oids, width):
+    # Parse raw tree bytes so high-bit modes Git normalizes (e.g. 300644, 240000) cannot pass.
+    out = pack_git("-c", "core.packedGitWindowSize=4m", "-c", "core.packedGitLimit=16m",
+                   "-c", "core.deltaBaseCacheLimit=16m", "cat-file", "--batch",
+                   input="".join(f"{oid}\n" for oid in oids).encode("ascii"))
+    if out.returncode or out.stderr:
+        return None
+    trees, buf, at, raw_len = {}, out.stdout, 0, width // 2
+    for oid in oids:
+        if (nl := buf.find(b"\n", at)) < 0:
+            return None
+        header = buf[at:nl].decode("ascii", "replace").split(" ")
+        if len(header) != 3 or header[0] != oid or header[1] != "tree" or not header[2].isdigit():
+            return None
+        end = nl + 1 + int(header[2])
+        if end >= len(buf) or buf[end:end + 1] != b"\n":
+            return None
+        body, at, entries, pos = buf[nl + 1:end], end + 1, {}, 0
+        while pos < len(body):
+            sp = body.find(b" ", pos)
+            nul = body.find(b"\0", sp + 1)
+            if sp <= pos or nul <= sp + 1 or nul + 1 + raw_len > len(body):
+                entries = None; break
+            mode, name, target = body[pos:sp], body[sp + 1:nul], body[nul + 1:nul + 1 + raw_len].hex()
+            if mode not in _MODES or b"/" in name or name in entries or not local_objects._oid(target, width):
+                entries = None; break
+            entries[name] = (mode, target)
+            pos = nul + 1 + raw_len
+        if entries is not None:
+            trees[oid] = entries
+    return trees if at == len(buf) else None
 
-    def strict(*args, input=b""):
-        try:
-            out = pack_git(*args, input=input)
-        except subprocess.TimeoutExpired as exc:
-            timed_out.append(exc); raise
-        return subprocess.CompletedProcess(out.args, 1, b"", out.stderr) if out.stderr else out
 
-    def lookup(trees, names):
-        found = suite_maintenance._blobs(strict, empty, trees, names)
-        if timed_out:
-            raise timed_out[0]
-        return found
-
-    if (found := lookup(list(wanted), sorted({n for names in wanted.values() for n in names}))) is not None:
-        return found
-    # An unpacked directory in one tree sharing another path's leaf name spoils the batch lookup.
-    answers = {}
-    for tree, names in wanted.items():
-        group = sorted(names)
-        if (one := lookup([tree], group)) is not None:
-            answers[tree] = one[tree]
-        elif len(group) > 1:
-            answers[tree] = {k: v for leaf in group if (s := lookup([tree], [leaf])) is not None
-                             for k, v in s[tree].items()}
-    return answers
-
-
-def _prove_subset(git, tip, tip_root, subset, empty, width, tip_checked=False):
+def _prove_subset(git, tip, tip_root, subset, width, safe_walk=False, tip_checked=False):
     if not subset:
         return []
     claims = {}
@@ -226,21 +230,31 @@ def _prove_subset(git, tip, tip_root, subset, empty, width, tip_checked=False):
         checked, _ = _resolve(pack_git, tip, [(p, r) for p, r, _ in subset if r[4] in found], width)
         if not checked:
             return []
-        wanted = {}
-        for path, _, _, _, parents, _ in checked:
-            for parent in parents:
-                wanted.setdefault(parent, set()).add(path.rsplit("/", 1)[-1])
-        regular = _regular_blobs(pack_git, empty, wanted)
-        return [(path, blob, row, head_tree) for path, row, head_tree, blob, parents, _ in checked
-                if all(regular.get(parent, {}).get(path.rsplit("/", 1)[-1]) == blob for parent in parents)]
+        tree_oids = list(dict.fromkeys(oid for *_, oids, _ in checked for oid in oids))
+        if (trees := _read_trees(pack_git, tree_oids, width)) is None:
+            return None
 
-    if (proved := local_objects._prove(git, tip, claims, inspect)) is not None:
+        def link_ok(root, parts, blob):
+            cur = root
+            for part in parts[:-1]:
+                if not (entry := trees.get(cur, {}).get(part.encode())) or entry[0] != b"40000":
+                    return False
+                cur = entry[1]
+            leaf = trees.get(cur, {}).get(parts[-1].encode())
+            return bool(leaf and leaf[0] in (b"100644", b"100755") and leaf[1] == blob)
+
+        return [(path, blob, row, head_tree) for path, row, head_tree, blob, roots, _, _ in checked
+                if all(link_ok(root, path.split("/"), blob) for root in roots)]
+
+    if (proved := local_objects._prove(git, tip, claims, inspect, safe_walk=safe_walk)) is not None:
         return proved[1] or []
-    if len(subset) == 1 or (not tip_checked and local_objects._prove(git, tip, {tip: {tip_root}}) is None):
+    if not safe_walk:
+        return _prove_subset(git, tip, tip_root, subset, width, True, False)
+    if len(subset) == 1 or (not tip_checked and local_objects._prove(git, tip, {tip: {tip_root}}, safe_walk=True) is None):
         return []
     mid = len(subset) // 2
-    return (_prove_subset(git, tip, tip_root, subset[:mid], empty, width, True)
-            + _prove_subset(git, tip, tip_root, subset[mid:], empty, width, True))
+    return (_prove_subset(git, tip, tip_root, subset[:mid], width, True, True)
+            + _prove_subset(git, tip, tip_root, subset[mid:], width, True, True))
 
 
 def repeated(cwd, tip, rows):
@@ -257,19 +271,18 @@ def repeated(cwd, tip, rows):
     items = [(p, r) for p, g in groups.items() if _qualifies([(r, r[3]) for r in g]) for r in g]
     if not items:
         return {}
-    digest = (hashlib.sha1 if width == 40 else hashlib.sha256)(b"tree 0\0")
     try:
-        with local_objects.reader(cwd, digest.name) as (git, matches_format):
+        with local_objects.reader(cwd, "sha1" if width == 40 else "sha256") as (git, matches_format):
             if not matches_format():
                 return {}
             matched, tip_root = _resolve(git, tip, items, width)
             if not tip_root:
                 return {}
             by_path = {}
-            for path, row, head_tree, _, _, deps in matched:
+            for path, row, head_tree, _, _, _, deps in matched:
                 by_path.setdefault(path, []).append((row, head_tree, deps))
             subset = [(p, r, d) for p, es in by_path.items() if _qualifies([(r, t) for r, t, _ in es]) for r, _, d in es]
-            verified = _prove_subset(git, tip, tip_root, subset, digest.hexdigest(), width)
+            verified = _prove_subset(git, tip, tip_root, subset, width)
     except (config.Error, OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
         return {}
     confirmed = {}

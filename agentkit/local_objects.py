@@ -7,6 +7,7 @@ to ask for a missing object.
 
 from collections.abc import Iterable, Mapping
 from contextlib import contextmanager, suppress
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -59,9 +60,10 @@ def reader(checkout, algorithm, shallow=()):
         # are absent. Even an empty file would make Git treat every read as shallow.
         if shallow:
             (repo / "shallow").write_text("".join(f"{oid}\n" for oid in shallow))
-        if algorithm == "sha256":
-            (repo / "config").write_bytes(b"[core]\nrepositoryformatversion = 1\n"
-                                          b"[extensions]\nobjectformat = sha256\n")
+        # Disable commit-graph so a damaged cache never masks intact local objects.
+        (repo / "config").write_bytes(
+            b"[core]\ncommitGraph = false\n"
+            + (b"repositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n" if algorithm == "sha256" else b""))
 
         env = {k: v for k, v in gitcall.tool_env().items() if not k.startswith("GIT_")}
         env.update(GIT_DIR=".", GIT_CONFIG_NOSYSTEM="1", HOME=scratch, XDG_CONFIG_HOME=scratch,
@@ -166,7 +168,80 @@ def _walk(repo, env, tip, targets, width):
         return (set(targets) - remaining, child) if ok else None
 
 
-def _prove(git, tip, claims, inspect=None):
+def _read_commits(repo, env, oids, width, deadline):
+    if not oids:
+        return {}
+    if (wait := deadline - time.monotonic()) <= 0:
+        raise subprocess.TimeoutExpired(["git", "cat-file"], gitcall.local_cap())
+    out = subprocess.run(["git", "-c", "core.packedGitWindowSize=4m", "-c", "core.packedGitLimit=16m",
+                          "-c", "core.deltaBaseCacheLimit=16m", "cat-file", "--batch"], cwd=repo, env=env,
+                         input="".join(f"{oid}\n" for oid in oids).encode("ascii"),
+                         capture_output=True, timeout=wait)
+    if not out.returncode and not out.stderr:
+        parsed, buf, at, alg = {}, out.stdout, 0, (hashlib.sha1 if width == 40 else hashlib.sha256)
+        for oid in oids:
+            if (nl := buf.find(b"\n", at)) < 0:
+                parsed = None; break
+            header = buf[at:nl].decode("ascii", "replace").split(" ")
+            if header == [oid, "missing"]:
+                at = nl + 1; continue
+            if len(header) != 3 or not header[2].isdigit():
+                parsed = None; break
+            size, end = int(header[2]), nl + 1 + int(header[2])
+            if end >= len(buf) or buf[end:end + 1] != b"\n":
+                parsed = None; break
+            body, at = buf[nl + 1:end], end + 1
+            if header[0] == oid and header[1] == "commit" and alg(f"commit {size}\0".encode() + body).hexdigest() == oid:
+                parsed[oid] = body
+        if parsed is not None and at == len(buf):
+            return parsed
+    if len(oids) == 1:
+        return {}
+    mid = len(oids) // 2
+    return (_read_commits(repo, env, oids[:mid], width, deadline)
+            | _read_commits(repo, env, oids[mid:], width, deadline))
+
+
+def _commit_parents(body, width):
+    lines = body.partition(b"\n\n")[0].decode("ascii", "replace").split("\n")
+    if not lines or not lines[0].startswith("tree ") or not _oid(lines[0][5:], width):
+        return None
+    parents, has_author, has_committer = [], False, False
+    for line in lines[1:]:
+        if line.startswith("parent ") and not has_author and not has_committer:
+            if not _oid(oid := line[7:], width):
+                return None
+            parents.append(oid)
+        elif line.startswith("author "):
+            has_author = True
+        elif line.startswith("committer "):
+            has_committer = True
+    return parents if has_author and has_committer else None
+
+
+def _walk_safe(repo, env, tip, targets, width):
+    # Hash-checked BFS skips corrupt or wrong-content commits without losing intact sibling routes.
+    deadline = time.monotonic() + gitcall.local_cap()
+    remaining, child, visited, frontier = set(targets), {}, set(), [tip]
+    while frontier and remaining:
+        commits = _read_commits(repo, env, frontier, width, deadline)
+        nxt = []
+        for commit in frontier:
+            if commit in visited or commit not in commits or (parents := _commit_parents(commits[commit], width)) is None:
+                continue
+            visited.add(commit)
+            remaining.discard(commit)
+            if not remaining:
+                break
+            for parent in parents:
+                if parent not in visited and parent not in child:
+                    child[parent] = commit
+                    nxt.append(parent)
+        frontier = nxt
+    return (set(targets) - remaining, child) if tip in visited else None
+
+
+def _prove(git, tip, claims, inspect=None, *, safe_walk=False):
     """(found, inspected) on a verified pack, (set(), None) when none reach tip, or None."""
     ctx = getattr(git, "_context", None)
     if ctx is None or not _oid(tip) or not isinstance(claims, Mapping):
@@ -181,7 +256,8 @@ def _prove(git, tip, claims, inspect=None):
     if not valid:
         return set(), None
     try:
-        if not (walked := _walk(repo, env, tip, valid, width)) or not walked[0]:
+        walked = (_walk_safe if safe_walk else _walk)(repo, env, tip, valid, width)
+        if not walked or not walked[0]:
             return None if walked is None else (set(), None)
         found, child = walked
         witness = {tip}
