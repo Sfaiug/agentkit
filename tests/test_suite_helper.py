@@ -23,8 +23,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.sandbox import account_home
-from agentkit import (config, delivery_latency, gate, gitcall, helper, land, machines, record,
-                      verification_delta, verification_worker, worker)
+from agentkit import (config, delivery_latency, gate, gitcall, helper, land, machine_turn,
+                      machines, record, verification_delta, verification_worker, worker)
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
 NEW = f"ak-helper:new-{os.getuid()}-{os.getgid()}"    # the Mac's name for ak's ak-helper:new
@@ -1766,6 +1766,71 @@ class HelperMac(unittest.TestCase):
                              "acme", timeout=30)
         self.assertEqual(run.returncode, helper.BATTERY)
         self.assertEqual(list(self.fake.glob("vm-*")), [])
+
+    def test_piece_observed_works_on_mac_preserves_call_and_budgets_arg_len(self):
+        for path in ("key/image", "mirrors/acme"):
+            (self.root / path).mkdir(parents=True)
+        (self.root / "key/image/name").write_text(f"{NEW}\n")
+        container = self.fake / "container"
+        container.write_text(container.read_text().replace(
+            '"run "*) ',
+            '"run "*) printf "mac\\000out\\n"; printf "mac-err\\n" >&2; [ -e "$FAKE/hold" ] || exit 0\n  '))
+        away = helper.Away("acme-mac", "key", "acme", "ak-helper-acme:0123456789ab",
+                           1, 2, 512, 1, "admit=0123456789abcdef", "", "")
+        cmd = helper.piece(away, "1/1", "admit=0123456789abcdef")
+        first, sig1 = cmd.observed()
+        second, sig2 = cmd.observed()
+        self.assertTrue(isinstance(sig1, bytes) and sig1 and sig1 != sig2)
+        self.assertLessEqual(len(os.fsencode(first[-1])), len(os.fsencode(cmd[-1])))
+
+        got = subprocess.run(first, capture_output=True, timeout=30)
+        self.assertEqual((got.returncode, got.stdout, got.stderr),
+                         (0, sig1, b"mac\x00out\nmac-err\n"))
+        full_cmd, _ = helper.piece(away._replace(memory_mb=999999), "1/1", ":").observed()
+        full = subprocess.run(full_cmd, capture_output=True, timeout=30)
+        self.assertEqual((full.returncode, full.stdout), (helper.FULL, b""))
+
+        # Ordinary piece runs stay untouched even with a crafted image or protocol-like command.
+        crafted = helper.piece(away._replace(image="admit=0123456789abcdef"), "1/1",
+                               "admit=0123456789abcdef")
+        reg = subprocess.run(crafted, capture_output=True, timeout=30)
+        self.assertEqual((reg.returncode, reg.stdout, reg.stderr), (0, b"mac\x00out\n", b"mac-err\n"))
+
+        # `turn` ignores protocol-looking $3 and keeps stdout/stderr separate.
+        turn_dir = self.root / "turnkey"
+        for sub in ("image", "out", "home"):
+            (turn_dir / sub).mkdir(parents=True)
+        (turn_dir / "image/name").write_text(f"{NEW}\n")
+        (turn_dir / "harness").write_text("acme/1/prog\n")
+        (turn_dir / "lent").write_bytes(b"")
+        (turn_dir / "out/events.jsonl").write_text("event\n")
+        (turn_dir / "out/stderr.log").write_text("diag\n")
+        turn = helper._remote("acme-mac", "turn", "turnkey", "admit=0123456789abcdef", 512,
+                              "acme", "home:/tmp/h", "--", "/tmp/w", "/opt/ak", "", "",
+                              input=b"", timeout=30)
+        self.assertEqual((turn.returncode, turn.stdout), (0, b"event\n"))
+
+        # helper._call identification and MAX_ARG_STRLEN budgeting cover `.observed()`.
+        with patch.object(machines, "ssh", return_value=[*machines.SSH, "--", "acme-mac"]):
+            ssh_cmd = helper.piece(away, "1/1", "true")
+            ssh_obs, _ = ssh_cmd.observed()
+        self.assertEqual(helper._call(ssh_cmd)[0], "run")
+        self.assertEqual(helper._call(ssh_obs)[0], "run")
+        self.assertEqual(machine_turn.inside(ssh_obs), ssh_obs)
+
+        self.startable(1)
+        short_recipe = ("a:1", {"image/Containerfile": (0o644, b"FROM acme/base\n")})
+        wide, repo_id = 2 ** 64 - 1, gitcall.repository_id(self.repo)
+        sized = helper.Away("", "0" * 12, repo_id, "a:1", wide, wide, wide, wide, "main", "main", "")
+        with patch.object(helper, "_recipe", return_value=short_recipe):
+            sample = helper.piece(sized, f"{wide}/{wide}", "true #")
+            obs_len = len(os.fsencode(sample.observed()[0][-1]))
+            too_big = "true #" + "x" * (helper.MAX_ARG_STRLEN - obs_len)
+            self.assertLess(len(os.fsencode(helper.piece(sized, f"{wide}/{wide}", too_big)[-1])),
+                            helper.MAX_ARG_STRLEN)
+            declined, why = helper.start(1, 512, self.repo, lambda _: None, too_big)
+            self.assertIsNone(declined)
+            self.assertIn("MAX_ARG_STRLEN", why)
 
 
 if __name__ == "__main__":
