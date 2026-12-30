@@ -340,6 +340,70 @@ class RefusedTurn(Sandbox):
         self.assertEqual(codex.tokens(second), 2860)
         self.assertEqual(codex.turn_usage(second)[2], {"astra": (1700, 0, 900, 260)})
 
+    def test_reading_one_completed_archived_thread_leaves_other_rollouts_alone(self):
+        for run, compress in (("plain", False), ("archived", True)):
+            with self.subTest(run=run):
+                first, retries, last, rollout = self.thread(run)
+                reviews = [p.rename(p.with_name(p.name.replace("executor", "reviewer")))
+                           for p in (first, *retries, last)]
+                prior = self.turn(f"{run}/round-1/executor", T - 100, (100, 0, 10), thread="other")
+                for out, seconds in ((prior, -99), (reviews[0], 1)):
+                    report = out / box.PROCESSES
+                    report.write_text("{}")
+                    os.utime(report, (T + seconds,) * 2)
+                if compress:
+                    event = prior / "events.jsonl"
+                    self.assertTrue(retention.compress(event, retention.fingerprint(event)))
+                away = rollout.rename(rollout.with_suffix(".away"))
+                history.start_run(run)
+                with patch.object(codex, "_rolled", wraps=codex._rolled) as spy:
+                    self.assertEqual(codex.tokens(prior), 110)
+                    self.assertEqual(codex.turn_usage(prior)[2], {"astra": (100, 0, 0, 10)})
+                    history.add_turn_tokens(run, "executor", [prior], harness="codex")
+                    self.assertEqual(spy.call_args_list, [])
+                away.rename(rollout)
+                history.add_turn_tokens(run, "reviewer", reviews[:3], harness="codex")
+                self.assertEqual(history.get(run)["reviewer_tokens"], 2200)
+                self.assertEqual([codex.tokens(p) for p in reviews], [1100, 880, 220, 660])
+
+    def test_archived_turn_counts_earlier_different_role_in_same_thread_only(self):
+        first, retries, last, rollout = self.thread("acme")
+        reviews = [p.rename(p.with_name(p.name.replace("executor", "reviewer")))
+                   for p in (first, *retries, last)]
+        prior = self.turn("acme/round-1/executor", T - 100, (100, 0, 10), thread="other")
+        followup = self.turn("acme/round-1/reviewer-other", T - 50, (300, 50, 30), thread="other")
+        for out, seconds in ((prior, -99), (followup, -49)):
+            report = out / box.PROCESSES
+            report.write_text("{}")
+            os.utime(report, (T + seconds,) * 2)
+        event = followup / "events.jsonl"
+        self.assertTrue(retention.compress(event, retention.fingerprint(event)))
+        away = rollout.rename(rollout.with_suffix(".away"))
+        history.start_run("acme")
+        with patch.object(codex, "_rolled", wraps=codex._rolled) as spy:
+            self.assertEqual(codex.tokens(followup), 220)
+            self.assertEqual(codex.turn_usage(followup)[2], {"astra": (150, 0, 50, 20)})
+            history.add_turn_tokens("acme", "reviewer", [followup], harness="codex")
+            self.assertEqual(spy.call_args_list, [])
+        self.assertEqual(history.get("acme")["reviewer_tokens"], 220)
+        away.rename(rollout)
+        self.assertEqual([codex.tokens(p) for p in reviews], [1100, 880, 220, 660])
+
+    def test_truncated_archive_cannot_claim_a_thread_or_query_its_rollouts(self):
+        first, retries, last, rollout = self.thread("acme")
+        broken = self.turn("acme/round-2/reviewer", T + 1700, (3000, 1000, 300))
+        path = broken / "events.jsonl"
+        packed = gzip.compress(path.read_bytes() + b"{}\n" * 5000)
+        path.unlink()
+        (broken / "events.jsonl.gz").write_bytes(packed[:-1])
+        away = rollout.rename(rollout.with_suffix(".away"))
+        with patch.object(codex, "_rolled", wraps=codex._rolled) as spy:
+            self.assertIsNone(codex.tokens(broken))
+            self.assertIsNone(codex.turn_usage(broken))
+            self.assertEqual(spy.call_args_list, [])
+        away.rename(rollout)
+        self.assertEqual([codex.tokens(p) for p in (first, *retries, last)], [1100, 880, 220, 660])
+
 
 if __name__ == "__main__":
     unittest.main()
