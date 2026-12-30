@@ -1199,6 +1199,194 @@ class SuitePieces(unittest.TestCase):
         self.assertTrue(all(r[5] is None for r in whole))
         self.assertTrue(all(r[3] is not None and r[4] is not None for r in rows))
 
+    def overlap_split(self, mode, *, blamed=True, chosen=None):
+        turns = [self.stack.enter_context((self.root / f"ov-{mode}-{i}").open("a"))
+                 for i in range(3)]
+        returned, queues, calls, confirmed, flaky, errors = [], [], [], {}, [], []
+        begun = threading.Barrier(3, timeout=10)
+        alone_started, release_alone, release_third = (threading.Event() for _ in range(3))
+        shed_one, shed_two, fourth_started, can_readmit = (threading.Event() for _ in range(4))
+        helper_took, local_resumed = threading.Event(), threading.Event()
+        away = helper.Away("vm", "k", "acme", "img", 1, 1, 820, 1, "", "", "")
+
+        class Queue(gate._Pieces):
+            def __init__(queue, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                queues.append(queue)
+
+        def give_back(slots):
+            returned.extend(slots)
+            (shed_one if len(returned) == 1 else shed_two).set()
+
+        def boxed(*_args, env, only, ran, failed, on_timeout, abort, **_kw):
+            if only:
+                calls.append("alone")
+                if calls.count("alone") == 1:
+                    alone_started.set()
+                    self.assertTrue(release_alone.wait(10))
+                    if mode in ("silence", "ceiling"):
+                        on_timeout("silence" if mode == "silence" else "limit", 101)
+                        return worker.TIMEOUT, "", True
+                    if mode == "busy":
+                        return gate.SUITE_BUSY, "", False
+                    if mode == "launch":
+                        raise BlockingIOError(errno.EAGAIN, "launch failed")
+                    if mode == "exception":
+                        raise RuntimeError("retry broke")
+                    if mode == "wrong":
+                        ran.append("b")
+                        return 0, "", False
+                    ran.extend(only)
+                    if mode in ("signal", "green", "helper"):
+                        return (-15 if mode == "signal" else 0), "", False
+                    failed.extend(only)
+                    return 1, "", False
+                ran.extend(only)
+                if mode in ("confirm", "last", "oom", "control_tip", "control_chosen"):
+                    failed.extend(only)
+                    return 1, "", False
+                return 0, "", False
+            shard = env["AK_SHARD"]
+            calls.append(shard)
+            if shard in ("1/6", "2/6", "3/6") and calls.count(shard) == 1:
+                begun.wait()
+            if shard == "1/6" and calls.count("1/6") == 1:
+                ran.append("a")
+                failed.append("a")
+                return 1, "", False
+            if shard == "2/6":
+                self.assertTrue(alone_started.wait(10))
+            elif shard == "3/6":
+                if mode in ("ceiling", "exception"):
+                    deadline = time.monotonic() + 10
+                    while not (release_third.is_set() or abort()) and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                else:
+                    self.assertTrue(release_third.wait(10))
+            elif shard == "4/6":
+                fourth_started.set()
+                local_resumed.set()
+                if not blamed or chosen:
+                    self.assertTrue(release_third.wait(10))
+            elif shard in ("5/6", "6/6"):
+                local_resumed.set()
+            return 0, "", False
+
+        def limited(*_args, env, **_kw):
+            calls.append(f"there:{env['AK_SHARD']}")
+            helper_took.set()
+            self.assertTrue(release_third.wait(10))
+            return 0, "", False
+
+        def drive():
+            try:
+                self.assertTrue(alone_started.wait(10))
+                if not blamed or chosen:
+                    self.assertTrue(fourth_started.wait(10))
+                    self.assertEqual((returned, hold.uneven), ([], False))
+                    release_alone.set()
+                    release_third.set()
+                    return
+                self.assertTrue(shed_one.wait(10))
+                self.assertEqual(sorted(c for c in calls if "/6" in c), ["1/6", "2/6", "3/6"])
+                self.assertTrue(hold.uneven)
+                self.assertEqual((queues[0].waiting, queues[0].sendable()), ([3, 4, 5], [3, 4, 5]))
+                if mode in ("confirm", "flake_alone"):
+                    release_alone.set()
+                    self.assertTrue(shed_two.wait(10))
+                    self.assertFalse(fourth_started.is_set())
+                    can_readmit.set()
+                    release_third.set()
+                elif mode == "last":
+                    release_third.set()
+                    self.assertTrue(fourth_started.wait(10))
+                    can_readmit.set()
+                    release_alone.set()
+                elif mode == "helper":
+                    can_readmit.set()
+                    self.assertTrue(helper_took.wait(10) and local_resumed.wait(10))
+                    release_alone.set()
+                    release_third.set()
+                elif mode in ("ceiling", "exception"):
+                    release_alone.set()
+                else:
+                    release_alone.set()
+                    self.assertTrue(fourth_started.wait(10))
+                    can_readmit.set()
+                    release_third.set()
+            except BaseException as exc:
+                errors.append(exc)
+                for ev in (can_readmit, release_alone, release_third):
+                    ev.set()
+
+        more = lambda *_: ([returned.pop()] if can_readmit.is_set() and returned else [], 3)
+        hold = gate._GateHold(ExitStack(), list(turns), more=more, give_back=give_back,
+                              cost=(0.8, 410))
+        driver = threading.Thread(target=drive, daemon=True)
+        driver.start()
+        oom = lambda _m, kind="oom": int(mode == "oom" and kind == "oom" and alone_started.is_set())
+        ask = (lambda *_, **__: (away, None)
+               if mode == "helper" and shed_one.is_set() and not helper_took.is_set()
+               else (None, "no room"))
+        try:
+            with patch.object(gate._GATE_HELD, "hold", hold, create=True), \
+                    patch.object(gate, "_Pieces", Queue), \
+                    patch.object(gate, "_piece_fits", return_value=True), \
+                    patch.object(gate, "GATE_POLL", 0.01), \
+                    patch.object(gate, "busy_turn", return_value=0), \
+                    patch.object(gate._SuiteMeasure, "oom", oom), \
+                    patch.object(host, "cpu_room", return_value=0), \
+                    patch.object(helper, "start", ask), patch.object(helper, "finish"), \
+                    patch.object(helper, "piece", return_value=[]), \
+                    patch.object(worker, "boxed", boxed), patch.object(worker, "limited", limited):
+                result = gate.run_suite(
+                    SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log",
+                    output=BytesIO(), confirmed=confirmed, flaky=flaky, blamed=blamed,
+                    chosen=chosen)
+        finally:
+            for ev in (can_readmit, release_alone, release_third):
+                ev.set()
+            driver.join(10)
+        if errors:
+            raise errors[0]
+        self.assertFalse(queues[0].pausing)
+        return result, calls, confirmed, flaky
+
+    def test_overlap_pause_handles_confirmation_pass_last_original_interrupted_and_controls(self):
+        for mode in ("confirm", "flake_alone", "green", "last", "helper",
+                     "signal", "silence", "busy", "launch", "wrong", "oom", "ceiling"):
+            with self.subTest(mode=mode):
+                (code, text, killed), calls, confirmed, flaky = self.overlap_split(mode)
+                whole = [c.removeprefix("there:") for c in calls if "/6" in c]
+                if mode == "confirm":
+                    self.assertEqual((code, killed, confirmed, sorted(whole)),
+                                     (1, False, {"1/6": ["a"]}, ["1/6", "2/6", "3/6"]))
+                    self.assertIn("not finished, AK_SHARD=1/6's failed tests having failed "
+                                  "again alone: AK_SHARD=4/6 AK_SHARD=5/6 AK_SHARD=6/6", text)
+                elif mode == "last":
+                    self.assertEqual((code, killed, confirmed), (1, False, {"1/6": ["a"]}))
+                    self.assertIn("4/6", whole)
+                elif mode == "oom":
+                    self.assertEqual((code, killed, confirmed, sorted(whole)),
+                                     (1, False, {"1/6": ["a"]}, [f"{k}/6" for k in range(1, 7)]))
+                elif mode == "ceiling":
+                    self.assertEqual((code, killed), (1, True))
+                else:
+                    self.assertEqual((code, killed, confirmed, flaky), (0, False, {}, ["a"]))
+                    self.assertEqual(set(whole), {f"{k}/6" for k in range(1, 7)})
+                    self.assertEqual(whole.count("1/6"), 2)
+                    if mode == "helper":
+                        self.assertTrue(any(c.startswith("there:") for c in calls), calls)
+                        self.assertTrue(any(c in ("4/6", "5/6", "6/6") for c in calls), calls)
+        with self.subTest(mode="exception"), self.assertRaisesRegex(RuntimeError, "retry broke"):
+            self.overlap_split("exception")
+        for mode, kw in (("control_tip", {"blamed": False}),
+                         ("control_chosen", {"blamed": True, "chosen": ["a"]})):
+            with self.subTest(mode=mode):
+                (code, _, killed), calls, confirmed, _ = self.overlap_split(mode, **kw)
+                self.assertEqual((code, killed, confirmed), (1, False, {"1/6": ["a"]}))
+                self.assertIn("4/6", calls)
+
 
 if __name__ == "__main__":
     unittest.main()

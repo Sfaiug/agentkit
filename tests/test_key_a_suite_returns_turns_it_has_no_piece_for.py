@@ -114,6 +114,58 @@ class ASuiteReturnsTurnsItHasNoPieceFor(unittest.TestCase):
         self.landed()
         self.assertEqual(self.line.verdict(1)["fix"]["tests"], ["1.sh"])
 
+    def test_overlap_with_an_early_retry_gives_back_idle_turns_until_it_answers_or_originals_end(self):
+        once = ('d=$(git rev-parse --git-common-dir); '
+                'if [ -f api.txt ] && [ ! -f "$d/once" ]; then touch "$d/once"; exit 1; fi\n')
+        for mode in ("confirm", "green", "last"):
+            with self.subTest(mode=mode):
+                try:
+                    self.start(once if mode == "green" else RED)
+                    self.release(1)
+                    self.until(lambda: ("alone", "") in self.line.runs(),
+                               "waiting for a first repeat")
+                    self.release(2)
+                    released = []
+
+                    def shed_or_fourth():
+                        if "4/6" in self.started():
+                            return True
+                        if turn := self.take():
+                            released.append(turn)
+                            return True
+                        return False
+
+                    self.until(shed_or_fourth, "turn given back during overlap")
+                    self.assertEqual((sorted(self.started()), len(released)),
+                                     (["1/6", "2/6", "3/6"], 1))
+                    if mode == "confirm":
+                        self.release("1-alone")
+                        self.until(shed_or_fourth, "early retry gave back its turn")
+                        self.assertEqual((sorted(self.started()), len(released)),
+                                         (["1/6", "2/6", "3/6"], 2))
+                    elif mode == "green":
+                        self.release("1-alone")
+                        self.until(lambda: "4/6" in self.started(), "next piece after pass")
+                    else:
+                        self.release(3)
+                        self.until(lambda: "4/6" in self.started(),
+                                   "next piece after last original")
+                    for turn in released:
+                        turn.close()
+                    self.release(3, 4, 5, 6, "1-alone")
+                    self.landed()
+                    verdict = self.line.verdict(1)
+                    if mode == "green":
+                        self.assertIn("land", verdict)
+                        self.assertEqual(set(self.started()), {f"{k}/6" for k in range(1, 7)})
+                        self.assertGreaterEqual(self.started().count("1/6"), 2)
+                    else:
+                        self.assertEqual(verdict["fix"]["tests"], ["1.sh"])
+                        if mode == "confirm":
+                            self.assertEqual(sorted(self.started()), ["1/6", "2/6", "3/6"])
+                finally:
+                    self.doCleanups()
+
 
 if __name__ == "__main__":
     unittest.main()
