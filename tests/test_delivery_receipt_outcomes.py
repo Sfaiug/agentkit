@@ -394,6 +394,19 @@ class DeliveryReceipts(Sandbox):
             self.assertEqual(verification_selection.compare(1),
                              dict(expected, extra=dict.fromkeys(extra, 0) | {"reference_matches": 1,
                                                                              "solo_matches": 1}))
+        # second_matches counts only on receipts proposing a solo_failure.
+        self.propose(["fee.t::a", "fee.t::b", "ok.t"],
+                     tests=[{"name": "fee.t::a", "reason": "edited", "estimated_seconds": 3},
+                            {"name": "fee.t::b", "reason": "edited", "estimated_seconds": 3},
+                            {"name": "ok.t", "reason": "solo_failure", "estimated_seconds": 3}],
+                     solo_matches=["ok.t"], second_matches=["bad.t"])
+        self.propose(["fee.t", "./bad.t"], "older",
+                     tests=[{"name": "fee.t", "reason": "edited", "estimated_seconds": 3},
+                            {"name": "./bad.t", "reason": "solo_failure", "estimated_seconds": 3}],
+                     solo_matches=["./bad.t"], second_matches=["worker.t"])
+        self.assertEqual(verification_selection.compare(1)["extra"]["second_matches"], 2)
+        with patch.object(verification_selection, "MEMBERS", 1):
+            self.assertEqual(verification_selection.compare(1)["extra"]["second_matches"], 1)
 
     def test_measured_requires_each_exact_case_once_before_counting_files_and_panels(self):
         self.failed_tip()
@@ -521,20 +534,32 @@ class DeliveryReceipts(Sandbox):
 
     def test_a_receipt_or_check_that_does_not_match_leaves_its_run_unknown(self):
         self.failed_tip()
-        self.approve()
+        self.approve(groups=[(None, {"fee.t": 3})])
         other = "python3 tests/other.py"
         fingerprint = hashlib.sha256(other.encode()).hexdigest()
         observed = lambda: verification_selection.compare(1)["observed"]
+        solo_test = [{"name": "fee.t", "reason": "solo_failure", "estimated_seconds": 3}]
         for fields in ({"run_id": "older"}, {"round": 2}, {"round": True}, {"head_sha": "e" * 40},
                        {"decided_at": 22}, {"decided_at": None}, {"decided_at": 10**400}, {"written": 22},
                        {"command_fingerprint": fingerprint}, {"tests": None}, {"tests": ["fee.t"]},
                        {"tests": [{"name": "::null"}]}, {"coedit_matches": [1]}, {"coedit_matches": "fee.t"},
                        {"reintroduced_matches": [None]}, {"module_matches": [None]}, {"module_matches": "fee.t"},
                        {"solo_matches": [None]}, {"solo_matches": "fee.t"},
-                       {"solo_matches": ["worker.t", "bad.t"]}):
+                       {"solo_matches": ["worker.t", "bad.t"]}, {"second_matches": ["bad.t"]},
+                       {"tests": solo_test, "second_matches": [None]},
+                       {"tests": solo_test, "second_matches": "fee.t"},
+                       {"tests": solo_test, "second_matches": ["worker.t", "bad.t"]}):
             with self.subTest(str(fields)[:60]):
                 self.propose(["fee.t"], **fields)
                 self.assertEqual(observed(), 0)
+        self.propose(["fee.t"], solo_matches=["worker.t"], second_matches=["bad.t"])
+        for measured in (False, True):
+            got = verification_selection.compare(1, measured=measured)
+            self.assertEqual((got["observed"], got["extra"]["second_matches"]), (0, 0))
+        self.propose(["fee.t"], tests=solo_test, second_matches=["bad.t"])
+        for measured in (False, True):
+            got = verification_selection.compare(1, measured=measured)
+            self.assertEqual((got["observed"], got["extra"]["second_matches"]), (1, 1))
         self.propose(["fee.t"])
         with patch.object(verification_selection, "RECEIPT", 100):
             self.assertEqual(observed(), 0)

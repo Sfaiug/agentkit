@@ -20,7 +20,7 @@ from . import batch_replay, config, history, land, landing_history, suite_times,
 # or could not look, so a panel's count is what it named, never what it missed.
 PANELS = ("path_matches", "pattern_matches", "reference_matches", "removed_reference_matches",
           "call_matches", "basename_matches", "coedit_matches", "reintroduced_matches", "module_matches",
-          "solo_matches")
+          "solo_matches", "second_matches")
 # Together at most 64 MiB of receipts. The first 61 averaged 45 KiB, the largest of 3,745 was 86.
 MEMBERS = 256       # runs read: any more of a batch stay unknown
 RECEIPT = 1 << 18   # bytes
@@ -114,9 +114,14 @@ def _receipt(db, run, suite, began, measured):
                 "LIMIT ?", (run, number, head, written, merged, CHECKS))
             if not any(matches(command) for command, in commands):
                 return None
-        return {key: _files(saved[key] if key == "tests" else saved.get(key, []),
-                            key in ("tests", "path_matches"),
-                            limit=1 if key == "solo_matches" else None) for key in ("tests", *PANELS)}
+        files = {key: _files(saved[key] if key == "tests" else saved.get(key, []),
+                             key in ("tests", "path_matches"),
+                             limit=1 if key in ("solo_matches", "second_matches") else None)
+                 for key in ("tests", *PANELS)}
+        if files["second_matches"] and not any(
+                type(item) is dict and item.get("reason") == "solo_failure" for item in saved["tests"]):
+            return None
+        return files
     # Whatever cannot be read as such a receipt leaves only this run unknown.
     except Exception:
         return None
