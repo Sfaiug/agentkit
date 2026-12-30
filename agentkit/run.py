@@ -63,34 +63,41 @@ from .gitcall import (Stopped, TOOL_CAP, _RUN_CONTEXT, commit_identity,
 _PICKUP_START = None    # the version this queued launch was judged on
 _CHECKOUT_CHECKED_ENV = "AK_CHECKOUT_CHECKED"   # run_dir whose pre-slot checkout check already ran
 _RESUME_CHECKED_ENV = "AK_RESUME_CHECKED"   # run_dir whose launcher made `resume_run`'s check of its task
-_PR_GIT_ENV = (*gitcall.WORKTREE_ENV, "GIT_CONFIG")
+_CHECKOUT_ENV = (*gitcall.WORKTREE_ENV, "GIT_CONFIG")
 
 
 @contextmanager
-def _pr_env():
-    # PR review owns its process: let Git discover each checkout from its cwd
-    # rather than inheriting a caller's checkout or config file, and restore on exit.
-    saved = {key: os.environ.pop(key) for key in _PR_GIT_ENV if key in os.environ}
+def _run_env():
+    # Each run owns its process. Let Git discover each checkout from its cwd,
+    # including in worker threads and the copies used for proofs.
+    saved = {key: os.environ.pop(key) for key in _CHECKOUT_ENV if key in os.environ}
     try:
         yield
     finally:
-        for key in _PR_GIT_ENV:
+        for key in _CHECKOUT_ENV:
             if key in saved:
                 os.environ[key] = saved[key]
             else:
                 os.environ.pop(key, None)
 
 
-def _pr_repo_env(repo):
+def _run_repo_env(repo):
     return {key: value for key, value in config.repo_env(repo).items()
-            if key not in _PR_GIT_ENV}
+            if key not in _CHECKOUT_ENV}
 
 
-def _pr_env_if_pr(fn):
+def _load_repo_env(repo, log):
+    # Workers and done-when commands inherit the project's test secrets via config.seatless_env().
+    if repo and (env := _run_repo_env(repo)):
+        os.environ.update(env)
+        log(f"env: {config.ENV / f'{repo.name}.env'} -> {', '.join(sorted(env))}")
+
+
+def _run_env_if_pr(fn):
     @functools.wraps(fn)
     def wrapped(*args, **kwargs):
         opts = kwargs["opts"] if "opts" in kwargs else (args[1] if len(args) > 1 else None)
-        with _pr_env() if isinstance(opts, dict) and opts.get("--review-pr") else nullcontext():
+        with _run_env() if isinstance(opts, dict) and opts.get("--review-pr") else nullcontext():
             return fn(*args, **kwargs)
     return wrapped
 
@@ -278,6 +285,7 @@ def require_checkout(state):
         raise Exhausted(msg if str(wt) in msg else f"{wt}: {msg}") from None
 
 
+@_run_env()
 def loop(cfg, run_dir, task_path, opts, log, prior=None):
     receipt = run_record.read_state(run_dir) or {}
     fetched = False
@@ -490,12 +498,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     if not state.get("scratch"):
         exclude_junk(wt, log)
 
-    # a repo's test secrets live on this machine and never in the repo; from here they are in
-    # the environment of every worker and every done-when command, via config.seatless_env()
-    env = config.repo_env(repo) if repo else {}
-    if env:
-        os.environ.update(env)
-        log(f"env: {config.ENV / f'{repo.name}.env'} -> {', '.join(sorted(env))}")
+    _load_repo_env(repo, log)
 
     # Reject an explicit pair before even probing usage (some adapters make paid probes).
     workers, reviewers = config.role_groups(cfg, run_workers(cfg, state), state.get("reviewers"))
@@ -1851,7 +1854,7 @@ def settle_checkout(run_dir, opts, state=None, meta=None, *, inherit_cwd=True, v
     return repo, receipt
 
 
-@_pr_env_if_pr
+@_run_env_if_pr
 def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=None,
             printed=False, *, contract_checked=False):
     fresh = run_dir is None
@@ -1895,7 +1898,7 @@ class Refused(config.Error):
     only a rule refuses a launch already waiting for its slot (`judge_queued`)."""
 
 
-@_pr_env_if_pr
+@_run_env_if_pr
 def judge_queued(run_dir, opts, log, cfg, validate=None):
     """The exit code of a launch waiting for its slot that ended here, else 0: refused by a rule of
     the agentkit installed now, or no longer the one `validate` accepts, which is left as found.
@@ -1924,7 +1927,7 @@ def judge_queued(run_dir, opts, log, cfg, validate=None):
     return 0
 
 
-@_pr_env_if_pr
+@_run_env_if_pr
 def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True, validate=None,
               trial_checkout=None):
     """A compact launch receipt, also printed by the foreground parent of a background run.
@@ -2685,7 +2688,7 @@ def resume_run(argv, seen=None):
                 run_record.save_state(run_dir, state)
             holds, launch = grant(state), guarded    # the queued receipt it wrote
         seen["granted"] = None      # its slot taken up, how it ends is drive's to write and say
-        with _pr_env() if state.get("review_pr") else nullcontext():
+        with _run_env() if state.get("review_pr") else nullcontext():
             return launch(cfg, run_dir, opts, log, prior=state if wt and not job else None, job=job)
     active = not child and state.get("state") in run_record.ACTIVE
     # A receipt naming this pid is judged by this birth, read again where the first reading missed: unread, it is
@@ -2899,12 +2902,12 @@ def resume_run(argv, seen=None):
         if n_rounds is not None:
             opts["--rounds"] = str(n_rounds)
     if background:
-        with _pr_env() if state.get("review_pr") else nullcontext():
+        with _run_env() if state.get("review_pr") else nullcontext():
             return spawn_bg(run_dir, ["resume", *requested], expected=expected, checked=unstarted)
     if (not child and not state.get("no_merge") and not state.get("scratch")
             and foreground_cli(run_dir)):
         offset = (run_dir / "log.txt").stat().st_size
-        with _pr_env() if state.get("review_pr") else nullcontext():
+        with _run_env() if state.get("review_pr") else nullcontext():
             spawn_bg(run_dir, ["resume", *requested], expected=expected)
         return follow_run(run_dir, cfg, offset)
     with ExitStack() as held:
@@ -2983,7 +2986,7 @@ def resume_run(argv, seen=None):
         raise
 
     if state.get("review_pr"):
-        with _pr_env():
+        with _run_env():
             return launch(cfg, run_dir, opts, log,
                           job=lambda: review_pr(cfg, run_dir, state["review_pr"], opts, log))
     return launch(cfg, run_dir, opts, log, prior=None if unstarted else state)
@@ -3567,7 +3570,7 @@ def pr_loop(cfg, run_dir, state, opts, log):
     return Loop(cfg, run_dir, state, opts, log, Path(state["worktree"]), body, cmds, body)
 
 
-@_pr_env()
+@_run_env()
 def review_pr(cfg, run_dir, url, opts, log):
     """Own PRs get a fixer turn between reviews; other authors get a single review."""
     while True:
@@ -3605,7 +3608,7 @@ def review_pr(cfg, run_dir, url, opts, log):
             return state
 
 
-@_pr_env()
+@_run_env()
 def review_pr_round(cfg, run_dir, url, opts, log):
     """Check out the PR head, have the reviewer judge it, post the verdict, land or offer."""
     receipt = run_record.read_state(run_dir) or {}
@@ -3756,10 +3759,7 @@ def review_pr_round(cfg, run_dir, url, opts, log):
     log(f"worktree {wt} on {branch}: PR #{number} by {info['author']} at {head[:12]}, "
         f"base origin/{base} ({base_sha[:12]})")
     exclude_junk(wt, log)
-    env = _pr_repo_env(repo)
-    if env:
-        os.environ.update(env)
-        log(f"env: {config.ENV / f'{repo.name}.env'} -> {', '.join(sorted(env))}")
+    _load_repo_env(repo, log)
 
     # preflight refuses these before the run waits for a slot; here again on the head checked
     # out, which may have moved since, as on a resume or a restart — checks-only runs too,
@@ -4131,7 +4131,7 @@ def already_under_way(task_path, repo, title, cmds, exclude=None):
     return matches
 
 
-@_pr_env()
+@_run_env()
 def review_pr_main(cfg, opts, flags, argv, resumed):
     url = opts["--review-pr"]
     _, name, number = PR_PARTS.match(url).groups()
