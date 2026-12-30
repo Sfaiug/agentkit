@@ -33,12 +33,12 @@ def _verify(info, other):
 
 
 @contextmanager
-def _opened(parent, name, flags):
+def _opened(parent, name, flags, verify=_verify):
     fd = os.open(name, flags | os.O_NOFOLLOW, dir_fd=parent)
     try:
         info = os.fstat(fd)
         yield fd, info
-        _verify(info, os.lstat(name, dir_fd=parent))
+        verify(info, os.lstat(name, dir_fd=parent))
     finally:
         os.close(fd)
 
@@ -85,19 +85,26 @@ def estimate(plan):
     queue = libc.inotify_init1(os.O_CLOEXEC)
     if queue < 0:
         return 0, True
-    watched, file_parents, sizes = set(), {}, {}
-    singles, shared, folders = {}, {}, {}
+    watched, direct = set(), {}
+    owners, shared, folders = {}, {}, {}
 
-    def drop_single(key):
-        # A hard link added elsewhere leaves the first directory watch intact,
-        # so retract its single-link subtotal if the inode reappears.
-        if key not in singles:
-            return False
-        if entry := singles[key]:
-            owner, blocks = entry
-            sizes[owner] -= blocks
-            singles[key] = None
-        return True
+    def observe(info):
+        key = info.st_dev, info.st_ino
+        if key in owners:
+            # A move can follow an unrelated event that consumed the first watch.
+            owners[key] = None
+            raise OSError("duplicate entry")
+        if stat.S_ISREG(info.st_mode) and key not in shared:
+            # A failed lookup can precede a move and a change in link count.
+            owners[key] = None
+        return key
+
+    def verify_entry(expected, actual):
+        try:
+            _verify(expected, actual)
+        except OSError:
+            observe(actual)
+            raise
 
     def add_watch(fd, events):
         nonlocal incomplete
@@ -137,28 +144,23 @@ def estimate(plan):
         # A failed listing can still allow lookup of explicitly planned names.
         yield from planned.items()
 
-    def visit(parent, name, planned, tree, links, mount=None, parent_watch=None):
+    def visit(parent, name, planned, tree, links, files, mount=None, parent_watch=None):
         nonlocal incomplete
         take = planned.pop(".", False)
         children = {}
-        descendants = None
+        descendants = leaves = None
         watch = None
         try:
             before = os.lstat(name, dir_fd=parent)
+            key = observe(before)
             directory = stat.S_ISDIR(before.st_mode)
             if not directory:
-                if (stat.S_ISREG(before.st_mode) and before.st_nlink > 1
-                        and drop_single((before.st_dev, before.st_ino))):
-                    raise OSError("link count changed")
                 if planned:
                     incomplete = True
                 if not take or not stat.S_ISREG(before.st_mode):
                     return
-            with _opened(parent, name, os.O_PATH) as (fd, info):
-                key = info.st_dev, info.st_ino
-                if stat.S_ISREG(info.st_mode) and info.st_nlink > 1 and drop_single(key):
-                    raise OSError("link count changed")
-                _verify(info, before)
+            with _opened(parent, name, os.O_PATH, verify_entry) as (fd, info):
+                verify_entry(before, info)
                 if take or mount is not None:
                     mount = mount or retention.mount_id(parent)
                     if mount is None or retention.mount_id(fd) != mount:
@@ -172,30 +174,30 @@ def estimate(plan):
                     if key in watched:
                         raise OSError("link count changed")
                     shared[key] = _Shared(info, add_watch(fd, _FILE_CHANGED), set())
+                    del owners[key]
                 elif take and (directory or parent_watch is None):
-                    if key in watched or (not directory and key in singles and singles[key] is None):
+                    if key in watched:
                         raise OSError("duplicate entry")
                     watch = add_watch(fd, _TREE_CHANGED)
                     if watch is not None:
                         watched.add(key)
-                        sizes[watch] = 0
-                elif not directory and drop_single(key):
-                    raise OSError("duplicate entry")
                 if directory:
-                    descendants = {}
+                    descendants, leaves = {}, {}
                     for child, branch in entries(fd, info, planned, mount, watch):
-                        yield visit(fd, child, branch, children, descendants, mount, watch)
+                        yield visit(fd, child, branch, children, descendants, leaves, mount, watch)
                 elif watch is not None:
                     # A bind alias can name a file under a directory we also list.
                     folder = os.fstat(parent)
-                    file_parents[watch] = folder.st_dev, folder.st_ino
             if multiple or descendants:
                 links[name] = info, mount, descendants
             elif not directory and (watch or parent_watch):
-                size = info.st_blocks * 512
-                sizes[watch or parent_watch] += size
-                if watch is None:
-                    singles[key] = parent_watch, size
+                owners[key] = watch or parent_watch
+                if watch is not None:
+                    direct[key] = (folder.st_dev, folder.st_ino), info.st_blocks * 512
+                elif info.st_blocks:
+                    files[name] = info, mount, None
+            if leaves:
+                files[name] = info, mount, leaves
             if watch is None:
                 tree.update(children)
             else:
@@ -203,9 +205,10 @@ def estimate(plan):
         except (OSError, ValueError):
             incomplete = True
 
-    def confirm(parent, links, verified):
-        nonlocal incomplete
-        for name, (expected, mount, descendants) in links.items():
+    def confirm(parent, names, verified=None):
+        nonlocal incomplete, total
+        for name, (expected, mount, descendants) in names.items():
+            subtotal = total
             try:
                 with _opened(parent, name, os.O_PATH) as (fd, info):
                     _verify(expected, info)
@@ -215,29 +218,39 @@ def estimate(plan):
                     key = info.st_dev, info.st_ino
                     children = None
                     if descendants is not None:
-                        # A parent can move after we check its leaf. Watch only
-                        # moves/deletion here so sibling changes stay local.
-                        if key not in folders:
-                            folders[key] = add_watch(fd, _MOVED)
-                        children = {}
+                        if verified is not None:
+                            # A parent can move after we check a shared name.
+                            # Watch only moves/deletion so sibling changes stay local.
+                            if key not in folders:
+                                folders[key] = add_watch(fd, _MOVED)
+                            children = {}
                         yield confirm(fd, descendants, children)
-                verified[name] = key, children
+                if verified is not None:
+                    verified[name] = key, children
+                elif descendants is None and owners[key] in valid:
+                    total += info.st_blocks * 512
             except (OSError, ValueError):
+                total = subtotal
                 incomplete = True
 
     try:
-        tree, links = {}, {}
-        _walk(visit(None, "/", roots, tree, links))
-        total = 0
+        tree, links, files = {}, {}, {}
+        _walk(visit(None, "/", roots, tree, links, files))
+        valid = set()
         pending = [tree]
         while pending:
             for watch, children in pending.pop().items():
-                if unchanged(watch) and file_parents.get(watch) not in watched:
-                    total += sizes[watch]
+                if unchanged(watch):
+                    valid.add(watch)
                     pending.append(children)
 
+        total = sum(size for key, (folder, size) in direct.items()
+                    if folder not in watched and owners[key] in valid)
         verified = {}
         _walk(confirm(None, links, verified))
+        # A link saved outside a listed directory can leave its watch intact,
+        # even when the link is made during the shared-name checks.
+        _walk(confirm(None, files))
         stable = {key for key, watch in folders.items() if unchanged(watch)}
         pending = [(None, verified)]
         while pending:
