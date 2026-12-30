@@ -256,6 +256,32 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertIn("land", self.wait(directory))
         self.assert_cleaned()
 
+    def test_narrow_check_restores_only_its_scratch_at_its_own_commit(self):
+        directory = self.member()
+        state = record.read_state(directory)
+        head = state["review"]["head_sha"]
+        run.git(self.repo, "config", "extensions.worktreeConfig", "true")
+        scratch, _ = land._scratch(self.repo, head, self.stack)
+        run.git(scratch, "checkout", state["branch"])
+        for checkout in (self.repo, scratch):
+            (checkout / "base.txt").write_text("staged")
+            run.git(checkout, "add", "base.txt")
+            (checkout / "base.txt").write_text("unstaged")
+            (checkout / "draft").write_text("draft")
+        run.git(scratch, "config", "--worktree", "core.worktree", str(self.repo))
+        with patch.dict(os.environ, GIT_DIR=str(self.repo / ".git"), GIT_WORK_TREE=str(self.repo),
+                        GIT_INDEX_FILE=str(self.repo / ".git/index")):
+            land._check_tests(directory, state, scratch, state["review"]["tree_sha"],
+                              ': "$AK_SHARD"', "1/2", ["missing"], lambda _: None)
+        self.assertEqual(run.git(self.repo, "symbolic-ref", "HEAD"), "refs/heads/main")
+        self.assertEqual(run.git(self.repo, "show", ":base.txt"), "staged")
+        self.assertEqual((self.repo / "base.txt").read_text(), "unstaged")
+        self.assertEqual((self.repo / "draft").read_text(), "draft")
+        run.git(scratch, "config", "--worktree", "--unset", "core.worktree")
+        self.assertEqual(run.git(scratch, "rev-parse", "HEAD"), head)
+        self.assertEqual(run.git_out(scratch, "symbolic-ref", "-q", "HEAD")[0], 1)
+        self.assertEqual(run.git(scratch, "status", "--porcelain"), "")
+
     def test_a_failing_declared_suite_wakes_a_fix(self):
         directory = self.member(**{"broken.txt": "broken\n"})
         self.advance()
