@@ -19,6 +19,7 @@ import os
 import select
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 import weakref
@@ -473,23 +474,26 @@ class CrewAndSquares(Sandbox):
         legacy.rmdir()
 
         # Live writers remain visible with /proc/<pid>/map_files masked and on a bind-mounted run.
-        alias = self.root / "bind-run"
-        alias.mkdir()
+        # Put this case on /dev/shm so flock survives descriptor close even in an overlay checkout.
         reader = (
             "import json, sys; from agentkit import activity; "
             "print(json.dumps([sorted(w.kind for w in activity.current(p)) for p in sys.argv[1:]]))"
         )
         env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}
-        with activity.scope(directory, "health"), activity.progress(directory, "landing") as show:
-            show(child=22)
-            result = subprocess.run(
-                ["bwrap", "--unshare-user", "--ro-bind", "/", "/",
-                 "--ro-bind", str(directory), str(alias),
-                 "--tmpfs", f"/proc/{pid}/map_files",
-                 "--", sys.executable, "-c", reader, str(directory), str(alias)],
-                env=env, capture_output=True, text=True, timeout=20)
-            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-            self.assertEqual(json.loads(result.stdout), [["health", "landing"]] * 2)
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as tmp:
+            locked_run, alias = Path(tmp) / "run", Path(tmp) / "bind-run"
+            locked_run.mkdir()
+            alias.mkdir()
+            with activity.scope(locked_run, "health"), activity.progress(locked_run, "landing") as show:
+                show(child=22)
+                result = subprocess.run(
+                    ["bwrap", "--unshare-user", "--ro-bind", "/", "/",
+                     "--ro-bind", str(locked_run), str(alias),
+                     "--tmpfs", f"/proc/{pid}/map_files",
+                     "--", sys.executable, "-c", reader, str(locked_run), str(alias)],
+                    env=env, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                self.assertEqual(json.loads(result.stdout), [["health", "landing"]] * 2)
 
     def test_broken_activity_neither_blocks_nor_changes_the_command_or_a_stop(self):
         self.stack.enter_context(patch.object(watch.history, "_write", return_value=None))
