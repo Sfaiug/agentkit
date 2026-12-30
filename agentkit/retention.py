@@ -565,6 +565,22 @@ def remove(path, directory=False, ignore_errors=False):
         path.unlink()
 
 
+def stale_sandbox(path, now, paths):
+    """Whether `path` is a day-old `smoke-*` sandbox under `~/.agentkit/tmp` nobody holds."""
+    path = Path(path)
+    if (path.parent != config.TMP or not path.name.startswith("smoke-")
+            or not safe(path) or not path.is_dir()):
+        return False
+    record = read_json(marker(path)) or {}
+    if record.get("pid") is not None and writer_active(record):
+        return False
+    try:
+        at = record.get("finished_at") or record.get("created_at") or path.lstat().st_mtime
+    except OSError:
+        return False
+    return expired(at, now, EPHEMERAL_AGE) and not busy(path, paths)
+
+
 def stale_sandboxes(now, paths):
     """`smoke-*` a day old, on the name and the age alone: what `ak run gc` takes.
 
@@ -575,18 +591,8 @@ def stale_sandboxes(now, paths):
     signed off, or since it began, or since the directory was written, whichever the
     receipt can say.
     """
-    found = []
-    for path in children(config.TMP):
-        if not path.name.startswith("smoke-") or not safe(path) or not path.is_dir():
-            continue
-        record = read_json(marker(path)) or {}
-        if record.get("pid") is not None and writer_active(record):
-            continue
-        at = record.get("finished_at") or record.get("created_at") or path.lstat().st_mtime
-        if not expired(at, now, EPHEMERAL_AGE) or busy(path, paths):
-            continue
-        found.append({"action": "remove", "kind": "smoke-sandbox", "path": str(path)})
-    return found
+    return [{"action": "remove", "kind": "smoke-sandbox", "path": str(path)}
+            for path in children(config.TMP) if stale_sandbox(path, now, paths)]
 
 
 def gone_path(value):

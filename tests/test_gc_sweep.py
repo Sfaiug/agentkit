@@ -1182,6 +1182,42 @@ class GcSweep(Sandbox):
             self.assertFalse(path.exists())
         self.assertFalse(self.branch_exists(self.repo, branch))
 
+    def test_manual_sweep_rechecks_activity_and_eligibility_for_stale_plans(self):
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        old = time.time() - 35 * DAY
+        directory, wt, branch = self.receipt("archived", self.repo, started_at=old, finished_at=old)
+        changed, changed_wt, changed_branch = self.receipt("changed", self.other, dirty=True)
+        box = self.sandbox("smoke-open", age=2 * DAY)
+        plan = gc.sweep_plan()
+        self.assertCountEqual([item["path"] for item in plan], [str(wt), str(changed_wt), str(box)])
+        run_record.save_state(changed, {**run_record.read_state(changed), "merged": False})
+        with ((wt / "tracked").open("a") as checkout,
+              (box / "fixture").open("a") as temp,
+              patch.object(gc, "sweep_plan", return_value=plan)):
+            checkout.write("not committed")
+            checkout.flush()
+            temp.write("in use")
+            temp.flush()
+            self.assertEqual(self.gc(), "gc: no eligible artifacts\n")
+            self.assertGreater(os.fstat(checkout.fileno()).st_nlink, 0)
+            self.assertGreater(os.fstat(temp.fileno()).st_nlink, 0)
+            self.assertTrue(os.path.samefile(checkout.name, checkout.fileno()))
+            self.assertTrue(os.path.samefile(temp.name, temp.fileno()))
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            self.assertTrue(self.branch_exists(self.other, changed_branch))
+            self.assertTrue((directory / "run.json").is_file())
+            self.assertTrue(changed_wt.is_dir())
+        out = self.gc()
+        self.assertIn(f"gc: remove merged-worktree {wt}", out)
+        self.assertIn(f"gc: remove smoke-sandbox {box}", out)
+        self.assertIn(f"gc: remove old-run {directory}", out)
+        for path in (directory, wt, box):
+            self.assertFalse(path.exists())
+        self.assertFalse(self.branch_exists(self.repo, branch))
+        self.assertTrue(changed_wt.is_dir())
+        self.assertTrue(self.branch_exists(self.other, changed_branch))
+
     def test_stale_arguments_do_not_keep_runs_whose_workspaces_are_gone(self):
         old = time.time() - 35 * DAY
         directory, wt, branch = self.receipt("archived", self.repo, started_at=old, finished_at=old)

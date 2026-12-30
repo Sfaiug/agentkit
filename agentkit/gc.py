@@ -1789,6 +1789,30 @@ def gc(report, automatic=False):
     return removed
 
 
+def sweep_merged_state(directory, paths, left):
+    """The run record when `directory` owns a merged worktree `ak run gc` may sweep, else None."""
+    if directory.parent != config.RUNS:
+        return None
+    recovery = directory / record.RECOVERY_LOCK
+    if retention.present(recovery) and not retention.safe(recovery):
+        return None
+    state = retention.read_json(directory / "run.json")
+    if (not state or state.get("run_id") != directory.name or state.get("scratch")
+            or state.get("state") != "pass" or state.get("merged") is not True
+            or kept_checkout(state) or retention.writer_active(state)
+            or not worktrees.provably_final(state) or record.writing(directory)):
+        return None
+    repo, worktree = state.get("repo"), state.get("worktree")
+    if (not isinstance(repo, str) or not repo or not isinstance(worktree, str)
+            or Path(worktree) != config.WT / directory.name or Path(repo) == Path(worktree)):
+        return None
+    wt = Path(worktree)
+    if (worktrees.under_code(wt) or not retention.present(wt) or not retention.safe(wt)
+            or retention.busy(wt, paths) or str(wt) in left):
+        return None
+    return state
+
+
 def sweep_plan(now=None):
     """What `ak run gc` takes past the collector's proofs: every merged checkout, and
     every `smoke-*` a day old.  Read-only; the dry run prints it.
@@ -1806,21 +1830,10 @@ def sweep_plan(now=None):
     left = leftovers()
     found = []
     for directory in retention.children(config.RUNS):
-        state = retention.read_json(directory / "run.json")
-        if (not state or state.get("run_id") != directory.name or state.get("scratch")
-                or state.get("state") != "pass" or not state.get("merged") or kept_checkout(state)
-                or not worktrees.provably_final(state) or record.writing(directory)):
-            continue
-        repo, worktree = state.get("repo"), state.get("worktree")
-        if (not isinstance(repo, str) or not repo or not isinstance(worktree, str)
-                or Path(worktree) != config.WT / directory.name or Path(repo) == Path(worktree)):
-            continue
-        wt = Path(worktree)
-        if (worktrees.under_code(wt) or not retention.present(wt) or not retention.safe(wt)
-                or retention.busy(wt, paths) or str(wt) in left):
-            continue
-        found.append({"action": "remove", "kind": "merged-worktree", "path": str(wt),
-                      "run": str(directory)})
+        state = sweep_merged_state(directory, paths, left)
+        if state is not None:
+            found.append({"action": "remove", "kind": "merged-worktree",
+                          "path": str(Path(state["worktree"])), "run": str(directory)})
     found.extend(item for item in retention.stale_sandboxes(now, paths)
                  if item["path"] not in left)
     return found
@@ -1857,11 +1870,25 @@ def sweep(report):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             for item in sweep_plan():
                 path = Path(item["path"])
+                paths = retention.process_paths()
+                left = leftovers()
+                try:
+                    if item["kind"] == "merged-worktree":
+                        state = sweep_merged_state(Path(item["run"]), paths, left)
+                        if state is None or Path(state["worktree"]) != path:
+                            continue
+                    elif item["kind"] == "smoke-sandbox":
+                        if str(path) in left or not retention.stale_sandbox(path, time.time(), paths):
+                            continue
+                    else:
+                        continue
+                except (KeyError, TypeError, OSError) as exc:
+                    report(f"gc: kept {path}: {exc}")
+                    continue
                 size = tree_bytes(path)
                 try:
                     if item["kind"] == "merged-worktree":
-                        state = retention.read_json(Path(item["run"]) / "run.json") or {}
-                        if kept_checkout(state) or worktrees.stop_checkout(state, report) is None:
+                        if worktrees.stop_checkout(state, report) is None:
                             continue
                     else:
                         retention.remove(path, directory=True)
