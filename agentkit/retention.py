@@ -1,6 +1,6 @@
 """Conservative retention primitives. A name alone never proves temporary ownership."""
 
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 import ctypes
 import errno
 import fcntl
@@ -592,9 +592,46 @@ def remove(path, directory=False, ignore_errors=False):
         path.unlink()
 
 
-# IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_OPEN. A writer can wait until after
-# collection to write its first byte.
-_FILE_ACTIVITY = 0x2e
+# A writer can wait until after collection to write its first byte.
+_IN_OPEN = 0x20
+_FILE_ACTIVITY = _IN_OPEN | 0xe  # IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE
+
+
+def _watch_tmp_opens(stack, libc, parent, name):
+    """Watch just this name during process and age checks without requiring file read access."""
+    import struct
+    if not hasattr(libc, "inotify_init1"):
+        return None
+    queue = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+    if queue < 0:
+        return None
+    stack.callback(os.close, queue)
+    watch = libc.inotify_add_watch(queue, f"/proc/self/fd/{parent}".encode(), _IN_OPEN)
+    if watch < 0:
+        return None
+
+    def unopened():
+        # The final watch is armed. Stop queuing sibling opens and require the
+        # IN_IGNORED marker so a lost watch or queue overflow cannot look idle.
+        if libc.inotify_rm_watch(queue, watch):
+            return False
+        event = struct.Struct("iIII")
+        while True:
+            try:
+                events = os.read(queue, 4096)
+            except BlockingIOError:
+                return False
+            offset = 0
+            while offset < len(events):
+                _, mask, _, size = event.unpack_from(events, offset)
+                offset += event.size
+                if mask == 0x8000:
+                    return True
+                if not mask & _IN_OPEN or events[offset:offset + size].rstrip(b"\0") == name:
+                    return False
+                offset += size
+
+    return unopened
 
 
 def remove_tmp_file(path, expected, *, guard=None, check=None):
@@ -626,18 +663,26 @@ def remove_tmp_file(path, expected, *, guard=None, check=None):
     parent = open_entry(path.parent, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
     if parent is None:
         return False
-    with _closing(lambda: os.close(parent)):
+    with _closing(lambda: os.close(parent)), ExitStack() as stack:
+        readable = expected[2] & stat.S_IRUSR
+        unopened = None
+        if not readable and check is not None:
+            # Fingerprints still cover metadata changes until the rename.
+            unopened = _watch_tmp_opens(stack, libc, parent, os.fsencode(path.name))
+            if unopened is None or not check():
+                return False
+            check = None
         fd = open_entry(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
         if fd is None:
             return False
         # Rename changes ctime. Watch across it, including IN_MOVE_SELF on the parent.
         # Only watch siblings too when inotify lacks read permission on the file.
-        if expected[2] & stat.S_IRUSR:
+        if readable:
             watches = (fd, _FILE_ACTIVITY), (parent, 0x800)
         else:
             watches = ((parent, 0x800 | _FILE_ACTIVITY),)
         with _closing(lambda: None if fd is None else os.close(fd)), _quiet_watches(*watches) as quiet:
-            if quiet is None:
+            if quiet is None or (unopened is not None and not unopened()):
                 return False
             if check is not None:
                 # Confirm the watch sits on the planned inode, then close fd before

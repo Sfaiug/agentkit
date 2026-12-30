@@ -10,6 +10,7 @@ from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
+import subprocess
 import time
 import tracemalloc
 import unittest
@@ -862,6 +863,155 @@ class GcRepoTmp(Sandbox):
         self.assertEqual(report.read_text(), "new report")
         saved, = set(self.tmp.iterdir()) - {report}
         self.assertEqual(saved.read_text(), "stale")
+
+    def write_only_report(self):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        report = base / "result"
+        report.write_bytes(b"old")
+        report.chmod(0o200)
+        self.now += 3 * DAY
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc/self").resolve()]))
+        return report
+
+    def test_child_inherits_write_only_report_opened_during_age_check(self):
+        report = self.write_only_report()
+        scan = gc.tmp_tree_newest
+        writer = child = None
+
+        def append(path, **kw):
+            nonlocal writer
+            newest = scan(path, **kw)
+            if path == report and kw.get("expected") is not None and writer is None:
+                writer = self.stack.enter_context(report.open("ab"))
+            return newest
+
+        def launch():
+            nonlocal child
+            child = self.stack.enter_context(subprocess.Popen(
+                ["/bin/cat"], stdin=subprocess.PIPE, stdout=writer))
+            writer.close()
+
+        def inventory():
+            # The child can inherit stdout after the PID list is taken but
+            # before the launcher's descriptors are inspected.
+            procs = [Path("/proc/self").resolve()]
+            if child is not None:
+                procs.append(Path("/proc") / str(child.pid))
+            elif writer is not None:
+                launch()
+            return procs
+
+        with (patch.object(gc, "tmp_tree_newest", append),
+              patch.object(retention, "process_dirs", inventory)):
+            removed = gc.gc(lambda _: None, automatic=True)
+        self.assertIsNotNone(writer)
+        if child is None:
+            launch()
+        child.communicate(b" update", timeout=5)
+        self.assertEqual(child.returncode, 0)
+        self.assertNotIn(str(report), removed)
+        self.assertEqual(report.stat().st_mode & 0o777, 0o200)
+        report.chmod(0o600)
+        self.assertEqual(report.read_bytes(), b"old update")
+        report.chmod(0o200)
+        self.now += 3 * DAY
+        self.assertEqual(gc.gc(lambda _: None, automatic=True), [str(report)])
+        self.assertEqual(list(report.parent.iterdir()), [])
+
+    def test_sibling_work_during_eligibility_allows_idle_write_only_report_to_go(self):
+        report = self.write_only_report()
+        log = report.with_name(".log")
+        job = report.with_name("job")
+        scan = gc.tmp_tree_newest
+
+        def inventory():
+            with log.open("ab") as out:
+                out.write(b"scan\n")
+            return [Path("/proc/self").resolve()]
+
+        def start_job(path, **kw):
+            newest = scan(path, **kw)
+            if path == report and kw.get("expected") is not None:
+                job.mkdir()
+                with log.open("ab") as out:
+                    out.write(b"job\n")
+            return newest
+
+        with (patch.object(gc, "tmp_tree_newest", start_job),
+              patch.object(retention, "process_dirs", inventory)):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [str(report)])
+        self.assertEqual(set(report.parent.iterdir()), {log, job})
+        self.assertTrue(job.is_dir())
+        self.assertIn(b"scan\njob\n", log.read_bytes())
+
+    def sweep_claimed_report(self, report, action):
+        old = report.lstat()
+        lookup = os.lstat
+
+        def after_move(name, *, dir_fd=None):
+            info = lookup(name, dir_fd=dir_fd)
+            if dir_fd is not None and os.path.samestat(info, old) and not report.exists():
+                action(report.with_name(name))
+            return info
+
+        with patch.object(os, "lstat", after_move):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+
+    def test_write_only_report_opened_through_another_name_during_removal(self):
+        report = self.write_only_report()
+        alias = report.with_name("result.part")
+        for link in (False, True):
+            writers = []
+
+            def open_alias(private):
+                if link:
+                    alias.hardlink_to(private)
+                else:
+                    private.rename(alias)
+                writers.append(self.stack.enter_context(alias.open("ab")))
+                if link:
+                    alias.unlink()
+                else:
+                    alias.rename(private)
+
+            self.sweep_claimed_report(report, open_alias)
+            writer, = writers
+            writer.write(b" update")
+            writer.close()
+            self.assertEqual(list(report.parent.iterdir()), [report])
+            self.now += 3 * DAY
+        report.chmod(0o600)
+        self.assertEqual(report.read_bytes(), b"old update update")
+
+    def test_publication_after_claim_leaves_only_the_new_report(self):
+        report = self.write_only_report()
+        incoming = self.var_tmp / "incoming"
+        incoming.write_bytes(b"new")
+        self.touch(incoming)
+        self.sweep_claimed_report(report, lambda _: incoming.rename(report))
+        self.assertEqual(report.read_bytes(), b"new")
+        self.assertEqual(list(report.parent.iterdir()), [report])
+        self.now += 3 * DAY
+        self.assertEqual(gc.gc(lambda _: None, automatic=True), [str(report)])
+        self.assertEqual(list(report.parent.iterdir()), [])
+
+    def test_publication_during_restore_keeps_both_reports(self):
+        report = self.write_only_report()
+
+        def publish(private):
+            with private.open("ab") as out:
+                out.write(b" update")
+            report.write_bytes(b"new")
+
+        self.sweep_claimed_report(report, publish)
+        self.assertEqual(report.read_bytes(), b"new")
+        saved, = set(report.parent.iterdir()) - {report}
+        saved.chmod(0o600)
+        self.assertEqual(saved.read_bytes(), b"old update")
 
     def sweep_report_at_read(self, at, action, *, include_self=False):
         base = self.var_tmp / "ak-acme"
