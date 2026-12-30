@@ -6,6 +6,7 @@ the real ~/.agentkit. Pids are either dead or this process; nothing signals anyt
 
 from contextlib import ExitStack, contextmanager, redirect_stdout
 import errno
+import fcntl
 import gzip
 import io
 import json
@@ -2270,6 +2271,131 @@ class GcSweep(Sandbox):
         self.assertNotIn("harness-entries", self.gc())
         self.assertEqual(codex.read_text(), broken)
         self.assertEqual(claude.read_text(), truncated)
+
+    def test_remove_ephemeral_rechecks_open_output_under_lease(self):
+        self_proc = [Path("/proc") / str(os.getpid())]
+        self.stack.enter_context(patch.object(retention, "process_dirs", return_value=self_proc))
+
+        def ephemeral_file(name, age=3 * DAY):
+            path = config.TMP / name
+            path.write_text("temp\n")
+            self.assertTrue(retention.begin(path, "viewer"))
+            receipt = retention.marker(path)
+            now = time.time()
+            record = {**retention.read_json(receipt), "created_at": now - age,
+                      "finished_at": now - age, "pid": DEAD, "process_identity": None}
+            receipt.write_text(json.dumps(record))
+            for entry in (path, receipt):
+                os.utime(entry, (now - age, now - age))
+            return path
+
+        def plan_for(path, now=None):
+            items = retention.ephemeral_plan(now or time.time(), False, retention.process_paths())
+            return next(item for item in items if item["path"] == str(path))
+
+        # Opening a file for append right before the lease is taken protects both the file
+        # and its receipt; once idle and replanned, removal still succeeds with one scan.
+        for label, make_target in (
+                ("dir", lambda: (box := self.sandbox("smoke-lease", age=3 * DAY), box / "fixture")),
+                ("file", lambda: (view := ephemeral_file("view-lease.txt"), view))):
+            with self.subTest(case=label):
+                target, output = make_target()
+                receipt = retention.marker(target)
+                item = plan_for(target)
+                flock, handles = fcntl.flock, []
+
+                def before_lease(fd, mode):
+                    if not handles:
+                        handles.append(output.open("a"))
+                    return flock(fd, mode)
+
+                try:
+                    with (patch.object(fcntl, "flock", before_lease),
+                          patch.object(retention, "process_paths",
+                                       wraps=retention.process_paths) as scan):
+                        self.assertFalse(retention.remove_ephemeral(item))
+                    self.assertEqual(scan.call_count, 1)
+                    self.assertEqual(len(handles), 1)
+                    handles[0].write("late output")
+                    handles[0].flush()
+                    self.assertEqual(os.fstat(handles[0].fileno()).st_nlink, 1)
+                    self.assertTrue(os.path.samefile(output, handles[0].fileno()))
+                    self.assertTrue(output.read_bytes().endswith(b"late output"))
+                    self.assertTrue(receipt.is_file())
+                finally:
+                    for handle in handles:
+                        handle.close()
+                # Replan once idle and expired again: only the collector's own receipt fd
+                # is open during removal, so cleanup succeeds in one process scan.
+                replanned = plan_for(target, now=time.time() + 2 * DAY)
+                with patch.object(retention, "process_paths", wraps=retention.process_paths) as scan:
+                    self.assertTrue(retention.remove_ephemeral(replanned))
+                self.assertEqual(scan.call_count, 1)
+                self.assertFalse(target.exists())
+                self.assertFalse(receipt.exists())
+
+        # Another descriptor on the same receipt (same process or foreign) pins both dirs and files.
+        for label, target in (("dir-receipt", self.sandbox("smoke-receipt", age=3 * DAY)),
+                              ("file-receipt", ephemeral_file("view-receipt.txt"))):
+            with self.subTest(case=label):
+                receipt = retention.marker(target)
+                item = plan_for(target)
+                with receipt.open("r"):
+                    self.assertFalse(retention.remove_ephemeral(item))
+                    self.assertTrue(target.exists() and receipt.is_file())
+                other = self.root / f"proc-{label}" / str(DEAD)
+                (other / "fd").mkdir(parents=True)
+                (other / "fd" / "3").symlink_to(receipt)
+                with patch.object(retention, "process_dirs", return_value=[*self_proc, other]):
+                    self.assertFalse(retention.remove_ephemeral(item))
+                    self.assertTrue(target.exists() and receipt.is_file())
+                self.assertTrue(retention.remove_ephemeral(item))
+                self.assertFalse(target.exists() or receipt.exists())
+
+        # A writer open before the lease that flushes and closes during the process scan
+        # is still caught by the post-scan tree check for both directories and files.
+        for label, make_target in (
+                ("dir-close", lambda: (box := self.sandbox("smoke-close", age=3 * DAY), box / "fixture")),
+                ("file-close", lambda: (view := ephemeral_file("view-close.txt"), view))):
+            with self.subTest(case=label):
+                target, output = make_target()
+                receipt = retention.marker(target)
+                item = plan_for(target)
+                with output.open("a") as writer:
+                    def close_during_scan():
+                        if not writer.closed:
+                            writer.write("new output")
+                            writer.close()
+                        return self_proc
+
+                    with (patch.object(retention, "process_dirs", close_during_scan),
+                          patch.object(retention, "process_paths",
+                                       wraps=retention.process_paths) as scan):
+                        self.assertFalse(retention.remove_ephemeral(item))
+                    self.assertEqual(scan.call_count, 1)
+                self.assertTrue(output.read_bytes().endswith(b"new output"))
+                self.assertTrue(receipt.is_file())
+
+        # Unavailable inventory, changed snapshot and contested lease stay conservative and
+        # do not run extra process scans.
+        guarded = self.sandbox("smoke-guarded", age=3 * DAY)
+        receipt = retention.marker(guarded)
+        item = plan_for(guarded)
+        with patch.object(retention, "process_dirs", side_effect=OSError):
+            self.assertFalse(retention.remove_ephemeral(item))
+        self.assertTrue(guarded.is_dir() and receipt.is_file())
+        with receipt.open("r") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            with (patch.object(retention, "process_paths", wraps=retention.process_paths) as scan,
+                  self.assertRaises(BlockingIOError)):
+                retention.remove_ephemeral(item)
+            self.assertEqual(scan.call_count, 0)
+        self.assertTrue(guarded.is_dir() and receipt.is_file())
+        (guarded / "fixture").write_text("changed\n")
+        with patch.object(retention, "process_paths", wraps=retention.process_paths) as scan:
+            self.assertFalse(retention.remove_ephemeral(item))
+        self.assertEqual(scan.call_count, 1)
+        self.assertTrue(guarded.is_dir() and receipt.is_file())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

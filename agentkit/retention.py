@@ -553,12 +553,15 @@ def ephemeral_plan(now, pressure, paths):
 def remove_ephemeral(item):
     """Revalidate under the writer's lease; a stale dry-run plan cannot authorize deletion."""
     path, receipt = Path(item["path"]), Path(item["receipt"])
-    paths = process_paths()
     with reading(receipt) as fd:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if (fingerprint(receipt) != item["receipt_identity"]
+        # Scan before revalidating metadata so a writer flushing and closing mid-scan
+        # is still caught by the receipt and tree checks below.
+        paths = process_paths(own_locks=(receipt,))
+        if (busy(path, paths) or busy(receipt, paths)
+                or fingerprint(receipt) != item["receipt_identity"]
                 or tree(path, unix_sockets() if item["kind"] == "smoke" else None) != item["snapshot"]
-                or writer_active(read_json(receipt) or {}) or busy(path, paths)):
+                or writer_active(read_json(receipt) or {})):
             return False
         if path.is_dir():
             shutil.rmtree(path)       # fd-based rmtree does not follow swapped directory links
