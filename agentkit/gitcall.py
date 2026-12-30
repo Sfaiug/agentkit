@@ -870,6 +870,14 @@ def base_rules(checkout, names, commit):
 
 
 @contextmanager
+def _review_index(out_dir):
+    """Keep disposable indexes collectible if the reviewer dies before its cleanup runs."""
+    run = run_record.containing_run(Path(out_dir).parent.resolve())
+    with (run_record.scratch(run) if run else tempfile.TemporaryDirectory()) as tmp:
+        yield Path(tmp) / "index"
+
+
+@contextmanager
 def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_allocation=False):
     """Keep the reviewer's files and refs apart from the suite running in the task checkout.
     `prepare` changes the private copy before its first look, so nothing it does there reads as
@@ -959,8 +967,7 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
                           env=source_env):
             git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", default, env=copy_env)
         # Write the staged tree from a disposable copy so the source index stays untouched.
-        with tempfile.TemporaryDirectory() as tmp:
-            index = Path(tmp) / "index"
+        with _review_index(out_dir) as index:
             with suppress(FileNotFoundError):
                 shutil.copyfile(_git_dir(wt, "--path-format=absolute", "--git-path", "index",
                                          env=source_env), index)
@@ -993,8 +1000,8 @@ def reviewer_changes(wt, out_dir, log):
     head, branch, before = checkout_state(wt, env=env)
     staged = git(wt, "write-tree", env=env)
     # An index of its own records untracked files too, and leaves the reviewer's as it was.
-    with tempfile.TemporaryDirectory() as tmp:
-        index = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+    with _review_index(out_dir) as path:
+        index = {**env, "GIT_INDEX_FILE": str(path)}
         git(wt, "read-tree", head, env=index)
         skipped = []
 
