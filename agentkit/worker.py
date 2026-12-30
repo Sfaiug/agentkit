@@ -536,7 +536,7 @@ def _session_class(popen, defer):
 
 def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=None,
             on_timeout=None, abort=None, stop=None, quiet=None, declared=within_declared_timeout,
-            began=None, on_spawn=None, on_child=None, on_wait=None, **kwargs):
+            began=None, on_spawn=None, on_child=None, on_wait=None, spare=None, **kwargs):
     """Run a process group until it exits, goes silent, reaches an optional ceiling, or
     says something that means it will never finish.
 
@@ -553,6 +553,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     `on_child(pid)` gets the child's PID before `on_spawn()`, even if it already exited,
     except for a helper piece streaming a merged log, which announces only at admission.
     Only a launch listening for that notice calls `on_wait()` before `on_spawn()`.
+    If the watchdog can't start a thread, `spare(watch)` can lend it one and return its join.
     `on_timeout(reason, pid)` runs before any signal, while the command's children
     can still be read for the stop diagnostic.
 
@@ -632,7 +633,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     if run_id and run_id == os.environ.get(RUN_MARKER):
         run_id = None
     expired, finished = threading.Event(), threading.Event()
-    proc = monitor = None
+    proc = join = None
 
     def end():
         if stop is None:
@@ -711,11 +712,17 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     try:
         on_child, on_wait, chunks = piece_activity.launch(spawn, cmd, on_child, output,
                                                          on_wait=on_wait, **kwargs)
-        # Reserve the watchdog's thread before optional display callbacks start
-        # theirs. Don't reap the child until the callbacks have bound its PID.
+        # Claim the watchdog's thread before the launch callbacks use the spare.
+        # Don't reap the child until the callbacks have bound its PID.
         if limit is not None or silence is not None or abort is not None:
             monitor = threading.Thread(target=watch_output)
-            monitor.start()
+            join = monitor.join
+            try:
+                monitor.start()
+            except RuntimeError:
+                if spare is None or monitor.ident is not None:
+                    raise
+                join = spare(watch_output)
         if on_child is not None:
             on_child(proc.pid)
         if on_wait is not None:
@@ -751,9 +758,9 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     finally:
         finished.set()
         launched.set()
-        if monitor is not None:
+        if join is not None:
             try:
-                monitor.join()
+                join()
             except RuntimeError:
                 pass
     killed = expired.is_set()

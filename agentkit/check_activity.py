@@ -85,13 +85,6 @@ class _Children:
         self.executed = set()
         self.admission = admission
         self.spawned = {}
-        self.start = None
-
-    def _show(self, piece, update):
-        if self.start:
-            start, self.start = self.start, None
-            start()
-        self.updates.put((piece, update))
 
     @_optional()
     def bind(self, piece=None, place=None, *, retry=False, share=None):
@@ -104,7 +97,7 @@ class _Children:
             # The watchdog can reap the client before we drain its admission notice.
             # Even another child of ours could have its PID by then.
             self.spawned[piece] = _tick()
-            self._show(piece, Waiting(activity.time.time()))
+            self.updates.put((piece, Waiting(activity.time.time())))
         return queued
 
     @_optional()
@@ -122,7 +115,7 @@ class _Children:
                 self.finished(piece)
             return
         child = pid, tick, place, activity.time.time()
-        self._show(piece, (child, retry))
+        self.updates.put((piece, (child, retry)))
 
     @_optional()
     def finished(self, piece, executed=None):
@@ -163,27 +156,21 @@ class _Children:
                 with _optional():
                     show(**fields)
 
+    def lend_thread(self, watch):
+        # Called before any launch callback. The idle writer can give the
+        # watchdog its thread without waiting on I/O or starting another one.
+        self.updates.put(None)
+        return self.pool.submit(watch).result
+
     @contextmanager
     def reporting(self, reports):
-        with ThreadPoolExecutor(1) as pool:
-            writer = None
-
-            def start():
-                nonlocal writer
-                writer = pool.submit(self.write, reports)
-
+        with ThreadPoolExecutor(1) as self.pool:
             try:
-                if self.admission:
-                    # The single helper client and its watchdog get first claim on task slots.
-                    self.start = start
-                else:
-                    start()
+                writer = self.pool.submit(self.write, reports)
                 yield self
             finally:
-                self.start = None
                 self.updates.put(None)
-            if writer:
-                writer.result()    # a stop must reach the checker, even at shutdown
+            writer.result()    # a stop must reach the checker, even at shutdown
 
 
 @_optional()

@@ -206,6 +206,25 @@ class RoundOnHelper(unittest.TestCase):
         self.assertEqual(self.here, [])
         self.assertEqual(activity.current(self.run_dir), [])
 
+    def test_failed_writer_start_cannot_spend_the_helpers_budget(self):
+        self.worker()
+        timed = []
+
+        def unavailable(*_a, **_kw):
+            timed.append(clock.monotonic.called)
+            clock.monotonic.return_value = 120
+            raise RuntimeError("can't start new thread")
+
+        tail = "; head -c 262144 /dev/zero >&2"
+        cmd = piece_activity.Command(["bash", "-c", "slot=image" + tail], "slot=", tail)
+        with (patch.object(gate.gitcall._RUN_CONTEXT, "check", create=True) as clock,
+              patch.object(ThreadPoolExecutor, "submit", unavailable),
+              patch.object(helper, "piece", return_value=cmd)):
+            clock.monotonic.return_value = 0
+            self.assertTrue(self.round()[0])
+        self.assertEqual(timed, [False])
+        self.assertEqual(self.here, [])
+
     def test_refused_round_clears_capacity_wait_before_history_closes(self):
         state = self.worker()
 

@@ -5912,7 +5912,8 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
                             code, _, killed = worker.limited(
                                 cmd, limit, cwd=str(cwd), activity=log_path, output=progress,
                                 env=suite_env(), silence=silence, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, on_child=child, on_wait=queued)
+                                stdin=subprocess.DEVNULL, on_child=child, on_wait=queued,
+                                spare=publish and publish.lend_thread)
                         finally:
                             if publish:
                                 publish.finished(piece)
