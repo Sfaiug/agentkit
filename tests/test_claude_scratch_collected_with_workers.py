@@ -208,18 +208,18 @@ class ScratchWithWorkers(Sandbox):
         gone = self.scratch(self.seat_cwd, "sess-ended")
         self.seat("sess-seat")
         self.now += DAY + 3600
-        original = Path.lstat
+        lstat, fstat = Path.lstat, os.fstat
 
-        def restored(path, *args, **kwargs):
+        def restored(info):
             # systemd-tmpfiles-clean puts each directory's times back, moving its change time.
-            info = original(path, *args, **kwargs)
             if not stat.S_ISDIR(info.st_mode):
                 return info
             fields = list(info)
             fields[9] = self.now
             return os.stat_result(fields)
 
-        with patch.object(Path, "lstat", restored):
+        with patch.object(Path, "lstat", lambda path: restored(lstat(path))), \
+                patch.object(os, "fstat", lambda fd: restored(fstat(fd))):
             self.assertEqual(self.collect(), {str(gone)})
         self.assertFalse(gone.exists())
         self.assertTrue(live_seat.is_dir())

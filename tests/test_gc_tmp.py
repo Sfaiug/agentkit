@@ -6,6 +6,7 @@ Move the clock forward to age files; utime cannot backdate inode change times.
 
 from contextlib import contextmanager, redirect_stdout
 import errno
+import gc as cyclic_gc
 import io
 import json
 import os
@@ -20,9 +21,10 @@ import time
 import unittest
 from unittest.mock import patch
 import warnings
+import weakref
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gc, machines, orch, owner, proc_snapshot, readings, retention, run
+from agentkit import config, gc, machines, orch, owner, proc_snapshot, readings, retention, run, session_scratch
 from agentkit.harness import claude
 
 DAY = 86400
@@ -325,6 +327,56 @@ class GcTmp(Sandbox):
         self.assertFalse(gone.exists())
         self.assertTrue(running.is_dir())
 
+    def session_with_output(self, name):
+        session = self.scratch(name)
+        output = session / "output"
+        output.mkdir()
+        (output / "previous").write_text("old")
+        return session
+
+    def test_session_removal_uses_only_the_final_scan(self):
+        resumed, locked, edited, idle = map(self.session_with_output, ("resumed", "locked", "edited", "idle"))
+        (locked / "read-only" / "child").mkdir(parents=True)
+        (locked / "read-only").chmod(0o555)
+        self.now += DAY + 3600
+        recent = self.scratch("recent")
+        scan = gc.tmp_tree_newest
+
+        def publish(path, **kwargs):
+            newest = scan(path, **kwargs)
+            if kwargs.get("observe") and path in (resumed, locked, edited):
+                name = "previous" if path == edited else "new"
+                (path / "output" / name).write_text("new results")
+            return newest
+
+        with patch.object(gc, "tmp_tree_newest", publish), patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [str(idle)])
+        self.assertFalse(idle.exists())
+        self.assertTrue(recent.exists())
+        for session in (resumed, locked):
+            self.assertEqual((session / "output" / "new").read_text(), "new results")
+        self.assertEqual((edited / "output" / "previous").read_text(), "new results")
+
+    def test_output_published_during_unlink_keeps_the_session_even_on_retry(self):
+        plain, locked = map(self.session_with_output, ("plain", "locked"))
+        (locked / "output").chmod(0o555)
+        self.now += DAY + 3600
+        unlink = os.unlink
+
+        def publish(name, *, dir_fd=None):
+            unlink(name, dir_fd=dir_fd)
+            if name == "previous":
+                with os.fdopen(os.open("new", os.O_CREAT | os.O_WRONLY, dir_fd=dir_fd), "w") as f:
+                    f.write("resumed")
+
+        log = []
+        with patch.object(os, "unlink", publish):
+            self.assertEqual(gc.gc(log.append), [])
+        for session in (plain, locked):
+            self.assertEqual((session / "output" / "new").read_text(), "resumed")
+            self.assertFalse(any(f"gc: remove claude-session {session}:" in line for line in log))
+        self.assertEqual(stat.S_IMODE((locked / "output").stat().st_mode), 0o555)
+
     def test_only_removal_opens_read_only_session_folders_to_writing(self):
         gone = self.scratch()
         outer = gone / "outer"
@@ -423,6 +475,12 @@ class GcTmp(Sandbox):
         locked.chmod(0o555)
         self.now += DAY + 3600
         mount, unlink = retention.mount_id, os.unlink
+        remove = session_scratch.Removal.remove
+        inventories = weakref.WeakSet()
+
+        def track(candidate):
+            inventories.add(candidate)
+            return remove(candidate)
 
         def bound(fd):
             return -1 if os.path.samestat(os.fstat(fd), gone.stat()) else mount(fd)
@@ -439,11 +497,17 @@ class GcTmp(Sandbox):
                 raise PermissionError(errno.EACCES, "denied", name)
             return unlink(name, dir_fd=dir_fd)
 
+        # A refused retry must release its entire inventory without waiting for cycle collection.
+        if cyclic_gc.isenabled():
+            cyclic_gc.disable()
+            self.addCleanup(cyclic_gc.enable)
+        self.stack.enter_context(patch.object(session_scratch.Removal, "remove", track))
         for fault in (patch.object(os, "unlink", write), patch.object(retention, "mount_id", bound),
                       patch.object(os, "unlink", swap)):
             with fault, patch.object(os, "fchmod", wraps=os.fchmod) as change:
                 self.assertNotIn(str(gone), gc.gc(lambda _: None))
                 change.assert_not_called()
+            self.assertFalse(inventories)
             self.assertEqual((locked / "work").read_bytes(), b"new results")
         self.assertTrue(locked.is_symlink())
 

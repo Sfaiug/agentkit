@@ -1725,7 +1725,32 @@ def _free_space():
         return "unknown"
 
 
-def _remove_observed(root, observed):
+def remove_tmp_entry(path, kind, *, automatic):
+    # An earlier removal can let another process open a later target or start a live session.
+    paths, table = tmp_processes()
+    if paths is None or table is None:
+        return False
+    rules = tmp_harness_rules(table)
+    if kind != "tmp-entry":
+        for rule in rules:
+            if remove := rule(path, time.time(), paths, kind=kind):
+                return not path.is_symlink() and remove() and not retention.present(path)
+        return False
+
+    observed = {}
+    why, _ = tmp_top_stale(path, time.time(), paths, rules, automatic=automatic,
+                           observe=observed.__setitem__)
+    if why is None or path not in observed or path.is_symlink():
+        return False
+    if stat.S_ISDIR(observed[path].st_mode):
+        return _remove_observed(path, observed)
+    if retention.fingerprint(path) != retention._stat_fingerprint(observed[path]):
+        return False
+    retention.remove(path)
+    return not retention.present(path)
+
+
+def _remove_observed(root, observed, *, retry=None):
     """Remove only the directory tree `tmp_tree_newest` just proved stale.
 
     Directories are never re-listed during deletion: each observed file or link is unlinked
@@ -1737,7 +1762,7 @@ def _remove_observed(root, observed):
     children = {path: [] for path, info in observed.items() if stat.S_ISDIR(info.st_mode)}
     for path in observed:
         if path != root:
-            children[path.parent].append(path.name)
+            children[path.parent].append(path)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     gone = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
     changed = (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT, errno.ENOTDIR)
@@ -1761,9 +1786,19 @@ def _remove_observed(root, observed):
                 return None
         return opened
 
-    def rmdir(name, parent):
+    def remove(operation, path, parent):
         try:
-            os.rmdir(name, dir_fd=parent)
+            operation(path.name, dir_fd=parent)
+        except PermissionError as error:
+            # Re-raising inside the retry would let its traceback hold the inventory in a cycle.
+            if retry is None or not retry(operation, path, error.errno):
+                raise
+
+    def rmdir(path, parent):
+        try:
+            if not os.path.samestat(os.lstat(path.name, dir_fd=parent), observed[path]):
+                return False
+            remove(os.rmdir, path, parent)
             return True
         except OSError as exc:
             if exc.errno in changed:
@@ -1778,42 +1813,35 @@ def _remove_observed(root, observed):
         fd = open_dir(root.name, parent_fd, observed[root])
         if fd is None:
             return False
-        current, names, above = root, list(children[root]), []
-        while names or above:
-            if names:
-                name = names.pop()
-                child = current / name
+        current = root
+        while current != root or children[current]:
+            if children[current]:
+                child = children[current].pop()
                 expected = observed[child]
                 if stat.S_ISDIR(expected.st_mode):
-                    child_fd = open_dir(name, fd, expected)
+                    child_fd = open_dir(child.name, fd, expected)
                     if child_fd is None:
                         return False
-                    above.append((current, name, names, os.fstat(fd)))
                     os.close(fd)
-                    fd, current, names = child_fd, child, list(children[child])
+                    fd, current = child_fd, child
                 else:
                     try:
-                        info = os.lstat(name, dir_fd=fd)
+                        info = os.lstat(child.name, dir_fd=fd)
                         if retention._stat_fingerprint(info) != retention._stat_fingerprint(expected):
                             return False
-                        os.unlink(name, dir_fd=fd)
+                        remove(os.unlink, child, fd)
                     except (FileNotFoundError, IsADirectoryError):
                         return False
             else:
-                parent_path, name, names, came_from = above.pop()
                 up = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
                 os.close(fd)
-                fd, current = up, parent_path
-                if not os.path.samestat(os.fstat(fd), came_from) or not rmdir(name, fd):
+                fd = up
+                if not os.path.samestat(os.fstat(fd), observed[current.parent]) or not rmdir(current, fd):
                     return False
+                current = current.parent
         os.close(fd)
         fd = None
-        try:
-            if not os.path.samestat(os.lstat(root.name, dir_fd=parent_fd), observed[root]):
-                return False
-        except FileNotFoundError:
-            return False
-        return rmdir(root.name, parent_fd)
+        return rmdir(root, parent_fd)
     finally:
         if fd is not None:
             os.close(fd)
@@ -1972,35 +2000,7 @@ def gc(report, automatic=False):
                             for child in partial:
                                 report(f"gc: remove home-entry {child}")
                     elif item["kind"] == "tmp-entry" or item.get("tmp"):
-                        # Fresh process evidence per candidate: an earlier removal can let
-                        # another process open a later target or start a live session.
-                        paths, table = tmp_processes()
-                        if paths is None or table is None:
-                            continue
-                        rules = tmp_harness_rules(table)
-                        remove = None
-                        observed = {}
-                        if item["kind"] == "tmp-entry":
-                            why, _ = tmp_top_stale(path, time.time(), paths, rules,
-                                                   automatic=automatic, observe=observed.__setitem__)
-                            ok = why is not None
-                        else:
-                            ok = any((remove := rule(path, time.time(), paths, kind=item["kind"]))
-                                     for rule in rules)
-                        if not ok or path.is_symlink():
-                            continue
-                        if remove:
-                            remove()
-                            done = not retention.present(path)
-                        elif path in observed and stat.S_ISDIR(observed[path].st_mode):
-                            done = _remove_observed(path, observed)
-                        elif path in observed:
-                            if retention.fingerprint(path) != retention._stat_fingerprint(observed[path]):
-                                continue
-                            retention.remove(path)
-                            done = not retention.present(path)
-                        else:
-                            continue
+                        done = remove_tmp_entry(path, item["kind"], automatic=automatic)
                     elif item["kind"] == "repo-tmp":
                         # A TMPDIR gc never sweeps: named once per pass, then left alone.
                         report(f"gc: {item['action']} {item['kind']} {path}{gc_why(item)}")
