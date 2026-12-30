@@ -879,6 +879,8 @@ class Slots(unittest.TestCase):
         gate._save_queue(1, [], let_in={"run_id": "later"})
         with patch.object(config, "followed_session", side_effect=OSError):
             self.assertEqual(gate.slot_note(undated), gate.slot_line(0))
+        seatless = {k: v for k, v in undated.items() if k != "launched_session"}
+        self.assertEqual(gate.slot_note(seatless), disk)
         gate._save_queue(0, ["later"], poller="later")
         with patch.object(gate, "slot_counts", side_effect=PermissionError("denied")):
             self.assertEqual(gate.slot_note(undated), "waiting for a slot")

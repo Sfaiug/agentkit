@@ -790,7 +790,7 @@ def slot_note(state):
                   and not reason.startswith(_SLOT_POSITION)):
                 if at is None:
                     return "waiting for a slot"
-                if queue or played or (at and (name or state.get("slot_waiting") is True)):
+                if queue or played or (at and name and not exempt):
                     reason = ""
             if reason:
                 return reason
