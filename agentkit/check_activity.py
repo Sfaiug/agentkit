@@ -299,10 +299,15 @@ def _same(saved, current):
     return saved == current and all(type(saved[k]) is type(v) for k, v in current.items())
 
 
+def _current_worker(run_dir):
+    state = worker_state(run_dir)
+    if state and handback._birth(state) == handback._birth(record.process_owner()):
+        return _worker(state)
+
+
 def _own_worker(run_dir, state):
     attempt = _worker(state)
-    if (attempt and handback._birth(state) == handback._birth(record.process_owner())
-            and _same(_worker(worker_state(run_dir)), attempt)):
+    if attempt and _same(_current_worker(run_dir), attempt):
         return attempt
 
 
@@ -312,12 +317,12 @@ def prepare_worker(run_dir, snapshot):
 
 
 @contextmanager
-def joining(run_dir, snapshot):
-    """Only the join owns the wait. Checks can start before it and outlive the review step."""
+def joining(run_dir):
+    """A reviewer can regain its slot after speculative checks finish. Date the join in its own slot."""
     opened = ExitStack()
     try:
         with _optional():
-            if attempt := _own_worker(run_dir, snapshot):
+            if attempt := _current_worker(run_dir):
                 opened.enter_context(activity.scope(run_dir, "worker", attempt=attempt, joining=True))
         yield
     finally:

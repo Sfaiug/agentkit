@@ -2300,10 +2300,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             join = checks_stack.enter_context(beside_review.check(
                 "chosen", quick.run, run_id=Path(lp.run_dir).name, cancel=quick.cancel))()
 
-    proof = None
-    if start_check and (lp.scratch or identity == validation):
-        proof_snapshot = quick.snapshot if quick else check_activity.worker_state(lp.run_dir)
-        proof = start_check()
+    proof = start_check() if start_check and (lp.scratch or identity == validation) else None
     ask = False     # whether the answer just read gave no verdict: the next call asks once more
     # The open attempt is read once, before free_dir creates the next directory: a reviewer
     # just put in place, a fallback in this loop, or any turn predating this review (`prior`
@@ -2422,7 +2419,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     checkout_changed = moved()
     if proof is not None:
         # Join before saving any verdict: a death while waiting must resume the proof too.
-        with check_activity.joining(lp.run_dir, proof_snapshot):
+        with check_activity.joining(lp.run_dir):
             why = proof()
         checkout_changed = checkout_changed or moved()
         if not checkout_changed:
@@ -2480,7 +2477,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             own = checks_stack.enter_context(beside_review.check(
                 "own", lambda: _checks_on_target(lp, quick), run_id=Path(lp.run_dir).name,
                 cancel=quick.cancel))()
-            with check_activity.joining(lp.run_dir, quick.snapshot):
+            with check_activity.joining(lp.run_dir):
                 passed, more = join()
                 with suppress(config.Error, OSError):    # they run once it is rebased, as they did
                     lp.beside = own(discard=passed is False)

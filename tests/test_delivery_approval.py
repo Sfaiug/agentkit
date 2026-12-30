@@ -135,12 +135,20 @@ class DeliveryApproval(Approving):
         lp, check, joins = self.lp, beside_review.check, []
         began = self.clock.now = time.time()
         lp.state.update(state="running", base_proof="owed", slot_started_at=began, **record.process_owner())
-        lp.save = lambda: record.save_state(lp.run_dir, lp.state)
+        lp.save = lambda: roundloop.Loop.write(lp)
         lp.save()
 
-        def reviewing(*_args, **_kw):
-            task = menu.task_projection(record.read_state(lp.run_dir), run_dir=lp.run_dir)
+        def reviewing():
+            task = menu.task_projection(record.read_state(lp.run_dir), began + 420, lp.run_dir)
             self.assertEqual((task, task.reason), ((1, "moving"), "reviewing"))
+
+        def reviewer(*_args, **_kw):
+            reviewing()
+            # A retry after the speculative checks finish renews the slot on disk only.
+            with record.record(lp.run_dir) as state:
+                state.update(slot_started_at=began + 200, queued_at=began + 180,
+                             transient_wait=dict(pid=state["pid"], since=began + 60,
+                                                 until=began + 180, reason="retry"))
             return PASS
 
         def join(name, finish, discard=False):
@@ -154,7 +162,7 @@ class DeliveryApproval(Approving):
             retry = dict(pid=state["pid"], since=began + 360, until=now + 300, reason="retry")
             task = menu.task_projection(dict(state, transient_wait=retry), now, lp.run_dir)
             self.assertEqual((task.reason, task.age), ("waiting to retry", "1m"))
-            for changed in (dict(slot_started_at=began + 1), dict(started_at=began),
+            for changed in (dict(slot_started_at=began), dict(started_at=began),
                             dict(run_id="other"), dict(finished_at=now)):
                 self.assertEqual(menu.task_projection(state | changed, now, lp.run_dir), (1, "moving"))
             return finish(discard)
@@ -166,7 +174,7 @@ class DeliveryApproval(Approving):
 
         with patch.object(beside_review, "check", observed), patch.object(activity, "time") as clock:
             clock.time.return_value = began + 300
-            self.assertEqual(self.review(reviewing, chosen=("sh suite.sh", ["a.py"]))[0], "PASS")
+            self.assertEqual(self.review(reviewer, chosen=("sh suite.sh", ["a.py"]))[0], "PASS")
         self.assertEqual(joins, ["base-proof", "chosen", "own"])
         reviewing()
         self.assertEqual(activity.current(lp.run_dir), [])
