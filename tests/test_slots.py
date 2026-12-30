@@ -353,6 +353,96 @@ class Slots(unittest.TestCase):
             self._play(clock, 10100)  # Same wall date, different Play.
             self._display(state, slot, None, gate.slot_line(ahead))
 
+    def test_older_waiters_refusal_after_play_survives_a_peer_poll(self):
+        clock = self._seat_wait(9600)
+        directory, state = self._put_queued("acme", 9500, launched_session="fix-api")
+        self._refused(state, since=9600)
+        self._play(clock, 9620)
+        clock.return_value = 9630
+        gate._save_queue(0, ["acme"], poller="acme")
+        path = config.RUNS / ".slots.queue"
+        snapshot = json.loads(path.read_text())
+        snapshot.pop("poller")
+        path.write_text(json.dumps(snapshot))
+        disk = dict(state, slot_wait_at=9630, slot_wait_reason="waiting for disk · 1 G free, needs 5 G")
+        memory = dict(disk, slot_wait_since=9630, slot_wait_kind="memory",
+                      slot_wait_reason="waiting for memory · 1 G free, needs 3 G")
+        clock.return_value = 9700
+
+        def renewed():
+            self._display(disk, "waiting for disk", None, disk["slot_wait_reason"])
+            self._display(memory, "waiting for memory", 9630, memory["slot_wait_reason"])
+
+        renewed()
+        record.save_state(directory, disk)
+        _, peer = self._put_queued("later", 9680)
+        self.assertFalse(gate.claim_slot(peer))
+        renewed()
+        gate._save_queue(0, ["later", "acme"], poller="later")
+        gate._save_queue(0, ["acme", "later"], poller="later")
+        for receipt in (disk, memory):
+            self._display(receipt, "waiting for a slot", None, gate.slot_line(0))
+
+    def test_older_waiters_new_cause_needs_no_play_or_matching_process(self):
+        clock = self._seat_wait(9600)
+        note = "waiting for memory · 1 G free, needs 3 G"
+        for seat, first, handoff in ((None, False, False), ("fix-api", True, False),
+                                     ("fix-api", False, False), ("fix-api", False, True)):
+            with self.subTest(seat=seat, first=first, handoff=handoff):
+                clock.return_value = 9600
+                _, state = self._put_queued("acme", 9500, launched_session=seat, first=first, pid=100)
+                self.assertFalse(gate.claim_slot(state, launch=handoff))
+                if handoff:
+                    state.update(pid=200, process_identity="worker-200")
+                    self._play(clock, 9620)
+                clock.return_value = 9630
+                gate._save_queue(0, ["acme"], poller="acme")
+                state.update(slot_wait_since=9630, slot_wait_at=9630,
+                             slot_wait_kind="memory", slot_wait_reason=note)
+                clock.return_value = 9700
+                self._display(state, "waiting for memory", 9630, note)
+
+    def test_clock_catch_up_cannot_confirm_an_older_refusal_beyond_the_snapshot(self):
+        clock = self._seat_wait(9600)
+        directory, state = self._put_queued("acme", 9500, launched_session="fix-api")
+        self._refused(state, since=9600)
+        clock.return_value = 9650
+        gate._save_queue(0, ["acme"], poller="acme")
+        state["slot_wait_at"] = 9650
+        record.save_state(directory, state)
+        self._display(state, "waiting for disk", 9600, state["slot_wait_reason"])
+        self._play(clock, 9630)
+        clock.return_value = 9640
+        _, peer = self._put_queued("later", 9680)
+        self.assertFalse(gate.claim_slot(peer))
+        memory = dict(state, slot_wait_since=9650, slot_wait_kind="memory",
+                      slot_wait_reason="waiting for memory · 1 G free, needs 3 G")
+        for clock.return_value in (9640, 9670):
+            for receipt in (state, memory):
+                self._display(receipt, "waiting for a slot", None, gate.slot_line(0))
+
+    def test_older_sample_keeps_a_play_already_seen_by_the_waiter(self):
+        clock = self._seat_wait(9600)
+        _, state = self._put_queued("acme", 9500, launched_session="fix-api", slot_wait_kind="disk",
+                                    slot_wait_reason="waiting for disk · 2 G free, needs 5 G")
+        self._play(clock, 9680)
+        clock.return_value = 9600
+        self._refused(state, since=9600)
+        clock.return_value = 9650
+        gate._save_queue(0, ["acme"], poller="acme", refusal=state)
+        state.pop("slot_wait_head")
+        state["slot_wait_at"] = 9650
+        self._display(state, "waiting for disk", 9600, state["slot_wait_reason"])
+        self._play(clock, 9590)
+        clock.return_value = 9700
+        self._display(state, "waiting for a slot", None, gate.slot_line(0))
+        self._play(clock, 9710)
+        clock.return_value = 9720
+        gate._save_queue(0, ["acme"], poller="acme")
+        note = "waiting for memory · 1 G free, needs 3 G"
+        state.update(slot_wait_since=9720, slot_wait_at=9720, slot_wait_kind="memory", slot_wait_reason=note)
+        self._display(state, "waiting for memory", 9720, note)
+
     def test_each_play_at_the_same_wall_time_restarts_the_wait_once(self):
         clock = self._seat_wait(10000)
         for kind in ("disk", "count"):
