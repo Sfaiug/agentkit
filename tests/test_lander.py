@@ -1166,6 +1166,91 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertIsNone(checks._ready(f"../{folder.name}"))
         self.assertIsNone(checks._ready(str(outside)))
 
+    def test_admitted_checks_share_one_helper_name_per_pass(self):
+        checks = land.check_activity
+        directory = self.member()
+        state = record.read_state(directory)
+        remote = "acme@runner.example.test"
+        children = [(11, 10, remote, 120)]
+        work = activity.Work("landing", 130, dict(attempt=checks._attempt(state), children=children))
+        merged = dict(state, state="pass", merged=True)
+        entry = self.turn.name, dict(commit=self.base, at=100)
+        behind = activity.Work("behind", 130, dict(attempt=checks._delivery(merged, *entry),
+                                                   children=children, retries=[11]))
+
+        def draw():
+            return menu.task_projection(state, now=200, run_dir=directory)
+
+        cfg = config.HOME / config.CONFIG_NAME
+        cfg.write_text(f'[machines."{remote}"]\n[machine_names]\nacme-mini = "Studio"\n')
+        readings = config.STATE / "machines.json"
+        os.mkfifo(readings)
+        with (patch.object(host, "proc_stat", return_value=None) as proc,
+              patch.object(activity, "current", return_value=[work, behind]),
+              patch.object(checks.behind, "pending", return_value={directory.name: [entry]}),
+              patch.object(checks.machines, "label", wraps=checks.machines.label) as label):
+            self.assertEqual(draw(), (2, "waiting"))
+            label.assert_not_called()
+            proc.return_value = host.ProcStat("S", 1, 10, 1)
+            with checks.look.one_look():
+                self.assertEqual(draw().reason, "running tests on runner")
+                self.assertEqual(status._activity(directory, merged, now=200),
+                                 ("working", "retrying tests on runner 1m"))
+                label.assert_called_once_with(remote)
+            readings.unlink()
+            readings.write_text(json.dumps({remote: {"said": {"name": "acme-mini"}}}))
+            self.assertEqual(status.parked_line(state, now=200), "running tests on Studio 1m")
+            label.reset_mock()
+            label.side_effect = OSError
+            with checks.look.one_look():
+                self.assertEqual((draw(), draw().reason, draw().since),
+                                 ((2, "moving"), f"running tests on {remote}", 120))
+                label.assert_called_once_with(remote)
+            for stop in (record.StopRequested, checks.gitcall.Stopped):
+                label.side_effect = stop
+                self.assertRaises(stop, draw)
+
+    def test_only_different_active_machines_need_distinct_labels(self):
+        east, west = "ak@runner.east.test", "ak@runner.west.test"
+        runs = [(d, record.read_state(d)) for d in map(self.member, ("parser", "cli", "api"))]
+        cfg = config.HOME / config.CONFIG_NAME
+        readings = config.STATE / "machines.json"
+
+        def check(places, expected):
+            live = {}
+            for pid, ((directory, state), place) in enumerate(zip(runs, places), 11):
+                live[directory] = [activity.Work("landing", 130, dict(
+                    attempt=land.check_activity._attempt(state), children=[(pid, 10, place, 120)]))]
+            for order in (runs[:len(places)], runs[:len(places)][::-1]):
+                with patch.object(activity, "current", side_effect=live.get), land.check_activity.look.one_look():
+                    tasks = menu.own_tasks(order, now=200)
+                    rows = status._status_activities(order, 200, None, {}, False, {})
+                self.assertEqual({t.run: t.reason for t in tasks},
+                                 {d.name: f"running tests on {name}" for (d, _), name in zip(runs, expected)})
+                self.assertEqual([rows[d] for d, _ in order], [("working", f"{t.reason} 1m") for t in tasks])
+                self.assertEqual(len(list(statusbar._details(tasks))), len(set(expected)))
+
+        with (patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, 10, 1)),
+              patch.object(host, "frozen_cgroup", return_value=False),
+              patch("socket.gethostname", return_value="runner")):
+            check([east, west], [east, west])
+            readings.write_text(json.dumps({a: {"said": {"name": "  "}} for a in (east, west)}))
+            check([east, west], [east, west])
+            check([west, west], ["runner", "runner"])
+            check([west, None], [west, "runner"])
+            check(["runner", None], ["runner (remote)", "runner"])
+            listed = f'[machines."{west}"]\n'
+            cfg.write_text(listed + '[machine_names]\nacme-mini = "Studio"\n')
+            readings.write_text(json.dumps({a: {"said": {"name": "acme-mini"}} for a in (east, west)}))
+            check([east, west], ["Studio", "Studio"])
+            readings.write_text(json.dumps({west: {"said": {"name": "acme-mini"}},
+                                            "runner": {"said": {"name": "acme-west"}}}))
+            listed += '[machines.runner]\n[machine_names]\n'
+            cfg.write_text(listed + 'acme-mini = "Mac Mini"\nacme-west = "Mac  Mini"\n')
+            check([west, "runner"], [west, "runner"])
+            cfg.write_text(listed + 'acme-mini = "runner (remote)"\n')
+            check([west, "runner", None], ["runner (remote)", "runner (remote 2)", "runner"])
+
     def test_suspended_pieces_leave_executing_siblings_visible(self):
         directory = self.member()
         state = record.read_state(directory)
