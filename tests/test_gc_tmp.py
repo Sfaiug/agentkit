@@ -629,14 +629,172 @@ class GcTmp(Sandbox):
             self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
         self.assertTrue(old.is_dir())
 
-    def test_process_inventory_cost_is_per_batch(self):
-        paths = [self.entry(f"old-{index}") for index in range(5)]
+    def repo_tmp(self, name="acme"):
+        base = Path(os.path.realpath(self.root)) / "var-tmp"
+        repo = base / f"ak-{name}"
+        repo.mkdir(parents=True, exist_ok=True)
+        self.stack.enter_context(patch.object(gc, "VAR_TMP_BASE", base))
+        (config.ENV / f"{name}.env").write_text(f"TMPDIR={repo}\n")
+        return repo
+
+    def test_recheck_between_removals_keeps_newly_open_targets_and_removes_idle_ones(self):
+        repo = self.repo_tmp()
+        first = self.entry("a")
+        opened_dir = self.entry("b")
+        idle_dir = self.entry("c")
+        opened_scratch = self.scratch("sess-opened")
+        started_scratch = self.scratch("sess-started")
+        idle_scratch = self.scratch("sess-idle")
+        repo_first, repo_opened, repo_idle = [repo / name for name in ("a", "b", "c")]
+        for file in (repo_first, repo_opened, repo_idle):
+            file.write_text("temp\n")
+            self.touch(file)
         self.now += 3 * DAY
-        with patch.object(gc, "tmp_processes", wraps=gc.tmp_processes) as inventory:
+        self.scratch("recent")
+
+        def report(line):
+            if str(first) in line and not first.exists():
+                self.process(opened=[opened_dir / "inner", opened_scratch / "scratch"])
+                proc = self.process(args=["claude"])
+                self.session_record(proc, started_scratch.name)
+            if str(repo_first) in line and not repo_first.exists():
+                self.process(opened=[repo_opened])
+
+        removed = gc.gc(report)
+        self.assertEqual(set(removed),
+                         {str(first), str(idle_dir), str(idle_scratch),
+                          str(repo_first), str(repo_idle)})
+        self.assertTrue((opened_dir / "inner").is_file())
+        self.assertTrue((opened_scratch / "scratch").is_file())
+        self.assertTrue((started_scratch / "scratch").is_file())
+        self.assertTrue(repo_opened.is_file())
+        for gone in (first, idle_dir, idle_scratch, repo_first, repo_idle):
+            self.assertFalse(gone.exists())
+
+    def test_recheck_between_removals_refuses_fresh_missing_process_evidence(self):
+        repo = self.repo_tmp()
+        first = self.entry("a")
+        second = self.entry("b")
+        scratch = self.scratch("sess-gone")
+        repo_first, repo_second = repo / "a", repo / "b"
+        for file in (repo_first, repo_second):
+            file.write_text("temp\n")
+            self.touch(file)
+        self.now += 3 * DAY
+        self.scratch("recent")
+
+        broken = False
+        real_dirs = retention.process_dirs
+
+        def dirs():
+            if broken:
+                raise PermissionError("fixture proc unavailable")
+            return real_dirs()
+
+        def report(line):
+            nonlocal broken
+            if (str(first) in line and not first.exists()) or (
+                    str(repo_first) in line and not repo_first.exists()):
+                broken = True
+
+        with patch.object(retention, "process_dirs", dirs):
+            self.assertEqual(gc.gc(report), [str(first)])
+            self.assertFalse(first.exists())
+            self.assertTrue(second.is_dir())
+            self.assertTrue(scratch.is_dir())
+            self.assertTrue(repo_first.is_file())
+            self.assertTrue(repo_second.is_file())
+
+            broken = False
+            # Second pass: repo TMPDIR removes its first entry, then loses process evidence.
+            self.assertEqual(gc.gc(report), [str(second), str(scratch), str(repo_first)])
+        self.assertFalse(repo_first.exists())
+        self.assertTrue(repo_second.is_file())
+
+    def test_automatic_recheck_between_removals_covers_open_missing_evidence_and_idle(self):
+        repo = self.repo_tmp()
+        unrelated = self.entry("unrelated")
+        s_first = self.scratch("sess-a")
+        s_open = self.scratch("sess-b")
+        s_live = self.scratch("sess-c")
+        s_idle = self.scratch("sess-d")
+        r_first, r_open, r_idle = [repo / name for name in ("a", "b", "c")]
+        for file in (r_first, r_open, r_idle):
+            file.write_text("temp\n")
+            self.touch(file)
+        self.now += 3 * DAY
+        s_next = self.scratch("recent")
+
+        def report(line):
+            if str(s_first) in line and not s_first.exists():
+                self.process(opened=[s_open / "scratch"])
+                proc = self.process(args=["claude"])
+                self.session_record(proc, s_live.name)
+            if str(r_first) in line and not r_first.exists():
+                self.process(opened=[r_open])
+
+        with patch.object(gc, "pack_repositories"):
+            removed = gc.gc(report, automatic=True)
+        self.assertEqual(set(removed), {str(s_first), str(s_idle), str(r_first), str(r_idle)})
+        self.assertTrue((unrelated / "inner").is_file())
+        self.assertTrue((s_open / "scratch").is_file())
+        self.assertTrue((s_live / "scratch").is_file())
+        self.assertTrue(r_open.is_file())
+
+        # Fresh missing process evidence during an automatic pass keeps later eligible entries.
+        s_keep = self.scratch("sess-f")
+        self.now += 3 * DAY
+        self.scratch("recent-next")
+        broken = False
+        real_dirs = retention.process_dirs
+
+        def dirs():
+            if broken:
+                raise PermissionError("fixture proc unavailable")
+            return real_dirs()
+
+        def break_after_first(line):
+            nonlocal broken
+            if str(s_next) in line and not s_next.exists():
+                broken = True
+
+        with patch.object(gc, "pack_repositories"), patch.object(retention, "process_dirs", dirs):
+            self.assertEqual(gc.gc(break_after_first, automatic=True), [str(s_next)])
+        self.assertFalse(s_next.exists())
+        self.assertTrue((s_keep / "scratch").is_file())
+        self.assertTrue((unrelated / "inner").is_file())
+
+    def test_process_inventory_is_batched_for_plan_and_once_per_selected_entry(self):
+        paths = []
+        for index in range(3):
+            entry = self.entry(f"old-{index}")
+            nested = entry / "sub"
+            nested.mkdir()
+            for child in range(4):
+                file = nested / f"f{child}"
+                file.write_text("temp\n")
+                self.touch(file)
+            self.touch(nested)
+            self.touch(entry)
+            paths.append(entry)
+        self.now += 3 * DAY
+        fresh = [self.entry(f"fresh-{index}") for index in range(2)]
+        with patch.object(gc, "tmp_processes", wraps=gc.tmp_processes) as inventory, \
+                patch.object(gc, "tmp_harness_rules", wraps=gc.tmp_harness_rules) as rules:
+            plan = gc.gc_plan()
+            self.assertEqual({item["path"] for item in plan if item["kind"] == "tmp-entry"},
+                             set(map(str, paths)))
+            # Plan /tmp, the home and harness conversations once each regardless of entry or file count.
+            self.assertEqual(inventory.call_count, 3)
+            self.assertEqual(rules.call_count, 1)
+            inventory.reset_mock()
+            rules.reset_mock()
             removed = gc.gc(lambda _: None)
         self.assertEqual(set(removed), set(map(str, paths)))
-        # plan /tmp, the home and harness conversations, then recheck the batch
-        self.assertEqual(inventory.call_count, 4)
+        self.assertTrue(all(path.is_dir() for path in fresh))
+        # The same 3 batched planning scans plus one fresh recheck per selected entry.
+        self.assertEqual(inventory.call_count, 3 + len(paths))
+        self.assertEqual(rules.call_count, 1 + len(paths))
 
     def test_protected_names_stay(self):
         kept = [self.entry(name) for name in (".X11-unix", "tmux-1000", "systemd-private-abc")]
