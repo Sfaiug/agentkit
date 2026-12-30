@@ -369,6 +369,27 @@ class DeliveryReceipts(Sandbox):
         self.sealed_tip(evidence=([{"tests": ["fee.t::null", "fee.t::zero", "worker.t", "bad.t", "volatile.t"]}],
                                   ["volatile.t"], [[1, 1], [0]]), outcome="fail")
 
+    def test_a_later_choice_cannot_hide_a_miss_in_one_members_comparison(self):
+        self.failed_tip()
+        compare = verification_selection.compare
+        self.approve("older", groups=[(None, {"fee.t": 2})])
+        self.propose(["fee.t"], "older", reference_matches=["worker.t"])
+        self.approve()
+        self.propose(["worker.t::case", "ok.t"])
+        batch = compare(1)
+        self.assertEqual((batch["selected"], batch["extra"]["reference_matches"]), (2, 0))
+        first = compare(1, member="older", measured=True)
+        self.assertEqual(first, dict(batch, members=1, observed=1, choices=1, distinct=1, selected=1,
+                                     extra=batch["extra"] | {"reference_matches": 1}))
+        self.assertEqual(compare(1, member="land"), dict(batch, members=1, observed=1, choices=2,
+                                                         distinct=2, selected=1))
+        unknown = compare(1, member="land", measured=True)
+        self.assertEqual((unknown["members"], unknown["observed"], unknown["alerts"]), (1, 0, 3))
+        self.approve("other")
+        self.propose(["bad.t"], "other")
+        self.assertIsNone(compare(1, member="other"))
+        self.assertEqual(compare(1), batch)
+
     def test_named_files_are_compared_with_a_tips_alert_by_exact_file(self):
         self.failed_tip()
         self.approve()
