@@ -40,7 +40,7 @@ class LiveRedOnlyOnRegression(Sandbox):
             return 0, str(self.root)
         if args[0] == "for-each-ref":
             return 0, ""
-        if args[0] == "rev-parse":
+        if args[0] in ("rev-parse", "show-ref"):
             return 0, self.head if args[-1] == "HEAD" else self.tip
         if args[0] == "merge-base":
             return int(args[-2] not in (HEAD, *self.moves, args[-1])), ""
@@ -142,6 +142,8 @@ class LiveRedOnlyOnRegression(Sandbox):
     def installed_tip_with_swap(self):
         self.head, self.tip = TIP, HEAD     # installed, and the last to pass
         def git(*args, **kw):
+            if args[0] == "show-ref" and args[-1] == "refs/remotes/origin/main":
+                return 0, TIP
             return (int(args[2:] == (TIP, HEAD)), "") if args[0] == "merge-base" else self.git(*args, **kw)
         self.stack.enter_context(patch.object(update, "_git", side_effect=git))
         self.stack.enter_context(patch.object(update, "may_push", return_value=True))

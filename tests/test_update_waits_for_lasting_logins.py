@@ -86,7 +86,8 @@ class WaitsForLastingLogins(unittest.TestCase):
         # TIP is installed and on origin's main, past HEAD, origin's `live`, which holds OLD alone
         stack.enter_context(patch.object(update, "_git", side_effect=lambda *args, **_kw: (
             (int(OLD not in args and args[-1] not in (args[-2], "origin/main")), "")
-            if args[0] == "merge-base" else (0, TIP if args[-1] == "HEAD" else HEAD))))
+            if args[0] == "merge-base" else (
+                0, TIP if args[-1] in ("HEAD", "refs/remotes/origin/main") else HEAD))))
         stack.enter_context(patch.object(update.gitcall, "no_auto_gc"))
         self.now = T
         stack.enter_context(patch.object(update, "time", Mock(wraps=time, time=lambda: self.now)))
