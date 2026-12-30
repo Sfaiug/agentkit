@@ -261,7 +261,9 @@ def running_worker(run_dir, state):
         if not _same(saved, current):
             return False
         stat = host.proc_stat(current["pid"])
-        return (stat and not stat.exited and stat.state not in ("T", "t")
+        # A paused owner can still have work running remotely. _check tests
+        # suspension on the command itself when it runs here.
+        return (stat and not stat.exited
                 and stat.start == current["ticks"] and host.boot_id() == current["boot"])
 
     return _running(run_dir, "worker", matches)

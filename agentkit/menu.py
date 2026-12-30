@@ -1409,7 +1409,7 @@ def seat_progress(name):
 
 # The three squares of a task in flight: build (its executor, its checks, a fix after review),
 # review, land (the line, the merge, the deploy until it proves itself live).
-STEPS = {"executor": (0, "building"), "fixer": (0, "fixing"), "done-when": (0, "running tests"),
+STEPS = {"executor": (0, "building"), "fixer": (0, "fixing"), "done-when": (0, "checking changes"),
          "reviewer": (1, "reviewing"), "merge": (2, "merging")}
 
 
@@ -1688,18 +1688,22 @@ def _parked_wait(state, now):
 
 def task_projection(state, now=None, run_dir=None):
     """One Task for the bar and listings, or None when the run is no longer in flight."""
-    from . import watch   # here, not at the top: watch imports this module
+    from . import gate, watch   # here, not at the top: watch imports this module
     if not isinstance(state, dict):
         return None
     now = time.time() if now is None else now
     run = Path(run_dir).name if run_dir is not None else record.text(state, "run_id")
     word, ended = state.get("state"), state.get("finished_at")
 
-    def check_task(check):
+    def check_task(check, stage=2, born=0):
+        if check is None:
+            return
         if check is check_activity.SUSPENDED:
-            return Task(2, "waiting", run, "tests suspended")
-        if check:
-            return Task(2, "moving", run, *check, now)
+            return Task(stage, "waiting", run, "tests suspended")
+        waiting = isinstance(check, check_activity.Waiting)
+        reason, since = (gate.GATE_WAIT, check.since) if waiting else check
+        return Task(stage, "waiting" if waiting else "moving", run, reason,
+                    None if since < born else since, now)
 
     owed = behind.for_run(run, state) if run_dir is not None else None
     suite = owed and check_task(check_activity.running_behind(run_dir, state, owed))
@@ -1714,11 +1718,17 @@ def task_projection(state, now=None, run_dir=None):
         return Task(2, "waiting", run, "waiting to land", state.get("line_since", line.get("joined")), now)
     if word == "running":
         born = _worker_birth(state, now)
+        stage = task_stage(state)
+        # The round's own checks run before review and again after approval,
+        # still on the reviewer step. Speculative chosen tests don't publish here.
+        if run_dir is not None and state.get("step") in ("done-when", "reviewer"):
+            if check := check_task(check_activity.running_worker(run_dir, state), stage, born):
+                return check
         wait = _worker_wait(state, now)
         if wait and record.finite_number(wait[1]) and wait[1] < born:
             wait = "waiting", None
         reason, since = wait or _working_step(state, born, now)
-        return Task(task_stage(state), "waiting" if wait else "moving", run, reason, since, now)
+        return Task(stage, "waiting" if wait else "moving", run, reason, since, now)
     if transitions.going(state, now=now):
         stage = task_stage(state)
         if word == "queued" and state.get("slot_waiting") is not False:
