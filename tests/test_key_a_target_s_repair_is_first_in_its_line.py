@@ -44,7 +44,8 @@ class RepairIsFirstInItsLine(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         said = wait_lines(done.out)
         for run, place in zip([*green, *waiting], PLACES):
-            reason = "waiting to merge" if run in green else "waiting"
+            reason = ("waiting for an earlier change" if run in green[1:] else
+                      "waiting to merge" if run in green else "waiting")
             self.assertEqual(said.get(run), [f"{reason} · {place} in line to land on main"], run)
 
     def test_the_repair_that_joined_last_is_first(self):

@@ -15,7 +15,7 @@ import re
 import stat
 import time
 
-from . import activity, behind, box, config, gitcall, handback, history, host, look, record
+from . import activity, behind, box, config, gitcall, handback, history, host, look, piece_activity, record
 
 on_child = ContextVar("on_child", default=None)
 SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
@@ -79,6 +79,18 @@ def _tick():
     return int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
 
 
+def _exited(pid, admission=False):
+    reaped = piece_activity.client_exited(pid)
+    if reaped:
+        return True
+    try:
+        status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return admission or reaped is not None
+    # The watchdog can reap the client during waitid.
+    return status or (reaped is not None and piece_activity.client_exited(pid))
+
+
 class _Children:
     """A slow report must never hold up a pipe, a watchdog or another launch."""
 
@@ -102,18 +114,16 @@ class _Children:
             self.updates.put((piece, Waiting(activity.time.time())))
         return queued
 
+    def _exited(self, pid):
+        return _exited(pid, self.admission)
+
     @_optional()
     def __call__(self, pid, piece=None, place=None, retry=False):
-        # Leave /proc to the reader so the writer takes no launch descriptors.
-        tick = self.spawned.pop(piece, None)
-        if tick is None:
-            tick = _tick()
-        try:
-            exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-        except ChildProcessError:
-            exited = self.admission
-        if exited:
-            if self.admission:
+        # Leave birth ticks to the reader so the writer takes no launch descriptors.
+        waited = self.spawned.pop(piece, None)
+        tick = _tick() if waited is None else waited
+        if self._exited(pid):
+            if self.admission or waited is not None:
                 self.finished(piece)
             return
         child = pid, tick, place, activity.time.time()
@@ -211,14 +221,44 @@ def _same(saved, current):
     return saved == current and all(type(saved[k]) is type(v) for k, v in current.items())
 
 
-def prepare_worker(run_dir, snapshot):
-    def own(state):
-        attempt = _worker(state)
-        if (attempt and handback._birth(state) == handback._birth(record.process_owner())
-                and _same(_worker(worker_state(run_dir)), attempt)):
-            return attempt
+def _own_worker(run_dir, state):
+    attempt = _worker(state)
+    if (attempt and handback._birth(state) == handback._birth(record.process_owner())
+            and _same(_worker(worker_state(run_dir)), attempt)):
+        return attempt
 
-    return prepare([(run_dir, snapshot)], kind="worker", identify=own, admission=True)
+
+def prepare_worker(run_dir, snapshot):
+    return prepare([(run_dir, snapshot)], kind="worker",
+                   identify=partial(_own_worker, run_dir), admission=True)
+
+
+@contextmanager
+def worker_command(run_dir, snapshot, place):
+    """Publish one admitted remote worker command without queuing or a writer thread."""
+    opened = on_child = on_wait = None
+    try:
+        with _optional():
+            if attempt := _own_worker(run_dir, snapshot):
+                opened = ExitStack()
+                show = opened.enter_context(activity.progress(
+                    run_dir, "worker", clear_on_error=True, attempt=attempt, isolating=False))
+                spawned = None
+
+                @_optional()
+                def on_wait():
+                    nonlocal spawned
+                    spawned = _tick()
+
+                @_optional()
+                def on_child(pid):
+                    tick = _tick() if spawned is None else spawned
+                    if not _exited(pid, admission=True):
+                        show(children=((pid, tick, place, activity.time.time()),))
+        yield on_child, on_wait
+    finally:
+        if opened is not None:
+            _close(opened)
 
 
 def _deliveries(left):

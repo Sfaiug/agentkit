@@ -92,7 +92,7 @@ def resolve(wt):
     """What a conflict fixer does: keep both sides' intent and finish the rebase."""
     (wt / "shared").write_text("both intents\n")
     run.git(wt, "add", "shared")
-    run.git(wt, "rebase", "--continue", env={"GIT_EDITOR": "true"})
+    subprocess.check_call(["git", "-C", wt, "-c", "core.editor=true", "rebase", "--continue"])
     return "## Summary\nResolved both sides."
 
 
@@ -168,7 +168,7 @@ class MergeStep(unittest.TestCase):
         self.stack.enter_context(patch.object(roundloop, "target_fails", return_value=False))
 
     def review_call(self, cfg, name, body, workspace, out, role, session, log, limit=None, **kwargs):
-        self.assertEqual(role, "reviewer")
+        self.assertIn(role, ("reviewer", "reviewer-pr"))
         answer = "VERDICT: PASS\n\n## Findings\n- none\n"
         out.mkdir(parents=True)
         (out / "final.md").write_text(answer)
@@ -252,6 +252,12 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         run.git(wt, "replace", head, parent)
         (owner / "extra").write_text("alternate\n")
         blob = run.git(owner, "hash-object", "-w", "extra")
+        (owner / "base.txt").write_text("advance\n")
+        run.git(owner, "commit", "-am", "advance")
+        run.git(owner, "push", "origin", "main")
+        run.git(wt, "fetch", "origin")
+        tip = run.git(wt, "rev-parse", "origin/main")
+        run.git(wt, "replace", tip, lp.base_sha)
         lp.every = ["echo light-$(git rev-parse HEAD)"]
         lp.once = ["echo heavy-$(git rev-parse HEAD)-$(git rev-parse HEAD^) && git config acme.check "
                    f"&& git cat-file blob {blob} && git -C ../owner rev-parse --show-toplevel"]
@@ -265,8 +271,16 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                 self.assertTrue(roundloop.final_check(lp, "origin/main"))
             self.assertTrue(roundloop.final_check(lp, "origin/main"))
             gate.run_done_when.assert_not_called()
+            graft = sibling / ".git/info/grafts"
+            graft.write_text(f"{head} {tip}\n")
+            self.assertRaisesRegex(config.Error, "grafts", roundloop.integrate, lp, "origin/main")
+            graft.unlink()
+            self.assertTrue(roundloop.integrate(lp, "origin/main"))
             self.assertEqual(dict(os.environ), before)
             self.assertEqual(gitcall.tool_env()["GIT_DIR"], before["GIT_DIR"])
+        self.assertTrue(roundloop.integrated(wt, tip))
+        self.assertEqual((wt / "base.txt").read_text(), "advance\n")
+        self.assertEqual((sibling / "base.txt").read_text(), "base\n")
         passed = record.read_state(directory)["final_check"]
         self.assertEqual((passed["outcome"], passed["sha"]), ("passed", head))
         (sibling / ".git/info/grafts").write_text(head + "\n")
@@ -532,6 +546,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             self.assertFalse((wt / "ran_heavy").exists())
             lp2.round_dir.mkdir(parents=True, exist_ok=True)
             run.git(wt, "restore", "work.txt")
+            run.git(wt, "merge", "--ff-only", "origin/main")  # a repair can still commit after a merge
             (wt / "cleaned.txt").write_text("ok\n")
             run.git(wt, "add", "cleaned.txt")
             run.git(wt, "commit", "-qm", "stop editing tracked file")
@@ -928,9 +943,11 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                 return self.review_call(cfg, name, body, workspace, out, role, session, log, limit)
             asked.append((name, body))
             if len(asked) == 1:
+                resolve(wt)
                 raise model_turns.RanDry(name, "quota", 1, "", session, None,
                                  "usage limit reached", True)
-            return 0, resolve(wt), session, False
+            gitcall.check_integration()
+            return 0, "## Summary\nFinished.", session, False
 
         def picked(cfg, providers, workers=None, **_kw):
             # a fixed order, of the names the pick is handed alone, as the real pick keeps to them
