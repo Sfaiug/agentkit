@@ -14,7 +14,7 @@ import stat
 import time
 from typing import NamedTuple
 
-from . import config, host, launch_marker, record
+from . import config, host, launch_marker, launch_samples, record
 
 
 NS_PER_SECOND = 1_000_000_000
@@ -386,8 +386,10 @@ class Identity(NamedTuple):
 
     def measure(self):
         mb = host.held_mb(self.unit, swap=True)
+        sampled_ns = time.monotonic_ns()    # before the identity recheck and any wait for history's writer
         if record.finite_number(mb) and mb > 0 and identity(self.run_dir.name, self.pid) == self:
-            return mb
+            return mb, sampled_ns
+        return None, None
 
     def stamp(self, launched):
         # The stamp names no step. One from before step_at is the previous step's worker.
@@ -409,7 +411,7 @@ class Observation:
         # A retry clears _current before touching the stamp, even if its mtime won't change.
         return self is _current and self.identity == owner and self.stamp == stamp
 
-    def keep(self, db, peak_mb, since):
+    def keep(self, db, mb, sampled_ns, since):
         owner = self.identity
         key = owner.run_dir.name, owner.boot, owner.slot_started_at, self.stamp[1], self.observed_ns
         cutoff = (int(since * NS_PER_SECOND),)
@@ -417,13 +419,16 @@ class Observation:
         db.execute("INSERT INTO launch_memory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                    "ON CONFLICT(launched_ns, run_id, boot, observed_ns) "
                    "DO UPDATE SET peak_mb=excluded.peak_mb WHERE excluded.peak_mb > peak_mb",
-                   (*key, owner.step, self.first, self.mb, peak_mb))
+                   (*key, owner.step, self.first, self.mb, mb))
         db.execute("DELETE FROM launch_memory WHERE launched_ns < ?", cutoff)
         db.execute(_RETRIES)
         if self.retry_grant:
             db.execute("INSERT OR IGNORE INTO retry_launches VALUES (?, ?, ?, ?, ?, ?, ?)",
                        (*key, *self.retry_grant))
         db.execute("DELETE FROM retry_launches WHERE launched_ns < ?", cutoff)
+        # Even a transaction-wide rollback of optional samples must leave the peak and grant intact.
+        db.commit()
+        launch_samples.keep(db, self, sampled_ns, mb, cutoff)
 
 
 _current = None
@@ -531,7 +536,7 @@ def _baseline(path, role):
         with suppress(Exception):
             owner = identity(run_dir.name, pid, state)
             if owner and max(slot, owner.step_at) <= now:
-                mb = owner.measure()
+                mb, _ = owner.measure()
     scope = owner.scope() if owner else None
     if scope:
         # A retry that gives up its slot during backoff returns to the same process and scope.
