@@ -86,8 +86,8 @@ class LosesNothing(unittest.TestCase):
         directory, wt, state = self.checkout()
         line = worktrees._run_cleanup_line
 
-        def cut_short(*args):
-            line(*args)
+        def cut_short(*args, **kw):
+            line(*args, **kw)
             raise KeyboardInterrupt
 
         with patch.object(worktrees, "_run_cleanup_line", cut_short), \
