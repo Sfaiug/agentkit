@@ -85,6 +85,12 @@ def estimate(plan):
     queue = libc.inotify_init1(os.O_CLOEXEC)
     if queue < 0:
         return 0, True
+    # Keep parent move-only watches on a second instance so they do not
+    # overwrite armed directory change watches on the same inode.
+    moves = libc.inotify_init1(os.O_CLOEXEC)
+    if moves < 0:
+        os.close(queue)
+        return 0, True
     watched, direct = set(), {}
     owners, shared, folders = {}, {}, {}
 
@@ -106,19 +112,19 @@ def estimate(plan):
             observe(actual)
             raise
 
-    def add_watch(fd, events):
+    def add_watch(fd, events, target=queue):
         nonlocal incomplete
         # IN_ONESHOT removes the watch at the first matching change.
-        watch = libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x80000000 | events)
+        watch = libc.inotify_add_watch(target, f"/proc/self/fd/{fd}".encode(), 0x80000000 | events)
         if watch < 0:
             incomplete = True
             return None
         return watch
 
-    def unchanged(watch):
+    def unchanged(watch, target=queue):
         nonlocal incomplete
         # Test the watch itself so a full event queue cannot lose unrelated totals.
-        if watch is None or libc.inotify_rm_watch(queue, watch):
+        if watch is None or libc.inotify_rm_watch(target, watch):
             incomplete = True
             return False
         return True
@@ -204,7 +210,7 @@ def estimate(plan):
             if watch is None:
                 tree.update(children)
             else:
-                tree[watch] = children if directory else None
+                tree[watch] = children
         except (OSError, ValueError):
             incomplete = True
 
@@ -224,7 +230,7 @@ def estimate(plan):
                         # A parent can move after we check a verified name.
                         # Watch only moves/deletion so sibling changes stay local.
                         if key not in folders:
-                            folders[key] = add_watch(fd, _MOVED)
+                            folders[key] = add_watch(fd, _MOVED, moves)
                         value = {}
                         yield confirm(fd, descendants, value)
                 verified[name] = key, value
@@ -245,28 +251,23 @@ def estimate(plan):
     try:
         tree, links, files = {}, {}, {}
         _walk(visit(None, "/", roots, tree, links, files))
-        valid = set()
-        pending = [tree]
-        while pending:
-            for watch, children in pending.pop().items():
-                if children is None:
-                    # Keep direct file watches armed through the final name checks.
-                    valid.add(watch)
-                elif unchanged(watch):
-                    valid.add(watch)
-                    pending.append(children)
-
         total, verified_links, verified_files = 0, {}, {}
         _walk(confirm(None, links, verified_links))
         # A link saved outside a listed directory can leave its watch intact,
         # even when the link is made during the shared-name checks.
         _walk(confirm(None, files, verified_files))
-        stable = {key for key, watch in folders.items() if unchanged(watch)}
+        valid = set()
+        pending = [tree]
+        while pending:
+            for watch, children in pending.pop().items():
+                if unchanged(watch):
+                    valid.add(watch)
+                    pending.append(children)
+        stable = {key for key, watch in folders.items() if unchanged(watch, moves)}
         for folder, name, key, _ in confirmed(verified_links, stable):
             shared[key].names.add((folder, name))
         for _, _, key, size in confirmed(verified_files, stable):
-            if owners[key] in valid and (key not in direct
-                                         or (direct[key] not in watched and unchanged(owners[key]))):
+            if owners[key] in valid and direct.get(key) not in watched:
                 total += size
         for info, watch, names in shared.values():
             if len(names) != info.st_nlink or not unchanged(watch):
@@ -275,4 +276,5 @@ def estimate(plan):
                 total += info.st_blocks * 512
         return total, incomplete
     finally:
+        os.close(moves)
         os.close(queue)
