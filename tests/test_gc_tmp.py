@@ -6,6 +6,7 @@ Move the clock forward to age files; utime cannot backdate inode change times.
 
 from contextlib import contextmanager, redirect_stdout
 import errno
+import gc as cyclic_gc
 import io
 import json
 import os
@@ -20,9 +21,10 @@ import time
 import unittest
 from unittest.mock import patch
 import warnings
+import weakref
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gc, machines, orch, owner, proc_snapshot, readings, retention, run
+from agentkit import config, gc, machines, orch, owner, proc_snapshot, readings, retention, run, session_scratch
 from agentkit.harness import claude
 
 DAY = 86400
@@ -473,6 +475,12 @@ class GcTmp(Sandbox):
         locked.chmod(0o555)
         self.now += DAY + 3600
         mount, unlink = retention.mount_id, os.unlink
+        remove = session_scratch.Removal.remove
+        inventories = weakref.WeakSet()
+
+        def track(candidate):
+            inventories.add(candidate)
+            return remove(candidate)
 
         def bound(fd):
             return -1 if os.path.samestat(os.fstat(fd), gone.stat()) else mount(fd)
@@ -489,11 +497,17 @@ class GcTmp(Sandbox):
                 raise PermissionError(errno.EACCES, "denied", name)
             return unlink(name, dir_fd=dir_fd)
 
+        # A refused retry must release its entire inventory without waiting for cycle collection.
+        if cyclic_gc.isenabled():
+            cyclic_gc.disable()
+            self.addCleanup(cyclic_gc.enable)
+        self.stack.enter_context(patch.object(session_scratch.Removal, "remove", track))
         for fault in (patch.object(os, "unlink", write), patch.object(retention, "mount_id", bound),
                       patch.object(os, "unlink", swap)):
             with fault, patch.object(os, "fchmod", wraps=os.fchmod) as change:
                 self.assertNotIn(str(gone), gc.gc(lambda _: None))
                 change.assert_not_called()
+            self.assertFalse(inventories)
             self.assertEqual((locked / "work").read_bytes(), b"new results")
         self.assertTrue(locked.is_symlink())
 

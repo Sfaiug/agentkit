@@ -25,11 +25,11 @@ class Removal:
     def remove(self):
         return gc._remove_observed(self.session, self.observed, retry=self._retry)
 
-    def _retry(self, operation, child, error):
+    def _retry(self, operation, child, code):
         original = self.observed.get(child.parent)
-        if (error.errno != errno.EACCES or not hasattr(os, "O_PATH")
+        if (code != errno.EACCES or not hasattr(os, "O_PATH")
                 or original is None or original.st_mode & stat.S_IWUSR):
-            raise error
+            return False
         expected = self.observed[child]
         with ExitStack() as stack:
             chain = []
@@ -49,43 +49,45 @@ class Removal:
                 fd = opened(fd, part, directory)
             mount = retention.mount_id(fd)
             if not mount:
-                raise error
+                return False
             for part in child.parent.relative_to(self.base).parts:
                 fd = opened(fd, part, directory)
                 if retention.mount_id(fd) != mount:
-                    raise error
+                    return False
             parent = opened(fd, ".", os.O_RDONLY | os.O_DIRECTORY)
             entry = opened(parent, child.name, os.O_PATH)
             if retention.mount_id(parent) != mount or retention.mount_id(entry) != mount:
-                raise error
+                return False
 
-            def verify(write):
+            def verified(write):
                 # An open folder can move into another session while we descend.
                 for above, part, held in reversed(chain):
                     if not os.path.samestat(os.lstat(part, dir_fd=above), os.fstat(held)):
-                        raise error
+                        return False
                 folder = os.fstat(parent)
                 if (not os.path.samestat(folder, original) or folder.st_uid != os.getuid()
                         or folder.st_gid != original.st_gid or folder.st_mode != (original.st_mode | write)):
-                    raise error
+                    return False
                 current = os.lstat(child.name, dir_fd=parent)
                 if (not os.path.samestat(current, expected) or not os.path.samestat(current, os.fstat(entry))
                         or current.st_uid != os.getuid() or current.st_mode != expected.st_mode):
-                    raise error
+                    return False
                 # Emptying directories changes their times. Files may have new work
                 # even when the directory containing them is read-only.
-                if (not stat.S_ISDIR(expected.st_mode)
-                        and retention._stat_fingerprint(current) != retention._stat_fingerprint(expected)):
-                    raise error
+                return (stat.S_ISDIR(expected.st_mode)
+                        or retention._stat_fingerprint(current) == retention._stat_fingerprint(expected))
 
             mode = stat.S_IMODE(original.st_mode)
             # chmod silently drops setgid outside our groups, even on restore.
             if mode & stat.S_ISGID and original.st_gid not in (os.getegid(), *os.getgroups()):
-                raise error
-            verify(0)
+                return False
+            if not verified(0):
+                return False
             try:
                 os.fchmod(parent, mode | stat.S_IWUSR)
-                verify(stat.S_IWUSR)
+                if not verified(stat.S_IWUSR):
+                    return False
                 operation(child.name, dir_fd=parent)
+                return True
             finally:
                 os.fchmod(parent, mode)

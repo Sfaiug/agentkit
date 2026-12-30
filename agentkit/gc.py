@@ -1790,9 +1790,9 @@ def _remove_observed(root, observed, *, retry=None):
         try:
             operation(path.name, dir_fd=parent)
         except PermissionError as error:
-            if retry is None:
+            # Re-raising inside the retry would let its traceback hold the inventory in a cycle.
+            if retry is None or not retry(operation, path, error.errno):
                 raise
-            retry(operation, path, error)
 
     def rmdir(path, parent):
         try:
