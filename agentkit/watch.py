@@ -11446,12 +11446,19 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
     scoreboard; then follow the merge's declaration in its original checkout. A project with
     `deployed:` stays under observation after its first healthy pass, for a possible revert."""
     from . import history
+
+    def _touch_history():
+        # A write to another run's history key invalidates any earlier settled snapshot for it.
+        if cached := probes.get("proven"):
+            cached.pop(history.run_key(st.get("run_id") or run_dir.name), None)
+
     if not dry_run:
         if st.get("merge_sha") != sha:
             with run_record.record(run_dir) as current:
                 current["merge_sha"] = sha
             st["merge_sha"] = sha
         # every tick: history swallows a write that failed, and the next tick repeats it
+        _touch_history()
         history.update_run(st.get("run_id") or run_dir.name, merge_sha=sha, log=log)
     inside = after_merge_window(st, now)
     if ((not st.get("live_at") or st.get("deployed"))
@@ -11520,6 +11527,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 st.update(current)
                 if st.get("live_at") and st.get("health") == (
                         {"command": command} if st.get("deployed") else None):
+                    _touch_history()
                     return live_passed(run_dir, st, now, log, records)  # what a pass leaves
                 health = st.get("health") or {}
                 if health.get("command") != command or ("output" in health) != observed:
@@ -11541,6 +11549,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
         if not st.get("live_notified"):
             log(f"would tell its launching seat: {handback.live_sentence(st, run_dir)}")
         return "passed", None, None
+    _touch_history()
     return live_passed(run_dir, st, now, log, records)
 
 
@@ -11987,8 +11996,8 @@ def after_merge_checks(state, dry_run, log, now=None):
             (finished, run_dir.name, run_dir, st, pr_url))
         run_id = st.get("run_id")
         if run_id != run_dir.name:
-            if isinstance(run_id, str) and run_id:
-                claimed.add(run_id)
+            if (target := history.run_key(run_id or run_dir.name)) and target != run_dir.name:
+                claimed.add(target)
         elif (inside and not dry_run and st.get("live_notified") and not st.get("deployed")
               and "health" not in st and st.get("merge_sha")
               and st.get("live_at") and run_record.finite_number(st.get("live_at"))):
@@ -11997,6 +12006,7 @@ def after_merge_checks(state, dry_run, log, now=None):
     # an id with another record in this tick. One exact snapshot spares unambiguous settled runs
     # two history writes and a delivery lock each tick.
     proven, _ = history.run_evidence(notified - claimed, now=now, exact_live=True)
+    probes["proven"] = proven
     projects = {}
     for key in sorted(set(grouped) | set(episodes)):
         found = sorted(grouped.get(key, []))

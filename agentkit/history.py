@@ -717,6 +717,22 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
     _write(insert, log)
 
 
+def run_key(value):
+    """The SQLite TEXT `runs.run_id` key `update_run(value, ...)` matches, or None."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return str(value) if -2**63 <= value < 2**63 else None
+    if isinstance(value, float):
+        if math.isnan(value):
+            return None
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            return db.execute("SELECT CAST(? AS TEXT)", (value,)).fetchone()[0]
+    return None
+
+
 def update_run(run_id, *, log=None, check=None, **fields):
     """Update known row fields, silently retaining unknown state keys; False where `check` called it off."""
     return _write(lambda connection: _update(connection, run_id, fields), log, check)

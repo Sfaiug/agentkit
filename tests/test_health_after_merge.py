@@ -494,6 +494,7 @@ class HealthAfterMerge(unittest.TestCase):
             self.assertEqual(history.run_evidence([second.name], now=NOW + 2)[0].get(second.name), expected)
 
         with self.subTest("copied record keeps both rows' proofs"):
+            self.doCleanups()
             self.setUp()
             with patch.object(history, "time", watch.time):
                 first = self.merged(self.declare("exit 0"))
@@ -505,6 +506,36 @@ class HealthAfterMerge(unittest.TestCase):
             (first / "run.json").write_bytes((second / "run.json").read_bytes())
             self.tick(NOW + 60)
             self.assertEqual(history.run_evidence([first.name, second.name], now=NOW + 60)[0], before)
+
+        for label, during, target_name, claimed_value in (
+            ("mid-tick restore during deployed probe", True, "run-main", "run-main"),
+            ("numeric json run_id matching text key", False, "202612300717", 202612300717),
+            ("mid-tick numeric run_id during deployed probe", True, "202612300717", 202612300717),
+        ):
+            with self.subTest(label):
+                self.doCleanups()
+                self.setUp()
+                old = self.merged(self.declare("true", "true" if during else None), "restored", age=800)
+                with patch.object(history, "time", watch.time):
+                    self.tick()
+                    new = self.merged(self.declare("exit 0"), target_name, age=400)
+                    self.tick(NOW + 60)
+                history.done("seat:acme", NOW + 60, NOW - 500, [target_name])
+                expected = (record.read_state(new)["merge_sha"], NOW + 60)
+
+                def restore(*_args, **_kw):
+                    with record.record(old) as st:
+                        st["run_id"] = claimed_value
+                    return True, ""
+
+                if during:
+                    self.probes.side_effect = restore
+                else:
+                    restore()
+                self.tick(NOW + 90)
+                receipt, = history.delivery_receipts(NOW + 60, NOW + 60)
+                self.assertEqual((history.get(target_name)["merge_sha"], receipt["live_at"]), expected)
+                self.assertEqual(history.run_evidence([target_name], now=NOW + 90)[0][target_name], expected)
 
     def test_mismatched_deployed_record_preserves_rollback_monitoring(self):
         up = self.root / "up"
