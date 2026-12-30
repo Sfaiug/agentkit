@@ -576,5 +576,29 @@ class LandingLine(Sandbox):
             self.assertEqual(status.parked_line(pending_state), "waiting · 2nd in line to land on main")
             self.assertTrue(first_place.called)
 
+    def test_session_draw_freezes_continuing_delivery_membership_across_green_and_full_lookups(self):
+        tree = self.root / "delivery"
+        tree.mkdir()
+        self.member("prior", owner="other", state="running", finished_at=None, worktree=str(tree),
+                    waiting_on={"line": self.line, "joined": 1, "land": "old"})
+        ready = self.member("ready", owner="docs",
+                            waiting_on={"line": self.line, "joined": 2, "land": "next", "after": {"prior": "old"}})
+        pending = self.member("pending", owner="api", joined=3)
+        runs = record.runs_now()
+        ready_state, pending_state = record.read_state(ready), record.read_state(pending)
+        with look.one_look({"runs": runs}), patch.object(land, "_continues", wraps=land._continues) as cont:
+            self.assertIn("2nd in line", status.parked_line(ready_state))
+            tree.rmdir()
+            self.assertIn("3rd in line", status.parked_line(pending_state))
+            cont.assert_called_once()
+        with look.one_look({"runs": runs}), patch.object(land, "_continues", wraps=land._continues) as cont:
+            self.assertIn("1st in line", status.parked_line(ready_state))
+            tree.mkdir()
+            self.assertIn("2nd in line", status.parked_line(pending_state))
+            cont.assert_called_once()
+        with look.one_look({"runs": runs}):
+            self.assertIn("2nd in line", status.parked_line(ready_state))
+            self.assertIn("3rd in line", status.parked_line(pending_state))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

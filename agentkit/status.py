@@ -516,14 +516,21 @@ def _landing_view():
             safe, is_member = _safe_landing_record(state)
             if not safe:
                 continue
-            records.append((directory, state))
+            # Freeze continuing-delivery membership for the pass so green and full lookups agree
+            # without re-polling live processes or worktrees mid-draw.
             if is_member:
-                wait = state["waiting_on"]
+                frozen = {**state, "state": "waiting"} if state.get("state") != "waiting" else state
+                wait = frozen["waiting_on"]
                 greens, others = lines.setdefault(wait["line"], ([], set()))
                 if landing.green_delivery(wait):
-                    greens.append((directory, state))
+                    greens.append((directory, frozen))
                 else:
                     others.add(directory.name)
+            elif isinstance(wait := state.get("waiting_on"), dict) and landing.green_delivery(wait):
+                frozen = {k: v for k, v in state.items() if k != "waiting_on"}
+            else:
+                frozen = state
+            records.append((directory, frozen))
         except (run_record.StopRequested, gitcall.Stopped):
             raise
         except Exception:
