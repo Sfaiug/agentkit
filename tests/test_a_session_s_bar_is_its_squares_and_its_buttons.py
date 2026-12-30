@@ -124,8 +124,18 @@ class SquaresAndButtons(Sandbox):
         tasks.append(menu.Task(1, "waiting", "fix-api", "stalled"))
         self.dress(tasks, "working")
         left = "  ■□□  ■□□  ■□□  ■■□"
-        for extra in ("", "   1-2 building 2m", "   3 building 1m", "   4 stalled"):
-            left += extra
+        for extra in ("", "   4 stalled", "   1-2 building 2m   4 stalled",
+                      "   1-2 building 2m   3 building 1m   4 stalled"):
+            self.assertEqual(self.line(len(left + extra + BUTTONS)), (left + extra, BUTTONS))
+
+    def test_a_shorter_wait_fits_before_falling_back_to_a_build(self):
+        self.dress([menu.Task(0, "moving", "acme", "building", 1910, 2000),
+                    menu.Task(0, "waiting", "docs", "waiting for a slot", 1850, 2000),
+                    menu.Task(1, "waiting", "fix-api", "model retry", 740, 2000)], "working")
+        squares = "  ■□□  ■□□  ■■□"
+        for label in ("1 building 1m", "3 model retry 21m", "2 waiting for a slot 2m",
+                      "2 waiting for a slot 2m   3 model retry 21m"):
+            left = f"{squares}   {label}"
             self.assertEqual(self.line(len(left + BUTTONS)), (left, BUTTONS))
 
     def test_the_first_redraw_can_read_an_older_sessions_squares_and_question(self):
