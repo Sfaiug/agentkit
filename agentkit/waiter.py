@@ -353,12 +353,16 @@ def main(argv):
             return
         if not expected:
             return
+    first = True
     while True:
         # Polled from when each came back, the waiters one install move brought back together
         # all saw the next at one poll: 62 came back within five seconds, 1.7 G (29 Oct 2026).
         delay, place, parts = _schedule(queue, run_id, poll)
-        deadline = sleep_poll(queue, run_id, poll, delay, place, parts)
-        wake = deadline is not None or not behind_first(queue, run_id, time.time, poll)
+        # Promoted during handoff: confirm once on entry before sleeping; later polls keep their offset.
+        promoted = first and place == 0 and _promoted(queue, run_id, poll)
+        first = False
+        wake = (promoted or sleep_poll(queue, run_id, poll, delay, place, parts) is not None
+                or not behind_first(queue, run_id, time.time, poll))
         if not wake and version:
             # Git can take seconds. Never hold recovery across it or trust a read from before it.
             with _current(owner, run_id) as ready:
