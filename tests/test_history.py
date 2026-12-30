@@ -1417,6 +1417,9 @@ class HistoryTests(unittest.TestCase):
             ("cr-whitespace", good_line.replace(b', "usage"', b',\r"usage"'),
              ("s1", (7, 0, 0, 2), {"anvil": (7, 0, 0, 2)})),
             ("bom-init", good_line + b'\xef\xbb\xbf' + (json.dumps(init) + "\n").encode(), None),
+            ("utf16-result", (json.dumps(valid) + "\r\n").encode("utf-16"),
+             ("s1", (7, 0, 0, 2), {"anvil": (7, 0, 0, 2)})),
+            ("utf32-init", good_line + (json.dumps(init) + "\r\n").encode("utf-32"), None),
         )
         for label, payload, expected in raw_cases:
             with self.subTest(raw_case=label):
