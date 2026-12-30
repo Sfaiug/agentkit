@@ -123,6 +123,66 @@ class GcHome(Sandbox):
         self.assertTrue(held.exists())
         self.assertFalse(idle.exists())
 
+    def test_tasks_and_inbox_files_opened_after_the_first_removal_stay(self):
+        first = self.made(config.HOME / "tasks" / "a.md")
+        task = self.made(config.HOME / "tasks" / "b.md")
+        fetched = self.made(macbridge.home() / "inbox" / "image.png")
+        self.now += 31 * DAY
+
+        def report(line):
+            if str(first) in line and not first.exists():
+                self.holds(task)
+                self.holds(fetched)
+
+        self.assertEqual(self.planned(automatic=True), {str(first), str(task), str(fetched)})
+        self.assertEqual(gc.gc(report, automatic=True), [str(first)])
+        self.assertTrue(task.exists())
+        self.assertTrue(fetched.exists())
+
+    def test_a_task_opened_while_removing_its_project_stays(self):
+        project = config.HOME / "tasks" / "acme"
+        tasks = [self.made(project / name) for name in ("draft.md", "fix.md")]
+        self.now += 31 * DAY
+        self.assertEqual(self.planned(automatic=True), {str(project)})
+        unlink = os.unlink
+
+        def after_unlink(*args, **kwargs):
+            unlink(*args, **kwargs)
+            remaining = [task for task in tasks if task.exists()]
+            if len(remaining) == 1:
+                self.holds(remaining[0])
+
+        said = []
+        with patch.object(os, "unlink", after_unlink):
+            removed = gc.gc(said.append, automatic=True)
+        gone = [str(task) for task in tasks if not task.exists()]
+        self.assertEqual(len(gone), 1)
+        self.assertEqual(removed, gone)
+        line = f"gc: remove home-entry {gone[0]}"
+        self.assertIn(line, said)
+        self.assertIn(line, (config.STATE / "gc.log").read_text())
+
+    def test_a_failed_rmdir_still_reports_what_was_removed_inside(self):
+        project = config.HOME / "tasks" / "acme"
+        task = self.made(project / "drafts" / "fix.md")
+        self.now += 31 * DAY
+        rmdir = os.rmdir
+
+        def refuse_project(name, **kwargs):
+            if name == project.name:
+                raise PermissionError("busy")
+            rmdir(name, **kwargs)
+
+        said = []
+        with patch.object(os, "rmdir", refuse_project):
+            removed = gc.gc(said.append)
+        self.assertFalse(task.parent.exists())
+        self.assertTrue(project.exists())
+        self.assertEqual(removed, [str(task), str(task.parent)])
+        for path in removed:
+            self.assertIn(f"gc: remove home-entry {path}", said)
+        self.assertIn(f"gc: kept {project}: busy", said)
+
     def test_a_process_whose_handles_cannot_be_read_keeps_everything(self):
         notes = self.made(config.HOME / "handover.md")
         (self.proc / "1234").mkdir()
