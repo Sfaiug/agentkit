@@ -1637,6 +1637,38 @@ class GcSweep(Sandbox):
             gc.gc(lambda _: None)
         self.assertFalse(temporary.exists())
 
+        # Temporary access loss after partial removal took .git is rechecked after the
+        # activity scan so restored access still records the busy checkout in leftovers.
+        restored_wt = self.aged(self.seat(self.repo, "temp-access"), 2 * DAY)
+        self.addCleanup(lambda: restored_wt.exists() and restored_wt.chmod(0o755))
+        draft, rmdir, saved, restored = restored_wt / "tracked", os.rmdir, [], []
+        with worktrees.removal_pass() as refused:
+            with ExitStack() as open_files:
+                def save_and_lock(path, *args, **kw):
+                    if path == restored_wt and not saved:
+                        self.assertFalse((restored_wt / ".git").exists())
+                        stream = open_files.enter_context(draft.open("w"))
+                        stream.write("saved draft")
+                        stream.flush()
+                        saved.append(stream)
+                        restored_wt.chmod(0)
+                    return rmdir(path, *args, **kw)
+
+                def restore_during_scan():
+                    if saved and not restored:
+                        restored_wt.chmod(0o755)
+                        restored.append(restored_wt)
+                    return [Path("/proc") / str(os.getpid())]
+
+                with (patch.object(os, "rmdir", save_and_lock),
+                      patch.object(retention, "process_dirs", restore_during_scan)):
+                    gc.gc(lambda _: None)
+                self.assertTrue(restored and restored_wt in refused)
+                self.assertIn(str(restored_wt), gc.leftovers())
+        with patch.object(time, "time", return_value=time.time() + 3 * DAY):
+            gc.gc(lambda _: None)
+        self.assertEqual(draft.read_text(), "saved draft")
+
     def test_writable_orphan_losing_git_during_partial_removal_keeps_drafts(self):
         self.stack.enter_context(patch.object(gc, "pack_repositories"))
         self.stack.enter_context(patch.object(retention, "process_dirs",
