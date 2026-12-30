@@ -98,6 +98,10 @@ def _listed(full, listing=None):
         return []
 
 
+def _valid_text(value):
+    return isinstance(value, str) and bool(value.strip()) and "\0" not in value
+
+
 def _open(directory, state):
     if state is None or (word := state.get("state")) not in record.ENDED:
         return True
@@ -108,8 +112,11 @@ def _open(directory, state):
         if (word == "error" and record.finite_number(state.get("error_retry_at"))
                 and transitions.going(state)):
             return True
+        health = state.get("health")
         if (word != "stopped" and state.get("merged") and not state.get("live_at")
-                and state.get("health")):
+                and isinstance(health, dict) and _valid_text(health.get("command"))
+                and _valid_text(state.get("repo"))
+                and record.finite_number(state.get("finished_at"))):
             from . import watch
             return watch.awaiting_live(state)
     except record.StopRequested:

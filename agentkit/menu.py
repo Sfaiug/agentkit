@@ -2050,14 +2050,16 @@ class Folds:
                 index[key] = merged
             else:
                 index[key] = [entry for _, entry in heapq.merge(base, entries, key=_newest)]
-        lists = {}
-        for name, runs in named.items():
-            try:
-                lists.setdefault(config.resolve_session(name), []).append(runs)
-            except config.Error:
-                continue        # left out, as `runs_by_seat` leaves it
-        for seat, runs in transitions.runs_by_seat(moving).items():
-            lists.setdefault(seat, []).append(runs)
+        lists, resolved = {}, {}
+        for source in (named, _named(moving)):
+            for name, runs in source.items():
+                if name not in resolved:
+                    try:
+                        resolved[name] = config.resolve_session(name)
+                    except config.Error:
+                        resolved[name] = None
+                if (seat := resolved[name]) is not None:
+                    lists.setdefault(seat, []).append(runs)
         # a run at rest is never active, so only the others can be silent (`silent_for_run`)
         answers = index, {seat: _in_order(*runs) for seat, runs in lists.items()}, _silent(moving, now)
         self.last = split, answers

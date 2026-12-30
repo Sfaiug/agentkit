@@ -248,9 +248,11 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         self.assertEqual({d.name for d in reader.open}, expected)
         self.assertEqual({d.name for d, _ in reader.split[1]} | expected,
                          {d.name for d, _ in shown})
-        self.assertFalse(watch.awaiting_live({**base_health, "repo": "r", "finished_at": 10**400}))
-        # Display filtering stays local: scheduler/inspection rules keep their existing behavior.
+        # Display filtering stays local: scheduler, wait and inspection rules stay unchanged.
         self.assertTrue(transitions.may_be_going({**base_retry, "error_retry_at": -(10**400)}))
+        self.assertTrue(watch.awaiting_live({**base_health, "repo": ["bad"]}))
+        self.assertTrue(watch.awaiting_live({**base_health, "repo": "r",
+                                             "health": {"command": "true\0bad"}}))
         retry_dir = config.RUNS / "retry"
         retry_state = record.read_state(retry_dir, shared=True)
         with patch.object(Path, "is_file", side_effect=OSError("transient stat error")):
@@ -338,6 +340,27 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         self.assertNotIn(health, reader.open)
         self.assertNotIn(retry, reader.open)
         assert_fold_matches(after_full)
+
+    def test_fold_shares_session_resolution_across_rest_and_expiring_moving_runs(self):
+        for name in ("completed", "pending"):
+            write(config.RUNS / name, ago=7200, merged=True, finished_at=self.now - 7200,
+                  launched_session="legacy",
+                  health={"command": "true"} if name == "pending" else {})
+        menu.FOLDS.of(read(), self.now)
+        self.now += 4000
+        resolve = config.resolve_session
+
+        def rename_mid_fold(name):
+            result = resolve(name)
+            if name == "legacy" and not config.session_path("legacy").exists():
+                config.rename_session("legacy", "legacy-new")
+            return result
+
+        with patch.object(config, "resolve_session", rename_mid_fold):
+            shown = read()
+            groups = menu.FOLDS.of(shown, self.now)[1]
+        self.assertEqual(menu._RUN_RECORDS.reader.open, set())
+        self.assertEqual(list(groups.values()), [shown])
 
 
 if __name__ == "__main__":
