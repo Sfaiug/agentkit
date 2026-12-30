@@ -215,7 +215,7 @@ class Projects(Sandbox):
                     state="pass", verdict="PASS", finished_at=NOW - 2 * DAY)
         self.assertNotIn("press r", self.draw(100, 30))
 
-    def test_v5ak_f_a_parked_run_is_the_loops_and_stays_working(self):
+    def test_v5ak_f_a_parked_run_is_out_of_usage_and_needs_no_help(self):
         seat = self.seat("atoll-fix", "atoll")
         for name, word in (("parked", "exhausted"), ("stuck-run", "stalled")):
             self.record(name, owner=seat["name"], repo=seat["repo"], title=f"{word} work",
@@ -228,9 +228,8 @@ class Projects(Sandbox):
         for name in ("parked", "stuck-run"):
             state = run_record.read_state(config.RUNS / name)
             self.assertFalse(menu.v5o_needs_look(state, now=NOW), name)
-        # ak run status reads the same word from the same table.
         self.assertEqual(menu.run_state_word(run_record.read_state(config.RUNS / "parked")),
-                         "working")
+                         "out of usage")
 
     def test_v5ak_g_the_tally_counts_endings_the_row_never_names(self):
         seat = self.seat("atoll-fix", "atoll")

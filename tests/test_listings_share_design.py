@@ -343,6 +343,12 @@ class Listings(Sandbox):
                    if "Wait for a window" in line)
         self.assertIn("○ out of usage", row)
         self.assertNotIn(sentence, row)
+        for executor, reviewer, worker in (("acme-builder-12", "astra-1", "acme-builder-12/astra-1"),
+                                           ("astra", "astra", "astra/astra self-reviewed")):
+            run = dict(state, executor=executor, reviewer=reviewer)
+            _, groups = status.status_rows([(directory, run)], 40)
+            self.assertIn("  " + worker, "\n".join(groups[0]))
+            self.assertTrue(all(terminal.cells(line) <= 40 for line in groups[0]))
         one = self.status([waiting_id])
         self.assertIn(sentence, one)
         self.assertNotIn("offers recovery", one)
