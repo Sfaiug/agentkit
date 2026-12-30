@@ -675,11 +675,13 @@ def _writing(mine):
             yield live
         finally:
             if live and mine:   # A partial write can leave a reader's last TOLD out of date too.
-                with suppress(OSError):
-                    # Consecutive seats can finish within one filesystem clock tick.
-                    before = os.fstat(lock.fileno())
-                    stamp = max(time.time_ns(), before.st_mtime_ns + 1)
-                    os.utime(lock.fileno(), ns=(before.st_atime_ns, stamp))
+                for _ in range(2):
+                    with suppress(OSError):
+                        # Consecutive seats can finish within one filesystem clock tick.
+                        before = os.fstat(lock.fileno())
+                        stamp = max(time.time_ns(), before.st_mtime_ns + 1)
+                        os.utime(lock.fileno(), ns=(before.st_atime_ns, stamp))
+                        break
 
 
 def dress(name):
