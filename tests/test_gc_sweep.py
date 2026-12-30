@@ -2141,6 +2141,37 @@ class GcSweep(Sandbox):
             self.assertEqual(missed, [ledger])
             self.assertEqual(ledger.read_bytes(), before)
 
+    def test_orphan_removes_ignored_links_and_empty_folders_but_keeps_an_edit_to_a_link(self):
+        (self.repo / ".git" / "info" / "exclude").write_text("build/\n")
+        idle, edited = (self.seat(self.repo, name) for name in ("idle", "edited"))
+        for wt in (idle, edited):
+            build = wt / "build"
+            build.mkdir()
+            (build / "a").write_text("cache")
+            os.utime(build / "a", (1000, 1000))
+            os.link(build / "a", build / "b")
+            self.aged(wt, 2 * DAY)
+        empty = idle / "build" / "empty"
+        empty.mkdir()
+        empty.chmod(0o400)
+        self.addCleanup(lambda: empty.exists() and empty.chmod(0o700))
+        unlink, saved = os.unlink, []
+
+        def save_between_links(name, *, dir_fd=None):
+            unlink(name, dir_fd=dir_fd)
+            if name in ("a", "b") and not saved and os.path.samefile(dir_fd, edited / "build"):
+                draft = edited / "build" / ("b" if name == "a" else "a")
+                draft.write_text("draft")
+                saved.append(draft)
+
+        with patch.object(os, "unlink", save_between_links), worktrees.removal_pass() as refused:
+            self.assertEqual(gc.gc(lambda _: None), [str(idle)])
+            self.assertIn(edited, refused)
+        self.assertFalse(idle.exists())
+        self.assertEqual(saved[0].read_text(), "draft")
+        self.assertTrue((edited / ".git").exists())
+        self.assertEqual(gc.leftovers(), {})
+
     def test_orphan_saves_during_listing_and_after_final_checks_survive(self):
         self.stack.enter_context(patch.object(retention, "process_dirs",
                                               return_value=[Path("/proc/self").resolve()]))

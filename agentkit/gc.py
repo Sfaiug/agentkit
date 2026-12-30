@@ -1921,11 +1921,41 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
             operation(path.name, dir_fd=parent)
         except OSError as error:
             if best_effort and path != root:
-                return
+                return False
             # Re-raising inside the retry would let its traceback hold the inventory in a cycle.
             if (not isinstance(error, PermissionError) or retry is None
                     or not retry(operation, path, error.errno)):
                 raise
+        return True
+
+    links = {}
+
+    def unlink(path, parent, expected):
+        # Unlink changes the count and ctime of every other name. Pin the inode
+        # across the unlink so we never take a later lookup as the new baseline.
+        link = None
+        try:
+            original = retention._stat_fingerprint(expected)
+            if expected.st_nlink > 1:
+                link = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+                before = os.fstat(link)
+            else:
+                before = os.lstat(path.name, dir_fd=parent)
+            if retention._stat_fingerprint(before) != links.get(original, original):
+                return False
+            if remove(os.unlink, path, parent) and before.st_nlink > 1:
+                after = os.fstat(link)
+                if (after.st_nlink != before.st_nlink - 1 or after.st_mode != before.st_mode
+                        or after.st_uid != before.st_uid or after.st_size != before.st_size
+                        or after.st_mtime_ns != before.st_mtime_ns):
+                    return False
+                links[original] = retention._stat_fingerprint(after)
+            return True
+        except (FileNotFoundError, IsADirectoryError):
+            return False
+        finally:
+            if link is not None:
+                os.close(link)
 
     def rmdir(path, parent):
         try:
@@ -1955,16 +1985,16 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
                     child_fd = open_dir(child.name, fd, expected)
                     if child_fd is None:
                         return False
+                    if not children[child]:
+                        # Even a readable empty folder may deny lookup of "..".
+                        os.close(child_fd)
+                        if not rmdir(child, fd):
+                            return False
+                        continue
                     os.close(fd)
                     fd, current = child_fd, child
-                else:
-                    try:
-                        info = os.lstat(child.name, dir_fd=fd)
-                        if retention._stat_fingerprint(info) != retention._stat_fingerprint(expected):
-                            return False
-                        remove(os.unlink, child, fd)
-                    except (FileNotFoundError, IsADirectoryError):
-                        return False
+                elif not unlink(child, fd, expected):
+                    return False
             else:
                 up = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
                 os.close(fd)
