@@ -198,6 +198,19 @@ class TargetRedQuickTests(Sandbox):
         self.assertIs(ok, False)
         self.assertEqual(self.red_rows(), ["test_rows"])
         self.assertIn("target red on ", log)
+        # Narrowing a chosen group keeps the enclosing requested file when its failing case is malformed.
+        suite = (
+            'code=0\nwhile IFS= read -r name; do\n  echo "$name" >>"$AK_RAN"\n  case "$name" in\n'
+            '    test_sums) echo "$name" >>"$AK_FAILED"; code=1 ;;\n'
+            '    test_rows*) if test -f regression; then printf "test_rows::bad_\\377\\n" '
+            '>>"$AK_FAILED"; code=1; fi ;;\n  esac\ndone <"$AK_ONLY"\nexit $code\n')
+        self.base = self.commit({"suite.sh": suite}, "known sums failure")
+        head = self.commit({"regression": "true"}, "breaks rows")
+        with patch.object(gate, "places", return_value=1), \
+                patch.object(gate, "_piece_fits", return_value=True):
+            ok, _ = roundloop.chosen_tests(
+                self.make_lp(), ("bash suite.sh", ["test_sums", "test_rows"]), head)
+        self.assertIs(ok, False)
 
 
 if __name__ == "__main__":

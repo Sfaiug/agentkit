@@ -4070,8 +4070,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                               quiet=measured.quiet if measured else None, failed=failed,
                               flaky=flaky, used=used, **prepare, **kwargs)
         observed("", result[0], result[2])
-        confirmed["1/1"] = (failed if result[0] > 0
-                            and all(suite_times.runner_path(t) for t in failed) else [])
+        confirmed["1/1"] = failed if result[0] > 0 else []
         if named is not None and result[0] > 0:
             named.extend(failed)
         if measured and not result[2] and result[0] != SUITE_BUSY:
@@ -4863,7 +4862,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         if code and (steady(tests) or not tests):
                             alones[shard] = "its failed tests failed again, run alone"
                             results[index] = code, piece, killed, tests, ran
-                            confirmed[shard] = retryable(steady(tests))
+                            confirmed[shard] = steady(tests)
                             yield shard
                         if hung:
                             # what hung needs what ran before it, and the piece's own goes,
@@ -5584,9 +5583,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
-                again = chosen and not killed and [
-                    test for test in first
-                    if _in_tests(test, handed) and suite_times.runner_path(test)]
+                again = chosen and not killed and list(dict.fromkeys(
+                    item for test in first if _in_tests(test, handed)
+                    for item in ([test] if suite_times.runner_path(test)
+                                 else [h for h in handed if _in_tests(test, [h])])))
                 if again:
                     # a test it named as run and not as failed passed: not so one it never reached
                     narrow = again + [item for item in handed

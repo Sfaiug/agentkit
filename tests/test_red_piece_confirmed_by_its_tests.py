@@ -464,6 +464,27 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         self.assertEqual((code, killed), (1, False))
         self.assertNotIn("over", red)
         self.assertNotIn("a.py", flakes)
+        self.assertNotIn("tests", red)
+        # Valid UTF-8 failures beside a malformed case still land in confirmed and test_reds.
+        import sqlite3
+        from agentkit import history
+        history.start_run(self.run_dir.name, repo="acme")
+        good = 'printf "cas\\303\\251.py\\ntest_\\357\\277\\275.py\\n" >"$AK_FAILED"'
+        extra = 'printf "cas\\303\\251.py::bad_\\377\\n" >>"$AK_FAILED"'
+        for rnd, cmd in enumerate((
+                f"{good}; {extra}; exit 1",
+                f'[ "$AK_SHARD" != 2/2 ] || exit 0; {good}; cp "$AK_FAILED" "$AK_RAN"; '
+                f'if [ -f "$AK_ONLY" ]; then {extra}; fi; exit 1'), 1):
+            confirmed = {}
+            code, _, killed = gate.run_suite(
+                cmd, 15, cwd=self.root, activity=log, output=BytesIO(), run_dir=self.run_dir,
+                confirmed=confirmed, checked=(self.run_dir, rnd, "tip", "a" * 40))
+            self.assertEqual((code, killed), (1, False))
+            with sqlite3.connect(history.path()) as db:
+                rows = {r[0] for r in db.execute(
+                    "SELECT test FROM test_reds WHERE run_id=? AND round=? AND flaky=0",
+                    (self.run_dir.name, rnd))}
+            self.assertLessEqual({accent, literal}, rows)
 
     def test_a_link_named_as_failed_is_not_followed_out_of_the_box(self):
         secret, failed, activity = self.root / "acme-token", [], self.root / "check.log"
