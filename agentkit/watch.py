@@ -11432,13 +11432,24 @@ def same_merge(st, current):
     return handback.same_attempt(st, current) and current.get("merge_sha") == st.get("merge_sha")
 
 
-def _same_merge_lookup(st, current):
-    # A handback can land during the last lookup in the window. Only the merge must
-    # still match, including absent declarations (deployed=None is already known).
-    fields = ("run_id", "process_identity", "merged", "repo", "pr", "delivery_sha",
-              *run_record.MERGE_SHA, "health", "deployed", "live_at")
-    return (handback.same_attempt(st, current) and after_merge_target(st) == after_merge_target(current)
-            and all(st.get(key, ...) == current.get(key, ...) for key in fields))
+def _record_merge_lookup(run_dir, st, sha, found=None):
+    # The follower may have confirmed this very commit or recorded a probe during
+    # the last lookup in the window. Keep its results and fill only what it missed.
+    with run_record.record(run_dir) as current:
+        if (not handback.same_attempt(st, current)
+                or any(st.get(key) != current.get(key) for key in (
+                    "run_id", "process_identity", "merged", "repo", "pr", "delivery_sha"))
+                or after_merge_target(st) != after_merge_target(current)
+                or run_record.merge_sha(current) not in (run_record.merge_sha(st), sha)):
+            return False
+        current["merge_sha"] = sha
+        if found:
+            current.setdefault("deployed", found["deployed"])
+            if not current.get("live_at") or current["deployed"]:
+                current.setdefault("health", found["health"])
+    st.clear()
+    st.update(current)
+    return True
 
 
 def after_merge_deployed(run_dir, st, key, sha, now, probes):
@@ -11468,29 +11479,24 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
     """Keep the merge commit `sha` on the run and its history row, for the next tick and the
     scoreboard; then follow the merge's declaration in its original checkout. A project with
     `deployed:` stays under observation after its first healthy pass, for a possible revert."""
+    # A pass during the PR lookup can clear health before we learn the release needs monitoring.
+    discover = not st.get("live_at") or st.get("deployed")
     if not dry_run:
-        if st.get("merge_sha") != sha:
-            with run_record.record(run_dir) as current:
-                if not _same_merge_lookup(st, current):
-                    return "unknown", None, None
-                current["merge_sha"] = sha
-            st["merge_sha"] = sha
+        if st.get("merge_sha") != sha and not _record_merge_lookup(run_dir, st, sha):
+            return "unknown", None, None
         # every tick: history swallows a write that failed, and the next tick repeats it
         _update_merge_history(run_dir, st, log, merge_sha=sha)
     inside = after_merge_window(st, now)
-    if ((not st.get("live_at") or st.get("deployed"))
-            and ("health" not in st or "deployed" not in st)
+    if (discover and ("health" not in st or "deployed" not in st)
             and inside and st.get("repo")):
         # a merge that could not read its commit, or one recorded before merges did: the
         # commit it delivered decides, as it would have there, recorded once for both readers
         found = merge_record(st["repo"], st.get("delivery_sha") or sha, pr_url)
-        found = {key: value for key, value in found.items() if key not in st}
-        if found and not dry_run:
-            with run_record.record(run_dir) as current:
-                if not _same_merge_lookup(st, current):
-                    return "unknown", None, None
-                current.update(found)
-        st.update(found)
+        if dry_run:
+            for name, value in found.items():
+                st.setdefault(name, value)
+        elif not _record_merge_lookup(run_dir, st, sha, found):
+            return "unknown", None, None
     health = st.get("health") or {}
     command = health.get("command")
     if not st.get("live_at") or st.get("deployed") and command and (inside or "output" in health):

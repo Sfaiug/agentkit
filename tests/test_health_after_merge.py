@@ -169,24 +169,35 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertEqual(record.read_state(directory)["health_failures"], 3)
         self.launch.assert_called_once()
 
-    def test_handback_during_the_last_merge_lookups_preserves_rollback(self):
+    def test_handback_and_follower_during_the_last_merge_lookups_preserve_rollback(self):
         self.declare(None)
         sha = self.declare("exit 1", "exit 0")
         directory = self.merged(sha, age=watch.AFTER_MERGE_WINDOW - 1)
         with record.record(directory) as st:
             del st["merge_sha"], st["handed_back"], st["reported"]
+            st["health"] = {"command": "exit 1"}
         discover = watch.merge_record
 
         def pr(*_args, **_kw):
             self.assertTrue(handback.mark_delivery(directory, st, handed_back=NOW))
+            with record.record(directory) as current:
+                current["merge_sha"] = sha
+                current["health"]["output"] = "starting"
             return {"mergeCommit": {"oid": sha}}, ""
 
         def declaration(*args, **kw):
             self.assertTrue(handback.mark_delivery(directory, st, reported=True))
+            with record.record(directory) as current:
+                current["health"]["output"] = "still starting"
             return discover(*args, **kw)
 
+        def probe(_repo, _sha, command, *, attempt, **_kw):
+            self.assertEqual(attempt["health"]["output"], "still starting")
+            self.assertEqual(record.read_state(directory)["health"], attempt["health"])
+            return command == "exit 0", "unhealthy"
+
         self.api.side_effect = pr
-        with patch.object(watch, "merge_record", declaration):
+        with patch.object(watch, "merge_record", declaration), patch.object(watch, "health_command", probe):
             self.tick()
         current = record.read_state(directory)
         self.assertEqual((current["handed_back"], current["reported"]), (NOW, True))
