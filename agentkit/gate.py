@@ -221,6 +221,8 @@ def _slot_sessions(waiting):
         current = updated
     return (current, {name for name, record in records.items() if config.seat_first(record)},
             {name: config.seat_paused(record) for name, record in records.items()
+             if record is not None},
+            {name: config.seat_paused_at(record) for name, record in records.items()
              if record is not None})
 
 
@@ -346,7 +348,7 @@ def _paused_out(state, sessions=None, paused=None):
     if transitions.slot_started(state):
         return False
     if sessions is None or paused is None:
-        sessions, _, paused = _slot_sessions([state])
+        sessions, _, paused, _ = _slot_sessions([state])
     return paused.get(sessions.get(name)) and bool(slot_order(state)[0])
 
 
@@ -358,9 +360,11 @@ def _slot_census(state, *, green=False):
             holders.append(other)
         elif place == "waiting":
             waiting.append(other)
-    sessions, first, paused = _slot_sessions(waiting)
+    sessions, first, paused, paused_at = _slot_sessions(waiting)
+    seat = sessions.get(transitions.launched_name(state))
+    _REFUSAL.paused_at = paused_at.get(seat) if paused.get(seat) else None
     if (capture := _active_capture()) is not None and capture.get("census") is state:
-        capture["seat_first"] = sessions.get(transitions.launched_name(state)) in first
+        capture["seat_first"] = seat in first
     # The owner, 17 Dec 2026, on what a pause leaves going: "let them finish their work, btu then
     # not continue".  A run yet to hold its first slot is in no line until play, ahead of nobody.
     waiting = [other for other in waiting if not _paused_out(other, sessions, paused)]
@@ -966,7 +970,7 @@ def _same_place(previous, run_id, ahead, since):
     return ahead == 0 and not unconfirmed and 0 < head_since <= since
 
 
-def _record_refusal(state, prior, ahead, now=None):
+def _record_refusal(state, prior, ahead, now=None, *, paused_at=None):
     """Date this refusal and the start of its uninterrupted cause."""
     now = time.time() if now is None else now
     prev_cause, prev_queued, previous = prior
@@ -979,7 +983,10 @@ def _record_refusal(state, prior, ahead, now=None):
         and run_record.finite_number(now) and 0 < prev_since <= prev_at <= now
         and _same_place(previous, state.get("run_id") or "", ahead, prev_since)
         and not prev_since < transitions.slot_started(state) <= now
-        and not (prev_at if cause[0] == "paused" else prev_since) < prev_queued <= now
+        and (prev_queued == prev_at
+             and run_record.finite_number(paused_at) and 0 < paused_at <= prev_since
+             and transitions._first_time(state.get("started_at")) <= prev_since
+             if cause[0] == "paused" else not prev_since < prev_queued <= now)
     )
     state["slot_wait_since"] = prev_since if keep else now
     state["slot_wait_at"] = now
@@ -1007,9 +1014,12 @@ def _claim_slot(state, readings=None, launch=False):
         state.pop("slot_wait_reason", None)
     if capture is not None:
         capture["census"] = state
+    _REFUSAL.paused_at = None
     try:
         holders, ahead, queue, turns = _slot_census(state, green=green)
+        paused_at = _REFUSAL.paused_at
     finally:
+        _REFUSAL.paused_at = None
         capture and capture.pop("census", None)
     running = len(holders)
     # The host gates judge a stall on this poll's queue. A green going straight in never
@@ -1024,7 +1034,7 @@ def _claim_slot(state, readings=None, launch=False):
         state["queued_at"] = now    # it queues on play, and waits for a slot from then on
         state.pop("slot_waited", None)
         state["slot_wait_reason"], state["slot_wait_kind"] = slot_line(ahead), "paused"
-        return _record_refusal(state, prior, ahead, now=now)
+        return _record_refusal(state, prior, ahead, now=now, paused_at=paused_at)
     if state.get("slot_wait_kind") == "paused":
         state.pop("slot_wait_kind", None)
     # A green delivery only merges a tree its line already checked: it spends no headroom a
