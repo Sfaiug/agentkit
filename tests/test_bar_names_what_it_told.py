@@ -382,6 +382,44 @@ class NamesWhatItTold(Sandbox):
             statusbar._write("acme", "working", every=True)
         self.assertEqual(self.tmux("show-options", "-t", "=acme:"), before)
 
+    def unchanged_while_waiting(self, change):
+        def waiting(*_args):
+            change()
+            before.append(self.tmux("show-options", "-t", "=other:"))
+
+        before = []
+        with patch.object(fcntl, "flock", waiting):
+            statusbar._write("acme", "working")
+        self.assertEqual([self.tmux("show-options", "-t", "=other:")], before)
+
+    def test_a_rename_while_waiting_for_the_lock_keeps_the_new_bar(self):
+        def rename():
+            self.assertEqual(self.tmux("rename-session", "-t", "=acme:", "other")[0], 0)
+
+        self.unchanged_while_waiting(rename)
+
+    def test_a_restart_while_waiting_for_the_lock_keeps_the_foreign_bar(self):
+        def restart():
+            self.assertEqual(self.tmux("kill-server")[0], 0)
+            self.start_seat("other")
+            self.assertEqual(self.ids["acme"], self.ids["other"])
+            self.set_home("other", config.STATE)
+
+        self.unchanged_while_waiting(restart)
+
+    def test_news_never_schedules_a_pulse_for_a_future_or_foreign_bar(self):
+        for name in ("beta", "gamma"):
+            self.assertEqual(self.tmux("kill-session", "-t", f"={name}")[0], 0)
+        with look.one_look():
+            statusbar.retell({"name": "acme"}, news=True)
+            self.set_home("acme", config.STATE)
+            statusbar.retell({"name": "acme"}, news=True)
+        with look.one_look():
+            self.start_seat("beta")
+            self.start_seat("gamma")
+            statusbar.retell({"name": "beta"}, news=True)
+        self.assertFalse(any(statusbar.NEWS in args for args in self.calls))
+
     def test_a_name_reused_after_the_last_listing_gets_neither_part_of_the_bar(self):
         write = orch.tmux_options
 
