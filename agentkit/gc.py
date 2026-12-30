@@ -1006,7 +1006,7 @@ def clearable(tree):
             and tree.is_dir() and not worktrees.under_code(tree))
 
 
-def left_behind(tree, report, *, run_dir=None, cleared=False):
+def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False):
     """Whether a tree gc just tried to remove is still there, or None on refusal.
 
     One that holds what this user cannot remove -- root's, from a container build inside
@@ -1018,23 +1018,28 @@ def left_behind(tree, report, *, run_dir=None, cleared=False):
         return False
     if not clearable(tree) or not unremovable(tree):
         return True
+    refused = False
     if cleared:
         # Our own deletions can dirty the checkout or take .git. Report what
         # remains without trying to distinguish it from a new save or deleting again.
         if retention.busy(tree, retention.process_paths()):
             worktrees.refuse(tree, run_dir)
-            return None
+            if not (had_git and not os.path.lexists(tree / ".git")):
+                return None
+            # Partial removal took .git, so a later manual pass would see a plain directory
+            # and erase a draft written here. Preserve it in leftovers while still refusing it.
+            refused = True
     elif not clear_tree(tree, report, run_dir=run_dir):
         return None
     if not retention.present(tree):
-        return False
+        return None if refused else False
     left = {path: at for path, at in leftovers().items() if retention.present(Path(path))}
     if str(tree) not in left:
         left[str(tree)] = time.time()
         config._write_json(config.STATE / "gc-leftovers.json", left)
         report(f"gc: left {tree}: this user could not remove everything. "
                "Check the remaining files. gc will not try again.")
-    return True
+    return None if refused else True
 
 
 def own_tree(state):
@@ -1881,10 +1886,15 @@ def gc(report, automatic=False):
                                 done = True
                             else:
                                 run_dir = directory if locked else None
-                                protect = functools.partial(holds_work, automatic=automatic)
+                                had_git = False
+                                def protect(tree, dirs):
+                                    nonlocal had_git
+                                    had_git = dirs is not None
+                                    return holds_work(tree, dirs, automatic=automatic)
                                 if not clear_tree(path, report, protect=protect, run_dir=run_dir):
                                     continue
-                                done = left_behind(path, report, run_dir=run_dir, cleared=True) is False
+                                done = left_behind(path, report, run_dir=run_dir, cleared=True,
+                                                   had_git=had_git) is False
                     elif item["kind"] == "run-scratch":
                         clear_scratch(path)    # a maker gone stays gone: nothing to judge again
                         done = True

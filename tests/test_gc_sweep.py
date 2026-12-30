@@ -1533,6 +1533,85 @@ class GcSweep(Sandbox):
                     self.assertEqual(sum(f"gc: left {wt}:" in line for line in logs), 1)
                     self.assertFalse(any(f"sudo rm -rf {wt}" in line for line in logs))
 
+    def test_open_draft_after_partial_orphan_loses_git_survives_later_manual_gc(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        (self.repo / ".git" / "info" / "exclude").write_text("build/\n")
+        for automatic in (False, True):
+            tag = "auto" if automatic else "manual"
+            with self.subTest(automatic=automatic):
+                (config.STATE / "gc.json").unlink(missing_ok=True)
+                resave = self.seat(self.repo, f"{tag}-resave")
+                self.locked_tree(resave)
+                self.aged(resave, 2 * DAY)
+                # Still has .git after partial removal: busy refusal defers leftover recording
+                # so an idle locked checkout retries on the next pass.
+                locked = self.seat(self.repo, f"{tag}-locked")
+                self.locked_tree(locked)
+                self.aged(locked, 2 * DAY)
+                locked.chmod(0o555)
+                self.addCleanup(locked.chmod, 0o755)
+                # Unrelated idle plain directory without .git still cleans up manually.
+                plain = config.WT / f"{tag}-plain"
+                plain.mkdir()
+                (plain / "note").write_text("abandoned")
+                self.aged(plain, 2 * DAY)
+
+                draft = resave / "tracked"
+                remove = retention.remove
+                calls, opened, logs = [], {}, []
+                with worktrees.removal_pass() as refused:
+                    with ExitStack() as open_files:
+                        def during_remove(path, **kw):
+                            calls.append(path)
+                            remove(path, **kw)
+                            if path == resave and resave.exists() and resave not in opened:
+                                stream = open_files.enter_context(draft.open("w"))
+                                stream.write("new draft")
+                                stream.flush()
+                                opened[resave] = stream
+                            elif path == locked and locked.exists() and locked not in opened:
+                                opened[locked] = open_files.enter_context((locked / "tracked").open())
+
+                        with (patch.object(retention, "remove", during_remove),
+                              patch.object(gc, "gc_due", return_value=True)):
+                            removed = gc.gc(logs.append, automatic=automatic)
+                        self.assertEqual(removed, [] if automatic else [str(plain)])
+                        self.assertEqual(calls.count(resave), 1)
+                        self.assertEqual(calls.count(locked), 1)
+                        self.assertFalse((resave / ".git").exists())
+                        self.assertTrue((locked / ".git").exists())
+                        self.assertIn(resave, refused)
+                        self.assertIn(locked, refused)
+                        self.assertIn(str(resave), gc.leftovers())
+                        self.assertNotIn(str(locked), gc.leftovers())
+                        self.assertEqual(sum(f"gc: left {resave}:" in line for line in logs), 1)
+                        self.assertFalse(any(f"sudo rm -rf {resave}" in line for line in logs))
+                        self.assertGreater(os.fstat(opened[resave].fileno()).st_nlink, 0)
+                        self.assertTrue(os.path.samefile(draft, opened[resave].fileno()))
+                    # Refusal holds through this pass even after the handles close.
+                    (config.STATE / "gc.json").unlink(missing_ok=True)
+                    with patch.object(retention, "remove", during_remove):
+                        self.assertEqual(gc.gc(logs.append, automatic=automatic), [])
+                    self.assertEqual(calls.count(resave), 1)
+                    self.assertEqual(calls.count(locked), 1)
+                # Later manual sweep keeps the saved draft, removes any leftover plain dir,
+                # and retries the now-idle locked checkout that still had .git.
+                later_logs = []
+                with (patch.object(time, "time", return_value=time.time() + 3 * DAY),
+                      patch.object(retention, "remove", wraps=remove) as later_remove):
+                    later = gc.gc(later_logs.append)
+                self.assertEqual(draft.read_text(), "new draft")
+                self.assertFalse(plain.exists())
+                self.assertEqual(later, [str(plain)] if automatic else [])
+                self.assertNotIn(resave, [call.args[0] for call in later_remove.call_args_list])
+                self.assertIn(str(locked), gc.leftovers())
+                self.assertFalse(any(f"gc: left {resave}:" in line for line in later_logs))
+                self.assertEqual(sum(f"gc: left {locked}:" in line for line in later_logs), 1)
+
     def test_orphan_worktree_stays_if_writer_starts_during_final_git_queries(self):
         self.stack.enter_context(patch.object(retention, "process_dirs",
                                               return_value=[Path("/proc") / str(os.getpid())]))
