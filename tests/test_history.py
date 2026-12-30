@@ -1,5 +1,6 @@
 """History, and the small integrations that consume it."""
 
+import gzip
 import io
 import itertools
 import json
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 from contextlib import closing, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -784,6 +786,178 @@ class HistoryTests(unittest.TestCase):
             "id": message, "usage": {"input_tokens": 100, "output_tokens": output}}})
             for message, output in (("msg_a", 1), ("msg_a", 20), ("msg_b", 5))))
         self.assertEqual(history.event_tokens(events), 225)
+
+    def test_event_tokens_reads_archived_gzip_with_plain_counting_rules(self):
+        synthetic = {"type": "assistant", "is_api_error_message": True, "api_error_status": 429,
+                     "message": {"model": "<synthetic>", "usage": {"input_tokens": 0}}}
+        cases = (
+            ("final", "\n".join((
+                json.dumps({"type": "message", "usage": {"input_tokens": 100, "output_tokens": 20}}),
+                json.dumps({"type": "tool", "arguments": {"total_tokens": 999}}),
+                "not-json",
+                json.dumps({"type": "result", "usage": {"input_tokens": 400, "output_tokens": 60}}),
+            )).encode() + b"\n\xff\xfe\n", 460),
+            ("dedup", ("\n".join(json.dumps({"type": "assistant", "message": {
+                "id": message, "usage": {"input_tokens": 100, "output_tokens": output}}})
+                for message, output in (("msg_a", 1), ("msg_a", 20), ("msg_b", 5))) + "\n").encode(), 225),
+            ("zero", (json.dumps({"type": "result", "usage": {"input_tokens": 0}}) + "\n").encode(), 0),
+            ("placeholder", (json.dumps(synthetic) + "\n").encode(), None),
+            ("empty", b"", None),
+        )
+        for name, raw, expected in cases:
+            with self.subTest(name=name):
+                turn = self.home / f"arch-{name}"
+                turn.mkdir()
+                events = turn / "events.jsonl"
+                events.write_bytes(raw)
+                plain = history.event_tokens(events)
+                self.assertEqual(plain, expected)
+                if expected is not None:
+                    self.assertIs(type(plain), int)
+                events.unlink()
+                (turn / "events.jsonl.gz").write_bytes(gzip.compress(raw))
+                archived = history.event_tokens(events)
+                self.assertEqual(archived, plain)
+                if expected is not None:
+                    self.assertIs(type(archived), int)
+                self.assertEqual([p.name for p in turn.iterdir()], ["events.jsonl.gz"])
+
+    def test_event_tokens_prefers_original_and_only_falls_back_for_missing_events_jsonl(self):
+        def line(n):
+            return (json.dumps({"type": "result", "usage": {"total_tokens": n}}) + "\n").encode()
+
+        turn = self.home / "siblings"
+        turn.mkdir()
+        events = turn / "events.jsonl"
+        archive = turn / "events.jsonl.gz"
+        self.assertIsNone(history.event_tokens(events))
+        # Partial archives alone are ignored.
+        part = turn / "events.jsonl.gz.part"
+        part.write_bytes(gzip.compress(line(203)))
+        self.assertIsNone(history.event_tokens(events))
+        # Published archive reads cleanly even if a separate leftover .part sits beside it.
+        archive.write_bytes(gzip.compress(line(203)))
+        self.assertEqual(history.event_tokens(events), 203)
+        part.unlink()
+        # Any existing original entry wins over the archive, even if empty, unreadable or broken.
+        events.write_bytes(line(61))
+        self.assertEqual(history.event_tokens(events), 61)
+        events.write_bytes(b"")
+        self.assertIsNone(history.event_tokens(events))
+        if os.geteuid() != 0:
+            events.chmod(0)
+            try:
+                self.assertIsNone(history.event_tokens(events))
+            finally:
+                events.chmod(0o600)
+        events.unlink()
+        events.symlink_to(turn / "missing-target")
+        self.assertIsNone(history.event_tokens(events))
+        events.unlink()
+        events.mkdir()
+        self.assertIsNone(history.event_tokens(events))
+        events.rmdir()
+        # Only a missing events.jsonl falls back to .gz, never other names or .gz itself.
+        other = turn / "other.jsonl"
+        (turn / "other.jsonl.gz").write_bytes(gzip.compress(line(77)))
+        self.assertIsNone(history.event_tokens(other))
+        self.assertIsNone(history.event_tokens(archive))
+        (turn / "events.jsonl.gz.gz").write_bytes(gzip.compress(line(88)))
+        archive.unlink()
+        self.assertIsNone(history.event_tokens(archive))
+        # Searchable-only directories still allow direct access to plain and archived streams.
+        restricted = self.home / "searchable"
+        restricted.mkdir()
+        plain_r = restricted / "events.jsonl"
+        plain_r.write_bytes(line(94))
+        restricted.chmod(0o300)
+        try:
+            self.assertEqual(history.event_tokens(plain_r), 94)
+            plain_r.unlink()
+            (restricted / "events.jsonl.gz").write_bytes(gzip.compress(line(95)))
+            self.assertEqual(history.event_tokens(plain_r), 95)
+        finally:
+            restricted.chmod(0o700)
+
+    def test_event_tokens_rejects_corrupt_truncated_and_unsafe_archives(self):
+        # Multiple buffer chunks ensure early valid lines are yielded before late truncation.
+        body = (
+            (json.dumps({"type": "result", "usage": {"total_tokens": 11}}) + "\n").encode()
+            + (json.dumps({"type": "assistant", "message": {
+                "id": "m", "usage": {"input_tokens": 22}}}) + "\n").encode() * 300
+            + (json.dumps({"type": "result", "usage": {"total_tokens": 33}}) + "\n").encode()
+        )
+        buf = io.BytesIO()
+        with gzip.GzipFile(filename="events.jsonl", mode="wb", fileobj=buf, mtime=0) as packed_fh:
+            packed_fh.write(body)
+        packed = buf.getvalue()
+        bad_flags = packed[:3] + bytes([packed[3] ^ 0x80]) + packed[4:]
+        fname_end = packed.index(b"\0", 10) + 1
+        hdr = packed[:3] + bytes([packed[3] | 2]) + packed[4:fname_end]
+        bad_hcrc = hdr + ((zlib.crc32(hdr) ^ 1) & 0xffff).to_bytes(2, "little") + packed[fname_end:]
+        corrupt = (
+            ("empty", b""),
+            ("plain", body),
+            ("trunc-mid", packed[:len(packed) // 2]),
+            ("trunc-8", packed[:-8]),
+            ("trunc-4", packed[:-4]),
+            ("trunc-1", packed[:-1]),
+            ("bad-crc", packed[:-8] + bytes([packed[-8] ^ 0xff]) + packed[-7:]),
+            ("bad-isize", packed[:-1] + bytes([packed[-1] ^ 0xff])),
+            ("bad-deflate", packed[:fname_end + 2] + bytes([packed[fname_end + 2] ^ 0xff])
+             + packed[fname_end + 3:]),
+            ("bad-flags", bad_flags),
+            ("bad-hcrc", bad_hcrc),
+            ("second-bad-flags", packed + bad_flags),
+            ("second-bad-hcrc", packed + bad_hcrc),
+            ("trailing-junk", packed + b"junk"),
+        )
+        for label, data in corrupt:
+            with self.subTest(corrupt=label):
+                turn = self.home / f"bad-{label}"
+                turn.mkdir()
+                (turn / "events.jsonl.gz").write_bytes(data)
+                self.assertIsNone(history.event_tokens(turn / "events.jsonl"))
+                self.assertFalse((turn / "events.jsonl").exists())
+
+        outside = self.home / "outside.gz"
+        outside.write_bytes(packed)
+        # Archive symlink, hard link, directory, FIFO, linked ancestor, and foreign owner are refused.
+        for label, setup in (
+                ("symlink", lambda d: (d / "events.jsonl.gz").symlink_to(outside)),
+                ("hardlink", lambda d: os.link(outside, d / "events.jsonl.gz")),
+                ("dir", lambda d: (d / "events.jsonl.gz").mkdir()),
+                ("archive-fifo", lambda d: os.mkfifo(d / "events.jsonl.gz")),
+                ("plain-fifo", lambda d: (os.mkfifo(d / "events.jsonl"),
+                                          (d / "events.jsonl.gz").write_bytes(packed)))):
+            with self.subTest(unsafe=label):
+                turn = self.home / f"unsafe-{label}"
+                turn.mkdir()
+                setup(turn)
+                self.assertIsNone(history.event_tokens(turn / "events.jsonl"))
+        other_run = self.home / "other-run" / "executor"
+        other_run.mkdir(parents=True)
+        (other_run / "events.jsonl.gz").write_bytes(packed)
+        linked_round = self.home / "round-1"
+        linked_round.symlink_to(other_run.parent, target_is_directory=True)
+        self.assertIsNone(history.event_tokens(linked_round / "executor" / "events.jsonl"))
+        # Link-free parent traversal still reads the archive; traversal through a link does not.
+        self.assertEqual(history.event_tokens(other_run / ".." / "executor" / "events.jsonl"), 33)
+        self.assertIsNone(
+            history.event_tokens(linked_round / ".." / "other-run" / "executor" / "events.jsonl"))
+        sibling = other_run.parent / "review-checkout"
+        sibling.mkdir()
+        saved_cwd = os.getcwd()
+        os.chdir(sibling)
+        try:
+            self.assertEqual(history.event_tokens(Path("../executor/events.jsonl")), 33)
+        finally:
+            os.chdir(saved_cwd)
+        turn = self.home / "unsafe-owner"
+        turn.mkdir()
+        (turn / "events.jsonl.gz").write_bytes(packed)
+        with patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            self.assertIsNone(history.event_tokens(turn / "events.jsonl"))
 
     def test_history_role_tokens_sums_retry_event_logs(self):
         history.start_run("r1")
