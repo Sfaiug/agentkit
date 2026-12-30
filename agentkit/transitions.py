@@ -1867,26 +1867,7 @@ def _env_var(env, name):
     return env[name] if env is not None and name in env else os.environ.get(name)
 
 
-def _git_nosystem(raw):
-    """Whether a `GIT_CONFIG_NOSYSTEM` value disables Git's system config file."""
-    if not raw:
-        return False
-    low = raw.lower()
-    if low in ("true", "yes", "on"):
-        return True
-    if low in ("false", "no", "off"):
-        return False
-    num = low.lstrip(" \t\n\r\f\v")
-    if num.startswith(("+", "-")):
-        num = num[1:]
-    if num.startswith("0x"):
-        num = num[2:]
-    if num and num[-1] in "kmg":
-        num = num[:-1]
-    return bool(num) and any(ch != "0" for ch in num)
-
-
-def _default_system_config(wt, base, env):
+def _system_config(wt, base, env):
     """System config file reported by the selected `git` binary, or None when disabled."""
     if not base.is_dir():
         return None
@@ -1900,30 +1881,43 @@ def _default_system_config(wt, base, env):
     if code == 1 and not out:
         return None
     if code == 129:
-        # Git < 2.42 lacks `git var GIT_CONFIG_SYSTEM` and exits 129 with usage.
-        edit_env = {**env, "GIT_EDITOR": "sh -c 'printf \"%s\\0%s\" \"$GIT_CONFIG_NOSYSTEM\" \"$1\"' _"}
-        ecode, eout, eerr = gitcall.tool_run(
-            ["git", "-C", str(wt), "config", "--system", "--edit"],
-            env=edit_env, decode=bytes)
-        if gitcall.stopped(ecode, eerr):
-            raise gitcall.Stopped(f"git config stopped in {wt}")
-        nosys, sep, raw = eout.partition(b"\0")
-        if ecode == 0 and sep and raw and not _git_nosystem(os.fsdecode(nosys)):
-            return base / os.fsdecode(raw)
-        return None
+        # Older Git resolves the editor argument, losing symlinks or failing on a
+        # missing parent. Read the wrapper's environment inside Git first. Only the
+        # compiled default needs an editor. Prefer Git's own helpers over the
+        # wrapper and check that Git will use printf before asking for the path.
+        probe = r"""alias.ak-system-config=!f() {
+            printf '%s\0' "$GIT_CONFIG_NOSYSTEM"
+            if test "${GIT_CONFIG_SYSTEM+set}"; then
+                printf '%s' "$GIT_CONFIG_SYSTEM"
+            else
+                helpers=$(unset GIT_EXEC_PATH; git --exec-path) || exit 1
+                PATH="$helpers:$PATH"
+                export GIT_EDITOR='printf %s'
+                test "$(git var GIT_EDITOR)" = "$GIT_EDITOR" && git config "$@"
+            fi
+        }; f"""
+        out = _origin_git(wt, env, "-c", probe, "ak-system-config", "--system", "--edit")
+        nosys, sep, raw = out.partition(b"\0")
+        if not sep:
+            raise config.Error(f"cannot read origin config in {wt}")
+        if not raw:
+            return None
+        if nosys and _origin_git(wt, env, "config", "--file", os.devnull, "--bool", "--default",
+                                 os.fsdecode(nosys), "--get", "a.b") == b"true\n":
+            return None
+        # Git folds .. before following links unless it would back past the start.
+        path = os.fsdecode(raw)
+        if ".." not in Path(os.path.normpath(path.lstrip("/"))).parts:
+            path = os.path.normpath(path)
+        return base / path
     raise config.Error(f"cannot read origin config in {wt}")
 
 
 def _top_level_configs(wt, base, env, common_path):
     """Top-level Git config files Git reads even when empty or absent."""
     paths = []
-    if not _git_nosystem(_env_var(env, "GIT_CONFIG_NOSYSTEM")):
-        sys_cfg = _env_var(env, "GIT_CONFIG_SYSTEM")
-        if sys_cfg is not None:
-            if sys_cfg:
-                paths.append(base / sys_cfg)
-        elif (default_sys := _default_system_config(wt, base, env)) is not None:
-            paths.append(default_sys)
+    if (system := _system_config(wt, base, env)) is not None:
+        paths.append(system)
     global_cfg = _env_var(env, "GIT_CONFIG_GLOBAL")
     if global_cfg is not None:
         if global_cfg:
