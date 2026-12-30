@@ -461,6 +461,13 @@ class V5aj(ScriptedRuns):
         with self.subTest(case="log missing not merged"):
             self.assertEqual(transitions.continue_line(make_state(run_id=no_note_dir.name), no_note_dir), "")
 
+        for limit in (1, "0x1"):
+            with self.subTest(case=f"saved review limit spent without scanning ({limit})"):
+                with patch.object(record, "run_paths", side_effect=AssertionError):
+                    self.assertEqual(transitions.continue_line(
+                        make_state(rounds=2, policy={"review_rounds": limit, "extra_rounds": 0}),
+                        run_dir), "")
+
         sibling = config.RUNS / "20260918-0002-sibling"
         sibling.mkdir(parents=True)
         record.save_state(sibling, {
