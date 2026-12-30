@@ -172,7 +172,8 @@ def _archived_turn_entry(events):
     found = None
     try:
         with closed_stream.open_text(events) as stream:
-            for line in stream:
+            # Read raw bytes on LF boundaries so decoding, `\r` whitespace and BOM match `last_entry`.
+            for line in stream.buffer:
                 try:
                     entry = json.loads(line)
                 except (ValueError, RecursionError):

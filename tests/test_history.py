@@ -1409,6 +1409,25 @@ class HistoryTests(unittest.TestCase):
             json.dumps(init) + "\n" + json.dumps({"type": "assistant", "message": {
                 "id": "m1", "model": "anvil", "usage": {"input_tokens": 5}}}) + "\n").encode()))
         self.assertIsNone(claude.turn_usage(killed))
+        # Archived byte framing and JSON decoding match plain `last_entry` on raw byte edge cases.
+        good_line = (json.dumps(valid) + "\n").encode()
+        raw_cases = (
+            ("invalid-utf8", good_line + b'{"type":"result","result":"\xff","usage":{"input_tokens":90}}\n',
+             ("s1", (7, 0, 0, 2), {"anvil": (7, 0, 0, 2)})),
+            ("cr-whitespace", good_line.replace(b', "usage"', b',\r"usage"'),
+             ("s1", (7, 0, 0, 2), {"anvil": (7, 0, 0, 2)})),
+            ("bom-init", good_line + b'\xef\xbb\xbf' + (json.dumps(init) + "\n").encode(), None),
+        )
+        for label, payload, expected in raw_cases:
+            with self.subTest(raw_case=label):
+                out = self.home / f"arch-raw-{label}"
+                out.mkdir()
+                events = out / "events.jsonl"
+                events.write_bytes(b'{"type":"system","pad":"' + b"x" * 16000 + b'"}\n' + payload)
+                self.assertEqual(claude.turn_usage(out), expected)
+                self.assertTrue(retention.compress(events, retention.fingerprint(events)))
+                self.assertFalse(events.exists())
+                self.assertEqual(claude.turn_usage(out), expected)
         # Plain stream is strictly preferred and keeps its fast path without closed_stream.
         pref = self.home / "arch-pref"
         pref.mkdir()
