@@ -746,6 +746,31 @@ class SuiteHelper(unittest.TestCase):
                 self.assertEqual(verbs(), ["probe", "prepare", "finish"])
                 (config.HOME / config.CONFIG_NAME).write_text('suite_helper = "acme-mac"\n')
 
+        # A stop while rebuilding the parcel after LACKS releases the prepared key before propagating.
+        for ref in ("HEAD", "refs/remotes/origin/main"):
+            with self.subTest(stopped_retry=ref):
+                reset("main", first)
+                seen, remote, run = [], helper._remote, gitcall.tool_run
+
+                def lacks_prepare(alias, verb, *args, **kwargs):
+                    reply = remote(alias, verb, *args, **kwargs)
+                    if verb == "prepare":
+                        reply.returncode = helper.LACKS
+                        seen.append(args[0])
+                    return reply
+
+                def stop_on_retry(cmd, *args, _ref=ref, **kwargs):
+                    if seen and cmd[-1] == _ref and "--verify" in cmd:
+                        return None, b"", "timed out"
+                    return run(cmd, *args, **kwargs)
+
+                with patch.object(helper, "_known", return_value=[first]), \
+                        patch.object(helper, "_remote", side_effect=lacks_prepare), \
+                        patch.object(gitcall, "tool_run", side_effect=stop_on_retry):
+                    with self.assertRaises(gitcall.Stopped):
+                        helper.start(1, 512, self.repo, lambda _: None, "true")
+                self.assertEqual(verbs(), ["probe", "prepare", "finish"])
+
     def test_start_preserves_non_utf8_refs_and_propagates_stops(self):
         git = lambda *a: gitcall.git(self.repo, *a, env=gitcall.STAMP)
         raw_name = b"caf\xe9"

@@ -508,6 +508,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                     cleanup()
                     return None, why
                 sent = LOST
+            except BaseException:
+                cleanup()
+                raise
             elapsed = time.monotonic() - began
             if sent == BROKEN:
                 until = began + elapsed + turns.transient_delay(times + 1)
