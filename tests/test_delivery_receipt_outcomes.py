@@ -343,14 +343,14 @@ class DeliveryReceipts(Sandbox):
         for bad in (None, 0, True, "1"):
             self.assertIsNone(verification_result.tip_reference(bad))
 
-    def propose(self, names, run="land", number=1, head="d" * 40, written=20, **fields):
+    def propose(self, names, run="land", number=1, head="d" * 40, written=20, reason="edited", **fields):
         """The receipt a round keeps of its chosen tests, decided at 20 unless `fields` say otherwise."""
         path = config.RUNS / run / f"round-{number}" / f"selection-{head}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
             "run_id": run, "round": number, "head_sha": head, "decided_at": 20, "repository_id": "a" * 12,
             "command_fingerprint": hashlib.sha256(SUITE.encode()).hexdigest(), "budget_seconds": 300,
-            "tests": [{"name": name, "reason": "edited", "estimated_seconds": 3} for name in names], **fields}))
+            "tests": [{"name": name, "reason": reason, "estimated_seconds": 3} for name in names], **fields}))
         os.utime(path, (written, written))
 
     def approve(self, run="land", number=1, head="d" * 40, at=21, verdict="PASS", groups=((None, None),)):
@@ -444,6 +444,60 @@ class DeliveryReceipts(Sandbox):
             self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 0)
             self.assertEqual(verification_selection.compare(1)["observed"], 2)
             self.assertNotIn("selected_times", {row[1] for row in db.execute("PRAGMA table_info(checks)")})
+
+    def test_omissions_measure_labels_but_lose_alert_files_per_member(self):
+        self.failed_tip()
+        token = "a" * 24
+        self.approve(groups=[(token + ":2/2", {"volatile.t": 4, "worker.t": 2.5}),
+                             (token + ":1/2", {"fee.t#kept": 0.5, "bad.t": 0, "fee.t": 10})])
+        self.propose(["worker.t", "fee.t", "bad.t", "volatile.t", "fee.t#kept"],
+                     reason="ranked", shadow_omissions=[0, 1, 2, 3])
+        self.approve("older", groups=[(None, {"ok.t": 11, "worker.t::x": 5})])
+        self.propose(["worker.t::x", "ok.t"], "older", shadow_omissions=[])
+        # A kept case still names fee.t. Only the other member still names worker.t.
+        expected = dict(outcome="fail", clean=False, members=2, observed=2, labels=7, omitted=4,
+                        seconds=33, omitted_seconds=16.5, alerts=3, selected=3, retained=2, exposed=2)
+        self.assertEqual(verification_selection.compare_omissions(1), expected)
+        self.assertIsNone(verification_selection.compare_omissions(2))
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE checks SET selected_times=NULL WHERE split_id=?", (token + ":1/2",))
+        self.assertEqual(verification_selection.compare_omissions(1),
+                         dict(expected, observed=1, labels=2, omitted=0, seconds=16, omitted_seconds=0,
+                              selected=1, retained=1, exposed=0))
+
+    def test_only_a_valid_trial_on_a_measured_receipt_counts_towards_omissions(self):
+        self.failed_tip()
+        self.approve("older", groups=[(None, {"bad.t": 1})])
+        self.propose(["bad.t"], "older", shadow_omissions=[])
+        expected = verification_selection.compare_omissions(1)
+        names = ["worker.t", "fee.t::case", "./other.t", "ok.t"]
+        self.approve(groups=[(None, dict.fromkeys(names, 2))])
+        self.propose(names, reason="ranked")
+        self.assertEqual(verification_selection.compare_omissions(1), expected)
+        for positions in (None, False, {}, [False], [-1], [4], [0.0], ["0"], [0, 0], [3, 0], [1], [0, 2]):
+            with self.subTest(positions=positions):
+                self.propose(names, reason="ranked", shadow_omissions=positions)
+                self.assertEqual(verification_selection.compare_omissions(1), expected)
+                self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 2)
+        for price in (None, True, 0, -1, "1", float("inf"), float("nan"), 10**400):
+            with self.subTest(price=price):
+                tests = [dict(name=name, reason="ranked", estimated_seconds=price) for name in names]
+                self.propose(names, tests=tests, shadow_omissions=[0])
+                self.assertEqual(verification_selection.compare_omissions(1), expected)
+        self.propose(names, shadow_omissions=[0])
+        self.assertEqual(verification_selection.compare_omissions(1), expected)
+        self.propose(names, reason="ranked", shadow_omissions=[0], second_matches=["bad.t"])
+        self.assertEqual(verification_selection.compare_omissions(1), expected)
+        self.propose(names, reason="ranked", shadow_omissions=[0])
+        self.assertEqual(verification_selection.compare_omissions(1)["observed"], 2)
+
+    def test_omissions_cannot_report_a_partial_total_on_overflow(self):
+        self.sealed_tip()
+        for run in ("land", "older"):
+            self.approve(run, groups=[(None, {"a.t": 1e308})])
+            self.propose(["a.t"], run, shadow_omissions=[])
+        self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 2)
+        self.assertIsNone(verification_selection.compare_omissions(1))
 
     def test_measured_needs_one_complete_chosen_split_in_any_order(self):
         self.failed_tip()
