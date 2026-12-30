@@ -35,7 +35,7 @@ def forecast(lifetime_mb, k, starts, growth):
 
 
 def _launches(prices, starters, at):
-    if not starters or not prices.runs:
+    if not starters or prices.until is None:
         return
     # History may have been read after the poll we will score.
     until = prices.until if at is None else min(at, prices.until)
@@ -53,9 +53,11 @@ def _launches(prices, starters, at):
                 launch = launch_memory.current(db, holder, stamp, prices.since, until, inode, cutoff_ns)
                 if launch:
                     first, key = launch
-                    credit = (measured if snapshot is ...
-                              else launch_memory.matched_peak(snapshot, holder, first, key))
-                    yield i, repo, credit, first, key
+                    if snapshot is ...:
+                        credit, snapshot = measured, None
+                    else:
+                        credit = launch_memory.matched_peak(snapshot, holder, first, key)
+                    yield i, repo, credit, first, key, snapshot
 
 
 def distinct_starters(starters):
@@ -76,7 +78,7 @@ def _incoming_checkout(state):
 
 
 def project(prices, state, peak, starters, *, at=None):
-    """Trial incoming peak and remaining reservations. None in the details marks a live price."""
+    """Trial incoming peak and remaining reservations, with details for identified launches."""
     starters = distinct_starters(starters)
     incoming = _incoming_checkout(state)
     continuing = launch_memory.continuing(state)
@@ -90,16 +92,20 @@ def project(prices, state, peak, starters, *, at=None):
     price = predictions.get(incoming, (None, None))[1 if continuing else 0]
     remaining = [live for _, _, _, live, *_ in starters]
     details = [None] * len(starters)
-    for i, repo, measured, first, key in launches:
+    for i, repo, credit, first, key, snapshot in launches:
         start, growth = predictions.get(repo, (None, None))
         if first and start is not None:
             # Only credit this launch's peak from the gate's read; later samples or an earlier
             # process's lifetime high cannot reduce its reservation.
-            remaining[i] = max(0, start - (measured or 0))
+            remaining[i] = max(0, start - (credit or 0))
             details[i] = dict(key, startup_mb=start)
         elif not first and growth is not None:
             remaining[i] = growth
             details[i] = dict(key, growth_mb=growth)
+        elif snapshot is None or credit is not None:
+            # A missing sample permits comparison from baseline. A conflicting one does not.
+            field = "startup_mb" if first else "growth_mb"
+            details[i] = {**key, field: None, "peak_at_poll_mb": credit if snapshot is not None else None}
 
     starting = sum(remaining), sum(mb > 0 for mb in remaining)
     incoming_detail = dict(growth_mb=price) if continuing else dict(startup_mb=price)

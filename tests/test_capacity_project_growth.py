@@ -372,9 +372,9 @@ class CapacityProjectGrowth(Sandbox):
                 launch_memory.launch(directory, role)
             return launch_memory.snapshot()
 
-        def poll():
+        def poll(room=400):
             with patch.object(launch_memory, "_current", None):
-                ok, _ = self.probe(SMALL_REPO, self.unit_readings(400), extra=dict(process_identity=BIRTH))
+                ok, _ = self.probe(SMALL_REPO, self.unit_readings(room), extra=dict(process_identity=BIRTH))
             self.assertFalse(ok)
 
         launch("executor", 80, NOW - 40)
@@ -525,6 +525,74 @@ class CapacityProjectGrowth(Sandbox):
         self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[score]] * 3)
         self._sql("UPDATE launch_memory SET slot_started_at=slot_started_at+1 WHERE run_id='peer'")
         self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[None]] * 3)
+
+    def test_fallback_holder_reports_subsequent_growth(self):
+        held, launch, poll = self.starting_peer(500)
+        first = launch_memory.snapshot()
+        self._sql("DELETE FROM launch_memory WHERE run_id='hist-01'")
+        poll()
+        # Restore the fourth startup sample for the caller, leaving just three prior increases.
+        self.add_launch("hist-01", "executor", 1, (NOW - 200) * 10**9, NOW - 300, 180)
+        reviewer = launch("reviewer", 110, NOW - 6)
+        poll()    # marker only, even though the executor already reached 500
+        held.return_value = 180
+        self.assertEqual(history.sample_rss("peer"), 180)
+        stamp = reviewer.stamp[1]
+        self.add_starting_worker("other", "reviewer", False, 180, stamp, 7)
+        saved = []
+        with patch.object(gate, "observe_admission", saved.append):
+            poll(650)
+
+        # Both reviewers advance between the gate's batch read and observation after unlock.
+        held.return_value = 700
+        self.assertEqual(history.sample_rss("peer"), 700)
+        self._sql("UPDATE launch_memory SET peak_mb=700 WHERE run_id='other'")
+        decision, = saved
+        with patch.object(launch_memory, "_current", None):
+            memory_comparison.observe(decision)
+        before, missing, sampled = self.rows()
+        self.assertEqual((sampled["admitted"], sampled["trial_admitted"], sampled["trial_peak_mb"]), (0, 1, 281.25))
+        for row, live, count in ((before, 0, 0), (missing, 0, 0), (sampled, 320, 1)):
+            self.assertEqual((row["starting_mb"], row["starting_count"], row["trial_starting_mb"],
+                              row["trial_starting_count"]), (live, count, live, count))
+        other, peer = json.loads(sampled["starters"])
+        self.assertEqual((other["measured_mb"], peer["measured_mb"]), (180, 500))
+        # The global price alone suffices. A different sample at the same stamp cannot stand in.
+        decision.prices.runs.clear()
+        holder, second = decision.starters
+        conflict = second._replace(launch_peak=holder.launch_peak)
+        with patch.object(launch_memory, "_current", None):
+            _, starting, details = memory_forecast.project(
+                decision.prices, decision.state, decision.peak, [holder, conflict], at=decision.at)
+        self.assertEqual((starting, details["starters"]), ((320, 1), [other["projection"], None]))
+        self.assertEqual([row["starters"] for row in memory_comparison.evaluate(NOW)],
+                         [[None], [None], [None, None]])
+
+        history.time.time.return_value += 1
+        history.finish_run("peer", final_state="pass")
+        history.finish_run("other", final_state="pass", started_at=NOW - 60, peak_rss_mb=700)
+        before, missing, sampled = memory_comparison.evaluate(NOW)
+        self.assertEqual(before["starters"], [dict(
+            run_id="peer", boot="acme", role="executor", launched_ns=first.stamp[1], observed_ns=first.observed_ns,
+            kind="fallback", first=True, basis="since_poll", peak_at_poll_mb=500, peak_mb=500, growth_mb=420,
+            estimate_mb=0, observed_mb=0, shortfall_mb=0)])
+        score = dict(run_id="peer", boot="acme", role="reviewer", launched_ns=stamp, observed_ns=reviewer.observed_ns,
+                     kind="fallback", first=False, basis="since_poll", peak_at_poll_mb=180, peak_mb=700, growth_mb=590,
+                     estimate_mb=0, observed_mb=520, shortfall_mb=520)
+        self.assertEqual(sampled["starters"], [
+            dict(score, run_id="other", observed_ns=7, growth_mb=600, estimate_mb=320, shortfall_mb=200), score])
+        self.assertEqual(missing["starters"], [
+            dict(score, basis="launch_growth", peak_at_poll_mb=None, observed_mb=590, shortfall_mb=590)])
+
+        projection = peer["projection"]
+        wrong_kind = dict(projection, startup_mb=None)
+        del wrong_kind["growth_mb"]
+        bad = [dict(peer, slot_started_at=NOW - 59), dict(peer, remaining_mb=-1),
+               dict(peer, projection=wrong_kind),
+               dict(peer, projection=dict(projection, observed_ns=7)),
+               dict(peer, projection=dict(projection, peak_at_poll_mb=701))]
+        self._sql("UPDATE memory_comparisons SET starters=? WHERE starting_count=1", (json.dumps(bad + [peer]),))
+        self.assertEqual(memory_comparison.evaluate(NOW)[-1]["starters"], [None] * len(bad) + [score])
 
     def test_resumed_first_worker_only_credits_its_own_peak(self):
         held, _, poll = self.starting_peer(500)
