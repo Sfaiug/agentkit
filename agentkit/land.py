@@ -1727,8 +1727,9 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     # Every stack fails alike on a machine that still lacks what the project needs of it.
     if machine_setup.pending(repo := state["repo"]):
         log(f"waiting for {Path(repo).name}'s setup on this machine")
-        while machine_setup.pending(repo):
-            time.sleep(gate.GATE_POLL)
+        with check_activity.waiting("setup"):
+            while machine_setup.pending(repo):
+                time.sleep(gate.GATE_POLL)
     env = git_env if git_env is not None else _scratch_env(scratch)
     pinned = identity is not None
     if not pinned:
@@ -2034,6 +2035,7 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
         elif not alias:
             return None
         on_child = publish.bind(place=alias) if publish else None
+        on_wait = publish.wait(None) if alias and on_child else None
         identity = {"head_sha": head, "tree_sha": tree}
         attempt = done.enter_context(landing_history.check(directory, state, identity, "probe", batch))
         with log_path.open("wb") as output, history.check(
@@ -2045,7 +2047,11 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
                    "on_timeout": lambda why, _pid: stops.append(why),
                    "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL}
             limit = 3600 * state.get("ceiling_hours", record.CEILING_HOURS)
-            code, killed, named = piece(limit, ended, on_child=on_child, **how)
+            try:
+                code, killed, named = piece(limit, ended, on_child=on_child, on_wait=on_wait, **how)
+            finally:
+                if on_wait:
+                    publish.finished(None)
             ended["exit"] = None if killed else code
         if stops == ["silence"] and gate.unfinished(tests, log_path, named["failed"]):
             return False

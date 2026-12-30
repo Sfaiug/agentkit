@@ -20,12 +20,13 @@ from . import activity, behind, box, config, gitcall, handback, history, host, l
 
 on_child = ContextVar("on_child", default=None)
 SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
+_WAITS = {"busy": "tests busy, waiting to retry", "setup": "waiting for machine setup"}
 
 
 class Waiting:
-    """The helper hasn't admitted the piece yet. Only execution is truthy."""
-    def __init__(self, since):
-        self.since = since
+    """Only execution is truthy."""
+    def __init__(self, since, reason=None):
+        self.since, self.reason = since, reason
 
     def __bool__(self):
         return False
@@ -151,6 +152,7 @@ class _Children:
         self.updates = SimpleQueue()
         self.admission = admission
         self.spawned = {}
+        self.members = []
 
     @_optional()
     def bind(self, piece=None, place=None, *, retry=False):
@@ -163,8 +165,14 @@ class _Children:
             # The watchdog can reap the client before we drain its admission notice.
             # Even another child of ours could have its PID by then.
             self.spawned[piece] = _tick()
-            self.updates.put((piece, Waiting(activity.time.time())))
+            self.blocked(piece)
         return queued
+
+    @_optional()
+    def blocked(self, key):
+        since = activity.time.time()
+        if record.finite_number(since):
+            self.updates.put((key, Waiting(since)))
 
     def _exited(self, pid):
         return _exited(pid, self.admission)
@@ -270,10 +278,49 @@ class _Children:
             writer.result()    # a stop must reach the checker, even at shutdown
 
 
+class Placement:
+    """Keep a split's wait across polls. Never do display I/O under a scheduler lock."""
+    def __init__(self, publish):
+        self.publish, self.waiting = publish, False
+
+    @_optional()
+    def __call__(self, waiting):
+        if self.publish and self.waiting != waiting:
+            self.waiting = waiting
+            if waiting:
+                self.publish.blocked(self)
+            else:
+                self.publish.finished(self)
+
+
 @_optional()
 def _close(report):
     # One failed cleanup must never replace a stop from another member.
     report.close()
+
+
+def _open(opened, scope):
+    report = ExitStack()
+    opened.callback(_close, report)
+    return report.enter_context(scope)
+
+
+@contextmanager
+def waiting(reason=None):
+    """Publish a blocking wait before the first poll, independently of any live pieces."""
+    opened = None
+    try:
+        with _optional():
+            if children := on_child.get():
+                opened, since = ExitStack(), activity.time.time()
+                for directory, kind, attempt in children.members:
+                    with _optional():
+                        _open(opened, activity.scope(directory, kind, attempt=attempt,
+                                                     waiting=since, reason=reason))
+        yield
+    finally:
+        if opened is not None:
+            _close(opened)
 
 
 def _delivery(state, line, merge):
@@ -456,17 +503,16 @@ def prepare(members, *, isolating=False, kind="landing", identify=_attempt, admi
     opened = token = children = None
     try:
         with _optional():
-            opened, reports = ExitStack(), []
+            opened, reports, group = ExitStack(), [], _Children(admission)
             for directory, state in members:
                 with _optional():
                     if not (attempt := identify(state)):
                         continue
-                    report = ExitStack()
-                    opened.callback(_close, report)
+                    group.members.append((directory, kind, attempt))
                     progress = activity.progress(directory, kind, clear_on_error=admission,
                                                  attempt=attempt, isolating=isolating)
-                    reports.append(report.enter_context(progress))
-            children = opened.enter_context(_Children(admission).reporting(reports)) if reports else None
+                    reports.append(_open(opened, progress))
+            children = opened.enter_context(group.reporting(reports)) if reports else None
         with _optional():
             token = on_child.set(children)
         yield children
@@ -592,6 +638,7 @@ def _at(values, index):
 
 def _check(reports, kind, matches):
     suspended, waiting, joining, stale = None, None, None, False
+    best = None
     for work in reports:
         info = work.identity
         if work.kind != kind or not matches(info.get("attempt")):
@@ -642,8 +689,13 @@ def _check(reports, kind, matches):
                     reason = "retrying tests"
                 return (f"{reason} on {history.machine_name(place)}", started), False
         since = info.get("waiting")
-        if record.finite_number(since) and since >= 0 and (waiting is None or since < waiting.since):
-            waiting = Waiting(since)
+        if record.finite_number(since) and since >= 0:
+            # The checker's blocking wait can begin before the piece writer clears placement.
+            order = ("reason" not in info, since)
+            if best is None or order < best:
+                best = order
+                reason = info.get("reason")
+                waiting = Waiting(since, _WAITS.get(reason) if isinstance(reason, str) else None)
     if waiting is not None:
         return waiting, stale
     if joining is not None:
