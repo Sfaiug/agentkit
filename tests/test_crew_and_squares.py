@@ -20,6 +20,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import weakref
@@ -27,7 +28,8 @@ import weakref
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_capacity_reserve_before_slots import descriptors  # noqa: E402
-from agentkit import activity, config, gc, host, menu, record, status, terminal, watch  # noqa: E402
+from agentkit import (activity, behind, check_activity, config, deliver, gc, gitcall, history,  # noqa: E402
+                      host, menu, record, status, terminal, watch)
 
 SEAT = "acme-api"
 NOW = 1_800_000_000
@@ -926,6 +928,129 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                         redirect_stdout(io.StringIO()):
                     self.assertEqual(status.cmd_status(args), 0)
                 self.assertEqual(live.call_count, 0, args)
+
+    def test_status_shows_outstanding_post_merge_suite_even_after_live_or_without_health(self):
+        self.stack.enter_context(patch.object(watch, "start_live_probe"))
+        self.stack.enter_context(patch.object(terminal, "content_width", return_value=120))
+        sha = "a" * 40
+        turn = deliver.merge_lock_path(str(self.root), "origin/main")
+        base = dict(started_at=9090, finished_at=9990, merge_sha=sha,
+                    delivery_origin=str(self.root), target="main",
+                    waiting_on={"line": turn.name})
+        live = self.ended("live", SEAT, merged=True, live_at=9995, pid=42,
+                          handback_pending=True, **base)
+        nohealth = self.ended("nohealth", merged=True, pid=43, **base)
+        upstream = self.ended("upstream", merged=False, on_target=True, pid=44,
+                              final_check={"where": "landing"}, **base)
+        deploy = self.ended("deploy", merged=True, repo=str(self.root), pid=45,
+                            health={"command": "true"}, **base)
+        settled = self.ended("settled", merged=True, live_at=9995, pid=46, **base)
+        old = self.ended("old", merged=True, live_at=100, started_at=10, finished_at=90, pid=47)
+        stopped = self.ended("stopped", state="stopped", merged=True, pid=48, **base)
+        covered = [live, nohealth, upstream, deploy]
+        with patch("time.time", return_value=9880):
+            for directory in (*covered, settled):
+                behind.owe(turn, sha, directory.name)
+        behind.prove(turn, ["settled"])
+
+        def draw(args):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status(args), 0)
+            return [terminal.plain(line) for line in out.getvalue().splitlines()]
+
+        def row(lines, name):
+            return next(line for line in lines if line.startswith(name + " "))
+
+        with (patch.object(behind, "_read_pending", wraps=behind._read_pending) as reads,
+              patch.object(activity, "current", wraps=activity.current) as scans,
+              patch.object(watch, "awaiting_live", wraps=watch.awaiting_live) as health):
+            lines = draw(["--history"])
+        self.assertEqual(reads.call_count, 1)
+        self.assertEqual({c.args[0] for c in scans.call_args_list}, set(covered))
+        self.assertEqual({c.args[0]["run_id"] for c in health.call_args_list}, {d.name for d in covered})
+        for name in ("live", "nohealth", "upstream", "deploy"):
+            self.assertIn("○ waiting", row(lines, name))
+        for name in ("settled", "old", "stopped"):
+            self.assertIn("✓ done", row(lines, name))
+        self.assertEqual(lines.count("waiting for suite 2m"), 3)
+        self.assertEqual(lines.count("waiting for health <1m"), 1)
+        with patch.object(behind, "_read_pending", wraps=behind._read_pending) as reads:
+            direct = [terminal.plain(g[0]) for g in status.status_rows(
+                [(d, record.read_state(d)) for d in (*covered, settled, old, stopped)], 120)[1]]
+        self.assertEqual(reads.call_count, 1)
+        self.assertEqual(sum("○ waiting" in line for line in direct), 4)
+        self.assertEqual(sum("✓ done" in line for line in direct), 3)
+
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            expected = f"running tests on {history.machine_name(None)} 2m"
+            members = [(d, record.read_state(d)) for d in covered]
+            with check_activity.prepare_behind(members, behind.owed(turn)):
+                with patch("time.time", return_value=9880):
+                    check_activity.on_child.get()(child.pid)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if all(check_activity.running_behind(d, s, behind.for_run(d.name, s)) for d, s in members):
+                        break
+                    time.sleep(0.01)
+                late = self.ended("late", merged=True, live_at=9995, pid=49, **base)
+                with patch("time.time", return_value=9880):
+                    behind.owe(turn, sha, "late")
+                for args in ([], ["--why"], [live.name], ["--plain"]):
+                    lines = draw(args)
+                    shown = [live] if args == [live.name] else covered
+                    for directory in shown:
+                        line = row(lines, directory.name)
+                        self.assertIn("working" if "--plain" in args else "● working", line)
+                        if "--plain" in args:
+                            self.assertIn(expected, line)
+                            if directory is upstream:
+                                self.assertIn("not merged:", line)
+                            else:
+                                self.assertIn(f"merged {expected}", line)
+                    if args != [live.name]:
+                        self.assertIn("waiting" if "--plain" in args else "○ waiting", row(lines, "late"))
+                        self.assertIn("pass" if "--plain" in args else "✓ done", row(lines, "settled"))
+                        self.assertIn("stopped" if "--plain" in args else "✓ done", row(lines, "stopped"))
+                    self.assertEqual("\n".join(lines).count(expected), len(shown), args)
+                with patch.dict(os.environ, {config.SESSION_ENV: SEAT}):
+                    for args in ([], ["--why"], ["--plain"]):
+                        lines = draw(args)
+                        self.assertIn("needs you", row(lines, "live"))
+                        self.assertTrue(any("its ending waits for you: ak run status live" in line
+                                            for line in lines), args)
+                        self.assertTrue(any(expected in line for line in lines), args)
+                with (patch.object(menu, "task_projection", wraps=menu.task_projection) as proj,
+                      patch.object(behind, "_read_pending", wraps=behind._read_pending) as reads,
+                      redirect_stdout(io.StringIO()) as out):
+                    self.assertEqual(status.cmd_status(["--json"]), 0)
+                self.assertEqual((proj.call_count, reads.call_count), (0, 0))
+                by_id = {item["run_id"]: item for item in json.loads(out.getvalue())}
+                self.assertEqual((by_id["live"]["state"], by_id["live"]["merged"]), ("pass", True))
+                self.assertEqual((by_id["upstream"]["state"], by_id["upstream"]["on_target"]), ("pass", True))
+        finally:
+            child.kill()
+            child.wait()
+
+        behind.settle(turn, [d.name for d in covered])
+        lines = draw([])
+        for name in ("live", "nohealth", "upstream", "settled", "stopped"):
+            self.assertIn("✓ done", row(lines, name))
+        self.assertIn("○ waiting", row(lines, "deploy"))
+        self.assertIn("○ waiting", row(lines, "late"))
+        self.assertEqual(lines.count("waiting for health <1m"), 1)
+        self.assertEqual(lines.count("waiting for suite 2m"), 1)
+        late_state = record.read_state(late)
+        self.assertIsNone(status._activity(None, late_state))
+        self.assertEqual(status.status_state_word(late_state), "done")
+        with patch.object(behind, "for_run", side_effect=RuntimeError("boom")):
+            self.assertIsNone(status._activity(late, late_state))
+            self.assertIn("✓ done", row(draw([]), "late"))
+        for exc in (record.StopRequested, gitcall.Stopped):
+            with patch.object(behind, "for_run", side_effect=exc()):
+                self.assertRaises(exc, status._activity, late, late_state)
+                with redirect_stdout(io.StringIO()):
+                    self.assertRaises(exc, status.cmd_status, [])
 
 
 if __name__ == "__main__":

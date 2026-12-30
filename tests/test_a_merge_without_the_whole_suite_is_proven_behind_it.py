@@ -5,7 +5,8 @@ when no member waits or, once overdue, in turns with ordinary members.  Offline:
 and suites in an acme sandbox, with fake wakes, repair launches and GitHub.
 """
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, redirect_stdout
+import io
 import json
 import os
 import shutil
@@ -23,7 +24,7 @@ from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
 from agentkit import (activity, bar_tasks, behind, config, deliver, gate, gitcall, handback, history, land,
                       landing_history, menu, open_runs, orch, parsed, record, run, status, statusbar,
-                      suite_times, turns, verification_result, watch, worker)
+                      suite_times, terminal, turns, verification_result, watch, worker)
 
 START = land.start_line     # the fixture fakes it
 SUITE = red_main.SUITE
@@ -682,12 +683,32 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 statusbar.redress(session, {"word": "idle"})
             self.assertEqual(write.call_args.kwargs["task_text"][0],
                              menu.squares([moving] * 3 + [waiting], tmux=True))
+            with (patch.object(terminal, "content_width", return_value=120),
+                  patch.object(status, "_reap", side_effect=lambda _, s: s)):
+                for args in ([], ["--why"], ["--plain"]):
+                    with redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(status.cmd_status(args), 0)
+                    lines = [terminal.plain(line) for line in out.getvalue().splitlines()]
+                    for name in ("one", "two", "deploy"):
+                        self.assertIn("working", next(line for line in lines if line.startswith(name + " ")))
+                    self.assertIn("waiting", next(line for line in lines if line.startswith("late ")))
+                    for name in ("stopped", "ordinary", "already"):
+                        row = next(line for line in lines if line.startswith(name + " "))
+                        self.assertIn(("stopped" if name == "stopped" else "pass") if args == ["--plain"] else "done", row)
+                    self.assertEqual(sum("running tests on " in line for line in lines), 3, args)
 
         with self.inspecting(inspect):
             land.check_line(self.turn)
         self.assertEqual(self.checks[0][2]["checked"][0], config.RUNS / "already")
         self.assertEqual([(d / "run.json").read_bytes() for d in ds[:-1]], saved)
         self.assertEqual(tasks(), {"deploy": waiting, "late": waiting})
+        with patch.object(terminal, "content_width", return_value=120), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status.cmd_status([]), 0)
+        after = [terminal.plain(line) for line in out.getvalue().splitlines()]
+        for name in ("one", "two", "stopped", "ordinary", "already"):
+            self.assertIn("done", next(line for line in after if line.startswith(name + " ")))
+        for name in ("deploy", "late"):
+            self.assertIn("waiting", next(line for line in after if line.startswith(name + " ")))
         os.utime(ds[-1] / "run.json", (1, 1))
         reader = open_runs.Reader()
         with patch.object(parsed, "FRESH", 0):

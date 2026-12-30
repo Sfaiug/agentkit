@@ -8,7 +8,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import config, gate, gc, gitcall, handback, history, host, look, orch, scoreboard, staffing, stop, transitions
+from . import behind, config, gate, gc, gitcall, handback, history, host, look, orch, scoreboard, staffing, stop, transitions
 from . import job as jobs
 from . import land as landing
 from . import record as run_record
@@ -462,6 +462,7 @@ def _provider_wait(state, providers, cfg, now):
         return ""
 
 
+@look.one_look()
 def _activity(directory, state, now=None, index=None, *, providers=None, cfg=None,
               summary=False, owed=False, need_note=True):
     """(state word, activity note) for a worker or wait, read once for this draw."""
@@ -476,14 +477,17 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
             word, note = _retry_activity(state, directory.name, now, index)
             return word, terminal.plain(note)
         if kind == "pass":
-            # Skip history before asking the bar about a possible live check.
-            if not state.get("merged") or state.get("live_at") or not state.get("health"):
+            # Skip history before asking the bar about a post-merge suite or live check.
+            if not isinstance(directory, (str, os.PathLike)):
                 return None
-            from . import watch
-            now = time.time() if now is None else now
-            ended = state.get("finished_at")
-            if not run_record.finite_number(ended) or not 0 <= now - ended <= watch.AFTER_MERGE_WINDOW:
-                return None
+            if not behind.for_run(Path(directory).name, state):
+                if not state.get("merged") or state.get("live_at") or not state.get("health"):
+                    return None
+                from . import watch
+                now = time.time() if now is None else now
+                ended = state.get("finished_at")
+                if not run_record.finite_number(ended) or not 0 <= now - ended <= watch.AFTER_MERGE_WINDOW:
+                    return None
         elif kind == "exhausted":
             if transitions.exhausted_wait(state) != "window":
                 return None
@@ -514,7 +518,7 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
     except (run_record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
-        return "unknown", "activity unavailable"
+        return None if kind == "pass" else ("unknown", "activity unavailable")
     note = " ".join(part for part in (reason, age) if part)
     return word, "" if note == word else note
 
@@ -576,6 +580,7 @@ def status_id_cell(name, room):
     return head + current + "…"
 
 
+@look.one_look()
 def status_rows(found, width, index=None, cfg=None, owed=(), *, activities=None):
     """The status table's header and one line group per row.
 
