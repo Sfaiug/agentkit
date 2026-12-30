@@ -1867,9 +1867,8 @@ def _env_var(env, name):
     return env[name] if env is not None and name in env else os.environ.get(name)
 
 
-def _git_nosystem(env):
-    """Whether `GIT_CONFIG_NOSYSTEM` disables Git's system config file."""
-    raw = _env_var(env, "GIT_CONFIG_NOSYSTEM")
+def _git_nosystem(raw):
+    """Whether a `GIT_CONFIG_NOSYSTEM` value disables Git's system config file."""
     if not raw:
         return False
     low = raw.lower()
@@ -1902,20 +1901,23 @@ def _default_system_config(wt, base, env):
         return None
     if code == 129:
         # Git < 2.42 lacks `git var GIT_CONFIG_SYSTEM` and exits 129 with usage.
-        edit_env = {**env, "GIT_EDITOR": "sh -c 'printf \"%s\" \"$1\"' _"}
+        edit_env = {**env, "GIT_EDITOR": "sh -c 'printf \"%s\\0%s\" \"$GIT_CONFIG_NOSYSTEM\" \"$1\"' _"}
         ecode, eout, eerr = gitcall.tool_run(
             ["git", "-C", str(wt), "config", "--system", "--edit"],
             env=edit_env, decode=bytes)
         if gitcall.stopped(ecode, eerr):
             raise gitcall.Stopped(f"git config stopped in {wt}")
-        return base / os.fsdecode(eout) if ecode == 0 and eout else None
+        nosys, sep, raw = eout.partition(b"\0")
+        if ecode == 0 and sep and raw and not _git_nosystem(os.fsdecode(nosys)):
+            return base / os.fsdecode(raw)
+        return None
     raise config.Error(f"cannot read origin config in {wt}")
 
 
 def _top_level_configs(wt, base, env, common_path):
     """Top-level Git config files Git reads even when empty or absent."""
     paths = []
-    if not _git_nosystem(env):
+    if not _git_nosystem(_env_var(env, "GIT_CONFIG_NOSYSTEM")):
         sys_cfg = _env_var(env, "GIT_CONFIG_SYSTEM")
         if sys_cfg is not None:
             if sys_cfg:

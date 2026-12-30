@@ -1539,7 +1539,8 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
                 patch.object(gitcall, "run_capped", side_effect=transient_rewrite(other_sys)):
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
-        # Older Git (< 2.42) exits 129 on `git var GIT_CONFIG_SYSTEM` and falls back to `--system --edit`.
+        # Older Git (< 2.42) exits 129 on `git var GIT_CONFIG_SYSTEM` and falls back to `--system --edit`,
+        # honoring both an active wrapper profile and a wrapper's GIT_CONFIG_NOSYSTEM=1.
         def older_git(cmd, *args, **kwargs):
             if cmd[-2:] == ["var", "GIT_CONFIG_SYSTEM"]:
                 return real_run([*cmd[:-1], "UNKNOWN_VARIABLE"], *args, **kwargs)
@@ -1547,8 +1548,19 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
                 patch.object(gitcall, "run_capped", side_effect=older_git):
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
-        tools_git.write_text(f"#!/bin/sh\nexport GIT_CONFIG_NOSYSTEM=1\nexec '{real_git}' \"$@\"\n")
+        tools_git.write_text(
+            f'#!/bin/sh\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM="{tools_cfg}"\nexec "{real_git}" "$@"\n'
+        )
         with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path, GIT_TRACE="1"):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
+        def older_during(cmd, *args, **kwargs):
+            if cmd[-2:] == ["var", "GIT_CONFIG_SYSTEM"]:
+                return real_run([*cmd[:-1], "UNKNOWN_VARIABLE"], *args, **kwargs)
+            return transient_rewrite(tools_cfg)(cmd, *args, **kwargs)
+
+        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
+                patch.object(gitcall, "run_capped", side_effect=older_during):
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
 
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
