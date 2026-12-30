@@ -32,7 +32,7 @@ import tomllib
 from typing import NamedTuple
 import uuid
 
-from .. import config, host, waiter
+from .. import closed_stream, config, host, waiter
 from ..parsed import _stamp
 
 RECEIPT_ENV = "AGENTKIT_CODEX_RECEIPT"
@@ -81,27 +81,34 @@ class _Turn(NamedTuple):
     completed: bool
 
 
-def token_counts(run_dir):
-    """Kept Codex turns as (events file, thread total, turn spend), in reporting order."""
-    for turn, earlier in _thread_turns(run_dir):
+def token_counts(run_dir, *, archived=False):
+    """The history recount compares plain prefixes. Only worker replay includes archives."""
+    for turn, earlier in _thread_turns(run_dir, archived=archived):
         yield turn.path, turn.total, max(0, turn.total - (earlier.total if earlier else 0))
 
 
-def _thread_turns(run_dir):
+def _thread_turns(run_dir, *, archived=True):
     """Each counted turn and its thread's latest earlier one, in reporting order."""
     from .. import history
 
     latest = {}
-    for path in history.event_paths(run_dir, archived=True):
-        if path.is_file():
-            if not (thread := _thread_of(path)):
-                continue
-            turn = _thread_usage(path)
-        else:
-            thread, turn = _archived_turn(path)
+    for path in history.event_paths(run_dir, archived=archived):
+        thread, turn = _worker_turn(path, archived=archived)
         if turn and turn.total is not None:
             yield turn, latest.get(thread)
             latest[thread] = turn
+
+
+def _worker_turn(path, *, archived=True, standalone=False):
+    if path.is_file():
+        thread = _thread_of(path)
+        turn = _thread_usage(path) if thread or standalone else None
+        # Cleanup can unlink the plain name between the header and tail reads.
+        if turn or path.is_file():
+            return thread, turn
+    if archived:
+        return _archived_turn(path)
+    return None, None
 
 
 def _thread_id(event):
@@ -130,9 +137,10 @@ def _archived_turn(path):
         if event.get("type") == "turn.completed":
             done = event
 
-    total = history.event_tokens(path, observe=observe)
-    if total is not None and started and done and (thread := _thread_id(started)):
-        return thread, _Turn(path, total, _by_type(_running(done.get("usage"))), True)
+    with contextlib.suppress(*closed_stream.STREAM_ERRORS):
+        total = history.read_event_tokens(path, observe=observe)
+        if started and done and (thread := _thread_id(started)):
+            return thread, _Turn(path, total, _by_type(_running(done.get("usage"))), True)
     return None, None
 
 
@@ -140,21 +148,13 @@ def tokens(out):
     """Codex reports the thread's running total; only its increase belongs to this turn."""
     from .. import history
     events = Path(out) / "events.jsonl"
-    for path, _, spent in token_counts(events.parent.parent.parent):
+    for path, _, spent in token_counts(events.parent.parent.parent, archived=True):
         if path == events:
             return spent
-    if events.is_file() and not _thread_of(events):
+    thread, turn = _worker_turn(events, standalone=True)
+    if not thread and events.is_file():
         return history.event_tokens(events)
-    turn = _standalone(events)
     return turn and turn.total
-
-
-def _standalone(events):
-    """A worker outside the run's numbered rounds has no known predecessor."""
-    if events.is_file():
-        return _thread_usage(events)
-    _, turn = _archived_turn(events)
-    return turn
 
 
 def later_turns(out):
@@ -186,7 +186,7 @@ def turn_usage(out):
             break
     else:
         earlier = None
-        turn = _standalone(events)
+        _, turn = _worker_turn(events, standalone=True)
     if not turn:
         return None
     counts = turn.counts
