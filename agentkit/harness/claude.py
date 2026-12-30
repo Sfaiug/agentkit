@@ -158,27 +158,23 @@ def seat_turn(entry):
         return entry.get("timestamp"), entry.get("uuid"), length
 
 
-def _is_init(entry):
+def starts_turn(entry):
     return (entry.get("type"), entry.get("subtype")) == ("system", "init")
 
 
 def _is_turn_entry(entry):
-    return entry.get("type") == "result" or _is_init(entry)
+    return entry.get("type") == "result" or starts_turn(entry)
 
 
 def _archived_turn_entry(events):
     """The last `result` or `init` in an archived event stream, accepted only after EOF."""
+    from . import event_entries
     from .. import closed_stream
     found = None
     try:
         with closed_stream.open_text(events) as stream:
-            # Match `last_entry`'s `split(b"\n")` byte framing and byte-level `json.loads`.
-            for line in stream.buffer:
-                try:
-                    entry = json.loads(line.removesuffix(b"\n"))
-                except (ValueError, RecursionError):
-                    continue
-                if isinstance(entry, dict) and _is_turn_entry(entry):
+            for entry in event_entries(stream.buffer):
+                if _is_turn_entry(entry):
                     found = entry
     except closed_stream.STREAM_ERRORS:
         return None
@@ -233,7 +229,7 @@ def _message_usage(out, entry):
     ends with its session reported, so one killed there keeps its stream's counts, and this
     host's conversation, which a later turn resumes, holds none of them.
     """
-    from . import entries, moment
+    from . import entries, event_entries, moment
     events = out / "events.jsonl"
     session = entry.get("session_id")
     held = entry.get("type") == "result"
@@ -246,7 +242,7 @@ def _message_usage(out, entry):
         # Only the opening init names the working directory that locates the transcripts.
         init = entry
         if held:
-            init = next((e for e in entries(events) if _is_init(e)
+            init = next((e for e in entries(events) if starts_turn(e)
                          and (not session or e.get("session_id") == session)), entry)
             session = session or init.get("session_id")
         transcripts = seat_token_sources({"account": account, "cwd": init.get("cwd")}, session)
@@ -255,10 +251,12 @@ def _message_usage(out, entry):
     messages = {}
     for path in (events, *transcripts):
         try:
-            with path.open(errors="replace") as stream:
-                for n, line in enumerate(stream):
+            with path.open("rb") as stream:
+                for n, event in enumerate(event_entries(stream)):
+                    if path == events and starts_turn(event):
+                        messages.clear()
                     try:
-                        usage = seat_token_usage(json.loads(line), None)
+                        usage = seat_token_usage(event, None)
                     except (ValueError, TypeError, AttributeError):
                         continue
                     # the stream's events are the turn's own, and carry no time
