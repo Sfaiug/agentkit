@@ -612,6 +612,56 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         live.looker.join(30)
         self.assertEqual(self.said(SEAT), ("needs you", "Ready on reload?"))
 
+    def test_late_known_closure_does_not_repeat_the_opening(self):
+        seats = []
+        live = self.menu(seats)
+        rows, state = menu.rows, menu.seat_row_state
+
+        def spy(cfg, session, look=True, **facts):
+            result = state(cfg, session, look=look, **facts)
+            if look:
+                looked.append(session["name"])
+                if not finished:
+                    started.set()
+                    release.wait(30)
+            return result
+
+        def closed_then_warm(cfg, kept=None):
+            closed = rows(cfg, kept)
+            seats[0] = self.seat(SEAT)
+            notify.record(SEAT, "needs", question)
+            self.take_frame(live, seats)
+            if finished:
+                live.looker.join(30)
+                self.assertFalse(live.looker.is_alive())
+            else:
+                self.assertTrue(started.wait(30))
+            return closed
+
+        for finished in (False, True):
+            with self.subTest(finished=finished):
+                seats[:] = [self.seat(SEAT, exited=True, resumable=True), self.seat("acme-docs")]
+                live.watching.set()
+                live.read(look=True)
+                live.looker.join(30)
+                self.assertIn("reopen", self.said(SEAT)[1])
+                question = "Ship it?" if finished else "Ready?"
+                looked, started, release = [], threading.Event(), threading.Event()
+                with patch.object(menu, "rows", closed_then_warm), \
+                        patch.object(menu, "seat_row_state", spy), \
+                        patch.object(record, "runs_now", wraps=record.runs_now) as history:
+                    try:
+                        live.read()
+                        self.enter(live)
+                    finally:
+                        release.set()
+                    opening = live.looker
+                    opening.join(30)
+                    if live.looker is not opening:    # a duplicate queued behind the first
+                        live.looker.join(30)
+                self.assertEqual(self.said(SEAT), ("needs you", question))
+                self.assertEqual((looked, history.call_count), ([SEAT], 1))
+
     def test_only_the_slow_local_read_saw_the_closure_between_identical_live_listings(self):
         seats = [self.seat(SEAT)]
         live = self.menu(seats)

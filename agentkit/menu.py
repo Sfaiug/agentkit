@@ -545,6 +545,7 @@ class Live:
             if not self.watching.is_set():
                 return
             leaves = self.leaves
+            previous = self.read_from[0] if self.read_from else ()
         # timed as the wait is (`stuck`), from the ask it answers or its round's start if that
         # came first: its records' stats and all
         began = min(stamp for stamp in (self.owed, began, CLOCK()) if stamp is not None)
@@ -558,9 +559,10 @@ class Live:
                 self.read_from = found, records
                 self.stamped = {name: entry[0] for name, entry in self.kept.items()}
             else:
-                # This may be the only sight of a closure between identical live listings.
+                # Only a closure new to this read can reveal a missed opening between live
+                # listings. The warm frame already handled seats listed closed at the start.
+                closed = (_closed_seats(found) & self.met) - _closed_seats(previous)
                 # Keep a queued opening's records unless we discover another opening.
-                closed = _closed_seats(found) & self.met
                 queued = self._met_closed - _closed_seats(self.read_from[0])
                 if not queued or closed - self._met_closed:
                     self._warm_listing(self.read_from[0])
