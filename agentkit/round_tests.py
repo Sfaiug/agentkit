@@ -1125,12 +1125,14 @@ def chosen(lp):
         def shadow_omissions():
             return _observed(shadow)
 
+        added_message = False
+
         def message_choice():
             if not (offer := message_offer()):
                 return
-            # Finish delayed receipt observations before final validation and before this addition counts as covered.
-            if observing and (_observed(os.path.lexists, context[0]) is False
-                              or any(reason == "repair_batch_alert" for _, reason, _ in proposals)):
+            # Finish any receipt observations that _publish may run before validating and adding this reader.
+            if (_observed(os.path.lexists, context[0]) is False
+                    or any(reason == "repair_batch_alert" for _, reason, _ in proposals)):
                 observe()
                 if readers is not None:
                     shadow_omissions()
@@ -1140,7 +1142,9 @@ def chosen(lp):
 
         if select_reader and (choice := _observed(message_choice)):
             add(choice, "message_reader")
+            added_message = True
 
-        _publish(context, at, repository_id, line, proposals, observe,
-                 (lambda _items: shadow_omissions()) if readers is not None else None)
+        if not added_message or observe.cache_info().currsize:
+            _publish(context, at, repository_id, line, proposals, observe,
+                     (lambda _items: shadow_omissions()) if readers is not None else None)
     return (line, _Chosen(tests, fill)) if tests else None

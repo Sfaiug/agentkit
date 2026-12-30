@@ -1428,6 +1428,31 @@ class SelectionEvidence(Selection):
             self.assertEqual((got, [r["name"] for r in data["tests"]], data["message_matches"]),
                              (["edit.t", "limit.py"], ["edit.t", "limit.py"], [reader]))
         target.write_text(peer)
+        # Moving the receipt aside during retry still validates after delayed solo() and keeps pre-addition solo_matches.
+        path.write_bytes(frozen)
+        with (patch.dict(self.times, {"limit.py": round_tests.LONGEST, "edit.t": 1, "use.t": 1, reader: 2}, clear=True),
+              patch.object(history, "round_audit", return_value=({}, self._solo_history(((reader, 2),)))),
+              patch.object(round_tests, "_ranked", lambda *a: (path.rename(path.with_suffix(".old")), ["limit.py"])[1]),
+              patch.object(round_tests, "_solo_matches",
+                           lambda *a: (target.write_text("changed since review\n"), real_solo(*a))[1])):
+            got, data = self._receipt(head)
+            self.assertEqual((got, data["solo_matches"], data["message_matches"]),
+                             (["edit.t", "limit.py", "use.t"], [reader], [reader]))
+        target.write_text(peer)
+        # Moving the receipt aside during head_matches() skips _publish instead of running solo() after addition.
+        with (patch.dict(self.times, {"limit.py": round_tests.LONGEST, "edit.t": 1, "use.t": 1, reader: 2}, clear=True),
+              patch.object(history, "round_audit", return_value=({}, self._solo_history(((reader, 2),)))),
+              patch.object(gitcall, "git",
+                           lambda cwd, *a, **kw: (
+                               path.rename(path.with_suffix(".old2"))
+                               if a[:3] == ("show-ref", "--verify", "--hash") and a[-1] == "HEAD" and path.exists()
+                               else None, real_git(cwd, *a, **kw))[1]),
+              patch.object(round_tests, "_solo_matches", side_effect=AssertionError("late solo"))):
+            with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+                  patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+                  patch.object(land, "red_tests", return_value=())):
+                self.assertEqual(round_tests.chosen(self.loop(head=head))[1], ["edit.t", "limit.py", "use.t", reader])
+            self.assertFalse(path.exists())
         self._commit({"edit.t": edit, "labels.py": src}, "revert head")
         with patch.object(alike_tests, "_read", wraps=alike_tests._read) as scan:
             got, data = fresh()
