@@ -603,7 +603,7 @@ if not review:
         log.write_bytes(data)
         ident = retention.fingerprint(log)
         with (patch.object(retention, "_supports_anonymous", return_value=False),
-              patch.object(gzip.GzipFile, "read", side_effect=OSError(errno.EIO, "read failed")),
+              patch.object(closed_stream._GzipStream, "readinto", side_effect=OSError(errno.EIO, "read failed")),
               self.assertRaises(OSError) as err):
             retention.compress(log, ident)
         self.assertEqual(err.exception.errno, errno.EIO)
