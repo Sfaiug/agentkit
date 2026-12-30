@@ -289,21 +289,22 @@ class Slots(unittest.TestCase):
         record.save_state(directory, state)
         return directory, state
 
+    def _refused(self, state, since, readings=None):
+        at = time.time()
+        self.assertFalse(gate.claim_slot(state, readings=readings))
+        self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (since, at))
+
     def test_refusal_clock_persists_across_numbers_resets_on_new_cause_and_clears(self):
         state = {"run_id": "acme", "state": "queued", "slot_waiting": True, "queued_at": 9400}
         with patch.object(gc, "disk_short", side_effect=[(4096, 5120), (4000, 5120), None, None, None]), \
                 patch.object(time, "time", return_value=10000) as clock:
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10000, 10000))
+            self._refused(state, since=10000)
             clock.return_value = 10125
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10000, 10125))
+            self._refused(state, since=10000)
             clock.return_value = 10205
-            self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "free_mb": 1024}))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10205, 10205))
+            self._refused(state, since=10205, readings={**HEALTHY, "free_mb": 1024})
             clock.return_value = 10250
-            self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "free_mb": 2048}))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10205, 10250))
+            self._refused(state, since=10205, readings={**HEALTHY, "free_mb": 2048})
             clock.return_value = 10300
             self.assertTrue(gate.claim_slot(state, readings=HEALTHY))
             self.assertFalse({"slot_wait_since", "slot_wait_at"}.intersection(state))
@@ -320,34 +321,40 @@ class Slots(unittest.TestCase):
         holder = {"run_id": "busy", "state": "running", "pid": 1, "run_depth": 0}
         with patch.object(gc, "disk_short", return_value=None), \
                 patch.object(time, "time", return_value=10000) as clock:
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10000, 10000))
+            self._refused(state, since=10000)
             record.save_state(config.RUNS / "second", {**second, "state": "pass", "slot_waiting": False})
             clock.return_value = 10030
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10000, 10030))
+            self._refused(state, since=10000)
             record.save_state(config.RUNS / "first", {**first, "state": "pass", "slot_waiting": False})
             clock.return_value = 10060
             with patch.object(gate, "_slot_census", return_value=([holder], 0, ["acme"], {})):
-                self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "task_room": (0, 2, [(10, [0])])}))
+                self._refused(state, since=10060, readings={**HEALTHY, "task_room": (0, 2, [(10, [0])])})
                 self.assertEqual(state["slot_wait_kind"], "count")
-                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10060, 10060))
                 clock.return_value = 10090
-                self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "task_room": (1, 2, [(20, [0])])}))
-                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10060, 10090))
+                self._refused(state, since=10060, readings={**HEALTHY, "task_room": (1, 2, [(20, [0])])})
             clock.return_value = 10120
-            self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "free_mb": 1024}))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10120, 10120))
+            self._refused(state, since=10120, readings={**HEALTHY, "free_mb": 1024})
             gate._save_queue(1, ["acme"], let_in={"run_id": "other"})
             clock.return_value = 10130
             with patch.object(history, "recent_peak_rss_mb", return_value=None):
-                self.assertFalse(gate.claim_slot(state, readings=HEALTHY))
+                self._refused(state, since=10130, readings=HEALTHY)
                 self.assertEqual(state["slot_wait_kind"], "memory")
-                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10130, 10130))
                 clock.return_value = 10140
-                self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "free_mb": 3800}))
+                self._refused(state, since=10130, readings={**HEALTHY, "free_mb": 3800})
                 self.assertEqual(state["slot_wait_kind"], "memory")
-                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10130, 10140))
+
+    def test_disk_wait_survives_a_peer_polling_first_after_a_gap(self):
+        directory, state = self._put_queued("acme", 9000)
+        _, peer = self._put_queued("later", 9200)
+        with patch.object(gc, "disk_short", return_value=(2048, 5120)), \
+                patch.object(time, "time", return_value=10000) as clock:
+            self._refused(state, since=10000)
+            record.save_state(directory, state)
+            for clock.return_value in (11000, 11030):
+                self._refused(peer, since=11000)
+            self.assertEqual(gate.slot_queue()[2:4], (["acme", "later"], 11000))
+            clock.return_value = 11031
+            self._refused(state, since=10000)
 
     def test_refusal_clock_queue_transitions_poll_gap_setup_and_pause(self):
         state_dir = config.HOME / "state"
@@ -366,20 +373,16 @@ class Slots(unittest.TestCase):
             self.assertFalse(gate.claim_slot(peer))
             config.set_seat_paused("fix-api", False)
             clock.return_value = 10060
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10060, 10060))
+            self._refused(state, since=10060)
             # Newly at the front resets; poll gap while still at the front does not.
             record.save_state(config.RUNS / "first", {**peer, "state": "pass", "slot_waiting": False})
             clock.return_value = 10090
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10090, 10090))
+            self._refused(state, since=10090)
             clock.return_value = 10600
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10090, 10600))
+            self._refused(state, since=10090)
             self.assertEqual(gate.slot_queue()[3], 10600)
             clock.return_value = 10605
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10090, 10605))
+            self._refused(state, since=10090)
             # Peers can both drop and restore the disk waiter between its own polls.
             record.save_state(d, state)
             later = dict(run_id="later", state="queued", slot_waiting=True, queued_at=10500)
@@ -392,30 +395,24 @@ class Slots(unittest.TestCase):
             self.assertFalse(gate.claim_slot(later))
             self.assertEqual(gate.slot_queue()[2:4], (["acme", "later"], 10615))
             clock.return_value = 10620
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10620, 10620))
+            self._refused(state, since=10620)
             # Displaced from first place resets.
             self._put_queued("urgent", 10500, first=True)
             clock.return_value = 10630
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10630, 10630))
+            self._refused(state, since=10630)
             # Pause does not backdate to the earlier refusal, and persists while paused.
             config.set_seat_paused("fix-api", True)
             clock.return_value = 10660
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10660, 10660))
+            self._refused(state, since=10660)
             clock.return_value = 10690
-            self.assertFalse(gate.claim_slot(state))
-            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10660, 10690))
+            self._refused(state, since=10660)
             config.set_seat_paused("fix-api", False)
             # Setup waits off the queue continuously.
             with patch.object(machine_setup, "pending", return_value=True):
                 clock.return_value = 10720
-                self.assertFalse(gate.claim_slot(state))
-                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10720, 10720))
+                self._refused(state, since=10720)
                 clock.return_value = 10750
-                self.assertFalse(gate.claim_slot(state))
-                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10720, 10750))
+                self._refused(state, since=10720)
 
     def test_refusal_clock_ignores_invalid_intervals_launch_and_resets_on_new_attempt_or_backoff(self):
         with patch.object(gc, "disk_short", return_value=None), \
@@ -434,6 +431,7 @@ class Slots(unittest.TestCase):
                 {"slot_wait_since": 10000, "slot_wait_at": 10000, "slot_wait_kind": "disk"},
                 {"slot_wait_since": 10000, "slot_wait_at": 10000, "slot_started_at": 10050},
                 {"slot_wait_since": 10000, "slot_wait_at": 10000, "queued_at": 10050},
+                {"slot_wait_since": 10000, "slot_wait_at": 10000, "queued_at": None, "started_at": 10050},
             ):
                 # Keep the head older than the refusal so displacement cannot mask a bad interval.
                 clock.return_value = 9900

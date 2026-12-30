@@ -430,7 +430,8 @@ def _save_queue(running, queue, let_in=None, turns=None):
     20 firsts waited there before they were let in (`let_in`, the state this poll lets in), kept
     across gaps in the polling, and when the last run went in."""
     path, now = config.RUNS / ".slots.queue", time.time()
-    waits, saved = first_in_line(now), slot_queue()
+    waits = first_in_line(now)
+    saved, head_since = _queue_snapshot()
     took = saved[4]
     turns = saved[5] if turns is None else turns
     # A stall's wait is no pace: counted, each one let in would raise the next one's bar.
@@ -446,10 +447,14 @@ def _save_queue(running, queue, let_in=None, turns=None):
         pending = [run_id for run_id in pending if run_id in remaining]
         if pending:
             batches.append([*seat, count, pending])
+    snapshot = {"at": now, "running": running, "queue": queue, "since": since,
+                "took": took, "last_in": now if let_in else saved[6], "turns": batches}
+    # A gap restarts the stall clock even if a peer polls first. Keep the earlier
+    # start for refusal receipts only while the same run still heads the queue.
+    if queue and queue[:1] == saved[2][:1] and 0 < head_since < since:
+        snapshot["head_since"] = head_since
     temp = path.with_name(".slots.queue.tmp")
-    temp.write_text(json.dumps({"at": now, "running": running, "queue": queue, "since": since,
-                                "took": took, "last_in": now if let_in else saved[6],
-                                "turns": batches}))
+    temp.write_text(json.dumps(snapshot))
     temp.replace(path)
     return now, since
 
@@ -458,16 +463,23 @@ def slot_queue():
     """(when, live slot owners, waiting run ids first in line first, since when that first has
     waited there, the waits there of the last firsts let in, admitted turns and remaining
     waiters by seat, when the last run went in) as the last poll left them."""
+    return _queue_snapshot()[0]
+
+
+def _queue_snapshot():
+    """The slot queue and when its head took first place, across polling gaps."""
     try:
         saved = json.loads(config.read_regular(config.RUNS / ".slots.queue").decode())
-        return (float(saved["at"]), int(saved["running"]),
+        line = (float(saved["at"]), int(saved["running"]),
                 [str(run_id) for run_id in saved["queue"]], float(saved.get("since") or 0),
                 [float(wait) for wait in saved.get("took") or []],
                 {tuple(turn[:-2]): (int(turn[-2]), tuple(turn[-1]))
                  for turn in saved.get("turns", []) if len(turn) == 7},
                 float(saved.get("last_in") or 0))
+        head = saved.get("head_since")
+        return line, head if run_record.finite_number(head) and 0 < head < line[3] else line[3]
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
-        return 0.0, 0, [], 0.0, [], {}, 0.0
+        return (0.0, 0, [], 0.0, [], {}, 0.0), 0.0
 
 
 def first_in_line(now):
@@ -916,16 +928,15 @@ def _wait_cause(state):
 
 
 def _same_place(previous, run_id, ahead, last):
-    at, _, queue, since, *_ = previous
+    (at, _, queue, *_), head_since = previous
     if not at:
         return True
     if run_id not in queue:
         return ahead is None
     if queue[0] != run_id:
         return bool(ahead)
-    # A peer can put us back first after Play. Only the previous head's clock
-    # tells us that: this poll restarts it even for a simple gap in polling.
-    return ahead == 0 and since <= last
+    # A peer can put us back first after Play between two refusals.
+    return ahead == 0 and head_since <= last
 
 
 def _record_refusal(state, prior, ahead, now=None):
@@ -933,7 +944,6 @@ def _record_refusal(state, prior, ahead, now=None):
     now = time.time() if now is None else now
     prev_cause, prev_queued, previous = prior
     prev_since, prev_at = state.get("slot_wait_since"), state.get("slot_wait_at")
-    started = state.get("slot_started_at")
     cause = _wait_cause(state)
     keep = (
         previous is not None and cause is not None and cause == prev_cause
@@ -941,9 +951,8 @@ def _record_refusal(state, prior, ahead, now=None):
         and run_record.finite_number(prev_since) and run_record.finite_number(prev_at)
         and run_record.finite_number(now) and 0 < prev_since <= prev_at <= now
         and _same_place(previous, state.get("run_id") or "", ahead, prev_at)
-        and not (run_record.finite_number(started) and prev_since < started <= now)
-        and not (run_record.finite_number(prev_queued)
-                 and (prev_at if cause[0] == "paused" else prev_since) < prev_queued <= now)
+        and not prev_since < transitions.slot_started(state) <= now
+        and not (prev_at if cause[0] == "paused" else prev_since) < prev_queued <= now
     )
     state["slot_wait_since"] = prev_since if keep else now
     state["slot_wait_at"] = now
@@ -956,8 +965,8 @@ def _claim_slot(state, readings=None, launch=False):
     if state.get("run_depth", 0) or ungated:
         _let_in(state)
         return True
-    previous = slot_queue() if "slot_wait_at" in state else None
-    prior = _wait_cause(state), state.get("queued_at"), previous
+    previous = _queue_snapshot() if "slot_wait_at" in state else None
+    prior = _wait_cause(state), transitions.first_queued(state), previous
     if (capture := _active_capture()) is not None and (copied := _copy_for_observe(state)) is not _FAILED:
         capture["state"] = copied
     else:
