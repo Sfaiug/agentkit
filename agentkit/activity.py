@@ -133,7 +133,7 @@ def _remove_published(path, directory, payload):
 @contextmanager
 def _report(run_dir, kind, identity, changing, clear_on_error=True):
     owner, held = os.getpid(), ExitStack()
-    guard, cleanup = threading.Lock(), threading.Lock()
+    guard, cleanup = threading.Lock(), threading.RLock()
     folder = address = published = None
 
     def release():
@@ -142,7 +142,7 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
             return
         with guard:
             address = None
-        # Exit must wait for a failed clear to unmap. Late updates must not wait on I/O.
+        # Exit waits for another thread's cleanup, but shutdown can reenter on this thread.
         with cleanup, suppress(*_ERRORS):
             mine, folder = folder, None
             if mine is None:

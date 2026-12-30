@@ -18,6 +18,7 @@ import json
 import math
 import os
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -441,6 +442,28 @@ class CrewAndSquares(Sandbox):
         finally:
             proceed.set()
             thread.join()
+
+    def test_shutdown_inside_a_failed_clear_leaves_cleanup_to_the_clearing_thread(self):
+        directory = self.ended("checks")
+        unlink = os.unlink
+
+        def shutdown(*args, **kw):
+            signal.alarm(5)
+            try:
+                reports.close()
+            finally:
+                signal.alarm(0)
+            self.assertEqual(activity.current(directory), [("worker", 10000, {"waiting": 123})])
+            unlink(*args, **kw)
+
+        old = signal.signal(signal.SIGALRM, lambda *_: self.fail("shutdown waited on itself"))
+        self.addCleanup(signal.signal, signal.SIGALRM, old)
+        with ExitStack() as reports:
+            show = reports.enter_context(activity.progress(directory, "worker"))
+            show(waiting=123)
+            with patch.object(activity, "_copy", side_effect=OSError), patch.object(os, "unlink", shutdown):
+                show()
+        self.assertFalse(any(directory.glob("tmp-activity-*")))
 
     def test_failed_clear_retires_once_even_when_unlink_stops(self):
         directory = self.ended("checks")
