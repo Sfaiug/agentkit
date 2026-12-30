@@ -4,16 +4,18 @@ from contextlib import ExitStack, contextmanager, suppress
 import errno
 import fcntl
 from itertools import product
+import json
 import os
 from pathlib import Path
 import resource
 import sys
+import tracemalloc
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_capacity_shared_reserve as shared
-from agentkit import gate
+from agentkit import behind, config, gate, record, stuck, update, watch
 
 # 1,040 MiB above the default 20% reserve: two 500 MiB pieces; five with no reserve.
 HOST = {"total": 8000, "free": 2640}
@@ -186,6 +188,112 @@ class ReserveBeforeSlots(unittest.TestCase):
                 # eleven of twelve, a descriptor left for the next look, and one cleanup for all
                 self.assertEqual((polls, taken, len(hold.slots), len(hold.files._exit_callbacks)),
                                  ([gate.GATE_POLL, 0], 11, 2, 1))
+
+    def test_turn_scans_keep_only_the_matching_entries(self):
+        runs = gate.config.RUNS
+        runs.mkdir(parents=True, exist_ok=True)
+        unrelated_bytes = 0
+        dfd = os.open(runs, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for index in range(2000):
+                name = f"20261230-0608-unrelated-run-{index:04d}-{'x' * 80}"
+                unrelated_bytes += len(name.encode())
+                os.close(os.open(name, os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=dfd))
+        finally:
+            os.close(dfd)
+
+        for index in (0, 12):
+            gate.gate_lock(None, index).touch()
+        for name in (".heavy-.lock", ".heavy-[99].lock", ".heavy-99.lock.tmp", ".a.b", ".a..b",
+                     ".merge-acme.behind.lock"):
+            (runs / name).touch()
+        (runs / ".heavy-7.lock").mkdir()
+        (runs / ".heavy-8.lock").symlink_to(runs / "missing-target")
+        (runs / ".landing-wait-dir").mkdir()
+        (runs / ".landing-wait-broken").symlink_to(runs / "missing-target")
+        dead = runs / ".landing-wait-dead"
+        dead.write_text(json.dumps({"since": 1.0, "run_id": "dead"}))
+        behind_file = runs / ".merge-acme.behind"
+        behind_file.write_text("[]")
+        now = 1_700_000_000.0
+        passing = json.dumps({"took": [10, 10, 10], "started": now - 60, **record.process_owner()})
+        for name in (".merge-b.passes", ".merge-a.passes"):
+            (runs / name).write_text(passing)
+
+        # Warm lazy imports before tracing memory so the bound measures only the lookups.
+        self.assertIsNone(update.owed_live(now))
+        self.assertEqual(record.runs_entries(".a.", ".b"), [runs / ".a..b"])
+        self.assertEqual({p.name for p in record.runs_entries(".heavy-", ".lock")},
+                         {".heavy-0.lock", ".heavy-7.lock", ".heavy-8.lock", ".heavy-12.lock",
+                          ".heavy-.lock", ".heavy-[99].lock"})
+
+        bound = unrelated_bytes / 4
+        with gate.landing_wait(True, 100.0, "live-waiter", "acme.lock", False):
+            tracemalloc.start()
+            try:
+                for label, call, check in (
+                        ("heavy", gate._heavy_max_existing, lambda got: self.assertEqual(got, 12)),
+                        ("waiters", gate._landing_waiters,
+                         lambda got: self.assertEqual(
+                             got, [("acme.lock", False, 100.0, "live-waiter", True)])),
+                        ("health", lambda: watch.gates_health([]),
+                         lambda got: self.assertIn("suite turns holding now", got)),
+                        ("behind", behind.lines,
+                         lambda got: self.assertEqual(got, {".merge-acme.lock"})),
+                        ("stalls", lambda: list(stuck.stalls(now)),
+                         lambda got: self.assertEqual(
+                             got, [(".merge-a.lock:" + str(now - 60), None, None),
+                                   (".merge-b.lock:" + str(now - 60), None, None)]))):
+                    tracemalloc.reset_peak()
+                    result = call()
+                    _, peak = tracemalloc.get_traced_memory()
+                    with self.subTest(lookup=label):
+                        check(result)
+                        self.assertLess(peak, bound)
+            finally:
+                tracemalloc.stop()
+
+            self.assertFalse(dead.exists())
+            with descriptors(1):
+                self.assertEqual(gate._landing_waiters(),
+                                 [("acme.lock", False, 100.0, "live-waiter", True)])
+                self.assertIn("suite turns holding now", watch.gates_health([]))
+                self.assertEqual(gate._heavy_max_existing(), 12)
+
+            higher = gate.gate_lock(None, 27)
+            higher.touch()
+            self.assertEqual(gate._heavy_max_existing(), 27)
+            higher.unlink()
+            self.assertEqual(gate._heavy_max_existing(), 12)
+
+        self.assertEqual(gate._landing_waiters(), [])
+        self.assertNotIn("suite turns holding now", watch.gates_health([]))
+        behind_file.unlink()
+        self.assertEqual(behind.lines(), set())
+
+        closed = []
+
+        class FailingScan:
+            def __enter__(self):
+                return self
+
+            def __iter__(self):
+                raise OSError(errno.EIO, "scan failed")
+
+            def __exit__(self, *exc):
+                closed.append(True)
+
+        with patch.object(record.os, "scandir", return_value=FailingScan()):
+            self.assertEqual(record.runs_entries(".heavy-", ".lock"), [])
+        self.assertEqual(closed, [True])
+
+        other = self.root / "other-runs"
+        with patch.object(config, "RUNS", other):
+            self.assertEqual((gate._heavy_max_existing(), gate._landing_waiters(), behind.lines()),
+                             (-1, [], set()))
+            other.mkdir()
+            gate.gate_lock(None, 4).touch()
+            self.assertEqual(gate._heavy_max_existing(), 4)
 
 
 if __name__ == "__main__":

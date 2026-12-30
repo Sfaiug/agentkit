@@ -12229,7 +12229,7 @@ def gates_health(runs):
         if gate.gate_turn_note(state):
             holding.add("suite turns")
     # A line's checker marks no run record. Its locked wait file lives only while it waits.
-    for path in config.RUNS.glob(".landing-wait-*"):
+    for path in run_record.runs_entries(".landing-wait-"):
         try:
             with path.open() as file:
                 fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)

@@ -310,6 +310,23 @@ def run_dirs(strict=False, *, paths=True):
     return [Path(name) for name in names] if paths else names
 
 
+def runs_entries(prefix, suffix=""):
+    """Entries in `config.RUNS` starting with `prefix` and ending with `suffix`, as Paths.
+
+    Filters `os.scandir` entries as they arrive so memory scales with the matches rather than
+    every run directory, and closes the scan before returning so callers never hold the directory
+    descriptor while opening a matched file.
+    """
+    minimum = len(prefix) + len(suffix)
+    try:
+        with os.scandir(config.RUNS) as entries:
+            return [Path(entry.path) for entry in entries
+                    if (name := entry.name).startswith(prefix)
+                    and (not suffix or (len(name) >= minimum and name.endswith(suffix)))]
+    except OSError:
+        return []
+
+
 def named_runs(exclude=None):
     """Each run path with its current compact fields if held. Missing or changed ones need a read."""
     _prime_named()

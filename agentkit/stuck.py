@@ -65,7 +65,7 @@ def stalls(now):
     """(key, what, line) for each landing pass and slot wait running at `now`, the line None
     while it is not stuck: its key names it while it runs (`scan`)."""
     from . import gate, orch
-    for kept_at in sorted(config.RUNS.glob(".merge-*.passes")):
+    for kept_at in sorted(record.runs_entries(".merge-", ".passes")):
         turn = kept_at.with_suffix(".lock")     # the line's own name (`deliver.merge_lock_path`)
         kept = land.passes(turn)
         took, started = kept.get("took") or [], kept.get("started")
