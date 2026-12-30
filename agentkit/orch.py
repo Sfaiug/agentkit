@@ -1657,9 +1657,14 @@ def seated(socket, sessions, finding=None):
     unmarked = {name: sid for name, (sid, mark) in sessions.items() if mark != "1"}
     records = config.session_records() if unmarked else {}
     strangers = {name: sid for name, sid in unmarked.items() if name not in records}
+    seats = set(sessions) - set(strangers)
+    if strangers and finding is not None and named(finding, strangers) is None:
+        # Only a kept process reading might need these sessions' untagged panes.
+        with _PROCESSES_LOCK:
+            if _PROCESSES.get("table") is None:
+                return seats
     owned = tagged(socket, set(strangers.values()))
     untagged = {name for name, sid in strangers.items() if sid not in owned}
-    seats = set(sessions) - set(strangers)
     if not untagged:
         return seats
     if finding is None or named(finding, untagged) is not None:
