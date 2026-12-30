@@ -294,7 +294,9 @@ admitted() {
   [ "$memory" -le "$room" ] || exit 252
   if [ -n "${notice:-}" ]; then
     # A closed notice pipe is optional: isolate SIGPIPE and errors so dispatch and status stay untouched.
-    ( trap '' PIPE; printf '%s\n' "$notice" ) 2>/dev/null || :
+    # NUL introduces the per-command token on this opt-in stdout channel (piece_activity.py):
+    # startup banners are NUL-free text and binary diagnostics or command output go to stderr.
+    ( trap '' PIPE; printf '\0%s\n' "$notice" ) 2>/dev/null || :
     exec >/dev/null
     "$@" >&2 &
   else

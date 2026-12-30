@@ -2,10 +2,20 @@
 
 Hidden here: the opt-in `run` argv that asks tools/helper/mac.sh to write a one-use notice
 token once on stdout right before starting the container and merge all test output onto stderr,
-the prefix separating that opt-in from an ordinary `run`'s unused image argument, and the
-argument-length budget covering both forms (`arg_bytes`). Both forms reuse the single remote
-script snapshot already built for the piece so a later script update cannot grow an already
-budgeted command past MAX_ARG_STRLEN.
+the prefix separating that opt-in from an ordinary `run`'s unused image argument, the wire
+format of that notice, and the argument-length budget covering both forms (`arg_bytes`). Both
+forms reuse the single remote script snapshot already built for the piece so a later script
+update cannot grow an already budgeted command past MAX_ARG_STRLEN.
+
+Wire contract on the dedicated opt-in stdout channel:
+- Reserved NUL introduces the per-command lowercase hex token and trailing newline:
+  `b"\\0" + hex_token + b"\\n"`. A bare NUL is not a valid notice; keeping the per-command
+  token after NUL prevents a failed wrapper printing one byte from falsely admitting a piece.
+- Startup banners on this private opt-in stream are NUL-free text, binary diagnostics belong
+  on stderr, and all command bytes already go to stderr. Any prefix that can appear in text
+  (even STX in a Readline colour reset) can stall waiting to tell a banner from admission,
+  whereas NUL stays distinct even through a split ssh write.
+- Argv carries only ASCII `admit=<hex>`, never a NUL byte; tools/helper/mac.sh emits the NUL.
 """
 
 import os
@@ -13,6 +23,7 @@ import secrets
 import shlex
 
 _PREFIX = "admit="
+_NOTICE_PREFIX = b"\0"
 _TOKEN_BYTES = 8    # 16 hex chars: 64-bit one-use token, keeping observed argv <= ordinary argv
 _BUDGET_SLOT = f"{_PREFIX}{'0' * (2 * _TOKEN_BYTES)}"
 
@@ -55,7 +66,7 @@ class Command(list):
     def observed(self):
         """Return `(argv, signal)` for merged-log callers that watch stdout for admission."""
         token = secrets.token_hex(_TOKEN_BYTES)
-        return self._with_slot(f"{_PREFIX}{token}"), f"{token}\n".encode("ascii")
+        return self._with_slot(f"{_PREFIX}{token}"), _NOTICE_PREFIX + f"{token}\n".encode("ascii")
 
 
 def piece(remote, image, tail):

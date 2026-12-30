@@ -711,7 +711,7 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
                 (state / "live").unlink()
                 out, err = p.communicate(timeout=20)
         self.assertEqual((p.returncode, notice, out, err),
-                         (0, f"{token}\n".encode(), b"", b"test\x00output\xff\nerr\n"))
+                         (0, b"\0" + f"{token}\n".encode(), b"", b"test\x00output\xff\nerr\n"))
 
         # Refusals emit nothing on stdout: FULL, BATTERY, and missing suite (BROKEN).
         (state / "asked").unlink(missing_ok=True)
@@ -757,11 +757,15 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
                     self.assertEqual((p.wait(timeout=20), err), (code, b"test\x00output\xff\nerr\n"))
         (state / "exit_code").unlink()
 
-        # Ordinary `run` stays untouched even with protocol-like args or inherited `notice` env.
-        regular = subprocess.run(cmd("a", IMAGE, 820, f"admit={token}"), capture_output=True,
-                                 timeout=20, env={**env, "notice": token})
-        self.assertEqual((regular.returncode, regular.stdout, regular.stderr),
-                         (0, b"test\x00output\xff\n", b"err\n"))
+        # Ordinary `run` stays untouched even with protocol-like args, empty/invalid `admit=`
+        # slots, or inherited `notice` env.
+        for slot in (IMAGE, "admit=", "admit=NOTHEX"):
+            with self.subTest(slot=slot):
+                regular = subprocess.run(cmd("a", slot, 820, f"admit={token}"),
+                                         capture_output=True, timeout=20,
+                                         env={**env, "notice": token})
+                self.assertEqual((regular.returncode, regular.stdout, regular.stderr),
+                                 (0, b"test\x00output\xff\n", b"err\n"))
 
 
 if __name__ == "__main__":
