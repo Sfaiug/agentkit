@@ -9,8 +9,8 @@ the tick (`ak watch`) and a look a seat's wrapper starts (`agentkit/looker.py`) 
 nothing else, while a question card under a conversation quoting a title before the unframed
 `Waiting on answers…` row, or a card with a wrapped row, gets no key.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, a Grok
-Build seat of tests/fixtures/akseat.py running HARNESS in an 80-column pane on fake adapters of
-fakeadapter.py.
+Build seat of tests/fixtures/akseat.py running HARNESS initially at 80 columns on fake adapters
+of fakeadapter.py.
 """
 
 import json
@@ -153,6 +153,22 @@ class GrokBuildsLimitCardIsPutAway(unittest.TestCase):
                 self.tick()
                 self.assertEqual(seat.typed(), "X")
                 self.assertNotEqual(self.word(), "needs you")
+
+    def test_expand_thinking_must_complete_the_same_hint_on_a_limit_card(self):
+        hint = "  │  Ctrl+e:expand thinking"
+        cases = (
+            ("free", FREE, hint, "X"),
+            ("question", QUESTION_UNDER_QUOTED_TITLE, hint, ""),
+            ("partial", FREE, hint[:-1], ""),
+            ("wrapped", FREE, "\n" + hint.lstrip(), ""),
+            ("extended", FREE, hint + " tomorrow", ""),
+        )
+        for name, screen, suffix, key in cases:
+            with self.subTest(case=name):
+                seat = self.seat(FREE)
+                seat.show(screen.rstrip("\n") + suffix + "\n")
+                self.tick()
+                self.assertEqual(seat.typed(), key)
 
     def test_a_question_card_under_a_quoted_limit_title_gets_no_key_and_reads_needs_you(self):
         seat = self.seat(QUESTION_UNDER_QUOTED_TITLE)

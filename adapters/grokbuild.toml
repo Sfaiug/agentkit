@@ -190,7 +190,7 @@ scrolled = '\s+[▀-█]$'
 id = "asking.limit"
 state = "asking"
 lines = 15
-rows = '''^  ┃  (?:You hit your (?:free usage|weekly) limit\.|You've hit (?:the credit limit for your plan|your spending cap)\.)\n(?:  ┃.*\n)*  Tab:next answer  │  Esc:scrollback  │  Shift\+x:dismiss\Z'''
+rows = '''^  ┃  (?:You hit your (?:free usage|weekly) limit\.|You've hit (?:the credit limit for your plan|your spending cap)\.)\n(?:  ┃.*\n)*  Tab:next answer  │  Esc:scrollback  │  Shift\+x:dismiss(?:  │  Ctrl\+e:expand thinking)?\Z'''
 answer = "X"
 
 # Its trust dialog: the question with the pair of controls.  Words from the executable's
