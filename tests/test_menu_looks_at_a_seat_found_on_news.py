@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, orch, watch
+from agentkit import config, menu, notify, orch, watch
 
 SEAT = "fix-api"
 
@@ -204,6 +204,216 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
                 ended.set()
                 live.close()
                 live.watcher.join(30)
+
+    def said(self, name):
+        row = watch.seat_read(name)
+        return row.get("word"), row.get("reason")
+
+    def next_look(self, live, previous):
+        previous.join(30)
+        self.assertIsNot(live.looker, previous)
+        live.looker.join(30)
+
+    def test_record_opens_after_the_pass(self):
+        """A record-only seat already announced closed gets a focused look when it opens under
+        the same name, without rechecking unrelated seats or starting passes on closing alone."""
+        found = [self.seat(SEAT, restart="starts fresh", closed=None),
+                 self.seat("acme-exited", exited=True), self.seat("acme-live")]
+        looked, real_state = [], menu.seat_row_state
+
+        def spy(cfg, session, look=True, **facts):
+            if look:
+                looked.append((session["name"], facts.get("number")))
+            return real_state(cfg, session, look=look, **facts)
+
+        live = self.menu(found, seat_row_state=spy)
+        live.read(look=True)
+        live.looker.join(30)
+        self.assertEqual(watch.seat_read(SEAT)["word"], "idle")
+        self.assertIn("press 1 to reopen", watch.seat_read(SEAT)["reason"])
+        watch.seat_write("acme-exited", word="needs you", reason="untouched exited")
+        looked.clear()
+
+        found[0] = self.seat(SEAT)
+        notify.record(SEAT, "needs", "Ship this fix?")
+        first_looker = live.looker
+        live.read()
+        self.assertIsNot(live.looker, first_looker)
+        live.looker.join(30)
+        self.assertEqual((looked, self.said(SEAT), self.said("acme-exited")[1]),
+                         ([(SEAT, 1)], ("needs you", "Ship this fix?"), "untouched exited"))
+
+        # Next ordinary news read draws the published live state and starts no extra pass.
+        looked.clear()
+        second_looker = live.looker
+        live.read()
+        self.assertEqual((live.looker is second_looker, looked), (True, []))
+        row = {r["name"]: r for r in live.last[1][1]}[SEAT]
+        self.assertEqual((row["number"], row["word"], live.last[1][2]), ("1", "needs you", 1))
+
+        # Repeated unchanged reads and closing alone start no pass; reopening that seat focuses it.
+        live.read()
+        found[2] = self.seat("acme-live", exited=True)
+        live.read()
+        self.assertEqual((live.looker is second_looker, looked), (True, []))
+        found[2] = self.seat("acme-live")
+        notify.record("acme-live", "needs", "Ready now?")
+        live.read()
+        self.assertIsNot(live.looker, second_looker)
+        live.looker.join(30)
+        self.assertEqual((looked, self.said("acme-live")),
+                         ([("acme-live", 3)], ("needs you", "Ready now?")))
+
+    def test_opening_during_pass_and_explicit_refresh_keep_one_pass_in_flight(self):
+        """An opening learned during a pass still gets a focused look (even if the owner leaves
+        for the seat immediately), and an explicit look arriving during a focused pass still runs
+        after it, with at most one pass in flight."""
+        found = [self.seat("acme-exited", exited=True),
+                 self.seat(SEAT, restart="starts fresh", closed=None)]
+        passes, active, peak, lock = [], 0, 0, threading.Lock()
+        in_pass1, gate1, after_focus, gate2 = (threading.Event() for _ in range(4))
+        hold = {"pass1": False, "focus": False}
+        real_groups, real_state = menu.v5o_groups, menu.seat_row_state
+
+        def spy_state(cfg, session, look=True, **facts):
+            if look:
+                passes[-1].append((session["name"], facts.get("number")))
+                if hold["pass1"] and session["name"] == "acme-exited":
+                    in_pass1.set()
+                    gate1.wait(30)
+            return real_state(cfg, session, look=look, **facts)
+
+        def spy_groups(*args, look=True, **kw):
+            nonlocal active, peak
+            if not look:
+                return real_groups(*args, look=False, **kw)
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                passes.append([])
+            try:
+                result = real_groups(*args, look=True, **kw)
+                if hold["focus"]:
+                    after_focus.set()
+                    gate2.wait(30)
+                return result
+            finally:
+                with lock:
+                    active -= 1
+
+        self.addCleanup(gate1.set)
+        self.addCleanup(gate2.set)
+        live = self.menu(found, v5o_groups=spy_groups, seat_row_state=spy_state)
+        live.read(look=True)
+        live.looker.join(30)
+        passes.clear()
+
+        # Part 1: SEAT opens during an in-flight pass and the owner enters it immediately.
+        hold["pass1"] = True
+        live.read(look=True)
+        self.assertTrue(in_pass1.wait(30))
+        found[1] = self.seat(SEAT)
+        notify.record(SEAT, "needs", "Open while busy?")
+        for _ in range(2):
+            live.read()                 # repeated news read during pass must not drop opening
+        live.away()                     # owner enters seat before pass 1 finishes
+        first, hold["pass1"] = live.looker, False
+        gate1.set()
+        self.next_look(live, first)
+        self.assertEqual((passes[-1], self.said(SEAT)), ([(SEAT, 2)], ("needs you", "Open while busy?")))
+
+        # Part 2: Explicit refresh lands while a focused opening pass is finishing after its look.
+        live.watching.set()
+        passes.clear()
+        found[1] = self.seat(SEAT, resumable=True)
+        live.read()                     # closing alone starts no pass
+        self.assertEqual(passes, [])
+        config.notify_path(SEAT).unlink(missing_ok=True)
+        found[1], hold["focus"] = self.seat(SEAT), True
+        live.read()
+        self.assertTrue(after_focus.wait(30))
+        notify.record(SEAT, "needs", "Asked after first live look?")
+        live.read(look=True)            # explicit refresh during finishing focused pass
+        focused, hold["focus"] = live.looker, False
+        gate2.set()
+        self.next_look(live, focused)
+        self.assertEqual(passes, [[(SEAT, 2)], [("acme-exited", 1), (SEAT, 2)]])
+        self.assertEqual((self.said(SEAT), peak), (("needs you", "Asked after first live look?"), 1))
+
+    def test_full_pass_coalesces_refresh_and_focused_pass_isolates_errors(self):
+        """An explicit look during an ordinary full pass stays coalesced; focused passes isolate
+        per-seat errors; and an ordinary full pass that aborts on error leaves unvisited openings
+        eligible for a focused pass without continuing the full pass past the failure."""
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        seen, real_state, fail_first = [], menu.seat_row_state, [False]
+
+        def spy(cfg, session, look=True, **kw):
+            if look:
+                seen.append((session["name"], kw.get("number")))
+                if session["name"] == "acme-slow":
+                    started.set()
+                    release.wait(30)
+                if fail_first[0] and session["name"] == "acme-api":
+                    if fail_first[0] == "hold":
+                        release.wait(30)
+                    raise OSError("locked")
+            return real_state(cfg, session, look=look, **kw)
+
+        # Ordinary full pass coalesces a concurrent explicit refresh and does not replay stale rows.
+        found = [self.seat("acme-exited", exited=True), self.seat("acme-slow")]
+        live = self.menu(found, seat_row_state=spy)
+        live.read(look=True)
+        first = live.looker
+        self.assertTrue(started.wait(30))
+        live.read(look=True)
+        live.away()
+        watch.seat_write("acme-exited", word="working", reason="")
+        release.set()
+        first.join(30)
+        self.assertEqual((live.looker is first, seen, self.said("acme-exited")[0]),
+                         (True, [("acme-exited", 1), ("acme-slow", 2)], "working"))
+
+        # Two seats open together; an OSError on the first still lets the second publish.
+        seen.clear()
+        started.clear()
+        release.clear()
+        live.watching.set()
+        found[:] = [self.seat(n, restart="starts fresh", closed=None)
+                    for n in ("acme-api", "acme-docs")] + [self.seat("acme-slow")]
+        live.read(look=True)
+        first = live.looker
+        self.assertTrue(started.wait(30))
+        fail_first[0] = True
+        found[:2] = [self.seat("acme-api"), self.seat("acme-docs")]
+        notify.record("acme-docs", "needs", "Publish docs?")
+        live.read()
+        live.away()
+        release.set()
+        self.next_look(live, first)
+        self.assertEqual((seen[-2:], self.said("acme-docs")),
+                         ([("acme-api", 1), ("acme-docs", 2)], ("needs you", "Publish docs?")))
+
+        # Full pass stops at failing seat, but still runs a focused pass for an unvisited opening.
+        seen.clear()
+        live.watching.set()
+        live.read(look=True)
+        live.looker.join(30)
+        self.assertEqual(seen, [("acme-api", 1)])
+        found[1] = self.seat("acme-docs", restart="starts fresh", closed=None)
+        live.read()
+        found[1] = self.seat("acme-docs")
+        notify.record("acme-docs", "needs", "After aborted full pass?")
+        seen.clear()
+        release.clear()
+        fail_first[0] = "hold"
+        live.read(look=True)
+        first = live.looker
+        release.set()
+        self.next_look(live, first)
+        self.assertEqual((seen, self.said("acme-docs")),
+                         ([("acme-api", 1), ("acme-docs", 2)],
+                          ("needs you", "After aborted full pass?")))
 
 
 if __name__ == "__main__":

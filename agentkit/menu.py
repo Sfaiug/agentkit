@@ -399,6 +399,9 @@ class Live:
         self.looker = None               # the thread of the last pass looking at every seat
         self.passing = threading.Lock()  # held while a pass is going
         self.met = set()                 # the listed seats a pass of this menu's has looked at
+        self._met_closed = set()         # seats in `met` last met or seen closed
+        self._focused = False            # whether the pass holding `passing` is a focused pass
+        self._look_owed = False          # explicit `look=True` arrived during a focused pass
         self.asked, self.looking = threading.Event(), False   # a read asked for, and a look
         self.last = None                 # where each read leaves the seats and their groups
         self.fresh_at = 0.0              # on time.monotonic: no warm read begun by then is
@@ -465,8 +468,9 @@ class Live:
             pass    # an adapter that cannot answer leaves the cache as it was; the row says why
         self._wake()
 
-    def look(self, found, records):
-        """Look at every seat again, off the read, and wait for none of it.
+    def look(self, found, records, only=None, carry=()):
+        """Look at every seat again (or `only`, for seats that just opened), off the read, and
+        wait for none of it.
 
         The looks are `v5o_groups`' own -- each seat captured, decided, and written to its record
         and its bar -- in a thread of their own, so a seat whose capture hangs holds up no read
@@ -477,27 +481,38 @@ class Live:
         started is the answer.
         """
         if not self.done.is_set() and self.passing.acquire(blocking=False):
-            self.looker = threading.Thread(target=self._look, args=(found, records, self.stamped),
+            self._focused = only is not None
+            self.looker = threading.Thread(target=self._look,
+                                           args=(found, records, self.stamped, only, carry),
                                            daemon=True)
             self.looker.start()
             return True
         return False
 
-    def _look(self, found, records, stamped=None):
+    def _look(self, found, records, stamped=None, only=None, carry=()):
+        unvisited = set(carry) if only is None else set()
         try:
             with look.one_look():      # a pass of its own, off the read's thread (`rows`)
                 held = _RUN_RECORDS    # the read's, as `records` are: a look reads no runs itself
                 if held is not None and held.root[:3] == (config.RUNS, config.STATE, os.getpid()):
                     held.reader.lend()
-                v5o_groups(self.cfg, found, records, looked=self._looked, stamped=stamped)
+                if only is None and not unvisited:
+                    v5o_groups(self.cfg, found, records, looked=self._looked, stamped=stamped)
+                else:
+                    v5o_groups(self.cfg, found, records, looked=self._looked, stamped=stamped,
+                               only=only, unvisited=unvisited)
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             pass    # a seat that cannot be looked at keeps what its record says
+        else:
+            unvisited.clear()          # completed pass covered every carried opening
         finally:
-            # Over before the next is decided, not when its thread ends: a seat listed while this
-            # one was going gets its own pass here, on what the read listing it read (`away`).
-            self.passing.release()
-        with self.reading:
-            self.meet()
+            # Restore unvisited openings and release `passing` under `reading` so no concurrent
+            # refresh can take over `passing` before they are restored (`away`).
+            with self.reading:
+                if unvisited:
+                    self._met_closed |= unvisited & self.met
+                self.passing.release()
+                self.meet()
         self.ask()
 
     def say(self, message):
@@ -567,13 +582,34 @@ class Live:
         threading.Thread(target=run, daemon=True).start()
 
     def meet(self, look=False):
-        """Start a pass over what the last read read with `look`, or for a seat it listed that no
-        pass has looked at."""
+        """Start a pass over what the last read read with `look`, for a seat it listed that no
+        pass has looked at, or a focused pass for formerly closed seats that are now live."""
         found, records = self.read_from
         listed = {seat["name"] for seat in found}
+        closed = {seat["name"] for seat in found if _seat_closed(seat)}
         self.met &= listed            # one that went and came back is new
-        if (look or listed - self.met) and self.look(found, records):
+        self._met_closed = (self._met_closed & listed) | (closed & self.met)
+        full = look or self._look_owed or bool(listed - self.met)
+        opened = frozenset(self._met_closed - closed)
+        if not full and not opened:
+            return
+        if full:
+            started = (self.look(found, records, carry=opened) if opened
+                       else self.look(found, records))
+        else:
+            started = self.look(found, records, only=opened)
+        if not started:
+            # Only a focused pass should avoid consuming an explicit refresh; an ordinary full pass
+            # keeps coalescing concurrent explicit refreshes as before.
+            if look and self._focused:
+                self._look_owed = True
+            return
+        if full:
             self.met = listed
+            self._met_closed = closed
+            self._look_owed = False
+        else:
+            self._met_closed -= opened
 
     def ask(self, look=False):
         """Have everything read again, and with `look` every seat looked at, off the draw."""
@@ -2294,9 +2330,14 @@ def _silent(runs, now):
 FOLDS = Folds()
 
 
+def _seat_closed(session):
+    """Whether `session` is not a live tmux seat (owner-stopped, exited, or record-only)."""
+    return bool(session.get("closed")) or any(session.get(key) for key in orch.CLOSED)
+
+
 @look.one_look()
 def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=None,
-               looked=None, stamped=None):
+               looked=None, stamped=None, only=None, unvisited=None):
     """The projects and their seats, in the order their numbers go (`orch.numbered`).
 
     A project is a checkout under ~/code, or agentkit's own at ~/agentkit -- one of
@@ -2337,6 +2378,10 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
             if session.get("closed"):
                 continue
             name = session["name"]
+            if only is not None and name not in only:
+                continue
+            if unvisited is not None:
+                unvisited.discard(name)
             gone = any(session.get(key) for key in orch.CLOSED) and not session.get("exited")
             stamp = stamped.get(name) if gone and stamped else None
             prev = looked.get(name) if gone else None
@@ -2344,13 +2389,26 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
                     and clock - prev[1] < open_runs.CEILING):
                 next_looked[name] = prev
                 continue
-            seat_row_state(cfg, session, look=True, records=records,
-                           mine=mine.get(name, []), now=at, number=number,
-                           index=index, silent=silent_map)
+            try:
+                seat_row_state(cfg, session, look=True, records=records,
+                               mine=mine.get(name, []), now=at, number=number,
+                               index=index, silent=silent_map)
+            except (config.Error, OSError, ValueError, TypeError, KeyError):
+                if only is None:
+                    raise
+                continue    # one failed opening must not skip remaining openings in the pass
             if stamp is not None:
                 next_looked[name] = stamp, clock
-        looked.clear()
-        looked.update(next_looked)
+        if only is None:
+            looked.clear()
+            looked.update(next_looked)
+        else:
+            # Focused pass: drop opened seats from the gone-seat cache without evicting others.
+            for name in only:
+                if name in next_looked:
+                    looked[name] = next_looked[name]
+                else:
+                    looked.pop(name, None)
         return [], [], 0, silent_map
     jobs_cache = {}
     infos = []
