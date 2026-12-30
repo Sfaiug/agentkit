@@ -95,6 +95,31 @@ class DeliveryBoxCpu(Sandbox):
         self.assertAlmostEqual(row["box_cpu_seconds"], row["cpu_seconds"], places=4)
         self.assertGreaterEqual(demand, row["box_cpu_seconds"])
 
+    def test_green_cpu_includes_orphans_for_single_and_split_commands(self):
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        (self.root / "job.py").write_text(ORPHAN)
+        single = "exec python3 -B job.py"
+        split = single + " # AK_SHARD"
+        took = {}
+        with patch.object(gate, "derived_heavy_limit", return_value=2), \
+                patch.object(worker, "kill_marked"):
+            ok, text = gate.run_done_when(
+                [split, single], self.root, self.root / "gate.log", None, heavy=True,
+                checked=(self.run_dir, None, "tip", HEAD), took=took)
+        self.assertTrue(ok, text)
+        gate.checked_green(self.root, took)
+        rows = self.read_checks()
+        for command, count in ((single, 1), (split, 2)):
+            checks = [row for row in rows if row["command"].endswith(command)]
+            self.assertEqual(len(checks), count)
+            for row in checks:
+                self.assertGreater(row["cpu_seconds"], 0)
+                self.assertGreater(row["box_cpu_seconds"], row["cpu_seconds"])
+            total = sum(row["box_cpu_seconds"] for row in checks)
+            self.assertAlmostEqual(took[command][1], total)
+            self.assertAlmostEqual(gate.green_cpus(command, self.root) *
+                                   gate.green_seconds(command, self.root), total)
+
     def test_old_schema_upgrade_leaves_previous_rows_null(self):
         history.path().unlink(missing_ok=True)
         with closing(sqlite3.connect(history.path())) as db, db:

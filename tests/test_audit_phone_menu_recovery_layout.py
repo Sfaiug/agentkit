@@ -947,7 +947,9 @@ class Phone(Sandbox):
         config.save_session(self.cfg, "dead-seat", "astra", ["opus"],
                             {"cwd": str(self.home), "created": time.time()})
         dead_old = next(s for s in orch.listing(reconcile=False) if s["name"] == "dead-seat")
-        orch.start("dead-seat", self.home, ["sh", "-c", "exit 0"])
+        # This pane must stay dead. Its reopen job can outlive the server and write during cleanup.
+        with patch.object(orch, "hook_options", return_value={**orch.hook_options(), "pane-died": ""}):
+            orch.start("dead-seat", self.home, ["sh", "-c", "exit 0"])
         deadline = time.monotonic() + HANG
         while run_tmux(self.env, "display-message", "-p", "-t", "=dead-seat:",
                        "#{pane_dead}").stdout.strip() != "1":
