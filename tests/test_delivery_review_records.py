@@ -81,18 +81,18 @@ class DeliveryReviewRecords(Sandbox):
         self.assertIsNone(parsed.kept(retry, record._state))
 
     def test_a_saved_stop_needs_no_search_for_more_review_rounds(self):
-        state = dict(run_id="retry", state="fail", change="first", worktree=str(self.repo),
-                     rounds=2, policy={"review_rounds": 4})
         stop, again = {"rescope": "split this task"}, {"rescope": None}
+        # An older run continued past a stop that cut its allocation to one round.
+        state = dict(run_id="retry", state="fail", change="first", worktree=str(self.repo),
+                     rounds=1, round_summaries=[stop, again], policy={"review_rounds": 4})
         with patch.object(record, "matching", side_effect=AssertionError):
             for limit in (0, 1, 2, "0x2"):
                 with self.subTest(limit=limit):
-                    spent = dict(state, policy={"review_rounds": limit}, round_summaries=[again, again])
+                    spent = dict(state, policy={"review_rounds": limit})
                     self.assertEqual(transitions.continue_line(spent), "")
-            self.assertEqual(transitions.continue_line(dict(state, round_summaries=[again, stop])), "")
+            self.assertEqual(transitions.continue_line(dict(state, round_summaries=[stop])), "")
 
-        # A later round can supersede a stop. A sibling may have spent the balance since.
-        state["round_summaries"] = [stop, again]
+        # A sibling may have spent the balance since.
         self.receipt("first", 1)
         self.assertEqual(transitions.continue_line(state), "continue: ak run resume retry --rounds 3")
         self.receipt("first", 2)

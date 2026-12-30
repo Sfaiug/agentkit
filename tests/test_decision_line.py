@@ -60,12 +60,15 @@ class DecisionLine(Sandbox):
                      worktree=str(self.root), branch="ak/retry")
         rescope = dict(state, review_records=[CLAIM, {"kind": "done"}],
                        round_summaries=[dict(round=1, rescope="split this task")])
+        unallocated = dict(rescope, policy={"review_rounds": 3})
+        del unallocated["rounds"]
         partial = dict(rescope, policy={"review_rounds": "unreadable"}, review_records=[])
         spent = dict(state, policy={"review_rounds": 1}, review_records=[{"kind": "done"}],
                      round_summaries=[dict(round=1, rescope=None, done_when=False)],
                      review=dict(overridden="the reviewer said PASS while done-when is failing"))
         with patch.object(record, "run_paths", side_effect=AssertionError):
             for run_state, step in ((rescope, "split the task"), (partial, "split the task"),
+                                    (unallocated, "split the task"),
                                     (spent, "split or redesign the task")):
                 with self.subTest(policy=run_state.get("policy")):
                     report = handback.decision_line(run_state, config.RUNS / "retry", save=False, report=True)
