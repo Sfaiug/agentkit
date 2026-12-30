@@ -591,6 +591,11 @@ def remove(path, directory=False, ignore_errors=False):
         path.unlink()
 
 
+# IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_OPEN. A writer can wait until after
+# collection to write its first byte.
+_FILE_ACTIVITY = 0x2e
+
+
 def remove_tmp_file(path, expected, *, guard=None):
     """Claim the name before unlinking so a publisher can reuse it at any time."""
     libc = ctypes.CDLL(None, use_errno=True)
@@ -612,9 +617,13 @@ def remove_tmp_file(path, expected, *, guard=None):
     parent = os.open(path.parent, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
     with _closing(lambda: os.close(parent)):
         fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
-        # Rename changes ctime. Watch for writes and metadata changes across it
-        # (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE), and a move of the parent.
-        with _closing(lambda: os.close(fd)), _quiet_watches((fd, 0x0e), (parent, 0x800)) as quiet:
+        # Rename changes ctime. Watch across it, including IN_MOVE_SELF on the parent.
+        # Only watch siblings too when inotify lacks read permission on the file.
+        if expected[2] & stat.S_IRUSR:
+            watches = (fd, _FILE_ACTIVITY), (parent, 0x800)
+        else:
+            watches = ((parent, 0x800 | _FILE_ACTIVITY),)
+        with _closing(lambda: os.close(fd)), _quiet_watches(*watches) as quiet:
             if (quiet is None or os.readlink(f"/proc/self/fd/{fd}") != str(path)
                     or fingerprint(path) != expected):
                 return False
@@ -1080,9 +1089,8 @@ def _source_matches(path, expected, parent, fd):
         return False
 
 
-# inotify(7): file changes (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_OPEN |
-# IN_DELETE_SELF | IN_MOVE_SELF) plus directory entry events (MOVED_FROM/TO, CREATE, DELETE).
-_ARCHIVE_FILE_WATCH = 0xc2e
+# Also watch IN_DELETE_SELF | IN_MOVE_SELF and directory entry events (MOVED_FROM/TO, CREATE, DELETE).
+_ARCHIVE_FILE_WATCH = _FILE_ACTIVITY | 0xc00
 _ARCHIVE_DIR_WATCH = _ARCHIVE_FILE_WATCH | 0x3c0
 
 

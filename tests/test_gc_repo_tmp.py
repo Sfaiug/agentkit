@@ -818,6 +818,35 @@ class GcRepoTmp(Sandbox):
         self.assertEqual(report.read_text(), "new report")
         self.assertEqual(list(base.iterdir()), [report])
 
+    def test_late_writers_keep_their_files_and_idle_unreadable_files_go(self):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        busy = base / "report", base / "write-only"
+        idle = base / "unused", base / "locked"
+        for path, mode in zip((*busy, *idle), (0o600, 0o200, 0o200, 0)):
+            path.write_text("stale\n")
+            path.chmod(mode)
+        self.now += 3 * DAY
+        writers = {}
+        check = retention.fingerprint
+
+        def open_writer(path):
+            identity = check(path)
+            if path in busy and path not in writers:
+                writers[path] = self.stack.enter_context(path.open("a"))
+            return identity
+
+        with patch.object(retention, "fingerprint", open_writer), patch.object(gc, "pack_repositories"):
+            removed = gc.gc(lambda _: None, automatic=True)
+        self.assertEqual(set(removed), set(map(str, idle)))
+        self.assertEqual(set(base.iterdir()), set(busy))
+        for path in busy:
+            writers[path].write("new report\n")
+            writers[path].flush()
+            path.chmod(0o600)
+            self.assertEqual(path.read_text(), "stale\nnew report\n")
+
     def test_failed_unlink_never_restores_over_a_new_report(self):
         report = self.tmp / "result"
         report.write_text("stale")
