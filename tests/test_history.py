@@ -1363,6 +1363,23 @@ class HistoryTests(unittest.TestCase):
                         if mask & i:
                             self.assertFalse((out / "events.jsonl").exists())
 
+    def test_claude_new_init_leaves_turn_uncounted_until_usage_arrives(self):
+        raw = (b'{"type":"assistant","message":{"usage":{"input_tokens":11}}}\n'
+               b'{"type":"result","session_id":"old","usage":{"input_tokens":37}}\n'
+               b'{"type":"system","subtype":"init","session_id":"new"}\n')
+        later = b'{"type":"result","session_id":"new","usage":{"input_tokens":5}}\n'
+        for run_id, name, pack in (("plain", "events.jsonl", bytes),
+                                   ("archived", "events.jsonl.gz", gzip.compress)):
+            with self.subTest(run_id=run_id):
+                out = self.home / run_id
+                out.mkdir()
+                (out / "harness").write_text("claude")
+                history.start_run(run_id)
+                for data, expected in ((raw, None), (raw + later, 5)):
+                    (out / name).write_bytes(pack(data))
+                    history.add_turn_tokens(run_id, "executor", [out], harness="claude")
+                    self.assertEqual(history.get(run_id)["executor_tokens"], expected)
+
     def test_claude_archived_turn_usage_preserves_plain_rules_and_preference(self):
         zeros = {"input_tokens": 0, "output_tokens": 0}
         valid = {"session_id": "s1", "type": "result", "usage": {"input_tokens": 7, "output_tokens": 2},
@@ -1433,6 +1450,8 @@ class HistoryTests(unittest.TestCase):
                 self.assertTrue(retention.compress(events, retention.fingerprint(events)))
                 self.assertFalse(events.exists())
                 self.assertEqual(claude.turn_usage(out), expected)
+                if expected is None:
+                    self.assertIsNone(history.event_tokens(events))
         # Plain stream is strictly preferred and keeps its fast path without closed_stream.
         pref = self.home / "arch-pref"
         pref.mkdir()

@@ -3258,7 +3258,7 @@ def read_event_tokens(path, *, observe=None):
     an event per content block, each repeating that message's id and usage. Let read errors
     propagate so callers can discard everything `observe` saw before a bad gzip footer.
     """
-    from .harness import zero_is_placeholder
+    from .harness import event_entries, starts_turn, zero_is_placeholder
 
     def count(value):
         if not isinstance(value, dict):
@@ -3310,13 +3310,11 @@ def read_event_tokens(path, *, observe=None):
     final, messages = None, {}
     with closed_stream.open_text(
             path, archived=os.path.basename(os.fspath(path)) == "events.jsonl") as source:
-        for index, line in enumerate(source):
-            try:
-                event = json.loads(line)
-            except (ValueError, TypeError, RecursionError):
-                continue
-            if observe is not None and isinstance(event, dict):
+        for index, event in enumerate(event_entries(source.buffer)):
+            if observe is not None:
                 observe(event)
+            if starts_turn(event):
+                final, messages = None, {}
             for value, cumulative, message_id in usages(event):
                 if value == 0 and zero_is_placeholder(event):
                     continue

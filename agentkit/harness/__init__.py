@@ -164,6 +164,17 @@ def model_report(conversation):
     return None
 
 
+def event_entries(stream):
+    """Read event objects with the same byte framing and JSON decoding as `last_entry`."""
+    for line in stream:
+        try:
+            entry = json.loads(line.removesuffix(b"\n"))
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(entry, dict):
+            yield entry
+
+
 def last_entry(path, pick, *, skip=ValueError):
     """The last line of that JSON-lines file `pick` takes, read back from its end, or None.
 
@@ -590,6 +601,11 @@ def prompt(entry):
         if said is not None:
             return said
     return None
+
+
+def starts_turn(entry):
+    """Whether this event starts a new turn, superseding all earlier usage in the stream."""
+    return any(module.starts_turn(entry) for module in _plugins("starts_turn"))
 
 
 def zero_is_placeholder(entry):
