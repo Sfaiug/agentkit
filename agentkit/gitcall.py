@@ -230,9 +230,12 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, 
                 if integration.get() != current:
                     raise config.Error("Git checkout changed during attributes lookup")
             with moving_head(cmd[:start], args, call) if merges else nullcontext():
+                # Never let rebase.updateRefs rewrite shared branches during integration.
+                run_env = ({**call, "GIT_CONFIG_PARAMETERS": f"{call.get('GIT_CONFIG_PARAMETERS', '')} 'rebase.updateRefs=false'".lstrip()}
+                           if merges and args[0] == "rebase" and integration.get() else call)
                 proc = run_capped(cmd, timeout=timeout, cwd=None if cwd is None else str(cwd),
                                   stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
-                                  data=data, env=call, **text)
+                                  data=data, env=run_env, **text)
             break
         except subprocess.TimeoutExpired:
             if attempt or not retry:
@@ -277,7 +280,7 @@ def git(repo, *args, check=True, env=None, decode=None, data=None):
     halted = stopped(code, err)
     if (check or halted) and code != 0:
         raise (Stopped if halted else config.Error)(
-            shown(f"git {' '.join(args)} failed in {repo}: {diagnostic(err.strip(), env)}"))
+            shown(f"git {' '.join(args)} failed in {repo}: {diagnostic(err.strip(), env, prompted=halted and code is not None)}"))
     return out if decode else trimmed(args, out)
 
 
@@ -301,7 +304,7 @@ def git_out(repo, *args, timeout=None, env=None, before_retry=None):
     code, out, err = tool_run(["git", "-C", str(repo), *args], timeout=timeout, env=env, **extra)
     if stopped(code, err):
         fetching = args[:1] == ("fetch",)
-        detail = diagnostic((out + err).strip(), env, fetch=fetching)
+        detail = diagnostic((out + err).strip(), env, fetch=fetching, prompted=code is not None)
         problem = _FetchTimeout if fetching and code is None else Stopped
         raise problem(shown(f"git {' '.join(args)} stopped in {repo}: {detail}"))
     return code, trimmed(args, out if code == 0 else out + err)
@@ -311,11 +314,13 @@ def fetch_diagnostic(out, env=None):
     return diagnostic(out, env, fetch=True)
 
 
-def diagnostic(out, env=None, *, fetch=False):
+def diagnostic(out, env=None, *, fetch=False, prompted=False):
     """Git can echo inline settings in pieces. Hide the whole diagnostic only when
     reporting a failure, since ref lock and missing pull ref retries need the original."""
+    if prompted and integration.get():
+        return "check the Git settings (Git output hidden)"
     pr = hasattr(_RUN_CONTEXT, "pr_git")
-    if not (pr or fetch):
+    if not (pr or fetch or integration.get()):
         return out
     for name, value in {**tool_env(), **(env or {})}.items():
         if not value:
@@ -332,7 +337,7 @@ def diagnostic(out, env=None, *, fetch=False):
     return out
 
 
-def fetch(repo, *args, check=False, env=None):
+def fetch(repo, *args, check=False, env=None, before_retry=None):
     """`git fetch` as `git_out` answers it; `check` raises on a failure as `git` does.
 
     Every run's worktree shares one repository's refs, so two runs fetching at once race for
@@ -343,11 +348,15 @@ def fetch(repo, *args, check=False, env=None):
     not write fails the fetch at once as before.
     """
     deadline = time.monotonic() + TOOL_CAP
-    code, out = git_out(repo, "fetch", *args, env=env)
+    extra = {"before_retry": before_retry} if before_retry is not None else {}
+    code, out = git_out(repo, "fetch", *args, env=env, **extra)
     while code != 0 and time.monotonic() < deadline and ref_held(out):
+        if before_retry is not None:
+            before_retry()
+        if (remaining := deadline - time.monotonic()) <= 0:
+            break
         try:
-            code, out = git_out(repo, "fetch", *args, timeout=deadline - time.monotonic(),
-                                env=env)
+            code, out = git_out(repo, "fetch", *args, timeout=remaining, env=env, **extra)
         except _FetchTimeout:
             if time.monotonic() < deadline:
                 raise
@@ -2478,6 +2487,20 @@ def _integration_identity(wt, writing):
     return (root, own, common, dirs, dot, shared, backlink, shallow), head, settings, stop
 
 
+def check_target_objects(wt, tip):
+    """A shallow server can return success with only part of the target history."""
+    env = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    if (git(wt, "rev-parse", "--verify", f"{tip}^{{commit}}", env=env) != tip
+            or git(wt, "cat-file", "-t", f"{tip}^{{tree}}", env=env) != "tree"):
+        raise config.Error(f"cannot confirm target commit and tree at {tip}")
+    # Git treats shallow boundaries as roots. Only history already in HEAD may stop there.
+    shallow = integration.get().identity[-1]
+    roots = git(wt, "-c", "core.commitGraph=false", "rev-list",
+                "--max-parents=0" if shallow else "--quiet", tip, "--not", "HEAD", "--", env=env)
+    if shallow and set(roots.encode().split()).intersection(shallow[2].lower().split()):
+        raise config.Error(f"incomplete shallow history for {tip}")
+
+
 def check_integration(env=None, *, hold_head=None):
     """Check the checkout and any stopped operation before Git or a worker starts."""
     if not (current := integration.get()):
@@ -2546,7 +2569,7 @@ def moving_head(git=(), args=(), env=None):
 
 
 @contextmanager
-def integration_checkout(wt, *, writing=False):
+def integration_checkout(wt, *, writing=False, failed=None):
     """Require Git discovery to keep finding this registration, including in child commands."""
     wt = Path(wt).absolute()
     identity = _integration_identity(wt, writing)[0]
@@ -2555,7 +2578,11 @@ def integration_checkout(wt, *, writing=False):
         check_integration(hold_head=True)
         _refuse_enclosing(wt, identity[1], {})
         yield
-        check_integration()
+        try:
+            check_integration()
+        except config.Error as exc:
+            if isinstance(exc, Stopped) or not (failed and failed()):
+                raise
     finally:
         integration.reset(token)
 

@@ -214,7 +214,7 @@ class LandingRerunSpendsNoRound(unittest.TestCase):
         tmux.write_text("#!/bin/sh\nexit 1\n")
         tmux.chmod(0o755)
 
-        def deliver(lp, **_kw):
+        def merge(lp, **_kw):
             self.assertTrue(roundloop.current_review(lp))
             self.assertTrue(roundloop.integrated(lp.wt, tip))
             lp.state.update(merged=True, merge_failed=False, merge_note=None)
@@ -230,7 +230,7 @@ class LandingRerunSpendsNoRound(unittest.TestCase):
                 patch.object(run, "stop_run_tree"), \
                 patch.object(run.history, "Sampler"), \
                 patch.object(run.history, "sample_rss", return_value=None), \
-                patch.object(run, "merge", side_effect=deliver):
+                patch.object(run, "merge", side_effect=merge):
             if abort:
                 head = run.git(self.wt, "rev-parse", "HEAD")
                 how = roundloop.how_to_integrate(self.lp)
@@ -261,15 +261,15 @@ class LandingRerunSpendsNoRound(unittest.TestCase):
                 parked = record.read_state(self.run_dir)
                 parked["launched_session"] = "acme"
                 pending = copy.deepcopy(parked["review_pending"])
-                for fault in ("fetch", "upstream"):
-                    with self.subTest(fault=fault):
+                for reason, fault in (
+                    ("git fetch origin failed",
+                     patch.object(gitcall, "fetch", return_value=(1, "origin unavailable"))),
+                    ("origin/main does not exist on origin",
+                     patch.object(deliver, "remote_tip", return_value=(0, None, ""))),
+                ):
+                    with self.subTest(reason=reason):
                         record.save_state(self.run_dir, copy.deepcopy(parked))
-                        if fault == "upstream":
-                            run.git(self.wt, "update-ref", "-d", "refs/remotes/origin/main")
-                        reason = ("git fetch origin failed" if fault == "fetch" else
-                                  "origin/main does not exist on origin")
-                        result = (1, "origin unavailable") if fault == "fetch" else (0, "")
-                        with patch.object(gitcall, "fetch", return_value=result):
+                        with fault:
                             try:
                                 run.cmd_resume([self.run_dir.name])
                             except config.Error as exc:

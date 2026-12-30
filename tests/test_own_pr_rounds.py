@@ -674,9 +674,9 @@ class OwnPrRounds(OwnPr):
         self.assertEqual(snapshot(), before)
 
     def check_failed_landing_fetch(self, resume):
-        private = "acme-unavailable-upload-pack"
+        private = "acme-invalid-output"
         (config.ENV / "acme.env").write_text(
-            "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=remote.origin.uploadpack\n"
+            "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=fetch.output\n"
             f"GIT_CONFIG_VALUE_0={private}\n")
         if resume:
             with patch.object(gitcall, "gh", return_value=(1, "HTTP 502")):

@@ -1827,10 +1827,12 @@ def land(lp, upstream, verify, deliver):
         if not lp.wt or Path(lp.wt).absolute() != wt:
             raise config.Error(f"Git checkout changed during verification at {wt}")
 
-    with _delivery_env(), gitcall.integration_checkout(wt), landing_weight(lp), landing_mark(lp):
+    failed = False
+    with _delivery_env(), gitcall.integration_checkout(wt, failed=lambda: failed), landing_weight(lp), landing_mark(lp):
         destination = turn_path(lp, upstream)
         gitcall.check_integration(hold_head=False)
         if not verify():
+            failed = bool(lp.state.get("merge_failed"))
             return False
         check_checkout()
         gitcall.check_integration(hold_head=True)

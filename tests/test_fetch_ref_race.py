@@ -191,6 +191,25 @@ class FetchRefRace(unittest.TestCase):
                 gitcall.fetch(self.root, "origin", check=True)
         self.assertEqual(attempts, [gitcall.TOOL_CAP, 1, 1])
 
+    def test_direct_integration_rechecks_origin_before_each_kind_of_fetch_retry(self):
+        real, url = gitcall.run_capped, run.git(self.lp.wt, "remote", "get-url", "origin")
+        for failure in ("lock", "timeout"):
+            attempts = []
+            def change(cmd, timeout, **kwargs):
+                if cmd[3:4] != ["fetch"]:
+                    return real(cmd, timeout, **kwargs)
+                self.assertFalse(attempts)
+                attempts.append(cmd)
+                # Even a replacement with the same URL invalidates the first advertisement.
+                run.git(self.lp.wt, "remote", "set-url", "origin", url)
+                if failure == "timeout":
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                return subprocess.CompletedProcess(cmd, 1, "", LOCKED)
+            with self.subTest(failure=failure), patch.object(gitcall, "run_capped", change), \
+                    patch.object(gitcall, "time", Clock(lambda _: None)):
+                self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
+                self.assertEqual((len(attempts), "origin changed" in self.lp.state["merge_note"]), (1, True))
+
     def test_a_ref_lock_outlasting_the_git_limit_is_reported_not_retried_forever(self):
         # gitcall's clock moves only by its own pauses and what each fetch takes, never by host
         # load: the first fetch leaves half a second of the limit, the second is stopped at it,

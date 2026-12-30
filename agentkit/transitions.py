@@ -1706,20 +1706,20 @@ def _files_head_chain(own, common):
         path = store / rel
         try:
             linfo = os.lstat(path)
+            links = _resolve_dir(path.parent, store / "refs") if rel.startswith("refs/") else ()
+            if stat.S_ISLNK(linfo.st_mode):
+                # After pack-refs a symlink HEAD has no loose target: use the link's own identity.
+                target = os.readlink(os.fsencode(path))
+                if not target.startswith(b"refs/"):
+                    raise config.Error("unsupported symbolic ref link")
+                chain.append((ref, "link", links, gitcall._stat_id(linfo), target))
+                ref = os.fsdecode(target)
+                continue
+            entry = _read_regular_ref(path, linfo)
         except FileNotFoundError:
             if not rel.startswith("refs/"):
                 raise config.Error("missing Git HEAD")
             return ref, (*chain, (ref, "absent", _absent_ref_parent(path, store / "refs")))
-        links = _resolve_dir(path.parent, store / "refs") if rel.startswith("refs/") else ()
-        if stat.S_ISLNK(linfo.st_mode):
-            # After pack-refs a symlink HEAD has no loose target: use the link's own identity.
-            target = os.readlink(os.fsencode(path))
-            if not target.startswith(b"refs/"):
-                raise config.Error("unsupported symbolic ref link")
-            chain.append((ref, "link", links, gitcall._stat_id(linfo), target))
-            ref = os.fsdecode(target)
-            continue
-        entry = _read_regular_ref(path, linfo)
         chain.append((ref, "file", links, *entry))
         if not entry[2].startswith(b"ref:"):
             return (None if len(chain) == 1 else ref), tuple(chain)
@@ -1758,7 +1758,7 @@ def _onbranch_inputs(wt, env):
     try:
         own, common = gitcall.git_dir(wt, env=env), gitcall.common_dir(wt, env=env)
     except gitcall.Stopped:
-        raise
+        raise gitcall.Stopped(f"git rev-parse stopped in {wt}") from None
     except config.Error:
         raise config.Error(f"cannot read Git directory in {wt}") from None
     code, out, err = gitcall.tool_run(["git", "-C", str(wt), "rev-parse", "--show-ref-format"], env=env)
@@ -1882,8 +1882,11 @@ def _env_var(env, name):
 
 def _system_config(wt, base, env):
     """System config file reported by the selected `git` binary, or None when disabled."""
-    if not base.is_dir():
-        return None
+    try:
+        if not base.is_dir():
+            return None
+    except OSError:
+        raise config.Error(f"cannot read origin config in {wt}") from None
     code, out, err = gitcall.tool_run(["git", "-C", str(wt), "var", "GIT_CONFIG_SYSTEM"],
                                       env=env, decode=bytes)
     if gitcall.stopped(code, err):
@@ -2003,12 +2006,11 @@ def _origin_settings(wt, env, *, for_push):
     for source, entry in zip(entries[::2], entries[1::2]):
         if (inc := _include_path(source, base, entry, get_prefix)) is not None and inc not in files:
             files[inc] = file_id(inc, optional=True)
-    onbranch = (
-        _onbranch_inputs(wt, env)
-        if any((key := entry.partition(b"\n")[0]).startswith(b"includeif.onbranch:")
-               and key.endswith(b".path") for entry in entries[1::2])
-        else None
-    )
+    try:
+        onbranch = (_onbranch_inputs(wt, env) if any((k := e.partition(b"\n")[0]).startswith(b"includeif.onbranch:")
+                    and k.endswith(b".path") for e in entries[1::2]) else None)
+    except OSError:
+        raise config.Error(f"cannot read ref storage in {wt}") from None
     dot_id, gitdir_path, gitdir_id = _read_git_pointer(base, base / ".git", file_id, wt)
     dir_id = gitdir_id if gitdir_path is not None else dot_id
     cd_ptr = (
@@ -2059,8 +2061,15 @@ def _push_source(env, url):
                     f"GIT_CONFIG_VALUE_{n + 1}": source}
 
 
-def origin_branch_sha(wt, ref, *, for_push=False):
-    """Read origin's exact branch tip. A push lease reads the push destination and accepts absence."""
+def _packed_terminal(before, after):
+    b, a = before[4], after[4]
+    return (b is not None and a is not None and before[:4] == after[:4] and before[5] == after[5]
+            and b[:6] == a[:6] and b[2] == "files" and b[6][:-1] == a[6][:-1]
+            and b[6][-1][:2] == (b[3], "file") and a[6][-1][:2] == (a[3], "absent"))
+
+
+def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
+    """Read origin's exact branch tip, optionally fetching its objects without publishing a ref."""
     from . import deliver  # here, not at the top: deliver imports transitions
     if not isinstance(wt, (str, os.PathLike)) or not str(wt):
         raise config.Error("missing checkout")
@@ -2070,26 +2079,59 @@ def origin_branch_sha(wt, ref, *, for_push=False):
     if not deliver._head_ref(branch):
         raise config.Error(f"invalid origin ref: {ref!r}")
 
-    env = gitcall.base_env(wt)
+    env, head, repacked = gitcall.base_env(wt), f"refs/heads/{branch}", False
     origin = _origin_settings(wt, env, for_push=for_push)
     url, destination = origin[:2]
     source, read_env = ("origin", env) if url == destination else _push_source(env, destination)
 
     def same_origin():
-        if _origin_settings(wt, env, for_push=for_push) != origin:
+        nonlocal repacked
+        current = _origin_settings(wt, env, for_push=for_push)
+        if current != origin:
+            repacked = not fetch and not repacked and _packed_terminal(origin, current)
             raise config.Error("origin changed")
 
+    def advertised():
+        try:
+            rc, sha, _ = deliver.remote_tip(wt, source, head, env=read_env, before_retry=same_origin)
+        except gitcall.Stopped:
+            raise gitcall.Stopped(f"git ls-remote stopped in {wt}") from None
+        same_origin()
+        if rc == 0 and sha is None and (for_push or fetch):
+            if for_push:
+                return ""
+            raise config.Error(f"{ref} does not exist on origin; nothing to merge into")
+        if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):
+            raise config.Error(f"cannot read a commit for {ref} from origin")
+        return sha
+
     try:
-        rc, sha, _ = deliver.remote_tip(wt, source, f"refs/heads/{branch}",
-                                        env=read_env, before_retry=same_origin)
+        tip = advertised()
+    except config.Error:
+        if not repacked:
+            raise
+        origin = _origin_settings(wt, env, for_push=for_push)
+        tip = advertised()
+    if not fetch:
+        return tip
+
+    def confirm():
+        same_origin()
+        if advertised() != tip:
+            raise config.Error(f"{ref} changed during fetch")
+
+    # A tracking ref can be another worktree's alias, even if it was direct a moment ago.
+    try:
+        rc, out = gitcall.fetch(wt, "origin", "--no-write-fetch-head", "--no-tags", "--no-prune",
+                                "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", head, env=env, before_retry=confirm)
+    except gitcall._FetchTimeout:
+        raise
     except gitcall.Stopped:
-        raise gitcall.Stopped(f"git ls-remote stopped in {wt}") from None
-    same_origin()
-    if for_push and rc == 0 and sha is None:
-        return ""
-    if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):
-        raise config.Error(f"cannot read a commit for {ref} from origin")
-    return sha
+        raise gitcall.Stopped(f"git fetch stopped in {wt}") from None
+    confirm()   # Even a failed fetch may mean the branch disappeared.
+    if rc:
+        raise config.Error(f"git fetch origin failed: {gitcall.fetch_diagnostic(out, env)[-400:]}")
+    return tip
 
 
 def upstream_sha(wt, ref):
