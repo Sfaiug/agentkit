@@ -1018,6 +1018,61 @@ class SelectionEvidence(Selection):
             got = round_tests.chosen(lp)
         return got[1], strict_json(self.round_dir / f"selection-{head}.json")
 
+    def _check_compact_receipts(self, head, chosen, saved):
+        from agentkit import verification_selection
+
+        def size(receipt):
+            return len(json.dumps(receipt, ensure_ascii=False, separators=(",", ":")).encode()) + 1
+
+        path = self.round_dir / f"selection-{head}.json"
+        without = saved.copy()
+        del without["shadow_omissions"]
+        full, original = size(saved), size(without)
+        for limit, expected in ((full, saved), (full - 1, without), (original, without)):
+            path.unlink()
+            with patch.object(verification_selection, "RECEIPT", limit):
+                self.assertEqual(self._receipt(head), (chosen, expected))
+                self.assertEqual(path.stat().st_size, size(expected))
+        return original
+
+    def test_shadow_omissions_use_final_positions_and_only_scored_ranked_time(self):
+        self._commit(dict.fromkeys(("low.t", "tie.t", "high.t", "zero.t", "alert.t"), "run\n"), "tests")
+        self.base = self.head()
+        self._commit({"whole_edit.py": "changed\n"}, "edit")
+        head = self.head()
+        ranked = ["part.py::one", "part.py::two", "limit.py", "low.t", "recent.py", "linked.py",
+                  "./dot_edit.py", "tie.t", "case_edit.py", "high.t", "zero.t"]
+        # Both cases count toward the median and the exact boundary of 59.4 + 0.3 + 0.3.
+        self.times = dict.fromkeys(ranked, 1)
+        self.times.update({"whole_edit.py": 90, "part.py::one": 59.4, "part.py::two": 0.3,
+                           "limit.py": 0.3, "zero.t": 0, "alert.t": 2})
+        scores = dict(zip(ranked, (8, 8, 1, 1, 1, 1, 1, 4, 4, 7, 1)))
+        scores.update({"whole_edit.py": 1, "alert.t": 1})
+        past = [("old", "./recent.py::case", frozenset(), 2)]
+        reds = {"./linked.py#2": {"stop"}}
+        self.enterContext(patch.object(history, "round_audit", return_value=(reds, past)))
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=ranked))
+        self.enterContext(patch.object(round_tests.alike_tests, "scores", return_value=scores))
+        chosen, saved = self._receipt(head)
+        self.assertEqual((list(chosen), chosen.fill), (["whole_edit.py", *ranked, "alert.t"], {"alert.t"}))
+        self.assertEqual(saved["shadow_omissions"], [4])
+        path = self.round_dir / f"selection-{head}.json"
+        original = path.read_bytes()
+        with patch.object(round_tests, "median_high", side_effect=record.StopRequested("stop")):
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            self.assertEqual(path.read_bytes(), original)
+            path.unlink()
+            self.assertRaises(record.StopRequested, self._receipt, head)
+        with patch.object(round_tests, "median_high", side_effect=RuntimeError):
+            got, without = self._receipt(head)
+            self.assertEqual((got, got.fill), (chosen, chosen.fill))
+            self.assertEqual(without, {k: v for k, v in saved.items() if k != "shadow_omissions"})
+        scores.update(dict.fromkeys(ranked, 4))
+        got, refreshed = self._receipt(head, waiting_on={"fixed": True})
+        self.assertEqual((got, got.fill), (chosen, set()))
+        self.assertEqual(refreshed["tests"][-1]["reason"], "repair_batch_alert")
+        self.assertEqual(refreshed["shadow_omissions"], [])
+
     def test_coedit_matches_name_only_unselected_files_once_per_receipt(self):
         chosen = self._coedited()
         with (patch.object(verification_coedit, "matches", wraps=verification_coedit.matches) as read,
@@ -1148,11 +1203,7 @@ class SelectionEvidence(Selection):
         path.unlink()
         self.times["part.py::文書の読み込み"] = self.times.pop("part.py::case0")
         chosen, saved = self._receipt(head)
-        path.unlink()
-        limit = len(json.dumps(saved, ensure_ascii=False, separators=(",", ":")).encode()) + 1
-        with patch.object(verification_selection, "RECEIPT", limit):
-            self.assertEqual(self._receipt(head), (chosen, saved))
-            self.assertLessEqual(path.stat().st_size, limit)
+        limit = self._check_compact_receipts(head, chosen, saved)
         path.unlink()
         with patch.object(verification_selection, "RECEIPT", limit - 1):
             self.assertEqual(self._receipt(head)[1]["tests"], saved["tests"])
@@ -1848,15 +1899,8 @@ class SelectionEvidence(Selection):
         self.times.update({f"part.py::case{i}": 1 for i in range(20)})
         path = self.round_dir / f"selection-{head}.json"
 
-        def check(chosen, expected, limit=None):
-            if limit is None:
-                limit = len(json.dumps(expected, separators=(",", ":"))) + 1
-            path.unlink()
-            with patch.object(verification_selection, "RECEIPT", limit):
-                self.assertEqual(self._receipt(head), (chosen, expected))
-                self.assertLessEqual(path.stat().st_size, limit)
-
         for winner in ("pane.test", "recent.py"):
+            path.unlink(missing_ok=True)
             rows = self._solo_history(((winner, 2),))
             with self.subTest(winner=winner), patch.object(history, "round_audit", return_value=({}, rows)):
                 chosen, saved = self._receipt(head)
@@ -1864,12 +1908,15 @@ class SelectionEvidence(Selection):
                 self.assertEqual(saved["solo_matches"], [winner])
                 for panel in ("coedit_matches", "module_matches"):
                     self.assertEqual(saved[panel], ["pane.test"])
-                check(chosen, saved, len(json.dumps(dict(saved, tests=saved["tests"][:-1]))) + 1)
-                check(chosen, saved)
+                limit = len(json.dumps(dict(saved, tests=saved["tests"][:-1]))) + 1
+                path.unlink()
+                with patch.object(verification_selection, "RECEIPT", limit):
+                    self.assertEqual(self._receipt(head), (chosen, saved))
+                    self.assertLessEqual(path.stat().st_size, limit)
+                self._check_compact_receipts(head, chosen, saved)
                 for panel in ("solo_matches", "module_matches"):
                     del saved[panel]
-                    check(chosen, saved)
-                path.unlink()
+                    self._check_compact_receipts(head, chosen, saved)
 
     def test_solo_matches_respects_retry_and_drops_before_existing_evidence(self):
         from agentkit import verification_selection
@@ -2074,18 +2121,15 @@ class SelectionEvidence(Selection):
             _, updated = self._receipt(head, waiting_on={"fixed": True})
             self.assertEqual((updated["second_matches"], len(calls)), (["style.test"], 2))
         without_second = {k: v for k, v in saved.items() if k != "second_matches"}
-        compact_full = len(json.dumps(saved, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()) + 1
-        compact_no_second = len(json.dumps(without_second, sort_keys=True, ensure_ascii=False,
-                                           separators=(",", ":")).encode()) + 1
         pretty_no_second = len(json.dumps(without_second, sort_keys=True).encode()) + 1
         # When compacting keeps all prior evidence plus second_matches, retain it; only drop it when tight.
-        for limit, want in ((pretty_no_second, saved), (compact_full, saved),
-                            (compact_no_second, without_second)):
+        with patch.object(history, "round_audit", return_value=({}, rows)):
             path.unlink()
-            with (patch.object(history, "round_audit", return_value=({}, rows)),
-                  patch.object(verification_selection, "RECEIPT", limit)):
-                self.assertEqual(self._receipt(head), (chosen, want))
-                self.assertLessEqual(path.stat().st_size, limit)
+            with patch.object(verification_selection, "RECEIPT", pretty_no_second):
+                self.assertEqual(self._receipt(head), (chosen, saved))
+                self.assertLessEqual(path.stat().st_size, pretty_no_second)
+            self._check_compact_receipts(head, chosen, saved)
+            self._check_compact_receipts(head, chosen, without_second)
         # Non-stop runner-up error preserves the winner and solo_matches; stop signals propagate.
         for exc in (RuntimeError("boom"), record.StopRequested("stop"), gitcall.Stopped("stop")):
             path.unlink(missing_ok=True)

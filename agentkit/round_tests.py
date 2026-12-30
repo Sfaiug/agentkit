@@ -36,6 +36,7 @@ from pathlib import Path
 import posixpath
 import re
 import stat
+from statistics import median_high
 import tempfile
 import time
 
@@ -352,7 +353,7 @@ def _review(lp):
     return round_dir, run_id, rnd, head_sha
 
 
-def _publish(context, at, repository_id, line, proposals, observe):
+def _publish(context, at, repository_id, line, proposals, observe, shadow):
     """Keep the first proposal unless a retry adds repair alerts missing from its receipt.
     Defer observations used only for reporting until a receipt is about to be written."""
     from . import verification_selection
@@ -408,13 +409,19 @@ def _publish(context, at, repository_id, line, proposals, observe):
                 panels.pop("module_matches", None)
             body = encode(payload | panels)
             if not body and "module_matches" in panels and len(panels) > 2:
-                body = encode(payload | {key: panels[key] for key in ("coedit_matches", "module_matches")})
+                panels = {key: panels[key] for key in ("coedit_matches", "module_matches")}
+                body = encode(payload | panels)
+        if not body:
+            panels, body = {}, roster
+        # A shadow must never displace a panel, even in a compact receipt.
+        if shadow:
+            body = _observed(lambda: encode(payload | panels | {"shadow_omissions": shadow(items)})) or body
         dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
                 dir=dest.parent, prefix=f".selection-{head_sha}-", suffix=".tmp",
                 mode="wb", delete=False) as fh:
             tmp = fh.name
-            fh.write(body or roster)
+            fh.write(body)
         if refresh:
             os.replace(tmp, dest)
         else:
@@ -742,7 +749,7 @@ def chosen(lp):
                              lp.state.get("waiting_on"), reviewed_edits)
 
         solo_added = False
-        if gate.names_shard(line):
+        if sharded := gate.names_shard(line):
             if choice := _observed(additional):
                 excluded.add(choice[0])
             elif matches := solo():
@@ -766,5 +773,26 @@ def chosen(lp):
                 "module_matches": _observed(modules),
                 "solo_matches": [found[0]] if found else None,
                 "second_matches": _observed(found[1]) if solo_added and found else None}
-        _publish(context, at, repository_id, line, proposals, observe)
+
+        def shadow(items):
+            rows = [(i, item["name"], item["estimated_seconds"], score)
+                    for i, item in enumerate(items)
+                    if item["reason"] == "ranked" and item["estimated_seconds"]
+                    and (score := _finite(likeness.get(item["name"]), non_negative=True))]
+            if not rows:
+                return []
+            # No observed score lies between the middle two. Avoid rounding their midpoint.
+            threshold = median_high(score for _, _, _, score in rows)
+            protected = set(map(path_of, reds))
+            protected.update(path_of(test) for _, test, _, _ in past)
+            omissions = []
+            with localcontext(prec=650):
+                remaining = Decimal(str(min(delivery_latency.TARGETS)))
+                for i, name, cost, score in rows:
+                    if remaining <= 0 and score < threshold and name not in protected and _whole_file(name):
+                        omissions.append(i)
+                    remaining -= Decimal(str(cost))
+            return omissions
+
+        _publish(context, at, repository_id, line, proposals, observe, shadow if sharded else None)
     return (line, _Chosen(tests, fill)) if tests else None
