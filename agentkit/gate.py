@@ -381,7 +381,7 @@ def slot_counts(state, *, remember=False):
     the other waiters' run ids in queue order. Under slot_lock, `remember` saves the queue."""
     holders, ahead, queue, turns = _slot_census(state)
     if remember:
-        _save_queue(len(holders), queue, turns=turns)
+        _save_queue(len(holders), queue, turns=turns, poller=state.get("run_id"), confirm_head=False)
     return len(holders), ahead, _other_waiters(queue, state)
 
 
@@ -518,15 +518,15 @@ def _head_confirmed(state, marker):
     return marker is False or (marker in _HEAD_MARKERS and state.get("slot_wait_head") == marker)
 
 
-def _save_queue(running, queue, let_in=None, turns=None, *, poller=None, refusal=None):
+def _save_queue(running, queue, let_in=None, turns=None, *, poller=None, refusal=None, confirm_head=True):
     """Under slot_lock: the queue as this poll decided it, for the waiters behind its first,
     since when that first has waited there while polled (`first_in_line`), how long the last
     20 firsts waited there before they were let in (`let_in`, the state this poll lets in), kept
     across gaps in the polling, and when the last run went in."""
     path, now = config.RUNS / ".slots.queue", time.time()
     waits = first_in_line(now)
-    previous = _queue_snapshot()
-    saved, head_since, unconfirmed = previous
+    previous = _read_queue()
+    saved, head_since, unconfirmed, _ = previous
     took = saved[4]
     turns = saved[5] if turns is None else turns
     # A stall's wait is no pace: counted, each one let in would raise the next one's bar.
@@ -543,11 +543,12 @@ def _save_queue(running, queue, let_in=None, turns=None, *, poller=None, refusal
         if pending:
             batches.append([*seat, count, pending])
     snapshot = {"at": now, "running": running, "queue": queue, "since": since,
+                "poller": let_in.get("run_id") if let_in else poller,
                 "took": took, "last_in": now if let_in else saved[6], "turns": batches}
     # A peer can restore first place, but only the head can confirm its refusal.
     same_head = queue[:1] == saved[2][:1]
     marker = False
-    if queue and queue[0] != poller:
+    if queue and (not confirm_head or queue[0] != poller):
         marker = unconfirmed if same_head else True
     elif queue and refusal is not None:
         if not same_head or not _head_confirmed(refusal, unconfirmed):
@@ -579,6 +580,10 @@ def slot_queue():
 
 def _queue_snapshot(*, strict=False):
     """Queue, uninterrupted start at the front and the head's confirmation marker."""
+    return _read_queue(strict=strict)[:3]
+
+
+def _read_queue(*, strict=False):
     try:
         saved = json.loads(config.read_regular(config.RUNS / ".slots.queue").decode())
         line = (float(saved["at"]), int(saved["running"]),
@@ -589,12 +594,12 @@ def _queue_snapshot(*, strict=False):
                 float(saved.get("last_in") or 0))
         head = saved.get("head_since")
         since = head if run_record.finite_number(head) and 0 < head < line[3] else line[3]
-        return line, since, saved.get("head_unconfirmed", False)
+        return line, since, saved.get("head_unconfirmed", False), saved.get("poller")
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as exc:
         # A legacy receipt can predate the file. A failed read cannot confirm it.
         if strict and not isinstance(exc, FileNotFoundError):
             raise
-        return (0.0, 0, [], 0.0, [], {}, 0.0), 0.0, None
+        return (0.0, 0, [], 0.0, [], {}, 0.0), 0.0, None, None
 
 
 def first_in_line(now):
@@ -1056,7 +1061,7 @@ def _wait_cause(state):
 
 
 def _same_place(previous, state, ahead, since):
-    (_, _, queue, *_), head_since, unconfirmed = previous
+    (_, _, queue, *_), head_since, unconfirmed, _ = previous
     run_id = state.get("run_id") or ""
     if run_id not in queue:
         return ahead is None
@@ -1082,6 +1087,18 @@ def _previous_play(state, queued, owner):
             and play.get("head") == state.get("slot_wait_head") and play.get("owner") == owner):
         return play
     return {}
+
+
+def _legacy_priority_at(previous, run_id, since, last):
+    # A clock step can put a peer's later poll inside this refusal. Without
+    # a poller name the queue still shows priority at its own sample time.
+    (at, _, queue, _, _, turns, _), _, _, poller = previous
+    if poller not in (None, run_id) or not since < at <= last:
+        return None
+    if run_id in queue and any(
+            key[0] is False and all(type(bit) is bool for bit in key[:3]) and run_id in pending
+            for key, (_, pending) in turns.items()):
+        return at
 
 
 def _new_play(played, through, edge, last_edge, since, priority_at):
@@ -1112,8 +1129,11 @@ def _record_refusal(state, prior, ahead, now=None, *, marker=False):
     priority_at = transitions._first_time(saved.get("priority_at")) or None
     resumed = (waiting and priority is not None and prev_cause and prev_cause[0] == "paused"
                and prev_at == prev_queued)
-    if saved and priority is False and paused is False:
-        resumed = _new_play(played, through, paused_at, last_edge, prev_since, priority_at)
+    if waiting and priority is False and (saved or not resumed):
+        if not saved:
+            priority_at = _legacy_priority_at(previous, state.get("run_id"), prev_since, prev_at)
+        if paused is False:
+            resumed = _new_play(played, through, paused_at, last_edge, prev_since, priority_at)
     keep = (
         waiting and cause is not None and cause == prev_cause and not resumed
         and run_record.finite_number(now) and prev_since <= now
