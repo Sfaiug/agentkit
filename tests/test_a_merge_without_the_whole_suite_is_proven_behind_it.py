@@ -339,6 +339,36 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertEqual(blame.call_args.args[:2], (bad, "tip"))
         self.assertEqual((len(self.prepared), self.owed()), (1, ["before", "regress", "after"]))
 
+    def test_a_failed_whole_check_with_missing_first_commit_keeps_the_ordinary_walk(self):
+        self.advance(**{"test_tax.sh": "exit 0\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        for i in range(60):
+            run.git(self.repo, "commit", "--allow-empty", "-m", str(i))
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        history.start_run("after", started_at=1)
+        owe = deliver.owe_suite
+
+        def unseen(*args, **kw):
+            with patch.object(deliver, "remote_tip", side_effect=OSError("no answer")):
+                return owe(*args, **kw)
+
+        with patch.object(deliver, "owe_suite", unseen):
+            self.merge("before")
+        self.merge("regress", **{"test_tax.sh": "exit 1\n"})
+        bad = self.base
+        self.merge("after")
+        self.assertEqual([merge["commit"] for merge in behind.owed(self.turn)[:2]], [None, bad])
+        commits = run.git(self.repo, "rev-list", "--reverse", "--first-parent", "--max-count=64",
+                          self.base).split()
+        with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(history, "blame_merge", wraps=history.blame_merge) as blame):
+            land.check_line(self.turn)
+        self.assertEqual([(commits.index(kw["checked"][3]), kw["only"])
+                          for _, _, kw in self.checks if kw["only"]],
+                         [(i, ["test_tax.sh"]) for i in (0, 31, 47, 55, 59, 61, 62)])
+        blame.assert_called_once()
+        self.assertEqual(blame.call_args.args[:2], (bad, "tip"))
+        self.assertEqual((len(self.prepared), self.owed()), (1, ["before", "regress", "after"]))
+
     def test_a_busy_whole_command_that_named_a_failure_still_polls(self):
         history.start_run("fix-api", started_at=1)
         suite = 'if [ ! -f tried ]; then touch tried; echo test_queue.sh >> "$AK_FAILED"; exit 75; fi'

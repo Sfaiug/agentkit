@@ -832,7 +832,7 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log, *, batc
         low, high, broken = -1, len(commits) - 1, tests
         while high - low > 1:
             mid = (low + high) // 2 if low >= 0 else 0
-            if low == 0 and batch_start in commits:
+            if low == 0 and batch_start and batch_start in commits:
                 # Skip likely greens on the usual walk just once. Only a check can move low.
                 first = commits.index(batch_start)
                 while mid < (later := (mid + high) // 2) < first:
@@ -1404,15 +1404,11 @@ def refresh_target(repo, upstream):
     raise config.Error(f"cannot confirm {ref} at {tip} in {repo}")
 
 
-def _first_commit(merges):
-    return next((merge["commit"] for merge in merges if merge["commit"]), None)
-
-
 def _unproven(turn, owed, repo, tip, log):
     """The merges `owed` that no commit of the target proves.  One whose tree passed the whole
     suite proves each merge it holds: a passed stack leaves such a tree as its last member lands."""
     owed = [merge for merge in owed if not merge.get("proven")]
-    since = _first_commit(owed)
+    since = next((merge["commit"] for merge in owed if merge["commit"]), None)
     # not `git log`, which prints signatures among its lines where `log.showSignature` is on
     words = (since and gitcall.git(repo, "rev-list", "--first-parent", "--format=%T",
                                    tip, "--not", f"{since}^@", check=False) or "").split()
@@ -1560,7 +1556,8 @@ def _prove_tip(turn, held, log):
                 with check_activity.prepare_behind(runs, left, isolating=True):
                     result = _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
                                       red["piece"] if again else "", text, again, log,
-                                      attempt=attempt, repair_merge=merge, batch_start=_first_commit(left))
+                                      attempt=attempt, repair_merge=merge,
+                                      batch_start=left[0].get("commit"))
                 with check_activity._optional():
                     behind.failed(turn, left)
                 return result
