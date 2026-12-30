@@ -4,12 +4,16 @@ Hides the file that keeps them beside the line's others, its lock and its writes
 killed, a merge stays owed till settled.  Callers owe, ask what is owed since when, prove and settle.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import fcntl
 import json
+import os
 import time
 
-from . import config
+from . import config, look, record
+
+_READ_ERRORS = OSError, ValueError, TypeError, AttributeError, RuntimeError, OverflowError, MemoryError
+_LIMIT = 1 << 20    # a line's owed list is small; reject corrupt huge files on display reads
 
 
 def owe(turn, commit, run):
@@ -48,6 +52,77 @@ def settle(turn, runs):
 def lines():
     """The name of every line that owes something."""
     return {path.with_suffix(".lock").name for path in config.RUNS.glob(".merge-*.behind")}
+
+
+def _lines(root, fd=None):
+    # glob can hide a scan error, caching an empty listing until the directory changes.
+    with os.scandir(root if fd is None else fd) as files:
+        return [f.name.removesuffix(".behind") + ".lock" for f in files if f.name.endswith(".behind")]
+
+
+def _timestamp(value):
+    return record.finite_number(value) and value >= 0
+
+
+def matches(state, line, at):
+    """Whether the receipt can belong to this delivery, even before its worker records the merge."""
+    from . import deliver, land
+    started, final = state.get("started_at"), state.get("final_check")
+    if state.get("state") == "stopped" or not _timestamp(at):
+        return False
+    if started is not None and (not _timestamp(started) or started > at):
+        return False
+    # An on-target retry can still carry an earlier landing's check.
+    if (state.get("merged") and state.get("on_target") is not True
+            and isinstance(final, dict) and final.get("where") == "landing"):
+        return False
+    wait = state.get("waiting_on")
+    if isinstance(wait, dict) and "line" in wait and wait["line"] != line:
+        return False
+    if state.get("delivery_origin") is None:
+        return True
+    with suppress(*_READ_ERRORS):
+        if (origin := record.text(state, "delivery_origin")) and record.text(state, "target", "base"):
+            return deliver.merge_lock_path(origin, land._upstream(state)).name == line
+    return False
+
+
+def for_run(name, state):
+    if (state.get("run_id") == name and (state.get("merged") is True or state.get("on_target") is True)
+            and (entries := pending().get(name))):
+        return [entry for entry in entries if matches(state, entry[0], entry[2])]
+
+
+def _read_pending():
+    from . import open_runs
+    found, lines = {}, ()
+    with suppress(*_READ_ERRORS):
+        lines = open_runs.read_listing(_lines)
+    for line in lines:
+        with suppress(*_READ_ERRORS):
+            from . import deliver, prompts, waiter
+            if not (turn := deliver.saved_turn_path(line)):
+                continue
+            with config.open_regular(turn.with_suffix(".behind"), nofollow=True) as file:
+                raw = file.read(_LIMIT + 1)
+            if len(raw) > _LIMIT:
+                continue
+            if not isinstance(rows := json.loads(raw, object_pairs_hook=waiter._strict), list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict) or row.get("proven", False) is not False or "commit" not in row:
+                    continue
+                run, commit, at = row.get("run"), row["commit"], row.get("at")
+                if (isinstance(run, str) and run.strip() and run not in (".", "..")
+                        and "/" not in run and "\0" not in run
+                        and _timestamp(at) and (commit is None or prompts.commit_sha(commit))):
+                    found.setdefault(run, []).append((line, commit, at))
+    return found
+
+
+def pending():
+    """Unproven receipts by run id, once per display pass. Only the listing can outlive a pass."""
+    return look.once(("behind pending", config.RUNS), _read_pending)
 
 
 @contextmanager
