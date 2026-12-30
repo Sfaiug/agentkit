@@ -91,32 +91,30 @@ def _thread_turns(run_dir, *, archived=True):
     """Each counted turn and its thread's latest earlier one, in reporting order."""
     from .. import history
 
-    # Ordering a mixed round needs the thread before we count the turn.
+    # Ordering needs only the header. Looking up a later plain turn's rollout now
+    # could cache a miss before it comes home. Archives must be read to the end.
     @functools.cache
-    def read(path):
-        return _worker_turn(path, archived=archived)
+    def header(path):
+        if path.is_file():
+            thread = _thread_of(path)
+            if thread or path.is_file():
+                return thread, None
+        if archived:
+            return _archived_turn(path)
+        return None, None
 
     def group(path):
-        return read(path)[0]
+        return header(path)[0]
 
     latest = {}
     for path in history.event_paths(run_dir, archive_group=group if archived else None):
-        thread, turn = read(path)
+        thread, turn = header(path)
+        if not thread:
+            continue
+        turn = turn or _thread_usage(path, archived=archived)
         if turn and turn.total is not None:
             yield turn, latest.get(thread)
             latest[thread] = turn
-
-
-def _worker_turn(path, *, archived=True, standalone=False):
-    if path.is_file():
-        thread = _thread_of(path)
-        turn = _thread_usage(path) if thread or standalone else None
-        # Cleanup can unlink the plain name between the header and tail reads.
-        if turn or path.is_file():
-            return thread, turn
-    if archived:
-        return _archived_turn(path)
-    return None, None
 
 
 def _thread_id(event):
@@ -159,9 +157,9 @@ def tokens(out):
     for path, _, spent in token_counts(events.parent.parent.parent, archived=True):
         if path == events:
             return spent
-    thread, turn = _worker_turn(events)
-    if not thread and events.is_file():
+    if events.is_file() and not _thread_of(events):
         return history.event_tokens(events)
+    turn = _thread_usage(events)
     return turn and turn.total
 
 
@@ -194,7 +192,7 @@ def turn_usage(out):
             break
     else:
         earlier = None
-        _, turn = _worker_turn(events, standalone=True)
+        turn = _thread_usage(events)
     if not turn:
         return None
     counts = turn.counts
@@ -203,11 +201,14 @@ def turn_usage(out):
     return None, False, {launched_model(out): counts}
 
 
-def _thread_usage(events):
+def _thread_usage(events, *, archived=True):
     """The thread total and its four counts at the end of this turn."""
     from .. import history
     if counts := _completed_counts(events):
         return _Turn(events, history.event_tokens(events), counts, True)
+    # Cleanup can unlink the plain name between the header and tail reads.
+    if archived and not events.is_file():
+        return _archived_turn(events)[1]
     with contextlib.suppress(OSError):
         if counts := _rolled(events, history.turn_end(events.parent)):
             return _Turn(events, sum(counts), counts, False)

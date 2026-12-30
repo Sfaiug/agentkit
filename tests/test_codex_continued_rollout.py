@@ -203,6 +203,19 @@ class RefusedTurn(Sandbox):
         self.assertEqual((codex.turn_usage(refused[0]), codex.turn_usage(later)[2]),
                          (None, {"astra": (1100, 0, 500, 160)}))
 
+    def test_ordering_a_mixed_round_leaves_later_rollouts_until_collection(self):
+        first, refused, later, rollout = self.thread("acme")
+        other = self.turn("acme/round-1/reviewer", T + 1400, (100, 0, 10), thread="other")
+        path = other / "events.jsonl"
+        self.assertTrue(retention.compress(path, retention.fingerprint(path)))
+        away = rollout.rename(rollout.with_suffix(".away"))
+        history.start_run("acme")
+        history.add_turn_tokens("acme", "executor", [first], harness="codex")
+        away.rename(rollout)
+        history.add_turn_tokens("acme", "executor", refused, harness="codex")
+        self.assertEqual(history.get("acme")["executor_tokens"], 2200)
+        self.assertEqual([codex.tokens(out) for out in (*refused, later)], [880, 220, 660])
+
     def test_one_counted_with_its_thread_s_next_turn_is_not_counted_again(self):
         # A missing completed turn still needs counting even if the refused ones were included.
         for run, before in (("fix-api", 2860), ("missing-first", 1760), ("new", 1760), ("old", 2860)):
