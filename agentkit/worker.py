@@ -663,15 +663,29 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         return proc
 
     launched = threading.Event()
-    notifying = False
+    admission_lock = ended = None
 
     def notify(pid):
-        nonlocal notifying
-        notifying = True
+        nonlocal admission_lock
+        # Only admission calls back after launch, while the watchdog is watching.
+        if not launched.is_set() or limit is None and silence is None:
+            return on_child(pid)
+        admission_lock = threading.Lock()
         try:
             on_child(pid)
         finally:
-            notifying = False
+            ended_during_admission()
+
+    def ended_during_admission():
+        # Whichever comes first, the deadline or the callback's return, checks once
+        # while the reader still owns both the pipes and the unreaped child.
+        nonlocal ended
+        if admission_lock is None:
+            return False
+        with admission_lock:
+            if ended is None:
+                ended = not expired.is_set() and client_finished()
+            return ended
 
     def client_finished():
         # Admission can hold up the reader after ssh exits. Leave its status and any
@@ -718,7 +732,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
                       "ceiling" if limit is not None and now - started >= limit else
                       "silence" if silence is not None and now - max(last, held) >= silence
                       else None)
-            if reason in ("ceiling", "silence") and notifying and client_finished():
+            if reason in ("ceiling", "silence") and ended_during_admission():
                 break
             # a check that takes a while (a machine asked over ssh) can outlast the command: one
             # that ended meanwhile is not stopped

@@ -39,10 +39,12 @@ class ACommandEndingDuringItsChecksKeepsItsExit(unittest.TestCase):
 
     def test_deadline_during_admission_needs_both_exit_and_no_pipe_writers(self):
         timeout = (worker.TIMEOUT, "", True)
-        for action, expected in (("exit 0", (0, "", False)), ("exit 7", (7, "", False)),
-                                 ("exec >&- 2>&-; kill -STOP $$; exec sleep 15", timeout),
-                                 ("sleep 15 2>&- &", timeout), ("sleep 15 >&- &", timeout)):
-            with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
+        for stage, action, expected in (
+                ("display", "exit 0", (0, "", False)), ("display", "exit 7", (7, "", False)),
+                ("write", "exit 7", (7, "", False)), ("reap", "exit 0", (0, "", False)),
+                ("display", "exec >&- 2>&-; kill -STOP $$; exec sleep 15", timeout),
+                ("display", "sleep 15 2>&- &", timeout), ("display", "sleep 15 >&- &", timeout)):
+            with self.subTest(stage=stage, action=action), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp, "chosen.log")
                 tail = r"""; printf '\0%s\n' "${slot#admit=}"; printf 'ok\0\n' >&2; """ + action
                 cmd = piece_activity.Command(["bash", "-c", "slot=image" + tail], "slot=", tail)
@@ -57,17 +59,33 @@ class ACommandEndingDuringItsChecksKeepsItsExit(unittest.TestCase):
                     ready.wait()
                     return 1
 
+                def deadline(where):
+                    if stage == where and threading.current_thread() is threading.main_thread():
+                        ready.wait()
+                        monitors[0].join(10)
+
                 def display(pid):
                     status = os.waitid(os.P_PID, pid, os.WEXITED | os.WSTOPPED | os.WNOWAIT)
                     if status.si_code == os.CLD_STOPPED:
                         os.kill(pid, signal.SIGCONT)
-                    ready.wait()
-                    monitors[0].join(10)
+                    deadline("display")
                     admitted.append(pid)
                     raise OSError("display unavailable")
 
+                wait = subprocess.Popen.wait
+
+                def reap(proc, *args, **kwargs):
+                    deadline("reap")
+                    return wait(proc, *args, **kwargs)
+
+                def drain(chunk):
+                    deadline("write")
+                    return write(chunk)
+
                 with (path.open("ab", buffering=0) as out,
+                      patch.object(subprocess.Popen, "wait", reap),
                       patch.object(worker.gitcall._RUN_CONTEXT, "check", create=True) as check):
+                    write, out.write = out.write, drain
                     check.monotonic = clock
                     result = worker.limited(cmd, 1, activity=path, output=out, stderr=subprocess.STDOUT,
                                             on_child=display, on_timeout=lambda why, _pid: reasons.append(why))
