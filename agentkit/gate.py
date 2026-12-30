@@ -3985,11 +3985,21 @@ def passes_what_it_holds(code, only, ran, failed, absent):
         code == 0 or ran_to_end(code) and len(there) < len(only) and not set(there) & set(failed))
 
 
-def _landing_clean_eligible(checked, blamed, chosen, shard, only, known):
-    """Whether a check is a whole landing eligible for clean split timings."""
+def _whole_check(checked, kind, blamed, chosen, shard, only, known):
+    """Whether a check is a whole `kind` check without known failures."""
     return (isinstance(checked, (tuple, list)) and len(checked) >= 3
-            and checked[2] == "landing" and bool(blamed) and not chosen
-            and shard is None and only is None and not known)
+            and checked[2] == kind and bool(blamed) == (kind == "landing")
+            and not chosen and shard is None and only is None and not known)
+
+
+def _attempt_unclear(code, killed, tests, only=None, ran=()):
+    """Whether an attempt's runner result is unusable, and whether any failure name is invalid."""
+    bad_failed = any(not suite_times.runner_path(t) for t in tests)
+    unclear = (killed or not ran_to_end(code) or bad_failed
+               or bool(code) != bool(tests)
+               or bool(only) and (not set(tests) <= set(ran) <= set(only)
+                                  or not code and set(ran) != set(only)))
+    return bad_failed, unclear
 
 
 def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known=(),
@@ -4283,7 +4293,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         silenced = set()    # the pieces whose first go silence stopped, each to go again
         starved = set()     # those whose last go here the kernel killed for memory
         aborted = set()     # stopped by a sibling, with no answer of its own
-        full_landing = _landing_clean_eligible(checked, blamed, chosen, shard, only, known)
+        full_landing = _whole_check(checked, "landing", blamed, chosen, shard, only, known)
+        whole_tip = _whole_check(checked, "tip", blamed, chosen, shard, only, known)
         asked_at = {}       # by piece, when its last go ended: its next one is owed from then
         home_reason = reason or (
             "no place is left on the suite helper" if away else "a turn here was free first")
@@ -4447,6 +4458,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                      split_id=split_id)
                         if there and prepared and ended["exit"] == 0:
                             ended["prepare_seconds"] = prepared.pop(there.key, None)
+                        if (whole_tip and speculative and only and not there and not stops
+                                and not reported and type(code) is int and code != 0
+                                and not _attempt_unclear(code, killed, tests, only, ran)[1]):
+                            ended["early_failures"] = list(tests)
                     with writing:   # its siblings' threads add theirs
                         if only and requested is not None:
                             requested.update(only)
@@ -4468,16 +4483,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         observed(shard, code, killed)
                     if there and code and ran_to_end(code) and not killed:
                         tests[:] = helper.failed(there, shard) or []
-                    bad_failed = any(not suite_times.runner_path(t) for t in tests)
+                    bad_failed, unclear = _attempt_unclear(code, killed, tests, only, ran)
                     if bad_failed:
                         doubtful = True
                     # A test its own runner saw fail, then pass, may be any piece's: no plain end.
                     if reported:
                         doubtful = True
-                    unclear = (killed or not ran_to_end(code) or bad_failed
-                               or bool(code) != bool(tests)
-                               or only and (not set(tests) <= set(ran) <= set(only)
-                                            or not code and set(ran) != set(only)))
                     if unclear and (killed or not there or code not in (*helper.GONE, helper.FULL)):
                         doubtful = True
                     discard = speculative and only and unclear
@@ -5519,7 +5530,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     # a command run as one piece is the one command it is: its output read and re-run as any
     split = names_shard if shard is None else lambda _: False
     clean = ({} if clean_timings is not None
-             and _landing_clean_eligible(checked, blamed, chosen, shard, only, known) else None)
+             and _whole_check(checked, "landing", blamed, chosen, shard, only, known) else None)
     counts = Counter(cmds) if clean is not None else None
     asked = time.time()     # the first command's wait holds the heavy-suite turn's; a later
                             # one is asked for as the one before it ends
