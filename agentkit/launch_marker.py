@@ -8,15 +8,23 @@ platforms and failures drop only this optional evidence.
 """
 
 from contextlib import suppress
+import errno
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 
+from . import host
+
 PREFIX = "ak-launch-v1"
+_TARGET_PREFIX = f"/memfd:{PREFIX}:"
+_TARGET_SUFFIX = " (deleted)"
+_LABEL = re.compile(rf"{re.escape(PREFIX)}:(0|[1-9][0-9]{{0,18}}):([01]):([0-9a-f]{{32}})")
+_MAX_OBSERVED_NS = 2**63 - 1
 _FD_HEADROOM = 8    # leave descriptors for worker.limited's Popen pipe and sampler threads
 _lock = threading.Lock()
 _fd = None
@@ -54,6 +62,53 @@ def label(observation):
     if not (_whole(observed_ns) and (type(first) is bool or (type(first) is int and first in (0, 1)))):
         raise ValueError("invalid launch observation")
     return f"{PREFIX}:{observed_ns}:{int(first)}:{digest(observation.identity, observation.stamp)}"
+
+
+def parse(target):
+    """Decode one `/proc/<pid>/fd/*` memfd link target into `(first, observed_ns, digest)` or None."""
+    if not (isinstance(target, str) and target.startswith(_TARGET_PREFIX)
+            and target.endswith(_TARGET_SUFFIX)):
+        return None
+    match = _LABEL.fullmatch(target[len("/memfd:"):-len(_TARGET_SUFFIX)])
+    if not match:
+        return None
+    observed_ns = int(match[1])
+    if observed_ns > _MAX_OBSERVED_NS:
+        return None
+    return int(match[2]), observed_ns, match[3]
+
+
+def read(owner, stamp):
+    """Read `(first, observed_ns)` from the one live memfd link matching `(owner, stamp)`, or None."""
+    if sys.platform != "linux":
+        return None
+    try:
+        expected = digest(owner, stamp)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    fd_dir = Path(host.PROC) / str(owner.pid) / "fd"
+    found = None
+    try:
+        with os.scandir(fd_dir) as entries:
+            for entry in entries:
+                if not (entry.name.isascii() and entry.name.isdigit()):
+                    continue
+                try:
+                    target = os.readlink(entry.path)
+                except OSError as err:
+                    if err.errno == errno.ENOENT:
+                        continue
+                    return None
+                if not (target == f"/memfd:{PREFIX}"
+                        or target.startswith((_TARGET_PREFIX, f"/memfd:{PREFIX} "))):
+                    continue
+                parsed = parse(target)
+                if parsed is None or parsed[2] != expected or found is not None:
+                    return None
+                found = parsed[0], parsed[1]
+    except OSError:
+        return None
+    return found
 
 
 def _close_locked():

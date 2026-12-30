@@ -56,18 +56,32 @@ def _measured(baseline, peak):
     return record.finite_number(baseline) and baseline > 0 and record.finite_number(peak) and peak > 0
 
 
-def current(db, state, launched, since, until):
-    """The first-worker flag and exact observation key for a sampled local launch, if unique."""
+def _valid_launch(state, launched, since, until):
+    if not isinstance(state, dict):
+        return None
     run_id = record.text(state, "run_id")
     boot = record.process_boot(state)
     slot, role = state.get("slot_started_at"), state.get("step")
     step_at = state.get("step_at", slot)
-    if not (run_id and boot and role in ("executor", "reviewer")
+    if (run_id and boot and role in ("executor", "reviewer")
             and type(launched) is int and launched > 0
             and record.finite_number(slot) and slot > 0
             and record.finite_number(step_at) and step_at > 0
+            and record.finite_number(since) and record.finite_number(until)
             and _ns(max(slot, step_at, since), round_up=True) <= launched <= _ns(until)):
+        return run_id, boot, slot, role
+
+
+def _key(run_id, boot, launched, observed):
+    return dict(run_id=run_id, boot=boot, launched_ns=launched, observed_ns=observed)
+
+
+def current(db, state, launched, since, until):
+    """The first-worker flag and exact observation key for a sampled local launch, if unique."""
+    checked = _valid_launch(state, launched, since, until)
+    if not checked:
         return None
+    run_id, boot, slot, role = checked
 
     # A retry can touch the stamp twice at the same nanosecond. The gate has no observed_ns.
     rows = db.execute(
@@ -77,7 +91,40 @@ def current(db, state, launched, since, until):
     if len(rows) == 1:
         observed, first, baseline, peak = rows[0]
         if type(observed) is int and observed >= 0 and first in (0, 1) and _measured(baseline, peak):
-            return first, dict(run_id=run_id, boot=boot, launched_ns=launched, observed_ns=observed)
+            return first, _key(run_id, boot, launched, observed)
+
+
+def _current_stamp(owner):
+    from . import worker
+    return owner.stamp((owner.run_dir / worker.LAUNCHED).lstat())
+
+
+def published(state, stamp, cutoff_ns, since, until):
+    """The first-worker flag and exact observation key from a live launch marker, if valid."""
+    if not (isinstance(stamp, tuple) and len(stamp) == 2
+            and type(stamp[0]) is int and stamp[0] >= 0
+            and type(cutoff_ns) is int and cutoff_ns >= 0):
+        return None
+    checked = _valid_launch(state, stamp[1], since, until)
+    if not checked:
+        return None
+    run_id, boot, _, _ = checked
+    pid = state.get("pid")
+    if type(pid) is not int or pid <= 0:
+        return None
+    with suppress(Exception):
+        owner = identity(run_id, pid, state)
+        if not owner or _current_stamp(owner) != stamp:
+            return None
+        found = launch_marker.read(owner, stamp)
+        if not found:
+            return None
+        first, observed = found
+        # Recheck after reading the marker so a replacement mid-read cannot vouch for the snapshot.
+        if (type(first) is int and first in (0, 1) and type(observed) is int and 0 <= observed <= cutoff_ns
+                and identity(run_id, pid, state) == owner and _current_stamp(owner) == stamp):
+            return first, _key(run_id, boot, stamp[1], observed)
+    return None
 
 
 _LAUNCH_RANGE = (
