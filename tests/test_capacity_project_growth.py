@@ -577,12 +577,12 @@ class CapacityProjectGrowth(Sandbox):
             return db
 
         with patch.object(history, "peaks_so_far", wraps=history.peaks_so_far) as spy_peaks, \
-                patch.object(history, "_connect", side_effect=trace_connect), \
+                patch.object(history, "_connect", side_effect=trace_connect) as spy_connect, \
                 patch.object(launch_marker, "read", side_effect=AssertionError("no marker read under lock")), \
                 patch.object(history, "_writing", side_effect=AssertionError("must not lock")):
             after_sample = capture_poll()
         spy_peaks.assert_called_once()
-        self.assertEqual(sum(s.lstrip().upper().startswith(("SELECT", "WITH")) for s in reads), 2)
+        self.assertEqual((spy_connect.call_count, len(reads)), (2, 2))
         expected_peak = launch_memory.LaunchPeak(
             "peer", "acme", NOW - 30, first.stamp[1], first.observed_ns, "executor", 1, 110)
         self.assertEqual(after_sample.starters[0].launch_peak, expected_peak)
@@ -630,6 +630,7 @@ class CapacityProjectGrowth(Sandbox):
         # 5) Later worker keeps full growth (171.875); both kinds capture peaks even if price is unknown.
         unpriced_stamp = (NOW - 8) * 10**9 + 1
         self.add_starting_worker("unpriced", "executor", 1, 95, unpriced_stamp, 7)
+        self._sql("UPDATE runs SET peak_rss_mb=400 WHERE run_id='unpriced'")
         unpriced = dict(record.read_state(config.RUNS / "unpriced"), repo=OTHER_REPO)
         record.save_state(config.RUNS / "unpriced", unpriced)
         reviewer = start("reviewer", 120, NOW - 5)
