@@ -9,10 +9,12 @@ Memory and owned descriptors stay bounded by depth; a blocked syscall cannot be 
 borrowed root descriptor stays open on every exit.
 """
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
 import stat
+import time
 
 from . import config, delivery_intervals, host, retention
 
@@ -240,3 +242,35 @@ def sample(run_id, *, cancelled=_never):
         for fd in (wt_fd, run_fd, home_fd):
             if fd is not None:
                 _close_fd(fd)
+
+
+class SampledPeak:
+    def __init__(self):
+        self.peak = None
+        self.usable = self.missed = 0
+
+    def observe(self, run_id, stopped):
+        with suppress(Exception):
+            # One percent of the normal 30s period and half the 2s shutdown join.
+            cpu = time.thread_time() + 0.3
+            wall = time.monotonic() + 1
+
+            def cancelled():
+                return stopped() or time.thread_time() >= cpu or time.monotonic() >= wall
+
+            pair = sample(run_id, cancelled=cancelled)
+            if pair is not None and not cancelled():
+                if self.peak is None or sum(pair) > sum(self.peak):
+                    self.peak = pair
+                self.usable += 1
+                return
+        self.missed += 1
+
+    def log(self, log):
+        if self.peak is None:
+            return
+        with suppress(Exception):
+            run, checkout = self.peak
+            getattr(log, "file_only", log)(
+                f"disk allocation (sampled peak, bytes): run={run} checkout={checkout} "
+                f"total={run + checkout} usable={self.usable} missed={self.missed}")

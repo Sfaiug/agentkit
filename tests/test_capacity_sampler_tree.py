@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import config, history, host, retention, run_storage
@@ -178,6 +178,80 @@ class SamplerDiskWrites(unittest.TestCase):
         sampler.join(timeout=3)
         self.assertFalse(sampler.is_alive())
         return sampler
+
+    def _checkpoints(self, sampler, count):
+        with patch.object(sampler.stop_event, "wait", side_effect=[False] * count + [True]), \
+                patch.object(history, "sample_rss") as rss, patch.object(history, "close_step") as step, \
+                patch.object(run_storage, "time") as clock:
+            clock.thread_time.return_value = clock.monotonic.return_value = 0
+            sampler.run()
+        self.assertEqual((rss.call_count, step.call_count), (count, count))
+
+    def test_only_the_largest_combined_sample_reaches_the_file_log(self):
+        self._env()
+        log = Mock()
+        samples = [(150, 1), OSError("interrupted"), None, (90, 85), (2, 160)]
+        with patch.object(run_storage, "sample", side_effect=samples) as take:
+            self._checkpoints(history.Sampler("acme", log=log), len(samples))
+        self.assertEqual(take.call_count, len(samples))
+        log.assert_not_called()
+        log.file_only.assert_called_once()
+        for token in ("sampled peak", "bytes", "run=90", "checkout=85", "total=175", "usable=3", "missed=2"):
+            self.assertIn(token, log.file_only.call_args.args[0])
+
+    def test_stop_and_both_budgets_cancel_the_walk_and_discard_a_late_result(self):
+        self._env()
+        for limit in ("cpu", "wall", "stop"):
+            with self.subTest(limit):
+                messages, polls = [], []
+                sampler = history.Sampler("acme", pid=os.getpid(), log=messages.append, interval=0.001)
+
+                def walk(run_id, *, cancelled):
+                    clock = run_storage.time
+                    if not polls:
+                        clock.thread_time.return_value = 0.29
+                        clock.monotonic.return_value = 0.99
+                        polls.append(cancelled())
+                        return 1, 2
+                    if limit == "cpu":
+                        clock.thread_time.return_value += 0.3
+                    elif limit == "wall":
+                        clock.monotonic.return_value += 1
+                    else:
+                        sampler.stop()
+                    polls.append(cancelled())
+                    return 100, 200
+
+                with patch.object(run_storage, "sample", walk):
+                    self._checkpoints(sampler, 2)
+                self.assertEqual(polls, [False, True])
+                self.assertEqual(len(messages), 1)
+                self.assertIn("total=3 usable=1 missed=1", messages[0])
+
+    def test_no_peak_without_a_sample_and_no_walk_for_other_processes_or_without_a_log(self):
+        self._env()
+        messages = []
+        for pid, log, calls in ((None, messages.append, 1), (os.getpid() + 1, messages.append, 0), (None, None, 0)):
+            with patch.object(run_storage, "sample", return_value=None) as take:
+                self._checkpoints(history.Sampler("acme", pid=pid, log=log), 1)
+            self.assertEqual(take.call_count, calls)
+        self.assertEqual(messages, [])
+
+    def test_failed_peak_log_leaves_cumulative_writes_intact(self):
+        _, proc, cg = self._env()
+        self._place(proc, cg, os.getpid(), "/runs.slice/agentkit-run-acme.scope", "8:0 wbytes=4096\n")
+        messages = []
+
+        def log(line):
+            messages.append(line)
+            if "sampled peak" in line:
+                raise OSError("full")
+
+        with patch.object(run_storage, "sample", side_effect=[RuntimeError(), (0, 0)]):
+            self._checkpoints(history.Sampler("acme", log=log), 2)
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("8:0=4096" in line for line in messages))
+        self.assertTrue(any("total=0 usable=1 missed=1" in line for line in messages))
 
     def test_logs_once_at_stop_for_matching_units_and_default_pid(self):
         _, proc, cg = self._env()
