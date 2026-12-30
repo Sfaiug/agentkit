@@ -247,6 +247,7 @@ class RepoCleanup(unittest.TestCase):
             self.assertTrue(wt2.exists())
             self.assertFalse((run_dir2 / "cleanup.log").exists())
             env_file.unlink()
+            env_file.write_text("GIT_CONFIG_VALUE_1=project\n")
             self.assertTrue(worktrees.stop_checkout(state2, lambda _: None))
         self.assertFalse(wt2.exists())
         text = (run_dir2 / "cleanup.log").read_text()
