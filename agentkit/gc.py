@@ -828,7 +828,7 @@ def holds_work(wt, dirs, *, automatic):
     """
     if dirs is None:
         # Only manual collection takes remnants whose .git is already gone.
-        return automatic or os.path.lexists(wt / ".git")
+        return automatic or _git_present(wt) is not False
     known, private = orch.git_in(wt, "rev-parse", "--absolute-git-dir")
     if not dirs[1] or known != 0:
         return True
@@ -1034,8 +1034,6 @@ def _read_leftovers():
         try:
             data = json.loads(retention.read_bytes(ledger))
             return data if isinstance(data, dict) else None
-        except FileNotFoundError:
-            return {}
         except (ValueError, RecursionError):
             return None
         except OSError:
@@ -1044,14 +1042,20 @@ def _read_leftovers():
     return None
 
 
-def _ledger_safe(ledger):
-    """Whether `ledger` and its staging file are safe to replace, retrying a transient error."""
-    for attempt in range(2):
-        if _gc_stamp_safe(ledger):
-            return True
-        if attempt:
-            return False
-    return False
+def _write_leftovers(current, add=None):
+    ledger = config.STATE / "gc-leftovers.json"
+    for _ in range(2):
+        if retention.safe(config.STATE) and all(
+                _present_state(p) is False or retention.safe(p)
+                for p in (ledger, ledger.with_suffix(".tmp"))):
+            break
+    else:
+        return False
+    left = {path: at for path, at in current.items() if _present_state(Path(path)) is not False}
+    if add is not None:
+        left[str(add)] = time.time()
+    config._write_json(ledger, left)
+    return True
 
 
 def _git_present(tree):
@@ -1066,59 +1070,80 @@ def _git_present(tree):
     return state
 
 
-def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False, known=None):
+def _report_leftover(tree, report):
+    report(f"gc: left {tree}: this user could not remove everything. "
+           "Check the remaining files. gc will not try again.")
+
+
+def remove_orphan(tree, report, known, *, automatic, run_dir):
+    # Once removal takes .git, a later manual pass sees a plain folder. Reserve
+    # its protection under the collector's lock before even the final Git checks.
+    git = _git_present(tree)
+    try:
+        if git is None or (git and not _write_leftovers(known, tree)):
+            worktrees.refuse(tree, run_dir)
+            return False
+    except OSError:
+        worktrees.refuse(tree, run_dir)
+        raise
+
+    def protect(tree, dirs):
+        return git != (dirs is not None) or holds_work(tree, dirs, automatic=automatic)
+
+    cleared = clear_tree(tree, report, protect=protect, run_dir=run_dir)
+    if not git:
+        return cleared and left_behind(tree, report, run_dir=run_dir, cleared=True, known=known) is False
+
+    gone = _present_state(tree) is False
+    if cleared and not gone:
+        if not clearable(tree):
+            worktrees.refuse(tree, run_dir)
+            return False
+        stuck = unremovable(tree)
+        lost_git = _git_present(tree) is False
+        busy = retention.busy(tree, retention.process_paths())
+        if busy:
+            worktrees.refuse(tree, run_dir)
+        # An intact checkout can retry once idle. Neither an inaccessible
+        # directory nor a .git lost during the activity scan proves it intact.
+        if (stuck and not busy) or lost_git or _git_present(tree) is not True:
+            _report_leftover(tree, report)
+            return False
+    _write_leftovers(known)
+    return cleared and gone
+
+
+def left_behind(tree, report, *, run_dir=None, cleared=False, known=None):
     """Whether a tree gc just tried to remove is still there, or None on refusal.
 
     One that holds what this user cannot remove -- root's, from a container build inside
     a checkout -- gives up what is ours, is written down in gc-leftovers.json and is
     reported once; every planner passes it by from then on, since no daily retry changes
-    it.  A known checkout that survives partial removal without `.git` is recorded the
-    same way even while writable, so a later manual pass cannot erase files left or saved
-    there.  One still there for any other reason, or one `clearable` refuses, is left as it is.
+    it.  One still there for any other reason, or one `clearable` refuses, is left as it is.
     """
     if _present_state(tree) is False:
         return False
     if not clearable(tree):
         return True
     stuck = unremovable(tree)
-    refused = False
-    if cleared:
-        # Our own deletions can dirty the checkout or take .git. Report what
-        # remains without trying to distinguish it from a new save or deleting again.
-        # Keep confirmed .git absence across the scan; recheck any other result after.
-        def git_gone():
-            return had_git and _git_present(tree) is False
-
-        lost_git = git_gone()
-        if retention.busy(tree, retention.process_paths()):
-            worktrees.refuse(tree, run_dir)
-            if not (lost_git or git_gone()):
-                return None
-            # Partial removal took .git, so a later manual pass would see a plain directory
-            # and erase a draft written here. Preserve it in leftovers while still refusing it.
-            refused = True
-        elif not stuck and not (lost_git or git_gone()):
-            return True
-    elif not stuck:
+    if cleared and retention.busy(tree, retention.process_paths()):
+        worktrees.refuse(tree, run_dir)
+        return None
+    if not stuck:
         return True
-    elif not clear_tree(tree, report, run_dir=run_dir):
+    if not cleared and not clear_tree(tree, report, run_dir=run_dir):
         return None
     if _present_state(tree) is False:
-        return None if refused else False
-    ledger = config.STATE / "gc-leftovers.json"
+        return False
     current = _read_leftovers()
     if current is None:
         current = known
-    if current is None or not _ledger_safe(ledger):
+    if current is None or (str(tree) not in current and not _write_leftovers(current, tree)):
         worktrees.refuse(tree, run_dir)
         return None
-    left = {path: at for path, at in current.items() if _present_state(Path(path)) is not False}
-    if str(tree) not in left:
-        left[str(tree)] = time.time()
-        config._write_json(ledger, left)
-        report(f"gc: left {tree}: this user could not remove everything. "
-               "Check the remaining files. gc will not try again.")
-    return None if refused else True
+    if str(tree) not in current:
+        _report_leftover(tree, report)
+    return True
 
 
 def own_tree(state):
@@ -2023,16 +2048,8 @@ def gc(report, automatic=False):
                                     os.rmdir(path.name, dir_fd=parent)
                                 done = True
                             else:
-                                run_dir = directory if locked else None
-                                had_git = False
-                                def protect(tree, dirs):
-                                    nonlocal had_git
-                                    had_git = dirs is not None
-                                    return holds_work(tree, dirs, automatic=automatic)
-                                if not clear_tree(path, report, protect=protect, run_dir=run_dir):
-                                    continue
-                                done = left_behind(path, report, run_dir=run_dir, cleared=True,
-                                                   had_git=had_git, known=known) is False
+                                done = remove_orphan(path, report, known, automatic=automatic,
+                                                     run_dir=directory if locked else None)
                     elif item["kind"] == "run-scratch":
                         clear_scratch(path)    # a maker gone stays gone: nothing to judge again
                         done = True

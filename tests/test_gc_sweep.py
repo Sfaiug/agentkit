@@ -1847,6 +1847,71 @@ class GcSweep(Sandbox):
                 self.assertFalse(intact_wt.exists())
                 self.assertEqual(later, [str(intact_wt)])
 
+    def test_full_disk_defers_orphans_without_losing_saved_drafts(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        self.stack.enter_context(patch.object(gc, "gc_due", return_value=True))
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        (self.repo / ".git/info/exclude").write_text("build/\n")
+        ledger = config.STATE / "gc-leftovers.json"
+        previous = config.WT / "previous"
+        previous.mkdir()
+        (previous / "draft").write_text("earlier work")
+        self.aged(previous, 2 * DAY)
+        stamp = time.time()
+        config._write_json(ledger, {str(previous): stamp})
+        write, remove = config._write_json, retention.remove
+        for automatic in (False, True):
+            for capacity in (0, 1):
+                with self.subTest(automatic=automatic, capacity=capacity):
+                    tag = f"{automatic}-{capacity}"
+                    wt = self.seat(self.repo, f"{tag}-draft")
+                    self.locked_tree(wt)
+                    self.aged(wt, 2 * DAY)
+                    idle = self.aged(self.seat(self.repo, f"{tag}-idle"), 2 * DAY)
+                    draft = wt / "tracked"
+                    writes, writers = [], []
+
+                    def full(path, data, **kw):
+                        if path == ledger:
+                            writes.append(data)
+                            if len(writes) > capacity:
+                                raise OSError(errno.ENOSPC, "no space left")
+                        write(path, data, **kw)
+
+                    def save(path, **kw):
+                        if path == wt:
+                            self.assertIn(str(wt), gc.leftovers())
+                        remove(path, **kw)
+                        if path == wt:
+                            stream = open_files.enter_context(draft.open("w"))
+                            stream.write("new draft")
+                            stream.flush()
+                            writers.append(stream)
+
+                    with (ExitStack() as open_files, patch.object(config, "_write_json", full),
+                          patch.object(retention, "remove", save)):
+                        gc.gc(lambda _: None, automatic=automatic)
+                        self.assertGreater(len(writes), capacity)
+                        self.assertTrue((idle / ".git").exists())
+                        if capacity:
+                            self.assertTrue(writers)
+                            self.assertFalse((wt / ".git").exists())
+                            self.assertIn(str(wt), gc.leftovers())
+                        else:
+                            self.assertTrue((wt / ".git").exists())
+                            self.assertEqual(draft.read_text(), wt.name + "\n")
+                            draft.write_text("new draft")
+                    with patch.object(time, "time", return_value=time.time() + 3 * DAY):
+                        gc.gc(lambda _: None)
+                    self.assertEqual(gc.leftovers()[str(previous)], stamp)
+                    self.assertEqual((previous / "draft").read_text(), "earlier work")
+                    self.assertEqual(draft.read_text(), "new draft")
+                    self.assertFalse(idle.exists())
+                    self.assertNotIn(str(idle), gc.leftovers())
+
     def test_leftover_update_preserves_prior_entries_and_inconclusive_git_checks(self):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
@@ -1857,8 +1922,8 @@ class GcSweep(Sandbox):
         ledger = config.STATE / "gc-leftovers.json"
         remove, read_bytes, lstat, path_lstat = retention.remove, retention.read_bytes, os.lstat, Path.lstat
 
-        # Transient or post-removal ledger read/stat errors preserve both prior and new drafts.
-        for failure in ("read", "chmod-open", "chmod-closed", "lstat", "git-lstat", "safe-lstat"):
+        # Errors reserving protection or inspecting the remains preserve both drafts.
+        for failure in ("read", "chmod-open", "chmod-closed", "lstat", "git-lstat", "safe-lstat", "inaccessible"):
             with self.subTest(failure=failure):
                 previous = config.WT / f"previous-{failure}"
                 self.locked_tree(previous)
@@ -1883,13 +1948,16 @@ class GcSweep(Sandbox):
                             writers.append(stream)
                         if failure.startswith("chmod-"):
                             ledger.chmod(0o000)
+                        if failure == "inaccessible":
+                            wt.chmod(0)
+                            open_files.callback(wt.chmod, 0o755)
 
                 def failing_read(path):
-                    if failure == "read" and path == ledger and writers and not errors:
+                    if failure == "read" and path == ledger and loaded and not errors:
                         errors.append(path)
                         raise OSError(errno.EIO, "temporary read error")
                     data = read_bytes(path)
-                    if path == ledger and writers:
+                    if path == ledger:
                         loaded.append(path)
                     return data
 
@@ -1903,7 +1971,7 @@ class GcSweep(Sandbox):
 
                 with ExitStack() as open_files:
                     os_stat = (failing_stat(lstat, wt / ".git" if failure == "git-lstat" else previous,
-                                            lambda: writers)
+                                            lambda: writers if failure == "git-lstat" else loaded)
                                if failure in ("lstat", "git-lstat") else lstat)
                     p_stat = (failing_stat(path_lstat, ledger, lambda: loaded)
                               if failure == "safe-lstat" else path_lstat)
@@ -1913,8 +1981,8 @@ class GcSweep(Sandbox):
                           patch.object(Path, "lstat", p_stat)):
                         gc.gc(lambda _: None)
                     self.assertEqual(len(writers), 1)
-                    self.assertEqual(len(errors), 0 if failure.startswith("chmod-") else 1)
-                    self.assertFalse((wt / ".git").exists())
+                    self.assertEqual(bool(errors), failure in ("read", "lstat", "git-lstat", "safe-lstat"))
+                self.assertFalse((wt / ".git").exists())
                 if ledger.exists():
                     ledger.chmod(0o600)
                 self.assertTrue({str(previous), str(wt)} <= set(gc.leftovers()))
