@@ -1085,6 +1085,20 @@ def _changed(connection, values, exit):
     return None if last == (exit,) else _started(connection, values)
 
 
+def complete_chosen_groups(splits):
+    """One unsplit check or every group of one invocation, in any order."""
+    count = len(splits)
+    if None in splits:
+        return count == 1
+    sample = next(iter(splits), None)
+    if not isinstance(sample, str):
+        return False
+    token = sample.partition(":")[0]
+    # Only the rows present can bound the set, never a recorded denominator.
+    return (re.fullmatch("[0-9a-f]{24}", token) is not None
+            and set(splits) == {f"{token}:{k}/{count}" for k in range(1, count + 1)})
+
+
 def check_passed(run_id, kind, tree):
     """Whether the last `checks` row for `(run_id, kind, tree)` ended green (`exit == 0`,
     `finished_at` set, and not a narrowed re-run): False on no row, a red, narrow, or open one,

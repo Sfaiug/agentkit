@@ -1,18 +1,24 @@
 """Runner-reported flakes in chosen checks of a reviewed head that reached merge."""
 
+from itertools import groupby
 import math
 from pathlib import Path
 import re
 import sqlite3
 
-from . import config, look, record, transitions
+from . import config, history, look, record, transitions
 
 _SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
-# A second command on the same attempt leaves the reporter ambiguous.
+# Keep even unusable checks in the join. Dropping one could hide a second attempt.
 _CANDIDATES = """
 SELECT CAST(t.test AS BLOB), CAST(t.run_id AS BLOB), CAST(r.change AS BLOB),
-       CAST(t.tree AS BLOB), CAST(r.merge_sha AS BLOB), t.at, c.started_at
+       CAST(t.tree AS BLOB), CAST(r.merge_sha AS BLOB), t.at, t.rowid,
+       CAST(c.split_id AS BLOB),
+       CASE WHEN c.command=?4 AND c.exit=0 AND c.narrow=0 AND c.rerun IN (0,1)
+                 AND typeof(c.split_id) IN ('null','text') THEN c.rerun END,
+       CASE WHEN c.started_at BETWEEN r.started_at AND r.finished_at THEN c.started_at END,
+       CASE WHEN c.finished_at BETWEEN c.started_at AND r.finished_at THEN c.finished_at END
 FROM test_reds t
 JOIN checks c USING (run_id, tree, round, kind)
 JOIN runs r USING (run_id)
@@ -21,14 +27,10 @@ LEFT JOIN test_reds red ON red.run_id=t.run_id AND red.tree=t.tree AND red.round
 WHERE r.repo=?1 AND r.final_state='pass'
     AND t.kind='chosen' AND t.flaky=1 AND t.at BETWEEN ?2 AND ?3
     AND typeof(t.round)='integer' AND t.round>0 AND red.run_id IS NULL
-    AND c.command=?4 AND c.exit=0 AND c.narrow=0 AND c.rerun=0
-    AND (SELECT count(*) FROM checks other WHERE other.run_id=t.run_id
-         AND other.kind=t.kind AND other.tree=t.tree AND other.round=t.round)=1
-    -- Bound the entire chain above negative infinity and below the finite cutoff.
-    AND r.started_at > -9e999 AND c.started_at BETWEEN r.started_at AND c.finished_at
-    AND c.finished_at<=t.at AND r.finished_at BETWEEN t.at AND ?3
+    AND r.started_at > -9e999 AND r.finished_at BETWEEN t.at AND ?3
     AND typeof(t.test)='text' AND typeof(t.run_id)='text' AND typeof(r.change)='text'
     AND typeof(t.tree)='text' AND typeof(r.merge_sha)='text'
+ORDER BY t.rowid, c.rowid
 """
 
 
@@ -81,6 +83,22 @@ def _receipt(run_id, checkout, target, change):
         return review.get("passed_head_sha"), record.merge_sha(state), start, end
 
 
+def _attempt(rows, encoding, at):
+    """Bounds covering the report and its complete green attempt."""
+    splits = []
+    first, last = at, at
+    finished_by_report = False
+    for *_, split, rerun, started, finished in rows:
+        # history._started sees the same command again after the first insert, in any group order.
+        if rerun != bool(splits) or started is None or finished is None:
+            return
+        splits.append(split.decode(encoding) if split is not None else None)
+        first, last = min(first, started), max(last, finished)
+        finished_by_report |= finished <= at
+    if finished_by_report and history.complete_chosen_groups(splits):
+        return first, last
+
+
 def sightings(db, checkout, target, command, since, until):
     """Distinct (test, run_id, change, reviewed_head, merge_sha, at) observations in [since, until]."""
     if (not isinstance(checkout, Path) or not checkout.is_absolute() or not checkout.name
@@ -93,8 +111,12 @@ def sightings(db, checkout, target, command, since, until):
         encoding = db.execute("PRAGMA encoding").fetchone()[0]
         if isinstance(encoding, bytes):
             encoding = encoding.decode("ascii")
-        for *raw, at, started in db.execute(_CANDIDATES, (checkout.name, since, until, command)):
+        rows = db.execute(_CANDIDATES, (checkout.name, since, until, command))
+        for (*raw, at, _), checks in groupby(rows, lambda row: row[:7]):
             try:
+                attempt = _attempt(checks, encoding, at)
+                if not attempt:
+                    continue
                 test, run_id, change, head, merge = (v.decode(encoding) for v in raw)
             except UnicodeDecodeError:
                 continue
@@ -106,7 +128,8 @@ def sightings(db, checkout, target, command, since, until):
             if not receipts[run_id]:
                 continue
             approved, merged, start, end = receipts[run_id]
-            if (approved, merged) == (head, merge) and start <= started and at <= end <= until:
+            first, last = attempt
+            if (approved, merged) == (head, merge) and start <= first and last <= end <= until:
                 found[test, run_id, change, head, merge, at] = None
     except (sqlite3.Error, UnicodeError, OverflowError):
         return []
