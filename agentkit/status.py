@@ -575,8 +575,7 @@ def status_rows(found, width, index=None, cfg=None, owed=(), *, activities=None)
         header = terminal.table_row(STATUS_HEADERS, widths, "", ["dim"] * 6)
     groups = []
     for row, line in zip(rows, state_texts):
-        word = row[2]
-        kind = terminal.state_colour(word)
+        kind = terminal.state_colour(row[2])
         cell = status_id_cell(row[0], id_room)
         if not narrow:
             titled = terminal.title_lines(row[1], title_room)

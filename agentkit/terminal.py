@@ -503,11 +503,6 @@ def state_text(word, beside=False):
     return state_label(word)
 
 
-def state_cell(word):
-    """A state column cell: `glyph word` in the state's colour."""
-    return styled(state_text(word), state_colour(word))
-
-
 def title_lines(text, room):
     """The title in at most two lines: wrapped once at a word onto an indented
     continuation, cut with ` …` only past that."""
