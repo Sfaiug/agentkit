@@ -37,9 +37,9 @@ darwin() {
   probe() {
     { container system status || container system start --enable-kernel-install; } \
       >/dev/null 2>&1 || return
-    echo "cpus $(sysctl -n hw.ncpu)"
-    echo "load $(sysctl -n vm.loadavg | awk '{print $2}')"
-    echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
+    cpus=$(sysctl -n hw.ncpu)
+    load=$(sysctl -n vm.loadavg | awk '{print $2}')
+    room=$(room)
   }
   hold_cpus() { :; }    # a Mac shares its VMs by memory alone
   preparing() { :; }    # only a machine ak rents is asked how long it has held nothing
@@ -252,9 +252,13 @@ room() (
   claims=$(reservations "$1") && available=$(left) || exit 1
   mb=${available%%"$nl"*}
   case $available in *"$nl"*) names=${available#*"$nl"} ;; *) names= ;; esac
-  [[ $mb =~ ^-?[0-9]+$ ]] && held=$(unstarted 2 "$names" "$claims") || exit 1
-  echo $(( mb - held ))
+  unclaimed "$mb" "$names" "$claims"
 )
+unclaimed() {
+  local held
+  [[ $1 =~ ^-?[0-9]+$ ]] && held=$(unstarted 2 "$2" "$3") || return 1
+  echo $(( $1 - held ))
+}
 # admit KEY CPUS KIND MEMORY_MB, under suites.lock. A retry (exit 3) replaces its own quote.
 admit() {
   rm -f "$ROOT/$1/reserved" || exit 253
@@ -561,8 +565,10 @@ case $(uname) in Darwin) darwin ;; Linux) linux ;; *) false ;; esac || exit 253
 case "$1" in
 probe)     # what helper.room reads
   on_power || exit 251
-  readings=$(probe) && room=$(room) || exit 253
-  echo "$readings"
+  probe || exit 253
+  echo "cpus $cpus"
+  echo "load $load"
+  echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
   echo "room_mb $room" ;;
 known)     # REPO: the commit its history here reaches, if any
   mkdir -p "$MIRRORS" && locked "$MIRRORS/$2.lock" known "$MIRRORS/$2" || exit 253 ;;

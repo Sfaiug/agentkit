@@ -67,9 +67,9 @@ elif words[0] == "ps":
     print("".join(f"{name}\n" for name in held), end="")
 elif words[0] == "inspect":    # an unknown or ended container fails it, as docker's does
     for name in words[3:]:
-        print({"{{.HostConfig.Memory}}": (containers / name).read_text().strip(),
-               "{{.HostConfig.NanoCpus}}": 0,
-               "{{.State.Running}}": "true"}[words[2]])
+        fields = {"{{.HostConfig.Memory}}": (containers / name).read_text().strip(),
+                  "{{.HostConfig.NanoCpus}}": 0, "{{.State.Running}}": "true"}
+        print(*(fields[field] for field in words[2].split()))
 elif words[0] == "top":    # top NAME PS-OPTIONS: ps's header, then its lines of NAME's processes
     if words[1] not in held:
         sys.exit(1)

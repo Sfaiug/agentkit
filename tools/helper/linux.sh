@@ -15,21 +15,27 @@ linux() {
       if (index($5 "/", ENVIRON["PWD"] "/") == 1) exit 1
     } END { if (!NR) exit 1 }' /proc/self/mountinfo
   )
-  # given FIELD: the sum of HostConfig's FIELD and the names of the containers counted.
+  # given FIELD [Memory]: sum HostConfig's FIELD and, for a probe, Memory in the same rows.
   given() {
-    local readings previous=
+    local totals previous= fields=$# format="{{.HostConfig.$1}}"
+    [ "$#" = 1 ] || format+=" {{.HostConfig.$2}}"
     while :; do
       names=$(docker ps --format '{{.Names}}' --filter name=ak-) || return
-      if [ -z "$names" ]; then given=0; return; fi
+      if [ -z "$names" ]; then given=0 bytes=0; return; fi
       # Pieces can finish between ps and inspect, one after another as a round of probes ends
       # (land._round): each changed list is counted from scratch, one that fails unchanged is not.
       [ "$names" != "$previous" ] || return 1
-      readings=$(docker inspect --format "{{.HostConfig.$1}}" $names 2>/dev/null) && break
+      set -- $names
+      # Validate before command substitution strips blank rows. Only a failed inspect
+      # warrants a new list; a successful one with bad rows leaves no totals.
+      totals=$(docker inspect --format "$format" "$@" 2>/dev/null |
+        awk -v n="$#" -v fields="$fields" '
+          NF != fields || $0 !~ /^[0-9]+( [0-9]+)?$/ {bad = 1}
+          {first += $1; second += $2}
+          END {if (!bad && NR == n) printf "%.0f %.0f\n", first, second}') && break
       previous=$names
     done
-    set -- $names
-    given=$(awk -v n="$#" '$0 !~ /^[0-9]+$/ {bad = 1} {sum += $1}
-      END {if (bad || NR != n) exit 1; printf "%.0f\n", sum}' <<<"$readings")
+    [ -n "$totals" ] && read -r given bytes <<<"$totals"
   }
   # cpus: what ak's containers may be given together: twice the machine's CPUs, as a piece holds
   # half what it is given for its bursts (36 given two each kept 72 cores 48% busy, on a machine
@@ -51,15 +57,16 @@ linux() {
   }
   # Read claims first so a handoff cannot hide both the claim and the container.
   # A counted test piece replaces its suite's claim.
-  spare() (
+  spare() {
+    local before after idle held
     set -o pipefail
     claims=$(reservations) || return
     before=$(sample) || before=
-    given NanoCpus || return
+    given NanoCpus "$@" || return
     after=$(sample) || after=
     limit=$(cpus) && idle=$(uptime | awk -v limit="$limit" '{print limit - 2 * $(NF - 2)}') &&
       [ -n "$idle" ] && held=$(unstarted 1 "$names" "$claims") || return
-    printf '%s\n\n%s\n' "$before" "$after" |
+    spare=$(printf '%s\n\n%s\n' "$before" "$after" |
       awk -v limit="$limit" -v given="$given" -v idle="$idle" -v held="$held" '
       BEGIN {n = limit / 2; s = 1}
       !NF {s = 2; next}
@@ -89,15 +96,16 @@ linux() {
         }
         spare = limit - given / 1e9; if (idle < spare) spare = idle
         spare -= held; printf "%.15g\n", (spare > 0 ? spare : 0)
-      }'
-  )
+      }')
+  }
   # probe: docker answers; half of `cpus`, what one suite takes at most, and a load that leaves
   # what is spare of them.
   probe() {
-    docker info >/dev/null 2>&1 && spare=$(spare) || return
-    awk -v half="$(cpus)" -v spare="$spare" 'BEGIN {
-      half /= 2; print "cpus " half; printf "load %.15g\n", (spare < half ? half - spare : 0) }'
-    echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
+    docker info >/dev/null 2>&1 && spare Memory && mb=$(memory_left "$bytes") &&
+      room=$(unclaimed "$mb" "$names" "$claims") || return
+    cpus=$(( limit / 2 ))
+    load=$(awk -v half="$cpus" -v spare="$spare" 'BEGIN {
+      printf "%.15g\n", (spare < half ? half - spare : 0) }')
   }
   # hold_cpus [CPUS [quote|warm]], from `admit` under the suites lock. A suite normally needs a
   # quarter spare and holds half until its first piece runs or two minutes pass. A single
@@ -105,21 +113,20 @@ linux() {
   # A turn, stack probe or warm suite needs and holds exactly its CPUs so several can start side
   # by side.
   hold_cpus() {
-    spare=$(spare) || exit 253
+    spare || exit 253
     awk -v cpus="$(cpus)" -v spare="$spare" -v need="$1" -v kind="$2" 'BEGIN {
       quarter = cpus / 4
       if (need == "" || (kind == "quote" && need > quarter)) need = quarter
       exit spare < need }' || exit 252
     echo "${1:-$(( $(cpus) / 2 ))}"
   }
-  # left: the MiB ak's containers here may still be given: all the machine's memory but a tenth
+  # memory_left BYTES: the MiB ak's containers may still be given: all memory but a tenth
   # its system keeps, less what the running ones were given. A limit counts whole, though a piece
   # holds less at first: it may grow to it once running, and together they must fit the machine.
-  left() {
-    given Memory || return
-    free -m | awk -v given="$given" '$1 == "Mem:" {print int($2 - $2 / 10 - given / 1048576)}' &&
-      printf '%s\n' "$names"
+  memory_left() {
+    free -m | awk -v given="$1" '$1 == "Mem:" {print int($2 - $2 / 10 - given / 1048576)}'
   }
+  left() { given Memory && memory_left "$given" && printf '%s\n' "$names"; }
   running() { [ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
   tags() { docker image ls --format '{{.Repository}}:{{.Tag}}' "$1"; }
   # drop: deletes the images named on stdin, but those a suite here prepared and has not finished
