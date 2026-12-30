@@ -149,6 +149,10 @@ class TwoLines(Sandbox):
             statusbar.redress(self.seat, {"word": "working"})
             with self.assertRaises(record.StopRequested):
                 statusbar.redress(self.seat, {"word": "working"})
+        with patch.object(orch, "tmux_out", side_effect=[RuntimeError, record.StopRequested]):
+            statusbar.retell(self.seat, news=True)
+            with self.assertRaises(record.StopRequested):
+                statusbar.retell(self.seat, news=True)
 
     def test_c2_a_seat_waiting_to_land_keeps_its_line(self):
         self.plan(2, 5)
