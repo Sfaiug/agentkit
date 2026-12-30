@@ -331,16 +331,9 @@ def _measured(rows, tests, matches, written, merged):
             times[name] = seconds
     if None in times.values():
         return None
-    count = len(splits)
-    if count == 1 and rerun:
+    if len(splits) == 1 and rerun:
         return None
-    if None in splits:
-        return times if splits == {None} else None
-    token = next(iter(splits)).partition(":")[0]
-    if (re.fullmatch("[0-9a-f]{24}", token)
-            and splits == {f"{token}:{k}/{count}" for k in range(1, count + 1)}):
-        return times
-    return None
+    return times if history.complete_chosen_groups(splits) else None
 
 
 def _group_times(blob, remaining):
