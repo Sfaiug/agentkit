@@ -915,6 +915,28 @@ class SuitePieces(unittest.TestCase):
             self.assertIn(f"(AK_SHARD={shard}) failed, then passed on its re-run", text)
         self.assertEqual(len(list(self.run_dir.glob("gate-failed-*.log"))), 2)
 
+    def test_local_cpu_counts_each_attempt_with_its_own_direct_floor(self):
+        attempts = {
+            "1/4": [dict(cpu_seconds=1, box_cpu_seconds=4),
+                    dict(cpu_seconds=3, box_cpu_seconds=2)],
+            "2/4": [dict(cpu_seconds=5)],
+            "3/4": [dict(helper_cpu_seconds=317)],
+            "4/4": [dict(box_cpu_seconds=6)],
+        }
+
+        def boxed(cmd, limit, env, used, cpu, **_kw):
+            goes = attempts[env["AK_SHARD"]]
+            used.update(goes.pop(0))
+            cpu.append((97, 0.5))
+            return (1 if goes else 0), "", False
+
+        took = {}
+        with patch.object(gate, "derived_heavy_limit", return_value=4), \
+                patch.object(worker, "boxed", side_effect=boxed):
+            ok, text = self.check(took=took)
+        self.assertTrue(ok, text)
+        self.assertEqual(took[SUITE][1], 4 + 3 + 5 + 6)
+
     def test_a_second_failure_decides_only_that_piece_and_does_not_repeat_green_pieces(self):
         calls = Counter()
         def limited(cmd, limit, env, output, **_kw):

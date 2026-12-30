@@ -4393,6 +4393,14 @@ def _attempt_unclear(code, killed, tests, only=None, ran=()):
     return bad_failed, unclear
 
 
+def _local_cpu(used):
+    if "local_cpu_seconds" in used:
+        return used["local_cpu_seconds"]    # already summed per attempt
+    # The box includes the command and children that outlived it. Older boxes report only
+    # the command, and a partial reading must never cost less than the command alone.
+    return max(used.get("cpu_seconds") or 0, used.get("box_cpu_seconds") or 0)
+
+
 def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known=(),
               blamed=False, git_env=None, **kwargs):
     """Run a suite and keep its named reds and flakes beside its check rows, its flakes alone
@@ -4475,7 +4483,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     With `checked` (`run_done_when`'s) each go of a piece leaves its row where it runs, its first
     go asked for at `asked`, a later one as the go before it ended: a turn it waits for is wait.
     `used`, a dict, gets what a command run as one piece used (`worker.boxed`), and a split
-    one's `cpu_seconds`, its pieces' rows' together.
+    one's summed direct `cpu_seconds` and whole-box `local_cpu_seconds` for all goes here.
     A red that repeats naming only tests in `known`, failures known before it (the
     target's own red, `land.red_part`), settles nothing: the next one is confirmed too.
     With `blamed`, a landing's check, the first red piece's named tests, wherever it ran, failing
@@ -4903,9 +4911,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     with writing:   # its siblings' threads add theirs
                         if only and requested is not None:
                             requested.update(only)
-                        if used is not None:
+                        if used is not None and not there:
                             used["cpu_seconds"] = (used.get("cpu_seconds", 0)
                                                    + (ended.get("cpu_seconds") or 0))
+                            used["local_cpu_seconds"] = (used.get("local_cpu_seconds", 0)
+                                                         + _local_cpu(ended))
                     # The early whole go may have lacked what its siblings used. Keep its
                     # check row but leave the ordinary replay due, without stopping them.
                     if speculative and only is None and (stops == ["silence"]
@@ -5935,7 +5945,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     until then, takes `text`, its capped form. `timings`, a dict, gets each passing command's
     ({file: seconds}, piece count) from this pass alone, before that cap, and `took` its last
     go's seconds, charged to the ceiling as they are: its waits for a turn aside, and the
-    `cpu_seconds` all its rows in the list count (`history.check`), 0 where none is.  `absent` is
+    local CPU seconds of every go in the list (`_local_cpu`), 0 where none is.  `absent` is
     `run_suite`'s, for one command, and `known` its for every one.
     With `chosen`, a round's (`roundloop.chosen_tests`), `only` lists the tests it chose
     from the time record (`round_tests.chosen`), which holds while the round goes: the check keeps
@@ -6001,7 +6011,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     reason, running = [], []
     held = [] if absent is None else absent     # a go's not there, where it passed all else
     out_seen, out_missing = seen, missing
-    cpu = {}    # by command, the CPU seconds its rows count: every go of it in the list
+    cpu = {}    # local CPU seconds by command across retries and repeated commands
 
     def stopped(why, pid):
         reason.append(why)
@@ -6125,7 +6135,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                             ended["selected"] = costs
                         waited(clock() - began)
                 go = left - (deadline - clock())
-                cpu[cmd] = cpu.get(cmd, 0) + (ended.get("cpu_seconds") or 0)
+                cpu[cmd] = cpu.get(cmd, 0) + _local_cpu(ended)
                 if log is not None and run_dir is not None:
                     turns.memory_cap_note(run_dir, log)
                 if not retry_commands:
