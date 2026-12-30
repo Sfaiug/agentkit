@@ -1451,6 +1451,97 @@ class GcSweep(Sandbox):
                 self.assertTrue((alpha / ".git").is_file())
                 self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
 
+    def test_orphan_removal_keeps_closed_siblings_staged_work(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads a chmod 000 directory")
+        self_proc = [Path("/proc/self").resolve()]
+        for automatic in (False, True):
+            tag = "auto" if automatic else "manual"
+            with self.subTest(automatic=automatic):
+                (config.STATE / "gc.json").unlink(missing_ok=True)
+                alpha = self.seat(self.repo, f"alpha-{tag}")
+                self.addCleanup(lambda p=alpha: p.exists() and p.chmod(0o755))
+                original = (alpha / "tracked").read_text()
+                (alpha / "tracked").write_text("only staged\n")
+                self.git(alpha, "add", "tracked")
+                (alpha / "tracked").write_text(original)
+                self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
+                alpha.chmod(0)
+                beta = self.aged(self.seat(self.repo, f"beta-{tag}"), 2 * DAY)
+                making = config.WT / f"making-{tag}"
+                self.git(self.repo, "worktree", "add", "-q", "--lock", "--reason", gitcall.MAKING,
+                         str(making), "-b", f"seat/making-{tag}")
+                self.aged(making, 2 * DAY)
+                with (patch.object(retention, "process_dirs", return_value=self_proc),
+                      patch.object(gc, "gc_due", return_value=True),
+                      patch.object(gc, "pack_repositories"),
+                      patch.object(run, "git", wraps=run.git) as git_call):
+                    gc.gc(lambda _: None, automatic=automatic)
+                self.assertFalse(any(call.args[1:3] == ("worktree", "prune")
+                                     for call in git_call.call_args_list))
+                for wt in (beta, making):
+                    self.assertFalse(wt.exists())
+                    self.assertNotIn(str(wt), self.listed(self.repo))
+                    self.assertFalse((self.repo / ".git/worktrees" / wt.name).exists())
+                    self.assertTrue(self.branch_exists(self.repo, f"seat/{wt.name}"))
+                    self.git(self.repo, "switch", "-q", f"seat/{wt.name}")
+                    self.git(self.repo, "switch", "-q", "main")
+                alpha.chmod(0o755)
+                self.assertTrue((self.repo / ".git/worktrees" / alpha.name / "index").is_file())
+                self.assertTrue((alpha / ".git").is_file())
+                self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
+
+    def test_orphan_registration_defers_for_replacement_lock_change_or_uncertainty(self):
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc/self").resolve()]))
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        (self.repo / ".git/info/exclude").write_text("ignored.txt\n")
+        returned = self.aged(self.seat(self.repo, "returned"), 2 * DAY)
+        locked = self.aged(self.seat(self.repo, "user-locked"), 2 * DAY)
+        moved = self.aged(self.seat(self.repo, "moved"), 2 * DAY)
+        uncertain = self.aged(self.seat(self.repo, "uncertain"), 2 * DAY)
+        victim = self.seat(self.repo, "victim")
+        forged = self.seat(self.repo, "forged")
+        (forged / "tracked").write_text((victim / "tracked").read_text())
+        (forged / ".git").write_text(f"gitdir: {self.repo / '.git/worktrees/victim'}\n")
+        self.aged(forged, 2 * DAY)
+        admins = self.repo / ".git/worktrees"
+        remove, lstat, stale = gc._remove_observed, os.lstat, False
+
+        def during_remove(path, observed, **kw):
+            nonlocal stale
+            done = remove(path, observed, **kw)
+            if path == returned:
+                returned.mkdir()
+                (returned / "ignored.txt").write_text("keep ignored\n")
+            elif path == locked:
+                (admins / "user-locked/locked").write_text("keep me\n")
+            elif path == moved:
+                (admins / "moved/gitdir").write_text(str(self.root / "elsewhere/.git") + "\n")
+            elif path == uncertain:
+                stale = True
+            return done
+
+        def uncertain_lstat(path, *args, **kw):
+            if stale and path == uncertain:
+                raise OSError(errno.ESTALE, "stale", str(path))
+            return lstat(path, *args, **kw)
+
+        with (patch.object(gc, "_remove_observed", during_remove),
+              patch.object(os, "lstat", uncertain_lstat)):
+            gc.gc(lambda _: None)
+        self.assertEqual((returned / "ignored.txt").read_text(), "keep ignored\n")
+        self.assertTrue((admins / "returned/index").is_file())
+        self.assertFalse(locked.exists())
+        self.assertEqual((admins / "user-locked/locked").read_text(), "keep me\n")
+        self.assertFalse(moved.exists())
+        self.assertTrue((admins / "moved/index").is_file())
+        self.assertFalse(uncertain.exists())
+        self.assertTrue((admins / "uncertain/index").is_file())
+        self.assertFalse(forged.exists())
+        self.assertTrue((admins / "victim/index").is_file())
+        self.assertIn(f"worktree {victim}\n", self.listed(self.repo))
+
     def test_lstat_error_at_pre_removal_gate_refuses_before_git(self):
         self._declare_cleanup()
         self_proc = [Path("/proc") / str(os.getpid())]

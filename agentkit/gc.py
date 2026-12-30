@@ -971,28 +971,208 @@ def _tree_busy(tree):
     return retention.busy(tree, retention.process_paths())
 
 
+def _read_regular_at(dir_fd, name):
+    """(stat_result, bytes) for a single-link regular file owned by this user, without following links."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise ValueError("not a private regular file")
+        with os.fdopen(fd, "rb") as stream:
+            fd = None
+            return info, stream.read()
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _admin_metadata(admin, admin_fd, common, tree, tree_fd=None):
+    """Confirm `admin_fd` is `tree`'s registration in `common` without a user lock."""
+    fp = retention._stat_fingerprint
+    try:
+        gitdir_info, gitdir_raw = _read_regular_at(admin_fd, "gitdir")
+        common_info, common_raw = _read_regular_at(admin_fd, "commondir")
+        back_raw, base_raw = gitdir_raw.rstrip(b"\r\n"), common_raw.rstrip(b"\r\n")
+        if (not back_raw or not base_raw or back_raw.endswith(b"/")
+                or b"\0" in back_raw or b"\0" in base_raw):
+            return None
+        back = admin / os.fsdecode(back_raw)
+        resolved_common = Path(os.path.realpath(admin / os.fsdecode(base_raw)))
+        if (back.name != ".git"
+                or resolved_common != common
+                or not os.path.samefile(resolved_common, common)
+                or Path(os.path.realpath(back.parent)) != Path(os.path.realpath(tree))):
+            return None
+        if tree_fd is not None and not os.path.samestat(back.parent.lstat(), os.fstat(tree_fd)):
+            return None
+        try:
+            locked_info, locked_raw = _read_regular_at(admin_fd, "locked")
+        except FileNotFoundError:
+            locked_fp, locked_raw = None, None
+        else:
+            if locked_raw.rstrip(b"\n") != gitcall.MAKING.encode():
+                return None
+            locked_fp = fp(locked_info)
+        return fp(gitdir_info), gitdir_raw, fp(common_info), common_raw, locked_fp, locked_raw
+    except (OSError, ValueError):
+        return None
+
+
+def _target_registration(tree, dirs, observed, held):
+    """Pin and verify `tree`'s linked-worktree admin dir before removal, or None."""
+    if dirs is None or not dirs[1] or not dirs[0].is_dir() or observed.get(tree / ".git") is None:
+        return None
+    fp, flags = retention._stat_fingerprint, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        common = Path(os.path.realpath(dirs[0]))
+        worktrees_dir = common / "worktrees"
+        if not retention.safe(worktrees_dir):
+            return None
+        tree_fd = os.open(tree, flags)
+        try:
+            dot_info = os.lstat(".git", dir_fd=tree_fd)
+            if (fp(os.fstat(tree_fd)) != fp(observed[tree])
+                    or dot_info.st_uid != os.getuid()
+                    or fp(dot_info) != fp(observed[tree / ".git"])):
+                return None
+            if stat.S_ISREG(dot_info.st_mode):
+                info, data = _read_regular_at(tree_fd, ".git")
+                if fp(info) != fp(dot_info):
+                    return None
+                pointed = retention.git_pointer(tree, data)
+            elif stat.S_ISLNK(dot_info.st_mode):
+                pointed = tree / os.readlink(".git", dir_fd=tree_fd)
+            else:
+                return None
+            admin = Path(os.path.realpath(pointed))
+            if admin.parent != worktrees_dir or not retention.safe(admin):
+                return None
+            with ExitStack() as pinned:
+                worktrees_fd = os.open(worktrees_dir, flags)
+                pinned.callback(os.close, worktrees_fd)
+                admin_fd = os.open(admin.name, flags, dir_fd=worktrees_fd)
+                pinned.callback(os.close, admin_fd)
+                admin_info = os.fstat(admin_fd)
+                if (not os.path.samestat(worktrees_dir.lstat(), os.fstat(worktrees_fd))
+                        or admin_info.st_uid != os.getuid()
+                        or not os.path.samestat(admin.lstat(), admin_info)):
+                    return None
+                meta = _admin_metadata(admin, admin_fd, common, tree, tree_fd=tree_fd)
+                if meta is None:
+                    return None
+                held.push(pinned.pop_all())
+                return common, worktrees_dir, worktrees_fd, admin, admin_fd, meta
+        finally:
+            os.close(tree_fd)
+    except (OSError, ValueError):
+        return None
+
+
+def _observe_admin(admin, admin_fd):
+    """Snapshot every entry under a verified worktree admin dir; None if unsafe or changed."""
+    fp, flags = retention._stat_fingerprint, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root_info = os.fstat(admin_fd)
+        if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != os.getuid():
+            return None
+        observed, dirs, stack = {admin: root_info}, [(admin, root_info)], [(admin, admin_fd, False)]
+        try:
+            while stack:
+                folder, fd, owned = stack.pop()
+                try:
+                    if fp(os.fstat(fd)) != fp(observed[folder]):
+                        return None
+                    for name in os.listdir(fd):
+                        child, info = folder / name, os.lstat(name, dir_fd=fd)
+                        if info.st_uid != os.getuid():
+                            return None
+                        if stat.S_ISDIR(info.st_mode):
+                            child_fd = os.open(name, flags, dir_fd=fd)
+                            stack.append((child, child_fd, True))
+                            child_info = os.fstat(child_fd)
+                            if not os.path.samestat(info, child_info):
+                                return None
+                            observed[child] = child_info
+                            dirs.append((child, child_info))
+                        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                            observed[child] = info
+                        else:
+                            return None
+                finally:
+                    if owned:
+                        os.close(fd)
+        finally:
+            for _, fd, owned in stack:
+                if owned:
+                    os.close(fd)
+        # Unlink lock and back-pointers first so a concurrent lock or move aborts before HEAD/index.
+        for name in ("commondir", "gitdir", "locked"):
+            if (entry := admin / name) in observed:
+                observed[entry] = observed.pop(entry)
+        if any(fp(directory.lstat()) != fp(before) for directory, before in dirs):
+            return None
+        return observed
+    except OSError:
+        return None
+
+
+def _retire_worktree_registration(tree, target):
+    """Retire only the confirmed target worktree registration once `tree` is confirmed absent."""
+    common, worktrees_dir, worktrees_fd, admin, admin_fd, before = target
+    if _present_state(tree) is not False:
+        return False
+    try:
+        if (not retention.safe(worktrees_dir)
+                or not os.path.samestat(worktrees_dir.lstat(), os.fstat(worktrees_fd))
+                or not retention.safe(admin)
+                or not os.path.samestat(os.lstat(admin.name, dir_fd=worktrees_fd), os.fstat(admin_fd))
+                or _admin_metadata(admin, admin_fd, common, tree) != before):
+            return False
+        observed = _observe_admin(admin, admin_fd)
+        if observed is None:
+            return False
+        fp = retention._stat_fingerprint
+        for name, expected in (("gitdir", before[0]), ("commondir", before[2]), ("locked", before[4])):
+            seen = observed.get(admin / name)
+            if (seen is None) != (expected is None) or (seen is not None and fp(seen) != expected):
+                return False
+        if (retention.busy(admin, retention.process_paths(own_locks=(admin,)))
+                or _present_state(tree) is not False):
+            return False
+        return _remove_observed(admin, observed)
+    except OSError:
+        return False
+
+
 def clear_tree(tree, report, *, only_if=None, run_dir=None, observed=None):
     """Everything of a tree this user can remove, then git's registration of it in the
     repository git names (`orch.git_dirs`), whatever the layout, unlocked first: git never
-    prunes a locked one, and one ak was still making is."""
+    prunes a locked one, and one ak was still making is.  For an observed orphan, retire
+    only the confirmed target registration once `tree` is absent rather than pruning the
+    whole repository and dropping an inaccessible sibling's index."""
     dirs = orch.git_dirs(tree)
     if _tree_busy(tree) or (only_if and not only_if(dirs)):
         worktrees.refuse(tree, run_dir)
         return False
     if observed is None:
         retention.remove(tree, directory=True, ignore_errors=True)
-    else:
+        if dirs is not None and dirs[1] and dirs[0].is_dir():
+            # named, not found by looking: git's safe.bareRepository refuses one it only finds
+            named = f"--git-dir={dirs[0]}"
+            try:
+                run.git(dirs[0], named, "worktree", "unlock", str(tree), check=False)
+                run.git(dirs[0], named, "worktree", "prune", check=False)
+            except run.Stopped as exc:
+                report(f"gc: {tree}: {exc}")
+        return True
+    with ExitStack() as held:
+        target = _target_registration(tree, dirs, observed, held)
+        removed = False
         # Even a failed traversal can have taken .git. Judge what remains below.
         with suppress(OSError):
-            _remove_observed(tree, observed, best_effort=True)
-    if dirs is not None and dirs[1] and dirs[0].is_dir():
-        # named, not found by looking: git's safe.bareRepository refuses one it only finds
-        named = f"--git-dir={dirs[0]}"
-        try:
-            run.git(dirs[0], named, "worktree", "unlock", str(tree), check=False)
-            run.git(dirs[0], named, "worktree", "prune", check=False)
-        except run.Stopped as exc:
-            report(f"gc: {tree}: {exc}")
+            removed = _remove_observed(tree, observed, best_effort=True)
+        if removed is not False and target is not None:
+            _retire_worktree_registration(tree, target)
     return True
 
 
