@@ -402,8 +402,9 @@ class AfterMerge(unittest.TestCase):
             projects = {key: statuses(discovery)}
             watch.discover_deployments(projects, {}, NOW, self.logs.append)
             watch.discover_deployments(projects, {}, NOW + 1, self.logs.append)
+            probes = {watch._probe_key(key, revert, sha, "deployed"): (True, "")}
             self.assertIsNone(watch.after_merge_revert(
-                statuses(revert), {(key, sha, "deployed"): (True, "")}, key, NOW, False, self.logs.append))
+                statuses(revert), probes, key, NOW, False, self.logs.append))
         self.assertEqual((discovery["deployed_asked"], revert["deployed_asked"]), (NOW, NOW))
         command.assert_called_once()
 
@@ -416,7 +417,8 @@ class AfterMerge(unittest.TestCase):
 
         def sync_probe(directory, st, k, msha, pr, now, dry, log, probes, records=None):
             if directory == red_dir:
-                st["health_failures"], probes[(k, msha, "deployed")] = watch.REVERT_FAILURES, (True, "")
+                st["health_failures"] = watch.REVERT_FAILURES
+                probes[watch._probe_key(k, st, msha, "deployed")] = (True, "")
                 return ("pending", None, None)
             if directory == other_dir:
                 census_seen.append(dict(records)[late_dir].get("deployed_passed"))

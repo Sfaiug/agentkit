@@ -11473,9 +11473,15 @@ def _record_merge_lookup(run_dir, st, sha, found=None):
     return _record_merge(run_dir, st, fill, lookup=sha)
 
 
+def _probe_key(key, st, sha, kind):
+    # The same GitHub merge can be checked in different working directories.
+    command = st["health"]["command"] if kind == "health" else run_record.text(st, "deployed")
+    return key, run_record.text(st, "repo"), sha, kind, command
+
+
 def after_merge_deployed(run_dir, st, key, sha, now, probes):
     """Stamp completion so slow probes leave the full startup grace. Return None if superseded."""
-    probe = (key, sha, "deployed")
+    probe = _probe_key(key, st, sha, "deployed")
     if probe not in probes:
         started, epoch = probes.setdefault("clock", (time.time(), now))
         probes[probe] = health_command(st["repo"], sha, st["deployed"],
@@ -11526,7 +11532,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
             if dry_run:
                 log(f"would check run {run_dir.name}'s live product: {command}")
                 return "pending", None, None
-            probe = (key, sha)
+            probe = _probe_key(key, st, sha, "health")
             if probe not in probes:
                 began = time.time()
                 started, epoch = probes.setdefault("clock", (began, now))
@@ -11843,7 +11849,7 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
     deployment check tell which release is live.  Newer merges are asked only once a release that
     failed often enough has answered in this tick that it is live: a silent site is asked nothing."""
     if dry_run or not any(st.get("health_failures", 0) >= REVERT_FAILURES
-                          and probes.get((key, sha, "deployed"), (False,))[0]
+                          and probes.get(_probe_key(key, st, sha, "deployed"), (False,))[0]
                           for _, _, _, st, sha, *_ in statuses):
         return None
     for release in reversed(statuses):
@@ -11908,7 +11914,8 @@ def discover_deployments(projects, probes, now, log):
         for _, _, directory, st, sha, _, verdict, _, _ in reversed(statuses):
             if run_record.finite_number(st.get("deployed_at")):
                 break
-            if sha and st.get("deployed") and verdict != "unknown" and (key, sha, "deployed") not in probes:
+            if (sha and st.get("deployed") and verdict != "unknown"
+                    and _probe_key(key, st, sha, "deployed") not in probes):
                 asked = st.get("deployed_asked")
                 merges.append((asked if run_record.finite_number(asked) else 0, directory, st, sha))
         if merges:
