@@ -286,6 +286,32 @@ class QuickTests(Approving):
                 patch.object(roundloop.turns, "call_retrying", side_effect=submitting(PASS)):
             self.assertEqual(roundloop.review(self.lp, "work", True, ""), "PASS")
 
+    def test_rejected_review_does_not_make_a_checkout_for_checks_waiting_on_approval(self):
+        waiting = threading.Event()
+
+        def defer(quick):
+            # A host unable to yield CPU waits for approval or cancellation.
+            wait = quick.ready.wait
+
+            def blocked():
+                waiting.set()
+                wait()
+
+            quick.ready.wait = blocked
+
+        def reject(*args, **kw):
+            self.assertTrue(waiting.wait(20))
+            return FAIL
+
+        with patch.object(round_tests, "chosen", return_value=("suite", ["slow"])), \
+                patch.object(roundloop._QuickTests, "yield_cpu", defer), \
+                patch.object(roundloop.turns, "call_retrying", side_effect=submitting(reject)), \
+                patch.object(roundloop, "_check_checkout") as checkout, \
+                patch.object(roundloop, "chosen_tests") as chosen:
+            self.assertEqual(roundloop.review(self.lp, "work", True, ""), "FAIL")
+        checkout.assert_not_called()
+        chosen.assert_not_called()
+
     def test_failed_review_keeps_finished_red_and_stops_its_sibling(self):
         lp, red = self.lp, threading.Event()
         script = ('t=$(cat "$AK_ONLY"); touch generated; echo "$t" >"$AK_RAN"; '

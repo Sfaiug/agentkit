@@ -704,6 +704,8 @@ class _QuickTests:
 
     def run(self):
         self.ready.wait()
+        if self.cancelled:    # cancellation wakes checks waiting on approval too
+            raise run_record.StopRequested("review ended")
         lp = self.lp
         with run_record.scratch(lp.run_dir) as tmp:
             checkout = Path(tmp) / "checkout"
