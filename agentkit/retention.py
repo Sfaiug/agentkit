@@ -9,11 +9,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import time
 import tomllib
 
-from . import closed_stream, config, harness, record as run_record
+from . import config, harness, record as run_record
 
 EPHEMERAL_AGE = 86400            # ~/.agentkit/tmp older than a day goes
 INTERRUPTED_AGE = 86400          # a dead writer is not a reason to keep yesterday's tmp
@@ -955,20 +956,29 @@ def settle(path, passed):
     return True
 
 
+def _same_contents(plain, packed):
+    import zlib
+    try:
+        with (os.fdopen(plain, "rb", closefd=False) as source,
+              os.fdopen(packed, "rb", closefd=False) as archive,
+              gzip.GzipFile(fileobj=archive) as decoded):
+            while True:
+                chunk = source.read(1024 * 1024)
+                if chunk != decoded.read(1024 * 1024):
+                    return False
+                if not chunk:
+                    return True
+    except (gzip.BadGzipFile, EOFError, zlib.error):
+        return False
+
+
 def same_archive(path):
     """A crash after archive publication may leave two identical copies; neither is guessed."""
     dest = path.with_name(path.name + ".gz")
     try:
         with reading(path) as plain, reading(dest) as packed:
-            with os.fdopen(os.dup(plain), "rb") as source, os.fdopen(os.dup(packed), "rb") as archive:
-                with gzip.GzipFile(fileobj=archive) as decoded:
-                    while True:
-                        chunk = source.read(1024 * 1024)
-                        if chunk != decoded.read(1024 * 1024):
-                            return False
-                        if not chunk:
-                            return True
-    except closed_stream.STREAM_ERRORS:
+            return _same_contents(plain, packed)
+    except OSError:
         return False
 
 
@@ -1012,13 +1022,31 @@ def _source_matches(path, expected, parent, fd):
         return False
 
 
-def _archive_matches(name, parent, before, published):
-    try:
-        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
+def _finish_archive(path, expected, parent, fd, dest, published, *, leases=()):
+    # Keep both files open through the sync so their inodes cannot be reused.
+    identity = _stat_fingerprint(published)
+
+    def unchanged():
+        try:
+            info = os.stat(dest.name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        return (info.st_nlink == 1 and _stat_fingerprint(info) == identity
+                and _source_matches(path, expected, parent, fd)
+                and all(fcntl.fcntl(file, fcntl.F_GETLEASE) == fcntl.F_RDLCK for file in leases))
+
+    if not unchanged():
         return False
-    return ((info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_size, info.st_mtime_ns) == before
-            and _stat_fingerprint(info) == published and info.st_nlink == 1)
+    os.fsync(parent)                   # an earlier publication may have failed here
+    if not unchanged():
+        return False
+    os.unlink(path.name, dir_fd=parent)
+    return True
+
+
+def _archive_data(info):
+    # Linking the anonymous file changes its link count and ctime.
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_size, info.st_mtime_ns)
 
 
 def _compress_anonymous(path, expected, dest):
@@ -1037,17 +1065,12 @@ def _compress_anonymous(path, expected, dest):
             os.fsync(out_fd)
             if not _source_matches(path, expected, parent, fd):
                 return False
-            st = os.fstat(out_fd)
-            before = (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_size, st.st_mtime_ns)
+            before = _archive_data(os.fstat(out_fd))
             os.link(f"/proc/self/fd/{out_fd}", dest.name, dst_dir_fd=parent, follow_symlinks=True)
-            published = _stat_fingerprint(os.fstat(out_fd))
-            os.fsync(parent)           # the archive name is durable before the source goes
-            # Keep out_fd open through the post-sync check so the kernel cannot reuse its inode.
-            if (not _archive_matches(dest.name, parent, before, published)
-                    or not _source_matches(path, expected, parent, fd)):
+            published = os.fstat(out_fd)
+            if _archive_data(published) != before:
                 return False
-            os.unlink(path.name, dir_fd=parent)
-        return True
+            return _finish_archive(path, expected, parent, fd, dest, published)
 
 
 def compress(path, expected):
@@ -1058,10 +1081,26 @@ def compress(path, expected):
     if dest.is_symlink() or part.is_symlink():
         return False
     if present(dest):
-        if same_archive(path) and fingerprint(path) == expected:
-            path.unlink()              # recover publication followed by an interrupted unlink
-            return True
-        return False                   # never overwrite another archive
+        if not safe(dest):
+            return False
+        with reading(path.parent, directory=True) as parent, reading(path) as fd, reading(dest) as packed:
+            published = os.fstat(packed)
+            if (not stat.S_ISREG(published.st_mode) or published.st_uid != os.getuid()
+                    or published.st_nlink != 1):
+                return False
+            # A mapping can rewrite already compared bytes without changing timestamps.
+            # Lease both files until close and check for breaks around fsync. SIGURG is
+            # ignored by default, so a writer's request won't terminate GC with SIGIO.
+            leases = fd, packed
+            try:
+                for file in leases:
+                    fcntl.fcntl(file, fcntl.F_SETSIG, signal.SIGURG)
+                    fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+            except BlockingIOError:
+                return False
+            if not _same_contents(fd, packed):
+                return False
+            return _finish_archive(path, expected, parent, fd, dest, published, leases=leases)
     if not present(part):
         done = _compress_anonymous(path, expected, dest)
         if done is not None:
