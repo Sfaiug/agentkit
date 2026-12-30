@@ -1126,9 +1126,9 @@ def _observe_admin(admin, admin_fd):
         return None
 
 
-def _points_to(admin, tree):
+def _points_to(admin, tree, raw=None):
     # Resolve the back-pointer's parent on both sides of checkout removal.
-    back = retention.read_bytes(admin / "gitdir").rstrip(b"\r\n")
+    back = (retention.read_bytes(admin / "gitdir") if raw is None else raw).rstrip(b"\r\n")
     if not back.endswith(b"/.git") or b"\0" in back:
         raise ValueError(f"invalid backlink in {admin}")
     checkout = (admin / os.fsdecode(back)).parent
@@ -1177,6 +1177,17 @@ def _retire_worktree_registration(tree, target, verify=None):
             and _remove_observed(admin, entries))
 
 
+def _unfinished_detached_sibling(admin, tree, raw_head):
+    # An interrupted `git worktree add` can leave a detached entry with a zero-byte
+    # gitdir and no index; only a different admin directory can be unrelated here.
+    target = tree.name
+    return (bool(target) and retention.safe(admin)
+            and re.fullmatch(rf"{re.escape(target)}[0-9]*", admin.name) is None
+            and _present_state(admin / "index") is False
+            and _present_state(admin / "HEAD.lock") is False
+            and re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?\r?\n?", raw_head) is not None)
+
+
 def _run_registration(common, tree, ref):
     # Git's listing skips unreadable entries. A second backlink, or a branch
     # registered at another path, makes the missing checkout ambiguous.
@@ -1187,7 +1198,13 @@ def _run_registration(common, tree, ref):
     with retention.reading(folder, directory=True) as fd:
         for name in os.listdir(fd):
             admin = folder / name
-            matches = _points_to(admin, tree)
+            raw_gitdir = retention.read_bytes(admin / "gitdir")
+            if raw_gitdir == b"":
+                raw_head = retention.read_bytes(admin / "HEAD")
+                if _unfinished_detached_sibling(admin, tree, raw_head):
+                    continue
+                raise ValueError(f"invalid backlink in {admin}")
+            matches = _points_to(admin, tree, raw_gitdir)
             head = retention.read_bytes(admin / "HEAD").rstrip(b"\r\n")
             if matches != (head == os.fsencode(f"ref: {ref}")) or (matches and found is not None):
                 raise ValueError(f"conflicting registration in {admin}")

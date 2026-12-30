@@ -1356,6 +1356,135 @@ class CheckoutRemoval(unittest.TestCase):
             self.assertEqual(self._auto_gc(), [])
         self.assertEqual((restored / "draft.local").read_bytes(), b"x" * 16384)
 
+    def _unfinished_sibling(self, admin, *, name="old-scratch", head=None):
+        dead = admin.with_name(name)
+        (dead / "logs").mkdir(parents=True)
+        (dead / "refs").mkdir()
+        for entry in ("commondir", "gitdir", "locked", "index.lock", "logs/HEAD"):
+            (dead / entry).write_bytes(b"")
+        commit = self.git(self.repo, "rev-parse", "HEAD") if head is None else head
+        (dead / "HEAD").write_text(f"{commit}\n")
+        return dead
+
+    def _sibling_snapshot(self, dead):
+        return {str(p.relative_to(dead)): p.read_bytes() if p.is_file() else None
+                for p in dead.rglob("*")}
+
+    def _branch_exists(self, branch):
+        return self.git(self.repo, "rev-parse", "--verify", "--quiet",
+                        f"refs/heads/{branch}", check=False).returncode == 0
+
+    def test_missing_checkout_cleans_up_beside_an_unfinished_detached_sibling(self):
+        when = time.time() - 35 * DAY
+        modes = ("gone", "clean", "staged", "branch", "other-branch", "duplicate",
+                 "nonempty-invalid", "with-index", "head-lock", "same-name", "suffixed-name")
+        if os.geteuid() != 0:
+            modes = (*modes, "unreadable")
+        for mode in modes:
+            with self.subTest(mode=mode), patch.object(gc, "gc_due", return_value=True):
+                directory, wt, state = self.checkout(
+                    f"topic-{mode}", started_at=when, finished_at=when,
+                    pid=99999999, launched_session=None)
+                branch = state["branch"]
+                admin = self.repo / ".git/worktrees" / wt.name
+                dead = None
+                try:
+                    if mode in ("gone", "same-name"):
+                        self.git(self.repo, "worktree", "remove", str(wt))
+                        self.git(self.repo, "branch", "-D", branch)
+                    else:
+                        if mode == "staged":
+                            (wt / "tracked.txt").write_text("only copy\n")
+                            self.git(wt, "add", "tracked.txt")
+                        shutil.rmtree(wt)
+                    sibling_name = (wt.name if mode == "same-name"
+                                    else f"{wt.name}1" if mode == "suffixed-name"
+                                    else "old-scratch")
+                    head = (f"ref: refs/heads/{branch}" if mode == "branch"
+                            else "ref: refs/heads/main" if mode == "other-branch"
+                            else None)
+                    dead = self._unfinished_sibling(admin, name=sibling_name, head=head)
+                    if mode == "duplicate":
+                        (dead / "gitdir").write_bytes((admin / "gitdir").read_bytes())
+                    elif mode == "nonempty-invalid":
+                        (dead / "gitdir").write_bytes(b"\n")
+                    elif mode == "with-index":
+                        (dead / "index").write_bytes((admin / "index").read_bytes())
+                    elif mode == "head-lock":
+                        (dead / "HEAD.lock").write_bytes(b"")
+                    before = self._sibling_snapshot(dead)
+                    if mode == "unreadable":
+                        (dead / "gitdir").chmod(0o000)
+                    removed = self._auto_gc()
+                    if mode == "unreadable":
+                        (dead / "gitdir").chmod(0o600)
+                    self.assertTrue(dead.is_dir())
+                    self.assertEqual(self._sibling_snapshot(dead), before)
+                    if mode in ("gone", "clean"):
+                        self.assertIn(str(directory), removed)
+                        self.assertFalse(directory.exists())
+                        self.assertFalse(admin.exists())
+                        self.assertFalse(self._branch_exists(branch))
+                    else:
+                        self.assertNotIn(str(directory), removed)
+                        self.assertTrue(directory.is_dir())
+                        if mode != "same-name":
+                            self.assertTrue((admin / "index").is_file())
+                            self.assertTrue(self._branch_exists(branch))
+                        if mode == "staged":
+                            self.assertEqual(
+                                self.git(self.repo, f"--git-dir={admin}", "show", ":tracked.txt"),
+                                "only copy")
+                finally:
+                    if dead is not None and (dead / "gitdir").exists():
+                        (dead / "gitdir").chmod(0o600)
+                    if dead is not None:
+                        shutil.rmtree(dead, ignore_errors=True)
+                    shutil.rmtree(admin, ignore_errors=True)
+                    shutil.rmtree(directory, ignore_errors=True)
+                    self.git(self.repo, "branch", "-D", branch, check=False)
+
+    def test_unfinished_sibling_becoming_competing_during_index_check_blocks_cleanup(self):
+        when = time.time() - 35 * DAY
+        tool = gitcall.tool_run
+        for change in ("backlink", "branch", "index"):
+            with self.subTest(change=change), patch.object(gc, "gc_due", return_value=True):
+                directory, wt, state = self.checkout(
+                    f"race-{change}", started_at=when, finished_at=when,
+                    pid=99999999, launched_session=None)
+                branch = state["branch"]
+                admin = self.repo / ".git/worktrees" / wt.name
+                dead = self._unfinished_sibling(admin)
+                try:
+                    shutil.rmtree(wt)
+                    compared = []
+
+                    def during(cmd, **kw):
+                        result = tool(cmd, **kw)
+                        if "diff-index" in cmd and not compared:
+                            self.assertEqual(result[0], 0)
+                            compared.append(change)
+                            if change == "backlink":
+                                (dead / "gitdir").write_bytes((admin / "gitdir").read_bytes())
+                            elif change == "branch":
+                                (dead / "HEAD").write_text(f"ref: refs/heads/{branch}\n")
+                            else:
+                                (dead / "index").write_bytes((admin / "index").read_bytes())
+                        return result
+
+                    with patch.object(gitcall, "tool_run", during):
+                        removed = self._auto_gc()
+                    self.assertEqual(compared, [change])
+                    self.assertNotIn(str(directory), removed)
+                    self.assertTrue(directory.is_dir())
+                    self.assertTrue((admin / "index").is_file())
+                    self.assertTrue(self._branch_exists(branch))
+                finally:
+                    shutil.rmtree(dead, ignore_errors=True)
+                    shutil.rmtree(admin, ignore_errors=True)
+                    shutil.rmtree(directory, ignore_errors=True)
+                    self.git(self.repo, "branch", "-D", branch, check=False)
+
 
 class BlockedOwnPr(OwnPr):
     def test_blocked_own_pr_fixer_saves_work_at_handback(self):
