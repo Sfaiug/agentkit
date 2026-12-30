@@ -1511,6 +1511,29 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))
         self.assertEqual(len(attempts), 1)
 
+        # Selected Git's real system config: a symlinked git ignores a sibling etc/gitconfig,
+        # while a wrapper's active system config is watched and a wrapper disabling system config works.
+        import shutil
+        real_git = shutil.which("git")
+        tools = self.root / "tools"
+        (tools / "bin").mkdir(parents=True)
+        (tools / "etc").mkdir()
+        tools_git = tools / "bin/git"
+        tools_cfg = tools / "etc/gitconfig"
+        tools_cfg.touch()
+        tools_git.symlink_to(real_git)
+        tools_path = f"{tools / 'bin'}:{os.environ.get('PATH', '')}"
+        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
+                patch.object(gitcall, "run_capped", side_effect=transient_rewrite(tools_cfg)):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        tools_git.unlink()
+        tools_git.write_text(f"#!/bin/sh\nexport GIT_CONFIG_SYSTEM='{tools_cfg}'\nexec '{real_git}' \"$@\"\n")
+        tools_git.chmod(0o755)
+        check_refused(tools_cfg, {"HOME": str(home), "GIT_CONFIG_GLOBAL": "", "PATH": tools_path})
+        tools_git.write_text(f"#!/bin/sh\nexport GIT_CONFIG_NOSYSTEM=1\nexec '{real_git}' \"$@\"\n")
+        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path, GIT_TRACE="1"):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)
         lp, run_dir, _ = make_loop(self.root, wt)

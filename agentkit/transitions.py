@@ -12,7 +12,6 @@ from collections import Counter
 import json
 import os
 import re
-import shutil
 import stat
 import tempfile
 import time
@@ -1888,7 +1887,23 @@ def _git_nosystem(env):
     return bool(num) and any(ch != "0" for ch in num)
 
 
-def _top_level_configs(base, env, common_path):
+def _default_system_config(wt, base, env):
+    """System config file reported by the selected `git` binary, or None when disabled."""
+    probe_env = {**env, "GIT_DIR": os.devnull, "GIT_WORK_TREE": None, "GIT_CONFIG_GLOBAL": "",
+                 "GIT_CONFIG_COUNT": None, "GIT_CONFIG_PARAMETERS": None}
+    code, out, err = gitcall.tool_run(["git", "var", "GIT_CONFIG_SYSTEM"],
+                                      env=probe_env, decode=bytes)
+    if gitcall.stopped(code, err):
+        raise gitcall.Stopped(f"git var stopped in {wt}")
+    if code == 0 and out.endswith(b"\n"):
+        raw = out.removesuffix(b"\n")
+        return base / os.fsdecode(raw) if raw else None
+    if code == 1 and not out:
+        return Path("/etc/gitconfig") if "unknown variable" in err else None
+    raise config.Error(f"cannot read origin config in {wt}")
+
+
+def _top_level_configs(wt, base, env, common_path):
     """Top-level Git config files Git reads even when empty or absent."""
     paths = []
     if not _git_nosystem(env):
@@ -1896,15 +1911,8 @@ def _top_level_configs(base, env, common_path):
         if sys_cfg is not None:
             if sys_cfg:
                 paths.append(base / sys_cfg)
-        else:
-            paths.append(Path("/etc/gitconfig"))
-            if git_bin := shutil.which("git", path=_env_var(env, "PATH")):
-                bin_path = Path(git_bin).absolute()
-                paths.append(bin_path.parent.parent / "etc/gitconfig")
-                try:
-                    paths.append(bin_path.resolve().parent.parent / "etc/gitconfig")
-                except OSError:
-                    pass
+        elif (default_sys := _default_system_config(wt, base, env)) is not None:
+            paths.append(default_sys)
     global_cfg = _env_var(env, "GIT_CONFIG_GLOBAL")
     if global_cfg is not None:
         if global_cfg:
@@ -1914,10 +1922,10 @@ def _top_level_configs(base, env, common_path):
         home = _env_var(env, "HOME")
         if xdg:
             paths.append(base / xdg / "git/config")
-        elif home:
-            paths.append(base / home / ".config/git/config")
-        if home:
-            paths.append(base / home / ".gitconfig")
+        elif home is not None:
+            paths.append(base / f"{home}/.config/git/config")
+        if home is not None:
+            paths.append(base / f"{home}/.gitconfig")
     if common_path is not None:
         paths.append(common_path / "config")
     return paths
@@ -1994,7 +2002,7 @@ def _origin_settings(wt, env):
         if isinstance(dir_id[1], tuple) and dir_id[1][0] == "dir"
         else None
     )
-    for path in _top_level_configs(base, env, common_path):
+    for path in _top_level_configs(wt, base, env, common_path):
         if path not in files:
             files[path] = file_id(path, optional=True)
     worktree = None
