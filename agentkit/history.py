@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS runs (
 )
 """
 
-MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"),
+MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"), ("peak_rss_mb", "REAL"),
               ("task_words", "INTEGER"), ("task_points", "INTEGER"),
               ("task_checks", "INTEGER"), ("task_files", "TEXT"), ("orchestrator", "TEXT"),
               ("changed_lines", "INTEGER"), ("live_at", "REAL"), ("slot_wait_seconds", "REAL"),
