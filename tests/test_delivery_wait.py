@@ -92,12 +92,12 @@ class DeliveryWait(unittest.TestCase):
         with patch.object(time, "sleep", pause), \
                 patch.object(delivery, "gh_json", side_effect=[(v, "") for v in [rules, classic, *checks]]):
             delivery._wait_out(lp, 60)
+            delivery._wait_out(lp, 300)
             self.assertEqual(delivery.checks(lp, "https://github.com/acme/widget/pull/1"), (True, ""))
-        self.assertEqual(seen, [(2, "waiting")] * 3 + [(2, "moving")])
-        self.assertEqual(moves, [("acme", "waiting", "GitHub retry", ()),
-                                 ("acme", "moving", "merging", ()),
-                                 ("acme", "waiting", "waiting for checks", ()),
-                                 ("acme", "moving", "merging", ())])
+        self.assertEqual(seen, [(2, "waiting")] * 4 + [(2, "moving")])
+        merging = ("acme", "moving", "merging", ())
+        retry = [("acme", "waiting", "GitHub retry", ()), merging]
+        self.assertEqual(moves, retry * 2 + [("acme", "waiting", "waiting for checks", ()), merging])
 
     def test_mergeability_polls_redraw_after_an_allowance_retry(self):
         lp = self.lp
