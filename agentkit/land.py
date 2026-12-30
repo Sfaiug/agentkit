@@ -745,7 +745,7 @@ def _cheaper_tip_walk(attempt, suite, piece, again):
 
 
 def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe, again, log,
-             *, attempt=None, recheck=False, repair_merge=None):
+             *, attempt=None, recheck=False, repair_merge=None, batch_start=None):
     """Keep the target's own red, `probe` what `piece` of `suite` printed on its tip: held on the
     retry ladder, or repaired at once where its tests `again` failed again alone (`_probe_tip`)."""
     held = _red(turn, tree)[1] or {}
@@ -772,7 +772,7 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
         if newer:
             log(f"{upstream} at {tip[:12]} fails {how}, while {upstream} at {newer[:12]} passes "
                 f"{' '.join(again)} alone: no repair started")
-            _blame_tip(directory, state, scratch, tip, suite, piece, again, log)
+            _blame_tip(directory, state, scratch, tip, suite, piece, again, log, batch_start=batch_start)
             return False
         log(f"{upstream} at {tip[:12]} fails {how}: the target's own red, repaired")
         repaired = _repair(turn, directory, state, tree, red, log)
@@ -782,7 +782,8 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
             _excuse(turn, red["tests"], suite)
             walk_piece, walk_tests = (_cheaper_tip_walk(attempt, suite, piece, again)
                                       if repaired else (piece, again))
-            _blame_tip(directory, state, scratch, tip, suite, walk_piece, walk_tests, log)
+            _blame_tip(directory, state, scratch, tip, suite, walk_piece, walk_tests, log,
+                       batch_start=batch_start)
     else:
         log(f"{upstream} at {tip[:12]} fails {what} alone: the line waits, nobody is blamed; "
             f"probed again in {turns.transient_delay(probes) // 60} min")
@@ -810,7 +811,7 @@ def _excuse(turn, tests, command):
                                              "fix": {**fix, "excused": tests}}
 
 
-def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
+def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log, *, batch_start=None):
     """Find the first red first-parent commit within KEEP and 64 commits, by just the `tests`
     of `suite`'s `piece` that failed again alone on the tip: the oldest first, then halving.
 
@@ -831,6 +832,12 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
         low, high, broken = -1, len(commits) - 1, tests
         while high - low > 1:
             mid = (low + high) // 2 if low >= 0 else 0
+            if low == 0 and batch_start and batch_start in commits:
+                # Skip likely greens on the usual walk just once. Only a check can move low.
+                first = commits.index(batch_start)
+                while mid < (later := (mid + high) // 2) < first:
+                    mid = later
+                batch_start = None
             sha = commits[mid]
             _put_back(scratch, sha)
             exits, flaky, absent = [], [], []
@@ -1549,7 +1556,8 @@ def _prove_tip(turn, held, log):
                 with check_activity.prepare_behind(runs, left, isolating=True):
                     result = _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
                                       red["piece"] if again else "", text, again, log,
-                                      attempt=attempt, repair_merge=merge)
+                                      attempt=attempt, repair_merge=merge,
+                                      batch_start=left[0].get("commit"))
                 with check_activity._optional():
                     behind.failed(turn, left)
                 return result

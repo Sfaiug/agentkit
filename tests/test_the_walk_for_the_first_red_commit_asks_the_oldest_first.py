@@ -41,7 +41,7 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         return subprocess.run(["git", *args], check=True, capture_output=True,
                               text=True).stdout.strip()
 
-    def walk(self, first_red, first_exit=1, also=None):
+    def walk(self, first_red, first_exit=1, also=None, batch_start=None):
         """From `first_red` on, the runner exits `first_exit`, then fails TESTS by name; each
         test of `also` fails on its own commits."""
         reds = {**dict.fromkeys(TESTS, range(first_red, len(self.commits))), **(also or {})}
@@ -56,7 +56,7 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         with (patch.object(land, "_check", side_effect=check),
               patch.object(history, "blame_merge", return_value="acme-run") as blame):
             land._blame_tip(self.root, {}, self.scratch, self.commits[-1], "sh suite.sh", "2/2",
-                            list(reds), self.said.append)
+                            list(reds), self.said.append, batch_start=batch_start)
         self.assertEqual(self.git("-C", str(self.scratch), "rev-parse", "HEAD"), self.commits[-1])
         return blame
 
@@ -73,6 +73,16 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         blame.assert_called_once_with(self.commits[3], "tip", log=self.said.append)
         self.assertEqual(self.said, [f"{self.commits[3][:12]} first turned the target red: "
                                      "acme-run"])
+
+    def test_a_red_before_the_batch_halves_back_towards_the_oldest(self):
+        blame = self.walk(2, batch_start=self.commits[-1])
+        self.assertEqual(self.checked, [self.commits[i] for i in (0, 4, 2, 1)])
+        blame.assert_called_once_with(self.commits[2], "tip", log=self.said.append)
+
+    def test_a_batch_outside_the_window_keeps_the_ordinary_walk(self):
+        blame = self.walk(2, batch_start="0" * 40)
+        self.assertEqual(self.checked, [self.commits[i] for i in (0, 2, 1)])
+        blame.assert_called_once_with(self.commits[2], "tip", log=self.said.append)
 
     def test_the_tests_that_found_the_merge_count_against_it_like_a_stopped_landing(self):
         for run in ("acme-run", "acme-next"):
