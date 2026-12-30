@@ -375,10 +375,11 @@ class DeliveryReceipts(Sandbox):
         self.propose(["fee.t::a", "fee.t::b", "ok.t"], coedit_matches=["worker.t", "volatile.t", "fee.t"],
                      reference_matches=["worker.t", "bad.t"], removed_reference_matches=["worker.t"],
                      reintroduced_matches=["worker.t"], call_matches=["bad.t"], module_matches=["worker.t"],
+                     solo_matches=["worker.t"],
                      path_matches=[{"name": "worker.t::x", "estimated_seconds": 1}])
         extra = dict.fromkeys(verification_selection.PANELS, 0)
         extra.update(coedit_matches=1, path_matches=1, reference_matches=2, removed_reference_matches=1,
-                     reintroduced_matches=1, call_matches=1, module_matches=1)
+                     reintroduced_matches=1, call_matches=1, module_matches=1, solo_matches=1)
         expected = dict(outcome="fail", clean=False, members=2, observed=1, alerts=3, selected=1, extra=extra,
                         choices=2, distinct=2)
         self.assertEqual(verification_selection.compare(1), expected)
@@ -525,7 +526,8 @@ class DeliveryReceipts(Sandbox):
                        {"decided_at": 22}, {"decided_at": None}, {"decided_at": 10**400}, {"written": 22},
                        {"command_fingerprint": fingerprint}, {"tests": None}, {"tests": ["fee.t"]},
                        {"tests": [{"name": "::null"}]}, {"coedit_matches": [1]}, {"coedit_matches": "fee.t"},
-                       {"reintroduced_matches": [None]}, {"module_matches": [None]}, {"module_matches": "fee.t"}):
+                       {"reintroduced_matches": [None]}, {"module_matches": [None]}, {"module_matches": "fee.t"},
+                       {"solo_matches": [None]}, {"solo_matches": "fee.t"}):
             with self.subTest(str(fields)[:60]):
                 self.propose(["fee.t"], **fields)
                 self.assertEqual(observed(), 0)

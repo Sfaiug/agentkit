@@ -25,6 +25,7 @@ declared. Landing still runs the suite even when every timed test fit in the rou
 from collections import Counter
 import contextlib
 from decimal import Decimal, localcontext
+from fractions import Fraction
 from functools import cache
 import hashlib
 import json
@@ -231,6 +232,65 @@ def _path_matches(times, edited_paths, excluded):
     return picked
 
 
+def _solo_matches(wt, past, times, selected, excluded, changed, waiting_on):
+    """At most one omitted file that repeatedly failed alone across unrelated changes."""
+    from . import land
+
+    if changed is None or not past:
+        return None
+    by_file, all_runs = {}, set()
+    for run, test, paths, named in past:
+        if type(named) is not int or named != 1 or not paths or not isinstance(test, str):
+            continue
+        file = test.partition("::")[0]
+        if not file or (cost := _finite(times.get(file))) is None or cost <= 0:
+            continue
+        all_runs.add(run)
+        by_file.setdefault(file, {}).setdefault(run, paths)
+    ranked = sorted(((len(runs), file, runs) for file, runs in by_file.items()
+                     if file not in selected), key=lambda item: item[0], reverse=True)
+    if not ranked:
+        return None
+    count, leader, runs = ranked[0]
+    second = ranked[1][0] if len(ranked) > 1 else 0
+    if count < 2 or count < 2 * second:
+        return None
+    sets = iter(runs.values())
+    shared = set(next(sets))
+    for paths in sets:
+        shared.intersection_update(paths)
+        if not shared:
+            break
+    if shared:
+        return None
+    if Fraction(str(times[leader])) > Fraction(str(min(delivery_latency.TARGETS))) * count / len(all_runs):
+        return None
+    if not _whole_file(leader) or leader in excluded or leader in changed or not _regular(wt, leader):
+        return None
+    if isinstance(waiting_on, dict) and (fix := waiting_on.get("fix")) is not None:
+        if not isinstance(fix, dict):
+            return None
+        excused = fix.get("excused", ())
+        if not isinstance(excused, (list, tuple)) or any(not isinstance(name, str) for name in excused):
+            return None
+    else:
+        excused = ()
+    protected = excluded | changed | set(excused)
+    root = Path(wt).resolve(strict=True)
+    for other in protected:
+        if os.path.normpath(land._file(other)) == leader:
+            return None
+    for name in _files(protected):
+        while name:
+            try:
+                if os.path.relpath(os.path.realpath(root / name), root) == leader:
+                    return None
+            except (OSError, ValueError):
+                pass
+            name = name.rpartition("#")[0]
+    return [leader]
+
+
 def _observed(read, *args):
     """What an optional observation finds, None where it fails: only a stop reaches the selection."""
     try:
@@ -293,6 +353,9 @@ def _publish(context, at, repository_id, line, proposals, observe):
             return
         panels = {field: found for field, found in observe().items() if found}
         body = encode(payload | panels, compact=False)
+        if not body and "solo_matches" in panels:
+            panels.pop("solo_matches")
+            body = encode(payload | panels, compact=False)
         if not body:
             # Keep both observations for a selected module reader as long as they fit.
             if seen.isdisjoint(panels.get("module_matches", ())):
@@ -640,6 +703,8 @@ def chosen(lp):
                 "reintroduced_matches": _observed(verification_coedit.reintroduced,
                                                   lp.wt, lp.base_sha, context[-1], times, excluded),
                 "coedit_matches": coedits(),
-                "module_matches": _observed(modules)}
+                "module_matches": _observed(modules),
+                "solo_matches": _observed(_solo_matches, lp.wt, past, times, _files(tests),
+                                          excluded, changed, lp.state.get("waiting_on"))}
         _publish(context, at, repository_id, line, proposals, observe)
     return (line, _Chosen(tests, fill)) if tests else None
