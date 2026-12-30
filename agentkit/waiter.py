@@ -157,9 +157,12 @@ def _promoted(queue, run_id, poll):
 
 def sleep_poll(queue, run_id, poll, delay, place, parts=PROBE_PARTS):
     """Sleep `delay` until the scheduled poll. With `0 < place < parts` runs ahead at that
-    read, look first after `place` steps of `poll / parts` and then each step strictly
+    read, look first after `place` steps and then each step strictly
     before the deadline, returning that deadline once one finds it `_promoted`."""
-    step, deadline = poll / parts, time.monotonic() + delay
+    # In a moving backlog the next staggered poll may cut off every probe. Fit them
+    # into the time left, at most doubling their rate even right before a poll.
+    span = max(delay, poll / 2) if parts > PROBE_PARTS else poll
+    step, deadline = span / parts, time.monotonic() + delay
     for look in range(parts - place if place and 0 < place < parts else 0):
         wait = step if look else place * step
         if deadline - time.monotonic() <= wait:
