@@ -103,6 +103,27 @@ class SkipsKnownWork(Sandbox):
         self.assertEqual(sorted(call.args[0] for call in follows.call_args_list),
                          ["acme-api", "acme-docs"])
 
+    def test_a_cold_pr_with_a_deep_field_still_appears(self):
+        pr = "https://github.com/other/widget/pull/7"
+        directory = self.ended("foreign", owner="seat", foreign=True, pr=pr)
+        path = directory / "run.json"
+        prefix = path.read_text().rstrip()[:-1] + ', "extra": '
+
+        def direct(depth):  # one frame like own_prs before it began reusing records
+            path.write_text(prefix + "[" * depth + "1" + "]" * depth + "}")
+            return record.read_state(directory)
+
+        low, high = 1, 100_000
+        while high - low > 1:
+            middle = (low + high) // 2
+            if direct(middle):
+                low = middle
+            else:
+                high = middle
+        self.assertEqual(direct(low)["pr"], pr)
+        with patch.object(watch, "pages", return_value=([], None)):
+            self.assertEqual(watch.own_prs({"own": {}}, "me", self.fail), {pr: "seat"})
+
     def test_read_only_sweeps_reuse_current_runs_without_filling_the_cache(self):
         self.stack.enter_context(patch.object(parsed, "FRESH", 0))
         self.stack.enter_context(patch.object(watch, "pages", return_value=([], None)))
@@ -135,8 +156,9 @@ class SkipsKnownWork(Sandbox):
         preexisting = self.ended("old-ending", owner="seat", finished_at=NOW - 7200)
 
         # Warm the cache, then run each pass: unchanged records are never reopened.
-        record.runs_now()
+        warmed = record.runs_now()
         with parses() as opened:
+            self.assertCountEqual(list(record.sweep_records()), warmed)
             self.assertEqual(watch.own_prs({"own": {}}, "me", self.fail), {pr1: "seat"})
         self.assertEqual(opened, [])
 
