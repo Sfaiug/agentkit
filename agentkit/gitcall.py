@@ -665,6 +665,7 @@ CALLER_CONTROLS = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
                    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE")
 GIT_CONTROLS = (*CALLER_CONTROLS, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
 GIT_INDEX = re.compile(r"GIT_CONFIG_(KEY|VALUE)_(0|[1-9][0-9]*)")
+PR_GIT_FIELD = "pr_git_fingerprint"
 # Like os.environ, shared by the lander's checks and its thread waking parked runs.
 _CALLER_LOCK = threading.Lock()
 _CALLER_DEPTH = 0
@@ -680,6 +681,61 @@ def set_git_controls(env, controls):
     for key in git_controls(env).keys() - controls.keys():
         env.pop(key, None)
     env.update(controls)
+
+
+def controls_fingerprint(controls):
+    """Empty marker for no caller Git controls, or a digest keeping their values off disk."""
+    controls = git_controls(controls)
+    if not controls:
+        return ""
+    digest = hashlib.sha256()
+    for key, value in sorted(controls.items()):
+        for part in (os.fsencode(key), os.fsencode(value)):
+            digest.update(len(part).to_bytes(8, "big"))
+            digest.update(part)
+    return digest.hexdigest()
+
+
+def _compact_git_pairs(env, count):
+    # Visit the supplied entries, even for a sparse, very large count.
+    indexed = {"KEY": {}, "VALUE": {}}
+    for name in list(env):
+        if index := GIT_INDEX.fullmatch(name):
+            value = env.pop(name)
+            if len(index[2]) <= 10 and (i := int(index[2])) < count:
+                indexed[index[1]][i] = value
+    keys, values = indexed["KEY"], indexed["VALUE"]
+    pairs = sorted(keys.keys() & values.keys())
+    env["GIT_CONFIG_COUNT"] = str(len(pairs))
+    for n, i in enumerate(pairs):
+        env[f"GIT_CONFIG_KEY_{n}"] = keys[i]
+        env[f"GIT_CONFIG_VALUE_{n}"] = values[i]
+
+
+def apply_pr_env(target, caller, project=()):
+    """Overlay `project` onto `caller` Git controls in `target`, compacting sparse pairs."""
+    # Either half of a pair may come from the caller. Always start from the original
+    # indices: after closing a gap, VALUE_0 might have belonged to KEY_1.
+    env = dict(caller)
+    env.update(project)
+    # Leave invalid counts for Git to diagnose.
+    match = re.fullmatch(r"\s*\+?0*([0-9]{1,10})", env.get("GIT_CONFIG_COUNT", ""), re.ASCII)
+    if match and (count := int(match[1])) <= 2147483647:
+        _compact_git_pairs(env, count)
+    set_git_controls(target, env)
+
+
+def match_pr_controls(state):
+    """Caller Git controls for PR cleanup, or None for ordinary work and legacy PR records."""
+    if not state.get("review_pr") or PR_GIT_FIELD not in state:
+        return None
+    marker = state[PR_GIT_FIELD]
+    if marker == "":
+        return {}
+    with preserve_caller_controls() as caller:
+        if isinstance(marker, str) and controls_fingerprint(caller) == marker:
+            return caller
+    raise config.Error("caller Git settings do not match the review")
 
 
 def handoff_env():

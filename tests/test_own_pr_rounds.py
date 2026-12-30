@@ -1098,6 +1098,141 @@ class ResumedGit(OwnPr):
                 finally:
                     case.doCleanups()
 
+    def _run_pr_cleanup(self, launch_env, *, resume_env=None, project="", clear_controls=False,
+                        wait=False, post_fail_once=False):
+        case = OwnPr()
+        try:
+            case.setUp()
+            if clear_controls:
+                for key in list(gitcall.git_controls(os.environ)):
+                    os.environ.pop(key, None)
+                (case.root / ".gitconfig").write_text("[acme]\nprofile = default\n")
+            else:
+                case.git("config", "acme.profile", "default")
+            case.git("checkout", "-q", case.heads[0])
+            rules = case.repo / "AGENTS.md"
+            rules.write_text(rules.read_text().replace(
+                "health: none", "health: none\ncleanup: git config --get acme.profile"))
+            case.git("commit", "-qam", "Log cleanup profile")
+            case.heads[0] = case.git("rev-parse", "HEAD")
+            case.hand_push(0)
+            if project:
+                (config.ENV / "acme.env").write_text(project)
+            case.verdicts = ["PASS"]
+            seen = []
+
+            def check(cfg, name, body, workspace, *args, **kw):
+                seen.append(run.git(workspace, "config", "--get", "acme.profile"))
+                return case.reviewer(cfg, name, body, workspace, *args, **kw)
+
+            failed = [post_fail_once]
+            real_gh = case.gh
+
+            def flaky_gh(cwd, *args, **kw):
+                if failed[0] and args[:1] == ("api",):
+                    failed[0] = False
+                    return 1, "HTTP 502"
+                return real_gh(cwd, *args, **kw)
+
+            for obj, key in ((worker, "kill_marked"), (run, "stop_run_tree"),
+                             (run.turns, "stop_run_tree"), (land, "start_line"),
+                             (run.history, "Sampler")):
+                case.stack.enter_context(patch.object(obj, key))
+            for obj, key, value in ((run, "run_slot", nullcontext()), (run, "own_unit", None),
+                                    (run.history, "sample_rss", None), (run, "finish", 0)):
+                case.stack.enter_context(patch.object(obj, key, return_value=value))
+            if wait:
+                case.stack.enter_context(patch.object(deliver, "join_line", run.join_line))
+            opts = {"--review": None, "--review-pr": URL}
+            attempt = lambda: (
+                run.review_pr_main(case.cfg, opts, {"--bg": False}, ["--review-pr", URL], case.run_dir),
+                record.read_state(case.run_dir))[1]
+            with patch.object(worker, "call", side_effect=submitting(check)), \
+                    patch.object(gitcall, "gh", side_effect=flaky_gh):
+                with patch.dict(os.environ, launch_env):
+                    state = attempt()
+                first_marker = state.get(gitcall.PR_GIT_FIELD)
+                if wait or post_fail_once:
+                    self.assertEqual(state["state"], "waiting" if wait else "error")
+                    with patch.dict(os.environ, {} if resume_env is None else resume_env):
+                        if wait:
+                            with patch.object(record, "run_paths", return_value=[str(case.run_dir)]), \
+                                    patch.object(record, "process_active", return_value=False):
+                                land.check_line(config.RUNS / state["waiting_on"]["line"])
+                        state = attempt()
+            return (seen, (case.run_dir / "cleanup.log").read_text().splitlines()[1:],
+                    (case.run_dir / "run.json").read_text(), state, first_marker)
+        finally:
+            case.doCleanups()
+
+    def test_pr_cleanup_matches_caller_profile_and_keeps_values_off_disk(self):
+        inline = lambda v: dict(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="acme.profile", GIT_CONFIG_VALUE_0=v)
+        rich = {**inline("isolated"), "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "acme.internal",
+                "GIT_CONFIG_VALUE_1": "private-setting-752d"}
+        seen, cleaned, raw, state, _ = self._run_pr_cleanup(rich)
+        self.assertTrue(state["merged"])
+        self.assertEqual(seen, ["isolated"])
+        self.assertEqual(cleaned, ["isolated"])
+        self.assertNotIn("private-setting-752d", raw)
+        self.assertEqual(len(state[gitcall.PR_GIT_FIELD]), 64)
+
+        for launch, resume, expected in (("isolated", "isolated", ["isolated"]),
+                                         ("isolated", None, None), ("default", "other", None)):
+            with self.subTest(launch=launch, resume=resume):
+                seen, cleaned, raw, state, _ = self._run_pr_cleanup(
+                    inline(launch), resume_env=inline(resume) if resume else {}, wait=True)
+                self.assertTrue(state["merged"])
+                self.assertEqual(seen, [launch])
+                if expected is not None:
+                    self.assertEqual(cleaned, expected)
+                else:
+                    self.assertTrue(any("could not run" in line for line in cleaned), cleaned)
+                    for value in (launch, resume, "default"):
+                        if value:
+                            self.assertNotIn(value, "\n".join(cleaned))
+
+        other_cfg = self.root / "separate.gitconfig"
+        other_cfg.write_text("[acme]\nprofile = separate\n")
+        for label, resume, project, expected in (
+                ("inline", inline("other"), "", ["default"]),
+                ("file", {"GIT_CONFIG_GLOBAL": str(other_cfg)}, "", ["default"]),
+                ("project-only", {**inline("other"), "GIT_CONFIG_GLOBAL": str(other_cfg)},
+                 "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=acme.profile\nGIT_CONFIG_VALUE_0=project\n",
+                 ["project"])):
+            with self.subTest(empty_controls=label):
+                seen, cleaned, _, state, marker = self._run_pr_cleanup(
+                    {}, resume_env=resume, project=project, clear_controls=True, wait=True)
+                self.assertTrue(state["merged"])
+                self.assertEqual(marker, "")
+                self.assertEqual(seen, expected)
+                self.assertEqual(cleaned, expected)
+
+    def test_pr_cleanup_mixed_project_settings_and_retry_under_changed_caller(self):
+        # Caller supplies the indexed pair while only the project supplies GIT_CONFIG_COUNT.
+        seen, cleaned, _, state, _ = self._run_pr_cleanup(
+            dict(GIT_CONFIG_KEY_0="acme.profile", GIT_CONFIG_VALUE_0="caller"),
+            project="GIT_CONFIG_COUNT=1\n")
+        self.assertTrue(state["merged"])
+        self.assertEqual(seen, ["caller"])
+        self.assertEqual(cleaned, ["caller"])
+
+        # Sparse caller index overridden by project retains project precedence on immediate cleanup.
+        seen, cleaned, _, state, _ = self._run_pr_cleanup(
+            dict(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_1="acme.profile", GIT_CONFIG_VALUE_1="caller"),
+            project="GIT_CONFIG_VALUE_1=project\n")
+        self.assertTrue(state["merged"])
+        self.assertEqual(seen, ["project"])
+        self.assertEqual(cleaned, ["project"])
+
+        # Retrying an existing review checkout under a changed caller keeps the original fingerprint.
+        inline = lambda v: dict(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="acme.profile", GIT_CONFIG_VALUE_0=v)
+        seen, cleaned, _, state, first_marker = self._run_pr_cleanup(
+            inline("isolated"), resume_env=inline("other"), post_fail_once=True)
+        self.assertTrue(state["merged"])
+        self.assertEqual(state[gitcall.PR_GIT_FIELD], first_marker)
+        self.assertTrue(any("could not run" in line for line in cleaned), cleaned)
+        self.assertNotIn("other", "\n".join(cleaned))
+
 
 class DeliveryOrigin(OwnPr):
     def setUp(self):
