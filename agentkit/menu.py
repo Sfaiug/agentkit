@@ -1409,7 +1409,7 @@ def seat_progress(name):
 
 # The three squares of a task in flight: build (its executor, its checks, a fix after review),
 # review, land (the line, the merge, the deploy until it proves itself live).
-STEPS = {"executor": (0, "building"), "fixer": (0, "fixing"), "done-when": (0, "running tests"),
+STEPS = {"executor": (0, "building"), "fixer": (0, "fixing"), "done-when": (0, "checking changes"),
          "reviewer": (1, "reviewing"), "merge": (2, "merging")}
 
 
