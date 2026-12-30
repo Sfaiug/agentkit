@@ -842,6 +842,45 @@ class Lander(LanderFixture, unittest.TestCase):
             file.flush()
             active = menu.task_projection(state, now=200, run_dir=directory)
             self.assertEqual((active, active.since), ((2, "moving"), 100))
+            with patch.object(host, "frozen_cgroup", return_value="/held"):
+                paused = menu.task_projection(state, now=200, run_dir=directory)
+                self.assertEqual((paused, paused.reason, paused.since), ((2, "waiting"), "tests suspended", None))
+
+    def test_suspended_pieces_leave_executing_siblings_visible(self):
+        directory = self.member()
+        state = record.read_state(directory)
+        children = [(11, 10, None, 100), (12, 10, None, 110), (13, 10, "acme-helper", 120)]
+        work = activity.Work("landing", 130, dict(attempt=land.check_activity._attempt(state),
+                                                  children=children, retries=[12]))
+        live = {11: host.ProcStat("t", 1, 10, 1), 12: host.ProcStat("S", 1, 10, 1)}
+
+        def draw():
+            return menu.task_projection(state, now=200, run_dir=directory)
+
+        with (patch.object(activity, "current", return_value=[work]) as read,
+              patch.object(host, "proc_stat", side_effect=live.get) as stat,
+              patch.object(host, "frozen_cgroup", return_value="/held") as frozen):
+            paused = draw()
+            self.assertEqual((paused, paused.reason, paused.age), ((2, "waiting"), "tests suspended", None))
+            read.assert_called_once_with(directory)
+            self.assertEqual([c.args for c in stat.call_args_list], [(11,), (12,), (13,)])
+            frozen.assert_called_once_with(12)
+            for client in ("S", "T"):
+                frozen.reset_mock()
+                live[13] = host.ProcStat(client, 1, 10, 1)
+                remote = draw()
+                self.assertEqual((remote, remote.reason, remote.since),
+                                 ((2, "moving"), "running tests on acme-helper", 120))
+                frozen.assert_called_once_with(12)
+            frozen.return_value = None
+            local = draw()
+            self.assertEqual((local, local.reason, local.since),
+                             ((2, "moving"), f"retrying tests on {gate.history.machine_name()}", 110))
+            frozen.side_effect = OSError
+            self.assertEqual(draw().reason, remote.reason)
+            frozen.side_effect = record.StopRequested
+            with self.assertRaises(record.StopRequested):
+                draw()
 
     def test_the_last_live_shard_shows_before_the_others_finish_cleanup(self):
         directory = self.member()
