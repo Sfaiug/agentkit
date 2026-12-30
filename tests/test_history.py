@@ -436,6 +436,31 @@ class HistoryTests(unittest.TestCase):
             history.finish_run("r1", final_state="pass", finished_at=30)
             self.assertEqual(publish(), ("pass", 30))
 
+    def test_a_failed_turn_count_leaves_no_partial_usage_and_cannot_hold_up_recovery(self):
+        directory = self.home / "runs" / "r1"
+        executor = directory / "round-1" / "executor"
+        reviewer = executor.with_name("reviewer")
+        for out, models in ((executor, {"oak": 7, "elm": 2**64 - 1}), (reviewer, {"ash": 11})):
+            out.mkdir(parents=True)
+            (out / "harness").write_text("claude")
+            (out / "events.jsonl").write_text(json.dumps({
+                "type": "result", "modelUsage": {m: {"inputTokens": n} for m, n in models.items()}
+            }) + "\n")
+        record.save_state(directory, {"run_id": "r1", "state": "pass", "verdict": "PASS", "finished_at": 30})
+        history.start_run("r1", started_at=10)
+        history.start_run("r2", started_at=10)
+        with patch.object(config, "RUNS", directory.parent):
+            history.add_turn_tokens("r1", "executor", [executor], harness="claude")
+            transitions.history_agree()
+        row = history.get("r1")
+        self.assertEqual((row["final_state"], row["verdict"], row["finished_at"], row["total_seconds"]),
+                         ("pass", "PASS", 30, 20))
+        self.assertEqual(history.get("r2")["final_state"], history.UNKNOWN)
+        self.assertIsNone(row["executor_tokens"])
+        self.assertEqual(self.kept(str(executor.resolve())), {})
+        self.assertEqual(row["reviewer_tokens"], 11)
+        self.assertEqual(json.loads(row["counted_turns"]), [str(reviewer.resolve())])
+
     def test_history_agree_leaves_ambiguous_records_running(self):
         runs = self.home / "runs"
         for name in ("empty", "broken", "unreadable"):
