@@ -29,6 +29,7 @@ tick is running right now and how big the log it writes has grown.
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, suppress
 import base64
 import codecs
+import copy
 import fcntl
 import functools
 import hashlib
@@ -11794,12 +11795,15 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
                           and probes.get((key, sha, "deployed"), (False,))[0]
                           for _, _, _, st, sha, *_ in statuses):
         return None
-    for release in reversed(statuses):
-        _, _, directory, st, sha, pr_url, verdict, _, _ = release
+    for i in range(len(statuses) - 1, -1, -1):
+        release = statuses[i]
+        finished, name, directory, st, sha, pr_url, verdict, check, url = release
         if verdict == "unknown":
             return None
         if not sha or not st.get("deployed"):
             continue
+        st = copy.deepcopy(st)
+        release = statuses[i] = (finished, name, directory, st, sha, pr_url, verdict, check, url)
         deployed = after_merge_deployed(directory, st, key, sha, now, probes)
         if deployed is None:
             return None
@@ -11866,7 +11870,7 @@ def discover_deployments(projects, probes, now, log):
             if time.monotonic() >= until:
                 return
             try:
-                if after_merge_deployed(directory, st, key, sha, now, probes):
+                if after_merge_deployed(directory, copy.deepcopy(st), key, sha, now, probes):
                     break
             except PASS_ERRORS as exc:
                 log(f"WARN run {directory.name}'s deployment could not be asked: {exc}")
@@ -11956,33 +11960,47 @@ def after_merge_checks(state, dry_run, log, now=None):
     # Every run's, one read for every merged run's question about its seat (`handback.rides`):
     # one read each was 5167 files read 200 times a tick (30 Oct 2026).
     records = []
-    for run_dir in directories:
-        st = run_record.read_state(run_dir)
-        records.append((run_dir, st or {}))
-        if st and isinstance(st.get("undone"), dict):
-            try:
-                _tell_undone(run_dir, st, dry_run, log, now)
-            except PASS_ERRORS as exc:
-                log(f"WARN run {run_dir.name}'s revert notice could not be delivered: {exc}")
-        if not st or not st.get("merged"):
-            continue
-        finished = _when(st.get("finished_at"))
-        if finished is None or not 0 <= now - finished:
-            continue
-        # Past the window, retain failed probes and passes that bound their episodes.
-        # A declaration no probe ever ran is let go, the merge commit unasked.
-        if (not after_merge_window(st, now) and "output" not in (st.get("health") or {})
-                and not st.get("live_at") and not st.get("deployed")):
-            continue
-        pr_url = st.get("pr")
-        if not isinstance(pr_url, str) or not pr_url:
-            continue
-        parsed = after_merge_repo(pr_url)
-        if not parsed:
-            continue
-        key = parsed[3]
-        grouped.setdefault(key, []).append(
-            (finished, run_dir.name, run_dir, st, pr_url))
+    mutable = set()
+
+    def _working(index):
+        # Shared records are read-only; copy before mutating while keeping `records` in step.
+        run_dir, st = records[index]
+        if index not in mutable:
+            st = copy.deepcopy(st)
+            records[index] = (run_dir, st)
+            mutable.add(index)
+        return st
+
+    with run_record.share_strings():
+        for run_dir in directories:
+            st = run_record.read_state(run_dir, shared=True)
+            index = len(records)
+            records.append((run_dir, st or {}))
+            if st and isinstance(st.get("undone"), dict):
+                try:
+                    _tell_undone(run_dir, _working(index), dry_run, log, now)
+                except PASS_ERRORS as exc:
+                    log(f"WARN run {run_dir.name}'s revert notice could not be delivered: {exc}")
+                st = records[index][1]
+            if not st or not st.get("merged"):
+                continue
+            finished = _when(st.get("finished_at"))
+            if finished is None or not 0 <= now - finished:
+                continue
+            # Past the window, retain failed probes and passes that bound their episodes.
+            # A declaration no probe ever ran is let go, the merge commit unasked.
+            if (not after_merge_window(st, now) and "output" not in (st.get("health") or {})
+                    and not st.get("live_at") and not st.get("deployed")):
+                continue
+            pr_url = st.get("pr")
+            if not isinstance(pr_url, str) or not pr_url:
+                continue
+            parsed = after_merge_repo(pr_url)
+            if not parsed:
+                continue
+            key = parsed[3]
+            grouped.setdefault(key, []).append(
+                (finished, run_dir.name, run_dir, index, pr_url))
     projects = {}
     for key in sorted(set(grouped) | set(episodes)):
         found = sorted(grouped.get(key, []))
@@ -12003,7 +12021,8 @@ def after_merge_checks(state, dry_run, log, now=None):
                     except run_record.Unreadable:
                         continue    # archived meanwhile: no probe polls it, and other repositories wait
 
-        for finished, name, run_dir, st, pr_url in found:
+        for finished, name, run_dir, index, pr_url in found:
+            st = records[index][1]
             if (not after_merge_window(st, now) and st.get("live_at")
                     and st.get("live_notified") and "output" not in (st.get("health") or {})):
                 # A recorded pass remains a cutoff without rediscovering its commit or health.
@@ -12016,6 +12035,7 @@ def after_merge_checks(state, dry_run, log, now=None):
                 statuses.append((finished, name, run_dir, st, None, pr_url,
                                  verdict[0] if verdict else "unknown", None, None))
                 continue
+            st = _working(index)
             try:
                 health = after_merge_health(run_dir, st, key, sha, pr_url, now,
                                             dry_run, log, probes, records)

@@ -15,7 +15,9 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, history, orch, watch
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.sandbox import parses
+from agentkit import config, history, orch, parsed, watch
 from agentkit import record
 
 PR = "https://github.com/acme/widget/pull/7"
@@ -264,6 +266,119 @@ class AfterMerge(unittest.TestCase):
         self.follow(state)
         self.assertEqual(self.typed, [])
         self.assertEqual(state["after_merge"][key]["notified"], sha)
+
+    def test_the_merge_pass_keeps_one_read_of_unchanged_run_text_for_the_tick(self):
+        sha = "a" * 40
+        shared_repo = "/srv/acme/widget-shared-checkout"
+        shared_step = "built the widget release pipeline"
+        shared_note = "verified live health probe output"
+        merged_dir = self.merged("run-merged", sha)
+        record.save_state(merged_dir, {
+            **record.read_state(merged_dir), "repo": shared_repo,
+            "health": {"command": "echo healthy"},
+            "detail": {"steps": [shared_step], "note": shared_note}})
+        other_dir = config.RUNS / "run-other"
+        other_dir.mkdir()
+        record.save_state(other_dir, {
+            "run_id": "run-other", "title": "Other nonmerge", "state": "pass",
+            "merged": False, "repo": shared_repo, "launched_session": SEAT,
+            "detail": {"steps": [shared_step], "note": shared_note}})
+        (config.RUNS / "run-gone").mkdir()
+        bad_dir = config.RUNS / "run-bad"
+        bad_dir.mkdir()
+        (bad_dir / "run.json").write_text("{broken")
+        list_dir = config.RUNS / "run-list"
+        list_dir.mkdir()
+        (list_dir / "run.json").write_text("[1, 2]")
+
+        seen_titles = []
+
+        def probe(directory, st, key, merge_sha, pr_url, now, dry_run, log, probes, records=None):
+            # The text pool is released before health checks begin.
+            self.assertIsNone(record._SHARED.get())
+            self.assertEqual(
+                [d.name for d, _ in records],
+                ["run-bad", "run-gone", "run-list", "run-merged", "run-other"])
+            seen_titles.append(st["title"])
+            st["merge_sha"] = "f" * 40
+            st["probe_note"] = "working copy only"
+            st["health"]["output"] = "mutated nested health"
+            st["detail"]["steps"].append("mutated nested step")
+            census = dict(records)
+            self.assertEqual(census[directory]["merge_sha"], "f" * 40)
+            self.assertEqual(census[directory]["probe_note"], "working copy only")
+            return ("passed", None, None)
+
+        with patch.dict(parsed._KEPT, clear=True), patch.object(parsed, "FRESH", 0), \
+                patch.object(watch, "after_merge_health", probe):
+            with parses() as opened:
+                self.follow()
+                merged_cached = record.read_state(merged_dir, shared=True)
+                other_cached = record.read_state(other_dir, shared=True)
+
+            self.assertEqual(opened.count("run-merged"), 1)
+            self.assertEqual(opened.count("run-other"), 1)
+            self.assertIs(merged_cached["repo"], other_cached["repo"])
+            self.assertIs(merged_cached["detail"]["steps"][0], other_cached["detail"]["steps"][0])
+            self.assertIs(merged_cached["detail"]["note"], other_cached["detail"]["note"])
+            self.assertEqual(merged_cached["merge_sha"], sha)
+            self.assertNotIn("probe_note", merged_cached)
+            self.assertEqual(merged_cached["health"], {"command": "echo healthy"})
+            self.assertEqual(merged_cached["detail"]["steps"], [shared_step])
+            self.assertIsNone(record._SHARED.get())
+
+            # A replacement of a previously cached record is read fresh; an unchanged one stays cached.
+            record.save_state(merged_dir, {**merged_cached, "title": "Updated merge"})
+            with parses() as reread:
+                self.follow()
+                fresh_merged = record.read_state(merged_dir, shared=True)
+                still_other = record.read_state(other_dir, shared=True)
+            self.assertEqual(fresh_merged["title"], "Updated merge")
+            self.assertEqual(seen_titles, ["Merge run-merged", "Updated merge"])
+            self.assertEqual(reread.count("run-merged"), 1)
+            self.assertNotIn("run-other", reread)
+            self.assertIs(still_other, other_cached)
+
+            record.save_state(other_dir, {**other_cached, "title": "Updated other"})
+            with parses() as reread_other:
+                fresh_other = record.read_state(other_dir, shared=True)
+            self.assertEqual(fresh_other["title"], "Updated other")
+            self.assertEqual(reread_other, ["run-other"])
+
+    def test_undone_and_deployment_updates_keep_cached_records_read_only(self):
+        sha = "b" * 40
+        undone_dir = self.merged("run-a-undone", sha)
+        record.save_state(undone_dir, {
+            **record.read_state(undone_dir),
+            "undone": {"by": "rev-1", "title": "Revert broken change", "commit": sha,
+                       "target": "main", "typed": None, "notified": None}})
+        deployed_dir = self.merged("run-b-deployed", "c" * 40, age=watch.AFTER_MERGE_WINDOW + 60)
+        record.save_state(deployed_dir, {
+            **record.read_state(deployed_dir),
+            "live_at": NOW - watch.AFTER_MERGE_WINDOW - 30,
+            "live_notified": NOW - watch.AFTER_MERGE_WINDOW - 30,
+            "deployed": "exit 0"})
+        self.rows = [self.live(SEAT)]
+        seen_census = []
+
+        def probe(directory, st, key, merge_sha, pr_url, now, dry_run, log, probes, records=None):
+            seen_census.append(dict(records)[undone_dir]["undone"]["notified"])
+            return ("passed", None, None)
+
+        def fake_deployed(directory, st, key, merge_sha, now, probes):
+            st["deployed_at"] = now
+            return True
+
+        with patch.dict(parsed._KEPT, clear=True), patch.object(parsed, "FRESH", 0), \
+                patch.object(watch, "after_merge_health", probe), \
+                patch.object(watch, "after_merge_deployed", fake_deployed):
+            self.follow()
+            deployed_cached = record.read_state(deployed_dir, shared=True)
+            undone_after = record.read_state(undone_dir, shared=True)
+
+        self.assertEqual(seen_census, [NOW])
+        self.assertEqual(undone_after["undone"]["notified"], NOW)
+        self.assertNotIn("deployed_at", deployed_cached)
 
 
 if __name__ == "__main__":
