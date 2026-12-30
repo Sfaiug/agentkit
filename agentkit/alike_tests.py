@@ -108,17 +108,13 @@ def _file_words(wt, base, files, *, changed=None, subsequent=False, env=None, ob
                 if b"\0" not in body:
                     body.decode("utf-8")
                     words = set(WORD.findall(body))
-                    found[path] = _match(words, changed)
+                    found[path] = words if changed is None else (len(words), tuple(words & changed))
             except UnicodeDecodeError:
                 pass
             if observe:
                 observe(path, words, body)
             del words
     return found
-
-
-def _match(words, changed):
-    return words if changed is None else (len(words), tuple(words & changed))
 
 
 def rarity(n, counts):
@@ -132,7 +128,7 @@ def scores(wt, base, times, files, renamed, *, env=None, scan=None):
     keep = sorted(files - set(entries.values()) - renamed)
     if not entries or (changed := _changed_words(wt, base, keep, env)) is None or not (changed or scan):
         return {}
-    read = partial(_read, wt, base, entries, changed, env)
+    read = partial(_read, wt, base, entries.values(), changed, env)
     matches = scan(keep if changed else None, read) if scan else read()
     if not matches:
         return {}
@@ -140,8 +136,8 @@ def scores(wt, base, times, files, renamed, *, env=None, scan=None):
     return {name: score[p] for name, p in entries.items() if p in score}
 
 
-def _read(wt, base, entries, changed, env, observe=None):
-    paths = list(dict.fromkeys(entries.values()))
+def _read(wt, base, files, changed=None, env=None, observe=None):
+    paths = list(dict.fromkeys(files))
     matches = {}
     for i in range(0, len(paths), _BATCH):
         batch = _file_words(wt, base, paths[i:i + _BATCH], changed=changed, subsequent=i > 0,
@@ -155,11 +151,13 @@ def _read(wt, base, entries, changed, env, observe=None):
 def nearest(wt, base, head, existing, added, most=2):
     """The `most` closest files on the base for each new test that share a word with it, breaking
     ties by path."""
-    words = _file_words(wt, base, existing) or {}
-    new = _file_words(wt, head, added) or {}
+    new = _read(wt, head, added) or {}
+    possible = set().union(*new.values())
+    matches = _read(wt, base, existing, possible) if possible else None
     for path in added:
-        changed = new.get(path, set())
-        score = _scores({p: _match(ws, changed) for p, ws in words.items()})
+        score = {}
+        if matches and (changed := new.get(path)):
+            score = _scores({p: (n, changed.intersection(common)) for p, (n, common) in matches.items()})
         yield path, sorted(score, key=lambda p: (-score[p], p))[:most]
 
 
