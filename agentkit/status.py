@@ -896,7 +896,15 @@ def _if_free(directory, operation, *args):
 
 
 def _reap(directory, state):
-    current = _if_free(directory, handback.reap, state)
+    try:
+        current = _if_free(directory, handback.reap, state)
+    except AttributeError:
+        # A damaged identity can prevent recovery under the lock. Show the
+        # latest receipt as for a busy lock, without guessing who owns the PID.
+        current = run_record.read_state(directory) or state
+        identity = current.get("process_identity")
+        if not identity or isinstance(identity, dict):
+            raise
     return current if current is not None else run_record.read_state(directory) or state
 
 

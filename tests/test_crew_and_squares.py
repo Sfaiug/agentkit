@@ -930,6 +930,19 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                     self.assertEqual(status.cmd_status(args), 0)
                 self.assertEqual(live.call_count, 0, args)
 
+    def test_bad_worker_identity_keeps_the_other_runs_in_status_and_history(self):
+        self.stack.enter_context(patch("time.time", return_value=float(NOW)))
+        self.ended("neighbor", merged=True, finished_at=NOW - 60)
+        damaged = self.ended("damaged", merged=True, pid=os.getpid(), finished_at=NOW - 30,
+                             process_identity="unknown", tree_stopped=[os.getpid(), "unknown"])
+        before = (damaged / "run.json").read_bytes()
+        for args in ([], ["--history"], ["--json"], ["--history", "--json"]):
+            with self.subTest(args=args), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status(args), 0)
+                self.assertIn("neighbor", out.getvalue())
+                self.assertIn("damaged", out.getvalue())
+                self.assertEqual((damaged / "run.json").read_bytes(), before)
+
     def test_bad_finish_keeps_the_other_runs_in_status_and_history(self):
         self.stack.enter_context(patch("time.time", return_value=float(NOW)))
         self.stack.enter_context(patch.object(terminal, "content_width", return_value=100))
