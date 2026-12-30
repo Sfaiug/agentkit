@@ -862,5 +862,68 @@ class OwnPrRounds(OwnPr):
                             for text in logs))
 
 
+class DeliveryOrigin(OwnPr):
+    def setUp(self):
+        super().setUp()
+        self.remote = Path(shutil.move(self.remote, self.root / "original/acme/widget.git"))
+        self.git("remote", "set-url", "origin", str(self.remote))
+
+    def gh_json(self, *args, **kw):
+        current, why = super().gh_json(*args, **kw)
+        if "head" in current:
+            for side in ("base", "head"):
+                current[side]["repo"] = dict(node_id="ACME", full_name="acme/widget", clone_url=str(self.remote))
+            current.update(number=7, merge_commit_sha="c" * 40, merged=bool(self.merges),
+                           state="closed" if self.merges else "open")
+        return current, why
+
+    def gh(self, cwd, *args, **kw):
+        if "graphql" in args:
+            self.events.append("delete")
+            return 0, '{"data":{"updateRefs":{"clientMutationId":null}}}'
+        if "PATCH" in args:
+            self.events.append("patch")
+            return 0, ""
+        return super().gh(cwd, *args, **kw)
+
+    def review_with(self, caller, project, *, resume=False):
+        def inline(key, value):
+            return dict(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=key, GIT_CONFIG_VALUE_0=value)
+
+        (config.ENV / "acme.env").write_text("".join(f"{k}={v}\n" for k, v in inline(*project).items()))
+        if resume:
+            with patch.dict(os.environ), patch.object(gitcall, "gh", return_value=(1, "HTTP 502")):
+                self.assertEqual(self.review(["PASS"])["state"], "error")
+        with patch.dict(os.environ, inline(*caller)):
+            state = self.review(["PASS"])
+        self.assertTrue(state["merged"])
+        return state
+
+    def test_resumed_delivery_keeps_a_shared_private_rewrite_out_of_the_receipt(self):
+        mirror = self.root / "acme-private-mirror.git"
+        mirror.symlink_to(self.remote)
+        rewrite = f"url.{mirror}.insteadOf", str(self.remote)
+        self.review_with(rewrite, rewrite, resume=True)
+        self.assertNotIn(str(mirror), (self.run_dir / "run.json").read_text())
+
+    def test_same_branch_and_sha_in_another_origin_cannot_authorize_deletion(self):
+        def rewrite(name):
+            mirror = self.root / name / "acme/widget.git"
+            shutil.copytree(self.remote, mirror)
+            return f"url.{mirror}.insteadOf", str(self.remote)
+
+        state = self.review_with(rewrite("caller"), rewrite("project"))
+        self.assertIsNone(state["delivery_origin"])
+        self.assertIsNone(state.get("delivery_source"))
+        self.assertNotIn("delete", self.events)
+        self.assertNotIn("patch", self.events)
+
+    def test_unrelated_git_settings_keep_the_confirmed_source(self):
+        state = self.review_with(("acme.profile", "caller"), ("acme.profile", "project"))
+        self.assertEqual(state["delivery_origin"], str(self.remote))
+        self.assertTrue(state["delivery_source"])
+        self.assertEqual(self.events.count("delete"), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

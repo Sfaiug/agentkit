@@ -791,8 +791,21 @@ def delivery_source(state):
 
 
 def _origin(lp, *, strict=False):
+    if not getattr(lp, "wt", None):
+        return None
+    args = (lp.wt, "remote", "get-url", "origin")
     try:
-        origin = gitcall.git(lp.wt, "remote", "get-url", "origin") if getattr(lp, "wt", None) else ""
+        if lp.state.get("review_pr"):
+            # A rewrite can expose a private URL. Substituting the checkout's URL could
+            # authorize deleting the same branch in a different repository.
+            env = dict(GIT_CONFIG_COUNT=None, GIT_CONFIG_PARAMETERS=None,
+                       GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            origin = gitcall.git(*args, decode=os.fsdecode)
+            if not sendable(origin) or origin != gitcall.git(*args, env=env, decode=os.fsdecode):
+                return None
+            origin = origin.removesuffix("\n")
+        else:
+            origin = gitcall.git(*args)
         # A PR URL can corroborate an unpinned network origin, never a local path.
         if origin.startswith("/"):
             return None if lp.state.get("delivery_sha") or lp.state.get("pushed") else origin
