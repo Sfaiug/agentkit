@@ -857,14 +857,17 @@ class Lander(LanderFixture, unittest.TestCase):
         def draw():
             return menu.task_projection(state, now=200, run_dir=directory)
 
-        with (patch.object(activity, "current", return_value=[work]) as read,
+        held = work._replace(identity=work.identity | {"children": children[:2]})
+        with (patch.object(activity, "current", return_value=[held]) as read,
               patch.object(host, "proc_stat", side_effect=live.get) as stat,
               patch.object(host, "frozen_cgroup", return_value="/held") as frozen):
             paused = draw()
             self.assertEqual((paused, paused.reason, paused.age), ((2, "waiting"), "tests suspended", None))
             read.assert_called_once_with(directory)
-            self.assertEqual([c.args for c in stat.call_args_list], [(11,), (12,), (13,)])
+            self.assertEqual([c.args for c in stat.call_args_list], [(11,), (12,)])
             frozen.assert_called_once_with(12)
+            read.return_value = [work]
+            self.assertEqual(draw().reason, paused.reason)    # missing helper, unchanged report
             for client in ("S", "T"):
                 frozen.reset_mock()
                 live[13] = host.ProcStat(client, 1, 10, 1)
@@ -872,6 +875,9 @@ class Lander(LanderFixture, unittest.TestCase):
                 self.assertEqual((remote, remote.reason, remote.since),
                                  ((2, "moving"), "running tests on acme-helper", 120))
                 frozen.assert_called_once_with(12)
+            # The helper started before shard 12 exited during validation.
+            with patch.dict(live, {12: None}), patch.object(activity, "current", side_effect=[[held], [work]]):
+                self.assertEqual(draw().reason, remote.reason)
             frozen.return_value = None
             local = draw()
             self.assertEqual((local, local.reason, local.since),

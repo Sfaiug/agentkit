@@ -182,16 +182,17 @@ def running(directory, state):
 
 @_optional()
 def _running(directory, kind, matches):
-    # All the children we saw can exit during validation after a sibling started.
-    previous = []
-    while (current := activity.current(directory)) != previous:
-        if (check := _check(current, kind, matches)) is not None:
+    reports = activity.current(directory)
+    while reports:
+        check, stale = _check(reports, kind, matches)
+        # A sibling may have started before the last executing child exited.
+        if not stale or (current := activity.current(directory)) == reports:
             return check
-        previous = current
+        reports = current
 
 
 def _check(reports, kind, matches):
-    suspended = None
+    suspended, stale = None, False
     for work in reports:
         info = work.identity
         if work.kind != kind or not matches(info.get("attempt")):
@@ -212,6 +213,7 @@ def _check(reports, kind, matches):
                 child = host.proc_stat(pid)
                 earliest = 0 if "children" in info else birth
                 if not child or child.exited or not earliest <= child.start <= birth:
+                    stale = True
                     continue
                 # After remote admission the local PID is only the ssh client.
                 if not place and (child.state in ("T", "t") or host.frozen_cgroup(pid)):
@@ -220,5 +222,5 @@ def _check(reports, kind, matches):
                 reason = "isolating a failure" if info.get("isolating") else "running tests"
                 if isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries):
                     reason = "retrying tests"
-                return f"{reason} on {history.machine_name(place)}", started
-    return suspended
+                return (f"{reason} on {history.machine_name(place)}", started), False
+    return suspended, stale
