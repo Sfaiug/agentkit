@@ -1173,6 +1173,169 @@ class GcSweep(Sandbox):
                 self.assertNotIn(str(wt), removed)
                 self.assertNotIn(str(directory), removed)
 
+    def test_collector_and_sweep_keep_run_output_opened_during_project_cleanup(self):
+        (self.repo / "AGENTS.md").write_text("---\ncleanup: true\n---\n")
+        self.git(self.repo, "add", "AGENTS.md")
+        self.git(self.repo, "commit", "-qm", "declare cleanup")
+        cases = (("old", "pass", True, 35), ("merged", "pass", True, 2),
+                 ("unmerged", "pass", False, 9), ("ended", "fail", False, 9))
+        runs = {}
+        for name, state, merged, days in cases:
+            then = time.time() - days * DAY
+            directory, wt, branch = self.receipt(
+                name, self.repo, state=state, merged=merged, no_merge=not merged,
+                started_at=then, finished_at=then)
+            runs[wt] = (name, directory, branch, merged)
+        _, idle, idle_branch = self.receipt("idle", self.repo)
+        cleanup, opened = worktrees._run_cleanup_line, {}
+        with ExitStack() as open_files:
+            def during_cleanup(wt, *args, **kw):
+                if wt in runs:
+                    directory = runs[wt][1]
+                    opened[wt] = open_files.enter_context((directory / "result.md").open("a"))
+                return cleanup(wt, *args, **kw)
+
+            with (patch.object(retention, "process_dirs",
+                               return_value=[Path("/proc") / str(os.getpid())]),
+                  patch.object(worktrees, "_run_cleanup_line", during_cleanup),
+                  patch.object(worktrees.worker, "kill_marked")):
+                removed = gc.gc(lambda _: None)
+            self.assertIn(str(idle), removed)
+            self.assertFalse(idle.exists())
+            self.assertFalse(self.branch_exists(self.repo, idle_branch))
+            for wt, (name, directory, branch, _) in runs.items():
+                with self.subTest(name):
+                    self.assertTrue(wt.is_dir())
+                    self.assertTrue(self.branch_exists(self.repo, branch))
+                    self.assertTrue((directory / "run.json").is_file())
+                    opened[wt].write("late edit")
+                    opened[wt].flush()
+                    self.assertGreater(os.fstat(opened[wt].fileno()).st_nlink, 0)
+                    self.assertTrue(os.path.samefile(directory / "result.md", opened[wt].fileno()))
+                    self.assertNotIn(str(wt), removed)
+                    self.assertNotIn(str(directory), removed)
+        with (patch.object(retention, "process_dirs",
+                           return_value=[Path("/proc") / str(os.getpid())]),
+              patch.object(worktrees.worker, "kill_marked")):
+            later = gc.gc(lambda _: None)
+        for wt, (name, directory, branch, merged) in runs.items():
+            with self.subTest(release=name):
+                self.assertIn(str(directory if name == "old" else wt), later)
+                self.assertFalse(wt.exists())
+                self.assertEqual(self.branch_exists(self.repo, branch), not merged)
+                self.assertEqual((directory / "run.json").exists(), name != "old")
+
+        writer = (
+            "from pathlib import Path\n"
+            "files = []\n"
+            "while line := input():\n"
+            "    files.append(Path(line).open('a'))\n"
+            "    print('holding', flush=True)\n"
+            "for fh in files:\n"
+            "    fh.write('second')\n"
+            "    fh.close()\n"
+        )
+        for mode in (False, True, "manual"):
+            with self.subTest(mode=mode):
+                (config.STATE / "gc.json").unlink(missing_ok=True)
+                then = time.time() - 35 * DAY
+                directory, wt, branch = self.receipt(
+                    f"writer-{mode}", self.repo, started_at=then, finished_at=then)
+                _, other_idle, other_branch = self.receipt(f"idle-{mode}", self.other)
+                started = []
+                with subprocess.Popen(
+                        [sys.executable, "-B", "-u", "-c", writer],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+                    def during_writer(path, *args, **kw):
+                        if path == wt and not started:
+                            print(directory / "result.md", file=proc.stdin, flush=True)
+                            self.assertEqual(proc.stdout.readline().strip(), "holding")
+                            started.append(path)
+                        return cleanup(path, *args, **kw)
+
+                    try:
+                        with (patch.object(
+                                  retention, "process_dirs",
+                                  side_effect=lambda: [Path("/proc") / str(pid)
+                                                       for pid in (os.getpid(), proc.pid)]),
+                              patch.object(worktrees, "_run_cleanup_line", during_writer),
+                              patch.object(worktrees.worker, "kill_marked"),
+                              patch.object(gc, "gc_due", return_value=True),
+                              patch.object(gc, "pack_repositories")):
+                            if mode == "manual":
+                                self.gc()
+                                removed = []
+                            else:
+                                removed = gc.gc(lambda _: None, automatic=mode)
+                    finally:
+                        proc.communicate("\n", timeout=10)
+                    self.assertEqual(proc.returncode, 0)
+                self.assertEqual(started, [wt])
+                self.assertFalse(other_idle.exists())
+                self.assertFalse(self.branch_exists(self.other, other_branch))
+                self.assertTrue(wt.is_dir())
+                self.assertTrue(self.branch_exists(self.repo, branch))
+                self.assertNotIn(str(directory), removed)
+                self.assertTrue((directory / "run.json").is_file())
+                self.assertTrue((directory / "result.md").read_text().endswith("second"))
+                with (patch.object(retention, "process_dirs",
+                                   return_value=[Path("/proc") / str(os.getpid())]),
+                      patch.object(worktrees.worker, "kill_marked")):
+                    if mode == "manual":
+                        self.gc()
+                    else:
+                        (config.STATE / "gc.json").unlink(missing_ok=True)
+                        with patch.object(gc, "gc_due", return_value=True), \
+                                patch.object(gc, "pack_repositories"):
+                            self.assertIn(str(directory), gc.gc(lambda _: None, automatic=mode))
+                self.assertFalse(wt.exists())
+                self.assertFalse(directory.exists())
+                self.assertFalse(self.branch_exists(self.repo, branch))
+
+    def test_cleanup_activity_gate_discounts_only_held_collector_locks(self):
+        (self.repo / "AGENTS.md").write_text("---\ncleanup: true\n---\n")
+        self.git(self.repo, "add", "AGENTS.md")
+        self.git(self.repo, "commit", "-qm", "declare cleanup")
+        cases = (
+            ("gc-delivery", "gc", 2, run_record.DELIVERY_LOCK),
+            ("gc-recovery", "gc", 2, run_record.RECOVERY_LOCK),
+            ("sweep-delivery", "sweep", 2, run_record.DELIVERY_LOCK),
+            ("sweep-recovery", "sweep", 2, run_record.RECOVERY_LOCK),
+            ("old-delivery", "gc", 35, run_record.DELIVERY_LOCK),
+            ("old-recovery", "gc", 35, run_record.RECOVERY_LOCK),
+        )
+        cleanup = worktrees._run_cleanup_line
+        for name, runner, days, lock_name in cases:
+            with self.subTest(name):
+                then = time.time() - days * DAY
+                directory, wt, branch = self.receipt(name, self.repo, started_at=then, finished_at=then)
+                with ExitStack() as held:
+                    def during(path, *args, **kw):
+                        if path == wt:
+                            held.enter_context((directory / lock_name).open("a"))
+                        return cleanup(path, *args, **kw)
+
+                    with (patch.object(retention, "process_dirs",
+                                       return_value=[Path("/proc") / str(os.getpid())]),
+                          patch.object(worktrees, "_run_cleanup_line", during),
+                          patch.object(worktrees.worker, "kill_marked")):
+                        removed = gc.sweep(lambda _: None) if runner == "sweep" else gc.gc(lambda _: None)
+                    self.assertNotIn(str(wt), removed)
+                    self.assertNotIn(str(directory), removed)
+                    self.assertTrue(wt.is_dir())
+                    self.assertTrue(self.branch_exists(self.repo, branch))
+                    self.assertTrue((directory / "run.json").is_file())
+                with (patch.object(retention, "process_dirs",
+                                   return_value=[Path("/proc") / str(os.getpid())]),
+                      patch.object(worktrees.worker, "kill_marked")):
+                    if runner == "sweep":
+                        self.assertTrue(gc.sweep(lambda _: None))
+                    else:
+                        self.assertIn(str(directory if days == 35 else wt), gc.gc(lambda _: None))
+                self.assertFalse(wt.exists())
+                self.assertFalse(self.branch_exists(self.repo, branch))
+                self.assertEqual((directory / "run.json").exists(), days != 35)
+
     def test_collector_rechecks_before_fallback_and_refuses_for_the_pass(self):
         old = time.time() - 35 * DAY
         directory, wt, branch = self.receipt("old", self.repo, started_at=old, finished_at=old)
