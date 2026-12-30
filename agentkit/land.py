@@ -1576,15 +1576,17 @@ def _clean_checkout(wt, env=None, excused=(), prefix=""):
             "-c", "core.checkStat=default")
     temp = (*base, "-c", "core.splitIndex=false", "-c", "index.sparse=false",
             "-c", "core.sparseCheckout=false")
+    ro_env = {**(env or {}), "GIT_OPTIONAL_LOCKS": "0"}
     try:
         # Check intent-to-add entries both visible (new paths) and invisible (empty tracked files).
         if (gitcall.git_out(wt, *base, "diff-index", "--cached", "--quiet",
-                            "--ignore-submodules=none", "HEAD", "--", env=env)[0]
+                            "--ignore-submodules=none", "HEAD", "--", env=ro_env)[0]
                 or gitcall.git_out(wt, *base, "diff-index", "--cached", "--ita-invisible-in-index",
-                                   "--quiet", "--ignore-submodules=none", "HEAD", "--", env=env)[0]):
+                                   "--quiet", "--ignore-submodules=none", "HEAD", "--",
+                                   env=ro_env)[0]):
             return False
         submodules = []
-        absent = [path for _, _, path in gitcall.index_entries(wt, env or {}, submodules)
+        absent = [path for _, _, path in gitcall.index_entries(wt, ro_env, submodules)
                   if prefix + path in excused and not os.path.lexists(Path(wt, path))]
         # Read HEAD into a fresh uncached index so cached stats, flags and hooks cannot hide edits.
         with tempfile.TemporaryDirectory() as tmp:
@@ -1595,8 +1597,9 @@ def _clean_checkout(wt, env=None, excused=(), prefix=""):
                             env=tmp_env, decode=bytes,
                             data=b"".join(os.fsencode(p) + b"\0" for p in absent))
             gitcall.git_out(wt, *temp, "update-index", "-q", "--refresh", env=tmp_env)
-            if gitcall.git_out(wt, *temp, "diff-files", "--quiet", "--ignore-submodules=none",
-                               "--", env=tmp_env)[0]:
+            # Keep sparse overrides and optional writes off diff-files so submodule checks stay read-only.
+            if gitcall.git_out(wt, *base, "diff-files", "--quiet", "--ignore-submodules=none",
+                               "--", env={**tmp_env, "GIT_OPTIONAL_LOCKS": "0"})[0]:
                 return False
         # Git's --ignore-submodules=none only overrides ignore settings one level down.
         for path in submodules:

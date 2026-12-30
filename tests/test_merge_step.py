@@ -333,6 +333,30 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             self.assertFalse(roundloop.final_check(lp, "origin/main"))
         self.assertEqual(record.read_state(run_dir)["final_check"]["outcome"], "failed")
 
+        # Rejecting a dirty sparse-index submodule must preserve its staged-only index entry.
+        sub_root = self.root / "sparse-sub-staged"
+        _, owner, wt = make_repos(sub_root)
+        for folder in ("src", "docs"):
+            (owner / folder).mkdir()
+            (owner / folder / "data").write_text("v1\n")
+        run.git(owner, "add", ".")
+        run.git(owner, "commit", "-qm", "add package")
+        run.git(wt, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(owner), "lib")
+        run.git(wt, "commit", "-qm", "lib")
+        sub = wt / "lib"
+        run.git(sub, "sparse-checkout", "set", "--cone", "--sparse-index", "src")
+        (sub / "src/data").write_text("staged only\n")
+        run.git(sub, "add", "src/data")
+        (sub / "src/data").write_text("v1\n")
+        (sub / "src/new").touch()
+        run.git(sub, "add", "-N", "src/new")
+        lp, _, _ = make_loop(sub_root, wt)
+        lp.once = ["true"]
+        with patch.object(roundloop, "fix_final_check", return_value=False), \
+                patch.object(delivery, "restore_weight"):
+            self.assertFalse(roundloop.final_check(lp, "origin/main"))
+        self.assertEqual(run.git_out(sub, "show", ":src/data"), (0, "staged only"))
+
     def test_final_check_allows_clean_sparse_separate_ignored_and_recovers(self):
         for kind in ("clean", "sparse", "linked", "separate-git-dir", "ignored"):
             with self.subTest(kind=kind):
