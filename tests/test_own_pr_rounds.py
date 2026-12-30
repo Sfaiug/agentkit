@@ -733,6 +733,30 @@ class OwnPrRounds(OwnPr):
             self.assertTrue(worktrees.stop_checkout(task_state, lambda _: None))
         self.assertIn("\n:task-profile:local resource\n", (task_dir / "cleanup.log").read_text())
 
+    def test_pr_landing_ignores_sibling_git_config_in_project_env(self):
+        other = self.root / "sibling"
+        run.git(self.root, "clone", "-q", str(self.repo), str(other))
+        run.git(other, "config", "acme.ready", "true")
+        self.git("config", "acme.ready", "false")
+        self.git("checkout", "-q", self.heads[0])
+        rules = self.repo / "AGENTS.md"
+        rules.write_text(rules.read_text().replace(
+            "test -f fence.txt", 'test "$(git config --bool acme.ready)" = true'))
+        self.git("commit", "-qam", "Require project readiness")
+        self.heads[0] = self.git("rev-parse", "HEAD")
+        self.hand_push(0)
+        config.ENV.mkdir(exist_ok=True, parents=True)
+        (config.ENV / "acme.env").write_text(f"GIT_CONFIG={other}/.git/config\n")
+        self.verdicts = ["PASS"]
+        state = run.review_pr_round(self.cfg, self.run_dir, URL,
+                                    {"--review": None, "--review-pr": URL}, lambda _: None)
+        self.assertFalse(state["merged"])
+        self.assertEqual(self.merges, [])
+        self.assertEqual(state["own_pr_wait"], self.heads[0])
+        logs = [path.read_text() for path in self.run_dir.glob("lander-*.log")]
+        self.assertTrue(any('test "$(git config --bool acme.ready)" = true\n[exit 1]' in text
+                            for text in logs))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

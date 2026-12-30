@@ -6,15 +6,17 @@ Offline: real Git and checks, sandbox records, fake process ownership and wakes.
 from concurrent.futures import Future
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from test_lander import LanderFixture, config, gate, land, record, run
-from agentkit import menu, release_batch, status, update, worker
+from agentkit import activity, helper, menu, release_batch, status, update, worker
 
 
 class QueuedCheck(Future):
@@ -1076,7 +1078,7 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
                          [None, None])
         self.assert_cleaned()
 
-    def test_batch_delivery_omits_duplicate_trees_shared_key_and_narrowed_probes(self):
+    def test_batch_delivery_omits_duplicate_trees_and_shared_keys(self):
         # Duplicate trees within covered_stacks
         first = self.member("member-1", joined=1, **{"member-1.txt": "1\n"})
         dup = self.member("member-2", joined=2)
@@ -1106,15 +1108,27 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
         self.assertTrue(all("delivery" not in entry for entry in land._trees(self.turn)[1].values()))
         self.assert_cleaned()
 
-        # Narrowed (_check_tests) and probe (_probe) passes write no delivery until rebuilt whole
-        self.doCleanups()
-        self.setUp()
+    def test_a_helper_probe_lights_only_its_prefix_and_leaves_delivery_to_the_whole_check(self):
         narrowed = self.members(count=3, red=3)
+        saved = [(d, record.read_state(d)) for d in narrowed]
         seen = {"probed": [], "narrowed": [], "green_before_rebuilt_whole": None}
+        launch = worker.limited
 
-        def fake_probe(directory, state, scratch, tree, command, tests, cost, here=False, batch=None):
-            seen["probed"].append((directory.name, dict(land._trees(self.turn)[1])))
-            return "broken.txt" not in run.git(scratch, "ls-tree", "--name-only", "HEAD").splitlines()
+        def probe(cmd, limit, *, cwd, on_child, **_kw):
+            count = len(list(Path(cwd).glob("member-*.txt")))
+
+            def observe():
+                active = self.moving(lambda: menu.own_tasks(saved[:count], now=1120), count)
+                for task in active:
+                    self.assertEqual((task.reason, task.age), ("isolating a failure on acme-linux", "2m"))
+                self.assertEqual(menu.own_tasks(saved[count:]), [(2, "waiting")] * (3 - count))
+                seen["probed"].append(count)
+
+            self.assertEqual(menu.own_tasks(saved), [(2, "waiting")] * 3)
+            result = launch(cmd, limit, stdin=subprocess.PIPE, on_child=on_child, on_spawn=observe)
+            self.assertEqual(menu.own_tasks(saved), [(2, "waiting")] * 3)
+            self.assertFalse(land._trees(self.turn)[1])
+            return result
 
         def named_check(cmds, cwd, log_path, *args, **kw):
             files = set(run.git(cwd, "ls-tree", "--name-only", "HEAD").splitlines())
@@ -1130,13 +1144,17 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             kw["marks"].extend([0] * len(cmds))
             return True, "PASS"
 
-        with patch.object(gate, "whole_checks_that_fit", return_value=1), \
-                patch.object(gate, "places", return_value=1), \
-                patch.object(gate, "suite_cost", return_value=(1, 1, 1)), \
-                patch.object(land, "_probe", side_effect=fake_probe), \
-                patch.object(gate, "run_done_when", side_effect=named_check):
+        with (patch.object(gate, "whole_checks_that_fit", return_value=1),
+              patch.object(helper, "places", return_value=1),
+              patch.object(helper, "start", return_value=(SimpleNamespace(alias="acme-linux"), "")),
+              patch.object(helper, "finish"), patch.object(helper, "piece", return_value=["cat"]),
+              patch.object(helper, "report_names", return_value=dict(ran=["t_fail"], failed=[], absent=[])),
+              patch.object(activity, "time") as display, patch.object(worker, "limited", probe),
+              patch.object(gate, "run_done_when", side_effect=named_check)):
+            display.time.return_value = 1000
             land.check_line(self.turn)
-        self.assertTrue(seen["probed"] and seen["narrowed"])
+        self.assertEqual(seen["probed"], [1, 2])
+        self.assertTrue(seen["narrowed"])
         self.assertEqual(seen["green_before_rebuilt_whole"], {})
         self.assertIn("fix", self.wait(narrowed[2]))
         kept = [self.wait(m)["land"] for m in narrowed[:2]]

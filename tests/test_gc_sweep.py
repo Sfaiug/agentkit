@@ -1182,6 +1182,200 @@ class GcSweep(Sandbox):
             self.assertFalse(path.exists())
         self.assertFalse(self.branch_exists(self.repo, branch))
 
+    def test_manual_sweep_rechecks_activity_and_eligibility_for_stale_plans(self):
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        old = time.time() - 35 * DAY
+        directory, wt, branch = self.receipt("archived", self.repo, started_at=old, finished_at=old)
+        changed, changed_wt, changed_branch = self.receipt("changed", self.other, dirty=True)
+        box = self.sandbox("smoke-open", age=2 * DAY)
+        plan = gc.sweep_plan()
+        self.assertCountEqual([item["path"] for item in plan], [str(wt), str(changed_wt), str(box)])
+        run_record.save_state(changed, {**run_record.read_state(changed), "merged": False})
+        with ((wt / "tracked").open("a") as checkout,
+              (box / "fixture").open("a") as temp,
+              patch.object(gc, "sweep_plan", return_value=plan)):
+            checkout.write("not committed")
+            checkout.flush()
+            temp.write("in use")
+            temp.flush()
+            self.assertEqual(self.gc(), "gc: no eligible artifacts\n")
+            self.assertGreater(os.fstat(checkout.fileno()).st_nlink, 0)
+            self.assertGreater(os.fstat(temp.fileno()).st_nlink, 0)
+            self.assertTrue(os.path.samefile(checkout.name, checkout.fileno()))
+            self.assertTrue(os.path.samefile(temp.name, temp.fileno()))
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            self.assertTrue(self.branch_exists(self.other, changed_branch))
+            self.assertTrue((directory / "run.json").is_file())
+            self.assertTrue(changed_wt.is_dir())
+        out = self.gc()
+        self.assertIn(f"gc: remove merged-worktree {wt}", out)
+        self.assertIn(f"gc: remove smoke-sandbox {box}", out)
+        self.assertIn(f"gc: remove old-run {directory}", out)
+        for path in (directory, wt, box):
+            self.assertFalse(path.exists())
+        self.assertFalse(self.branch_exists(self.repo, branch))
+        self.assertTrue(changed_wt.is_dir())
+        self.assertTrue(self.branch_exists(self.other, changed_branch))
+
+    def test_manual_sweep_rechecks_after_sizing_and_after_cleanup(self):
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        old = time.time() - 35 * DAY
+        _, sizing_wt, sizing_branch = self.receipt("sizing", self.repo, started_at=old, finished_at=old)
+        _, cleaning_wt, cleaning_branch = self.receipt("cleaning", self.other, started_at=old, finished_at=old)
+        (cleaning_wt / "AGENTS.md").write_text("---\ncleanup: true\n---\n")
+        corrected, corrected_wt, corrected_branch = self.receipt("corrected", self.repo, dirty=True)
+        (corrected_wt / "AGENTS.md").write_text("---\ncleanup: rm -f build/out.o\n---\n")
+        box = self.sandbox("smoke-sizing", age=2 * DAY)
+        opened = {}
+
+        with ExitStack() as open_files:
+            def keep_open(path):
+                target = path / ("fixture" if path == box else "tracked")
+                handle = opened[path] = open_files.enter_context(target.open("a"))
+                handle.write("unsaved edit")
+                handle.flush()
+
+            measure, cleanup = gc.tree_bytes, worktrees._run_cleanup_line
+
+            def during_sizing(path):
+                size = measure(path)
+                if path in (sizing_wt, box):
+                    keep_open(path)
+                elif path == corrected_wt:
+                    run_record.save_state(corrected, {**run_record.read_state(corrected),
+                                                      "merged": False, "checkout_kept": True})
+                return size
+
+            def during_cleanup(path, *args):
+                if path == cleaning_wt:
+                    keep_open(path)
+                return cleanup(path, *args)
+
+            with (patch.object(gc, "tree_bytes", during_sizing),
+                  patch.object(worktrees, "_run_cleanup_line", during_cleanup),
+                  patch.object(worktrees.worker, "kill_marked")):
+                self.gc()
+            for path, handle in opened.items():
+                self.assertGreater(os.fstat(handle.fileno()).st_nlink, 0, path)
+                self.assertTrue(os.path.samefile(handle.name, handle.fileno()), path)
+            self.assertTrue(self.branch_exists(self.repo, sizing_branch))
+            self.assertTrue(self.branch_exists(self.other, cleaning_branch))
+            self.assertTrue(self.branch_exists(self.repo, corrected_branch))
+            self.assertTrue((corrected_wt / "build" / "out.o").exists())
+            self.assertFalse((corrected / "cleanup.log").exists())
+        with patch.object(worktrees.worker, "kill_marked"):
+            self.gc()
+        for path in (sizing_wt, cleaning_wt, box):
+            self.assertFalse(path.exists(), path)
+        self.assertFalse(self.branch_exists(self.repo, sizing_branch))
+        self.assertFalse(self.branch_exists(self.other, cleaning_branch))
+        self.assertTrue(corrected_wt.is_dir())
+        self.assertTrue(self.branch_exists(self.repo, corrected_branch))
+
+    def test_manual_sweep_rechecks_activity_before_destructive_fallbacks(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        old = time.time() - 35 * DAY
+        _, pruned_wt, pruned_branch = self.receipt("pruned", self.repo, started_at=old, finished_at=old)
+        shutil.rmtree(self.repo / ".git" / "worktrees" / pruned_wt.name)
+        _, partial_wt, _ = self.receipt("partial", self.other)
+        box = self.sandbox("smoke-partial", age=2 * DAY)
+        for path in (partial_wt, box):
+            self.locked_tree(path)
+        opened = {}
+        with ExitStack() as open_files:
+            def keep_open(path):
+                handle = opened[path] = open_files.enter_context((path / "tracked").open("a"))
+                handle.write("in progress")
+                handle.flush()
+
+            git_out, git, remove = run.git_out, run.git, retention.remove
+
+            def during_git(repo, *args, **kw):
+                if args[:2] == ("worktree", "remove") and args[-1] == str(pruned_wt):
+                    keep_open(pruned_wt)
+                return git_out(repo, *args, **kw)
+
+            def during_prune(repo, *args, **kw):
+                if args[:2] == ("worktree", "prune") and Path(repo) == self.other and partial_wt.exists():
+                    keep_open(partial_wt)
+                return git(repo, *args, **kw)
+
+            def during_remove(path, **kw):
+                try:
+                    return remove(path, **kw)
+                except OSError:
+                    if path == box and box.exists():
+                        keep_open(box)
+                    raise
+
+            with (patch.object(run, "git_out", during_git),
+                  patch.object(run, "git", during_prune),
+                  patch.object(retention, "remove", during_remove)):
+                self.gc()
+            for path, handle in opened.items():
+                self.assertGreater(os.fstat(handle.fileno()).st_nlink, 0, path)
+                self.assertTrue(os.path.samefile(handle.name, handle.fileno()), path)
+            self.assertTrue(self.branch_exists(self.repo, pruned_branch))
+            self.assertEqual(gc.leftovers(), {})
+        os.utime(box, (time.time() - 2 * DAY, time.time() - 2 * DAY))
+        self.gc()
+        self.assertFalse(pruned_wt.exists())
+        self.assertFalse(self.branch_exists(self.repo, pruned_branch))
+        for path in (partial_wt, box):
+            self.assertIn(str(path), gc.leftovers())
+            self.assertFalse((path / "tracked").exists())
+
+    def test_manual_sweep_rechecks_activity_after_git_queries(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        old = time.time() - 35 * DAY
+        _, drawing_wt, drawing_branch = self.receipt("drawing", self.repo, started_at=old, finished_at=old)
+        _, partial_wt, _ = self.receipt("partial", self.other)
+        (partial_wt / "output").mkdir()
+        partial_wt.chmod(0o555)
+        self.addCleanup(lambda: partial_wt.exists() and partial_wt.chmod(0o755))
+        opened = {}
+        with ExitStack() as open_files:
+            def keep_open(path):
+                handle = opened[path] = open_files.enter_context(path.open("a"))
+                handle.write("in progress")
+                handle.flush()
+
+            tool, git_in = gitcall.tool_run, orch.git_in
+
+            def during_query(cmd, *args, **kw):
+                if (cmd == ["git", "rev-parse", "--local-env-vars"]
+                        and drawing_wt / "tracked" not in opened and drawing_wt.exists()):
+                    keep_open(drawing_wt / "tracked")
+                return tool(cmd, *args, **kw)
+
+            def during_lookup(path, *args, **kw):
+                if (Path(path) == partial_wt and "--git-common-dir" in args
+                        and partial_wt / "output" / "edit" not in opened):
+                    keep_open(partial_wt / "output" / "edit")
+                return git_in(path, *args, **kw)
+
+            with (patch.object(gitcall, "tool_run", during_query),
+                  patch.object(orch, "git_in", during_lookup)):
+                self.gc()
+            for path, handle in opened.items():
+                self.assertGreater(os.fstat(handle.fileno()).st_nlink, 0, path)
+                self.assertTrue(os.path.samefile(handle.name, handle.fileno()), path)
+            self.assertTrue(self.branch_exists(self.repo, drawing_branch))
+            self.assertEqual(gc.leftovers(), {})
+        self.gc()
+        self.assertFalse(drawing_wt.exists())
+        self.assertFalse(self.branch_exists(self.repo, drawing_branch))
+        self.assertIn(str(partial_wt), gc.leftovers())
+        self.assertFalse((partial_wt / "output" / "edit").exists())
+
     def test_stale_arguments_do_not_keep_runs_whose_workspaces_are_gone(self):
         old = time.time() - 35 * DAY
         directory, wt, branch = self.receipt("archived", self.repo, started_at=old, finished_at=old)

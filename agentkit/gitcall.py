@@ -607,14 +607,14 @@ def repo_line(meta, task_path):
 
 
 # Caller config and replacement-object controls name no repository, so pinned reads keep them.
-_CALLER_CONTROLS = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-                    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE")
+CALLER_CONTROLS = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+                   "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE")
 
 
 def base_env(repo):
     """Pin the checkout while keeping caller URL rewrites and replacement-object controls."""
     return {name: value for name, value in project_env(repo).items()
-            if name not in _CALLER_CONTROLS}
+            if name not in CALLER_CONTROLS}
 
 
 def default_base(repo, log):
@@ -1324,7 +1324,7 @@ def commit_leftovers(wt, log, artifacts, state):
     caller's config and choice of replacement objects name no repository, so they stay.
     """
     alone = project_env(wt)     # asked once: every read below drops the same variables
-    env = {name: value for name, value in alone.items() if name not in _CALLER_CONTROLS}
+    env = {name: value for name, value in alone.items() if name not in CALLER_CONTROLS}
     env["GIT_WORK_TREE"] = str(Path(wt).absolute())
     try:
         own = own_git_dir(wt, env)

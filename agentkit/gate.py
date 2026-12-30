@@ -572,18 +572,21 @@ def slot_line(ahead):
 def slot_note(state):
     # A peer's poll can drop a paused waiter or put a resumed one first before the
     # waiter's own poll updates its reason. Setup takes precedence as in claim_slot.
-    paused = None if state.get("slot_wait_kind") == "setup" else _paused_out(state)
+    kind = state.get("slot_wait_kind")
+    reason = (run_record.text(state, "slot_wait_reason") or "").strip()
+    saved_pause = kind == "paused" or reason == slot_line(None)
+    if kind == "setup":
+        return reason if reason and not saved_pause else "waiting for setup"
+    paused = _paused_out(state)
     if paused:
         return slot_line(None)
     _, _, queue, *_ = slot_queue()
-    run_id, reason = state.get("run_id"), state.get("slot_wait_reason")
-    saved_pause = reason == slot_line(None)
+    run_id = state.get("run_id")
     if run_id in queue:
-        counted = isinstance(reason, str) and reason.startswith(_SLOT_POSITION)
-        if queue[0] != run_id or counted or saved_pause:
+        if queue[0] != run_id or saved_pause or reason.startswith(_SLOT_POSITION):
             return slot_line(queue.index(run_id))
-    elif saved_pause and paused is False:
-        reason = None
+    elif saved_pause:
+        reason = slot_line(None) if paused is None else ""
     return reason or slot_line(slot_counts(state)[1])
 
 
@@ -3909,7 +3912,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
-              clean_start=None, git_env=None, append_summary=True, **kwargs):
+              clean_start=None, git_env=None, append_summary=True, retrying=False, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -3997,7 +4000,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     publish = check_activity.on_child.get()    # the piece pool does not inherit the check
     split = shard is None and names_shard(command)
     if publish and not split:
-        kwargs["on_child"] = publish
+        kwargs["on_child"] = publish.bind(retry=retrying)
     if shard is not None:
         label, share = go_label(shard, only, chosen), shard if only is None else "1/1"
         if log is not None:
@@ -4310,7 +4313,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                                  **prepare}
                         code, killed = None, False
                         if publish:
-                            here["on_child"] = lambda pid: publish(pid, piece, there and there.alias)
+                            share = split_id, shard
+                            here["on_child"] = publish.bind(piece, there and there.alias, share=share)
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)
@@ -4324,7 +4328,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 raise
                         finally:
                             if publish:
-                                publish.finished(piece)
+                                # A lost piece ran, even with first-go limits again. A refusal didn't.
+                                refused = code in (None, SUITE_BUSY) or there and code == helper.FULL
+                                publish.finished(piece, share if killed or not refused else None)
                             if reported and flaky is not None and not speculative:
                                 flaky.extend(reported)
                             # Only FULL guarantees no box could replace a previous receipt.
@@ -5496,6 +5502,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # The summary loses raw filename bytes. Write it only after timing the log.
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest, append_summary=False,
+                        retrying=first_span is not None,
                         silence=rest if first_span is not None else window or silence,
                         on_timeout=stopped, cwd=str(cwd), output=progress,
                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,

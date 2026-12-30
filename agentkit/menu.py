@@ -1637,8 +1637,7 @@ def task_projection(state, now=None, run_dir=None):
         if transitions.exhausted_wait(state) == "window":
             return Task(stage, "spent", run, "usage exhausted", ended, now)
         return Task(stage, "waiting", run, *_parked_wait(state, now), now)
-    if (run_dir is not None and word != "stopped" and record.finite_number(ended)
-            and watch.awaiting_live(state, now=now)):
+    if run_dir is not None and word != "stopped" and watch.awaiting_live(state, now=now):
         try:
             probe = watch.verifying(run_dir, state)
         except (OSError, ValueError, TypeError, AttributeError, OverflowError):
@@ -1953,7 +1952,7 @@ def v5o_needs_look(state, all_states=None, index=None, now=None):
     ended = (state.get("finished_at") or state.get("interrupted_at")
              or state.get("started_at"))
     # Only a date we can read ages an ending out; an undated record stays his.
-    if isinstance(ended, (int, float)) and not isinstance(ended, bool) and at - ended > gc.GC_AGE:
+    if record.finite_number(ended) and at - ended > gc.GC_AGE:
         return False
     if index is not None:
         if transitions.is_superseded(state, None, index):

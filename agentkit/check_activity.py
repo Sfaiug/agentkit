@@ -8,6 +8,7 @@ display needs each child's birth ticks. They suffice within a live mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
+from functools import partial
 import os
 from queue import SimpleQueue
 import time
@@ -41,20 +42,28 @@ class _Children:
 
     def __init__(self):
         self.updates = SimpleQueue()
+        self.executed = set()
 
     @_optional()
-    def __call__(self, pid, piece=None, place=None):
+    def bind(self, piece=None, place=None, *, retry=False, share=None):
+        return partial(self, piece=piece, place=place, retry=retry or share in self.executed)
+
+    @_optional()
+    def __call__(self, pid, piece=None, place=None, retry=False):
         # Popen still owns this PID. Any reuse must be born after this point.
         # Leave /proc to the reader so the writer takes no launch descriptors.
         tick = int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
         with suppress(ChildProcessError):
             if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
                 return
-        self.updates.put((piece, (pid, tick, place, activity.time.time())))
+        child = pid, tick, place, activity.time.time()
+        self.updates.put((piece, (child, retry)))
 
     @_optional()
-    def finished(self, piece):
+    def finished(self, piece, executed=None):
         self.updates.put((piece, None))
+        if executed is not None:
+            self.executed.add(executed)
 
     def write(self, reports):
         live = {}
@@ -68,10 +77,11 @@ class _Children:
             # Catch up with concurrent launches before encoding one snapshot.
             if not live or not self.updates.empty():
                 continue
-            children = tuple(live.values())
+            children = tuple(child for child, _ in live.values())
+            retries = tuple(child[0] for child, retry in live.values() if retry)
             for show in reports:
                 with _optional():
-                    show(children=children)
+                    show(children=children, retries=retries)
 
     @contextmanager
     def reporting(self, reports):
@@ -91,8 +101,8 @@ def _close(report):
 
 
 @contextmanager
-def prepare(members):
-    opened = token = None
+def prepare(members, *, isolating=False):
+    opened = token = children = None
     try:
         with _optional():
             opened, reports = ExitStack(), []
@@ -101,11 +111,12 @@ def prepare(members):
                     report = ExitStack()
                     opened.callback(_close, report)
                     progress = activity.progress(directory, "landing", clear_on_error=False,
-                                                 attempt=_attempt(state))
+                                                 attempt=_attempt(state), isolating=isolating)
                     reports.append(report.enter_context(progress))
             children = opened.enter_context(_Children().reporting(reports)) if reports else None
+        with _optional():
             token = on_child.set(children)
-        yield
+        yield children
     finally:
         if token is not None:
             on_child.reset(token)
@@ -143,4 +154,7 @@ def running(directory, state):
             child = host.proc_stat(pid)
             earliest = 0 if "children" in info else birth
             if child and not child.exited and earliest <= child.start <= birth:
-                return f"running tests on {history.machine_name(place)}", started
+                reason = "isolating a failure" if info.get("isolating") else "running tests"
+                if pid in info.get("retries", ()):
+                    reason = "retrying tests"
+                return f"{reason} on {history.machine_name(place)}", started

@@ -263,6 +263,22 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
             with self.assertRaises(record.StopRequested):
                 open_runs._open(retry_dir, retry_state)
 
+    def seat_beside_bad_finish(self, **broken):
+        self.case("valid", merged=True, finished_at=self.now - 7200, health={"command": "true"})
+        self.case("broken", finished_at=10**400, **broken)
+        with patch.object(menu.orch, "listing", return_value=[dict(name="acme", repo="acme")]):
+            _, _, (_, [seat], _, _) = menu.rows(self.cfg)
+        self.assertEqual([task.run for task in seat["tasks"]], ["valid"])
+        return seat["word"], seat["since"]
+
+    def test_unreadable_finish_cannot_start_a_health_wait(self):
+        self.assertEqual(self.seat_beside_bad_finish(merged=True, health={"command": "true"}),
+                         ("working", self.now - 7200))
+
+    def test_unreadable_finish_leaves_an_error_undated(self):
+        self.assertEqual(self.seat_beside_bad_finish(state="error", error_retry_at=self.now - 15),
+                         ("needs you", None))
+
     def test_historic_runs_do_not_query_session_or_watch(self):
         for n in range(10):
             self.case(f"plain-{n}", finished_at=self.now - WEEK)

@@ -4785,7 +4785,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         else:
             reason = (status_mod.parked_line(first, name, now=at)
                       or f"run {name} parked: {reason}")
-        return {"word": "needs you", "since": first.get("finished_at"), "reason": reason}
+        ended = first.get("finished_at")
+        return {"word": "needs you", "since": ended if run_record.finite_number(ended) else None,
+                "reason": reason}
     # 3b. ... or its subscription ran out and ak resumes it when the usage comes back, or on
     # another account sooner: nothing moves until then unless he moves it, so it is out of
     # usage until when it comes back (`resumes_at`) -- and nothing on him outranked it above.
@@ -11164,7 +11166,7 @@ def awaiting_live(state, now=None):
     now = time.time() if now is None else now
     finished = state.get("finished_at")
     if (not state.get("merged") or state.get("live_at") or not state.get("repo")
-            or not isinstance(finished, (int, float)) or isinstance(finished, bool)
+            or not run_record.finite_number(finished)
             or not 0 <= now - finished <= AFTER_MERGE_WINDOW):
         return False
     # A damaged non-dict `health` cannot be awaited for display, though monitoring keeps it unknown.
