@@ -391,7 +391,7 @@ def _run_dir(name):
 def _landing_ordinal(state, name, line):
     if (not isinstance(line, str) or not line or line in (".", "..")
             or any(ch in line for ch in ("/", "\\", "\0"))):
-        return "waiting to land"
+        return ""
     ahead = [directory.name for directory, _ in landing.line(config.RUNS / line)]
     place = ahead.index(name) + 1 if name in ahead else len(ahead) + 1
     suffix = ("th" if 10 <= place % 100 <= 20 else
@@ -423,11 +423,12 @@ def _landing_activity(directory, state, now=None, run_id=None, *, need_ordinal=T
     if not need_ordinal:
         return "waiting", ""
     try:
-        return "waiting", terminal.plain(_landing_ordinal(state, name, line))
+        ordinal = terminal.plain(_landing_ordinal(state, name, line))
     except (run_record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
-        return "waiting", "waiting to land"
+        ordinal = ""
+    return "waiting", ordinal or transitions.tick_admission(state, now=now)
 
 
 def _projection(directory, state, now):

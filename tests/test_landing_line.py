@@ -105,6 +105,11 @@ class LandingLine(Sandbox):
         self.assertEqual(status.parked_line(record.read_state(members[2])),
                          "waiting · 2nd in line to land on main")
 
+    def test_a_line_without_a_readable_place_still_explains_the_wait(self):
+        state = record.read_state(self.member())
+        with patch.object(land, "line", side_effect=OSError):
+            self.assertEqual(status.parked_line(state), "in line to land")
+
     def test_status_shows_the_place_and_target_and_the_menu_its_line(self):
         self.member("first", joined=10)
         self.member("second", joined=20)
