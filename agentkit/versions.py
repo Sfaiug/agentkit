@@ -193,8 +193,14 @@ def enter(path, granted=None):
     os.environ[CODE_ENV] = str(path)
     os.environ["PATH"] = os.pathsep.join((str(path / "bin"), os.environ.get("PATH", os.defpath)))
     if path != config.REPO:
+        from . import gitcall
         sys.stdout.flush()
         sys.stderr.flush()
+        # A pinned checkout older than our git helper still resolves its pin on startup,
+        # so drop inherited repository-local Git variables before replacing this process.
+        for key in (*gitcall.LOCAL_ENV, "GIT_QUARANTINE_PATH"):
+            if key not in gitcall.CALLER_CONTROLS:
+                os.environ.pop(key, None)
         if granted is not None:
             os.environ[GRANTED_ENV] = json.dumps([os.getpid(), str(path), granted])
         os.execv(sys.executable, [sys.executable, str(path / "bin" / "ak"), *sys.argv[1:]])
