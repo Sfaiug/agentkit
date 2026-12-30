@@ -49,8 +49,8 @@ class DeliveryVerifiedClock(HealthAfterMerge):
             ("passed", None, None))
         self.assertEqual([call.args[2] for call in self.probes.call_args_list],
                          ["health-probe", "deploy-probe"])
-        self.assertEqual(probes[(key, sha, "at")], NOW + 17)
-        self.assertEqual(probes[(key, sha, "deployed", "at")], NOW + 22)
+        self.assertEqual(probes[(*watch._probe_key(key, st_a, sha, "health"), "at")], NOW + 17)
+        self.assertEqual(probes[(*watch._probe_key(key, st_a, sha, "deployed"), "at")], NOW + 22)
         for directory in (first, second):
             st = record.read_state(directory)
             self.assertEqual((st["live_at"], st["deployed_at"]), (NOW + 17, NOW + 22))

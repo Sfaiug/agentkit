@@ -1020,6 +1020,24 @@ class HealthAfterMerge(unittest.TestCase):
         self.tick(now=NOW + 180)
         self.assertEqual(self.probes.call_count, 3)
 
+    def test_same_merge_checks_health_and_deployment_in_each_checkout(self):
+        sha = self.declare("test -f up", "test -f up")
+        other = self.root / "other"
+        self.git("clone", "-q", str(self.repo), str(other))
+        (other / "up").touch()
+        with patch.object(self, "repo", other):
+            first = self.merged(sha, "first")
+        second = self.merged(sha, "second")
+        self.tick()
+        live, down = record.read_state(first), record.read_state(second)
+        self.assertEqual((live["live_at"], live["deployed_at"]), (NOW, NOW))
+        self.assertEqual(history.get(first.name)["live_at"], NOW)
+        self.assertNotIn("live_at", down)
+        self.assertNotIn("deployed_at", down)
+        self.assertFalse(down["deployed_passed"])
+        self.assertIsNone(history.get(second.name)["live_at"])
+        self.assertEqual(self.probes.call_count, 4)
+
     def test_one_probe_per_merge_commit_per_tick_records_each_run(self):
         sha = self.declare("exit 0")
         first = self.merged(sha)

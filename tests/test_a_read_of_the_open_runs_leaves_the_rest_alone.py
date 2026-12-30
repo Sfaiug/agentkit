@@ -426,9 +426,9 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         bad_st, other_st = record.read_state(bad), record.read_state(other)
         status = (bad_st["finished_at"], "bad", bad, bad_st, sha, bad_st["pr"], "failed", None, None)
         with patch.object(watch, "after_merge_deployed", return_value=True):
-            self.assertIsNone(watch.after_merge_revert(
-                [status], {("example.org/acme/bad", sha, "deployed"): (True, "")},
-                "example.org/acme/bad", self.now, False, self.fail))
+            key = "example.org/acme/bad"
+            probes = {watch._probe_key(key, bad_st, sha, "deployed"): (True, "")}
+            self.assertIsNone(watch.after_merge_revert([status], probes, key, self.now, False, self.fail))
         projects = {
             "example.org/acme/bad": [status],
             "example.org/acme/other": [
