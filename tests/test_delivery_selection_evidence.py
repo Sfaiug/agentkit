@@ -1221,6 +1221,59 @@ class SelectionEvidence(Selection):
         history.path().symlink_to(self.root / "missing.db")
         self.assertNotIn("shadow_omissions", self._receipt(head)[1])
 
+    def test_shadow_omissions_suppressed_when_round_audit_is_incomplete(self):
+        peers = dict.fromkeys(["one.t", "two.t", "three.t"], "amount tax price refund\n")
+        self._commit({**peers, "fees.t": "tax\n"}, "tests")
+        self.base = self.head()
+        self._commit({"billing.py": "amount tax price refund\n"}, "edit")
+        self.times = dict.fromkeys([*peers, "fees.t"], 20)
+        head = self.head()
+        path = self.round_dir / f"selection-{head}.json"
+
+        # Without history.db, the audit is complete and creates no database.
+        selected, fresh = self._receipt(head)
+        self.assertEqual(selected[-1], "fees.t")
+        self.assertEqual(fresh["shadow_omissions"], [3])
+        self.assertFalse(history.path().exists())
+
+        self.landed("prior", "./fees.t::case")
+        path.unlink()
+        got, good = self._receipt(head)
+        self.assertEqual(got, selected)
+        self.assertEqual(good["shadow_omissions"], [])
+        expected_without = {k: v for k, v in good.items() if k != "shadow_omissions"}
+
+        # A transient lock on only the first readonly open suppresses shadow_omissions.
+        connect = history._connect
+        failed = []
+
+        def busy_once(**opts):
+            if opts.get("readonly") and not failed:
+                failed.append(True)
+                raise sqlite3.OperationalError("database is locked")
+            return connect(**opts)
+
+        path.unlink()
+        with (patch.object(history, "_connect", side_effect=busy_once),
+              patch.object(history, "recent_test_reds", wraps=history.recent_test_reds) as recent):
+            actual, receipt = self._receipt(head)
+        self.assertEqual(actual, selected)
+        self.assertEqual(receipt, expected_without)
+        recent.assert_not_called()
+
+        # Stat errors and broken symlinks are incomplete audits; stops still propagate.
+        path.unlink()
+        with patch.object(history.os, "lstat", side_effect=PermissionError("denied")):
+            self.assertEqual(self._receipt(head), (selected, expected_without))
+        for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            path.unlink(missing_ok=True)
+            with patch.object(history, "_connect", side_effect=stop):
+                self.assertRaises(type(stop), self._receipt, head)
+            self.assertFalse(path.exists())
+        history.path().unlink()
+        history.path().symlink_to(self.root / "missing.db")
+        self.assertEqual(self._receipt(head), (selected, expected_without))
+
     def test_coedit_matches_name_only_unselected_files_once_per_receipt(self):
         chosen = self._coedited()
         with (patch.object(verification_coedit, "matches", wraps=verification_coedit.matches) as read,

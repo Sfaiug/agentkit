@@ -1144,12 +1144,27 @@ def _audit_checks(db, repo, moments):
     return median(end - start for start, end in best[2]) if best else None
 
 
+class _RoundAudit(tuple):
+    """(stops, past) carrying whether existing history was read cleanly."""
+
+    def __new__(cls, stops, past, complete):
+        audit = super().__new__(cls, (stops, past))
+        audit.complete = complete
+        return audit
+
+
 def round_audit(repo, since, current=None):
     """Recent landing stops and past failures with their changed files.
     Count a run once per test, using the narrowest check that named it. A check stopped
     for silence can name its whole set. Only the file evidence ages out after 2,000 runs.
     """
     stops, past, files = {}, [], {}
+    try:
+        os.lstat(path())
+    except FileNotFoundError:
+        return _RoundAudit(stops, past, True)
+    except OSError:
+        return _RoundAudit(stops, past, False)
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             rows = db.execute("""
@@ -1186,8 +1201,8 @@ def round_audit(repo, since, current=None):
                 if (paths := files[run]) is not None:
                     past.append((run, test, paths, named))
     except (OSError, sqlite3.Error, UnicodeEncodeError):
-        pass
-    return stops, past
+        return _RoundAudit(stops, past, False)
+    return _RoundAudit(stops, past, True)
 
 
 def recent_test_reds(repo, since, until, current=None):
