@@ -1528,6 +1528,11 @@ class Harness:
         hook = self._hook("turn_usage")
         return hook(Path(out)) if hook else None
 
+    def token_replay(self):
+        """Scope for one worker history replay so a harness keeps a consistent view."""
+        hook = self._hook("token_replay")
+        return hook() if hook else contextlib.nullcontext()
+
     def replay_turn_usage(self, out, recorded):
         """`turn_usage`, given `recorded(turns)` for earlier turns already kept in this run."""
         hook = self._hook("replay_turn_usage")

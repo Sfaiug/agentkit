@@ -1487,26 +1487,27 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
 
     def held():
         return connection.execute(_RUN_TOKENS, (run_id,)).fetchone()[0] or 0
-    for out in paths:
-        out = Path(out)
-        turn = str(out.resolve())
-        if turn not in counted and not _in_a_later_one(connection, plugin, run_id, out, counted):
-            before = held()
-            usages = _turn_usage(connection, plugin, run_id, out)
-            # its own counts first: a harness's total holds a resumed session's earlier turns
-            # again, or leaves its helpers out, and a killed turn has none.  Counted after the
-            # turn that resumed it, it adds no share that one's row just gave back
-            value = (sum(sum(usage[4:8]) for usage in usages) + held() - before if usages
-                     else plugin.tokens(out))
-            if value is not None:
-                values.append(value)
-                counted.add(turn)
-                # kept at once, so a later turn of the same session among `paths` sees them
-                connection.executemany(
-                    "INSERT INTO turn_usage (turn, run_id, role, account, model, began, at, "
-                    "input, cache_write, cache_read, output, machine) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                    [(turn, run_id, role, *usage) for usage in usages])
+    with plugin.token_replay():
+        for out in paths:
+            out = Path(out)
+            turn = str(out.resolve())
+            if turn not in counted and not _in_a_later_one(connection, plugin, run_id, out, counted):
+                before = held()
+                usages = _turn_usage(connection, plugin, run_id, out)
+                # its own counts first: a harness's total holds a resumed session's earlier turns
+                # again, or leaves its helpers out, and a killed turn has none.  Counted after the
+                # turn that resumed it, it adds no share that one's row just gave back
+                value = (sum(sum(usage[4:8]) for usage in usages) + held() - before if usages
+                         else plugin.tokens(out))
+                if value is not None:
+                    values.append(value)
+                    counted.add(turn)
+                    # kept at once, so a later turn of the same session among `paths` sees them
+                    connection.executemany(
+                        "INSERT INTO turn_usage (turn, run_id, role, account, model, began, at, "
+                        "input, cache_write, cache_read, output, machine) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        [(turn, run_id, role, *usage) for usage in usages])
     if not values:
         return
     # The total, its rows by model and the turns they include survive or roll back together,

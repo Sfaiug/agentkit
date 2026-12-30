@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
+import glob
 import gzip
 import json
 import os
@@ -737,6 +738,182 @@ class RefusedTurn(Sandbox):
         hidden.rename(c)
         self.assertEqual(add("unabsorbed", [first, a, b, c, last]), 2860)
         self.assertEqual(add("unabsorbed", [a, c]), 2860)
+
+    def test_mid_call_rollout_arrival_keeps_one_view_and_later_reads_see_it(self):
+        def add(run_id, paths):
+            history.add_turn_tokens(run_id, "executor", paths, harness="codex")
+            return history.get(run_id)["executor_tokens"]
+
+        def row_total(run_id):
+            return sum(sum(row[2:]) for row in self._usage_rows(run_id))
+
+        for archive in (False, True):
+            for counted, mode in ((True, "scan"), (True, "fallback"), (False, "scan")):
+                with self.subTest(archive=archive, counted=counted, mode=mode):
+                    run_id = f"arr-{int(archive)}-{int(counted)}-{mode}"
+                    fresh_id = f"fresh-{run_id}"
+                    first, (a, b), last, roll = self.thread(run_id)
+                    outs = [first, a, b, last]
+                    self._stamp_reports(outs)
+                    history.start_run(run_id)
+                    history.start_run(fresh_id)
+                    add(run_id, [first, b if counted else a])
+                    if archive:
+                        for out in outs:
+                            stream = out / "events.jsonl"
+                            self.assertTrue(retention.compress(stream, retention.fingerprint(stream)))
+                    off = roll.rename(roll.with_suffix(".off"))
+                    try:
+                        if counted:
+                            add(run_id, [last])
+                        scan, scans = glob.iglob, []
+
+                        def restore_on_scan(*args, **kw):
+                            yield from scan(*args, **kw)
+                            scans.append(args[0])
+                            if len(scans) == 1 and off.exists():
+                                off.rename(roll)
+
+                        if mode == "scan":
+                            with patch.object(glob, "iglob", restore_on_scan):
+                                total = add(run_id, outs)
+                            self.assertEqual(len(scans), 1)
+                        else:
+                            real_replay = codex.replay_turn_usage
+
+                            def restore_before_fallback(out, recorded):
+                                result = real_replay(out, recorded)
+                                if out == a and result is None and off.exists():
+                                    off.rename(roll)
+                                return result
+
+                            with patch.object(codex, "replay_turn_usage", side_effect=restore_before_fallback):
+                                total = add(run_id, outs)
+                        self.assertFalse(off.exists())
+                        self.assertEqual((total, row_total(run_id)), (2860, 2860))
+                        # Standalone reads and later calls notice the arrived rollout without cache_clear.
+                        self.assertEqual(codex.tokens(a), 880)
+                        self.assertEqual(codex.turn_usage(a)[2], {"sol": (500, 0, 300, 80)})
+                        self.assertEqual(list(codex.later_turns(a)), [b, last])
+                        self.assertEqual((add(run_id, outs), row_total(run_id)), (2860, 2860))
+                        self.assertEqual(add(fresh_id, [first, a]), 1980)
+                    finally:
+                        if off.exists():
+                            off.rename(roll)
+        # Other harnesses default to a no-op scope, and exceptions clear the Codex scope.
+        with harness.load("claude").token_replay(), harness.load(None).token_replay():
+            pass
+        with self.assertRaises(RuntimeError):
+            with codex.token_replay():
+                raise RuntimeError("boom")
+        self.assertIsNone(codex._REPLAY_ROLLOUTS.get())
+
+    def test_mid_call_rollout_loss_permissions_and_thread_isolation(self):
+        def add(run_id, paths, role="executor"):
+            history.add_turn_tokens(run_id, role, paths, harness="codex")
+            return history.get(run_id)[f"{role}_tokens"]
+
+        def row_total(run_id):
+            return sum(sum(row[2:]) for row in self._usage_rows(run_id))
+
+        # 1. Rollout disappearing after the first lookup still gives one consistent hit in-call.
+        for archive in (False, True):
+            with self.subTest(loss_archive=archive):
+                run_id = f"loss-{int(archive)}"
+                first, (a, b), last, roll = self.thread(run_id)
+                outs = [first, a, b, last]
+                self._stamp_reports(outs)
+                history.start_run(run_id)
+                add(run_id, [first, a])
+                if archive:
+                    for out in outs:
+                        stream = out / "events.jsonl"
+                        self.assertTrue(retention.compress(stream, retention.fingerprint(stream)))
+                off = roll.with_suffix(".off")
+                scan, scans = glob.iglob, []
+
+                def hide_after_first(*args, **kw):
+                    yield from scan(*args, **kw)
+                    scans.append(args[0])
+                    if len(scans) == 1 and roll.exists():
+                        roll.rename(off)
+
+                try:
+                    with patch.object(glob, "iglob", hide_after_first):
+                        self.assertEqual((add(run_id, outs), row_total(run_id)), (2860, 2860))
+                    self.assertEqual(len(scans), 1)
+                    self.assertIsNone(codex.tokens(a))
+                    self.assertIsNone(codex.turn_usage(a))
+                finally:
+                    if off.exists():
+                        off.rename(roll)
+        # 2. Unreadable rollout becoming readable mid-call stays a miss until the call ends.
+        first, (a, b), last, roll = self.thread("perm")
+        outs = [first, a, b, last]
+        self._stamp_reports(outs)
+        history.start_run("perm")
+        add("perm", [first, b])
+        roll.chmod(0)
+        self.addCleanup(lambda: roll.exists() and roll.chmod(0o600))
+        add("perm", [last])
+        scan, scans = glob.iglob, []
+
+        def restore_perm(*args, **kw):
+            try:
+                yield from scan(*args, **kw)
+            finally:
+                scans.append(args[0])
+                if len(scans) == 1:
+                    roll.chmod(0o600)
+
+        with patch.object(glob, "iglob", restore_perm):
+            self.assertEqual((add("perm", outs), row_total("perm")), (2860, 2860))
+        self.assertEqual(len(scans), 1)
+        self.assertEqual(codex.tokens(a), 880)
+        self.assertEqual((add("perm", outs), row_total("perm")), (2860, 2860))
+        # 3. Unrelated threads are never scanned eagerly and another thread sees its own lookup.
+        first, (a, b), last, roll = self.thread("iso")
+        outs = [first, a, b, last]
+        self._stamp_reports(outs)
+        o_first = self.turn("iso/round-1/reviewer", T + 10, (1000, 400, 100), thread="other")
+        o_retry = self.turn("iso/round-1/reviewer-retry1", T + 110, thread="other")
+        o_last = self.turn("iso/round-2/reviewer", T + 1610, (2600, 900, 260), thread="other")
+        other_outs = [o_first, o_retry, o_last]
+        self._stamp_reports(other_outs)
+        o_roll = roll.with_name(roll.name.replace("-t.", "-other."))
+        o_roll.write_text(roll.read_text())
+        history.start_run("iso")
+        history.start_run("both")
+        off, o_off = roll.rename(roll.with_suffix(".off")), o_roll.rename(o_roll.with_suffix(".off"))
+        try:
+            scan, patterns = glob.iglob, []
+
+            def spy_scan(*args, **kw):
+                patterns.append(args[0])
+                yield from scan(*args, **kw)
+
+            with patch.object(glob, "iglob", spy_scan):
+                self.assertEqual(add("iso", outs), 2860)
+            self.assertEqual(len(patterns), 1)
+            self.assertFalse(any("other" in p for p in patterns))
+
+            def restore_both(*args, **kw):
+                yield from scan(*args, **kw)
+                if off.exists():
+                    off.rename(roll)
+                if o_off.exists():
+                    o_off.rename(o_roll)
+
+            with patch.object(glob, "iglob", restore_both):
+                self.assertEqual(add("both", [*outs, *other_outs]), 5720)
+            turns = {row[0] for row in self._usage_rows("both")}
+            self.assertNotIn(str(a.resolve()), turns)
+            self.assertIn(str(o_retry.resolve()), turns)
+        finally:
+            if off.exists():
+                off.rename(roll)
+            if o_off.exists():
+                o_off.rename(o_roll)
 
 
 if __name__ == "__main__":
