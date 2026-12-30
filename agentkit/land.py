@@ -1433,16 +1433,27 @@ def _prove_tip(turn, held, log):
         elif not (repair and transitions.delivered(repair)):
             # the one open already, or another: refused under one run, the next may start it
             return any(_repair(turn, *merged, root, red, log) for merged in runs)
+    def proven(suite):
+        return kept.get("tested") == tree and suite in kept.get("checks", ())
+
+    def wait(cwd, suite):
+        held.waited = _waits_for_company(turn, held, [(directory, state, cwd, tree)],
+                                         (suite,), suite, log, left[0]["at"])
+        if held.waited:
+            check_activity.hold(held, runs, left)
+        return held.waited
+
+    # Read from the fetched commit, not the checkout, so a capacity hold needs no scratch worktree.
+    early = gitcall.declared_at(repo, tip, "tests")
+    if early and not proven(early) and wait(repo, early):
+        return
     with ExitStack() as opened:
         scratch, text = _scratch(repo, tip, opened)
         if scratch is None:
             return log(f"WARN {text.splitlines()[-1]}")
         suite = gitcall.declared_suite(scratch, ref=tip)
-        if suite and not (kept.get("tested") == tree and suite in kept.get("checks", ())):
-            held.waited = _waits_for_company(turn, held, [(directory, state, scratch, tree)],
-                                             (suite,), suite, log, left[0]["at"])
-            if held.waited:
-                check_activity.hold(held, runs, left)
+        if suite and not proven(suite):
+            if suite != early and wait(scratch, suite):
                 return
             _admitted(turn, held, runs)
             identity = gitcall.commit_identity(scratch, env=_scratch_env(scratch))
