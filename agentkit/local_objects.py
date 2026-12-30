@@ -196,16 +196,37 @@ def _alternates(repo, env):
     return tuple(dict.fromkeys(stores)) if stores else None
 
 
-def _loose_stream_ok(path, deadline):
+def _stat_sig(path, deadline):
+    if time.monotonic() >= deadline:
+        raise subprocess.TimeoutExpired(["git"], gitcall.local_cap())
+    try:
+        info = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        if time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(["git"], gitcall.local_cap())
+        return None
+    if time.monotonic() >= deadline:
+        raise subprocess.TimeoutExpired(["git"], gitcall.local_cap())
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _loose_sig(path, deadline):
     # core.bigFileThreshold streams large loose blobs and stops at zlib EOF without
-    # checking trailing bytes; verify any loose file holds one exact zlib stream.
+    # checking trailing bytes; verify any loose file holds one exact zlib stream and
+    # return its stat signature (None if absent, False if invalid).
+    if time.monotonic() >= deadline:
+        raise subprocess.TimeoutExpired(["git"], gitcall.local_cap())
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except (FileNotFoundError, NotADirectoryError):
-        return True
+        if time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(["git"], gitcall.local_cap())
+        return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             return False
+        sig = (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
         decomp = zlib.decompressobj()
         with os.fdopen(fd, "rb") as stream:
             fd = None
@@ -221,7 +242,9 @@ def _loose_stream_ok(path, deadline):
                     decomp.decompress(decomp.unconsumed_tail, _STREAM_CHUNK)
                 if decomp.unused_data:
                     return False
-            return decomp.eof and not decomp.unused_data
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(["git"], gitcall.local_cap())
+            return sig if (decomp.eof and not decomp.unused_data) else False
     except zlib.error:
         return False
     finally:
@@ -246,17 +269,32 @@ def _prove(git, tip, claims, inspect=None):
 
     stores = None
 
-    def loose_deps_ok(deps):
+    def loose_snapshot(deps):
         nonlocal stores
         if not deps:
-            return True
+            return ()
         if stores is None and (stores := _alternates(repo, env)) is None:
-            return False
+            return None
         deadline = time.monotonic() + gitcall.local_cap()
-        return all(_loose_stream_ok(store / oid[:2] / oid[2:], deadline)
-                   for oid in sorted(deps) for store in stores)
+        entries = [(alt := store / "info/alternates", _stat_sig(alt, deadline)) for store in stores]
+        for oid in deps:
+            for store in stores:
+                path = store / oid[:2] / oid[2:]
+                sig = _loose_sig(path, deadline)
+                if sig is False:
+                    return None
+                entries.append((path, sig))
+        return entries
+
+    def loose_unchanged(snapshot):
+        if not snapshot:
+            return True
+        deadline = time.monotonic() + gitcall.local_cap()
+        return all(_stat_sig(path, deadline) == sig for path, sig in snapshot)
 
     def pack_verify(needed, witness, check=None):
+        if (snapshot := loose_snapshot(sorted(needed - witness))) is None:
+            return None
         with tempfile.TemporaryDirectory(dir=repo, prefix="proof-") as tmp:
             pack_dir = Path(tmp)
             (pack_dir / "pack").mkdir()
@@ -270,7 +308,7 @@ def _prove(git, tip, claims, inspect=None):
             verify = git(*_BIG_FILE, "index-pack", "--threads=1", "--verify", "--fsck-objects", f"{stem}.pack")
             if (verify.returncode or verify.stdout or verify.stderr
                     or not _idx_oids(repo / f"{stem}.idx", needed, width)
-                    or not loose_deps_ok(needed - witness)):
+                    or not loose_unchanged(snapshot)):
                 return None
             # Re-read witness parents solely from the verified pack (no alternates).
             pack_env = {**env, "GIT_OBJECT_DIRECTORY": str(pack_dir)}
@@ -330,7 +368,7 @@ def _prove(git, tip, claims, inspect=None):
         return walked[0], None
     except subprocess.TimeoutExpired:
         raise
-    except (config.Error, OSError, subprocess.SubprocessError, ValueError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
 

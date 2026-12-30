@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 import copy, errno, hashlib, json, os, shlex, shutil, subprocess, sys, tempfile, unittest, zlib
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
@@ -255,8 +255,58 @@ class ObjectProof(Sandbox):
                 local_objects._prove(read, tip, {side: {oid1}})
             with patch.object(subprocess, "run", timeout_count):
                 self.assertEqual(local_objects.proven(read, tip, {side: {oid1}}), set())
+            # gitcall.Stopped from inspection must propagate immediately, never retry as a dep failure.
+            with self.assertRaises(gitcall.Stopped):
+                local_objects._prove(read, tip, {side: {oid1}},
+                                     lambda _pg, _f: (_ for _ in ()).throw(gitcall.Stopped("stop")))
         with patch.object(local_objects.time, "monotonic", return_value=1.0), self.assertRaises(subprocess.TimeoutExpired):
-            local_objects._loose_stream_ok(repo / ".git/objects" / oid1[:2] / oid1[2:], 0.0)
+            local_objects._loose_sig(repo / ".git/objects" / oid1[:2] / oid1[2:], 0.0)
+
+        # Concurrent store mutations around pack-objects (pruned corrupt loose, newly written corrupt
+        # loose, or edited alternates) decline, and missing-loose scans honor the local cap.
+        src1 = repo / ".git/objects" / oid1[:2] / oid1[2:]
+        saved1 = src1.read_bytes()
+        src1.chmod(0o644)
+        src1.write_bytes(saved1 + b"junk")
+        def prune_after_pack(cmd, *a, **kw):
+            res = real(cmd, *a, **kw)
+            if "pack-objects" in cmd and src1.exists():
+                git(repo, "prune", "--expire=now")
+            return res
+        with patch.object(subprocess, "run", prune_after_pack):
+            self.assertEqual(prove(repo, tip, {side: {oid1}}), set())
+        src1.write_bytes(saved1)
+        git(repo, "gc", "--quiet")
+        deps = {self.fx[k] for k in ("blob", "tree", "subdir")}
+        dep_paths = {repo / ".git/objects" / x[:2] / x[2:] for x in deps}
+        self.assertFalse(any(p.exists() for p in dep_paths))
+        def write_corrupt_before_pack(cmd, *a, **kw):
+            if "pack-objects" in cmd and not src1.exists():
+                src1.parent.mkdir(parents=True, exist_ok=True)
+                src1.write_bytes(saved1 + b"junk")
+            return real(cmd, *a, **kw)
+        with patch.object(subprocess, "run", write_corrupt_before_pack):
+            self.assertEqual(prove(repo, tip, {side: {oid1}}), set())
+        src1.unlink(missing_ok=True)
+        alt_file = repo / ".git/objects/info/alternates"
+        def edit_alt_before_pack(cmd, *a, **kw):
+            if "pack-objects" in cmd and not alt_file.exists():
+                alt_file.write_text("# changed\n")
+            return real(cmd, *a, **kw)
+        with patch.object(subprocess, "run", edit_alt_before_pack):
+            self.assertEqual(prove(repo, tip, {side: deps}), set())
+        alt_file.unlink(missing_ok=True)
+        opened, real_open = [], os.open
+        def slow_open(path, *a, **kw):
+            if path in dep_paths:
+                opened.append(path)
+            return real_open(path, *a, **kw)
+        clock = SimpleNamespace(monotonic=lambda: 1.1 * len(opened))
+        with local_objects.reader(repo, "sha1") as (read, _), patch.object(local_objects, "time", clock), \
+             patch.object(gitcall, "local_cap", return_value=2), patch.object(os, "open", slow_open), \
+             self.assertRaises(subprocess.TimeoutExpired):
+            local_objects._prove(read, tip, {side: deps})
+        self.assertLess(len(opened), len(deps))
 
     def test_window_is_the_first_parent_line_git_reports_up_to_the_exact_tip(self):
         fx, repo, tip = self.fx, self.fx["repo"], self.fx["tip"]
