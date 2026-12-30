@@ -273,7 +273,7 @@ class CostlyFiles(Sandbox):
             self.assertEqual(self._observe(self.repo, dotgit, {"B": 100, ".GiT": 10, "z": 5}),
                              [("B", slow, 100)])
 
-    def test_observation_splits_oversized_duplicate_listings_handles_formats_and_stops(self):
+    def test_observation_splits_oversized_lookups_handles_formats_and_stops(self):
         (self.repo / "copy").write_text("z")
         other = self.repo / "a/other"
         other.mkdir()
@@ -286,13 +286,18 @@ class CostlyFiles(Sandbox):
 
         def capped(args, **kw):
             if "--" in args and len(args) - args.index("--") > 10:
-                raise OSError(error, "extra listing refused")
+                raise OSError(error, "too many paths")
             return real(args, **kw)
 
+        # Five names cost one piece. Missing e still counts, so z stays out.
+        report = dict.fromkeys("zedcbB", 1), {"copy": (2, 4)}, 10, 2
+        expected = [self.row(name, 1) for name in "Bbcd"]
         with patch.object(subprocess, "run", capped):
+            self.assertEqual(expensive(self.repo, tree, report), expected)
             self.assertEqual(self._observe(self.repo, tree, price),
                              [("B", B, 500), ("copy", Z, 9), ("z", Z, 4)])
             error = errno.EIO
+            self.assertIsNone(expensive(self.repo, tree, report))
             self.assertEqual(self._observe(self.repo, tree, price), [("B", B, 500)])
 
         for exc in (record.StopRequested, gitcall.Stopped):

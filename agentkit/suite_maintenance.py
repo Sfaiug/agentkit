@@ -131,6 +131,22 @@ def _history_name(name):
             and suite_times.PASSED.fullmatch(suite_times.passed(name, 0)) is not None)
 
 
+def _path_batches(names, lookup):
+    """Keep cost order and each name's pathspecs together when argv is too large."""
+    pending = [names]
+    while pending:
+        chunk = pending.pop()
+        try:
+            result = lookup(chunk)
+        except OSError as exc:
+            if exc.errno != errno.E2BIG or len(chunk) < 2:
+                raise
+            mid = len(chunk) // 2
+            pending.extend((chunk[mid:], chunk[:mid]))
+        else:
+            yield chunk, result
+
+
 def _listed_blobs(result, names, tree):
     """{Name: blob} of regular files among `names` from one `ls-tree -z` result, or None."""
     if result.returncode or (result.stdout and not result.stdout.endswith(b"\0")):
@@ -177,20 +193,13 @@ def _duplicate_pair(cwd, tree, report, files):
         digest = (hashlib.sha1 if len(tree) == 40 else hashlib.sha256)(b"tree 0\0")
         if tree == digest.hexdigest():
             return ()
-        seen, pending = {}, [names]
+        seen = {}
         with local_objects.reader(cwd, digest.name) as (git, _):
-            while pending:
-                chunk = pending.pop()
-                try:
-                    result = git("--literal-pathspecs", "ls-tree", "-z", "--full-tree", tree, "--",
-                                 *(name.encode() for name in chunk))
-                except OSError as exc:
-                    if exc.errno == errno.E2BIG and len(chunk) > 1:
-                        mid = len(chunk) // 2
-                        pending.append(chunk[mid:])
-                        pending.append(chunk[:mid])
-                        continue
-                    return ()
+            def listing(chunk):
+                return git("--literal-pathspecs", "ls-tree", "-z", "--full-tree", tree, "--",
+                           *(name.encode() for name in chunk))
+
+            for chunk, result in _path_batches(names, listing):
                 if (found := _listed_blobs(result, chunk, tree)) is None:
                     return ()
                 for name in chunk:
@@ -237,11 +246,15 @@ def expensive(cwd, tree, report):
             # checkout's hash format can tell us whether this ID belongs here.
             if tree == empty:
                 return [] if matches_format() else None
+
+            def lookup(chunk):
+                return _blobs(git, empty, tree, chunk)
+
             for batch in batches.values():
-                found = _blobs(git, empty, tree, batch)
-                if found is None:
-                    return None
-                blobs.update(found)
+                for _, found in _path_batches(batch, lookup):
+                    if found is None:
+                        return None
+                    blobs.update(found)
     except (config.Error, OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
         return None
     return [(name, blobs[name], unique[name]) for name in names if name in blobs]
