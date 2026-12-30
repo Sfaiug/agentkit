@@ -140,7 +140,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import channels, command_help, config, gitcall, handback, history, ledger, matrix, motion, notifications_page, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import (apply_panel, carried, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
+from . import (apply_panel, behind, carried, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, parsed)
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
 from . import table as tables, week_meters
@@ -1690,6 +1690,9 @@ def task_projection(state, now=None, run_dir=None):
     now = time.time() if now is None else now
     run = Path(run_dir).name if run_dir is not None else record.text(state, "run_id")
     word, ended = state.get("state"), state.get("finished_at")
+    owed = behind.for_run(run, state) if run_dir is not None else None
+    if owed and (check := check_activity.running_behind(run_dir, state, owed)):
+        return Task(2, "moving", run, *check, now)
     if transitions.landing_line(state):
         line = state["waiting_on"]
         if "fix" in line:
@@ -1734,6 +1737,8 @@ def task_projection(state, now=None, run_dir=None):
                 return Task(2, "waiting", run, "waiting for deployment", since, now)
             since = deployed if record.finite_number(deployed) and deployed >= ended else None
         return Task(2, "waiting", run, "waiting for health", since, now)
+    if owed:
+        return Task(2, "waiting", run, "waiting for suite", min(at for _, _, at in owed), now)
     return None
 
 
@@ -1763,12 +1768,13 @@ def seat_tasks(name, records=None, now=None):
     return own_tasks(transitions.runs_by_seat(records).get(name, []), now)
 
 
+@look.one_look()
 def own_tasks(mine, now=None):
     """Each task in flight among a seat's own runs, as (stage, state), furthest behind first: its
     stage 0, 1 or 2 (`STEPS`), and `moving` while a model or ak works on it, `spent` while every
     model it may go on with is out of usage, `waiting` while it waits -- for a slot, behind an
-    older change, for a login, for its turn in the line, for the live check.  A run that ended is no task in flight, whatever it delivered:
-    the owner's word of 19 Oct 2026, as red squares of ended runs read as work still going."""
+    older change, for a login, for its turn in the line, for the suite or the live check.
+    Only outstanding checks keep a merged task in flight."""
     now = time.time() if now is None else now
     found = []
     for run_dir, state in mine:
@@ -2199,6 +2205,7 @@ def _silent(runs, now):
 FOLDS = Folds()
 
 
+@look.one_look()
 def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=None):
     """The projects and their seats, in the order their numbers go (`orch.numbered`).
 
@@ -2316,6 +2323,11 @@ def stamps(cfg, found, mine, files):
     for (name, entry), stat in files.items():
         own.setdefault(leads.get(name, name), []).append((entry, stat))
     saved = look.once("watch state", watch.load_state)
+    # Children start and exit without touching run.json. Never reuse their seat's row.
+    if owed := behind.pending():
+        for name, runs in mine.items():
+            if any(d.name in owed and behind.for_run(d.name, state) for d, state in runs):
+                own.setdefault(name, []).append(object())
     # a snapshot, not the dict: one changed in place reads as the stamp's own otherwise
     every = (_config_stamp(cfg), saved.get("auth_out"), saved.get("gh_out"),
              saved.get("worker_tokens"))

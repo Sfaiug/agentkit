@@ -11,6 +11,7 @@ import os
 import shutil
 import sqlite3
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -20,8 +21,9 @@ import test_lander as fixture
 import test_lander_red_main as red_main
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import (behind, config, deliver, gate, gitcall, handback, history, land, landing_history,
-                      orch, record, run, status, suite_times, turns, verification_result, watch)
+from agentkit import (activity, bar_tasks, behind, config, deliver, gate, gitcall, handback, history, land,
+                      landing_history, menu, open_runs, orch, parsed, record, run, status, statusbar,
+                      suite_times, turns, verification_result, watch, worker)
 
 START = land.start_line     # the fixture fakes it
 SUITE = red_main.SUITE
@@ -608,6 +610,137 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             with self.subTest(label), patch.object(verification_result, "tip_repeats") as reader:
                 self.assertEqual(land._cheaper_tip_walk(attempt, suite, piece, again), (piece, again))
                 reader.assert_not_called()
+
+    def _done_merge(self, name, upstreamed=False, **fields):
+        directory = self.merge(name, upstreamed)
+        now = time.time()
+        with record.record(directory) as state:
+            state.update(state="pass", merge_sha=self.base, step="merge", finished_at=now, live_at=now)
+            state.update(fields)
+        return directory
+
+    def inspecting(self, inspect):
+        launch = worker.limited
+
+        def limited(cmd, limit, **kw):
+            read, write = os.pipe()
+            with open(read) as stdin, open(write, "w") as release:
+                def observe():
+                    with release:
+                        inspect()
+                wait = 'read -t 15; exec "$@"'
+                return launch(["bash", "-c", wait, "_", *cmd], limit, on_spawn=observe, **dict(kw, stdin=stdin))
+
+        return patch.object(worker, "limited", limited)
+
+    def test_behind_suite_lights_only_its_merges_across_menu_bar_and_later_arrival(self):
+        self.stack.enter_context(patch.object(watch, "start_live_probe"))
+        self.stack.enter_context(patch.object(menu, "_SEAT_RECORDS", None))
+        self.addCleanup(lambda: menu._SEAT_RECORDS and menu._SEAT_RECORDS.close())
+        cfg, kept = config.load(), {}
+        session = {"name": "seat", "repo": str(self.repo), "created": 1}
+        one = self._done_merge("one")
+        two = self._done_merge("two", upstreamed=True, final_check={"where": "landing"})
+        deploy = self._done_merge("deploy", live_at=None, health={"command": "true"}, deployed="true")
+        ds = [one, two, deploy, self._done_merge("stopped", state="stopped"),
+              self._done_merge("ordinary", final_check={"where": "landing"}), self._done_merge("already")]
+        behind.prove(self.turn, ["already"])
+        saved = [(d / "run.json").read_bytes() for d in ds]
+        waiting, moving = (2, "waiting"), (2, "moving")
+
+        def tasks():
+            records = [(d, record.read_state(d)) for d in ds]
+            _, infos, *_ = menu.v5o_groups(cfg, [session], records, look=False, kept=kept)
+            return {t.run: tuple(t) for t in infos[0]["tasks"]}
+
+        with patch.object(parsed, "FRESH", 0), patch.object(os, "scandir", side_effect=PermissionError):
+            self.assertEqual(menu.own_tasks([(one, record.read_state(one))]), [])
+        for read in (menu.seat_tasks, bar_tasks.read):
+            with (patch.object(activity, "current", wraps=activity.current) as scans,
+                  patch.object(behind, "_read_pending", wraps=behind._read_pending) as reads):
+                self.assertEqual({t.run: tuple(t) for t in read("seat")},
+                                 {"one": waiting, "deploy": waiting, "two": waiting})
+                self.assertEqual(reads.call_count, 1)
+                self.assertEqual({c.args[0] for c in scans.call_args_list}, {one, deploy, two})
+        state = record.read_state(deploy)
+        with activity.scope(deploy, "deployed", merge_sha=state["merge_sha"], pid=state["pid"],
+                            finished_at=state["finished_at"], interrupted_at=None):
+            self.assertEqual(tasks()["deploy"], moving)
+        self.assertEqual(tasks()["deploy"], waiting)
+
+        def inspect():
+            self.moving(lambda: menu.seat_tasks("seat"), 3)
+            self.assertEqual(tasks(), {"one": moving, "two": moving, "deploy": moving})
+            ds.append(self._done_merge("late"))
+            self.assertEqual(tasks(), {"one": moving, "two": moving, "deploy": moving, "late": waiting})
+            current = record.read_state(one)
+            for bad in ({"merge_sha": "b" * 40}, {"delivery_sha": "b" * 40}, {"pid": 9999}, {"finished_at": 1}):
+                self.assertEqual(menu.task_projection(current | bad, run_dir=one), waiting)
+            for other in ({"started_at": current["finished_at"] + 1}, {"delivery_origin": str(self.remote), "target": "release"}):
+                self.assertIsNone(menu.task_projection(current | other, run_dir=one))
+            with patch.object(statusbar, "_write") as write:
+                statusbar.redress(session, {"word": "idle"})
+            self.assertEqual(write.call_args.kwargs["task_text"][0],
+                             menu.squares([moving] * 3 + [waiting], tmux=True))
+
+        with self.inspecting(inspect):
+            land.check_line(self.turn)
+        self.assertEqual(self.checks[0][2]["checked"][0], config.RUNS / "already")
+        self.assertEqual([(d / "run.json").read_bytes() for d in ds[:-1]], saved)
+        self.assertEqual(tasks(), {"deploy": waiting, "late": waiting})
+        os.utime(ds[-1] / "run.json", (1, 1))
+        reader = open_runs.Reader()
+        with patch.object(parsed, "FRESH", 0):
+            with patch.object(config, "open_regular", side_effect=OSError):
+                reader.read(menu.attended, lambda *_: None)
+            reader.due = float("inf")
+            reader.read(menu.attended, lambda *_: None)
+            self.assertIn(ds[-1], dict(reader.split[2]))
+            behind.settle(self.turn, ["late"])
+            reader.read(menu.attended, lambda *_: None)
+            self.assertNotIn(ds[-1], reader.open)
+            self.assertEqual(tasks(), {"deploy": waiting})
+
+    def test_behind_shards_retries_failure_isolation_and_defensive_evidence(self):
+        live = self._done_merge("live")
+        with record.record(one := self.merge("one")) as state:
+            state["interrupted_at"] = 1  # Resumed worker dies before the health follower records merge_sha.
+        two = self.merge("two", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        # The lander sees the receipt before the worker saves the merge. The display sees its ending.
+        done = dict(record.read_state(two), state="pass", finished_at=time.time(), merge_sha=self.base)
+        with record.record(two) as state:
+            state.update(merged=False, delivery_sha=None)
+        members = [(one, record.read_state(one)), (two, done), (live, record.read_state(live))]
+        seen = set()
+
+        def inspect():
+            tasks = self.moving(lambda: menu.own_tasks(members), 3)
+            reaped = dict(members[0][1], state="interrupted", interrupted_at=time.time())
+            self.moving(lambda: menu.own_tasks([(one, reaped)]))
+            seen.add(tuple(t.reason.split(" on ")[0] for t in tasks))
+
+        with patch.object(activity, "progress", side_effect=record.StopRequested):
+            self.assertRaises(record.StopRequested, land.check_line, self.turn)
+        with patch.object(gate, "derived_heavy_limit", return_value=2), self.inspecting(inspect):
+            land.check_line(self.turn)
+        self.assertEqual(seen, {("running tests",) * 3, ("retrying tests",) * 3,
+                                ("isolating a failure",) * 3})
+        waiting = [(2, "waiting")] * 3
+        self.assertEqual(menu.own_tasks(members), waiting)
+        with activity.scope(two, "behind", attempt="bad", children="bad"):
+            self.assertEqual(menu.own_tasks(members), waiting)
+        bad = deliver.merge_lock_path("acme", "main").with_suffix(".behind")
+        bad.write_text("{not-json")
+        self.assertEqual(menu.own_tasks(members), waiting)
+        bad.unlink()
+        self.turn.with_suffix(".behind").write_text(json.dumps([{"run": "two", "at": True, "commit": None}, "bad"]))
+        self.assertEqual(menu.own_tasks(members[1:]), [])
+        self.turn.with_suffix(".behind").unlink()
+        self.advance(**{"test_tax.sh": "true\n"})
+        behind.owe(self.turn, self.base, "one")
+        with patch.object(activity, "progress", side_effect=MemoryError):
+            land.check_line(self.turn)
+        self.assertEqual(self.owed(), [])
 
 
 if __name__ == "__main__":
