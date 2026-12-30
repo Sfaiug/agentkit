@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, gate, gitcall, land, run, suite_times
+from agentkit import config, gate, gitcall, land, suite_times
 
 SUITE = ': "$AK_SHARD"; acme-suite'
 
@@ -42,8 +42,8 @@ class ACheckSCostLeavesOutItsWaitForATurn(unittest.TestCase):
             for target, name, value in (
                     (config, "HOME", root / ".agentkit"),
                     (land, "time", SimpleNamespace(monotonic=lambda: now[0])),
-                    (gitcall, "commit_identity", lambda _: {"head_sha": "c0", "tree_sha": "t0"}),
-                    (run, "git_out", lambda *_args, **_kw: (0, "")),
+                    (gitcall, "commit_identity", lambda _, **_kw: {"head_sha": "c0", "tree_sha": "t0"}),
+                    (land, "_clean_checkout", lambda *_args: True),
                     (land, "_flaked", lambda *_args: None),
                     (gate, "gate_turn", turn), (gate, "run_done_when", check),
                     (suite_times, "handed", lambda _: record)):
