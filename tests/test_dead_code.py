@@ -21,21 +21,25 @@ SCOPE = ("agentkit/", "bin/", "hooks/", "tools/", "adapters/", "install.sh", "*.
 def dead_names():
     paths = subprocess.check_output(
         ["git", "-C", str(REPO), "ls-files", "-z", "--", *SCOPE], text=True)
-    mentions, definitions = defaultdict(set), defaultdict(list)
+    words = re.compile(r"\b\w+\b")
+    mentions = defaultdict(set)
     candidates = []
     kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
     for path in filter(None, paths.split("\0")):
         source = (REPO / path).read_text(encoding="utf-8", errors="replace")
-        for line, text in enumerate(source.splitlines(), 1):
-            for word in set(re.findall(r"\b\w+\b", text)):
-                mentions[word].add((path, line))
         if not (path.startswith("agentkit/") and path.endswith(".py")):
+            for match in words.finditer(source):
+                mentions[match[0]].add(path)
             continue
         tree = ast.parse(source, filename=path)
-        # Same-named definitions cannot keep each other alive, even through recursion.
-        for node in ast.walk(tree):
+        definitions = defaultdict(list)
+        # An expression cannot contain a def or class statement.
+        todo = [tree]
+        while todo:
+            node = todo.pop()
+            todo.extend(child for child in ast.iter_child_nodes(node) if not isinstance(child, ast.expr))
             if isinstance(node, kinds):
-                definitions[node.name].append((path, node.lineno, node.end_lineno))
+                definitions[node.name].append((node.lineno, node.end_lineno))
         for node in tree.body:
             local = isinstance(node, (ast.Import, ast.ImportFrom))
             if isinstance(node, kinds):
@@ -55,13 +59,16 @@ def dead_names():
             for name, line in names:
                 candidates.append((path, line, name, local))
                 if not isinstance(node, kinds):
-                    definitions[name].append((path, node.lineno, node.end_lineno))
-    for name, spans in definitions.items():
-        mentions[name] = {(path, line) for path, line in mentions[name]
-                          if not any(path == p and first <= line <= last
-                                     for p, first, last in spans)}
+                    definitions[name].append((node.lineno, node.end_lineno))
+        del tree
+        # Once this file's definitions are excluded, its line numbers no longer matter.
+        for line, text in enumerate(source.splitlines(), 1):
+            for word in words.findall(text):
+                spans = definitions.get(word)
+                if not spans or not any(first <= line <= last for first, last in spans):
+                    mentions[word].add(path)
     return [f"{path}:{line} {name}" for path, line, name, local in sorted(candidates)
-            if not any(not local or p == path for p, _ in mentions[name])]
+            if not mentions[name] or local and path not in mentions[name]]
 
 
 class DeadCode(unittest.TestCase):
@@ -125,6 +132,24 @@ class DeadCode(unittest.TestCase):
             "agentkit/history.py": "def estimate():\n    return 1\n"}), [
                 "agentkit/acme.py:1 estimate", "agentkit/acme.py:3 recursive",
                 "agentkit/acme.py:5 Unused", "agentkit/history.py:1 estimate"])
+
+    def test_nested_definitions_still_hide_their_own_mentions(self):
+        self.assertEqual(self.scan({
+            "agentkit/acme.py": (
+                "def leftover(): pass\n"
+                "class Copy: pass\n"
+                "def used(): pass\n"),
+            "agentkit/other.py": (
+                "def live():\n"
+                "    match value:\n"
+                "        case 1:\n"
+                "            def leftover(): return leftover()\n"
+                "        case _:\n"
+                "            try: pass\n"
+                "            except* ValueError:\n"
+                "                class Copy: label = 'Copy'\n"
+                "    return lambda: used()\n"
+                "live()\n")}), ["agentkit/acme.py:1 leftover", "agentkit/acme.py:2 Copy"])
 
     def test_entry_tables_manifests_and_strings_keep_names_alive(self):
         self.assertEqual(self.scan({"agentkit/acme.py": (
