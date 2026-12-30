@@ -320,6 +320,28 @@ class GoLiveRetriesInstall(unittest.TestCase):
         self.assertTrue(tick.call_args.args[2])
         self.assertEqual(len(fetches), 1, fetches)
 
+    def test_git_diagnostics_do_not_hide_origin_main_outside_retry_evidence(self):
+        (self.root / "broken").touch()
+        real, passes = subprocess.run, []
+
+        def observe(cmd, *args, **kw):
+            if "fetch" in cmd and "--prune" in cmd:
+                proc = real(cmd, *args, **kw)
+                passes.append(proc.returncode)
+                if len(passes) == 1:
+                    update.go_live(lambda _: None)        # queued wake during failing install
+                return proc
+            if passes and "show-ref" in cmd and cmd[-1] == "refs/remotes/origin/main":
+                kw = {**kw, "env": {**kw["env"], "GIT_TRACE": "1"}}
+            return real(cmd, *args, **kw)
+
+        with patch.object(update, "may_push", return_value=False), \
+                patch.object(subprocess, "run", side_effect=observe):
+            update.go_live(lambda _: None)
+        self.assertEqual((passes, self.installs()), ([0, 0], 1))
+        with patch.dict(os.environ, {"GIT_TRACE": "1"}):
+            self.assertEqual(update.owed_live(time.time())[0], self.new)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1032,12 +1032,12 @@ def go_live(log, now=None):
             _live_passes(lock, log, now)
 
 
-def _origin_main(timeout=FETCH_CAP):
+def _origin_main(timeout=FETCH_CAP, *, strict=False):
     from . import release_batch
     # Keep tracking-ref probes local: in a partial clone show-ref otherwise lazy-fetches
     # a missing object from the promisor remote.
     code, oid = _git("show-ref", "--verify", "--hash", "refs/remotes/origin/main",
-                     timeout=timeout, strict=True,
+                     timeout=timeout, strict=strict,
                      env={"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""})
     return oid if not code and release_batch._id(oid) else ""
 
@@ -1045,7 +1045,7 @@ def _origin_main(timeout=FETCH_CAP):
 def _fetch_origin():
     args = ("fetch", "--quiet", "--prune", "origin", "main",
             "+refs/heads/live*:refs/remotes/origin/live*")
-    before = _origin_main()
+    before = _origin_main(strict=True)
     deadline = time.monotonic() + FETCH_CAP
     if not _git(*args, timeout=FETCH_CAP)[0]:
         return True
@@ -1053,7 +1053,7 @@ def _fetch_origin():
     # non-zero; retry once within the remaining budget only on a clean ref change.
     if not before or (remaining := min(FETCH_CAP, deadline - time.monotonic())) <= 0:
         return False
-    after = _origin_main(timeout=remaining)
+    after = _origin_main(timeout=remaining, strict=True)
     if not after or after == before or (remaining := min(FETCH_CAP, deadline - time.monotonic())) <= 0:
         return False
     return not _git(*args, timeout=remaining)[0]
