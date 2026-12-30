@@ -846,6 +846,30 @@ class Lander(LanderFixture, unittest.TestCase):
                 paused = menu.task_projection(state, now=200, run_dir=directory)
                 self.assertEqual((paused, paused.reason, paused.since), ((2, "waiting"), "tests suspended", None))
 
+    def test_shared_tests_use_the_helpers_display_name_once_per_pass(self):
+        directory = self.member()
+        state = record.read_state(directory)
+        remote = "acme@runner.example.test"
+        checks = land.check_activity
+        work = activity.Work("landing", 130, dict(attempt=checks._attempt(state),
+                                                  children=[(11, 10, remote, 120)]))
+
+        def draw():
+            return menu.task_projection(state, now=200, run_dir=directory)
+
+        with (patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, 10, 1)),
+              patch.object(activity, "current", return_value=[work]),
+              patch.object(checks.machines, "label", wraps=checks.machines.label) as label):
+            with checks.look.one_look():
+                self.assertEqual(draw().reason, "running tests on runner")
+                self.assertEqual(draw().since, 120)
+                label.assert_called_once_with(remote)
+            label.return_value = "acme-box"
+            with checks.look.one_look():
+                self.assertEqual(draw().reason, "running tests on acme-box")
+            label.side_effect = OSError
+            self.assertEqual(draw(), (2, "moving"))
+
     def test_suspended_pieces_leave_executing_siblings_visible(self):
         directory = self.member()
         state = record.read_state(directory)

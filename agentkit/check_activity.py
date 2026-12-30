@@ -13,7 +13,7 @@ import os
 from queue import SimpleQueue
 import time
 
-from . import activity, behind, gitcall, history, host, record
+from . import activity, behind, gitcall, history, host, look, machines, record
 
 on_child = ContextVar("on_child", default=None)
 SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
@@ -191,6 +191,18 @@ def _running(directory, kind, matches):
         reports = current
 
 
+def _machine(place):
+    if not place:
+        return history.machine_name()
+
+    def label():
+        with _optional():
+            return machines.label(place)
+        return place    # A bad machine record cannot hide an admitted check.
+
+    return look.once((_machine, place), label)
+
+
 def _check(reports, kind, matches):
     suspended, stale = None, False
     for work in reports:
@@ -222,5 +234,5 @@ def _check(reports, kind, matches):
                 reason = "isolating a failure" if info.get("isolating") else "running tests"
                 if isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries):
                     reason = "retrying tests"
-                return (f"{reason} on {history.machine_name(place)}", started), False
+                return (f"{reason} on {_machine(place)}", started), False
     return suspended, stale
