@@ -812,6 +812,57 @@ class CleanupExclusive(unittest.TestCase):
                     self.assertEqual(wt.exists(), resumed)
                     self.assertEqual(bool(self.git("branch", "--list", branch)), resumed)
 
+    def test_stale_removal_refuses_before_claiming_cleanup_when_successor_replaced_receipt(self):
+        for how in ("release", "settle", "stop"):
+            with self.subTest(how=how):
+                name = f"20261219-0900-stale-{how}"
+                wt, run_dir = config.WT / name, config.RUNS / name
+                branch = f"ak/{name}"
+                self.git("worktree", "add", "-q", str(wt), "-b", branch)
+                run_dir.mkdir()
+                state = {k: v for k, v in self.state.items() if k != "run_id"}
+                state.update(worktree=str(wt), branch=branch, launched_session="acme")
+                if how == "release":
+                    state.update(state="fail", verdict="FAIL", merged=False)
+                elif how == "stop":
+                    state.update(state="running", merged=False, finished_at=None)
+                (run_dir / "run.json").write_text(json.dumps(state))
+                lease = self.root / f"lease-{name}"
+                (self.root / "during").write_text(f'rm -f "{lease}"\n')
+
+                def replace_then(fn):
+                    def wrapped(old, *args, **kw):
+                        with record.recovery_lock(run_dir):
+                            (run_dir / "run.json").write_text(json.dumps({
+                                **old, "run_id": name, "state": "running", "finished_at": None,
+                                **record.process_owner(os.getppid())}))
+                            lease.touch()
+                        return fn(old, *args, **kw)
+                    return wrapped
+
+                with (patch.object(worktrees, "drop_checkout", replace_then(worktrees.drop_checkout)),
+                      patch.object(worktrees, "stop_checkout",
+                                   replace_then(worktrees.stop_checkout) if how == "stop"
+                                   else worktrees.stop_checkout),
+                      patch.object(worktrees.worker, "kill_marked"),
+                      patch.object(browser, "close_owned"),
+                      patch.object(stop, "stop_owned_runs"),
+                      patch.object(stop, "_stop_processes"),
+                      patch.object(handback, "redress_seat"),
+                      patch.object(handback, "record_result"),
+                      patch.object(stop.transitions, "history_finish")):
+                    if how == "release":
+                        stop.release_session("acme")
+                    elif how == "settle":
+                        worktrees.settle_run(state, run_dir, self.told.append)
+                    else:
+                        stop.end(run_dir, keep=False, why="stopped")
+                self.assertEqual(record.read_state(run_dir)["state"], "running")
+                self.assertTrue(wt.exists())
+                self.assertTrue(self.git("branch", "--list", branch))
+                self.assertFalse((run_dir / "cleanup.log").exists())
+                self.assertTrue(lease.exists())
+
     def test_unestablished_ownership_refuses_while_abort_path_drops_unrecorded(self):
         wt = self.root / "unowned"
         branch = "ak/unowned"

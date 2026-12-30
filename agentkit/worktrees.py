@@ -337,7 +337,7 @@ def _checkout(wt, held):
         return None
 
 
-def run_repo_cleanup(wt, run_dir, ended=lambda: None):
+def run_repo_cleanup(wt, run_dir, ended=lambda: None, check=None):
     """A repository's declared `cleanup:` line, once, in the checkout before it goes.
 
     A repository already names its suite (`tests:`) and its switches (`features:`)
@@ -375,32 +375,35 @@ def run_repo_cleanup(wt, run_dir, ended=lambda: None):
         # Hold the checkout identity before reading `run.json` and the project's `.env`,
         # so a switch or replacement during those reads still fails the final confirmation.
         before = _checkout(wt, held)
-        # Read the run record and project env before claiming `cleanup.log`, so a read failure
-        # refuses removal instead of running the cleanup line with defaults or spending its mark.
-        state = run_record.read_state(run_dir)
-        if not isinstance(state, dict):
-            raise run_record.Unreadable("run.json cannot be read")
-        repo = run_record.text(state, "repo")
-        if not repo:
-            raise ValueError("run.json has no repo")
-        env = os.environ.copy()
-        # Let each git find its checkout, including a git -C elsewhere.
-        for key in gitcall.project_env(wt):
-            env.pop(key, None)
-        env_error = None
-        try:
-            env.update(run._run_repo_env(repo) if state.get("review_pr")
-                       else config.repo_env(repo))
-        except config.Error as exc:
-            if isinstance(exc.__cause__, OSError):
-                raise exc.__cause__
-            env_error = exc
-        except UnicodeDecodeError as exc:
-            env_error = exc
-        try:
-            fh = log_path.open("x")
-        except FileExistsError:
-            return False                # another removal claimed it meanwhile
+        # Verify the run record under its recovery lock and read project env before claiming
+        # `cleanup.log`, then release the lock so the cleanup line can ask `ak run status`.
+        with run_record.recovery_lock(run_dir):
+            state = run_record.read_state(run_dir)
+            if not isinstance(state, dict):
+                raise run_record.Unreadable("run.json cannot be read")
+            repo = run_record.text(state, "repo")
+            if not repo:
+                raise ValueError("run.json has no repo")
+            if check is not None:
+                check(state)
+            env = os.environ.copy()
+            # Let each git find its checkout, including a git -C elsewhere.
+            for key in gitcall.project_env(wt):
+                env.pop(key, None)
+            env_error = None
+            try:
+                env.update(run._run_repo_env(repo) if state.get("review_pr")
+                           else config.repo_env(repo))
+            except config.Error as exc:
+                if isinstance(exc.__cause__, OSError):
+                    raise exc.__cause__
+                env_error = exc
+            except UnicodeDecodeError as exc:
+                env_error = exc
+            try:
+                fh = log_path.open("x")
+            except FileExistsError:
+                return False            # another removal claimed it meanwhile
         _run_cleanup_line(wt, run_dir, cmd, fh, env, env_error)
         ended()
         after = _checkout(wt, held)
@@ -503,13 +506,14 @@ def _owner(state, wt, run_dir):
     return run_dir
 
 
-def _check_preservation(state, current, wt):
+def _check_preservation(state, current, wt, *, need_branch=True):
+    keys = ("worktree", "branch", "repo") if need_branch else ("worktree", "repo")
     if not (current and _same_ending(state, current)
             and current.get("state") in (*run_record.ENDED, *run_record.GOING, "interrupted")
             and current["state"] not in run_record.ACTIVE and pid_gone(current)
             and all(current.get(key) is None or current.get(key) is False
                     for key in ("launch_pending", "slot_waiting"))
-            and all(run_record.text(current, key) for key in ("worktree", "branch", "repo"))
+            and all(run_record.text(current, key) for key in keys)
             and Path(current["worktree"]) == wt):
         raise ValueError("its run changed or cannot be verified")
 
@@ -772,14 +776,23 @@ def _refuse(state, wt, log, why, run_dir=None):
 def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
                      *, own_locks=(), only_if=None):
     """Hold the checkout throughout, but let the project's command ask for its run's status."""
-    with ExitStack() as held:
-        if keep_branch:
+    def verify(current):
+        if told or not _same_ending(state, current):
+            if (_branch_stays(told or state, current, run_dir) is None
+                    or not run_record.text(current, "worktree")
+                    or Path(current["worktree"]) != wt):
+                raise ValueError("its run changed or cannot be verified")
+        else:
+            _check_preservation(state, current, wt, need_branch=keep_branch)
+
+    if keep_branch:
+        with ExitStack() as held:
             current = _claim(held, run_dir)
             _check_preservation(state, current, wt)
-        if (run_dir / "cleanup.log").exists():
-            worker.kill_marked(_line_mark(wt))     # the ak that ran it can have been killed
-        if keep_branch and wt.exists() and not preserve_checkout(state, wt, log, current=current):
-            return False
+            if (run_dir / "cleanup.log").exists():
+                worker.kill_marked(_line_mark(wt))     # the ak that ran it can have been killed
+            if wt.exists() and not preserve_checkout(state, wt, log, current=current):
+                return False
 
     with ExitStack() as receipt:
         current = None
@@ -788,7 +801,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
             nonlocal current
             current = _claim(receipt, run_dir, wait=not keep_branch)
 
-        cleaned = None if missing_only else run_repo_cleanup(wt, run_dir, settle)
+        cleaned = None if missing_only else run_repo_cleanup(wt, run_dir, settle, verify)
         if cleaned is False:
             return _refuse(state, wt, log,
                            "could not confirm the same checkout and branch after cleanup", run_dir)
@@ -799,15 +812,18 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
             if keep_branch is None:
                 return _refuse(state, wt, log, "its run was kept or moved on during cleanup", run_dir)
             if not keep_branch:
+                if (run_dir / "cleanup.log").exists():
+                    worker.kill_marked(_line_mark(wt))
                 removed = _take_checkout(current, wt, log, keep_branch, missing_only,
                                          own_locks=own_locks, only_if=only_if, run_dir=run_dir)
                 if "branch_removed" in current:
                     state["branch_removed"] = current["branch_removed"]
                 return removed
-        if keep_branch:
-            _check_preservation(state, current, wt)
-            if cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
-                return False
+        _check_preservation(state, current, wt, need_branch=keep_branch)
+        if not keep_branch and (run_dir / "cleanup.log").exists():
+            worker.kill_marked(_line_mark(wt))
+        if keep_branch and cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
+            return False
         return _take_checkout(state, wt, log, keep_branch, missing_only,
                               own_locks=own_locks, only_if=only_if, run_dir=run_dir)
 
