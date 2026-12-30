@@ -22,8 +22,8 @@ import test_lander as fixture
 import test_lander_red_main as red_main
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import (activity, bar_tasks, behind, config, deliver, gate, gitcall, handback, history, land,
-                      landing_history, menu, open_runs, orch, parsed, record, run, status, statusbar,
+from agentkit import (activity, bar_tasks, behind, config, deliver, gate, gitcall, handback, history, host,
+                      land, landing_history, menu, open_runs, orch, parsed, record, run, status, statusbar,
                       suite_times, terminal, turns, verification_result, watch, worker)
 
 START = land.start_line     # the fixture fakes it
@@ -663,9 +663,13 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                                  {"one": waiting, "deploy": waiting, "two": waiting})
                 self.assertEqual(reads.call_count, 1)
                 self.assertEqual({c.args[0] for c in scans.call_args_list}, {one, deploy, two})
-        state = record.read_state(deploy)
-        with activity.scope(deploy, "deployed", merge_sha=state["merge_sha"], pid=state["pid"],
-                            finished_at=state["finished_at"], interrupted_at=None):
+
+        def deploying():
+            state = record.read_state(deploy)
+            return activity.scope(deploy, "deployed", merge_sha=state["merge_sha"], pid=state["pid"],
+                                  finished_at=state["finished_at"], interrupted_at=None)
+
+        with deploying():
             self.assertEqual(tasks()["deploy"], moving)
         self.assertEqual(tasks()["deploy"], waiting)
 
@@ -674,6 +678,13 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             self.assertEqual(tasks(), {"one": moving, "two": moving, "deploy": moving})
             ds.append(self._done_merge("late"))
             self.assertEqual(tasks(), {"one": moving, "two": moving, "deploy": moving, "late": waiting})
+            with patch.object(host, "frozen_cgroup", return_value="/held"):
+                paused = menu.own_tasks([(d, record.read_state(d)) for d in ds])
+                self.assertEqual({t.run: (tuple(t), t.reason) for t in paused}, {
+                    "one": (waiting, "tests suspended"), "two": (waiting, "tests suspended"),
+                    "deploy": (waiting, "waiting for deployment"), "late": (waiting, "waiting for suite")})
+                with deploying():
+                    self.assertEqual(tasks()["deploy"], moving)
             current = record.read_state(one)
             for bad in ({"merge_sha": "b" * 40}, {"delivery_sha": "b" * 40}, {"pid": 9999}, {"finished_at": 1}):
                 self.assertEqual(menu.task_projection(current | bad, run_dir=one), waiting)

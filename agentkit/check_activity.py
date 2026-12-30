@@ -16,6 +16,7 @@ import time
 from . import activity, behind, gitcall, history, host, record
 
 on_child = ContextVar("on_child", default=None)
+SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
 
 
 @contextmanager
@@ -164,14 +165,6 @@ def prepare(members, *, isolating=False, kind="landing", identify=_attempt):
             _close(opened)
 
 
-def _reports(directory):
-    # All the children we saw can exit during validation after a sibling started.
-    previous = []
-    while (current := activity.current(directory)) != previous:
-        yield from current
-        previous = current
-
-
 def running_behind(directory, state, entries):
     return _running(directory, "behind", lambda saved: any(
         _same_delivery(saved, state, entry) for entry in entries))
@@ -179,7 +172,7 @@ def running_behind(directory, state, entries):
 
 @_optional()
 def running(directory, state):
-    """The current command's reason and start, if this attempt is still parked."""
+    """The current command's reason and start, or SUSPENDED, if still parked."""
     if ("land" in state["waiting_on"] or state.get("merged")
             or (state.get("review") or {}).get("verdict") != "PASS"):
         return
@@ -189,7 +182,18 @@ def running(directory, state):
 
 @_optional()
 def _running(directory, kind, matches):
-    for work in _reports(directory):
+    reports = activity.current(directory)
+    while reports:
+        check, stale = _check(reports, kind, matches)
+        # A sibling may have started before the last executing child exited.
+        if not stale or (current := activity.current(directory)) == reports:
+            return check
+        reports = current
+
+
+def _check(reports, kind, matches):
+    suspended, stale = None, False
+    for work in reports:
         info = work.identity
         if work.kind != kind or not matches(info.get("attempt")):
             continue
@@ -205,10 +209,18 @@ def _running(directory, kind, matches):
                     or place is not None and not isinstance(place, str)
                     or not record.finite_number(started) or started < 0):
                 continue
-            child = host.proc_stat(pid)
-            earliest = 0 if "children" in info else birth
-            if child and not child.exited and earliest <= child.start <= birth:
+            with _optional():
+                child = host.proc_stat(pid)
+                earliest = 0 if "children" in info else birth
+                if not child or child.exited or not earliest <= child.start <= birth:
+                    stale = True
+                    continue
+                # After remote admission the local PID is only the ssh client.
+                if not place and (child.state in ("T", "t") or host.frozen_cgroup(pid)):
+                    suspended = SUSPENDED
+                    continue
                 reason = "isolating a failure" if info.get("isolating") else "running tests"
                 if isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries):
                     reason = "retrying tests"
-                return f"{reason} on {history.machine_name(place)}", started
+                return (f"{reason} on {history.machine_name(place)}", started), False
+    return suspended, stale

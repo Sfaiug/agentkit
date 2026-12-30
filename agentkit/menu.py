@@ -1694,15 +1694,23 @@ def task_projection(state, now=None, run_dir=None):
     now = time.time() if now is None else now
     run = Path(run_dir).name if run_dir is not None else record.text(state, "run_id")
     word, ended = state.get("state"), state.get("finished_at")
+
+    def check_task(check):
+        if check is check_activity.SUSPENDED:
+            return Task(2, "waiting", run, "tests suspended")
+        if check:
+            return Task(2, "moving", run, *check, now)
+
     owed = behind.for_run(run, state) if run_dir is not None else None
-    if owed and (check := check_activity.running_behind(run_dir, state, owed)):
-        return Task(2, "moving", run, *check, now)
+    suite = owed and check_task(check_activity.running_behind(run_dir, state, owed))
+    if suite and suite[1] == "moving":
+        return suite
     if transitions.landing_line(state):
         line = state["waiting_on"]
         if "fix" in line:
             return Task(2, "waiting", run, "waiting for a fix")
-        if run_dir is not None and (check := check_activity.running(run_dir, state)):
-            return Task(2, "moving", run, *check, now)
+        if run_dir is not None and (check := check_task(check_activity.running(run_dir, state))):
+            return check
         return Task(2, "waiting", run, "waiting to land", state.get("line_since", line.get("joined")), now)
     if word == "running":
         born = _worker_birth(state, now)
@@ -1742,7 +1750,7 @@ def task_projection(state, now=None, run_dir=None):
             since = deployed if record.finite_number(deployed) and deployed >= ended else None
         return Task(2, "waiting", run, "waiting for health", since, now)
     if owed:
-        return Task(2, "waiting", run, "waiting for suite", min(at for _, _, at in owed), now)
+        return suite or Task(2, "waiting", run, "waiting for suite", min(at for _, _, at in owed), now)
     return None
 
 

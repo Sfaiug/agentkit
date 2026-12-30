@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 import io
 import json
 import os
+import signal
 import subprocess
 from types import SimpleNamespace
 import threading
@@ -213,6 +214,16 @@ class LandingLine(Sandbox):
                 deadline = time.monotonic() + 10
                 while not all(check_activity.running(d, s) for d, s in mine) and time.monotonic() < deadline:
                     time.sleep(0.01)
+                try:
+                    child.send_signal(signal.SIGSTOP)
+                    self.assertTrue(os.WIFSTOPPED(os.waitpid(child.pid, os.WUNTRACED)[1]))
+                    for d, s in mine:
+                        self.assertFalse(check_activity.running(d, s))
+                        self.assertEqual(status.status_state_word(s), "waiting")
+                        self.assertEqual(status.parked_line(s, d.name), "tests suspended")
+                finally:
+                    child.send_signal(signal.SIGCONT)
+                    os.waitpid(child.pid, os.WCONTINUED)
                 rows = [terminal.plain(" ".join(lines)) for lines in status.status_rows(mine, 120)[1]]
                 working_label = terminal.state_text("working")
                 self.assertTrue(all(working_label in row and row.endswith(" 15m") for row in rows), rows)
