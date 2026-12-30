@@ -811,10 +811,49 @@ if not review:
                     ok = retention.compress(log, expected)
                 if self._can_anonymous_archive(work):
                     self.assertEqual(wrote, case == "archive")
-                self.assertFalse(ok)
-                self.assertEqual(log.read_bytes(), b"old")
-                if not wrote:
+                if wrote:
+                    self.assertFalse(ok)
+                    self.assertEqual(log.read_bytes(), b"old")
+                else:
                     self.assertEqual(gzip.decompress(dest.read_bytes()), b"old")
+
+        # In-place mapped corruption of the published gzip during either post-sync lease query
+        # must still be caught before unlinking the source.
+        for turn in (1, 2):
+            with self.subTest(mode="fresh", point=f"mmap-archive-lease-{turn}"):
+                work = self.root / f"post-sync-mmap-lease-{turn}"
+                work.mkdir()
+                log, dest = work / "log.txt", work / "log.txt.gz"
+                log.write_bytes(data)
+                expected = retention.fingerprint(log)
+                synced, changed, checks = False, False, 0
+
+                def record_lease_dir(fd):
+                    nonlocal synced
+                    sync(fd)
+                    if stat.S_ISDIR(fstat_fn(fd).st_mode):
+                        synced = True
+
+                def corrupt_on_lease(fd, op, *args):
+                    nonlocal checks, changed
+                    if synced and op == fcntl.F_GETLEASE:
+                        checks += 1
+                        if checks == turn:
+                            try:
+                                target = os.open(dest, os.O_RDWR | os.O_NONBLOCK)
+                            except BlockingIOError:
+                                return ctl(fd, op, *args)
+                            with os.fdopen(target, "r+b") as stream, mmap.mmap(stream.fileno(), 0) as mapping:
+                                mapping[0] = 0
+                                changed = True
+                    return ctl(fd, op, *args)
+
+                with patch.object(os, "fsync", record_lease_dir), patch.object(fcntl, "fcntl", corrupt_on_lease):
+                    ok = retention.compress(log, expected)
+                if self._can_anonymous_archive(work):
+                    self.assertTrue(changed)
+                self.assertFalse(ok)
+                self.assertEqual(log.read_bytes(), data)
 
         # If inotify watches cannot be armed, decline removal and leak no descriptors.
         work = self.root / "post-sync-no-watch"

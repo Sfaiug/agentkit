@@ -1244,8 +1244,8 @@ def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, 
         if (not unchanged()
                 or _stat_fingerprint(os.fstat(fd)) != expected
                 or _stat_fingerprint(os.fstat(archive_fd)) != identity
-                or not quiet()
-                or not leased()):
+                or not leased()
+                or not quiet()):
             return False
         os.unlink(path.name, dir_fd=parent)
         return True
