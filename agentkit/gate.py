@@ -1020,6 +1020,12 @@ def _same_place(previous, state, ahead, since):
             and ("slot_wait_turn" in state or 0 < head_since <= since))
 
 
+def _valid_refusal_interval(since, last, now):
+    """After a clock correction only the last sample may be in the future."""
+    return (run_record.finite_number(since) and run_record.finite_number(last)
+            and run_record.finite_number(now) and 0 < since <= last and since <= now)
+
+
 def _record_refusal(state, prior, ahead, now=None, *, paused_at=None, marker=False):
     """Date this refusal and the start of its uninterrupted cause."""
     now = time.time() if now is None else now
@@ -1029,8 +1035,7 @@ def _record_refusal(state, prior, ahead, now=None, *, paused_at=None, marker=Fal
     keep = (
         cause is not None and cause == prev_cause
         and state.get("state") in (None, "queued") and state.get("slot_waiting") is not False
-        and run_record.finite_number(prev_since) and run_record.finite_number(prev_at)
-        and run_record.finite_number(now) and 0 < prev_since <= prev_at and prev_since <= now
+        and _valid_refusal_interval(prev_since, prev_at, now)
         and _same_place(previous, state, ahead, prev_since)
         and not prev_since < transitions.slot_started(state) <= now
     )

@@ -1512,8 +1512,8 @@ def _slot_wait(state, now):
     started = transitions.slot_started(state)
     since, last = state.get("slot_wait_since"), state.get("slot_wait_at")
     dated = any(key in state for key in gate.SLOT_WAIT_CLOCK)
-    valid = (record.finite_number(since) and record.finite_number(last) and 0 < since <= last <= now
-             and started <= since and transitions.first_queued(state) <= (last if saved_pause else since))
+    valid_start = gate._valid_refusal_interval(since, last, now) and started <= since
+    valid = valid_start and last <= now and transitions.first_queued(state) <= (last if saved_pause else since)
     if kind == "setup":
         if reason.startswith("waiting for ") and reason.endswith("'s setup on this machine"):
             return setup, since if valid else None, reason
@@ -1564,8 +1564,14 @@ def _slot_wait(state, now):
         return unknown
 
     if dated:
-        if not valid or ahead is None or not 0 < head_since <= last:
+        if ahead is None or not valid_start:
             return unknown
+        # Only older receipts need the queue's dates to establish continuity.
+        if "slot_wait_turn" not in state:
+            if not valid or not 0 < head_since <= last:
+                return unknown
+            if head_since > since:
+                since = None
     elif can_pause and (at or mark is False) and (ahead is None or not reason):
         return unknown
 
@@ -1583,7 +1589,7 @@ def _slot_wait(state, now):
         # An undated resume can inherit the previous worker's retry mark and reason.
         if not dated and started and (state.get("resume_from") or not _retry_mark(state)):
             return slot, queued, position
-        return cause[1], since if dated and head_since <= since else None, reason.strip()
+        return cause[1], since, reason.strip()
     if dated or kind == "count":
         return unknown
     return slot, queued, position

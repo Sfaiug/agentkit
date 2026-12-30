@@ -401,11 +401,15 @@ class Slots(unittest.TestCase):
             self.assertFalse(gate.claim_slot(state))
         record.save_state(directory, state)
         self.assertEqual(gate.slot_queue()[:4], (9200, 0, ["acme", "later"], 9520))
+        self.assertEqual(menu.task_projection(state).since, 9200)
         # A pinned peer can preserve only a boolean veto and the scheduler's new start.
         clock.return_value = 9400
         self.assertFalse(gate.claim_slot(peer))
         self.assertEqual(gate.slot_queue()[3], 9400)
         self.assertIs(gate._queue_snapshot()[2], False)
+        task = menu.task_projection(record.read_state(directory))
+        self.assertEqual((task.reason, task.since), ("waiting for disk", 9200))
+        self.assertIn("waiting for disk 3m", statusbar.whys({"tasks": [task]})[0])
         clock.return_value = 9600
         with patch.object(gc, "disk_short", return_value=(2048, 5120)):
             state = record.read_state(directory)
@@ -413,6 +417,7 @@ class Slots(unittest.TestCase):
             self.assertEqual(state["queued_at"], 9500)
             self.assertEqual(gate._queue_snapshot()[1], 9200)
             self.assertEqual(gate.slot_queue()[3], 9600)
+            self.assertEqual(status._activity(directory, state), ("waiting", state["slot_wait_reason"] + " · 6m"))
             clock.return_value = 9650
             self._refused(state, since=9200)
 
@@ -431,6 +436,9 @@ class Slots(unittest.TestCase):
         self.assertTrue(gate.claim_slot(dict(run_id="merge", waiting_on={"land": {}})))
         self.assertEqual(gate.slot_queue()[2:4], (["acme", "later"], 9400))
         state = record.read_state(directory)
+        self.assertEqual(menu.task_projection(state).since, 9200)
+        for change in (dict(slot_started_at=9300), dict(slot_wait_at=9100), dict(queued_at=9100)):
+            self.assertIsNone(menu.task_projection(dict(state, **change)).since)
         self._refused(state, since=9200)
         self.assertEqual(menu.task_projection(state).since, 9200)
         for bad in (True, float("nan"), 9100, 9300, 9450):
