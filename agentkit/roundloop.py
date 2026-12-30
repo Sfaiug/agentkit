@@ -1421,8 +1421,7 @@ def rebase_for_review(lp):
     verb = "merging" if how == "merge" else "rebasing"
     lp.log(f"--- round {lp.rnd}: {verb} onto {lp.upstream} ({tip[:12]})")
     try:
-        code, out = (gitcall.merge(lp.wt, tip) if how == "merge"
-                     else gitcall.git_out(lp.wt, "rebase", tip))
+        code, out = (gitcall.merge if how == "merge" else gitcall.rebase)(lp.wt, tip)
         if code:
             with released_gate_turn():
                 if not resolve_conflicts(lp, lp.upstream, out, how, tip, recheck=False):
@@ -3096,7 +3095,7 @@ def _integrate(lp, upstream, tip):
             rc, out = gitcall.merge(lp.wt, tip)
         else:
             lp.log(f"--- merge: rebasing {lp.state['branch']} onto {upstream} ({tip[:12]})")
-            rc, out = gitcall.git_out(lp.wt, "rebase", tip)
+            rc, out = gitcall.rebase(lp.wt, tip)
     except gitcall.Stopped:
         abort_stopped_integration(lp, how)
         raise

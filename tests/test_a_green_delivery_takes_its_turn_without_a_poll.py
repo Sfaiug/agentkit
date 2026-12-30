@@ -785,6 +785,8 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         self.advance()
         main = run.git(self.remote, "rev-parse", "main")
         lp = self.delivering(member, [])
+        run.git(self.repo, "config", "rebase.updateRefs", "true")
+        run.git(self.repo, "branch", "backup")
         run.git(self.repo, "config", f"branch.{state['branch']}.remote", "origin")
         run.git(self.repo, "config", f"branch.{state['branch']}.merge", "refs/heads/main")
 
@@ -799,6 +801,7 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         self.assertEqual(fetch.call_count, 2)
         self.assertIn("--no-recurse-submodules", fetch.call_args.args)
         self.assertEqual(record.read_state(member)["target_sha"], tip)
+        self.assertEqual(run.git(self.repo, "rev-parse", "backup"), state["review"]["head_sha"])
         self.assertEqual(run.git(self.repo, "rev-parse", "origin/release"), self.base)
         self.assertEqual(run.git(self.repo, "rev-parse", "origin/main"), main)
         self.assertEqual(run.git(self.repo, "rev-parse", "FETCH_HEAD"), main)

@@ -230,12 +230,9 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, 
                 if integration.get() != current:
                     raise config.Error("Git checkout changed during attributes lookup")
             with moving_head(cmd[:start], args, call) if merges else nullcontext():
-                # Never let rebase.updateRefs rewrite shared branches during integration.
-                run_env = ({**call, "GIT_CONFIG_PARAMETERS": f"{call.get('GIT_CONFIG_PARAMETERS', '')} 'rebase.updateRefs=false'".lstrip()}
-                           if merges and args[0] == "rebase" and integration.get() else call)
                 proc = run_capped(cmd, timeout=timeout, cwd=None if cwd is None else str(cwd),
                                   stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
-                                  data=data, env=run_env, **text)
+                                  data=data, env=call, **text)
             break
         except subprocess.TimeoutExpired:
             if attempt or not retry:
@@ -392,6 +389,14 @@ def merge(wt, tip):
         return git_out(wt, "merge", "--no-edit", tip)
     path = os.pathsep.join((str(STRATEGIES), tool_env().get("PATH", os.defpath)))
     return git_out(wt, "merge", "--no-edit", "-s", "target-first", tip, env={"PATH": path})
+
+
+# Even a detached rebase can move other branches when the caller sets rebase.updateRefs.
+REBASE = ("rebase", "--no-update-refs")
+
+
+def rebase(wt, tip):
+    return git_out(wt, *REBASE, tip)
 
 
 # What git keeps in a checkout's own git directory while each of these waits on its conflicts:
