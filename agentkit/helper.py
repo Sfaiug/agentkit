@@ -90,11 +90,6 @@ def _call(argv):
     return words[4], words[5:]
 
 
-def _tip(ref):
-    # Peeling even HEAD can select a different commit if a local tag replaces it.
-    return f"{ref}^{{commit}}" if ref else "HEAD"
-
-
 def _git_out(cwd, *args, env):
     """`(returncode, stdout bytes)` of git in `cwd`, keeping raw bytes and propagating stops."""
     code, out, err = gitcall.tool_run(["git", "-C", str(cwd), *args], env=env, decode=bytes)
@@ -102,6 +97,30 @@ def _git_out(cwd, *args, env):
         raise gitcall.Stopped(gitcall.shown(
             f"git {' '.join(args)} stopped in {cwd}: {err.strip()}"))
     return code, out
+
+
+def _exact_commit(cwd, ref, env):
+    """Exact commit OID of `ref` (`HEAD` or full `refs/...`), never falling back to another
+    namespace or following local replacement refs; `""` if missing or not a commit."""
+    code, raw = _git_out(cwd, "show-ref", "--verify", "--hash", ref, env=env)
+    target = raw.removesuffix(b"\n").decode("ascii", "replace")
+    if code or not target or "\ufffd" in target or "\n" in target:
+        return ""
+    code, kind = _git_out(cwd, "--no-replace-objects", "cat-file", "-t", target, env=env)
+    return target if not code and kind == b"commit\n" else ""
+
+
+def _target(cwd, ref, env):
+    """Commit OID for explicit `ref` (peeled to a commit), or actual `HEAD` when `ref` is
+    omitted; `""` if missing or not a commit."""
+    if not ref:
+        # Exact HEAD only: `rev-parse HEAD` falls back to a tag or branch named HEAD on an
+        # unborn branch, and peeling HEAD would follow a local replacement ref.
+        return _exact_commit(cwd, "HEAD", env)
+    code, raw = _git_out(cwd, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}",
+                         env=env)
+    target = raw.removesuffix(b"\n").decode("ascii", "replace")
+    return "" if code or not target or "\ufffd" in target or "\n" in target else target
 
 
 def _decode_ref(raw):
@@ -117,11 +136,11 @@ def _decode_ref(raw):
 
 def _revision(cwd, commit, env):
     """((commit_id, branch, default), reason): the handoff's revision identity, read losslessly.
-    `commit_id` resolves `_tip(commit)` as `_recipe` does; `branch` is omitted for explicit
-    commits and detached HEAD; `default` is the exact branch `refs/remotes/origin/HEAD` names."""
-    code, raw = _git_out(cwd, "rev-parse", "--verify", "--end-of-options", _tip(commit), env=env)
-    target = raw.removesuffix(b"\n").decode("ascii", "replace")
-    if code or not target or "\ufffd" in target or "\n" in target:
+    `commit_id` resolves explicit `commit` or actual `HEAD` as `_recipe` does; `branch` is
+    omitted for explicit commits and detached HEAD; `default` is the exact branch
+    `refs/remotes/origin/HEAD` names."""
+    target = _target(cwd, commit, env)
+    if not target:
         return None, f"cannot read commit {commit}" if commit else "cannot read HEAD"
     if commit:
         branch = ""
@@ -171,7 +190,9 @@ def _recipe(cwd, repo, ref=None, *, resolved=False):
         except config.Error as exc:
             raise ValueError(str(exc)) from exc
 
-    commit = ref if resolved else git("rev-parse", "--verify", "--end-of-options", _tip(ref))
+    commit = ref if resolved else _target(cwd, ref, env)
+    if not commit:
+        raise ValueError(f"cannot read commit {ref}" if ref else "cannot read HEAD")
     # Local replacement refs do not travel in the bundle.
     env.update(gitcall.EXACT_PATHS, GIT_NO_REPLACE_OBJECTS="1")
 
@@ -270,14 +291,9 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
     clean.pop("GIT_ATTR_SOURCE", None)
     child = {**clean, "GIT_DIR": env["GIT_DIR"]}
     revs = ["HEAD", *([f"refs/remotes/origin/{default}"] if default else [])]
-    tips = [_tip(commit), *revs[1:]]
-    if commit and tips[0].startswith("-"):
-        heads = [subprocess.run(
-            ["git", "-C", str(cwd), "rev-parse", "--verify", "--end-of-options", rev],
-            capture_output=True, check=True, env=child).stdout.decode().strip() for rev in tips]
-    else:
-        heads = subprocess.run(["git", "-C", str(cwd), "rev-parse", *tips], capture_output=True,
-                               check=True, env=child).stdout.decode().split()
+    heads = [_target(cwd, commit, env), *(_exact_commit(cwd, rev, env) for rev in revs[1:])]
+    if not all(heads):
+        raise subprocess.CalledProcessError(1, ["git", "-C", str(cwd), "show-ref", *revs])
     with tarfile.open(fileobj=parcel, mode="w") as tar, tempfile.TemporaryFile() as bundle:
         tar.add(TOOLS / "piece.sh", "piece.sh")
         for name, (mode, data) in [*files.items(),
@@ -492,6 +508,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                     cleanup()
                     return None, why
                 sent = LOST
+            except BaseException:
+                cleanup()
+                raise
             elapsed = time.monotonic() - began
             if sent == BROKEN:
                 until = began + elapsed + turns.transient_delay(times + 1)
