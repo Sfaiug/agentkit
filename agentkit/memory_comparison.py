@@ -73,12 +73,17 @@ def observe(decision):
         launch_memory.granted(decision, rowid, queued_at)
 
 
-def _result(launch, estimate, observed, **details):
+def _shortfall(estimate, observed):
     if not record.finite_number(estimate) or estimate < 0:
         return None
-    return dict(run_id=launch["run_id"], boot=launch["boot"], role=launch["role"],
-                launched_ns=launch["launched_ns"], observed_ns=launch["observed_ns"],
-                estimate_mb=estimate, observed_mb=observed, shortfall_mb=max(0, observed - estimate), **details)
+    return dict(estimate_mb=estimate, observed_mb=observed, shortfall_mb=max(0, observed - estimate))
+
+
+def _result(launch, estimate, observed, **details):
+    if score := _shortfall(estimate, observed):
+        return dict(run_id=launch["run_id"], boot=launch["boot"], role=launch["role"],
+                    launched_ns=launch["launched_ns"], observed_ns=launch["observed_ns"],
+                    **score, **details)
 
 
 def _score(launch, estimate):
@@ -89,16 +94,31 @@ def _score(launch, estimate):
     return _result(launch, estimate, launch["growth_mb"], kind="growth")
 
 
+def _since_poll(launch, peak_at_poll):
+    peak = launch["peak_mb"]
+    if record.finite_number(peak_at_poll) and 0 < peak_at_poll <= peak:
+        return peak - peak_at_poll, "since_poll"
+
+
 def _fallback(launch, remaining, peak_at_poll):
     peak, growth = launch["peak_mb"], launch["growth_mb"]
     if peak_at_poll is None:
         observed, basis = growth, "launch_growth"
-    elif record.finite_number(peak_at_poll) and 0 < peak_at_poll <= peak:
-        observed, basis = peak - peak_at_poll, "since_poll"
+    elif measured := _since_poll(launch, peak_at_poll):
+        observed, basis = measured
     else:
         return None
     return _result(launch, remaining, observed, kind="fallback", first=bool(launch["first"]),
                    basis=basis, peak_at_poll_mb=peak_at_poll, peak_mb=peak, growth_mb=growth)
+
+
+def _after_poll(launch, estimate, peak_at_poll):
+    if not (measured := _since_poll(launch, peak_at_poll)):
+        return None
+    observed, basis = measured
+    reserved = max(0, estimate - peak_at_poll) if launch["first"] else estimate
+    if score := _shortfall(reserved, observed):
+        return dict(basis=basis, peak_at_poll_mb=peak_at_poll, **score)
 
 
 def _boot(row):
@@ -172,11 +192,19 @@ def _starter(item, by_key, row, lower, upper):
     price = "startup_mb" if launch["first"] else "growth_mb"
     if projection.keys() & {"startup_mb", "growth_mb"} != {price}:
         return None
+    estimate = projection[price]
     if "peak_at_poll_mb" in projection:
-        if projection[price] is not None or not record.finite_number(item.get("slot_started_at")):
+        if not record.finite_number(item.get("slot_started_at")):
             return None
-        return _fallback(launch, item.get("remaining_mb"), projection["peak_at_poll_mb"])
-    return _score(launch, projection[price])
+        peak_at_poll = projection["peak_at_poll_mb"]
+        if estimate is None:
+            return _fallback(launch, item.get("remaining_mb"), peak_at_poll)
+        score = _score(launch, estimate)
+        if score is None or peak_at_poll is None:
+            return score
+        after = _after_poll(launch, estimate, peak_at_poll)
+        return dict(score, after_poll=after) if after is not None else None
+    return _score(launch, estimate)
 
 
 def _fields(pairs):

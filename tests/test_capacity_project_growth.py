@@ -272,11 +272,11 @@ class CapacityProjectGrowth(Sandbox):
         key = dict(boot="acme", launched_ns=stamp, observed_ns=observed)
         self.assertEqual(json.loads(row["starters"]), [
             dict(run_id="first", role="executor", slot_started_at=NOW - 60, remaining_mb=412, measured_mb=100,
-                 projection=dict(key, run_id="first", startup_mb=337)),
+                 projection=dict(key, run_id="first", startup_mb=337, peak_at_poll_mb=100)),
             dict(run_id="missing", role=None, slot_started_at=None, remaining_mb=512, measured_mb=None,
                  projection=None),
             dict(run_id="retry", role="reviewer", slot_started_at=NOW - 60, remaining_mb=362, measured_mb=150,
-                 projection=dict(key, run_id="retry", growth_mb=162))])
+                 projection=dict(key, run_id="retry", growth_mb=162, peak_at_poll_mb=150))])
 
         roomy = self.unit_readings(4096)
         ok, state = self.probe(OTHER_REPO, dict(roomy, building_cpu_used=1, building_cpu_waited=2))
@@ -514,19 +514,25 @@ class CapacityProjectGrowth(Sandbox):
         self.assertEqual(details["starters"], [None])
         poll()
         key = dict(run_id="peer", boot="acme", launched_ns=reviewer.stamp[1], observed_ns=reviewer.observed_ns)
-        for row, measured, live in zip(self.rows()[1:], (500, None, 500), (0, 500, 0), strict=True):
+        for row, measured, live, poll_peak in zip(
+                self.rows()[1:], (500, None, 500), (0, 500, 0), (None, None, 273), strict=True):
             self.assertEqual((row["admitted"], row["starting_mb"], row["trial_admitted"],
                               row["trial_peak_mb"], row["trial_starting_mb"], row["trial_starting_count"]),
                              (0, live, 0, 281.25, 171.875, 1))
+            projection = dict(key, growth_mb=171.875)
+            if poll_peak is not None:
+                projection["peak_at_poll_mb"] = poll_peak
             self.assertEqual(json.loads(row["starters"]), [
                 dict(run_id="peer", role="reviewer", slot_started_at=reviewer.identity.slot_started_at,
-                     measured_mb=measured, remaining_mb=live,
-                     projection=dict(key, growth_mb=171.875))])
+                     measured_mb=measured, remaining_mb=live, projection=projection)])
         self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[None]] * 3)
         history.time.time.return_value += 1
         history.finish_run("peer", final_state="pass")
         score = dict(key, role="reviewer", kind="growth", estimate_mb=171.875, observed_mb=163, shortfall_mb=0)
-        self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[score]] * 3)
+        measured_score = dict(score, after_poll=dict(
+            basis="since_poll", peak_at_poll_mb=273, estimate_mb=171.875, observed_mb=0, shortfall_mb=0))
+        self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]],
+                         [[score], [score], [measured_score]])
         self._sql("UPDATE launch_memory SET slot_started_at=slot_started_at+1 WHERE run_id='peer'")
         self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[None]] * 3)
 
@@ -709,13 +715,16 @@ class CapacityProjectGrowth(Sandbox):
         with patch.object(launch_memory, "_current", None):
             memory_comparison.observe(after_sample)
 
-        for row, expected_starting in zip(self.rows(), (281.25, 171.25), strict=True):
+        for row, expected_starting, poll_peak in zip(self.rows(), (281.25, 171.25), (None, 110), strict=True):
             self.assertEqual((row["admitted"], row["starting_mb"], row["starting_count"], row["trial_admitted"],
                               row["trial_peak_mb"], row["trial_starting_mb"], row["trial_starting_count"]),
                              (0, 0, 0, 0, 281.25, expected_starting, 1))
+            projection = dict(key, startup_mb=281.25)
+            if poll_peak is not None:
+                projection["peak_at_poll_mb"] = poll_peak
             self.assertEqual(json.loads(row["starters"]), [
                 dict(run_id="peer", role="executor", slot_started_at=NOW - 30,
-                     measured_mb=500, remaining_mb=0, projection=dict(key, startup_mb=281.25))])
+                     measured_mb=500, remaining_mb=0, projection=projection)])
 
         # 3) Exact 7-field snapshot match; direct 6-arg call preserves explicit measured input.
         starter = after_sample.starters[0]
@@ -773,6 +782,101 @@ class CapacityProjectGrowth(Sandbox):
         query = launch_memory.peak_query([(0, starter.state, starter.launched_ns)], starter.cutoff_ns)
         self.assertEqual(history.peaks_so_far(["peer"], query), {"peer": 500})
         self.assertEqual(query, {})
+
+    def test_learned_reservation_scored_at_each_poll(self):
+        self.seed_launch_history(500, 180, 20)
+        held, launch, poll = self.peer_launches(SMALL_REPO)
+
+        def capture(room=400):
+            saved = []
+            with patch.object(gate, "observe_admission", saved.append):
+                poll(room)
+            return saved[0]
+
+        def sample(mb):
+            held.return_value = mb
+            self.assertEqual(history.sample_rss("peer"), mb)
+
+        def observe_after(decision):
+            with patch.object(launch_memory, "_current", None):
+                memory_comparison.observe(decision)
+
+        # First worker: unsampled, below startup forecast, then past startup forecast (reservation clamps to 0).
+        first = launch("executor", 80, NOW - 40)
+        first_unsampled = capture()
+        sample(110)
+        observe_after(first_unsampled)
+        first_low = capture()
+        sample(300)
+        observe_after(first_low)
+        poll()
+        sample(500)
+
+        # Later reviewer after a 500 MiB executor: unsampled, then 180, 410 and 430 MiB.
+        reviewer = launch("reviewer", 135, NOW - 6)
+        poll()
+        sample(180)
+        review_first = capture()
+        sample(410)
+        observe_after(review_first)
+        poll()
+        sample(430)
+        poll()
+
+        history.time.time.return_value += 1
+        history.finish_run("peer", final_state="pass")
+
+        rows = self.rows()
+        self.assertEqual([(r["admitted"], r["trial_admitted"], r["starting_mb"], r["trial_starting_mb"])
+                          for r in rows], [
+            (0, 0, 500, 281.25), (0, 0, 390, 171.25), (0, 1, 200, 0),
+            (0, 0, 0, 171.875), (0, 0, 0, 171.875), (0, 0, 0, 171.875), (0, 0, 0, 171.875)])
+        self.assertEqual([json.loads(r["starters"])[0]["projection"].get("peak_at_poll_mb") for r in rows],
+                         [None, 110, 300, None, 180, 410, 430])
+
+        first_score = dict(run_id="peer", boot="acme", role="executor", launched_ns=first.stamp[1],
+                           observed_ns=first.observed_ns, kind="startup",
+                           estimate_mb=281.25, observed_mb=500, shortfall_mb=218.75)
+        review_score = dict(run_id="peer", boot="acme", role="reviewer", launched_ns=reviewer.stamp[1],
+                            observed_ns=reviewer.observed_ns, kind="growth",
+                            estimate_mb=171.875, observed_mb=295, shortfall_mb=123.125)
+
+        def after(peak, estimate, observed, shortfall):
+            return dict(basis="since_poll", peak_at_poll_mb=peak, estimate_mb=estimate,
+                        observed_mb=observed, shortfall_mb=shortfall)
+
+        evaluated = memory_comparison.evaluate(NOW)
+        self.assertEqual([row["starters"] for row in evaluated], [
+            [first_score],
+            [dict(first_score, after_poll=after(110, 171.25, 390, 218.75))],
+            [dict(first_score, after_poll=after(300, 0, 200, 200))],
+            [review_score],
+            [dict(review_score, after_poll=after(180, 171.875, 250, 78.125))],
+            [dict(review_score, after_poll=after(410, 171.875, 20, 0))],
+            [dict(review_score, after_poll=after(430, 171.875, 0, 0))],
+        ])
+
+        # Old records and missing measurements keep the full-launch score without after_poll;
+        # inconsistent poll peaks or missing slot stamps cannot earn a per-poll score.
+        item = json.loads(rows[4]["starters"])[0]
+        projection = item["projection"]
+        old = {k: v for k, v in item.items() if k != "slot_started_at"}
+        old["projection"] = {k: v for k, v in projection.items() if k != "peak_at_poll_mb"}
+        missing = dict(item, projection=dict(projection, peak_at_poll_mb=None))
+        no_slot = {k: v for k, v in item.items() if k != "slot_started_at"}
+        first_item = json.loads(rows[1]["starters"])[0]
+        first_over = dict(first_item, projection=dict(first_item["projection"], peak_at_poll_mb=501))
+        bad = [first_over, dict(item, projection=dict(projection, peak_at_poll_mb=431)),
+               dict(item, projection=dict(projection, peak_at_poll_mb=0)),
+               dict(item, projection=dict(projection, peak_at_poll_mb=-1)),
+               dict(item, projection=dict(projection, peak_at_poll_mb=True)),
+               dict(item, projection=dict(projection, peak_at_poll_mb="180")),
+               no_slot, dict(item, slot_started_at=item["slot_started_at"] + 1)]
+        self._sql("UPDATE memory_comparisons SET starters=? WHERE rowid=5",
+                  (json.dumps([old, missing, *bad, item]),))
+        self.assertEqual(memory_comparison.evaluate(NOW)[4]["starters"],
+                         [review_score, review_score, *([None] * len(bad)),
+                          dict(review_score, after_poll=after(180, 171.875, 250, 78.125))])
 
     def retry_caller(self):
         directory = config.RUNS / "caller"
