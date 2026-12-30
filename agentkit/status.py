@@ -406,7 +406,17 @@ def _run_dir(name):
     return _safe_run_dir(config.RUNS / name)
 
 
-def _landing_record(directory, saved):
+def _listed_record(directory):
+    # A lander on another seat can replace even an ended record before the first
+    # position. Only lend the listing's read while the file still has its stamp.
+    stamp = parsed._restat(directory / "run.json")
+    state = run_record.read_state(directory)
+    if stamp is not None and state is not None:
+        look.keep((_listed_record, directory, stamp), state if run_record.not_ended(state) else None)
+    return state
+
+
+def _landing_record(directory, saved, found):
     # Pin the folder even when we can only search it. A link or pipe can replace either
     # entry between listing the runs and opening a record.
     with ExitStack() as held:
@@ -421,6 +431,9 @@ def _landing_record(directory, saved):
             return None
         if saved is not ...:
             return saved
+        listed = (_listed_record, directory, parsed._stamp(info))
+        if listed in found:
+            return found[listed]
 
         def opener(_, flags):
             return os.open("run.json", flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
@@ -478,11 +491,8 @@ def _landing_view():
         if "runs" in found:
             rows = found["runs"]
         else:
-            # A status listing shares individual saved records, including any writes made
-            # while reaping. Look them up before the first position, across all seats.
             run_record._prime_named()
-            directories = (root / name for name in sorted(os.listdir(root)))
-            rows = ((d, found.get(run_record._seen(d), ...)) for d in directories)
+            rows = ((root / name, ...) for name in sorted(os.listdir(root)))
     except FileNotFoundError:
         rows = ()
     except OSError:
@@ -496,7 +506,7 @@ def _landing_view():
             directory = Path(candidate)
             if not directory.name or directory.name.startswith(".") or directory.parent not in roots:
                 continue
-            state = _landing_record(directory, saved)
+            state = _landing_record(directory, saved, found)
             if _safe_landing_record(state):
                 records.append((directory, state))
         except (run_record.StopRequested, gitcall.Stopped):
@@ -1092,7 +1102,7 @@ def cmd_status(argv):
 
     # A look by id reads every record for the index; a listing hands it the records it reads
     # for its rows below, each read once, on a home of thousands of runs.
-    index = (superseding(map(run_record.read_state, run_record.run_dirs()))
+    index = (superseding(map(_listed_record, run_record.run_dirs()))
              if wanted and not machine else None)
     if wanted:
         for directory, job in receipts:
@@ -1141,7 +1151,10 @@ def cmd_status(argv):
     # 0.5 s; two tries at one (4 Dec 2026) failed review on what such a copy must keep right.
     # The records stay near 30 days of work: gc removes a run's directory `gc.RUN_DIR_AGE` on,
     # once its session is gone.
-    records = [(directory, run_record.saved(directory)) for directory in dirs]
+    def saved(directory):
+        return look.once(run_record._seen(directory), lambda: _listed_record(directory))
+
+    records = [(directory, saved(directory)) for directory in dirs]
     if not wanted and not machine:
         index = superseding(state for _, state in records)
     if seat:

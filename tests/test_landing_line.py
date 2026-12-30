@@ -189,7 +189,7 @@ class LandingLine(Sandbox):
         other = self.member("other", owner="tools", state="error", worktree=str(self.root),
                             waiting_on={"line": self.line, "joined": 2, "land": "a"})
         mine = self.member("mine", owner="docs", joined=1)
-        original, reads = record._parsed, []
+        original, real_reap, reads = record._parsed, status._reap, []
 
         def parsed(text):
             state = original(text)
@@ -197,9 +197,9 @@ class LandingLine(Sandbox):
             return state
 
         def reap(directory, state):
-            with record.record(other) as current:
+            with look.aside(), record.record(other) as current:
                 current.update(state="running", finished_at=None)
-            return state
+            return real_reap(directory, state)
 
         with patch.object(config, "current_session", return_value="docs"), \
                 patch.object(status, "_reap", reap), patch.object(record, "_parsed", parsed), \
@@ -213,6 +213,26 @@ class LandingLine(Sandbox):
         with record.record(mine) as current:
             current.update(state="pass", merged=True)
         self.assertIn("3rd in line", status.parked_line(state))
+
+    def test_positions_see_a_green_verdict_written_after_the_listing_read(self):
+        self.member("first", joined=1)
+        mine = self.member("mine", joined=2)
+        real_reap = status._reap
+
+        def reap(directory, state):
+            if directory == mine:
+                # The lander writes from another process, outside this draw's look.
+                with look.aside(), record.record(mine) as current:
+                    current["waiting_on"]["land"] = "a"
+            return real_reap(directory, state)
+
+        for args in ([], [mine.name]):
+            with record.record(mine) as current:
+                current["waiting_on"].pop("land", None)
+            with self.subTest(args=args), patch.object(status, "_reap", reap), \
+                    redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status(args), 0)
+                self.assertIn("waiting to merge <1m · 1st in line", terminal.plain(out.getvalue()))
 
     def test_a_line_without_a_readable_place_still_explains_the_wait(self):
         directory = self.member()
