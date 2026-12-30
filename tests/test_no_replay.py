@@ -114,6 +114,32 @@ class NoReplay(Sandbox):
         self.tick()
         self.assertEqual((self.typed, self.cards, self.reopened), ([], [], []))
 
+    def test_sweep_settles_old_interruption_with_unusable_finish_once(self):
+        unusable = (10**400, float("inf"), float("-inf"), float("nan"), "unknown")
+        dirs = [
+            self.ended(f"old-bad-{i}", owner=SEAT, state="error", verdict=None,
+                       finished_at=bad, interrupted_at=1000.0)
+            for i, bad in enumerate(unusable)
+        ]
+        stale = self.ended("old-stale", owner=SEAT, state="error", verdict=None,
+                           finished_at=10**400, interrupted_at=1000.0, handed_back=500.0)
+        self.assertTrue(handback.owes_ending(record.read_state(stale)))
+        logs = []
+        self.assertEqual(watch.sweep_preexisting(logs.append, now=10000.0), len(dirs) + 1)
+        for directory in (*dirs, stale):
+            state = record.read_state(directory)
+            self.assertEqual(state["handed_back"], 10000.0)
+            self.assertEqual(state["handback_note"], watch.PREEXISTING_NOTE)
+            self.assertFalse(handback.owes_ending(state))
+        self.assertEqual(watch.sweep_preexisting(logs.append, now=10180.0), 0)
+        for directory in (*dirs, stale):
+            self.assertEqual(record.read_state(directory)["handed_back"], 10000.0)
+        for bad in (10**400, float("inf"), float("-inf"), float("nan")):
+            self.assertFalse(handback.already_handed_back(
+                {"state": "error", "finished_at": 1000.0, "handed_back": bad}))
+            self.assertTrue(handback.already_handed_back(
+                {"state": "error", "finished_at": bad, "handed_back": 10000.0}))
+
     def test_ending_younger_than_an_hour_is_delivered(self):
         directory = self.fresh("run-new")
         self.rows = [self.live()]
