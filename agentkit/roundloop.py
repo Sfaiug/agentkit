@@ -679,6 +679,7 @@ class _QuickTests:
     def __init__(self, lp, named, head):
         self.lp, self.named, self.head = copy.copy(lp), named, head
         self.lp.quick, self.lp.artifacts = self, None
+        self.snapshot = check_activity.worker_state(lp.run_dir) if head else None
         self.cancelled, self.reds = False, {}
         self.target_red = None
         self.group, self.ready = None, threading.Event()
@@ -864,6 +865,7 @@ def _target_reds(lp, command, tests, base, deadline, log_fn):
                 code, _, killed = gate.run_suite(
                     command, left, cwd=checkout, activity=log_path, output=out, run_dir=lp.run_dir,
                     log=log_fn, shard="1/1", only=list(tests), chosen=(), seen=seen,
+                    snapshot=quick.snapshot if quick else state, concurrent=True,
                     failures=failures, raw=raw, silence=lp.turn_limit, abort=aborted, used=ended,
                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
                 ended["exit"] = None if killed else code
@@ -893,7 +895,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
 
     stop_check()
     budget = max(0.0, deadline - clock())
-    snapshot = check_activity.worker_state(lp.run_dir)
+    snapshot = quick.snapshot if quick else check_activity.worker_state(lp.run_dir)
     times = suite_times.handed(lp.wt)
     cost_path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
     mem = max(gate.chosen_peaks(cost_path), default=mem)
@@ -2417,7 +2419,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     checkout_changed = moved()
     if proof is not None:
         # Join before saving any verdict: a death while waiting must resume the proof too.
-        why = proof()
+        with check_activity.joining(lp.run_dir):
+            why = proof()
         checkout_changed = checkout_changed or moved()
         if not checkout_changed:
             record_base_proof(lp, why, base=proof_commits[0], head=proof_commits[1])
@@ -2474,9 +2477,10 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             own = checks_stack.enter_context(beside_review.check(
                 "own", lambda: _checks_on_target(lp, quick), run_id=Path(lp.run_dir).name,
                 cancel=quick.cancel))()
-            passed, more = join()
-            with suppress(config.Error, OSError):    # they run once it is rebased, as they did
-                lp.beside = own(discard=passed is False)
+            with check_activity.joining(lp.run_dir):
+                passed, more = join()
+                with suppress(config.Error, OSError):    # they run once it is rebased, as they did
+                    lp.beside = own(discard=passed is False)
             dw_log = f"{dw_log}\n\n{more}"
             (lp.round_dir / "donewhen.log").write_text(dw_log)
             if lp.state.get("review_pr"):

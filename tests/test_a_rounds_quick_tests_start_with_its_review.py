@@ -14,8 +14,8 @@ from test_delivery_approval import FAIL, PASS, Approving
 from test_round_on_helper_starts_only_while_it_can import AWAY
 from fixtures.hand_in import submitting
 from fixtures.sandbox import account_home
-from agentkit import (box, config, deliver, gate, gitcall, helper, history, host, menu, orch, prompts,
-                      record, round_tests, roundloop, run, suite_times, worker)
+from agentkit import (activity, box, check_activity, config, deliver, gate, gitcall, helper, history,
+                      host, menu, orch, prompts, record, round_tests, roundloop, run, suite_times, worker)
 
 PIECE_FITS = gate._piece_fits
 
@@ -428,6 +428,7 @@ class OnceApproved(Approving):
         lp.every, lp.save = ["own"], lp.write
         self.clock.now = time.time()
         self.advance_target()
+        queued, finished = threading.Event(), threading.Event()
 
         def observe(action, reason):
             state = record.read_state(lp.run_dir)
@@ -444,20 +445,35 @@ class OnceApproved(Approving):
             observe("moving", "reviewing")
             return PASS
 
+        def chosen(*_a, snapshot, **_kw):
+            self.assertTrue(queued.wait(15))
+            with (subprocess.Popen(["cat"], stdin=subprocess.PIPE) as sibling,
+                  check_activity.worker_command(lp.run_dir, snapshot, "acme") as (running, _)):
+                running(sibling.pid)
+                observe("moving", "running tests on acme")
+            finished.set()
+            return True, ""
+
         def launch(*_a, on_wait, on_child, **_kw):
+            observe("waiting", "waiting for tests")
             with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as client:
                 on_wait()
                 observe("waiting", gate.GATE_WAIT)
+                queued.set()
+                self.assertTrue(finished.wait(15))
+                observe("waiting", gate.GATE_WAIT)
                 on_child(client.pid)
                 observe("moving", "running tests on acme-mac")
+            observe("waiting", "waiting for tests")
             return 0, "", False
 
         with (patch.object(gitcall, "fetch", return_value=(0, "")),
               patch.object(helper, "start", return_value=(AWAY, "")), patch.object(helper, "finish"),
               patch.object(worker, "limited", side_effect=launch) as command):
-            verdict = self.check({"a": 10}, lambda *_a, **_kw: (True, ""), reviewer, lambda *_: 1)
+            verdict = self.check({"a": 10}, chosen, reviewer, lambda *_: 1)
             self.assertEqual(verdict, "PASS")
         command.assert_called_once()
+        self.assertEqual(activity.current(lp.run_dir), [])
 
     def test_own_checks_run_on_the_newest_target_beside_the_chosen_tests_and_count_for_that_tree(self):
         lp, git, ran = self.lp, lambda *args, **kw: gitcall.git(self.lp.wt, *args, **kw), []
