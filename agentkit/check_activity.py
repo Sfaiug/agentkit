@@ -24,7 +24,7 @@ _WAITS = {"busy": "tests busy, waiting to retry", "setup": "waiting for machine 
 
 
 class Waiting:
-    """Only execution is truthy. The default wait is for test capacity."""
+    """Only execution is truthy."""
     def __init__(self, since, reason=None):
         self.since, self.reason = since, reason
 
@@ -638,6 +638,7 @@ def _at(values, index):
 
 def _check(reports, kind, matches):
     suspended, waiting, joining, stale = None, None, None, False
+    best = None
     for work in reports:
         info = work.identity
         if work.kind != kind or not matches(info.get("attempt")):
@@ -688,9 +689,13 @@ def _check(reports, kind, matches):
                     reason = "retrying tests"
                 return (f"{reason} on {history.machine_name(place)}", started), False
         since = info.get("waiting")
-        if record.finite_number(since) and since >= 0 and (waiting is None or since < waiting.since):
-            reason = info.get("reason")
-            waiting = Waiting(since, _WAITS.get(reason) if isinstance(reason, str) else None)
+        if record.finite_number(since) and since >= 0:
+            # The checker's blocking wait can begin before the piece writer clears placement.
+            order = ("reason" not in info, since)
+            if best is None or order < best:
+                best = order
+                reason = info.get("reason")
+                waiting = Waiting(since, _WAITS.get(reason) if isinstance(reason, str) else None)
     if waiting is not None:
         return waiting, stale
     if joining is not None:

@@ -5445,6 +5445,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                         continue
                                     index, result = running.pop(ended), ended.result()
                                     if result is not None and index in going:
+                                        if result[0] == SUITE_BUSY:
+                                            blocked(False)
                                         answer(index, result)
                     except BaseException:
                         cancel.set()    # its siblings stop rather than wait out the limit

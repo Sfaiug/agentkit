@@ -762,6 +762,50 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertEqual(len(gate._heavy_held()), 0)
         self.wake.assert_not_called()
 
+    def test_a_busy_retry_ends_the_wait_for_room_beside_it(self):
+        suite = ': "$AK_SHARD"'
+        directory = self.member(once=suite)
+        saved = [(directory, record.read_state(directory))]
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        wait, busy, placement = gate.wait, [True], []
+
+        def boxed(*_args, env, only, failed, ran, **_kw):
+            if not only and busy:
+                failed.append(f"test_{env['AK_SHARD'][0]}.py")
+                ran.extend(failed)
+                return 1, "", False
+            if busy:
+                busy.pop()
+                return gate.SUITE_BUSY, "", False
+            ran.extend(only or [])
+            return 0, "", False
+
+        def completed(*args, **kw):
+            if display.time.return_value == 800:
+                self.until_display(lambda: menu.own_tasks(saved)[0].reason == gate.GATE_WAIT)
+                self.assert_display(saved, gate.GATE_WAIT, 800, "5m")
+                placement.extend(activity.current(directory))
+                display.time.return_value = 900
+            return wait(*args, **kw)
+
+        def sleeping(_seconds):
+            self.until_display(lambda: not any(w.identity.get("waiting") == 800
+                                               for w in activity.current(directory)))
+            current = activity.current(directory)
+            for reports in (current, current + placement, placement + current):
+                with patch.object(activity, "current", return_value=reports):
+                    self.assert_display(saved, "tests busy, waiting to retry", 900, "3m")
+
+        with (patch.object(worker, "boxed", boxed), patch.object(activity, "time") as display,
+              patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(host, "cpu_room", return_value=0), patch.object(gate, "wait", completed),
+              patch.object(gate, "time", wraps=time) as clock):
+            display.time.return_value = 800
+            clock.sleep.side_effect = sleeping
+            land.check_line(self.turn)
+            clock.sleep.assert_called_once()
+        self.assertIn("land", self.wait(directory))
+
     def test_a_busy_suite_gives_back_and_retakes_the_checkers_heavy_turn(self):
         flag, go = self.root / "busy", self.root / "go"
         os.mkfifo(go)
