@@ -155,7 +155,7 @@ def disk_hour(until):
 
 
 def simulated_reserve(until, floor_mb):
-    """Whole MiB for two bad hours of short-lived writes, and days with comparable samples."""
+    """Twice the largest fall observed at least a day apart, in MiB, and days with comparable samples."""
     edges = [until - days * _DAY for days in range(7, 0, -1)]
     start = edges[0] - HOUR
     samples = {}
@@ -170,9 +170,14 @@ def simulated_reserve(until, floor_mb):
     times = sorted(samples)
     gap = 3 * median(b - a for a, b in pairwise(times))
     windows = deque(), deque()
-    falls = {}
+    days, recent = set(), deque()
+    earlier = peak = None
     for at in times:
         day = bisect.bisect_right(edges, at) - 1
+        # A burst spanning a day boundary can win both days. Pair each fall
+        # with the largest one that ended at least a full day earlier.
+        while recent and recent[0][0] <= at - _DAY:
+            earlier = max(earlier or 0, recent.popleft()[1])
         for window, free in zip(windows, samples[at]):
             if free is None:
                 continue
@@ -182,14 +187,18 @@ def simulated_reserve(until, floor_mb):
             while window and at - window[0][0] > HOUR:
                 window.popleft()
             if window and day >= 0:
-                falls[day] = max(falls.get(day, 0), window[0][1] - free)
+                days.add(day)
+                fall = max(0, window[0][1] - free)
+                recent.append((at, fall))
+                if earlier is not None:
+                    peak = max(peak or 0, min(earlier, fall))
             while window and window[-1][1] <= free:
                 window.pop()
             window.append((at, free))
-    if len(falls) < 2:
+    if peak is None:
         return None
-    peak = Fraction(sorted(falls.values())[-2])  # Doubling even a finite float can overflow.
-    return max(floor_mb, math.ceil(2 * peak)), len(falls)
+    # Doubling even a finite float can overflow.
+    return max(floor_mb, math.ceil(2 * Fraction(peak))), len(days)
 
 
 def _hour(start, count, proc_sum, mem_sum, wait_us, storage, free_mb):

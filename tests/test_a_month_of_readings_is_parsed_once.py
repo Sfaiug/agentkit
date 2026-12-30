@@ -19,6 +19,23 @@ def _row(at, who, load, cores=4, free=500, stall=None, disk=1000, dfree=400, hos
 
 
 class AMonthOfReadingsIsParsedOnce(unittest.TestCase):
+    def test_one_burst_straddling_a_day_boundary_counts_once(self):
+        until = BASE + 7 * DAY
+        rows = [(BASE + DAY - 240, 30000, None), (BASE + DAY - 120, 20000, None),
+                (BASE + DAY, 10000, None)]
+        with patch.object(readings, "_days", return_value=[(rows, None, None)]):
+            self.assertIsNone(readings.simulated_reserve(until, 0))
+            rows.extend([(BASE + 3 * DAY - 120, None, 10000), (BASE + 3 * DAY, None, 6500)])
+            self.assertEqual(readings.simulated_reserve(until, 0), (7000, 3))
+            self.assertEqual(readings.simulated_reserve(until + 60, 0), (7000, 2))
+
+    def test_the_two_independent_falls_can_straddle_the_largest_one(self):
+        rows = []
+        for at, amount in ((BASE + DAY, 50), (BASE + DAY + 18 * H, 110), (BASE + DAY + 36 * H, 70)):
+            rows.extend([(at - 120, amount, None), (at, 0, None)])
+        with patch.object(readings, "_days", return_value=[(rows, None, None)]):
+            self.assertEqual(readings.simulated_reserve(BASE + 7 * DAY, 0), (100, 2))
+
     def test_short_peaks_use_the_later_samples_day_and_at_most_an_hour(self):
         start = BASE + 0.25
         until = start + 7 * DAY
