@@ -735,6 +735,17 @@ def _slot_position(state, started, queue, turns):
         for key, (_, pending) in turns.items())
 
 
+def _slot_seat(state, name):
+    """(paused mark, pause edge) for `name`, or (None, None) when seat lookup fails."""
+    try:
+        sessions, _, marks, paused_at = _slot_sessions([state], edge_for=name)
+        return marks.get(sessions.get(name)), paused_at
+    except (run_record.StopRequested, gitcall.Stopped):
+        raise
+    except Exception:
+        return None, None
+
+
 def _undated_played(state, mark, paused_at):
     """Whether a readable Play newer than the original queue entry invalidates an undated wait."""
     return (mark is False
@@ -766,13 +777,7 @@ def slot_note(state):
             if exempt:
                 paused = False
             elif name:
-                try:
-                    sessions, _, marks, paused_at = _slot_sessions([state], edge_for=name)
-                    mark = marks.get(sessions.get(name))
-                except (run_record.StopRequested, gitcall.Stopped):
-                    raise
-                except Exception:
-                    mark = paused_at = None
+                mark, paused_at = _slot_seat(state, name)
                 paused = mark and bool(slot_order(state)[0])
             else:
                 paused = None
