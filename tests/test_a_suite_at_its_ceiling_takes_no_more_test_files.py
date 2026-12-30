@@ -7,15 +7,16 @@ the worker only the checks passed to its turn.
 import json
 import os
 from pathlib import Path
+import resource
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander as lander
 import test_prose_only_shrinks as fixture
-from agentkit import (alike_tests, config, hand_in, host, land, prompts, record, roundloop, run,
+from agentkit import (alike_tests, config, gitcall, hand_in, host, land, prompts, record, roundloop, run,
                       suite_times, transitions, turns)
 
 CART = "tests/test_cart.py"
@@ -92,6 +93,54 @@ class ASuiteAtItsCeiling(unittest.TestCase):
             self.assertEqual(alike_tests.scores(*args), whole)
             self.assertEqual(sizes, [2, 1])
             self.assertEqual(alike_tests.scores(*args), {})     # the second batch failed
+
+    def test_batched_bodies_need_no_whole_python_buffer(self):
+        args = self.repo, self.base, [CART, "missing", LOGIN]
+        bodies = {p: (self.repo / p).read_bytes() for p in (CART, LOGIN)}
+        expected = {p: set(alike_tests.WORD.findall(body)) for p, body in bodies.items()}
+        run = gitcall.run_capped
+
+        def create(name):
+            return os.open(self.root / "batch", os.O_CREAT | os.O_TRUNC | os.O_RDWR, 0o600)
+
+        def batch(*args, **kw):
+            proc = run(*args, **kw)
+            self.assertIsNone(proc.stdout)
+            out = kw["stdout"]
+            out.read = Mock(wraps=out.read)
+            if fail:
+                proc.returncode = 1
+            return proc
+
+        unlimited = (resource.RLIM_INFINITY,) * 2
+        limit = self.enterContext(patch.object(resource, "getrlimit", return_value=unlimited))
+        memfd = self.enterContext(patch.object(os, "memfd_create", side_effect=create, create=True))
+        with patch.object(gitcall, "run_capped", side_effect=batch) as git:
+            fail = False
+            self.assertEqual(alike_tests._file_words(*args), expected)
+            memfd.assert_called_once()
+            out = git.call_args.kwargs["stdout"]
+            self.assertTrue(out.closed)
+            self.assertEqual(out.read.call_args_list,
+                             [call(len(bodies[CART])), call(1), call(len(bodies[LOGIN])), call(1)])
+            with self.assertRaises(OSError):
+                alike_tests._file_words(*args, observe=Mock(side_effect=OSError))
+            self.assertTrue(git.call_args.kwargs["stdout"].closed)
+            fail = True
+            observe = Mock()
+            self.assertIsNone(alike_tests._file_words(*args, observe=observe))
+            observe.assert_not_called()
+        memfd.side_effect = OSError
+        self.assertEqual(alike_tests._file_words(*args), expected)
+        limit.return_value = (1, 1)
+        memfd.reset_mock()
+        self.assertEqual(alike_tests._file_words(*args), expected)
+        memfd.assert_not_called()
+
+    def test_truncated_batch_bodies_are_no_answer(self):
+        for data in (b"id blob 3", b"id blob 3\nabc", b"id blob 3\nabc!", b"id blob 99999999999999999999\nx\n"):
+            with patch.object(alike_tests, "_run", return_value=data):
+                self.assertIsNone(alike_tests._file_words(self.repo, self.base, [CART]))
 
     def test_nearest_limits_existing_and_new_batches_and_keeps_only_possible_matches(self):
         helper = "tests/helper.py"

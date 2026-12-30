@@ -6,9 +6,14 @@ Words (`[A-Za-z_][A-Za-z0-9_]{2,}`) count once per file. Rare words weigh more, 
 """
 
 from collections import Counter
+from contextlib import ExitStack
 from functools import partial
+from io import BytesIO
 import math
+import os
 import re
+import resource
+import subprocess
 
 from . import gitcall
 
@@ -26,10 +31,15 @@ def _git_path(name):
     return None if bad or any(p in ("", ".", "..") for p in file.split("/")) else file
 
 
-def _run(wt, *args, data=None, env=None):
+def _run(wt, *args, data=None, env=None, stdout=None):
+    cmd = ["git", "-C", str(wt), *args]
     try:
-        code, out, _ = gitcall.tool_run(["git", "-C", str(wt), *args], decode=bytes, data=data, env=env)
-    except OSError:
+        if stdout is not None:
+            proc = gitcall.run_capped(cmd, gitcall.local_cap(), data=data, stdin=subprocess.PIPE,
+                                      stdout=stdout, env=gitcall.call_env(env))
+            return stdout if proc.returncode == 0 else None
+        code, out, _ = gitcall.tool_run(cmd, decode=bytes, data=data, env=env)
+    except (OSError, subprocess.TimeoutExpired):
         return None
     return out if code == 0 else None
 
@@ -78,6 +88,16 @@ def _batch_blobs(wt, base, files, env):
     return blobs
 
 
+def _batch_output(stack):
+    # A file size limit can cut off Git's output even on a memory file.
+    create = getattr(os, "memfd_create", None)
+    try:
+        if create and resource.getrlimit(resource.RLIMIT_FSIZE)[0] == resource.RLIM_INFINITY:
+            return stack.enter_context(open("test-bodies", "rb", opener=lambda name, flags: create(name)))
+    except (OSError, ValueError):
+        pass
+
+
 def _file_words(wt, base, files, *, changed=None, subsequent=False, env=None, observe=None):
     """Reduce each file to a length and its matches unless `nearest` needs the full sets."""
     # Even the last batch can walk the same large tree hundreds of times. A single
@@ -85,22 +105,38 @@ def _file_words(wt, base, files, *, changed=None, subsequent=False, env=None, ob
     listed = len(files) == _BATCH or (subsequent and len(files) > 1)
     blobs = _batch_blobs(wt, base, files, env) if listed else {}
     req = b"".join(blobs.get(p) or f"{base}:{p}\0".encode("utf-8", "surrogateescape") for p in files)
-    out = _run(wt, "cat-file", "--batch", "-z", data=req, env=env)
-    if out is None:
-        return None
-    at, found = 0, {}
-    for path in files:
-        end = out.find(b"\n", at)
-        if end < 0:
+    with ExitStack() as stack:
+        out = _run(wt, "cat-file", "--batch", "-z", data=req, env=env, stdout=_batch_output(stack))
+        if out is None:
             return None
-        head = out[at:end].split()
-        if len(head) != 3 or head[1] not in (b"blob", b"tree", b"commit", b"tag") or not head[2].isdigit():
-            at = end + 1
-            continue
-        size = int(head[2])
-        body = out[end + 1:end + 1 + size]
-        at = end + 2 + size
-        if at > len(out) or out[end + 1 + size:at] != b"\n":
+        if isinstance(out, bytes):
+            out = stack.enter_context(BytesIO(out))
+        return _batch_words(out, files, changed, observe)
+
+
+def _batch_words(out, files, changed, observe):
+    try:
+        end = out.seek(0, os.SEEK_END)
+        out.seek(0)
+    except OSError:
+        return None
+    found = {}
+    for path in files:
+        try:
+            line = out.readline()
+            if not line.endswith(b"\n"):
+                return None
+            head = line.split()
+            if (len(head) != 3 or head[1] not in (b"blob", b"tree", b"commit", b"tag")
+                    or not head[2].isdigit()):
+                continue
+            size = int(head[2])
+            if size >= end - out.tell():
+                return None
+            body = out.read(size)
+            if len(body) != size or out.read(1) != b"\n":
+                return None
+        except (OSError, ValueError):
             return None
         if head[1] == b"blob":
             words = None
@@ -114,6 +150,7 @@ def _file_words(wt, base, files, *, changed=None, subsequent=False, env=None, ob
             if observe:
                 observe(path, words, body)
             del words
+        del body
     return found
 
 
