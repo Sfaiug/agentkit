@@ -1160,7 +1160,9 @@ class GcRepoTmp(Sandbox):
         for path, mode in zip(reports, (0, 0o200)):
             path.write_text("stale")
             path.chmod(mode)
-        self.now = max(gc.tmp_changed(path.lstat()) for path in reports) + gc.TMP_AGE
+        self.now += 3 * DAY
+        originals = {path.lstat().st_ino: path for path in reports}
+        claimed = {}
         lookup = os.lstat
         opened = []
 
@@ -1168,15 +1170,27 @@ class GcRepoTmp(Sandbox):
             info = lookup(name, dir_fd=dir_fd)
             if dir_fd is not None and name in ("locked", "write-only"):
                 opened.append(other.read_text())
+            elif dir_fd is not None and info.st_ino in originals and not originals[info.st_ino].exists():
+                # The claim and restore can share a filesystem clock tick with creation.
+                claimed[info.st_ino] = self.now
             return info
 
+        changed = gc.tmp_changed
+
+        def change_time(info):
+            return claimed.get(info.st_ino, changed(info))
+
         with (patch.object(retention, "process_dirs", return_value=[Path("/proc/self").resolve()]),
-              patch.object(gc, "pack_repositories")):
+              patch.object(gc, "pack_repositories"), patch.object(gc, "tmp_changed", change_time)):
             with patch.object(os, "lstat", read_sibling):
                 self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
-            self.assertEqual(len(opened), 2)
+            self.assertEqual(opened, ["other", "other"])
+            self.assertEqual(claimed.keys(), originals.keys())
             self.assertEqual(gc.gc(lambda _: None), [])
-        self.assertTrue(all(path.exists() for path in reports))
+            self.assertEqual({path.lstat().st_ino: path for path in reports}, originals)
+            self.now += 3 * DAY
+            self.assertCountEqual(gc.gc(lambda _: None), list(map(str, reports)))
+            self.assertEqual(list(base.iterdir()), [other])
 
     def test_replaced_nested_claude_session_and_scratch_root_stay_while_siblings_go(self):
         base = self.var_tmp / "ak-acme"
