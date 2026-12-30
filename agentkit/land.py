@@ -1303,7 +1303,6 @@ def check_line(turn, log=lambda _: None):
 
 def _fetch_target(state, *, merged=False):
     """`state`'s project, the branch it lands on, and that branch's commit and tree, fetched now."""
-    from . import run
     # The project's checkout, not the member's: a member delivers as soon as it
     # has its `land`, its checkout going with it, while this pass goes on.
     repo = Path(state["repo"])
@@ -1312,14 +1311,27 @@ def _fetch_target(state, *, merged=False):
     os.environ.update((key, value) for key, value in config.repo_env(repo).items()
                       if key not in gitcall.WORKTREE_ENV)
     upstream = _upstream(state)
-    if merged:
-        # A narrow clone's ordinary fetch can leave this branch before the merges we owe.
-        branch = upstream.removeprefix("origin/")
-        run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
-    else:
-        run.fetch(repo, "origin", "--prune", check=True)
-    tip = gitcall.upstream_tip(repo, upstream)
-    return repo, upstream, tip, run.git(repo, "rev-parse", "--verify", f"{tip}^{{tree}}")
+    return repo, upstream, *refresh_target(repo, upstream)
+
+
+def refresh_target(repo, upstream):
+    """Fetch origin and confirm its advertised commit and tree on a direct tracking ref."""
+    from . import run
+    tip = transitions.origin_branch_sha(repo, upstream)
+    env = {**gitcall.base_env(repo), "GIT_NO_REPLACE_OBJECTS": "1"}
+    run.fetch(repo, *run.FETCH_ORIGIN_BRANCHES, check=True, env=env)
+    # A successful fetch can skip a shallow update. Read the ref and its object together
+    # so a concurrent change cannot switch a direct ref to an alias between checks.
+    ref = f"refs/remotes/{upstream}"
+    refs = run.git(repo, "for-each-ref",
+                   "--format=%(symref)%00%(objectname)%00%(objecttype)%00%(tree)%00%(refname)",
+                   "--", ref, env=env, decode=bytes)
+    for row in refs.split(b"\n"):
+        match row.split(b"\0"):
+            case [b"", oid, b"commit", tree, name]:
+                if name == os.fsencode(ref) and oid == tip.encode() and tree:
+                    return tip, tree.decode()
+    raise config.Error(f"cannot confirm {ref} at {tip} in {repo}")
 
 
 def _unproven(turn, owed, repo, tip, log):
