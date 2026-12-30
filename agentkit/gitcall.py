@@ -2370,7 +2370,7 @@ def declared(wt, key):
     """`key`'s declared value (`front_value`) in the checkout's AGENTS.md."""
     try:
         text = (Path(wt) / "AGENTS.md").read_text(errors="replace")
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
         return None
     return front_value(text, key)
 

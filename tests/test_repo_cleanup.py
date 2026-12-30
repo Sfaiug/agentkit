@@ -154,19 +154,23 @@ class RepoCleanup(unittest.TestCase):
                 self.assertEqual(marker.read_text().splitlines(), ["acme-job"])
 
     def test_inaccessible_run_record_refuses_removal_until_readable(self):
-        (config.ENV / "acme.env").write_text("RESOURCE=acme-job\n")
+        env_file = config.ENV / "acme.env"
+        env_file.write_text("RESOURCE=acme-job\n")
         marker = self.root / "inaccessible-release"
         wt, run_dir, state = self.make_run(
             "inaccessible-record",
             f'---\ncleanup: echo "${{RESOURCE:-wrong-job}}" >> {marker}\n---\n')
-        receipt = run_dir / "run.json"
+        receipt, agents = run_dir / "run.json", wt / "AGENTS.md"
         saved = receipt.read_text()
-        self.addCleanup(lambda: receipt.exists() and receipt.chmod(0o600))
+        for path in (receipt, agents, env_file):
+            self.addCleanup(lambda p=path: p.exists() and p.chmod(0o600))
         faults = [("corrupt", lambda: receipt.write_text("{"), lambda: receipt.write_text(saved)),
                   ("no-repo", lambda: receipt.write_text(json.dumps({**state, "repo": ""})),
                    lambda: receipt.write_text(saved))]
         if os.geteuid() != 0:
-            faults.append(("chmod-0", lambda: receipt.chmod(0o000), lambda: receipt.chmod(0o600)))
+            for label, path in (("chmod-record", receipt), ("chmod-agents", agents),
+                                ("chmod-env", env_file)):
+                faults.append((label, lambda p=path: p.chmod(0o000), lambda p=path: p.chmod(0o600)))
         with patch.object(worktrees.worker, "kill_marked"):
             for name, break_it, restore in faults:
                 with self.subTest(fault=name):

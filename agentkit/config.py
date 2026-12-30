@@ -382,12 +382,12 @@ def repo_env(repo):
     executor cannot fix, so it is reported here, by line number and without its value.
     """
     path = _self.ENV / f"{Path(repo).name}.env"
-    if not path.exists():
-        return {}
     try:
         text = path.read_text()
+    except FileNotFoundError:
+        return {}
     except OSError as exc:
-        raise Error(f"cannot read {path}: {exc}")
+        raise Error(f"cannot read {path}: {exc}") from exc
     env = {}
     for n, line in enumerate(text.splitlines(), 1):
         line = line.strip()

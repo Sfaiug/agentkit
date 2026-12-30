@@ -8869,7 +8869,10 @@ _SWITCHES_LOCK = threading.Lock()
 
 def switches_command(checkout):
     """The command a checkout's AGENTS.md names for its feature switches, or None."""
-    return gitcall.declared(checkout, "features")
+    try:
+        return gitcall.declared(checkout, "features")
+    except OSError:
+        return None
 
 
 def features_run(checkout, *words):

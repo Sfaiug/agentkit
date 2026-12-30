@@ -627,6 +627,45 @@ class CleanupExclusive(unittest.TestCase):
         self.assertGreater(os.fstat(opened[0].fileno()).st_nlink, 0)
         self.assertEqual(draft.read_text(), "unsaved edit")
 
+    def test_transient_agents_or_env_read_fault_preserves_project_cleanup_once(self):
+        env_file = config.ENV / "acme.env"
+        env_file.write_text("RESOURCE=acme-job\n")
+        read = Path.read_text
+        for pr in (False, True):
+            for name in ("AGENTS.md", "acme.env"):
+                with self.subTest(pr=pr, file=name):
+                    run_id = f"20261219-0900-io-{int(pr)}-{name.replace('.', '-')}"
+                    wt, run_dir = config.WT / run_id, config.RUNS / run_id
+                    self.git("worktree", "add", "-q", str(wt), "-b", f"ak/{run_id}")
+                    run_dir.mkdir()
+                    state = {**self.state, "run_id": run_id, "worktree": str(wt),
+                             "branch": f"ak/{run_id}"}
+                    if pr:
+                        state["review_pr"] = "https://github.com/acme/widget/pull/7"
+                    (run_dir / "run.json").write_text(json.dumps(state))
+                    releases = self.root / f"releases-{run_id}"
+                    (self.root / "during").write_text(
+                        f'echo "${{RESOURCE:-wrong-job}}" >> "{releases}"\n')
+                    target, failures, told = (wt / name if name == "AGENTS.md" else env_file), [], []
+
+                    def io_error(path, *args, **kw):
+                        if path == target and not failures:
+                            failures.append(path.name)
+                            raise OSError(5, "Input/output error")
+                        return read(path, *args, **kw)
+
+                    with (patch.object(worktrees.worker, "kill_marked"),
+                          patch.object(gc, "unremovable", return_value=True)):
+                        with patch.object(Path, "read_text", io_error):
+                            self.assertIsNone(gc.drop_tree(state, wt, told.append))
+                        self.assertEqual(failures, [name])
+                        self.assertTrue(wt.exists())
+                        self.assertFalse(releases.exists())
+                        self.assertFalse((run_dir / "cleanup.log").exists())
+                        self.assertTrue(worktrees.drop_checkout(state, told.append))
+                    self.assertFalse(wt.exists())
+                    self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
