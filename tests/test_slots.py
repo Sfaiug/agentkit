@@ -324,6 +324,35 @@ class Slots(unittest.TestCase):
         config.set_seat_paused("fix-api", True)
         config.set_seat_paused("fix-api", False)
 
+    def _display(self, state, reason, since, note):
+        task = menu.task_projection(state)
+        self.assertEqual((task.reason, task.since), (reason, since))
+        self.assertEqual(gate.slot_note(state), note)
+        self.assertEqual(status._activity(config.RUNS / "acme", state),
+                         ("waiting", note + (" · " + task.age if since else "")))
+
+    def test_only_the_waiter_can_confirm_a_refusal_after_play(self):
+        clock = self._seat_wait(10000)
+        slot = "waiting for a slot"
+        for ahead in (0, 1):
+            if ahead:
+                _, leader = self._put_queued("first", 9000, first=True)
+            directory, state = self._put_queued("acme", 9800, launched_session="fix-api")
+            clock.return_value = 10000
+            self._refused(state, since=10000)
+            record.save_state(directory, state)
+            self._play(clock, 10100)
+            clock.return_value = 10050
+            if ahead:
+                self.assertFalse(gate.claim_slot(leader))
+            self._display(state, slot, None, gate.slot_line(ahead))
+            with patch.object(gc, "disk_short", return_value=None):
+                self._refused(state, since=10050, readings=dict(HEALTHY, free_mb=1024))
+            clock.return_value = 10120
+            self._display(state, slot if ahead else "waiting for memory", 10050, state["slot_wait_reason"])
+            self._play(clock, 10100)  # Same wall date, different Play.
+            self._display(state, slot, None, gate.slot_line(ahead))
+
     def test_each_play_at_the_same_wall_time_restarts_the_wait_once(self):
         clock = self._seat_wait(10000)
         for kind in ("disk", "count"):
@@ -412,6 +441,7 @@ class Slots(unittest.TestCase):
         self._play(clock, 9950)
         for clock.return_value in (9700, 9900, 10030):
             self._refused(state, since=9700)
+            self._display(state, "waiting for a slot", 9700, gate.slot_line(1))
         config.set_seat_paused("fix-api", True)
         self._refused(state, since=10030)
         config.set_seat_paused("fix-api", False)
@@ -620,6 +650,7 @@ class Slots(unittest.TestCase):
         self.assertEqual(state["slot_wait_kind"], "disk")
         self.assertIs(state["slot_wait_play"]["priority"], True)
         self.assertEqual(state["slot_wait_play"]["priority_at"], 10010)
+        self._display(state, "waiting for disk", 10010, state["slot_wait_reason"])
         clock.return_value = 10020
         self._refused(state, since=10020)
         self.assertEqual(state["slot_wait_kind"], "paused")
