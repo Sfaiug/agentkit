@@ -526,6 +526,136 @@ class CapacityProjectGrowth(Sandbox):
         self._sql("UPDATE launch_memory SET slot_started_at=slot_started_at+1 WHERE run_id='peer'")
         self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[None]] * 3)
 
+    def test_resumed_first_worker_only_credits_its_own_peak(self):
+        held, _, poll = self.starting_peer(500)
+        directory = config.RUNS / "peer"
+        new_unit = self.root / "runs.slice/agentkit-run-peer-2.scope"
+        new_unit.mkdir()
+        self.enterContext(patch.object(host, "process_cgroup", return_value=f"/runs.slice/{new_unit.name}"))
+        resumed = dict(record.read_state(directory), scope=new_unit.stem, slot_started_at=NOW - 30)
+        touch = Path.touch
+
+        def start(role, baseline, at):
+            def stamp(path):
+                touch(path)
+                os.utime(path, ns=(at * 10**9 + 1, at * 10**9 + 1))
+
+            record.save_state(directory, dict(resumed, step=role, step_at=at))
+            held.return_value = baseline
+            with patch.object(Path, "touch", stamp):
+                launch_memory.launch(directory, role)
+            return launch_memory.snapshot()
+
+        def capture_poll():
+            saved = []
+            with patch.object(gate, "observe_admission", saved.append):
+                poll()
+            return saved[0]
+
+        first = start("executor", 80, NOW - 10)
+        self.assertTrue(first.first)
+        key = dict(run_id="peer", boot="acme", launched_ns=first.stamp[1], observed_ns=first.observed_ns)
+
+        # 1) Before sampling: no proven credit; a post-poll sample cannot reduce this reservation.
+        with patch.object(launch_marker, "read", side_effect=AssertionError("no marker read under lock")), \
+                patch.object(history, "_writing", side_effect=AssertionError("must not lock")), \
+                patch.object(history.waiter, "writing", side_effect=AssertionError("must not lock")):
+            before_sample = capture_poll()
+        self.assertIsNone(before_sample.starters[0].launch_peak)
+        self.assertEqual((before_sample.admitted, before_sample.starting), (False, (0, 0)))
+        held.return_value = 110
+        self.assertEqual(history.sample_rss("peer"), 110)
+        with patch.object(launch_memory, "_current", None):
+            memory_comparison.observe(before_sample)
+
+        # 2) After 110 MiB sample: one readonly SQL statement reads runs + launch_memory; post-poll 270 cannot credit.
+        real_connect, reads = history._connect, []
+
+        def trace_connect(*args, **kw):
+            db = real_connect(*args, **kw)
+            db.set_trace_callback(reads.append)
+            return db
+
+        with patch.object(history, "peaks_so_far", wraps=history.peaks_so_far) as spy_peaks, \
+                patch.object(history, "_connect", side_effect=trace_connect) as spy_connect, \
+                patch.object(launch_marker, "read", side_effect=AssertionError("no marker read under lock")), \
+                patch.object(history, "_writing", side_effect=AssertionError("must not lock")):
+            after_sample = capture_poll()
+        spy_peaks.assert_called_once()
+        self.assertEqual((spy_connect.call_count, len(reads)), (2, 2))
+        expected_peak = launch_memory.LaunchPeak(
+            "peer", "acme", NOW - 30, first.stamp[1], first.observed_ns, "executor", 1, 110)
+        self.assertEqual(after_sample.starters[0].launch_peak, expected_peak)
+        held.return_value = 270
+        self.assertEqual(history.sample_rss("peer"), 270)
+        with patch.object(launch_memory, "_current", None):
+            memory_comparison.observe(after_sample)
+
+        for row, expected_starting in zip(self.rows(), (281.25, 171.25), strict=True):
+            self.assertEqual((row["admitted"], row["starting_mb"], row["starting_count"], row["trial_admitted"],
+                              row["trial_peak_mb"], row["trial_starting_mb"], row["trial_starting_count"]),
+                             (0, 0, 0, 0, 281.25, expected_starting, 1))
+            self.assertEqual(json.loads(row["starters"]), [
+                dict(run_id="peer", role="executor", slot_started_at=NOW - 30,
+                     measured_mb=500, remaining_mb=0, projection=dict(key, startup_mb=281.25))])
+
+        # 3) Exact 7-field snapshot match; direct 6-arg call preserves explicit measured input.
+        starter = after_sample.starters[0]
+        for field, bad in (("run_id", "other"), ("boot", "other"), ("slot_started_at", NOW - 31),
+                           ("launched_ns", first.stamp[1] + 1), ("observed_ns", first.observed_ns + 1),
+                           ("role", "reviewer"), ("first", 0)):
+            mismatched = starter._replace(launch_peak=expected_peak._replace(**{field: bad}))
+            with self.subTest(mismatch=field), patch.object(launch_memory, "_current", None):
+                _, starting, details = memory_forecast.project(
+                    after_sample.prices, after_sample.state, after_sample.peak, [mismatched], at=after_sample.at)
+                self.assertEqual((starting, details["starters"]), ((281.25, 1), [dict(key, startup_mb=281.25)]))
+        explicit = gate.StartingHolder(starter.state, starter.launched_ns, 80, 420, starter.inode, starter.cutoff_ns)
+        with patch.object(launch_memory, "_current", None):
+            self.assertEqual(memory_forecast.project(
+                after_sample.prices, after_sample.state, after_sample.peak, [explicit], at=after_sample.at)[1],
+                (201.25, 1))
+
+        # 4) Damaged numeric TEXT isolates per launch; a malformed second row makes its launch ambiguous.
+        self.add_starting_worker("damaged", "executor", 1, 500, first.stamp[1] + 1, 8)
+        self._sql("UPDATE launch_memory SET baseline_mb=CAST(x'ff' AS TEXT) WHERE run_id='damaged'")
+        self._sql("UPDATE launch_memory SET peak_mb=110 WHERE run_id='peer' AND observed_ns=?", (first.observed_ns,))
+        by_id = {h.state["run_id"]: h.launch_peak for h in capture_poll().starters}
+        self.assertEqual((by_id["peer"], by_id["damaged"]), (expected_peak, None))
+        self._sql("INSERT INTO launch_memory VALUES ('peer','acme',?,?,?,'executor',1,CAST(x'ff' AS TEXT),120)",
+                  (NOW - 30, first.stamp[1], first.observed_ns + 1))
+        self.assertIsNone({h.state["run_id"]: h.launch_peak for h in capture_poll().starters}["peer"])
+        self._sql("DELETE FROM launch_memory WHERE run_id='peer' AND observed_ns=?", (first.observed_ns + 1,))
+        self.drop_holders("damaged")
+
+        # 5) Later worker keeps full growth (171.875); both kinds capture peaks even if price is unknown.
+        unpriced_stamp = (NOW - 8) * 10**9 + 1
+        self.add_starting_worker("unpriced", "executor", 1, 95, unpriced_stamp, 7)
+        self._sql("UPDATE runs SET peak_rss_mb=400 WHERE run_id='unpriced'")
+        unpriced = dict(record.read_state(config.RUNS / "unpriced"), repo=OTHER_REPO)
+        record.save_state(config.RUNS / "unpriced", unpriced)
+        reviewer = start("reviewer", 120, NOW - 5)
+        self.assertFalse(reviewer.first)
+        held.return_value = 150
+        self.assertEqual(history.sample_rss("peer"), 150)
+        later = capture_poll()
+        by_id = {h.state["run_id"]: h.launch_peak for h in later.starters}
+        self.assertEqual(by_id["peer"], launch_memory.LaunchPeak(
+            "peer", "acme", NOW - 30, reviewer.stamp[1], reviewer.observed_ns, "reviewer", 0, 150))
+        self.assertEqual(by_id["unpriced"], launch_memory.LaunchPeak(
+            "unpriced", "acme", unpriced["slot_started_at"], unpriced_stamp, 7, "executor", 1, 95))
+        with patch.object(launch_memory, "_current", None):
+            self.assertEqual(memory_forecast.project(
+                later.prices, later.state, later.peak,
+                [h for h in later.starters if h.state["run_id"] == "peer"], at=later.at)[1], (171.875, 1))
+
+        # 6) Older DB without launch_memory or bad optional evidence never loses ordinary run highs.
+        self.assertEqual(history.peaks_so_far(["peer"], "bad"), {"peer": 500})
+        self.assertEqual(history.peaks_so_far(["peer"], launch_memory.PeakQuery((("bad",),))), {"peer": 500})
+        self._sql("DROP TABLE launch_memory")
+        query = launch_memory.peak_query([(0, starter.state, starter.launched_ns)], starter.cutoff_ns)
+        self.assertEqual(history.peaks_so_far(["peer"], query), {"peer": 500})
+        self.assertEqual(query, {})
+
     def retry_caller(self):
         directory = config.RUNS / "caller"
         directory.mkdir()

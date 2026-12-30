@@ -27,7 +27,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from . import (alike_tests, behind, check_activity, config, cores, gitcall, handback, helper,
-               history, host, look, machines, orch, stuck)
+               history, host, launch_memory, look, machines, orch, stuck)
 from . import machine_setup, memory_comparison, suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission
@@ -106,7 +106,10 @@ def slot_lock(run_dir=None):
 # Isolated snapshot of one ordinary head-of-queue admission check, delivered best-effort to
 # `observe_admission` after `admission()` releases the slot lock so alternate memory prices
 # replay against the same readings and non-memory gates without rereads or side effects.
-StartingHolder = namedtuple("StartingHolder", "state launched_ns measured_mb remaining_mb inode cutoff_ns")
+StartingHolder = namedtuple(
+    "StartingHolder",
+    "state launched_ns measured_mb remaining_mb inode cutoff_ns launch_peak",
+    defaults=(...,))
 AdmissionDecision = namedtuple(
     "AdmissionDecision",
     "prices global_peak state run_id queue_since at admitted peak starting free_mb min_free_mb starters admits "
@@ -549,7 +552,12 @@ def _starting(state, peak, holders=None, forecasts=None, growing=None, observed=
     cutoff_ns = time.monotonic_ns() if observed is not None else None
     starters = [(index, other, at) for index, other in enumerate(holders)
                 if (at := _shows_nothing_yet(other))]
-    so_far = history.peaks_so_far([other.get("run_id") for _, other, _ in starters])
+    run_ids = [other.get("run_id") for _, other, _ in starters]
+    launch_peaks = (launch_memory.peak_query(
+        [(index, other, getattr(at, "ns", None)) for index, other, at in starters], cutoff_ns)
+        if observed is not None else None)
+    so_far = (history.peaks_so_far(run_ids, launch_peaks)
+              if launch_peaks is not None else history.peaks_so_far(run_ids))
     growth = []
     for index, other, at in starters:
         measured = so_far.get(other.get("run_id"))
@@ -557,8 +565,10 @@ def _starting(state, peak, holders=None, forecasts=None, growing=None, observed=
         if mb > 0:
             growth.append((mb, at))
         if observed is not None and (copied := _copy_for_observe(other)) is not _FAILED:
-            observed.append((index, StartingHolder(copied, getattr(at, "ns", None), measured, max(0, mb),
-                                                   getattr(at, "inode", None), cutoff_ns)))
+            observed.append((index, StartingHolder(
+                copied, getattr(at, "ns", None), measured, max(0, mb),
+                getattr(at, "inode", None), cutoff_ns,
+                launch_peaks.get(index) if launch_peaks is not None else None)))
         else:
             observed = None
     if growing is not None:

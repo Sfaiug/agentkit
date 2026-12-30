@@ -44,12 +44,18 @@ def _launches(prices, starters, at):
             repo = history._checkout_path(holder.get("repo"))
             if not repo or stamp is None:
                 continue
-            if measured is not None and (not record.finite_number(measured) or measured < 0):
+            inode = evidence[0] if evidence else None
+            cutoff_ns = evidence[1] if len(evidence) > 1 else None
+            snapshot = evidence[2] if len(evidence) > 2 else ...
+            if snapshot is ... and measured is not None and (not record.finite_number(measured) or measured < 0):
                 continue
             with suppress(sqlite3.Error, UnicodeError, OverflowError):
-                launch = launch_memory.current(db, holder, stamp, prices.since, until, *evidence)
+                launch = launch_memory.current(db, holder, stamp, prices.since, until, inode, cutoff_ns)
                 if launch:
-                    yield i, repo, measured, *launch
+                    first, key = launch
+                    credit = (measured if snapshot is ...
+                              else launch_memory.matched_peak(snapshot, holder, first, key))
+                    yield i, repo, credit, first, key
 
 
 def distinct_starters(starters):
@@ -87,7 +93,8 @@ def project(prices, state, peak, starters, *, at=None):
     for i, repo, measured, first, key in launches:
         start, growth = predictions.get(repo, (None, None))
         if first and start is not None:
-            # Only credit the gate's reading. The stored launch peak may already be newer.
+            # Only credit this launch's peak from the gate's read; later samples or an earlier
+            # process's lifetime high cannot reduce its reservation.
             remaining[i] = max(0, start - (measured or 0))
             details[i] = dict(key, startup_mb=start)
         elif not first and growth is not None:

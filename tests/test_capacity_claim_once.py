@@ -295,7 +295,7 @@ class ClaimOnce(Sandbox):
             os.utime(new_stamp, (now - 179.99, now - 179.99))
             clock = [now]
             with patch.object(gate.time, "time", lambda: clock[0]), \
-                    patch.object(history, "peaks_so_far", side_effect=lambda _: (clock.__setitem__(0, clock[0] + 0.02), {"new": 256})[1]):
+                    patch.object(history, "peaks_so_far", side_effect=lambda *_a, **_kw: (clock.__setitem__(0, clock[0] + 0.02), {"new": 256})[1]):
                 rows = [(10 if h["run_id"] == "new" else 48, [i]) for i, h in enumerate(gate._slot_census(self.me)[0])]
                 self.assertTrue(poll(dict(self.me), dict(LARGE, load=1, task_room=(20, 2, rows))))
             self.assertTrue(seen[-1].admits(seen[-1].peak, seen[-1].starting))
