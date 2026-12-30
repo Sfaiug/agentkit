@@ -1397,7 +1397,8 @@ def _unproven(turn, owed, repo, tip, log):
     rows, trees = list(zip(words[1::3], words[2::3])), _answering(turn, "trees")
     for index, (commit, tree) in enumerate(rows):
         kept = trees.get(tree, {})
-        if kept.get("tested") == tree and gitcall.declared_suite(repo, ref=commit) in kept.get("checks", ()):
+        if (kept.get("tested") == tree and (suite := gitcall.declared_at(repo, commit, "tests"))
+                and suite in kept.get("checks", ())):
             held = {older for older, _ in rows[index:]}
             behind.prove(turn, proven := [merge["run"] for merge in owed if merge["commit"] in held])
             log(f"{commit[:12]} passed the whole suite and proves the {len(proven)} merges it holds")
