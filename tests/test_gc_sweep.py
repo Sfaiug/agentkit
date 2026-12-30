@@ -4,7 +4,7 @@ Offline. Checkouts are tiny git repos under the test's own HOME, and nothing her
 the real ~/.agentkit. Pids are either dead or this process; nothing signals anything.
 """
 
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 import errno
 import fcntl
 import gzip
@@ -517,17 +517,17 @@ class GcSweep(Sandbox):
         stale, stale_wt, stale_branch = self.receipt("stale", self.repo)
         shutil.rmtree(stale_wt)
         self.assertIn(str(stale_wt), self.listed(self.repo))
-        with self.closed_sibling("unregistered"):
+        with nullcontext() if os.geteuid() == 0 else self.closed_sibling("unregistered"):
             out = self.gc()
         self.assertFalse(wt.exists())
         self.assertIn(f"gc: remove merged-worktree {wt}", out)
         self.assertIn("removed 1 merged worktree and 0 smoke sandboxes", out)
-        self.assertIn(str(stale_wt), self.listed(self.repo))
-        self.assertTrue(self.branch_exists(self.repo, stale_branch))
         self.assertFalse(self.branch_exists(self.repo, branch))
         self.assertTrue((directory / "result.md").is_file())
         self.assertEqual((self.repo / "tracked").read_text(), "base\n")
         self.assertIn("no eligible artifacts", self.gc())
+        self.assertIn(str(stale_wt), self.listed(self.repo))
+        self.assertTrue(self.branch_exists(self.repo, stale_branch))
         self.assertTrue(worktrees.stop_checkout(run_record.read_state(stale), self.fail))
         self.assertNotIn(str(stale_wt), self.listed(self.repo))
         self.assertFalse(self.branch_exists(self.repo, stale_branch))
