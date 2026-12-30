@@ -3,12 +3,13 @@
 Offline: temporary HOME and repositories, fake seats, and an injected timeout.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import base64
 import json
 import os
 from pathlib import Path
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -555,6 +556,163 @@ class HealthAfterMerge(unittest.TestCase):
                 self.tick(NOW + elapsed)
         self.assertTrue(self.launch.called)
         self.assertEqual(self.launch.call_args.kwargs["repair"]["revert"], sha)
+
+    def test_expired_pass_restores_missing_live_at_once_from_its_own_proof(self):
+        directory = self.merged(self.declare("exit 0"))
+        write = history.update_run
+
+        def lose(*args, **kwargs):
+            if "live_at" not in kwargs:
+                return write(*args, **kwargs)
+
+        with patch.object(history, "time", watch.time), \
+                patch.object(history, "update_run", side_effect=lose):
+            self.tick()
+        state = record.read_state(directory)
+        self.assertEqual(state["live_at"], NOW)
+        self.assertTrue(state.get("live_notified"))
+        self.assertIsNone(history.get(directory.name)["live_at"])
+        self.probes.reset_mock()
+        self.api.reset_mock()
+        expired = NOW + watch.AFTER_MERGE_WINDOW + 10
+
+        self.tick(expired - 9, dry_run=True)
+        self.assertIsNone(history.get(directory.name)["live_at"])
+
+        connect = history._connect
+
+        def offline(*args, **kwargs):
+            if kwargs.get("readonly"):
+                raise OSError("history offline")
+            return connect(*args, **kwargs)
+
+        with patch.object(history, "_connect", side_effect=offline), \
+                patch.object(history, "_write", wraps=history._write) as writes:
+            self.tick(expired)
+            self.assertEqual(writes.call_count, 0)
+        self.assertIsNone(history.get(directory.name)["live_at"])
+
+        with patch.object(history, "_write", wraps=history._write) as writes, \
+                patch.object(history, "_connect", wraps=history._connect) as opens:
+            self.tick(expired)
+            self.assertEqual(writes.call_count, 1)
+            self.assertEqual(sum(bool(call.kwargs.get("readonly")) for call in opens.call_args_list), 1)
+        self.assertEqual(history.get(directory.name)["live_at"], NOW)
+
+        with patch.object(history, "_write", wraps=history._write) as writes, \
+                patch.object(history, "_connect", wraps=history._connect) as opens:
+            self.tick(expired + 10)
+            self.assertEqual((writes.call_count, opens.call_count), (0, 1))
+
+        history.update_run(directory.name, live_at=NOW + 1)
+        with patch.object(history, "_write", wraps=history._write) as writes:
+            self.tick(expired + 20)
+            self.assertEqual(writes.call_count, 0)
+        self.assertEqual(history.get(directory.name)["live_at"], NOW + 1)
+        self.assertEqual((self.probes.call_count, self.api.call_count, self.lines), (0, 0, []))
+        self.assertEqual(record.read_state(directory), state)
+
+        # Exact uppercase Git ID restores too when receipt, history row and check agree,
+        # and a stopped unmerged rival leaves the in-window settled shortcut free of writes.
+        upper = self.declare("true").upper()
+        second = self.merged(upper, "run-upper")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+        rival = config.RUNS / "rival"
+        rival.mkdir()
+        record.save_state(rival, {"run_id": second.name, "state": "stopped"})
+        with patch.object(history, "_write", wraps=history._write) as writes, \
+                patch.object(handback, "delivery_lock", wraps=handback.delivery_lock) as locks:
+            self.tick(NOW + 60)
+            self.tick(NOW + 120)
+            self.assertEqual((writes.call_count, locks.call_count), (0, 0))
+        shutil.rmtree(rival)
+        history.update_run(second.name, live_at=None)
+        self.tick(expired)
+        self.assertEqual(history.get(second.name)["live_at"], NOW)
+
+    def test_expired_pass_restore_refuses_mismatched_unproven_ambiguous_or_changed_rows(self):
+        good = self.declare("exit 0")
+        directory = self.merged(good)
+        write = history.update_run
+
+        def lose(*args, **kwargs):
+            if "live_at" not in kwargs:
+                return write(*args, **kwargs)
+
+        with patch.object(history, "time", watch.time), \
+                patch.object(history, "update_run", side_effect=lose):
+            self.tick()
+        state = record.read_state(directory)
+        expired = NOW + watch.AFTER_MERGE_WINDOW + 10
+        self.probes.reset_mock()
+        self.api.reset_mock()
+
+        swaps = [
+            ("merge_sha", "3" * 40), ("merge_sha", "0" * 40), ("merge_sha", good.upper()),
+            ("run_id", "other-task"), ("finished_at", state["finished_at"] - 1),
+            ("repo", "/elsewhere/else"), ("state", "fail"), ("merged", 1),
+            ("started_at", NOW + 60), ("started_at", None), ("started_at", True),
+            ("live_at", state["finished_at"] - 1), ("live_at", expired + 20), ("live_at", True),
+        ]
+        for key, bad in swaps:
+            record.save_state(directory, {**state, key: bad})
+            with patch.object(history, "_write", wraps=history._write) as writes:
+                self.tick(expired)
+                self.assertEqual(writes.call_count, 0, (key, bad))
+            self.assertIsNone(history.get(directory.name)["live_at"], (key, bad))
+        record.save_state(directory, state)
+
+        # Another directory claiming this run_id makes identity ambiguous.
+        rival = config.RUNS / "rival"
+        rival.mkdir()
+        record.save_state(rival, {"run_id": directory.name, "state": "stopped"})
+        with patch.object(history, "_write", wraps=history._write) as writes:
+            self.tick(expired)
+            self.assertEqual(writes.call_count, 0)
+        self.assertIsNone(history.get(directory.name)["live_at"])
+        shutil.rmtree(rival)
+
+        # Broken health-check proof (including a probe finishing after saved live_at) leaves history alone.
+        for field, broken in (
+            ("run_id", "other-task"), ("tree", "e" * 40), ("kind", "chosen"),
+            ("exit", 1), ("started_at", state["finished_at"] - 1), ("finished_at", NOW + 1),
+        ):
+            with closing(history._connect()) as db, db:
+                row, prior = db.execute(
+                    f"SELECT rowid, {field} FROM checks WHERE run_id=? AND kind='health'",
+                    (directory.name,)).fetchone()
+                db.execute(f"UPDATE checks SET {field}=? WHERE rowid=?", (broken, row))
+            with patch.object(history, "_write", wraps=history._write) as writes:
+                self.tick(expired)
+                self.assertEqual(writes.call_count, 0, (field, broken))
+            self.assertIsNone(history.get(directory.name)["live_at"], (field, broken))
+            with closing(history._connect()) as db, db:
+                db.execute(f"UPDATE checks SET {field}=? WHERE rowid=?", (prior, row))
+
+        # A row changed between the read and conditional UPDATE cannot inherit the proof.
+        real_write = history._write
+        for mutation, expected in (
+            (("UPDATE runs SET live_at=? WHERE run_id=?", (NOW + 5, directory.name)), NOW + 5),
+            (("UPDATE runs SET final_state='running' WHERE run_id=?", (directory.name,)), None),
+            (("UPDATE runs SET started_at=? WHERE run_id=?", (state["finished_at"] + 1, directory.name)), None),
+        ):
+            def race(fn, log=None, check=None, sql=mutation):
+                with closing(history._connect()) as db, db:
+                    db.execute(*sql)
+                return real_write(fn, log, check)
+
+            with patch.object(history, "_write", side_effect=race):
+                self.tick(expired)
+            self.assertEqual(history.get(directory.name)["live_at"], expected, mutation)
+            with closing(history._connect()) as db, db:
+                db.execute("UPDATE runs SET live_at=NULL, final_state='pass', started_at=? WHERE run_id=?",
+                           (NOW - 660, directory.name))
+
+        self.tick(expired)
+        self.assertEqual(history.get(directory.name)["live_at"], NOW)
+        self.assertEqual((self.probes.call_count, self.api.call_count, self.lines), (0, 0, []))
+        self.assertEqual(record.read_state(directory), state)
 
     def test_a_live_change_is_recorded_on_the_run_and_the_seat_is_never_told(self):
         """Whatever the seat's last notice: a change being live is nothing of its to decide."""
