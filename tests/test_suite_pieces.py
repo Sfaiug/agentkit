@@ -4,7 +4,7 @@ Offline: temporary HOME, injected host/cgroup readings and short fixture command
 """
 
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 import errno
 import fcntl
 from io import BytesIO
@@ -23,7 +23,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
-from agentkit import config, gate, gitcall, helper, host, land, orch, prompts, roundloop, worker
+from agentkit import config, gate, gitcall, helper, history, host, land, landing_history, orch, prompts, roundloop, worker
 from agentkit import record
 from agentkit.run import RUN_CPU_WEIGHT
 from test_red_target import make_loop, make_repos
@@ -1108,6 +1108,59 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual((gitcall.git_out(mirror, "cat-file", "-e", tip)[0],
                           gitcall.git_out(mirror, "cat-file", "-e", head)[0] != 0,
                           gitcall.git(wt, "rev-parse", "HEAD")), (0, True, head))
+
+    def test_real_split_tip_check_records_early_failures_while_sibling_runs(self):
+        test_name = "tests/test_calc.py::test_sum"
+        started, marker = self.root / "sibling-started", self.root / "early-ran"
+        runner = self.root / "suite.py"
+        runner.write_text(
+            "import os, pathlib, sys, time\n"
+            f"test_name = {test_name!r}\n"
+            f"started, marker = pathlib.Path({str(started)!r}), pathlib.Path({str(marker)!r})\n"
+            "def wait(path):\n"
+            "    deadline = time.monotonic() + 10\n"
+            "    while not path.exists() and time.monotonic() < deadline:\n"
+            "        time.sleep(0.02)\n"
+            "    return path.exists()\n"
+            "only = os.environ.get('AK_ONLY')\n"
+            "if only:\n"
+            "    names = pathlib.Path(only).read_text().splitlines()\n"
+            "    pathlib.Path(os.environ['AK_RAN']).write_text(''.join(n + '\\n' for n in names))\n"
+            "    pathlib.Path(os.environ['AK_FAILED']).write_text(test_name + '\\n')\n"
+            "    marker.write_text('early')\n"
+            "    sys.exit(1)\n"
+            "shard = os.environ['AK_SHARD']\n"
+            "if shard == '1/4':\n"
+            "    wait(started)\n"
+            "    pathlib.Path(os.environ['AK_FAILED']).write_text(test_name + '\\n')\n"
+            "    sys.exit(1)\n"
+            "if shard == '2/4':\n"
+            "    started.write_text('2/4')\n"
+            "    sys.exit(0 if wait(marker) else 2)\n"
+        )
+        history.start_run("fixture", repo=self.root)
+        cmd = f"{sys.executable} {runner} # AK_SHARD"
+        with patch.dict(os.environ, {"AK_MAX_RUNS": ""}):
+            ok, text = self.check([cmd], heavy=True,
+                                  checked=(self.run_dir, None, "tip", "1" * 40))
+        self.assertFalse(ok, text)
+        self.assertTrue(started.exists() and marker.exists())
+        with closing(history._connect(readonly=True)) as db:
+            rows = db.execute(
+                "SELECT command, exit, narrow, cpu_seconds, finished_at, early_failures "
+                "FROM checks WHERE run_id='fixture' ORDER BY rowid").fetchall()
+            reds = db.execute(
+                "SELECT test, flaky FROM test_reds WHERE run_id='fixture'").fetchall()
+        self.assertEqual(reds, [(test_name, 0)])
+        whole = [r for r in rows if not r[2]]
+        narrow = [r for r in rows if r[2]]
+        self.assertEqual(sorted(r[0].split()[0] for r in whole),
+                         [f"AK_SHARD={k}/4" for k in range(1, 5)])
+        self.assertEqual(len(narrow), 2)
+        want = json.dumps(landing_history._digests([test_name]), separators=(",", ":"))
+        self.assertEqual([(r[1], r[5]) for r in narrow], [(1, want), (1, None)])
+        self.assertTrue(all(r[5] is None for r in whole))
+        self.assertTrue(all(r[3] is not None and r[4] is not None for r in rows))
 
 
 if __name__ == "__main__":

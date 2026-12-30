@@ -12,7 +12,7 @@ from unittest.mock import patch
 import zlib
 
 from fixtures.sandbox import Sandbox
-from agentkit import box, config, history, record, worker
+from agentkit import box, config, gate, history, landing_history, record, worker
 
 CHILD = (
     "import hashlib, json, os, resource, sys\n"
@@ -101,7 +101,7 @@ class DeliveryBoxCpu(Sandbox):
             db.execute(history.SCHEMA)
             db.execute(history.CHECKS_SCHEMA)
             for name, kind in history.CHECK_MIGRATIONS:
-                if name not in ("box_cpu_seconds", "selected_times"):
+                if name not in ("box_cpu_seconds", "selected_times", "early_failures"):
                     db.execute(f"ALTER TABLE checks ADD COLUMN {name} {kind}")
             db.execute("INSERT INTO runs (run_id, repo, final_state) VALUES ('fix-api', 'acme', 'pass')")
             db.execute(
@@ -112,6 +112,7 @@ class DeliveryBoxCpu(Sandbox):
             before_cols = {row[1] for row in db.execute("PRAGMA table_info(checks)")}
             self.assertNotIn("box_cpu_seconds", before_cols)
             self.assertNotIn("selected_times", before_cols)
+            self.assertNotIn("early_failures", before_cols)
 
         self.assertTrue(history.check_passed("fix-api", "done-when", HEAD))
         with closing(sqlite3.connect(history.path())) as db:
@@ -128,8 +129,59 @@ class DeliveryBoxCpu(Sandbox):
         self.assertEqual((rows[1]["cpu_seconds"], rows[1]["peak_mb"], rows[1]["box_cpu_seconds"]),
                          (0.02, 10.0, 0.11))
         self.assertIsNone(rows[0]["selected_times"])
+        self.assertIsNone(rows[0]["early_failures"])
+        self.assertIsNone(rows[1]["early_failures"])
         self.assertEqual(zlib.decompress(rows[1]["selected_times"]),
                          '{"./café::β":0,"café::α":1.234567}'.encode())
+
+    def test_early_failures_bounds_guards_and_errors(self):
+        with history.check((self.run_dir, None, "tip", HEAD), "suite", 10, narrow=True) as ended:
+            ended.update(exit=2, early_failures=["b", "a", "b"])
+        self.assertEqual(self.read_checks()[-1]["early_failures"],
+                         json.dumps(landing_history._digests(["a", "b"]), separators=(",", ":")))
+
+        max_fit = (landing_history._PAYLOAD_BYTES - 1) // 67
+        wide = "é" * (landing_history._TEST_BYTES // 2)
+        for names, kept in (
+                ([f"t{i}" for i in range(max_fit)], True),
+                ([f"t{i}" for i in range(max_fit + 1)], False),
+                (["a"] * landing_history._ALERT_ITEMS, True),
+                (["a"] * (landing_history._ALERT_ITEMS + 1), False),
+                ([wide], True), ([wide + "a"], False)):
+            with history.check((self.run_dir, None, "tip", HEAD), "suite", 10, narrow=True) as ended:
+                ended.update(exit=1, early_failures=names)
+            self.assertEqual(self.read_checks()[-1]["early_failures"] is not None, kept, len(names))
+
+        for kind, code, options in (
+                ("landing", 1, {"narrow": True}), ("chosen", 1, {"narrow": True}),
+                ("tip", 1, {}), ("tip", 1, {"narrow": True, "changes": True}),
+                ("tip", 0, {"narrow": True}), ("tip", None, {"narrow": True}),
+                ("tip", True, {"narrow": True}), ("tip", gate.SUITE_BUSY, {"narrow": True}),
+                ("tip", worker.TIMEOUT, {"narrow": True}), ("tip", 143, {"narrow": True})):
+            with history.check((self.run_dir, None, kind, HEAD), "suite", 10, **options) as ended:
+                ended.update(exit=code, early_failures=["a"])
+            self.assertIsNone(self.read_checks()[-1]["early_failures"])
+
+        for invalid in (None, [], (), "a", {"a"}, [""], [" "], ["a\0b"], ["\ud800"], [1]):
+            with history.check((self.run_dir, None, "tip", HEAD), "suite", 10, narrow=True) as ended:
+                ended.update(exit=1, early_failures=invalid)
+            self.assertIsNone(self.read_checks()[-1]["early_failures"])
+
+        for failure in (RuntimeError, record.StopRequested, KeyboardInterrupt):
+            expected = nullcontext() if failure is RuntimeError else self.assertRaises(failure)
+            with patch.object(landing_history, "_digests", side_effect=failure), expected:
+                with history.check((self.run_dir, None, "tip", HEAD), "suite", 10, "host",
+                                   narrow=True) as ended:
+                    ended.update(exit=1, cpu_seconds=2, early_failures=["a"])
+            row = self.read_checks()[-1]
+            self.assertEqual((row["exit"], row["cpu_seconds"], row["early_failures"]), (1, 2, None))
+            self.assertIsNotNone(row["finished_at"])
+            self.assertIsNotNone(ended["check"])
+
+        with history.check((config.RUNS / "missing", None, "tip", HEAD), "suite", 10,
+                           narrow=True) as ended:
+            ended.update(exit=1, early_failures=["a"])
+        self.assertIsNone(ended.get("check"))
 
     def test_selected_times_must_fit_whole_before_compression(self):
         from agentkit import verification_selection

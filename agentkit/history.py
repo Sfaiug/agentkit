@@ -142,6 +142,8 @@ PHASE_MIGRATIONS = (("wait_kind", "TEXT"),)
 # prepare_seconds, separate from both the queue wait and execution. Pieces share a repository_id
 # across worktrees and a split_id only within one invocation. A helper's CPU seconds and peak MiB
 # cover the piece's whole cgroup, checkout included, and arrive only when its tree is removed.
+# `early_failures` keeps a speculative named tip repeat's unique sorted test digests as JSON, or
+# NULL for any other check or unclear outcome.
 CHECKS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS checks (
     run_id TEXT,
@@ -160,7 +162,8 @@ CREATE TABLE IF NOT EXISTS checks (
 CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"), ("narrow", "INTEGER"),
                     ("prepare_seconds", "REAL"), ("repository_id", "TEXT"), ("split_id", "TEXT"),
                     ("box_cpu_seconds", "REAL"), ("helper_cpu_seconds", "REAL"),
-                    ("helper_peak_mb", "INTEGER"), ("selected_times", "BLOB"))
+                    ("helper_peak_mb", "INTEGER"), ("selected_times", "BLOB"),
+                    ("early_failures", "TEXT"))
 _SHARD_TIMES = "command GLOB 'AK_SHARD=*' AND finished_at>=started_at"
 
 # One row per test a suite named as confirmed red or flaky, once its retries end.
@@ -909,6 +912,22 @@ def _selected_times(times):
         return None
 
 
+def _early_failures(code, names):
+    """Keep a speculative tip repeat's unique sorted test digests, or None on any invalid input."""
+    try:
+        if type(names) not in (list, tuple) or not names:
+            return None
+        from . import gate, landing_history
+        if not gate.ran_to_end(code) or len(names) > landing_history._ALERT_ITEMS:
+            return None
+        payload = json.dumps(landing_history._digests(names), separators=(",", ":"))
+        return payload if len(payload) <= landing_history._PAYLOAD_BYTES else None
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except Exception:
+        return None
+
+
 @contextlib.contextmanager
 def check(checked, command, requested_at, place=None, narrow=False, changes=False):
     """The row of one check (`CHECKS_SCHEMA`), written as it starts, so a check that never
@@ -934,13 +953,16 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
         values = (*identity, requested_at, started, int(bool(narrow)), split_id)
         if not changes:
             row = _write(lambda connection: _started(connection, values))
-    selected_times = None
+    selected_times = early_failures = None
     try:
         yield ended
         # A change-only check has no row yet. Distinct chosen groups can each look like a rerun.
         if (row and "selected" in ended and not narrow and identity[2] == "chosen"
                 and type(ended.get("exit")) is int and ended["exit"] == 0):
             selected_times = _selected_times(ended["selected"])
+        if (row and "early_failures" in ended and narrow and identity[2] == "tip"
+                and type(code := ended.get("exit")) is int and code != 0):
+            early_failures = _early_failures(code, ended["early_failures"])
     finally:
         if checked is not None and changes:
             row = _write(lambda connection: _changed(connection, values, ended.get("exit")))
@@ -950,10 +972,10 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
                 saved = connection.execute(
                     "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
                     "repository_id=?, split_id=?, box_cpu_seconds=?, selected_times=?, "
-                    "finished_at=? WHERE rowid=?",
+                    "early_failures=?, finished_at=? WHERE rowid=?",
                     (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
                                       "repository_id", "split_id", "box_cpu_seconds")),
-                     selected_times, finished, row))
+                     selected_times, early_failures, finished, row))
                 if saved.rowcount:
                     return row, started, finished, *identity
             ended["check"] = _write(finish)
