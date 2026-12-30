@@ -153,6 +153,25 @@ class NextLightweightWaiter(unittest.TestCase):
                 self.assertEqual(history.get(run_id)["slot_wait_seconds"], sum(sleeps))
                 self.assertEqual(calls, [(LAUNCH[0], list(LAUNCH), f"{start} {start + sum(sleeps)}")])
 
+    def test_earlier_promotion_in_a_short_moving_line(self):
+        # The second run's first ordinary look would be six seconds away.
+        for left, last, promote, sleeps in (
+                (5, 1, True, [3]), (5, 1, False, [3, 2]), (20, 1, True, [4]),
+                (5, 30, True, [5]), (5, None, True, [5]), (5, "1", True, [5])):
+            with self.subTest(left=left, last=repr(last), promote=promote):
+                start = BASE + 45 - left
+                run_id, line = self.pair(f"{left}-{type(last).__name__}-{last}-{promote}", start)
+                self.write_queue(start, line, last_in=start, took=[last])
+                heads = []
+                clock = FakeClock(start, lambda c, s: (
+                    c.advance(s), self.write_queue(c.wall, line[1:] if promote else line)))
+                execs = self.run_waiter(run_id, 30, clock, began=start, since=start, version="old",
+                                        head_fn=lambda _: heads.append(clock.mono) or "new")
+                self.assertEqual(clock.sleeps, sleeps)
+                self.assertEqual(heads, [] if promote else [start + left])
+                self.assertEqual(history.get(run_id)["slot_wait_seconds"], sum(sleeps))
+                self.assertEqual(execs[0][2], f"{start} {start + sum(sleeps)}")
+
     def test_several_promotions_in_one_poll(self):
         line = [f"20990101-000{n}-acme-fast" for n in range(6)]
         run_id, offset = line[2], 30.0 * 2 / len(line)  # third in line: 2 runs ahead

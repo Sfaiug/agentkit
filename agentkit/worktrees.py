@@ -884,10 +884,13 @@ def _take_checkout(state, wt, log, keep_branch, missing_only, *,
             if only_if is not None and not only_if(state, own_locks):
                 return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
             shutil.rmtree(wt, ignore_errors=True)
-    try:
-        run.git(repo, "worktree", "prune", check=False, env=env)
-    except run.Stopped as exc:
-        log(f"WARN could not prune worktrees in {repo}: {exc}")
+    if missing_only or code != 0:
+        # `git worktree remove` already deleted this registration; a repo-wide prune would drop
+        # an inaccessible sibling's admin dir and index.
+        try:
+            run.git(repo, "worktree", "prune", check=False, env=env)
+        except run.Stopped as exc:
+            log(f"WARN could not prune worktrees in {repo}: {exc}")
     if missing_only:
         if not tree_missing(wt):
             return None

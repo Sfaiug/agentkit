@@ -1378,25 +1378,26 @@ class GcSweep(Sandbox):
         self._declare_cleanup()
         self_proc = [Path("/proc") / str(os.getpid())]
         then = time.time() - 35 * DAY
-        git, stat_fn, lstat_fn = run.git, os.stat, os.lstat
+        git_out, stat_fn, lstat_fn = run.git_out, os.stat, os.lstat
         for mode in ("reader", "estale"):
             for collect in (gc.gc, gc.sweep):
                 with self.subTest(mode=mode, collect=collect.__name__):
                     directory, wt, branch = self.receipt(
                         f"{mode}-{collect.__name__}", self.repo, started_at=then, finished_at=then)
-                    pruned, errors, readers = [], [], []
+                    removed, errors, readers = [], [], []
                     with ExitStack() as held:
-                        def after_prune(repo, *args, **kw):
-                            result = git(repo, *args, **kw)
-                            if args[:2] == ("worktree", "prune") and not wt.exists() and not pruned:
-                                pruned.append(wt)
+                        def after_remove(repo, *args, **kw):
+                            result = git_out(repo, *args, **kw)
+                            if (args[:2] == ("worktree", "remove") and args[-1] == str(wt)
+                                    and result[0] == 0 and not wt.exists() and not removed):
+                                removed.append(wt)
                                 if mode == "reader":
                                     readers.append(held.enter_context((directory / "result.md").open()))
                             return result
 
                         def fail_once(fn):
                             def lookup(path, *args, **kw):
-                                if pruned and path in (wt, str(wt)) and not errors:
+                                if removed and path in (wt, str(wt)) and not errors:
                                     errors.append(path)
                                     raise OSError(errno.ESTALE, "Stale file handle", str(wt))
                                 return fn(path, *args, **kw)
@@ -1405,11 +1406,12 @@ class GcSweep(Sandbox):
                         if mode == "estale":
                             held.enter_context(patch.object(os, "stat", fail_once(stat_fn)))
                             held.enter_context(patch.object(os, "lstat", fail_once(lstat_fn)))
-                        with (patch.object(run, "git", after_prune),
+                        with (patch.object(run, "git_out", after_remove),
                               patch.object(retention, "process_dirs", return_value=self_proc),
                               patch.object(worktrees.worker, "kill_marked")):
                             collect(lambda _: None)
-                    self.assertEqual(len(pruned), 1)
+                    self.assertEqual(len(removed), 1)
+                    self.assertEqual(len(errors), 1 if mode == "estale" else 0)
                     self.assertEqual(len(readers), 1 if mode == "reader" else 0)
                     self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
                     if collect is gc.gc:
@@ -1419,6 +1421,35 @@ class GcSweep(Sandbox):
                         self.git(self.repo, "switch", "main")
                         gc.gc(lambda _: None)
                         self.assertTrue(self.branch_exists(self.repo, branch))
+
+    def test_successful_merged_removal_keeps_closed_siblings_staged_work(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads a chmod 000 directory")
+        self_proc = [Path("/proc") / str(os.getpid())]
+        for collect in (gc.sweep, gc.gc):
+            with self.subTest(collect=collect.__name__):
+                name = f"alpha-{collect.__name__}"
+                alpha = self.seat(self.repo, name)
+                self.addCleanup(lambda p=alpha: p.exists() and p.chmod(0o755))
+                original = (alpha / "tracked").read_text()
+                (alpha / "tracked").write_text("only staged\n")
+                self.git(alpha, "add", "tracked")
+                (alpha / "tracked").write_text(original)
+                self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
+                alpha.chmod(0)
+                _, beta, branch = self.receipt(f"beta-{collect.__name__}", self.repo)
+                with (patch.object(retention, "process_dirs", return_value=self_proc),
+                      patch.object(run, "git", wraps=run.git) as git_call):
+                    collect(lambda _: None)
+                self.assertFalse(any(call.args[1:3] == ("worktree", "prune")
+                                     for call in git_call.call_args_list))
+                self.assertFalse(beta.exists())
+                self.assertFalse(self.branch_exists(self.repo, branch))
+                self.assertNotIn(str(beta), self.listed(self.repo))
+                alpha.chmod(0o755)
+                self.assertTrue((self.repo / ".git" / "worktrees" / name / "index").is_file())
+                self.assertTrue((alpha / ".git").is_file())
+                self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
 
     def test_lstat_error_at_pre_removal_gate_refuses_before_git(self):
         self._declare_cleanup()
@@ -1552,6 +1583,9 @@ class GcSweep(Sandbox):
         for tree in (wt, work, orphan):
             self.assertIn(str(tree), gc.leftovers())
 
+    def rmdir_path(self, path, *, dir_fd=None):
+        return Path(path) if dir_fd is None else Path(os.readlink(f"/proc/self/fd/{dir_fd}")) / path
+
     def test_partial_orphan_removal_reports_once_and_keeps_new_saves(self):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
@@ -1573,17 +1607,17 @@ class GcSweep(Sandbox):
                     self.addCleanup(wt.chmod, 0o755)
                 self.locked_tree(cut)
                 self.aged(cut, 2 * DAY)
-                remove = retention.remove
+                remove = gc._remove_observed
                 saves = {saved: saved / "src" / "note", cut: cut / "tracked"}
 
-                def save_after_removal(path, **kw):
-                    remove(path, **kw)
+                def save_after_removal(path, observed, **kw):
+                    remove(path, observed, **kw)
                     if note := saves.pop(path, None):
                         self.assertFalse(note.exists())
                         note.write_text("rescued draft")
 
                 logs = []
-                with patch.object(retention, "remove", save_after_removal):
+                with patch.object(gc, "_remove_observed", save_after_removal):
                     self.assertEqual(gc.gc(logs.append, automatic=automatic), [])
                 self.assertFalse((idle / "src" / "note").exists())
                 self.assertFalse((cut / ".git").exists())
@@ -1621,13 +1655,13 @@ class GcSweep(Sandbox):
                 (plain / "note").write_text("abandoned")
                 self.aged(plain, 2 * DAY)
 
-                draft, remove = resave / "tracked", retention.remove
+                draft, remove = resave / "tracked", gc._remove_observed
                 calls, opened, logs = [], {}, []
                 with worktrees.removal_pass() as refused:
                     with ExitStack() as open_files:
-                        def during_remove(path, **kw):
+                        def during_remove(path, observed, **kw):
                             calls.append(path)
-                            remove(path, **kw)
+                            remove(path, observed, **kw)
                             if path == resave and resave.exists() and resave not in opened:
                                 stream = open_files.enter_context(draft.open("w"))
                                 stream.write("new draft")
@@ -1636,7 +1670,7 @@ class GcSweep(Sandbox):
                             elif path == locked and locked.exists() and locked not in opened:
                                 opened[locked] = open_files.enter_context((locked / "tracked").open())
 
-                        with (patch.object(retention, "remove", during_remove),
+                        with (patch.object(gc, "_remove_observed", during_remove),
                               patch.object(gc, "gc_due", return_value=True)):
                             removed = gc.gc(logs.append, automatic=automatic)
                         self.assertEqual(removed, [] if automatic else [str(plain)])
@@ -1652,14 +1686,14 @@ class GcSweep(Sandbox):
                         self.assertTrue(os.path.samefile(draft, opened[resave].fileno()))
                     # Refusal holds through this pass even after the handles close.
                     (config.STATE / "gc.json").unlink(missing_ok=True)
-                    with patch.object(retention, "remove", during_remove):
+                    with patch.object(gc, "_remove_observed", during_remove):
                         self.assertEqual(gc.gc(logs.append, automatic=automatic), [])
                     self.assertEqual((calls.count(resave), calls.count(locked)), (1, 1))
                 # Later manual sweep keeps the saved draft, removes any leftover plain dir,
                 # and retries the now-idle locked checkout that still had .git.
                 later_logs = []
                 with (patch.object(time, "time", return_value=time.time() + 3 * DAY),
-                      patch.object(retention, "remove", wraps=remove) as later_remove):
+                      patch.object(gc, "_remove_observed", wraps=remove) as later_remove):
                     later = gc.gc(later_logs.append)
                 self.assertEqual(draft.read_text(), "new draft")
                 self.assertFalse(plain.exists())
@@ -1708,9 +1742,10 @@ class GcSweep(Sandbox):
                 with worktrees.removal_pass() as refused:
                     with ExitStack() as open_files:
                         def on_rmdir(path, *args, **kw):
-                            if Path(path) == wt / "build" and (wt / "build").exists() and not saved:
+                            target = self.rmdir_path(path, **kw)
+                            if target == wt / "build" and target.exists() and not saved:
                                 (wt / "build" / "out").write_text("late")
-                            if path == wt and not saved:
+                            if target == wt and not saved:
                                 self.assertFalse((wt / ".git").exists())
                                 stream = open_files.enter_context(draft.open("w"))
                                 stream.write("saved draft")
@@ -1751,12 +1786,12 @@ class GcSweep(Sandbox):
                 draft, started, saved = wt / "tracked", [], []
                 with worktrees.removal_pass() as refused:
                     with ExitStack() as open_files:
-                        def on_remove(path, **kw):
+                        def on_remove(path, observed, **kw):
                             if path == wt and not started:
                                 started.append(wt)
                                 if not opened:
                                     return
-                            return remove(path, **kw)
+                            return remove(path, observed, **kw)
 
                         def take_git_during_scan():
                             if started and not saved:
@@ -1771,7 +1806,7 @@ class GcSweep(Sandbox):
                                     stream.close()
                             return [Path("/proc") / str(os.getpid())]
 
-                        with (patch.object(retention, "remove", on_remove),
+                        with (patch.object(gc, "_remove_observed", on_remove),
                               patch.object(retention, "process_dirs", take_git_during_scan)):
                             gc.gc(lambda _: None)
                         self.assertTrue(saved)
@@ -1786,7 +1821,7 @@ class GcSweep(Sandbox):
         self.stack.enter_context(patch.object(retention, "process_dirs",
                                               return_value=[Path("/proc") / str(os.getpid())]))
         (self.repo / ".git" / "info" / "exclude").write_text("build/\n")
-        rmdir, remove = os.rmdir, retention.remove
+        rmdir, remove = os.rmdir, gc._remove_observed
         for automatic in (False, True):
             tag = "auto" if automatic else "manual"
             with self.subTest(automatic=automatic):
@@ -1804,7 +1839,7 @@ class GcSweep(Sandbox):
                 with worktrees.removal_pass() as refused:
                     with ExitStack() as open_files:
                         def concurrent_rmdir(path, *args, **kw):
-                            target = Path(path)
+                            target = self.rmdir_path(path, **kw)
                             if target in (open_wt / "build", closed_wt / "build") and target.is_dir():
                                 if target.parent not in saved:
                                     (target / "out").write_text("late output")
@@ -1821,15 +1856,15 @@ class GcSweep(Sandbox):
                                 saved.add(target)
                             return rmdir(path, *args, **kw)
 
-                        def partial_remove(path, **kw):
+                        def partial_remove(path, observed, **kw):
                             if path == intact_wt and intact_wt not in opened:
                                 opened[intact_wt] = open_files.enter_context(
                                     (intact_wt / "tracked").open())
                                 return
-                            return remove(path, **kw)
+                            return remove(path, observed, **kw)
 
                         with (patch.object(os, "rmdir", concurrent_rmdir),
-                              patch.object(retention, "remove", partial_remove),
+                              patch.object(gc, "_remove_observed", partial_remove),
                               patch.object(gc, "gc_due", return_value=True)):
                             self.assertEqual(gc.gc(logs.append, automatic=automatic), [])
                         self.assertEqual(saved, {open_wt, closed_wt})
@@ -1847,6 +1882,81 @@ class GcSweep(Sandbox):
                 self.assertFalse(intact_wt.exists())
                 self.assertEqual(later, [str(intact_wt)])
 
+    def test_full_disk_defers_orphans_without_losing_saved_drafts(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        self.stack.enter_context(patch.object(gc, "gc_due", return_value=True))
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        (self.repo / ".git/info/exclude").write_text("build/\n")
+        ledger = config.STATE / "gc-leftovers.json"
+        previous = config.WT / "previous"
+        previous.mkdir()
+        (previous / "draft").write_text("earlier work")
+        self.aged(previous, 2 * DAY)
+        stamp = time.time()
+        config._write_json(ledger, {str(previous): stamp})
+        write, remove = config._write_json, gc._remove_observed
+        for automatic in (False, True):
+            # Fail when reserving the draft, reserving the idle tree, or retiring it.
+            for capacity in (0, 1, 2):
+                with self.subTest(automatic=automatic, capacity=capacity):
+                    tag = f"{automatic}-{capacity}"
+                    wt = self.seat(self.repo, f"{tag}-draft")
+                    self.locked_tree(wt)
+                    self.aged(wt, 2 * DAY)
+                    idle = self.aged(self.seat(self.repo, f"{tag}-idle"), 2 * DAY)
+                    draft = wt / "tracked"
+                    writes, writers = [], []
+
+                    def full(path, data, **kw):
+                        if path == ledger:
+                            writes.append(data)
+                            if len(writes) > capacity:
+                                raise OSError(errno.ENOSPC, "no space left")
+                        write(path, data, **kw)
+
+                    def save(path, observed, **kw):
+                        if path == wt:
+                            self.assertIn(str(wt), gc.leftovers())
+                        remove(path, observed, **kw)
+                        if path == wt:
+                            stream = open_files.enter_context(draft.open("w"))
+                            stream.write("new draft")
+                            stream.flush()
+                            writers.append(stream)
+
+                    with (ExitStack() as open_files, patch.object(config, "_write_json", full),
+                          patch.object(gc, "_remove_observed", save)):
+                        gc.gc(lambda _: None, automatic=automatic)
+                        self.assertGreater(len(writes), capacity)
+                        if capacity == 2:
+                            self.assertFalse(idle.exists())
+                            self.assertIn(str(idle), gc.leftovers())
+                        else:
+                            self.assertTrue((idle / ".git").exists())
+                        if capacity:
+                            self.assertTrue(writers)
+                            self.assertFalse((wt / ".git").exists())
+                            self.assertIn(str(wt), gc.leftovers())
+                        else:
+                            self.assertTrue((wt / ".git").exists())
+                            self.assertEqual(draft.read_text(), wt.name + "\n")
+                            draft.write_text("new draft")
+                    with patch.object(time, "time", return_value=time.time() + 3 * DAY):
+                        gc.gc(lambda _: None)
+                    self.assertEqual(gc.leftovers()[str(previous)], stamp)
+                    self.assertEqual((previous / "draft").read_text(), "earlier work")
+                    self.assertEqual(draft.read_text(), "new draft")
+                    self.assertFalse(idle.exists())
+                    self.assertNotIn(str(idle), gc.leftovers())
+                    if capacity == 2:
+                        self.git(self.repo, "worktree", "add", "-q", str(idle), f"seat/{idle.name}")
+                        self.aged(idle, 2 * DAY)
+                        gc.gc(lambda _: None)
+                        self.assertFalse(idle.exists())
+
     def test_leftover_update_preserves_prior_entries_and_inconclusive_git_checks(self):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
@@ -1855,10 +1965,12 @@ class GcSweep(Sandbox):
                                               return_value=[Path("/proc") / str(os.getpid())]))
         (self.repo / ".git" / "info" / "exclude").write_text("build/\n")
         ledger = config.STATE / "gc-leftovers.json"
-        remove, read_bytes, lstat, path_lstat = retention.remove, retention.read_bytes, os.lstat, Path.lstat
+        remove, read_bytes = gc._remove_observed, retention.read_bytes
+        lstat, path_lstat = os.lstat, Path.lstat
 
-        # Transient or post-removal ledger read/stat errors preserve both prior and new drafts.
-        for failure in ("read", "chmod-open", "chmod-closed", "lstat", "git-lstat", "safe-lstat"):
+        # Errors reserving protection or inspecting the remains preserve both drafts.
+        for failure in ("read", "chmod-open", "chmod-closed", "lstat", "git-lstat", "safe-lstat",
+                        "inaccessible"):
             with self.subTest(failure=failure):
                 previous = config.WT / f"previous-{failure}"
                 self.locked_tree(previous)
@@ -1870,8 +1982,8 @@ class GcSweep(Sandbox):
                 self.aged(wt, 2 * DAY)
                 writers, loaded, errors = [], [], []
 
-                def save(path, **kw):
-                    remove(path, **kw)
+                def save(path, observed, **kw):
+                    remove(path, observed, **kw)
                     if path == wt and wt.exists() and not writers:
                         if failure in ("chmod-closed", "safe-lstat"):
                             (wt / "tracked").write_text("second draft")
@@ -1883,13 +1995,16 @@ class GcSweep(Sandbox):
                             writers.append(stream)
                         if failure.startswith("chmod-"):
                             ledger.chmod(0o000)
+                        if failure == "inaccessible":
+                            wt.chmod(0)
+                            open_files.callback(wt.chmod, 0o755)
 
                 def failing_read(path):
-                    if failure == "read" and path == ledger and writers and not errors:
+                    if failure == "read" and path == ledger and loaded and not errors:
                         errors.append(path)
                         raise OSError(errno.EIO, "temporary read error")
                     data = read_bytes(path)
-                    if path == ledger and writers:
+                    if path == ledger:
                         loaded.append(path)
                     return data
 
@@ -1903,18 +2018,18 @@ class GcSweep(Sandbox):
 
                 with ExitStack() as open_files:
                     os_stat = (failing_stat(lstat, wt / ".git" if failure == "git-lstat" else previous,
-                                            lambda: writers)
+                                            lambda: writers if failure == "git-lstat" else loaded)
                                if failure in ("lstat", "git-lstat") else lstat)
                     p_stat = (failing_stat(path_lstat, ledger, lambda: loaded)
                               if failure == "safe-lstat" else path_lstat)
-                    with (patch.object(retention, "remove", save),
+                    with (patch.object(gc, "_remove_observed", save),
                           patch.object(retention, "read_bytes", failing_read),
                           patch.object(os, "lstat", os_stat),
                           patch.object(Path, "lstat", p_stat)):
                         gc.gc(lambda _: None)
                     self.assertEqual(len(writers), 1)
-                    self.assertEqual(len(errors), 0 if failure.startswith("chmod-") else 1)
-                    self.assertFalse((wt / ".git").exists())
+                    self.assertEqual(bool(errors), failure in ("read", "lstat", "git-lstat", "safe-lstat"))
+                self.assertFalse((wt / ".git").exists())
                 if ledger.exists():
                     ledger.chmod(0o600)
                 self.assertTrue({str(previous), str(wt)} <= set(gc.leftovers()))
@@ -2038,6 +2153,109 @@ class GcSweep(Sandbox):
         self.assertEqual(ledger.read_bytes(), before)
         self.assertEqual(set(gc.leftovers()), {str(kept), str(draft_wt)})
 
+        # A missed lookup at the final check must not replace the ledger with an empty one.
+        for module, name in ((os, "lstat"), (retention, "read_bytes")):
+            lookup = getattr(module, name)
+            missed = []
+
+            def missing_once(path, *args, **kw):
+                if path == ledger and not missed:
+                    missed.append(path)
+                    raise FileNotFoundError(errno.ENOENT, "temporary lookup failure")
+                return lookup(path, *args, **kw)
+
+            idle = self.aged(self.seat(self.repo, f"idle-{name}"), 2 * DAY)
+            plan = [item for item in gc.gc_plan() if item["path"] == str(idle)]
+            with (patch.object(gc, "gc_candidates", return_value=plan),
+                  patch.object(module, name, missing_once)):
+                self.assertEqual(gc.gc(lambda _: None), [str(idle)])
+            self.assertEqual(missed, [ledger])
+            self.assertEqual(ledger.read_bytes(), before)
+
+    def test_orphan_removes_ignored_links_and_empty_folders_but_keeps_an_edit_to_a_link(self):
+        (self.repo / ".git" / "info" / "exclude").write_text("build/\n")
+        idle, edited = (self.seat(self.repo, name) for name in ("idle", "edited"))
+        for wt in (idle, edited):
+            build = wt / "build"
+            build.mkdir()
+            (build / "a").write_text("cache")
+            os.utime(build / "a", (1000, 1000))
+            os.link(build / "a", build / "b")
+            self.aged(wt, 2 * DAY)
+        empty = idle / "build" / "empty"
+        empty.mkdir()
+        empty.chmod(0o400)
+        self.addCleanup(lambda: empty.exists() and empty.chmod(0o700))
+        unlink, saved = os.unlink, []
+
+        def save_between_links(name, *, dir_fd=None):
+            unlink(name, dir_fd=dir_fd)
+            if name in ("a", "b") and not saved and os.path.samefile(dir_fd, edited / "build"):
+                draft = edited / "build" / ("b" if name == "a" else "a")
+                draft.write_text("draft")
+                saved.append(draft)
+
+        with patch.object(os, "unlink", save_between_links), worktrees.removal_pass() as refused:
+            self.assertEqual(gc.gc(lambda _: None), [str(idle)])
+            self.assertIn(edited, refused)
+        self.assertFalse(idle.exists())
+        self.assertEqual(saved[0].read_text(), "draft")
+        self.assertTrue((edited / ".git").exists())
+        self.assertEqual(gc.leftovers(), {})
+
+    def test_orphan_saves_during_listing_and_after_final_checks_survive(self):
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc/self").resolve()]))
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        scan, remove = os.scandir, gc._remove_observed
+        for automatic in (False, True):
+            with self.subTest(automatic=automatic), worktrees.removal_pass() as refused:
+                tag = "auto" if automatic else "manual"
+                opened, closed, busy, late, idle = [
+                    self.aged(self.seat(self.repo, f"{tag}-{name}"), 2 * DAY)
+                    for name in ("open", "closed", "busy", "late", "idle")]
+                used = {wt: gc.last_used(wt) for wt in (opened, closed, busy, late)}
+                pending = {opened, closed, busy}
+                handles = {}
+
+                def during_scan(path="."):
+                    listing = scan(path)
+                    if not isinstance(path, int):
+                        return listing
+                    wt = next((w for w in pending if os.path.samefile(path, w)), None)
+                    if wt is None:
+                        return listing
+                    pending.remove(wt)
+                    draft = wt / "tracked"
+                    if wt == closed:
+                        draft.write_text("saved and closed")
+                    elif wt == busy:
+                        handles[wt] = self.stack.enter_context(draft.open("a"))
+                    else:
+                        handles[wt] = self.stack.enter_context(draft.open("w"))
+                        handles[wt].write("saved while open")
+                        handles[wt].flush()
+                    return listing
+
+                def after_checks(path, observed, **kw):
+                    if path == late:
+                        (path / "tracked").write_text("saved after checks")
+                    return remove(path, observed, **kw)
+
+                with (patch.object(os, "scandir", during_scan),
+                      patch.object(gc, "_remove_observed", after_checks)):
+                    self.assertEqual(gc.gc(lambda _: None, automatic=automatic), [str(idle)])
+                self.assertFalse(idle.exists())
+                self.assertFalse(pending)
+                for wt, handle in handles.items():
+                    self.assertTrue(os.path.samefile(wt / "tracked", handle.fileno()))
+                self.assertEqual((opened / "tracked").read_text(), "saved while open")
+                self.assertEqual((closed / "tracked").read_text(), "saved and closed")
+                self.assertEqual((late / "tracked").read_text(), "saved after checks")
+                self.assertTrue(used.keys() <= refused)
+                self.assertEqual({wt: gc.last_used(wt) for wt in used}, used)
+                self.assertEqual(gc.leftovers(), {})
+
     def test_orphan_worktree_stays_if_writer_starts_during_final_git_queries(self):
         self.stack.enter_context(patch.object(retention, "process_dirs",
                                               return_value=[Path("/proc") / str(os.getpid())]))
@@ -2050,8 +2268,10 @@ class GcSweep(Sandbox):
                 reg_wt = self.aged(self.seat(self.repo, f"{tag}-reg"), 2 * DAY)
                 saved_wt = self.aged(self.seat(self.repo, f"{tag}-saved"), 2 * DAY)
                 late_wt = self.aged(self.seat(self.repo, f"{tag}-late"), 2 * DAY)
+                # The idle checkout's git prune must not see an inaccessible sibling.
+                hidden_wt = self.aged(self.seat(self.other, f"{tag}-hidden"), 2 * DAY)
                 idle_wt = self.aged(self.seat(self.repo, f"{tag}-idle"), 2 * DAY)
-                trees = {status_wt, reg_wt, saved_wt, late_wt, idle_wt}
+                trees = {status_wt, reg_wt, saved_wt, late_wt, hidden_wt, idle_wt}
                 plan = [i for i in gc.gc_plan(automatic=automatic)
                         if Path(i["path"]) in trees]
                 self.assertEqual([i["kind"] for i in plan], ["orphan-worktree"] * len(trees))
@@ -2081,6 +2301,10 @@ class GcSweep(Sandbox):
                             return result
 
                         def during_registration(path):
+                            if Path(path) == hidden_wt and hidden_wt in status_seen:
+                                hidden_wt.chmod(0)
+                                open_files.callback(hidden_wt.chmod, 0o755)
+                                return None
                             if Path(path) == saved_wt and saved_wt in status_seen:
                                 (saved_wt / "tracked").write_text("new draft")
                             if Path(path) == reg_wt and reg_wt in status_seen and reg_wt not in opened:
@@ -2089,11 +2313,16 @@ class GcSweep(Sandbox):
                             return git_dirs(path)
 
                         with (patch.object(gc, "gc_candidates", return_value=plan),
+                              patch.object(config, "_write_json", wraps=config._write_json) as write,
                               patch.object(orch, "git_in", after_status),
                               patch.object(orch, "git_dirs", during_registration),
                               patch.object(gc, "left_behind", track_fallback)):
                             removed = gc.gc(lambda _: None, automatic=automatic)
                         self.assertEqual(removed, [str(idle_wt)])
+                        # A veto must need no undo write, which could fail on a full disk.
+                        for call in write.call_args_list:
+                            if call.args[0] == config.STATE / "gc-leftovers.json":
+                                self.assertLessEqual(set(call.args[1]), {str(idle_wt)})
                         self.assertFalse(idle_wt.exists())
                         self.assertNotIn(str(idle_wt), self.listed(self.repo))
                         self.assertTrue(self.branch_exists(self.repo, f"seat/{tag}-idle"))
@@ -2120,6 +2349,7 @@ class GcSweep(Sandbox):
                 later = gc.gc(lambda _: None, automatic=automatic)
                 self.assertIn(str(reg_wt), later)
                 self.assertIn(str(late_wt), later)
+                self.assertIn(str(hidden_wt), later)
                 self.assertNotIn(str(status_wt), later)
                 self.assertNotIn(str(saved_wt), later)
                 self.assertIn(f"worktree {saved_wt}\n", self.listed(self.repo))

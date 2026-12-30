@@ -273,22 +273,23 @@ def failure(code):
                 code, f"failed (exit {code})")
 
 
-def _known(alias, repo):
+def _known(alias, repo, *, checkout=None):
     """The commits the helper's copy of the repository has history up to; None: no answer."""
     try:
-        reply = _remote(alias, "known", repo, text=True, timeout=30)
+        reply = _remote(alias, "known", repo, checkout=checkout, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return None if reply.returncode else reply.stdout.split()
 
 
-def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=False):
+def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=False, *, env=None):
     """Writes to the file `parcel` `files`, {name: (mode, bytes)}, the recipe's and those each
     piece reads (`start`), the piece's script, `heads` (`commit` or HEAD, then the origin branch
     the suite compares against) and a bundle of their history the helper lacks: the whole history
     the first time, which can outgrow memory; `turn(tar)` adds a turn's own. With `warm` (`start`)
     there is no bundle. Returns the recorded `heads`."""
-    env = gitcall.base_env(cwd)
+    if env is None:
+        env = gitcall.base_env(cwd)
     clean = _discover_env(env)
     clean.pop("GIT_ATTR_SOURCE", None)
     child = {**clean, "GIT_DIR": env["GIT_DIR"]}
@@ -443,7 +444,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             kept = None
         if kept and alias in _takers(work):
             try:
-                sent = _remote(alias, "keep", kept.key, repo, timeout=30).returncode
+                sent = _remote(alias, "keep", kept.key, repo, checkout=env, timeout=30).returncode
             except (OSError, subprocess.SubprocessError):
                 sent = LOST
             if sent == BROKEN:    # it expired there: a fresh one replaces it
@@ -480,7 +481,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
 
             if why := stale():
                 return None, why
-            known = [] if warm else _known(alias, repo)
+            known = [] if warm else _known(alias, repo, checkout=env)
             if turn:
                 holds = [piece_cpus]
             else:
@@ -494,7 +495,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                 while known is not None:
                     with tempfile.TemporaryFile() as parcel:
                         heads = _parcel(cwd, away.default, known, {**recipe, **handed}, parcel,
-                                        turn, commit=commit, warm=warm)
+                                        turn, commit=commit, warm=warm, env=env)
                         # Confirm the parcel and live checkout still match the outset recipe and names.
                         if len(heads) != 1 + bool(away.default) or heads[0] != target:
                             cleanup()
@@ -506,7 +507,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                         prepared_any = True
                         # a new recipe's build fetches packages, a first suite sends the whole history
                         sent = _remote(alias, "prepare", away.key, image, repo, *holds,
-                                       stdin=parcel, timeout=1800).returncode
+                                       checkout=env, stdin=parcel, timeout=1800).returncode
                     # The copy went since `known` answered: the whole history, once.
                     known = [] if known and sent == LACKS else None
             except (OSError, subprocess.SubprocessError):

@@ -53,6 +53,21 @@ class HelperCheckout(unittest.TestCase):
             for env, original in prepared:
                 self.assertEqual(env, original)
 
+    def test_preparing_or_keeping_a_tree_reads_the_checkout_controls_once(self):
+        def start(**options):
+            with patch.object(gitcall, "tool_run", wraps=gitcall.tool_run) as git:
+                away, why = helper.start(1, MEM, self.repo, lambda _: None, SUITE, **options)
+            self.assertIsNotNone(away, why)
+            self.assertEqual(sum("--local-env-vars" in call.args[0] for call in git.call_args_list), 1)
+            return away
+
+        trees = {}
+        first = start(trees=trees)
+        self.assertEqual(start(trees=trees).key, first.key)
+        start(one=True, warm=True, commit=gitcall.git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual((self.fake / "calls").read_text().split(),
+                         ["probe", "known", "prepare", "probe", "keep", "probe", "prepare"])
+
 
 class HomeRejoins(unittest.TestCase):
     def setUp(self):

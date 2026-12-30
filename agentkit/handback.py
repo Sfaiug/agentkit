@@ -1222,7 +1222,11 @@ def routine_ending(state, records=None):
 def _other_going(state, records=None):
     session = transitions.launched_session(state)
     if records is None:
-        records = run_record.matching_or_snapshot(transitions.may_be_going)
+        # In a pass, filter the frozen run snapshot once; re-resolve its going runs by seat each
+        # call so a mid-pass rename of a recordless seat still matches its running work.
+        records = (look.once("going runs", lambda: [
+            pair for pair in run_record.runs() if transitions.may_be_going(pair[1])])
+            if look.passing() else run_record.matching_or_snapshot(transitions.may_be_going))
     else:
         # A supplied census can include every archived run. Resolving a seat reads its record.
         records = (pair for pair in records if transitions.may_be_going(pair[1]))

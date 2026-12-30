@@ -1397,7 +1397,8 @@ def _unproven(turn, owed, repo, tip, log):
     rows, trees = list(zip(words[1::3], words[2::3])), _answering(turn, "trees")
     for index, (commit, tree) in enumerate(rows):
         kept = trees.get(tree, {})
-        if kept.get("tested") == tree and gitcall.declared_suite(repo, ref=commit) in kept.get("checks", ()):
+        if (kept.get("tested") == tree and (suite := gitcall.declared_at(repo, commit, "tests"))
+                and suite in kept.get("checks", ())):
             held = {older for older, _ in rows[index:]}
             behind.prove(turn, proven := [merge["run"] for merge in owed if merge["commit"] in held])
             log(f"{commit[:12]} passed the whole suite and proves the {len(proven)} merges it holds")
@@ -1433,16 +1434,27 @@ def _prove_tip(turn, held, log):
         elif not (repair and transitions.delivered(repair)):
             # the one open already, or another: refused under one run, the next may start it
             return any(_repair(turn, *merged, root, red, log) for merged in runs)
+    def proven(suite):
+        return kept.get("tested") == tree and suite in kept.get("checks", ())
+
+    def wait(cwd, suite):
+        held.waited = _waits_for_company(turn, held, [(directory, state, cwd, tree)],
+                                         (suite,), suite, log, left[0]["at"])
+        if held.waited:
+            check_activity.hold(held, runs, left)
+        return held.waited
+
+    # Read from the fetched commit, not the checkout, so waiting for company needs no scratch worktree.
+    early = gitcall.declared_at(repo, tip, "tests")
+    if early and not proven(early) and wait(repo, early):
+        return
     with ExitStack() as opened:
         scratch, text = _scratch(repo, tip, opened)
         if scratch is None:
             return log(f"WARN {text.splitlines()[-1]}")
         suite = gitcall.declared_suite(scratch, ref=tip)
-        if suite and not (kept.get("tested") == tree and suite in kept.get("checks", ())):
-            held.waited = _waits_for_company(turn, held, [(directory, state, scratch, tree)],
-                                             (suite,), suite, log, left[0]["at"])
-            if held.waited:
-                check_activity.hold(held, runs, left)
+        if suite and not proven(suite):
+            if suite != early and wait(scratch, suite):
                 return
             _admitted(turn, held, runs)
             identity = gitcall.commit_identity(scratch, env=_scratch_env(scratch))
@@ -1568,20 +1580,39 @@ def _absent_sparse(wt, env):
 
 
 def _clean_checkout(wt, env=None, excused=(), prefix=""):
-    """Whether `wt`'s tracked files and index both match HEAD, including assume-unchanged edits
-    and newly missing skip-worktree paths; only `excused` paths may stay absent."""
-    diff = ("-c", "core.ignoreStat=false", "-c", "core.fsmonitor=false",
-            "diff", "--no-ext-diff", "--quiet", "--ignore-submodules=none")
-
-    def wanted(path):
-        return prefix + path not in excused or os.path.lexists(Path(wt, path))
-
+    """Whether `wt`'s tracked files and index both match HEAD, including intent-to-add
+    entries, assume-unchanged edits, stat-cache-hidden edits and newly missing skip-worktree
+    paths; only `excused` paths may stay absent."""
+    base = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.ignoreStat=false",
+            "-c", "core.fsmonitor=false", "-c", "core.trustctime=true",
+            "-c", "core.checkStat=default", "-c", "core.fileMode=true")
+    temp = (*base, "-c", "core.splitIndex=false", "-c", "index.sparse=false",
+            "-c", "core.sparseCheckout=false")
+    ro_env = {**(env or {}), "GIT_OPTIONAL_LOCKS": "0"}
     try:
-        submodules = []
-        if (gitcall.hidden_edits(wt, env or {}, wanted, submodules=submodules)
-                or gitcall.git_out(wt, *diff, "HEAD", "--", env=env)[0]
-                or gitcall.git_out(wt, *diff, "--cached", "HEAD", "--", env=env)[0]):
+        # Check intent-to-add entries both visible (new paths) and invisible (empty tracked files).
+        if (gitcall.git_out(wt, *base, "diff-index", "--cached", "--quiet",
+                            "--ignore-submodules=none", "HEAD", "--", env=ro_env)[0]
+                or gitcall.git_out(wt, *base, "diff-index", "--cached", "--ita-invisible-in-index",
+                                   "--quiet", "--ignore-submodules=none", "HEAD", "--",
+                                   env=ro_env)[0]):
             return False
+        submodules = []
+        absent = [path for _, _, path in gitcall.index_entries(wt, ro_env, submodules)
+                  if prefix + path in excused and not os.path.lexists(Path(wt, path))]
+        # Read HEAD into a fresh uncached index so cached stats, flags and hooks cannot hide edits.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_env = {**(env or {}), "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            gitcall.git(wt, *temp, "read-tree", "HEAD", env=tmp_env)
+            if absent:
+                gitcall.git(wt, *temp, "update-index", "--skip-worktree", "-z", "--stdin",
+                            env=tmp_env, decode=bytes,
+                            data=b"".join(os.fsencode(p) + b"\0" for p in absent))
+            gitcall.git_out(wt, *temp, "update-index", "-q", "--refresh", env=tmp_env)
+            # Keep sparse overrides and optional writes off diff-files so submodule checks stay read-only.
+            if gitcall.git_out(wt, *base, "diff-files", "--quiet", "--ignore-submodules=none",
+                               "--", env={**tmp_env, "GIT_OPTIONAL_LOCKS": "0"})[0]:
+                return False
         # Git's --ignore-submodules=none only overrides ignore settings one level down.
         for path in submodules:
             sub = Path(wt, path)

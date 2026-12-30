@@ -370,6 +370,21 @@ class CrewAndSquares(Sandbox):
             self.assertTrue(os.path.samestat(report.stat(), expected))
             self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
 
+    def test_cleanup_spares_a_report_linked_back_into_a_rebuilt_directory(self):
+        for publish in (activity.scope, activity.progress):
+            with self.subTest(publish=publish.__name__):
+                directory = self.ended(publish.__name__)
+                with publish(directory, "test") as show:
+                    if show:
+                        show(child=22)
+                    report, = directory.glob("tmp-activity-*/*.json")
+                    saved = report.rename(directory / "saved")
+                    report.parent.rmdir()
+                    report.parent.mkdir()
+                    report.hardlink_to(saved)
+                self.assertTrue(report.samefile(saved))
+                self.assertEqual(activity.current(directory), [])
+
     def test_cleanup_removes_only_the_published_name_and_rechecks_before_rmdir(self):
         directory = self.ended("checks")
         chmod = os.chmod

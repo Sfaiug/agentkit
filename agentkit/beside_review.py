@@ -25,6 +25,7 @@ def check(name, action, *, run_id=None, cancel=None):
         yield None
         return
     state = dict(getattr(gitcall._RUN_CONTEXT, "state", {}))
+    checkout = gitcall.integration.get()
     if run_id:
         state["run_id"] = run_id
     suffix = getattr(gitcall._RUN_CONTEXT, "process_suffix", "") + f"/{name}"
@@ -32,6 +33,7 @@ def check(name, action, *, run_id=None, cancel=None):
 
     def run():
         nonlocal marker
+        gitcall.integration.set(checkout)
         gitcall._RUN_CONTEXT.state = state
         gitcall._RUN_CONTEXT.process_suffix = suffix
         marker = gitcall.run_child_env().get(worker.RUN_MARKER)
