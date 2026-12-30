@@ -5563,7 +5563,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   clean_timings=None, excluded=None, fill=(), deciding=None,
                   before_replay=None, spare_replay=None, helper_free=None, night=False,
                   stop_after=None, seen=None, missing=None, failed=None, git_env=None,
-                  split_attempts=None):
+                  split_attempts=None, retry_commands=True):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -5583,7 +5583,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     If `stop_after(index, code)` returns true for a command's zero-based position and
     final exit after retries, the list ends there with the results so far.
 
-    A command that exits non-zero runs once more at once, within the same ceiling, and the
+    With `retry_commands=False` the first command exit stands, even if busy. Otherwise
+    a command that exits non-zero runs once more at once, within the same ceiling, and the
     re-run decides it: under load a timing test fails by chance far more often than a change
     breaks it.  A pass that took the re-run is said, not hidden -- a `flaky:` record after
     the command's keeps the lines the failed run printed that its passing re-run did not,
@@ -5805,6 +5806,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 cpu[cmd] = cpu.get(cmd, 0) + (ended.get("cpu_seconds") or 0)
                 if log is not None and run_dir is not None:
                     turns.memory_cap_note(run_dir, log)
+                if not retry_commands:
+                    unreported = False
+                    break
                 if heavy and code == SUITE_BUSY and not killed:
                     if failed is not None and (seen or named or missing or held or flakes):
                         failed.extend(named)

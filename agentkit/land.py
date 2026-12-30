@@ -621,12 +621,12 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
                                              and not state.get("repair")))
 
 
-def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again, log):
+def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again, log, *, repair_merge=None):
     """The newer commit SHA if `upstream` moved to a descendant with a different tree and
     identical sharded `suite` where one clean first attempt ran and passed every test in `again`,
     else None.  Any doubt keeps normal repair handling; stop requests propagate."""
     from . import gate, run
-    if not (suite and gate.names_shard(suite) and again):
+    if not (suite and gate.names_shard(suite) and again) or repair_merge == tip:
         return None
     try:
         repo = Path(state["repo"])
@@ -641,8 +641,13 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
                   env=repo_env)
         newer = gitcall.upstream_tip(repo, upstream, env=repo_env)
         new_tree = run.git(repo, "rev-parse", "--verify", f"{newer}^{{tree}}", env=repo_env)
-        if (newer == tip or new_tree == tree
-                or run.git_out(repo, "merge-base", "--is-ancestor", tip, newer, env=repo_env)[0] != 0):
+
+        def ancestor(base, head):
+            return run.git_out(repo, "merge-base", "--is-ancestor", base, head, env=repo_env)[0] == 0
+
+        # A late receipt can describe a repair the failing tip already included.
+        if (newer == tip or new_tree == tree or not ancestor(tip, repair_merge or newer)
+                or repair_merge and repair_merge != newer and not ancestor(repair_merge, newer)):
             return None
         for commit in (tip, newer):
             code, rules = run.git_out(repo, "show", f"{commit}:AGENTS.md", env=repo_env)
@@ -661,7 +666,7 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
                 log, suite=suite, shard="1/1", only=list(again), kind="tip",
                 marks=marks, exits=exits, flaky=flaky, absent=absent,
                 seen=seen, missing=missing, failed=failed, night=True, identity=expected,
-                git_env=fresh_env, excused=excused)
+                git_env=fresh_env, excused=excused, retry_commands=repair_merge is None)
             still_pinned = (gitcall.commit_identity(fresh, env=fresh_env) == expected
                             and _clean_checkout(fresh, fresh_env, excused))
         if (ok is True and still_pinned
@@ -736,7 +741,7 @@ def _cheaper_tip_walk(attempt, suite, piece, again):
 
 
 def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe, again, log,
-             *, attempt=None, recheck=False):
+             *, attempt=None, recheck=False, repair_merge=None):
     """Keep the target's own red, `probe` what `piece` of `suite` printed on its tip: held on the
     retry ladder, or repaired at once where its tests `again` failed again alone (`_probe_tip`)."""
     held = _red(turn, tree)[1] or {}
@@ -757,8 +762,9 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
     if probes > len(turns.TRANSIENT_BACKOFF):
         how = (f"{' '.join(again)} of {what} again, run alone" if again else
                f"{what} alone through the retry ladder")
-        newer = (_passed_on_newer_target(directory, state, tip, upstream, tree, suite, again, log)
-                 if recheck and again and not held else None)
+        newer = (_passed_on_newer_target(directory, state, tip, upstream, tree, suite, again, log,
+                                         repair_merge=repair_merge)
+                 if (recheck or repair_merge) and again and not held else None)
         if newer:
             log(f"{upstream} at {tip[:12]} fails {how}, while {upstream} at {newer[:12]} passes "
                 f"{' '.join(again)} alone: no repair started")
@@ -1406,6 +1412,65 @@ def _unproven(turn, owed, repo, tip, log):
     return owed
 
 
+def _one_confirmed_piece(attempt, tip, suite, red, split_attempts):
+    """One named failure with two failing retries, every other piece finished green."""
+    from . import gate
+    if (attempt.outcome != "fail" or type(attempt.row) is not int or attempt.row <= 0
+            or not isinstance(attempt.marks, list) or len(attempt.marks) != 1
+            or type(attempt.marks[0]) is not int or not attempt.marks[0] or not gate.ran_to_end(attempt.marks[0])
+            or not isinstance(attempt.evidence, tuple) or len(attempt.evidence) != 3):
+        return False
+    parts, flaky, exits = attempt.evidence
+    piece, tests = red.get("piece"), red.get("tests")
+    part = {"command": suite, "piece": piece, "tests": tests}
+    if (parts != [part] or red != {**part, "commit": tip}
+            or not isinstance(tests, list) or not tests or not isinstance(flaky, list)
+            or any(not isinstance(test, str) or not test for test in tests + flaky)
+            or not isinstance(exits, list) or not split_attempts or None in split_attempts):
+        return False
+    # Exits are in completion order. A sibling may have recovered on its own retries.
+    for codes in exits:
+        if (not isinstance(codes, list) or not codes
+                or any(type(code) is not int or not gate.ran_to_end(code) for code in codes)):
+            return False
+    failures = [codes for codes in exits if codes[-1]]
+    whole = {share for share, narrow, _ in split_attempts if not narrow}
+    if (len(failures) != 1 or len(failures[0]) != 3 or not all(failures[0])
+            or len(split_attempts) != sum(map(len, exits))
+            or whole != {f"{i + 1}/{len(exits)}" for i in range(len(exits))}):
+        return False
+    # A retry can stop at its first failure. Account for every name on each go.
+    recovered, expected = set(flaky), set(tests)
+    remaining = [(share, narrow, failed) for share, narrow, names in split_attempts
+                 if (failed := names - recovered)]
+    return remaining == [(piece, False, expected), (piece, True, expected), (piece, True, expected)]
+
+
+@check_activity._optional()
+def _repair_merge(turn, owed, upstream, suite, tests, started, finished):
+    """The merge the line acquired during this check for these same failures, if any."""
+    before = {merge["run"] for merge in owed}
+    new = {m["run"]: m for m in behind.owed(turn) if m["run"] not in before
+           and m.get("proven", False) is False and started <= m["at"] <= finished}
+    if not new:
+        return None
+    for old in _trees(turn, "red")[1].values():
+        name, probe = record.text(old, "run"), old.get("probe")
+        if (not name or name not in new or name in (".", "..") or "/" in name
+                or "as" in old or not isinstance(probe, dict) or probe.get("command") != suite
+                or not isinstance(old.get("tests"), list) or set(old["tests"]) != set(tests)):
+            continue
+        commit = new[name].get("commit")
+        saved = record.read_state(config.RUNS / name)
+        if (saved and saved.get("run_id") == name and saved.get("merged") is True
+                and record.merge_sha(saved) == commit and prompts.commit_pair(probe.get("sha"), commit)
+                and saved.get("repair_tip") == probe["sha"]
+                and saved.get("repair") == {"target": upstream.removeprefix("origin/"), "command": suite}
+                and behind.matches(saved, turn.name, new[name]["at"])):
+            return commit
+    return None
+
+
 def _prove_tip(turn, held, log):
     """Run the target's whole suite on its tip for the merges the line owes that (`behind`), under
     the newest of their runs still on disk.  A pass, or an earlier one's evidence, settles those
@@ -1413,17 +1478,19 @@ def _prove_tip(turn, held, log):
     (`_red_tip`).  Nothing runs before it: the merges' likeliest tests once did, one group after
     another on a full machine, and kept the suite waiting for 57 and 124 minutes (28 Dec 2026)."""
     owed = behind.owed(turn)
-    # Merged, each left the line, and a PR's seat mends the target no more: a repair run does.
-    runs = [(directory, {**state, "review_pr": None, "waiting_on": {
-                "line": turn.name}}) for merge in reversed(owed)
+    runs = [(directory, state) for merge in reversed(owed)
             if (state := record.read_state(directory := config.RUNS / merge["run"]))]
     if not runs:
         return owed and log(f"WARN {turn.name} owes a suite with no run left to check it under")
-    repo, upstream, tip, tree = _fetch_target(runs[0][1], merged=True)
+    directory, state = runs[0]
+    ordinary = not (state.get("review_pr") or state.get("repair"))
+    # Merged, each left the line, and a PR's seat mends the target no more: a repair run does.
+    for _, merged in runs:
+        merged.update(review_pr=None, waiting_on={"line": turn.name})
+    repo, upstream, tip, tree = _fetch_target(state, merged=True)
     left = _unproven(turn, owed, repo, tip, log)
     if not left:
         return
-    directory, state = runs[0]
     state["waiting_on"]["joined"] = left[0]["at"]
     kept, (root, red) = _answering(turn, "trees").get(tree, {}), _red(turn, tree)
     if red and kept.get("tested") != tree:
@@ -1462,14 +1529,22 @@ def _prove_tip(turn, held, log):
             with check_activity.prepare_behind(runs, left), landing_history.check(
                     directory, state, identity, "behind", batch,
                     shadow=(tree, tree, (suite,))) as attempt:
+                split_attempts = [] if ordinary else None
+                started = time.time()
                 ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
-                                       log, suite=suite, kind="tip", exits=[], parts=[], attempt=attempt)
+                                       log, suite=suite, kind="tip", exits=[], parts=[], attempt=attempt,
+                                       split_attempts=split_attempts)
+                finished = time.time()
                 attempt.outcome = "pass" if ok else "short" if red.get("short") else "fail"
             if not ok:
                 again = red.get("tests")
+                merge = None
+                if split_attempts and _one_confirmed_piece(attempt, tip, suite, red, split_attempts):
+                    merge = _repair_merge(turn, owed, upstream, suite, again, started, finished)
                 with check_activity.prepare_behind(runs, left, isolating=True):
                     result = _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
-                                      red["piece"] if again else "", text, again, log, attempt=attempt)
+                                      red["piece"] if again else "", text, again, log,
+                                      attempt=attempt, repair_merge=merge)
                 with check_activity._optional():
                     behind.failed(turn, left)
                 return result
@@ -1629,7 +1704,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
            attempt=None, clean_timings=None, checked_target=None, before_replay=None,
            marks=None, night=False, seen=None, missing=None, failed=None, identity=None,
-           git_env=None, excused=None):
+           git_env=None, excused=None, retry_commands=True, split_attempts=None):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests, a landing check's where those cost less together than the
@@ -1715,6 +1790,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             spare_replay=spare_replay if kind == "landing" and len(cmds) == 1 and not (
                 shard or only or over) else None, helper_free=helper_free,
             **({"night": True} if night else {}),
+            **({"retry_commands": False} if not retry_commands else {}),
+            **({"split_attempts": split_attempts} if split_attempts is not None else {}),
             **({"seen": seen} if seen is not None else {}),
             **({"missing": missing} if missing is not None else {}),
             **({"failed": failed} if failed is not None else {}),
