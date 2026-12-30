@@ -391,7 +391,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             (self.repo / "AGENTS.md").write_text(f"---\ntests: {fresh}\n---\n")
             self.commit("replace the suite")
             run.git(self.repo, "push", "origin", "HEAD:main")
-            (self.repo / "AGENTS.md").write_text("---\ntests: false\n---\n")
+            narrow = "test -f base.txt"
+            land.note(self.turn, [run.git(self.repo, "rev-parse", "HEAD^{tree}")], "earlier", checks=[narrow])
+            (self.repo / "AGENTS.md").write_text(f"---\ntests: {narrow}\n---\n")
             now[0] += 30
             land.check_line(self.turn)
             self.assertEqual((scratch.call_count, fits.call_args.args[0], self.owed()), (0, fresh, ["fix-api"]))
