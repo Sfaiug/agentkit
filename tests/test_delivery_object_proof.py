@@ -187,7 +187,7 @@ class ObjectProof(Sandbox):
         self.assertEqual({next(k for k in ("pack-objects", "index-pack") if k in c) for c in packed},
                          {"pack-objects", "index-pack"})
         self.assertTrue(all(any(str(v).lower() == "core.bigfilethreshold=1m" for v in c) for c in packed))
-        self.assertEqual(sum("count-objects" in c for c in calls), 1)
+        self.assertEqual(sum("count-objects" in c for c in calls), 2)
         self.assertFalse(any("core.bigfilethreshold=1m" in (str(v).lower() for v in c)
                              for c in calls if c not in packed))
 
@@ -296,6 +296,25 @@ class ObjectProof(Sandbox):
         with patch.object(subprocess, "run", edit_alt_before_pack):
             self.assertEqual(prove(repo, tip, {side: deps}), set())
         alt_file.unlink(missing_ok=True)
+
+        # A new store can appear after Git lists stores but before the first alternates stat.
+        writer = self.root / "secondary"
+        damaged = write_loose(writer, "blob", b"data" * 300000)
+        store = writer / ".git/objects"
+        with (store / damaged[:2] / damaged[2:]).open("ab") as stream:
+            stream.write(b"junk")
+        def add_after_count(cmd, *a, **kw):
+            result = real(cmd, *a, **kw)
+            if "count-objects" in cmd and not alt_file.exists():
+                alt_file.write_bytes(os.fsencode(store) + b"\n")
+            return result
+        with local_objects.reader(repo, "sha1") as (read, _):
+            for oid in (damaged, self.fx["blob"]):
+                with patch.object(subprocess, "run", add_after_count):
+                    self.assertEqual(local_objects.proven(read, tip, {side: {oid}}), set())
+                self.assertEqual(local_objects.proven(read, tip, {side: deps}), {side})
+                alt_file.unlink()
+
         opened, real_open = [], os.open
         def slow_open(path, *a, **kw):
             if path in dep_paths:

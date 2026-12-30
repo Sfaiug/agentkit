@@ -289,6 +289,9 @@ def _prove(git, tip, claims, inspect=None):
     def loose_unchanged(snapshot):
         if not snapshot:
             return True
+        # An alternate added between enumeration and the first stat escapes the file checks.
+        if _alternates(repo, env) != stores:
+            return False
         deadline = time.monotonic() + gitcall.local_cap()
         return all(_stat_sig(path, deadline) == sig for path, sig in snapshot)
 
