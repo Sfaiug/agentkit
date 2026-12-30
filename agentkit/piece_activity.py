@@ -184,11 +184,8 @@ def piece(remote, image, tail):
 _POPEN = subprocess.Popen
 _FORKED = threading.local()
 _admitting = ContextVar("piece_activity_admitting", default=None)
-_WAIT_CODES = (
-    _POPEN._wait.__code__,
-    _POPEN._internal_poll.__code__,
-    _POPEN._try_wait.__code__,
-)
+_WAIT_CODE = _POPEN._wait.__code__
+_WAITPID_CODES = (_POPEN._try_wait.__code__, _POPEN._internal_poll.__code__)
 _HANDLE_CODE = _POPEN._handle_exitstatus.__code__
 
 
@@ -214,23 +211,28 @@ def _finishing(proc):
     lock = getattr(proc, "_waitpid_lock", None)
     if lock is None or not lock.locked():
         return False
-    # Pipe hangup catches a reap right at waitpid's C return before Popen binds `pid`,
-    # and works even when an audit hook denies cross-thread frame inspection.
-    with _optional():
-        if _pipes_closed(proc):
-            return True
-    # Fall back to Popen's active wait frames when a descendant still holds a pipe open.
-    with _optional():
-        for frame in sys._current_frames().values():
-            while frame is not None:
-                code = frame.f_code
-                if code is _HANDLE_CODE or code in _WAIT_CODES:
-                    loc = frame.f_locals
-                    if loc.get("self") is proc and (
-                            code is _HANDLE_CODE or loc.get("pid") == proc.pid
-                            or getattr(loc.get("e"), "errno", None) == errno.ECHILD):
-                        return True
-                frame = frame.f_back
+    try:
+        frames = sys._current_frames().values()
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except Exception:
+        # Cross-thread frame inspection can be denied by an audit hook; fall back
+        # to pipe hangup only when frames are unavailable.
+        with _optional():
+            return _pipes_closed(proc)
+        return False
+    for top in frames:
+        frame = top
+        while frame is not None:
+            code = frame.f_code
+            if code is _HANDLE_CODE or code is _WAIT_CODE or code in _WAITPID_CODES:
+                loc = frame.f_locals
+                if loc.get("self") is proc and (
+                        code is _HANDLE_CODE or loc.get("pid") == proc.pid
+                        or getattr(loc.get("e"), "errno", None) == errno.ECHILD
+                        or (code in _WAITPID_CODES and frame is not top)):
+                    return True
+            frame = frame.f_back
     return False
 
 
