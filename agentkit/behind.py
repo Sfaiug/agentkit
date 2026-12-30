@@ -51,7 +51,7 @@ def settle(turn, runs):
 
 def lines():
     """The name of every line that owes something."""
-    return {path.with_suffix(".lock").name for path in config.RUNS.glob(".merge-*.behind")}
+    return {path.with_suffix(".lock").name for path in record.runs_entries(".merge-", ".behind")}
 
 
 def _lines(root, fd=None):

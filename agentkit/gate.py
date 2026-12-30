@@ -1445,7 +1445,7 @@ def _heavy_max_existing():
     """
     try:
         best = -1
-        for path in config.RUNS.glob(".heavy-*.lock"):
+        for path in run_record.runs_entries(".heavy-", ".lock"):
             try:
                 idx = int(path.name[len(".heavy-"):-len(".lock")])
             except ValueError:
@@ -1741,7 +1741,7 @@ def _landing_waiters():
     goes, unreadable is none, one from before line checks were marked is a run's own, and one
     from before 12 Nov 2026 holds None (`landing_wait`)."""
     found = []
-    for path in config.RUNS.glob(".landing-wait-*"):
+    for path in run_record.runs_entries(".landing-wait-"):
         try:
             with path.open() as fh:
                 try:
