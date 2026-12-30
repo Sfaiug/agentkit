@@ -2124,6 +2124,8 @@ def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
     try:
         rc, out = gitcall.fetch(wt, "origin", "--no-write-fetch-head", "--no-tags", "--no-prune",
                                 "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", head, env=env, before_retry=confirm)
+    except gitcall._FetchTimeout:
+        raise
     except gitcall.Stopped:
         raise gitcall.Stopped(f"git fetch stopped in {wt}") from None
     confirm()   # Even a failed fetch may mean the branch disappeared.
