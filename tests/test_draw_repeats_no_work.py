@@ -144,19 +144,31 @@ class NoWorkTwice(Sandbox):
         wait = {"state": "waiting", "merged": False,
                 "waiting_on": {"line": ".merge-acme.lock", "joined": 1}}
         runs = [(config.RUNS / "r1", {**wait, "run_id": "r1", "launched_session": "acme-api"}),
-                (config.RUNS / "r2", {**wait, "run_id": "r2", "launched_session": "acme-docs"})]
+                (config.RUNS / "r2", {**wait, "run_id": "r2", "launched_session": "acme-docs"}),
+                (config.RUNS / "r3", {"run_id": "r3", "state": "pass", "merged": True,
+                                      "launched_session": "acme-api"})]
         ended = [{"run_id": "e1", "launched_session": "acme-api", "state": "pass"},
                  {"run_id": "e2", "launched_session": "acme-docs", "state": "pass"}]
         with look.one_look(), \
-                patch.object(record, "runs", return_value=runs), \
-                patch.object(land, "line", wraps=land.line) as lined, \
-                patch.object(transitions, "runs_by_seat", wraps=transitions.runs_by_seat) as by_seat:
+                patch.object(record, "runs", return_value=runs) as read_runs, \
+                patch.object(land, "line", wraps=land.line) as lined:
             self.assertIn("1st in line", status._landing_ordinal(runs[0][1], "r1", ".merge-acme.lock"))
             self.assertIn("2nd in line", status._landing_ordinal(runs[1][1], "r2", ".merge-acme.lock"))
             self.assertEqual(lined.call_count, 1)
             self.assertEqual(len(handback._other_going(ended[0])), 1)
             self.assertEqual(len(handback._other_going(ended[1])), 1)
-            self.assertEqual(by_seat.call_count, 1)
+            self.assertEqual(read_runs.call_count, 2)  # once for land.line, once for _other_going
+        # A recordless seat renamed mid-pass still sees its running work under its new name.
+        active_dir = config.RUNS / "active"
+        active_dir.mkdir(parents=True, exist_ok=True)
+        record.save_state(active_dir, {"run_id": "active", "state": "running",
+                                       "launched_session": "legacy"})
+        finished = {"run_id": "done", "state": "pass", "merged": True, "launched_session": "legacy"}
+        with look.one_look():
+            self.assertEqual(len(handback._other_going(dict(finished, run_id="prev"))), 1)
+            with look.aside():
+                config.rename_session("legacy", "ship")
+            self.assertEqual(len(handback._other_going(finished)), 1)
 
     def test_session_aliases_resolves_direct_pointers_without_rewalking(self):
         for old, target in (("old", "acme-api"), ("older", "old"), ("dangling", "missing"),
@@ -168,6 +180,21 @@ class NoWorkTwice(Sandbox):
                 "old": "acme-api", "older": "acme-api", "dangling": "missing",
                 "loop-a": "loop-a", "loop-b": "loop-b"})
             self.assertNotIn("old", [call.args[0] for call in walked.call_args_list])
+        # Outside a pass, a concurrent rename during the scan is still followed on disk.
+        config.save_session(self.cfg, "zulu", "opus", ["opus"])
+        real_read = config._session_read
+
+        def during_scan(path):
+            if Path(path) == config.session_path("zulu"):
+                with patch.object(config, "_session_read", real_read):
+                    config.rename_session("acme-api", "ship")
+            return real_read(path)
+
+        with patch.object(config, "_session_read", during_scan), \
+                patch.object(orch, "listing", return_value=[{"name": "ship"}]), \
+                patch.object(orch, "held_names", return_value={"ship"}):
+            with self.assertRaises(config.Error):
+                orch.refuse_name("old")
 
     def test_by_project_resolves_each_repo_once(self):
         infos = [{"name": f"s{n}", "repo": "/tmp/acme"} for n in range(10)]

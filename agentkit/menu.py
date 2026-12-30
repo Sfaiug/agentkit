@@ -489,29 +489,7 @@ class Live:
                 held = _RUN_RECORDS    # the read's, as `records` are: a look reads no runs itself
                 if held is not None and held.root[:3] == (config.RUNS, config.STATE, os.getpid()):
                     held.reader.lend()
-                at, clock = time.time(), time.monotonic()
-                records = list(records) if not isinstance(records, list) else records
-                index, mine, silent_map = FOLDS.of(records, at)
-                # Announce only; row layout and progress belong to reads. Unchanged gone seats have
-                # no tmux pane to capture, so reuse their last announcement up to open_runs.CEILING.
-                looked = {}
-                for number, session in enumerate(found, 1):
-                    if session.get("closed"):
-                        continue
-                    name = session["name"]
-                    gone = any(session.get(key) for key in orch.CLOSED) and not session.get("exited")
-                    stamp = stamped.get(name) if gone and stamped else None
-                    prev = self._looked.get(name) if gone else None
-                    if (stamp is not None and prev is not None and prev[0] == stamp
-                            and clock - prev[1] < open_runs.CEILING):
-                        looked[name] = prev
-                        continue
-                    seat_row_state(self.cfg, session, look=True, records=records,
-                                   mine=mine.get(name, []), now=at, number=number,
-                                   index=index, silent=silent_map)
-                    if stamp is not None:
-                        looked[name] = stamp, clock
-                self._looked = looked
+                v5o_groups(self.cfg, found, records, looked=self._looked, stamped=stamped)
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             pass    # a seat that cannot be looked at keeps what its record says
         finally:
@@ -2274,7 +2252,8 @@ FOLDS = Folds()
 
 
 @look.one_look()
-def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=None):
+def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=None,
+               looked=None, stamped=None):
     """The projects and their seats, in the order their numbers go (`orch.numbered`).
 
     A project is a checkout under ~/code, or agentkit's own at ~/agentkit -- one of
@@ -2307,6 +2286,29 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
     if not isinstance(records, list):
         records = list(records)
     index, mine, silent_map = FOLDS.of(records, at)
+    if looked is not None and look:
+        # Background look pass (`Live._look`): announce seats without computing discarded row layout,
+        # and reuse unchanged gone seats (which have no tmux pane) up to open_runs.CEILING.
+        clock, next_looked = time.monotonic(), {}
+        for number, session in enumerate(found, 1):
+            if session.get("closed"):
+                continue
+            name = session["name"]
+            gone = any(session.get(key) for key in orch.CLOSED) and not session.get("exited")
+            stamp = stamped.get(name) if gone and stamped else None
+            prev = looked.get(name) if gone else None
+            if (stamp is not None and prev is not None and prev[0] == stamp
+                    and clock - prev[1] < open_runs.CEILING):
+                next_looked[name] = prev
+                continue
+            seat_row_state(cfg, session, look=True, records=records,
+                           mine=mine.get(name, []), now=at, number=number,
+                           index=index, silent=silent_map)
+            if stamp is not None:
+                next_looked[name] = stamp, clock
+        looked.clear()
+        looked.update(next_looked)
+        return [], [], 0, silent_map
     jobs_cache = {}
     infos = []
     keeping = kept is not None and not look

@@ -1221,19 +1221,16 @@ def routine_ending(state, records=None):
 
 def _other_going(state, records=None):
     session = transitions.launched_session(state)
-    if records is None and look.passing():
-        # In a pass, filter and index the frozen run snapshot once rather than per seat or ending.
-        by_seat = look.once("going runs by seat", lambda: transitions.runs_by_seat(
-            [pair for pair in run_record.runs() if transitions.may_be_going(pair[1])]))
-        own = by_seat.get(session, ())
+    if records is None:
+        # In a pass, filter the frozen run snapshot once; re-resolve its going runs by seat each
+        # call so a mid-pass rename of a recordless seat still matches its running work.
+        records = (look.once("going runs", lambda: [
+            pair for pair in run_record.runs() if transitions.may_be_going(pair[1])])
+            if look.passing() else run_record.matching_or_snapshot(transitions.may_be_going))
     else:
-        if records is None:
-            records = run_record.matching_or_snapshot(transitions.may_be_going)
-        else:
-            # A supplied census can include every archived run. Resolving a seat reads its record.
-            records = (pair for pair in records if transitions.may_be_going(pair[1]))
-        own = transitions.runs_by_seat(records).get(session, ())
-    return [other for _, other in own
+        # A supplied census can include every archived run. Resolving a seat reads its record.
+        records = (pair for pair in records if transitions.may_be_going(pair[1]))
+    return [other for _, other in transitions.runs_by_seat(records).get(session, [])
             if other.get("run_id") != state.get("run_id") and transitions.going(other)]
 
 

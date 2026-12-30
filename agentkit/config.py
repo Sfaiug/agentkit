@@ -2268,8 +2268,7 @@ def _session_json(path):
     (`look`), whoever walks or follows it, and a write in it shows by the next; where that read
     found no file, lstat asks again each time, as a rename may install one meanwhile.  A failed
     read is an Error caused by an OSError only where a retry may read the file."""
-    key = os.fspath(path)
-    found = look.once(("session file", key), lambda: _session_read(key))
+    found = look.once(("session file", os.fspath(path)), lambda: _session_read(path))
     if not isinstance(found, OSError):
         return found
     clean = isinstance(found, FileNotFoundError)    # the read ran, and found no file there
@@ -2405,7 +2404,7 @@ def _followed(name, read):
     once."""
     seen = [name]
     for _ in range(RENAME_HOPS + 1):    # RENAME_HOPS renames, then the name after the last
-        data = read(seat_file_str("session", name))
+        data = read(session_path(name))
         if not _rename_pointer(data):
             return name, data
         name = normalize_session(data["renamed"])
@@ -3085,12 +3084,14 @@ def session_aliases():
     """
     def follow():
         records, pointers = _all_session_files()
-        direct = {name for name, _ in records
-                  if normalize_session(name) == name and name not in ("", ".", "..")}
+        # Only reuse the pass's snapshot inside look.one_look(); outside a pass, re-walk disk so a
+        # concurrent rename during the scan cannot leave a pointer resolving to its old target.
+        direct = ({name for name, _ in records
+                   if normalize_session(name) == name and name not in ("", ".", "..")}
+                  if look.passing() else ())
         found = {}
         for name, data in pointers:
-            # One-hop pointer to an already-read record resolves without re-walking Path lookups.
-            if (normalize_session(name) == name and _rename_pointer(data)
+            if (direct and normalize_session(name) == name and _rename_pointer(data)
                     and (target := normalize_session(data["renamed"])) in direct):
                 found[name] = target
                 continue
