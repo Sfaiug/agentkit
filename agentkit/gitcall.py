@@ -25,11 +25,11 @@ import sys
 import tempfile
 import threading
 import time
+from collections import namedtuple
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import NamedTuple
 from urllib.parse import quote
 
 from . import config, guard, host, record as run_record, retention, sentences, task as taskfile, worker
@@ -111,9 +111,9 @@ def tool_env():
     return integration_env(env)
 
 
-def call_env(env=None, *, hold_head=None):
+def call_env(env=None):
     defaults = tool_env()
-    check_integration(defaults, hold_head=hold_head)
+    check_integration(defaults)
     if env and (current := integration.get()) and env.get("GIT_DIR") == str(current.wt / ".git"):
         # Even our own pins (e.g. commit_leftovers) would redirect Git inside hooks.
         env = {k: v for k, v in env.items() if k not in (
@@ -218,8 +218,13 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, 
     text = {} if decode else {"encoding": "utf-8", "errors": "replace"}
     for attempt in range(2):
         try:
-            call = call_env(env, hold_head=True if merges else None)
-            with _merge_env(cmd[:start], args, cwd, call, timeout) if merges else nullcontext(call) as call:
+            call = call_env(env)
+            if merges:
+                current = integration.get()
+                call = merge_config(cmd[:start], cwd, call, timeout)
+                if integration.get() != current:
+                    raise config.Error("Git checkout changed during attributes lookup")
+            with moving_head(cmd[:start], args, call) if merges else nullcontext():
                 proc = run_capped(cmd, timeout=timeout, cwd=None if cwd is None else str(cwd),
                                   stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
                                   data=data, env=call, **text)
@@ -1423,7 +1428,8 @@ def commit_leftovers(wt, log, artifacts, state):
         with tempfile.TemporaryDirectory() as tmp:
             index = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
             _stage_work(wt, real, gone, index)
-            git(wt, "commit", "-m", state["title"], env=index)
+            with moving_head():
+                git(wt, "commit", "-m", state["title"], env=index)
     except (Stopped, AmbiguousArtifact):
         # An untracked draft alone can leave a clean diff. Never review past uncertainty.
         raise
@@ -2322,14 +2328,8 @@ def _registration(repo):
     return layout, backlink, settings
 
 
-class _Integration(NamedTuple):
-    wt: Path
-    identity: tuple
-    writing: bool
-    branch: bytes = b""
-    expected: tuple = ()
-    stop: tuple = ()
-    starting: tuple = ()
+_Integration = namedtuple("_Integration", "wt identity writing branch expected stop starting",
+                          defaults=(b"", (), (), ()))
 
 
 def _operation(own):
@@ -2369,7 +2369,7 @@ def _integration_identity(wt, writing):
     return (root, own, common, dirs, dot, shared, backlink, shallow), head, settings, stop
 
 
-def check_integration(env=None, *, hold_head=None, finished=False):
+def check_integration(env=None, *, hold_head=None):
     """Check the checkout and any stopped operation before Git or a worker starts."""
     if not (current := integration.get()):
         return
@@ -2392,9 +2392,9 @@ def check_integration(env=None, *, hold_head=None, finished=False):
     if writing and own == common and own != root / ".git":
         if _read_git(own, ("rev-parse", "--show-toplevel"), env) != os.fsencode(root) + b"\n":
             raise config.Error(f"{own} is not registered to {wt}")
-    if stop != current.stop and not (finished and not stop):
-        if not stop or stop[:2] != current.starting[:2]:
-            raise config.Error(f"unexpected or changed Git operation at {wt}")
+    # A fixer may finish before a retry or handover. Only Git can start a new operation.
+    if stop != current.stop and (current.expected or stop[:2] != current.starting[:2]):
+        raise config.Error(f"unexpected or changed Git operation at {wt}")
     if stop and stop[0] == "rebase":
         if branch != b"HEAD":
             raise config.Error(changed)
@@ -2413,32 +2413,27 @@ def check_integration(env=None, *, hold_head=None, finished=False):
             or (current.expected and (head, found) != current.expected)):
         raise config.Error(changed)
     if hold_head is not None:
-        integration.set(current._replace(branch=branch if writing else b"", stop=stop,
+        integration.set(current._replace(branch=branch if writing else b"", stop=stop, starting=(),
                                          expected=(head, found) if hold_head else ()))
     return oid
 
 
 @contextmanager
-def _merge_env(git, args, cwd, env, timeout):
-    # Attributes lookup can itself run Git. Hold the old HEAD right up to launch.
+def moving_head(git=(), args=(), env=None):
+    """Allow an edit on the same branch and pin its result even on interruption."""
     current = integration.get()
-    env = merge_config(git, cwd, env, timeout)
-    if integration.get() != current:
-        raise config.Error("Git checkout changed during attributes lookup")
-    if (not current or not current.writing or args[0] == "merge-tree"
-            or git[:2] != ["git", "-C"] or Path(git[2]).absolute() != current.wt):
+    if (not current or not current.writing or git and (
+            args[0] == "merge-tree" or git[1:2] != ["-C"] or Path(git[2]).absolute() != current.wt)):
         check_integration()
-        yield env
+        yield
         return
     oid = check_integration(env, hold_head=False)
-    if not current.stop and not args[-1].startswith("-"):
+    if args and not current.stop and not args[-1].startswith("-"):
         integration.set(integration.get()._replace(starting=(args[0], os.fsencode(args[-1]), oid)))
     try:
-        yield env
+        yield
     finally:
-        # Even a timeout can leave a real conflict. Pin it before recovery can run.
-        check_integration(hold_head=True, finished=True)
-        integration.set(integration.get()._replace(starting=()))
+        check_integration(hold_head=True)
 
 
 @contextmanager

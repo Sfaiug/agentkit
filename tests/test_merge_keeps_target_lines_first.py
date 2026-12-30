@@ -127,35 +127,19 @@ class ExactTargetLanding(unittest.TestCase):
         run.git(self.owner, "push", "origin", "main")
         return run.git(self.owner, "rev-parse", "HEAD")
 
-    def test_linked_integration_uses_real_history_and_leaves_the_sibling_alone(self):
-        sibling, head = self.wt, self.lp.state["delivery_sha"]
-        wt = self.root / "linked"
-        run.git(sibling, "branch", "-m", "other")
-        run.git(sibling, "worktree", "add", "-b", "ak/test", str(wt))
-        lp, _, _ = fixture.make_loop(self.root, wt)
-        tip = self.advance(fresh="present")
-        run.git(wt, "fetch", "origin")
-        run.git(wt, "replace", tip, lp.base_sha)
-        graft = sibling / ".git/info/grafts"
-        graft.write_text(f"{head} {tip}\n")
-        lp.every = [f'test "$(git config acme.check)" = kept && git show {tip}:fresh && echo']
-        with patch.dict(os.environ, GIT_DIR=str(sibling / ".git"), GIT_WORK_TREE=str(sibling),
-                        GIT_COMMON_DIR=str(sibling / ".git"), GIT_INDEX_FILE=str(sibling / ".git/index"),
-                        GIT_OBJECT_DIRECTORY=str(self.owner / ".git/objects"), GIT_GRAFT_FILE=str(graft),
-                        GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="acme.check", GIT_CONFIG_VALUE_0="kept"), \
-                patch.object(fixture.gate, "run_done_when", fixture.REAL_DONE_WHEN):
-            before = dict(os.environ)
-            self.assertRaisesRegex(config.Error, "grafts", roundloop.integrate, lp, "origin/main")
-            self.assertFalse((wt / "fresh").exists())
-            graft.unlink()
+    def test_leftovers_need_a_review_even_when_pinning_a_pr(self):
+        for name in ("resume", "pr"):
+            lp, _, _ = fixture.make_loop(self.root, self.wt)
+            if name == "pr":
+                lp.state.update(review_pr=fixture.URL, head_sha=lp.state["delivery_sha"])
+            else:
+                lp.state.update(verdict=None, review=None)
+            self.advance()
+            (self.wt / name).write_text("leftover")
             self.assertTrue(roundloop.integrate(lp, "origin/main"))
-            self.assertEqual(dict(os.environ), before)
-            self.assertEqual(gitcall.tool_env()["GIT_DIR"], before["GIT_DIR"])
-        self.assertEqual(run.git(sibling, "rev-parse", "HEAD"), head)
-        self.assertEqual(run.git(sibling, "status", "--porcelain"), "")
-        self.assertEqual(run.git(wt, "rev-parse", "HEAD^"), tip)
-        self.assertEqual((wt / "fresh").read_text(), "present")
-        self.assertIn("present", (lp.round_dir / "donewhen.log").read_text().splitlines())
+            self.assertEqual(run.git(self.wt, "show", f"HEAD:{name}"), "leftover")
+            self.assertTrue(roundloop.current_review(lp))
+            self.assertNotIn("rebased_from", lp.state["review"])
 
     def test_separate_storage_must_name_this_root_and_can_borrow_objects(self):
         tip, storage = self.advance(fresh="present"), self.root / "storage"

@@ -608,8 +608,6 @@ def verify_work(lp, cmds=None):
             rebase_for_review(lp)
         check = gate.run_round      # the tree at HEAD is the checkout's: the helper may run it
     follow_target(lp)
-    if (checkout := gitcall.integration.get()) and checkout.writing:
-        gitcall.check_integration(hold_head=True)
     lp.validation = {} if lp.scratch else gitcall.commit_identity(lp.wt)
     head = lp.validation.get("head_sha")
     with history.check((lp.run_dir, lp.rnd, "rules", head), "files_scope, rules_check",
@@ -2589,9 +2587,8 @@ def landing_fixer(lp, text, name):
         text += (f"\n\n## The final check failed. Fix the root cause as well.\n```\n"
                  f"{prompts.failing_blocks(output, lp.run_dir)}\n```")
     text += prompts.excused(failure or {}) + round_tests.repair_observations(lp)
-    gitcall.check_integration(hold_head=False)
-    summary = execute(lp, "fixer", text, name)
-    gitcall.check_integration(hold_head=False, finished=True)
+    with gitcall.moving_head():
+        summary = execute(lp, "fixer", text, name)
     pin_checkout(lp)
     if failure:
         # Save the actual fixer with its summary before a check or review can stop.
@@ -2836,8 +2833,8 @@ def fix_after_failed_review(lp, upstream, how):
         lp.state["error"] = None
         hand_to_writer(lp)
         lp.log(f"--- round {lp.rnd}/{lp.rounds}: fixer {lp.executor} (findings after {what})")
-        gitcall.check_integration(hold_head=False)
-        summary = execute(lp, "fixer", fix, "executor")
+        with gitcall.moving_head():
+            summary = execute(lp, "fixer", fix, "executor")
         pin_checkout(lp)
         ok, dw_log = verify_work(lp)
         lp.log(f"done-when after the fix: {'all passed' if ok else 'FAILED'}")
@@ -3078,9 +3075,12 @@ def _integrate(lp, upstream, tip):
     else:
         old_base = lp.state.get("base_sha")
         # A re-review after a red target keeps the line's approval only across clean rebases.
+        landed = gitcall.git(lp.wt, "rev-parse", "HEAD")
         if old_head and old_head == lp.state.get("line_head"):
-            lp.state["line_head"] = gitcall.git(lp.wt, "rev-parse", "HEAD")
+            lp.state["line_head"] = landed
         set_base(lp, tip)
+        if lp.state.get("review_pr") and pinned_head(lp.state) != landed:
+            landing_review = True
         if current_review(lp) and not landing_review:
             lp.log("--- merge: unchanged commit; reusing done-when and review evidence")
         else:
@@ -3129,10 +3129,7 @@ def _integrate(lp, upstream, tip):
                     lp.round_dir.mkdir(parents=True, exist_ok=True)
                     # A landing's fix waits for its review: nothing has approved it yet.
                     with nullcontext() if landing_review else _ahead(lp):
-                        # Verification can commit leftovers. Only a new review can approve them.
-                        gitcall.check_integration(hold_head=False)
                         ok, dw_log = verify_work(lp)
-                        gitcall.check_integration(hold_head=True)
                     lp.log(f"done-when after the {how}: {'all passed' if ok else 'FAILED'}")
                     if ok:
                         new_identity = gitcall.commit_identity(lp.wt)
