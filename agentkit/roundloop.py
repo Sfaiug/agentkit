@@ -3022,12 +3022,22 @@ def integrate(lp, upstream, *, tip=None):
     A stopped fetch, merge or rebase propagates after aborting integration, so the
     run stays retryable rather than spending a conflict round on a tool failure.
     """
-    with gitcall.integration_checkout(lp.wt, writing=True):
-        previous = getattr(lp, "integration_tip", None)
-        try:
-            return _integrate(lp, upstream, tip)
-        finally:
-            lp.integration_tip = previous
+    recorded = False
+    try:
+        with gitcall.integration_checkout(lp.wt, writing=True):
+            previous = getattr(lp, "integration_tip", None)
+            try:
+                ok = _integrate(lp, upstream, tip)
+            finally:
+                lp.integration_tip = previous
+            recorded = not ok and bool(lp.state.get("merge_failed"))
+            return ok
+    except gitcall.Stopped:
+        raise
+    except config.Error:
+        if recorded:
+            return False
+        raise
 
 
 def _integrate(lp, upstream, tip):

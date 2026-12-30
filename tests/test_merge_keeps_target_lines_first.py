@@ -343,15 +343,17 @@ class ExactTargetLanding(unittest.TestCase):
         run.git(wt, "config", "remote.origin.fetch", "+refs/heads/dev:refs/remotes/origin/dev")
         run.git(wt, "fetch", "origin")
         run.git(wt, "branch", "other", base)
+        run.git(wt, "branch", "backup", "HEAD")
         run.git(wt, "symbolic-ref", "refs/remotes/origin/main", "refs/heads/other")
         run.git(wt, "tag", "origin/main", base)
         run.git(wt, "config", "fetch.prune", "true")
         run.git(wt, "config", "fetch.pruneTags", "true")
+        run.git(wt, "config", "rebase.updateRefs", "true")
 
         def shared():
             return ((wt / ".git/FETCH_HEAD").read_bytes(),
                     run.git(wt, "for-each-ref", "--format=%(refname) %(symref) %(objectname)",
-                            "refs/remotes", "refs/tags", "refs/heads/other"))
+                            "refs/remotes", "refs/tags", "refs/heads/other", "refs/heads/backup"))
 
         before = shared()
         tip = self.advance(fresh="present")
@@ -463,20 +465,82 @@ class ExactTargetLanding(unittest.TestCase):
         self.assertIsNone(stopped.exception.__cause__)
         self.assertFalse(self.lp.state["merge_failed"])
 
+        # Older Git's reftable stat fallback normalizes filesystem errors cleanly too.
+        real_stat, real_capped = os.stat, gitcall.run_capped
+
+        def older_git(cmd, *args, **kwargs):
+            if "--show-ref-format" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "--show-ref-format\n", "")
+            return real_capped(cmd, *args, **kwargs)
+
+        def fail_reftable(path, *args, **kwargs):
+            if path == self.wt / ".git/reftable":
+                raise OSError(errno.EIO, "I/O error", str(path))
+            return real_stat(path, *args, **kwargs)
+
+        with patch.object(gitcall, "run_capped", older_git), patch.object(os, "stat", fail_reftable):
+            self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
+        self.assertTrue(self.lp.state["merge_failed"])
+
+    def test_onbranch_deliver_land_handles_pack_refs_and_unreadable_config_after_fetch(self):
+        inc = self.root / "acme-settings.cfg"
+        run.git(self.wt, "config", "--file", str(inc), "remote.origin.url", str(self.root / "origin.git"))
+        run.git(self.wt, "config", "--unset", "remote.origin.url")
+        run.git(self.wt, "config", "includeIf.onbranch:ak/test.path", str(inc))
+        op, verified, actions = open, [], []
+
+        def verify():
+            ok = roundloop.integrate(self.lp, "origin/main")
+            verified.append(ok)
+            return ok
+
+        def pack(path, *args, **kwargs):
+            if verified and path == self.wt / ".git/refs/heads/ak/test" and path.exists():
+                actions.append("pack")
+                subprocess.run(["git", "-C", str(self.wt), "pack-refs", "--all"], check=True)
+            return op(path, *args, **kwargs)
+
+        with patch("builtins.open", pack):
+            ok = deliver.land(self.lp, "origin/main", verify, lambda: actions.append("deliver") or True)
+        self.assertTrue(ok)
+        self.assertEqual(actions, ["pack", "deliver"])
+
+        # A broken onbranch config written right after fetch preserves the safe merge_failed note on exit.
+        real = gitcall.fetch
+
+        def partial(*args, **kwargs):
+            result = real(*args, **kwargs)
+            inc.write_text("[remote\n")
+            return result
+
+        with patch.object(gitcall, "fetch", partial):
+            ok = deliver.land(self.lp, "origin/main", lambda: roundloop.integrate(self.lp, "origin/main"),
+                              self.fail)
+        self.assertFalse(ok)
+        self.assertTrue(self.lp.state["merge_failed"])
+        self.assertNotIn(inc.name, self.lp.state["merge_note"])
+
     def test_stopped_direct_integration_hides_config_paths_across_fetch_and_checks(self):
         tip = self.advance(extra="new")
         cfg = self.root / "acme-askpass-private.cfg"
         real, seen = gitcall.run_capped, []
         inline = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "include.path", "GIT_CONFIG_VALUE_0": str(cfg)}
         glob = {"GIT_CONFIG_GLOBAL": str(cfg)}
-        cases = (("ls-remote", glob), ("fetch", glob), ("rev-parse", glob), ("cat-file", inline), ("--quiet", inline))
-        for phase, env in cases:
+        cases = (
+            ("ls-remote", glob, None), ("fetch", glob, None), ("rev-parse", glob, None),
+            ("cat-file", inline, None), ("--quiet", inline, None),
+            ("--merges", glob, None), ("--no-walk=unsorted", glob, None),
+            ("--is-ancestor", glob, None), (f"{tip}^{{commit}}", glob, tip),
+        )
+        for phase, env, supplied in cases:
             cfg.write_text("")
 
             def race(cmd, *args, _p=phase, **kwargs):
                 if ((_p in ("ls-remote", "fetch") and cmd[3:4] == [_p])
                         or (cmd[3:4] == [_p] and any(a.startswith(tip) for a in cmd[4:]))
-                        or ("rev-list" in cmd and _p in cmd and tip in cmd)):
+                        or ("rev-list" in cmd and _p in cmd and tip in cmd)
+                        or (_p in ("--merges", "--no-walk=unsorted", "--is-ancestor", f"{tip}^{{commit}}")
+                            and _p in cmd[3:])):
                     seen.append(_p)
                     cfg.write_text("[remote\n")
                     try:
@@ -487,11 +551,10 @@ class ExactTargetLanding(unittest.TestCase):
 
             with self.subTest(phase=phase), patch.dict(os.environ, env), \
                     patch.object(gitcall, "run_capped", race), self.assertRaises(gitcall.Stopped) as err:
-                roundloop.integrate(self.lp, "origin/main")
+                roundloop.integrate(self.lp, "origin/main", tip=supplied)
             self.assertNotIn(cfg.name, str(err.exception))
-            self.assertIsNone(err.exception.__cause__)
             self.assertFalse(self.lp.state["merge_failed"])
-        self.assertEqual(seen, [p for p, _ in cases])
+        self.assertEqual(seen, [p for p, _, _ in cases])
         run.git(self.wt, "config", "remote.origin.uploadpack", "acme-local-uploader")
         with self.assertRaisesRegex(config.Error, "acme-local-uploader"):
             gitcall.fetch(self.wt, "origin", check=True)

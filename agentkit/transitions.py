@@ -1706,20 +1706,20 @@ def _files_head_chain(own, common):
         path = store / rel
         try:
             linfo = os.lstat(path)
+            links = _resolve_dir(path.parent, store / "refs") if rel.startswith("refs/") else ()
+            if stat.S_ISLNK(linfo.st_mode):
+                # After pack-refs a symlink HEAD has no loose target: use the link's own identity.
+                target = os.readlink(os.fsencode(path))
+                if not target.startswith(b"refs/"):
+                    raise config.Error("unsupported symbolic ref link")
+                chain.append((ref, "link", links, gitcall._stat_id(linfo), target))
+                ref = os.fsdecode(target)
+                continue
+            entry = _read_regular_ref(path, linfo)
         except FileNotFoundError:
             if not rel.startswith("refs/"):
                 raise config.Error("missing Git HEAD")
             return ref, (*chain, (ref, "absent", _absent_ref_parent(path, store / "refs")))
-        links = _resolve_dir(path.parent, store / "refs") if rel.startswith("refs/") else ()
-        if stat.S_ISLNK(linfo.st_mode):
-            # After pack-refs a symlink HEAD has no loose target: use the link's own identity.
-            target = os.readlink(os.fsencode(path))
-            if not target.startswith(b"refs/"):
-                raise config.Error("unsupported symbolic ref link")
-            chain.append((ref, "link", links, gitcall._stat_id(linfo), target))
-            ref = os.fsdecode(target)
-            continue
-        entry = _read_regular_ref(path, linfo)
         chain.append((ref, "file", links, *entry))
         if not entry[2].startswith(b"ref:"):
             return (None if len(chain) == 1 else ref), tuple(chain)
@@ -1767,15 +1767,15 @@ def _onbranch_inputs(wt, env):
     if code != 0:
         raise config.Error(f"cannot read ref storage in {wt}")
     fmt = out.strip()
-    if fmt == "--show-ref-format":
-        if (own / "reftable").exists() or (common / "reftable").exists():
-            raise config.Error(f"unsupported ref storage in {wt}")
-        fmt = "files"
-    elif fmt not in ("files", "reftable"):
-        raise config.Error(f"unsupported ref storage in {wt}")
-    # Verify Git itself resolves HEAD cleanly so corrupt or truncated loose refs fail safely.
-    resolved = _symbolic_ref(wt, env, "HEAD")
     try:
+        if fmt == "--show-ref-format":
+            if (own / "reftable").exists() or (common / "reftable").exists():
+                raise config.Error(f"unsupported ref storage in {wt}")
+            fmt = "files"
+        elif fmt not in ("files", "reftable"):
+            raise config.Error(f"unsupported ref storage in {wt}")
+        # Verify Git itself resolves HEAD cleanly so corrupt or truncated loose refs fail safely.
+        resolved = _symbolic_ref(wt, env, "HEAD")
         terminal, head = (_files_head_chain(own, common) if fmt == "files"
                           else _reftable_head_state(wt, env, own, common))
         pointers = (_path_pointer(Path(wt) / ".git"), _path_pointer(own / "commondir", optional=True))

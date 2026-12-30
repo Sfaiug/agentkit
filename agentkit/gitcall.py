@@ -230,9 +230,14 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, 
                 if integration.get() != current:
                     raise config.Error("Git checkout changed during attributes lookup")
             with moving_head(cmd[:start], args, call) if merges else nullcontext():
+                run_env = call
+                if merges and args[0] == "rebase":
+                    # Never let rebase.updateRefs rewrite shared branches.
+                    prev = call.get("GIT_CONFIG_PARAMETERS", "")
+                    run_env = {**call, "GIT_CONFIG_PARAMETERS": f"{prev} 'rebase.updateRefs=false'".lstrip()}
                 proc = run_capped(cmd, timeout=timeout, cwd=None if cwd is None else str(cwd),
                                   stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
-                                  data=data, env=call, **text)
+                                  data=data, env=run_env, **text)
             break
         except subprocess.TimeoutExpired:
             if attempt or not retry:
@@ -314,17 +319,17 @@ def fetch_diagnostic(out, env=None):
 def diagnostic(out, env=None, *, fetch=False):
     """Git can echo inline settings in pieces. Hide the whole diagnostic only when
     reporting a failure, since ref lock and missing pull ref retries need the original."""
-    pr = hasattr(_RUN_CONTEXT, "pr_git")
-    if not (pr or fetch or integration.get()):
+    scoped = hasattr(_RUN_CONTEXT, "pr_git") or bool(integration.get())
+    if not (scoped or fetch):
         return out
     for name, value in {**tool_env(), **(env or {})}.items():
         if not value:
             continue
         key = os.fsencode(name)
-        if pr and (key == b"GIT_REPLACE_REF_BASE"
-                   or key in (b"GIT_CONFIG_GLOBAL", b"GIT_CONFIG_SYSTEM") and os.fsdecode(value) != os.devnull
-                   or key in (b"GIT_CONFIG_NOSYSTEM", b"GIT_NO_REPLACE_OBJECTS")
-                   and os.fsdecode(value) not in ("0", "1")):
+        if scoped and (key == b"GIT_REPLACE_REF_BASE"
+                       or key in (b"GIT_CONFIG_GLOBAL", b"GIT_CONFIG_SYSTEM") and os.fsdecode(value) != os.devnull
+                       or key in (b"GIT_CONFIG_NOSYSTEM", b"GIT_NO_REPLACE_OBJECTS")
+                       and os.fsdecode(value) not in ("0", "1")):
             return "check the Git settings (Git output hidden)"
         if key == b"GIT_CONFIG_PARAMETERS" or (
                 key == b"GIT_CONFIG_COUNT" and not re.fullmatch(rb"\s*[+-]?0+", os.fsencode(value))):
