@@ -1142,6 +1142,74 @@ class GcSweep(Sandbox):
         self.assertTrue((ancient_wt / "ours.txt").exists())
         self.assertNotIn(str(ancient_wt), out.replace(f"old-run {ancient}", ""))
 
+    def test_missing_gitfile_keeps_draft_and_expired_receipt_for_retry(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        old = time.time() - 35 * DAY
+        directory, wt, branch = self.receipt("draft", self.repo, started_at=old, finished_at=old)
+        shutil.rmtree(self.repo / ".git/worktrees" / wt.name)
+        (wt / ".git").unlink()
+        (wt / "draft").write_text("keep")
+        self.locked_tree(wt)
+        for collect in (gc.sweep, gc.gc):
+            with self.subTest(collect=collect.__name__):
+                if collect is gc.gc:
+                    (wt / "AGENTS.md").write_text("---\ncleanup: rm -f draft\n---\n")
+                collect(lambda _: None)
+                self.assertEqual((wt / "draft").read_text(), "keep")
+                self.assertFalse((directory / "cleanup.log").exists())
+                self.assertTrue((directory / "run.json").is_file())
+                self.assertTrue(self.branch_exists(self.repo, branch))
+                self.assertNotIn(str(wt), gc.leftovers())
+
+    def test_partial_removal_reports_once_despite_an_unreadable_sibling_gitdir(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads a chmod 000 file")
+        directory, wt, _ = self.receipt("partial", self.repo)
+        locked = self.locked_tree(wt)
+        self.receipt("other", self.repo, merged=False)
+        sibling = self.repo / ".git/worktrees/other/gitdir"
+        sibling.chmod(0)
+        self.addCleanup(sibling.chmod, 0o644)
+        messages = []
+        gc.sweep(messages.append)
+        gc.sweep(messages.append)
+        self.assertFalse((wt / ".git").exists())
+        self.assertFalse((wt / "tracked").exists())
+        self.assertTrue((locked / "layer").is_file())
+        self.assertTrue((directory / "run.json").is_file())
+        self.assertIn(str(wt), gc.leftovers())
+        self.assertEqual(sum(m.startswith(f"gc: left {wt}:") for m in messages), 1)
+
+    def test_draft_saved_before_git_returns_to_cleanup_survives(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        old = time.time() - 35 * DAY
+        git_out = run.git_out
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                directory, wt, branch = self.receipt(f"late-{replace}", self.repo,
+                                                     started_at=old, finished_at=old)
+                self.locked_tree(wt)
+
+                def save(repo, *args, **kw):
+                    result = git_out(repo, *args, **kw)
+                    if args[:2] == ("worktree", "remove") and args[-1] == str(wt):
+                        self.assertFalse((wt / ".git").exists())
+                        if replace:
+                            previous = wt.rename(self.root / "previous")
+                            wt.mkdir()
+                            (previous / "build").rename(wt / "build")
+                        (wt / "draft").write_text("new")
+                    return result
+
+                with patch.object(run, "git_out", save):
+                    gc.gc(lambda _: None)
+                self.assertEqual((wt / "draft").read_text(), "new")
+                self.assertEqual((directory / "run.json").exists(), replace)
+                self.assertEqual(str(wt) in gc.leftovers(), not replace)
+                self.assertTrue(self.branch_exists(self.repo, branch))
+
     def test_draft_saved_after_partial_checkout_removal_survives(self):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
@@ -1959,6 +2027,7 @@ class GcSweep(Sandbox):
         old = time.time() - 35 * DAY
         directory, wt, _ = self.receipt("old", self.repo, started_at=old, finished_at=old)
         locked = self.locked_tree(wt)
+        pointer = (wt / ".git").read_bytes()
         scratch_dir, work = self.scratch("old-scratch", 35 * DAY)
         scratch_locked = self.locked_tree(work)
         orphan = config.WT / "old-orphan"
@@ -2008,6 +2077,8 @@ class GcSweep(Sandbox):
         for record_dir in (directory, scratch_dir):
             self.assertTrue((record_dir / "run.json").is_file())
         self.assertTrue((orphan_locked / "layer").exists())
+        # Restore the old pointer so the now-idle copy can be identified on retry.
+        (wt / ".git").write_bytes(pointer)
         removed = gc.gc(lambda _: None)
         self.assertCountEqual(removed, [str(directory), str(scratch_dir)])
         for tree in (wt, work, orphan):
@@ -3080,9 +3151,10 @@ class GcSweep(Sandbox):
         self.gc()
         self.assertFalse(pruned_wt.exists())
         self.assertFalse(self.branch_exists(self.repo, pruned_branch))
-        for path in (partial_wt, box):
-            self.assertIn(str(path), gc.leftovers())
-            self.assertFalse((path / "tracked").exists())
+        self.assertIn(str(box), gc.leftovers())
+        self.assertFalse((box / "tracked").exists())
+        self.assertNotIn(str(partial_wt), gc.leftovers())
+        self.assertEqual((partial_wt / "tracked").read_text(), "in progress")
 
     def test_manual_sweep_rechecks_activity_after_git_queries(self):
         if os.geteuid() == 0:
