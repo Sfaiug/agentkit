@@ -688,6 +688,71 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                           review_pending={"round": 1, "summary": "built", "parked": True}, **owner)
             self.assertEqual(menu.own_tasks([recheck], NOW), [(0, "moving")])
 
+    def test_status_reads_the_live_probe_once_even_when_it_ends_mid_draw(self):
+        sha = "a" * 40
+        with patch.object(watch, "start_live_probe"):
+            directory = self.ended("merge", SEAT, merged=True, merge_sha=sha, repo=str(self.root),
+                                   health={"command": "true"}, started_at=8800, finished_at=9700)
+        project = menu.task_projection
+
+        def finish(*args, **kw):
+            task = project(*args, **kw)
+            probe.close()
+            return task
+
+        def draw(args, word, note):
+            with patch.object(menu, "task_projection", side_effect=finish) as read, \
+                    patch.object(terminal, "content_width", return_value=100), \
+                    redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status(args), 0)
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(read.call_args.kwargs["run_dir"], directory)
+            lines = [terminal.plain(line) for line in out.getvalue().splitlines()]
+            row = next(line for line in lines if line.startswith("merge "))
+            self.assertIn(word, row)
+            self.assertEqual("\n".join(lines).count(note), 1, lines)
+            if "--plain" in args:
+                self.assertIn(f"{word} PASS", row)
+                self.assertIn(f"merged {note}", row)
+            else:
+                self.assertTrue(row.endswith(" 15m"), row)
+
+        for kind, what in (("health", "health"), ("deployed", "deployment")):
+            with record.record(directory) as state:
+                state["deployed"] = "true" if kind == "deployed" else None
+            for args in ([], [directory.name], ["--why"], ["--plain"]):
+                with self.subTest(kind=kind, args=args), ExitStack() as probe:
+                    with patch("time.time", return_value=9880):
+                        probe.enter_context(watch._probe_scope((directory, None, kind, sha), sha, state))
+                    draw(args, "working", f"checking {what} 2m")
+                    draw(args, "waiting", f"waiting for {what} 5m")
+
+    def test_status_keeps_terminal_merges_and_handbacks_beside_a_live_wait(self):
+        self.stack.enter_context(patch.object(watch, "start_live_probe"))
+        self.stack.enter_context(patch.object(terminal, "content_width", return_value=100))
+        fields = dict(merged=True, repo=str(self.root), health={"command": "true"}, merge_sha="a" * 40)
+        self.ended("live", live_at=9995, **fields)
+        self.ended("expired", finished_at=9999 - watch.AFTER_MERGE_WINDOW, **fields)
+        self.ended("stopped", state="stopped", **fields)
+        self.ended("damaged", **{**fields, "health": ["bad"]})
+        directory = self.ended("pending", SEAT, handback_pending=True, handback_wait_reason="no pane",
+                               **fields)
+        with patch.object(activity, "current", wraps=activity.current) as reads, \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status.cmd_status(["--why"]), 0)
+        reads.assert_called_once_with(directory)
+        lines = [terminal.plain(line) for line in out.getvalue().splitlines()]
+        for name in ("live", "expired", "stopped", "damaged"):
+            self.assertIn("✓ done", next(line for line in lines if line.startswith(name + " ")))
+        self.assertIn("hand-back waiting: no pane", lines)
+        self.assertEqual(lines.count("waiting for health <1m"), 1)
+        with patch.dict(os.environ, {config.SESSION_ENV: SEAT}), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status.cmd_status([]), 0)
+        text = terminal.plain(out.getvalue())
+        self.assertIn("needs you", text)
+        self.assertIn("its ending waits for you: ak run status pending", text)
+        self.assertIn("waiting for health <1m", text)
+
     def test_status_why_json_and_precedence_preserve_existing_contracts(self):
         pr = "https://github.com/acme/widget/pull/12"
         owner = record.process_owner()
@@ -725,10 +790,10 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
         with patch.object(host, "frozen_cgroup", side_effect=record.StopRequested):
             with self.assertRaises(record.StopRequested):
                 menu.run_state_word(run("live-worker", state="running", **owner)[1], NOW)
-        for i in range(3):
-            self.ended(f"past-{i}", merged=True, finished_at=NOW - 40 * 86400,
-                       live_at=NOW - 40 * 86400 + 60, repo=str(self.root),
-                       health={"command": "true"})
+        past = NOW - 40 * 86400
+        for i, (ended, live_at) in enumerate(((past, past + 60), (past, None), (NOW - 90, NOW - 30))):
+            self.ended(f"past-{i}", merged=True, finished_at=ended, live_at=live_at,
+                       repo=str(self.root), health={"command": "true"})
         with patch("time.time", return_value=NOW):
             for args in (["--history", "--plain"], ["--history"], ["--history", "--why"]):
                 with patch.object(watch, "awaiting_live", wraps=watch.awaiting_live) as live, \
