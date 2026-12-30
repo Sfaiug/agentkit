@@ -939,7 +939,11 @@ def _parked_verdict(state):
     if state.get("state") == "waiting" and land.member(state):
         wait = state["waiting_on"]
         if not land.unchecked(wait):
-            return wait
+            fix = wait.get("fix")
+            if isinstance(fix, dict):
+                # The target's own failures can be discovered after this verdict.
+                fix = {key: value for key, value in fix.items() if key != "excused"}
+            return wait["line"], wait["joined"], wait.get("land"), fix
 
 
 @contextmanager
@@ -991,8 +995,8 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
         if verdict := _parked_verdict(state):
             if verdict != _parked_verdict(previous):
                 state["verdict_at"] = now
-            elif finite_number(at := previous.get("verdict_at")) and verdict["joined"] <= at <= now:
-                state["verdict_at"] = at
+            elif "verdict_at" in previous:
+                state["verdict_at"] = previous["verdict_at"]
         record_limits(state)
         tmp = run_dir / temp
         text = json.dumps(state, indent=2)

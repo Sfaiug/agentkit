@@ -321,9 +321,30 @@ class MergeTrain(LanderFixture, unittest.TestCase):
                 for bad in (None, 42, True, [], now + 1):
                     self.assertIsNone(menu.task_projection(dict(saved, verdict_at=bad)).age)
                 self.assertEqual(saved.get("line_since"), None if "fix" in verdict else 10000)
+                clock.return_value = since - 10
+                with record.record(directory) as state:
+                    state["launched_session"] = f"acme-{now}"
+                saved = record.read_state(directory)
+                self.assertEqual(saved["verdict_at"], since)
+                self.assertIsNone(menu.task_projection(saved).age)
+                self.assertEqual(menu.task_projection(saved, now=since + 125).age, "2m")
             with record.record(directory) as state:
                 state["state"] = "running"
             self.assertNotIn("verdict_at", record.read_state(directory))
+
+    def test_excusing_the_targets_failure_keeps_the_members_fix_wait(self):
+        directory = self.member()
+        with patch("time.time", return_value=10540) as clock:
+            with record.record(directory) as state:
+                state["waiting_on"]["fix"] = {"command": SUITE, "tests": ["acme.sh"]}
+            clock.return_value = 10665
+            land._excuse(self.turn, ["widget.sh"], SUITE)
+            saved = record.read_state(directory)
+            self.assertEqual(saved["waiting_on"]["fix"]["excused"], ["widget.sh"])
+            self.assertEqual(menu.task_projection(saved).since, 10540)
+            with record.record(directory) as state:
+                state["waiting_on"]["fix"]["tests"] = ["other.sh"]
+            self.assertEqual(record.read_state(directory)["verdict_at"], 10665)
 
     def test_only_the_newest_member_of_a_red_stack_gets_its_failure(self):
         suite = "test ! -f api.txt || test ! -f client.txt"
