@@ -297,7 +297,7 @@ class ReserveBeforeSlots(unittest.TestCase):
                         (lambda: watch.gates_health([]),
                          "admission never held · suite turns never held · memory never held"),
                         (lambda: list(stuck.stalls(now)), [])):
-                    if sys.version_info < (3, 13):
+                    if sys.version_info < (3, 12):
                         with self.assertRaises(OSError) as raised:
                             call()
                         self.assertEqual(raised.exception.errno, errno.EIO)

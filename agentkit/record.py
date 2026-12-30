@@ -326,7 +326,7 @@ def runs_entries(prefix, suffix=""):
             return [Path(entry.path) for entry in entries
                     if (name := entry.name).startswith(prefix)
                     and (not suffix or (len(name) >= minimum and name.endswith(suffix)))]
-    except (OSError if sys.version_info >= (3, 13) else PermissionError):
+    except (OSError if sys.version_info >= (3, 12) else PermissionError):
         return []
 
 
