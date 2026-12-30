@@ -1789,7 +1789,7 @@ def gc(report, automatic=False):
     return removed
 
 
-def sweep_merged_state(directory, paths, left):
+def sweep_merged_state(directory, paths, left, *, allow_missing=False):
     """The run record when `directory` owns a merged worktree `ak run gc` may sweep, else None."""
     if directory.parent != config.RUNS:
         return None
@@ -1807,10 +1807,26 @@ def sweep_merged_state(directory, paths, left):
             or Path(worktree) != config.WT / directory.name or Path(repo) == Path(worktree)):
         return None
     wt = Path(worktree)
-    if (worktrees.under_code(wt) or not retention.present(wt) or not retention.safe(wt)
-            or retention.busy(wt, paths) or str(wt) in left):
+    if worktrees.under_code(wt) or retention.busy(wt, paths) or str(wt) in left:
+        return None
+    if retention.present(wt):
+        if not retention.safe(wt):
+            return None
+    elif not allow_missing:
         return None
     return state
+
+
+def _sweep_ready(item, path, *, own_locks=(), allow_missing=False):
+    """Revalidate a planned sweep item against live process activity and current state."""
+    paths = retention.process_paths(own_locks=own_locks)
+    left = leftovers()
+    if item["kind"] == "merged-worktree":
+        state = sweep_merged_state(Path(item["run"]), paths, left, allow_missing=allow_missing)
+        return state if state is not None and Path(state["worktree"]) == path else None
+    if item["kind"] == "smoke-sandbox":
+        return True if str(path) not in left and retention.stale_sandbox(path, time.time(), paths) else None
+    return None
 
 
 def sweep_plan(now=None):
@@ -1870,25 +1886,24 @@ def sweep(report):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             for item in sweep_plan():
                 path = Path(item["path"])
-                paths = retention.process_paths()
-                left = leftovers()
                 try:
-                    if item["kind"] == "merged-worktree":
-                        state = sweep_merged_state(Path(item["run"]), paths, left)
-                        if state is None or Path(state["worktree"]) != path:
-                            continue
-                    elif item["kind"] == "smoke-sandbox":
-                        if str(path) in left or not retention.stale_sandbox(path, time.time(), paths):
-                            continue
-                    else:
+                    # Skip unsafe or busy items before walking them, then revalidate after
+                    # sizing so edits or receipt updates during the walk still keep the tree.
+                    if _sweep_ready(item, path) is None:
+                        continue
+                    size = tree_bytes(path)
+                    ready = _sweep_ready(item, path)
+                    if ready is None:
                         continue
                 except (KeyError, TypeError, OSError) as exc:
                     report(f"gc: kept {path}: {exc}")
                     continue
-                size = tree_bytes(path)
                 try:
                     if item["kind"] == "merged-worktree":
-                        if worktrees.stop_checkout(state, report) is None:
+                        if worktrees.stop_checkout(
+                                ready, report,
+                                only_if=lambda _cur, own: _sweep_ready(
+                                    item, path, own_locks=own, allow_missing=True) is not None) is None:
                             continue
                     else:
                         retention.remove(path, directory=True)

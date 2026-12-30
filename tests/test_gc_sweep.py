@@ -1218,6 +1218,62 @@ class GcSweep(Sandbox):
         self.assertTrue(changed_wt.is_dir())
         self.assertTrue(self.branch_exists(self.other, changed_branch))
 
+    def test_manual_sweep_rechecks_after_sizing_and_after_cleanup(self):
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        old = time.time() - 35 * DAY
+        _, sizing_wt, sizing_branch = self.receipt("sizing", self.repo, started_at=old, finished_at=old)
+        _, cleaning_wt, cleaning_branch = self.receipt("cleaning", self.other, started_at=old, finished_at=old)
+        (cleaning_wt / "AGENTS.md").write_text("---\ncleanup: true\n---\n")
+        corrected, corrected_wt, corrected_branch = self.receipt("corrected", self.repo, dirty=True)
+        (corrected_wt / "AGENTS.md").write_text("---\ncleanup: rm -f build/out.o\n---\n")
+        box = self.sandbox("smoke-sizing", age=2 * DAY)
+        opened = {}
+
+        with ExitStack() as open_files:
+            def keep_open(path):
+                target = path / ("fixture" if path == box else "tracked")
+                handle = opened[path] = open_files.enter_context(target.open("a"))
+                handle.write("unsaved edit")
+                handle.flush()
+
+            measure, cleanup = gc.tree_bytes, worktrees._run_cleanup_line
+
+            def during_sizing(path):
+                size = measure(path)
+                if path in (sizing_wt, box):
+                    keep_open(path)
+                elif path == corrected_wt:
+                    run_record.save_state(corrected, {**run_record.read_state(corrected),
+                                                      "merged": False, "checkout_kept": True})
+                return size
+
+            def during_cleanup(path, *args):
+                if path == cleaning_wt:
+                    keep_open(path)
+                return cleanup(path, *args)
+
+            with (patch.object(gc, "tree_bytes", during_sizing),
+                  patch.object(worktrees, "_run_cleanup_line", during_cleanup),
+                  patch.object(worktrees.worker, "kill_marked")):
+                self.gc()
+            for path, handle in opened.items():
+                self.assertGreater(os.fstat(handle.fileno()).st_nlink, 0, path)
+                self.assertTrue(os.path.samefile(handle.name, handle.fileno()), path)
+            self.assertTrue(self.branch_exists(self.repo, sizing_branch))
+            self.assertTrue(self.branch_exists(self.other, cleaning_branch))
+            self.assertTrue(self.branch_exists(self.repo, corrected_branch))
+            self.assertTrue((corrected_wt / "build" / "out.o").exists())
+            self.assertFalse((corrected / "cleanup.log").exists())
+        with patch.object(worktrees.worker, "kill_marked"):
+            self.gc()
+        for path in (sizing_wt, cleaning_wt, box):
+            self.assertFalse(path.exists(), path)
+        self.assertFalse(self.branch_exists(self.repo, sizing_branch))
+        self.assertFalse(self.branch_exists(self.other, cleaning_branch))
+        self.assertTrue(corrected_wt.is_dir())
+        self.assertTrue(self.branch_exists(self.repo, corrected_branch))
+
     def test_stale_arguments_do_not_keep_runs_whose_workspaces_are_gone(self):
         old = time.time() - 35 * DAY
         directory, wt, branch = self.receipt("archived", self.repo, started_at=old, finished_at=old)

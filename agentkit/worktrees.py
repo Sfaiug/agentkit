@@ -652,7 +652,8 @@ def tree_missing(tree):
     return False
 
 
-def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *, missing_only=False):
+def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
+                  missing_only=False, only_if=None):
     """Remove a run's worktree, and its local branch unless kept: the one way a checkout goes.
 
     A kept branch takes the checkout's committable work first, without repository hooks;
@@ -694,6 +695,7 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *, mis
         log(f"WARN left worktree {wt}: the run is still going")
         return False
     with ExitStack() as held:
+        own = None
         try:
             held.callback(os.close, own := os.open(wt, os.O_RDONLY | os.O_DIRECTORY))
             fcntl.flock(own, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -702,7 +704,8 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *, mis
         except OSError:
             pass                        # nothing there to have to itself
         try:
-            return _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only)
+            return _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
+                                    own_locks=(wt,) if own is not None else (), only_if=only_if)
         except (OSError, RuntimeError, ValueError) as exc:
             return _refuse(state, wt, log, exc)
 
@@ -717,7 +720,8 @@ def _refuse(state, wt, log, why):
         log(f"WARN left worktree {wt}: {why}")
 
 
-def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only):
+def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
+                     *, own_locks=(), only_if=None):
     """Hold the checkout throughout, but let the project's command ask for its run's status."""
     with ExitStack() as held:
         if keep_branch:
@@ -731,6 +735,8 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only):
         if keep_branch and wt.exists() and not preserve_checkout(state, wt, log, current=current):
             return False
     if not run_dir:
+        if only_if is not None and not only_if(state, own_locks):
+            return _refuse(state, wt, log, "it is in use or no longer eligible")
         return _take_checkout(state, wt, log, keep_branch, missing_only)
 
     with ExitStack() as receipt:
@@ -751,6 +757,8 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only):
             if keep_branch is None:
                 return _refuse(state, wt, log, "its run was kept or moved on during cleanup")
             if not keep_branch:
+                if only_if is not None and not only_if(current, own_locks):
+                    return _refuse(current, wt, log, "it is in use or no longer eligible")
                 removed = _take_checkout(current, wt, log, keep_branch, missing_only)
                 if "branch_removed" in current:
                     state["branch_removed"] = current["branch_removed"]
@@ -759,6 +767,8 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only):
             _check_preservation(state, current, wt)
             if cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
                 return False
+        if only_if is not None and not only_if(current, own_locks):
+            return _refuse(current, wt, log, "it is in use or no longer eligible")
         return _take_checkout(state, wt, log, keep_branch, missing_only)
 
 
