@@ -1026,18 +1026,23 @@ def _source_matches(path, expected, parent, fd):
         return False
 
 
-def _finish_archive(path, expected, parent, fd, dest, published, *, leases=()):
+def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, leases=()):
     # Keep both files open through the sync so their inodes cannot be reused.
+    # Check the archive name after source path walks and recheck both open descriptors
+    # after lease checks so replacement during earlier validation steps is observed before unlink.
     identity = _stat_fingerprint(published)
 
     def unchanged():
+        if not _source_matches(path, expected, parent, fd):
+            return False
         try:
             info = os.stat(dest.name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
             return False
         return (info.st_nlink == 1 and _stat_fingerprint(info) == identity
-                and _source_matches(path, expected, parent, fd)
-                and all(fcntl.fcntl(file, fcntl.F_GETLEASE) == fcntl.F_RDLCK for file in leases))
+                and all(fcntl.fcntl(file, fcntl.F_GETLEASE) == fcntl.F_RDLCK for file in leases)
+                and _stat_fingerprint(os.fstat(fd)) == expected
+                and _stat_fingerprint(os.fstat(archive_fd)) == identity)
 
     if not unchanged():
         return False
@@ -1074,7 +1079,7 @@ def _compress_anonymous(path, expected, dest):
             published = os.fstat(out_fd)
             if _archive_data(published) != before:
                 return False
-            return _finish_archive(path, expected, parent, fd, dest, published)
+            return _finish_archive(path, expected, parent, fd, dest, out_fd, published)
 
 
 def _finish_named_archive(path, expected, dest):
@@ -1098,7 +1103,7 @@ def _finish_named_archive(path, expected, dest):
             return False
         if not _same_contents(fd, packed):
             return False
-        return _finish_archive(path, expected, parent, fd, dest, published, leases=leases)
+        return _finish_archive(path, expected, parent, fd, dest, packed, published, leases=leases)
 
 
 def compress(path, expected):

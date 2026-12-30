@@ -662,6 +662,63 @@ if not review:
                 self.assertEqual(target.read_bytes(), b"replacement")
                 self.assertEqual(log.read_bytes(), data if target == dest else b"replacement")
 
+    def test_archive_keeps_source_if_replaced_during_post_sync_validation(self):
+        data = b"unique diagnostics"
+        other_archive = gzip.compress(b"different diagnostics")
+        other_log = b"newer diagnostics"
+        sync, lstat, stat_fn, ctl = os.fsync, Path.lstat, os.stat, fcntl.fcntl
+        can_anon = retention._supports_anonymous()
+        for mode in ("replay", "part", "fallback", "fresh"):
+            for point in ("source-lstat", "dest-stat", "lease-check"):
+                if point == "lease-check" and mode == "fresh" and can_anon:
+                    continue
+                with self.subTest(mode=mode, point=point):
+                    work = self.root / f"post-sync-{mode}-{point}"
+                    work.mkdir()
+                    log, dest, part, other = (work / n for n in ("log.txt", "log.txt.gz", "log.txt.gz.part", "other"))
+                    log.write_bytes(data)
+                    if mode == "replay":
+                        dest.write_bytes(gzip.compress(data))
+                    elif mode == "part":
+                        part.write_bytes(b"interrupted")
+                    target = log if point == "dest-stat" else dest
+                    replacement = other_log if target == log else other_archive
+                    other.write_bytes(replacement)
+                    synced = False
+
+                    def record(fd):
+                        nonlocal synced
+                        sync(fd)
+                        if stat.S_ISDIR(os.fstat(fd).st_mode):
+                            synced = True
+
+                    def race_lstat(path, *args, **kwargs):
+                        if synced and point == "source-lstat" and path == log and other.exists():
+                            other.replace(target)
+                        return lstat(path, *args, **kwargs)
+
+                    def race_stat(path, *args, **kwargs):
+                        info = stat_fn(path, *args, **kwargs)
+                        if synced and point == "dest-stat" and path == dest.name and other.exists():
+                            other.replace(target)
+                        return info
+
+                    def race_ctl(fd, op, *args):
+                        res = ctl(fd, op, *args)
+                        if synced and point == "lease-check" and op == fcntl.F_GETLEASE and other.exists():
+                            other.replace(target)
+                        return res
+
+                    with (patch.object(os, "fsync", record),
+                          patch.object(Path, "lstat", race_lstat),
+                          patch.object(os, "stat", race_stat),
+                          patch.object(fcntl, "fcntl", race_ctl),
+                          patch.object(retention, "_supports_anonymous", return_value=(mode != "fallback" and can_anon))):
+                        self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                    self.assertFalse(other.exists())
+                    self.assertEqual(target.read_bytes(), replacement)
+                    self.assertEqual(log.read_bytes(), other_log if target == log else data)
+
     def test_archive_replay_keeps_source_when_stream_reader_rejects_archive(self):
         data = b"worker output\n"
         packed = gzip.compress(data, mtime=0)
