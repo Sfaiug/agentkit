@@ -3,7 +3,7 @@ Offline in-process on Sandbox HOME with real Git, history.db, gate.run_done_when
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
-import os, shlex, sqlite3, sys, tarfile, threading, time, unittest
+import json, os, shlex, sqlite3, sys, tarfile, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -281,6 +281,72 @@ class ElsewhereToo(Groups):
         self.piece = self.enterContext(patch.object(helper, "piece", return_value=["true"]))
         self.enterContext(patch.object(helper, "reports", side_effect=lambda a, _: self.reports(a.tests)))
         self.enterContext(patch.object(helper, "failed", side_effect=AssertionError("unexpected separate read")))
+
+    def test_groups_share_the_record_they_were_dealt_from(self):
+        q = shlex.quote(str(self.sync))
+        (self.repo / "suite.sh").write_text("\n".join((
+            't=$(cat "$AK_ONLY"); [ -n "${AK_TIMES:-}" ] || exit 9',
+            f'cp "$AK_TIMES" {q}/local-"$t"',
+            f'if [ -e {q}/fail ]; then echo "$t" >"$AK_FAILED"; exit 1; fi',
+            'cp "$AK_ONLY" "$AK_RAN"\n')))
+        helper_times, snapshots, publish_after = {}, [], []
+        real_snapshot = suite_times.snapshot
+        v0 = json.dumps({"a": 10.0, "b": 10.0, "c": 10.0}, sort_keys=True)
+        v1 = json.dumps({"a": 20.0, "b": 20.0, "c": 20.0}, sort_keys=True)
+
+        def watch_helper(places):
+            self.machine(places=places)
+            room = self.start.side_effect
+            def start(*args, **kw):
+                helper_times[kw["files"]["AK_ONLY"].strip()] = kw["files"]["AK_TIMES"]
+                return room(*args, **kw)
+            self.start.side_effect = start
+
+        def take_snapshot(*args, **kw):
+            result = real_snapshot(*args, **kw)
+            snapshots.append(result)
+            if publish_after:
+                path = suite_times._path(result[0])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(publish_after.pop(0))
+            return result
+
+        def local_times():
+            return {p.name.removeprefix("local-"): p.read_text()
+                    for p in sorted(self.sync.glob("local-*"))}
+
+        def clear_observed():
+            helper_times.clear()
+            snapshots.clear()
+            for p in self.sync.glob("local-*"):
+                p.unlink()
+
+        with patch.object(suite_times, "snapshot", side_effect=take_snapshot):
+            # Empty record and failing local fallback + retry stay on "" even if v0 arrives right after.
+            watch_helper(1)
+            self.piece.return_value = ["false"]
+            (self.sync / "fail").touch()
+            publish_after.append(v0)
+            self.assertIs(self.run_chosen(["a"], cpus=1)[0], False)
+            self.assertEqual((len(snapshots), helper_times, local_times()), (1, {"a": ""}, {"a": ""}))
+            (self.sync / "fail").unlink()
+
+            # Next set reads v0 fresh; publishing v1 right after leaves helper, local peer, and fallback on v0.
+            clear_observed()
+            watch_helper(2)
+            self.piece.side_effect = lambda away, *_: ["false"] if away.tests == ["b"] else ["true"]
+            publish_after.append(v1)
+            self.assertTrue(self.run_chosen(["a", "b", "c"], cpus=3)[0])
+            self.assertEqual((len(snapshots), helper_times, local_times()),
+                             (1, {"a": v0, "b": v0}, {"b": v0, "c": v0}))
+
+            # The next group set reads freshly and shares v1 across helper and local peer.
+            clear_observed()
+            watch_helper(1)
+            self.assertTrue(self.run_chosen(["a", "b"], cpus=2)[0])
+            self.assertEqual((len(snapshots), helper_times, local_times()),
+                             (1, {"a": v1}, {"b": v1}))
+        self.assertIsNone(getattr(gate._GATE_HELD, "times", None))
 
     def test_chosen_helper_costs_belong_to_their_group(self):
         self.machine(places=3)

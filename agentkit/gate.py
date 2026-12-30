@@ -3575,17 +3575,20 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
 
 
 @contextmanager
-def _record(cwd, env=None):
+def _record(cwd=None, env=None, *, snapshot=None):
     """Read the repository ID and test times once for all pieces. A suite inside another's
-    turn (`gate_turn`) uses the same snapshot already sent to its helper."""
-    if getattr(_GATE_HELD, "times", None) is not None:
-        yield _GATE_HELD.times
+    turn (`gate_turn`) uses the same snapshot already sent to its helper, and a caller with
+    one already read (`roundloop._run_chosen_groups`) scopes it for this thread's run."""
+    previous = getattr(_GATE_HELD, "times", None)
+    if snapshot is None and previous is not None:
+        yield previous
         return
-    _GATE_HELD.times = suite_times.snapshot(cwd, **({"env": env} if env is not None else {}))
+    _GATE_HELD.times = (suite_times.snapshot(cwd, **({"env": env} if env is not None else {}))
+                        if snapshot is None else snapshot)
     try:
         yield _GATE_HELD.times
     finally:
-        _GATE_HELD.times = None
+        _GATE_HELD.times = previous
 
 
 SUITE_CONTROLS = ("AK_HEAVY_TURN", "AK_SHARD", "AK_ONLY", "AK_FAILED", "AK_RAN", "AK_FLAKY",
