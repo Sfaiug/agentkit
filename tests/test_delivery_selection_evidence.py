@@ -1174,6 +1174,152 @@ class SelectionEvidence(Selection):
                     dict(tool=(pair, pair.replace(b"fetch", b"list")))):
             self.assertIsNone(prepare(**bad))
 
+    def test_message_matches_observe_moved_quoted_templates_without_changing_selection(self):
+        from agentkit import delivery_latency
+
+        phrase = "jobs left today"
+        template = f'f"{{count}} {phrase} here"'
+        tool = f"def row(count):\n    return {template}\n"
+        touched = f"def row(count):\n    if count:\n        return {template}\n    return 'done'\n"
+        before, peer = f"assert '{phrase}' in row(9)\n", f'assert "{phrase}" in row(0)\n'
+        (self.wt / "latin.t").write_bytes(b"# coding: latin-1\n# r\xe9sum\xe9\n" + peer.encode())
+        self._commit({"edit.t": before, "tool.py": tool, "rule.t": peer, "other.t": "test = 1\n",
+                      "strong.t": peer + before, "tie.t": before, "unquoted.t": f"# {phrase}\n",
+                      "bin.t": peer + "\0", "changed.t": peer, "AGENTS.md": f"---\ntests: {SHARDED}\n---\n"}, "base")
+        self.base = self.head()
+        self._commit({"edit.t": before + "assert row(0) == 'done'\n", "tool.py": touched,
+                      "changed.t": peer + "x = 1\n"}, "moved")
+        head, cap = self.head(), min(delivery_latency.TARGETS)
+        path, base_t = self.round_dir / f"selection-{head}.json", {"limit.py": round_tests.LONGEST, "edit.t": 0.2}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        fresh = lambda **kw: (path.unlink(missing_ok=True), self._receipt(head, **kw))[1]
+        for extra, want, picked in (
+                ({"other.t": 4, "rule.t": cap, "changed.t": 1}, ["rule.t"], ["changed.t", "edit.t", "limit.py"]),
+                ({"rule.t": 4, "strong.t": 4}, ["strong.t"], ["edit.t", "limit.py"]),
+                ({"rule.t": 4, "other.t": 4, "unquoted.t": 1, "bin.t": 1}, ["rule.t"], ["edit.t", "limit.py"]),
+                ({"rule.t": 4, "tie.t": 4}, [], ["edit.t", "limit.py"]),
+                ({"rule.t": 4, "latin.t": 4}, [], ["edit.t", "limit.py"]),
+                ({"other.t": 4, "latin.t": 4}, ["latin.t"], ["edit.t", "limit.py"]),
+                ({"rule.t": cap + 0.1, "other.t": 4}, [], ["edit.t", "limit.py"]),
+                ({"rule.t": 0, "other.t": 4}, [], ["edit.t", "limit.py", "rule.t"]),
+                ({"unquoted.t": 1, "bin.t": 1, "changed.t": 1}, [], ["changed.t", "edit.t", "limit.py"])):
+            self.times = base_t | extra
+            got, data = fresh()
+            self.assertEqual((got, data.get("message_matches", [])), (picked, want))
+            if want:
+                self.assertEqual([i["reason"] for i in data["tests"]], ["edited"] * (len(picked) - 1) + ["ranked"])
+        self.times = base_t | {"other.t": 4, "rule.t": 26, "alert.t": 5}
+        path.unlink(missing_ok=True)
+        with (patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+              patch.object(land, "red_tests", return_value=["rule.t"])):
+            round_tests.chosen(self.loop(head=head))
+            self.assertNotIn("message_matches", strict_json(path))
+        wait = dict(line="main", fixed=True, fix=dict(command=SHARDED, tests=["edit.t"], excused=["rule.t#1"]))
+        self.assertNotIn("message_matches", fresh(waiting_on=wait)[1])
+        with patch.object(round_tests, "_ranked", return_value=["rule.t", "limit.py"]):
+            self.assertNotIn("message_matches", fresh()[1])
+        rule, saved_rule = self.wt / "rule.t", (self.wt / "rule.t").read_bytes()
+        for mutate in (lambda p: os.link(self.wt / "edit.t", p), lambda p: p.symlink_to("other.t"), lambda p: None):
+            rule.unlink()
+            mutate(rule)
+            self.assertNotIn("message_matches", fresh()[1])
+            rule.unlink(missing_ok=True)
+            rule.write_bytes(saved_rule)
+        def matcher(test_pair, src_pair):
+            edits = {"edit.t": test_pair, "tool.py": src_pair}
+            with patch.object(verification_patterns, "_reference_blobs", return_value=(edits, {})):
+                return verification_patterns.message_matcher(self.wt, None, None, list(edits), {"edit.t"})
+        max_ok, too_long = b"a " * 127 + b"ab", b"a " * 128 + b"b"
+        t_ok = (b"assert '" + phrase.encode() + b"'", b"assert '" + phrase.encode() + b"'\n")
+        for old_s, new_s, want in (
+                (b"return fmt('{n} jobs left today')", b"return `Today's report: ${n ? fmt('{n} jobs left today') : 'done'}`", True),
+                (b"return `${n} jobs left today`", b"return `Summary: ${n ? `${n} jobs left today` : 'done'}`", True),
+                (b'return render("info", {\'title\': \'jobs left today\'}, "blue")', b'   return render("info", {\'title\': \'jobs left today\'}, "blue")', False),
+                (b'return format("{n} jobs left today")', b'return `${n ? format("{n} jobs left today") : null}`', True),
+                (tool.encode(), (tool + f"def f(c): return {template}\n").encode(), True),
+                (b"return `show {n} jobs left today`", b"  return `show {n} jobs left today`", True),
+                (b'return "more jobs left today here"', b'  return "more jobs left today here"', False),
+                (tool.encode(), touched.replace("here", "now").encode(), False),
+                (tool.encode(), (tool + "\n# note\n").encode(), False)):
+            score = matcher(t_ok, (old_s, new_s))
+            self.assertEqual(bool(score), want, new_s)
+            if score:
+                self.assertEqual((score(peer.encode()), score(b"# jobs left today\n"), score(peer.encode() + b"\0")), (1, 0, 0))
+        self.assertEqual(matcher((b"'" + max_ok + b"'", b"'" + max_ok + b"' "), (b'"{n} ' + max_ok + b'"', b'  "{n} ' + max_ok + b'"'))(b'"' + max_ok + b'"'), 1)
+        for bad_test in ((b"'jobs left'", b"'jobs left' "), (b"'" + too_long + b"'", b"'" + too_long + b"' "), (b"x = 1", t_ok[0]), (t_ok[0], b"x = 1")):
+            self.assertIsNone(matcher(bad_test, (tool.encode(), touched.encode())))
+        for limit in ("MAX_COMBINATIONS", "MAX_BYTES", "MAX_QUERY_TERMS"):
+            with patch.object(verification_patterns, limit, 1):
+                self.assertIsNone(matcher((t_ok[0] + b"\n'one two three'", t_ok[1] + b"\n'one two three'"), (tool.encode(), touched.encode())))
+
+    def test_message_matches_share_scan_verify_peers_and_respect_pressure_aliases_and_errors(self):
+        from agentkit import alike_tests, suite_maintenance as sm, verification_selection
+
+        args = "run('fetch-all', '--as', 'item.id')\ntag = 'sample_data'\n"
+        src = args + "default = 'fetch-all'\n" + 'label = "{n} files still pending"\n'
+        peer = 'assert "files still pending" in label\n'
+        edit = args + peer
+        self._commit({"edit.t": edit, "arg.t": args, "extra/other.t": "test = 1\n", "peer.t": peer,
+                      "tie.t": peer + "# tie\n", "labels.py": src, "AGENTS.md": f"---\ntests: {SHARDED}\n---\n"}, "old")
+        self.base = self.head()
+        self._commit({"edit.t": edit.replace("run(", "run('list', "),
+                      "labels.py": src.replace("default = 'fetch-all'", "default = 'list'").replace("label =", "if n: label =")}, "cond")
+        head, v, path = self.head(), verification_patterns, self.round_dir / f"selection-{self.head()}.json"
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        fresh = lambda **kw: (path.unlink(missing_ok=True), self._receipt(head, **kw))[1]
+        self.times = {"limit.py": round_tests.LONGEST, "edit.t": 1, "arg.t": 3, "peer.t": 2}
+        with (patch.object(v, "_edit_blobs", wraps=v._edit_blobs) as reads,
+              patch.object(v, "message_matcher", wraps=v.message_matcher) as msg,
+              patch.object(v, "verified_reader", wraps=v.verified_reader) as verify,
+              patch.object(alike_tests, "_read", wraps=alike_tests._read) as scan):
+            chosen, saved = self._receipt(head)
+            self.assertEqual((chosen, saved["argument_matches"], saved["message_matches"]), (["edit.t", "limit.py", "arg.t"], ["arg.t"], ["peer.t"]))
+            self.assertEqual((reads.call_count, msg.call_count, verify.call_count, scan.call_count, self._receipt(head), msg.call_count),
+                             (1, 1, 1, 1, (chosen, saved), 1))
+        real_blobs = sm._blobs
+        fail_extra = lambda git, empty, tree, names, *a, **kw: None if "extra/other.t" in names else real_blobs(git, empty, tree, names, *a, **kw)
+        for bad_key in ("./extra/other.t", "extra/other.t::c1"):
+            with patch.dict(self.times, {bad_key: 4}), patch.object(sm, "_blobs", fail_extra):
+                got, data = fresh()
+                self.assertEqual((got, data.get("argument_matches"), "message_matches" in data), (chosen, ["arg.t"], False))
+        without = {k: val for k, val in saved.items() if k != "message_matches"}
+        with patch.object(verification_selection, "RECEIPT", len(json.dumps(saved, sort_keys=True, separators=(",", ":")).encode())):
+            self.assertEqual(fresh(), (chosen, without))
+        with patch.object(v, "message_matcher") as msg:
+            self.assertNotIn("message_matches", fresh(line=LINE)[1])
+            msg.assert_not_called()
+        for guard in (patch.object(v, "message_matcher", side_effect=RuntimeError),
+                      patch.object(v, "message_matcher", return_value=Mock(side_effect=RuntimeError))):
+            with guard:
+                self.assertEqual(fresh(), (chosen, without))
+        with patch.object(round_tests, "_blob_id", side_effect=RuntimeError):
+            got, data = fresh()
+            self.assertEqual((got, "argument_matches" in data, "message_matches" in data, data["shadow_omissions"]), (["edit.t", "limit.py"], False, False, []))
+        for name in ("verified_reader", "_reference_blobs"):
+            original, attempts = getattr(v, name), []
+            def transient(*a, _o=original, _n=name, _c=attempts, **kw):
+                if _n == "verified_reader" or (set(a[3]) == {"edit.t", "labels.py"} and not a[4]):
+                    _c.append(1)
+                    if len(_c) == 1:
+                        raise OSError("transient")
+                return _o(*a, **kw)
+            with patch.object(v, name, transient):
+                got, data = fresh()
+                self.assertEqual((len(attempts), got, "argument_matches" in data, "message_matches" in data), (1, ["edit.t", "limit.py"], False, False))
+        for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            with patch.object(v, "message_matcher", side_effect=stop):
+                self.assertRaises(type(stop), fresh)
+            self.assertFalse(path.exists())
+        self.git(self.wt, "replace", "HEAD:tie.t", "HEAD:extra/other.t")
+        with patch.dict(self.times, {"tie.t": 2}), patch.dict(os.environ):
+            os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+            self.assertNotIn("message_matches", fresh()[1])
+        self.git(self.wt, "replace", "-d", "HEAD:tie.t")
+        self._commit({"edit.t": edit, "labels.py": src}, "revert head")
+        with patch.object(alike_tests, "_read", wraps=alike_tests._read) as scan:
+            got, data = fresh()
+            self.assertEqual((got, data["argument_matches"], data["message_matches"], scan.call_count), (["limit.py"], ["arg.t"], ["peer.t"], 1))
+
     def test_assignment_reader_activates_sole_unchanged_pattern_reader_and_keeps_observations(self):
         from agentkit import delivery_latency, verification_selection
 

@@ -397,11 +397,12 @@ class DeliveryReceipts(Sandbox):
                      reference_matches=["worker.t", "bad.t"], removed_reference_matches=["worker.t"],
                      reintroduced_matches=["worker.t"], call_matches=["bad.t"], module_matches=["worker.t"],
                      solo_matches=["worker.t"], argument_matches=["worker.t"], assignment_matches=["worker.t"],
+                     message_matches=["worker.t"],
                      path_matches=[{"name": "worker.t::x", "estimated_seconds": 1}])
         extra = dict.fromkeys(verification_selection.PANELS, 0)
         extra.update(coedit_matches=1, path_matches=1, reference_matches=2, removed_reference_matches=1,
                      reintroduced_matches=1, call_matches=1, module_matches=1, solo_matches=1,
-                     argument_matches=1, assignment_matches=1)
+                     argument_matches=1, assignment_matches=1, message_matches=1)
         expected = dict(outcome="fail", clean=False, members=2, observed=1, alerts=3, selected=1, extra=extra,
                         choices=2, distinct=2)
         self.assertEqual(verification_selection.compare(1), expected)
@@ -648,7 +649,8 @@ class DeliveryReceipts(Sandbox):
                        {"reintroduced_matches": [None]}, {"module_matches": [None]}, {"module_matches": "fee.t"},
                        {"argument_matches": ["worker.t", "bad.t"]}, {"argument_matches": "bad.t"},
                        {"assignment_matches": ["worker.t", "bad.t"]}, {"assignment_matches": "bad.t"},
-                       {"assignment_matches": [None]},
+                       {"assignment_matches": [None]}, {"message_matches": ["worker.t", "bad.t"]},
+                       {"message_matches": "bad.t"}, {"message_matches": [None]},
                        {"solo_matches": [None]}, {"solo_matches": "fee.t"},
                        {"solo_matches": ["worker.t", "bad.t"]}, {"second_matches": ["bad.t"]},
                        {"tests": solo_test, "second_matches": [None]},

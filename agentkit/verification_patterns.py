@@ -31,6 +31,8 @@ _QUOTED_NAME = re.compile(rb"""(['"`])([A-Za-z0-9_][A-Za-z0-9._-]*+)(?=\1)""")
 _ASSIGNMENT = re.compile(rb"(?<![.\w-])([A-Za-z_]\w*+)[ \t]*+=[ \t]*+([A-Za-z_]\w*+)(?![.\w])")
 _ARGUMENT = re.compile(rb"""(?<![\\\w-])(['"`])([.-]*+\w[\w.-]*+)\1(?![\w-])""")
 _COMMA = re.compile(rb"\s*+,\s*+")
+_FRAGMENT = re.compile(rb"""(['"`])(?=[A-Za-z ]{5,256}\1)([A-Za-z]++(?: [A-Za-z]++){2,})(?=\1)""")
+_TEMPLATE = re.compile(rb"""(?=((['"`])[^'"`\r\n]*+\2))""")
 _MODULE_LINE = re.compile(
     rb"""^[ \t]*+(?:(?:import|export)[ \t]++([^\r\n]{1,4})|import[*{'"])""", re.MULTILINE)
 
@@ -558,12 +560,23 @@ def assignment_references(checkout, before, after, edited, readers):
     return _Matched(matched[0], same[matched[0]]) if matched else []
 
 
-def verified_reader(checkout, tree, seen, winner):
+def verified_reader(checkout, tree, seen, winner=None):
     """A local replacement can invent a winner or hide a tie. Verify all unchanged peers."""
     empty = _empty_tree(tree)
     with local_objects.reader(checkout, empty.name) as (git, _):
         files = _lookup(git, empty.hexdigest(), tree, seen)
-    return winner in files and files.items() <= seen.items()
+    ok = files.items() <= seen.items()
+    if winner is None:
+        return frozenset(files) if ok else frozenset()
+    return ok and winner in files
+
+
+def _edit_blobs(checkout, before, after, edited, timed):
+    if (not _valid_paths(edited, MAX_CHANGED, _relative)
+            or timed.isdisjoint(edited) or timed.issuperset(edited)):
+        return None
+    found = _reference_blobs(checkout, before, after, list(map(_GitPath, edited)), [])
+    return found[0] if found else None
 
 
 def _arguments(blob, wanted=None):
@@ -579,12 +592,11 @@ def _arguments(blob, wanted=None):
     return words, pairs
 
 
-def argument_matcher(checkout, before, after, edited, timed):
+def argument_matcher(checkout, before, after, edited, timed, read=None):
     """Score readers only for one transition witnessed by one test and one source."""
-    if (not _valid_paths(edited, MAX_CHANGED, _relative)
-            or timed.isdisjoint(edited) or timed.issuperset(edited)):
+    edits = read() if read else _edit_blobs(checkout, before, after, edited, timed)
+    if not edits:
         return
-    edits, _ = _reference_blobs(checkout, before, after, list(map(_GitPath, edited)), []) or ({}, {})
     lost, gained, original = defaultdict(set), defaultdict(set), {}
     remaining = MAX_COMBINATIONS
     # Index the two directions separately. A rewrite needn't pair every loss with every gain.
@@ -624,6 +636,60 @@ def argument_matcher(checkout, before, after, edited, timed):
         words, adjacent = _arguments(blob, wanted)
         points = len(common & words.keys())
         return points if points >= 3 and replacement not in words and not pairs.isdisjoint(adjacent) else 0
+
+    return score
+
+
+def _fragments(blob):
+    found = set()
+    for match in _FRAGMENT.finditer(blob):
+        found.add(match[2])
+        if len(found) > MAX_QUERY_TERMS:
+            return None
+    return found
+
+
+def _templates(blob):
+    return {match[1] for match in _TEMPLATE.finditer(blob) if b"{" in match[1] and b"}" in match[1]}
+
+
+def message_matcher(checkout, before, after, edited, timed, read=None):
+    """Score readers by quoted occurrences of kept test fragments from a moved quoted template."""
+    if not (edits := read() if read else _edit_blobs(checkout, before, after, edited, timed)):
+        return
+    edits = {p: pair for p, pair in edits.items() if b"\0" not in pair[0] and b"\0" not in pair[1]}
+    remaining, budget, fragments = MAX_COMBINATIONS, MAX_BYTES, set()
+    for path in edits.keys() & timed:
+        if (before_frags := _fragments(edits[path][0])) is None or (after_frags := _fragments(edits[path][1])) is None:
+            return
+        fragments.update(before_frags & after_frags)
+        if len(fragments) > MAX_QUERY_TERMS:
+            return
+    if not fragments:
+        return
+    retained, pending = set(), set(fragments)
+    for path in edits.keys() - timed:
+        old, new = edits[path]
+        if not (added := set(new.splitlines()) - set(old.splitlines())) or not (templates := set().union(*map(_templates, added))):
+            continue
+        if (remaining := remaining - len(templates)) < 0 or (budget := budget - len(old)) < 0:
+            return
+        for template in templates & _templates(old):
+            if ((remaining := remaining - len(pending)) < 0
+                    or (budget := budget - len(template) * len(pending)) < 0):
+                return
+            if matched := {frag for frag in pending if frag in template}:
+                retained.update(matched)
+                pending.difference_update(matched)
+                if not pending:
+                    break
+        if not pending:
+            break
+    if not retained:
+        return
+
+    def score(blob):
+        return 0 if b"\0" in blob else sum(1 for match in _FRAGMENT.finditer(blob) if match[2] in retained)
 
     return score
 
