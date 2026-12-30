@@ -153,13 +153,10 @@ class NamesWhatItTold(Sandbox):
         self.assertGreater(self.marker.stat().st_mtime_ns, before)
         # Even a button press restoring a non-empty TOLD sees no temporary stamp in any width.
         seen, left = [], self.option("acme", statusbar.LEFT).replace("#{client_width}", "100")
-
-        def during(name):
-            seen.append(self.tmux("display-message", "-p", "-t", "=acme:", left)[1])
-            return []
-
         with patch.object(orch, "find", return_value=seat), \
-                patch.object(menu, "seat_records", side_effect=during), \
+                patch.object(menu, "seat_records", side_effect=lambda _: (
+                    seen.append(self.tmux("display-message", "-p", "-t", "=acme:", left)[1]),
+                    [])[1]), \
                 patch.object(watch, "announce_state"):
             statusbar.press("acme", "pause")
         self.assertEqual(len(seen), 1)
@@ -236,21 +233,23 @@ class NamesWhatItTold(Sandbox):
         self.assertFalse(statusbar.reconcile_tasks(
             {}, lambda _: (alias.unlink(), alias.symlink_to(config.STATE), [])[2]))
         self.assertTrue(statusbar.told_tasks(self.option("gamma", statusbar.TOLD), wanted["gamma"]))
+        # A literal newline in a foreign HOME must not split the row into a matching prefix.
+        (self.root / "current").symlink_to(self.root)
+        foreign = self.root / "current\n"
+        foreign.mkdir()
+        for name in SEATS:
+            self.tmux("set-environment", "-t", f"={name}:", "HOME", str(foreign))
+        self.assertIsNone(statusbar.sessions())
+        self.assertTrue(statusbar.reconcile_tasks(wanted, self.fail))
 
     @patch.object(os, "urandom", lambda n: bytes(n))
     def test_a_restarted_server_can_reuse_the_same_id_name_and_digest(self):
         statusbar.redress(dict(name="acme"), dict(word="working"), mine=[])
-        original, restarted = self.told(), []
-        wanted = {"acme": [menu.Task(0, "moving", "fix-api")]}
-
-        def read(name):
-            self.tmux("kill-server")
-            self.start_seat(name)
-            statusbar.redress(dict(name=name), dict(word="working"), mine=[])
-            restarted.append(self.told())
-            return wanted[name]
-
-        self.assertFalse(statusbar.reconcile_tasks(wanted, read))
+        original, restarted, wanted = self.told(), [], {"acme": [menu.Task(0, "moving", "fix-api")]}
+        self.assertFalse(statusbar.reconcile_tasks(
+            wanted, lambda name: (self.tmux("kill-server"), self.start_seat(name),
+                                  statusbar.redress(dict(name=name), dict(word="working"), mine=[]),
+                                  restarted.append(self.told()), wanted[name])[4]))
         self.assertEqual((restarted, self.told()), ([original], original))
 
     def test_tasks_match_the_drawn_squares_and_labels_in_order(self):

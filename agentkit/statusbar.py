@@ -379,9 +379,14 @@ def _whys(info, reason=""):
 
 
 def _listing(fields, socket):
-    # Protect the last HOME's trailing spaces from tmux_out's strip.
-    rc, out = orch.tmux_out("list-sessions", "-F", fields + "|", socket=socket, utf8=True)
-    return None if rc else [line.removesuffix("|") for line in out.splitlines()]
+    # A per-call marker preserves trailing spaces and literal newlines inside HOME.
+    end = f"|{os.urandom(8).hex()}"
+    rc, out = orch.tmux_out("list-sessions", "-F", fields + end, socket=socket, utf8=True)
+    if rc:
+        return None
+    if not out:
+        return []
+    return out.removesuffix(end).split(end + "\n") if out.endswith(end) else out.splitlines()
 
 
 def sessions():
