@@ -3216,6 +3216,9 @@ def _integrate(lp, upstream, tip):
                     return note(lp, f"done-when or review after the {how} of {upstream} "
                                     "did not pass")
                 lp.checked_every_sha = gitcall.git(lp.wt, "rev-parse", "HEAD")
+    if not integrated(lp.wt, tip):
+        return note(lp, f"cannot confirm HEAD contains the integrated target {upstream} ({tip[:12]})",
+                    failed=True)
     if (not (lp.state.get("waiting_on") or {}).get("line")
             and gitcall.git_out(lp.wt, "diff", "--quiet", tip, "HEAD")[0] == 0):
         lp.state["on_target"] = True

@@ -298,6 +298,45 @@ class ExactTargetLanding(unittest.TestCase):
         self.assertEqual(self.lp.state["state"], "waiting")
         self.assertEqual(self.lp.state["waiting_on"], {"ref": "origin/main", "sha": branch})
 
+    def _land_after_rewrite(self, tip, onto):
+        lp, wt, upstream = self.lp, self.wt, "origin/main"
+        lp.state.update(verdict=None, review=None,
+                        review_pending={"round": 1, "summary": "work", "record": False})
+        run.git(wt, "fetch", "--refmap=", "--no-write-fetch-head", "origin", "refs/heads/main")
+        answers = iter(["VERDICT: FAIL\n\n## Findings\n- work.txt:1 - fix the work\n",
+                        "VERDICT: PASS\n\n## Findings\n- none\n"])
+
+        def review(cfg, name, body, workspace, out, role, session, log, limit=None, **_kw):
+            return 0, next(answers), session, False
+
+        def fix(*args, **_kw):
+            self.assertEqual(run.git(wt, "rev-parse", "HEAD^"), tip)
+            run.git(wt, "rebase", "--onto", onto, "HEAD^")
+            (wt / "work.txt").write_text("fixed\n")
+            return "Rebuilt the work commit."
+
+        def verify():
+            return roundloop.integrate(lp, upstream, tip=tip) and roundloop.final_check(lp, upstream)
+
+        sent = []
+        with patch.object(roundloop.turns, "call_retrying", side_effect=fixture.submitting(review)), \
+                patch.object(roundloop, "execute", side_effect=fix):
+            ok = deliver.land(lp, upstream, verify, lambda: sent.append(True) or True)
+        self.assertTrue(roundloop.current_review(lp))
+        return ok, sent
+
+    def test_landing_fixer_cannot_drop_the_pinned_target_for_a_stale_tracking_ref(self):
+        tip = self.advance(fresh="present")
+        self.assertEqual(self._land_after_rewrite(tip, "origin/main"), (False, []))
+        self.assertTrue(self.lp.state["merge_failed"])
+        self.assertIn(tip[:12], self.lp.state["merge_note"])
+        self.assertFalse(self.lp.state.get("on_target"))
+
+    def test_landing_fixer_can_keep_the_pinned_target(self):
+        tip = self.advance(fresh="present")
+        self.assertEqual(self._land_after_rewrite(tip, tip), (True, [True]))
+        self.assertEqual((self.wt / "fresh").read_text(), "present")
+
     def test_direct_land_checks_main_without_fetching_in_a_dev_only_checkout(self):
         base = self.lp.base_sha
         run.git(self.owner, "push", "origin", "HEAD:refs/heads/dev")
