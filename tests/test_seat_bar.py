@@ -17,7 +17,7 @@ from unittest.mock import patch
 from fixtures.sandbox import Sandbox
 from agentkit import activity, config, host, menu, orch, run, statusbar, terminal, transitions, turns, watch
 from agentkit.guard import commands  # noqa: E402
-from agentkit import record
+from agentkit import gate, gitcall, record, status
 
 NOW = 1_800_000_000
 DAY = 86400
@@ -108,11 +108,22 @@ class SeatBar(Sandbox):
         owner = record.process_owner()
         owner["process_identity"]["started_at"] = NOW - 5000
         retry = dict(reason="retry", pid=owner["pid"], since=NOW - 3800, until=NOW - 200)
-        state = dict(state="queued", step="reviewer", step_at=NOW - 4000, slot_waiting=False,
-                     transient_wait=retry, **owner)
+        state = dict(state="queued", run_id="acme", step="reviewer", step_at=NOW - 4000,
+                     slot_started_at=NOW - 4200, slot_waiting=False, transient_wait=retry, **owner)
         self.assertTask(state, (1, "waiting"), "model retry", NOW - 3800, NOW - 300)
         state.update(slot_waiting=True, queued_at=NOW - 200)
         self.assertTask(state, (1, "waiting"), "waiting for a slot", NOW - 200)
+        note = "waiting for memory · 4 G free, needs 5 G"
+        held = dict(state, slot_wait_kind="memory", slot_wait_reason=note)
+        self.assertTask(held, (1, "waiting"), "waiting for memory")
+        for changes in (dict(resume_from="error", transient_wait=None), dict(resume_from="queued"),
+                        dict(transient_wait=dict(retry, pid=owner["pid"] + 1)),
+                        dict(slot_wait_reason="waiting for memory · ")):
+            with self.subTest(changes=changes):
+                self.assertTask(dict(held, **changes), (1, "waiting"), "waiting for a slot", NOW - 200)
+        self.assertEqual(status._activity(config.RUNS / "acme", held), ("waiting", note))
+        bar = statusbar.whys({"tasks": menu.own_tasks([("acme", held)])})[0]
+        self.assertTrue(re.sub(r"#\[[^\]]*\]", "", bar).endswith("waiting for memory"))
         state.update(state="running", slot_waiting=False, slot_started_at=NOW - 80)
         with patch.object(host, "frozen_cgroup", return_value=None):
             self.assertTask(state, (1, "moving"), "reviewing", NOW - 80)
@@ -127,6 +138,30 @@ class SeatBar(Sandbox):
                             (1, "waiting"), "waiting")
             state.update(step_at=NOW - 20)
             self.assertTask(state, (1, "moving"), "reviewing", NOW - 20)
+
+    def test_only_a_retry_at_the_front_shows_its_resource_wait(self):
+        seat = self.seat("fix-api")
+        config.set_seat_paused("fix-api", True)
+        state = dict(state="queued", run_id="acme", launched_session="fix-api", slot_waiting=True,
+                     pid=42, transient_wait=dict(reason="retry", pid=42, since=NOW - 3800, until=NOW - 200),
+                     queued_at=NOW - 200, slot_wait_kind="cpu",
+                     slot_wait_reason="waiting for the runs' CPU · 3 cores waiting, 1 running")
+        gate._save_queue(1, ["acme"])
+        with patch.object(gate, "_slot_sessions") as sessions, patch.object(gate, "_slot_census") as census:
+            self.assertTask(state, (0, "waiting"), "waiting for a slot", NOW - 200)
+            state["slot_started_at"] = NOW - 4000
+            self.assertTask(state, (0, "waiting"), "waiting for the runs' CPU")
+            for bad in (None, [], 4, " ", "waiting for ???", gate.slot_line(0)):
+                self.assertTask(dict(state, slot_wait_reason=bad), (0, "waiting"), "waiting for a slot", NOW - 200)
+            gate._save_queue(1, ["first", "acme"])
+            self.assertTask(state, (0, "waiting"), "waiting for a slot", NOW - 200)
+            sessions.assert_not_called()
+            census.assert_not_called()
+        with patch.object(gate, "slot_queue", side_effect=RuntimeError):
+            self.assertTask(state, (0, "waiting"), "waiting for a slot", NOW - 200)
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with patch.object(gate, "slot_queue", side_effect=stop), self.assertRaises(stop):
+                statusbar.redress(seat, {"word": "working"}, mine=[("acme", state)])
 
     def test_a_suspended_worker_keeps_its_stage_but_cannot_show_a_review_in_progress(self):
         state = dict(state="running", step="reviewer", step_at=NOW - 90, **record.process_owner())

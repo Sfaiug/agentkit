@@ -53,7 +53,7 @@ import os
 import re
 import time
 
-from . import config, look, motion, orch, record, seat_options, seat_switch, terminal, update
+from . import config, gitcall, look, motion, orch, record, seat_options, seat_switch, terminal, update
 
 HINT = "Ctrl-b m  menu"            # line two's right end where no click tells its word (`_TELLS`)
 TOP, WHY, KEY = "@ak_top", "@ak_why", "@ak_key"   # line one, line two, and that key
@@ -624,7 +624,7 @@ def redress(session, answer, records=None, mine=None):
                           else menu.own_tasks(mine))}
         versions, drawn = _whys(info)
         _write(name, word, lasts, versions, progress=progress, task_text=drawn)
-    except record.StopRequested:
+    except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:  # noqa: BLE001 - dressing a bar never breaks the draw or the tick beneath it
         pass

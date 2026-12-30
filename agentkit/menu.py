@@ -1480,7 +1480,31 @@ def _slot_wait(state):
         return "paused", None     # each poll sets queued_at to now until play
     if kind == "setup":
         return "waiting for setup", None
-    return "waiting for a slot", state.get("queued_at")
+    slot = "waiting for a slot", state.get("queued_at")
+    # A resume can inherit the previous worker's slot and retry mark.
+    if (state.get("state") != "queued" or state.get("slot_waiting") is not True
+            or state.get("resume_from") or not transitions.slot_started(state) or not _retry_mark(state)):
+        return slot
+    run_id, reason = record.text(state, "run_id"), record.text(state, "slot_wait_reason")
+    if not run_id or not reason:
+        return slot
+    # A returning worker stays in line even on pause. Give slot_note only its
+    # id and a nonempty reason so it never needs a seat lookup or census.
+    from . import gate
+    try:
+        note = gate.slot_note(dict(run_id=run_id, slot_wait_reason=reason))
+        label, separator, detail = note.partition(" · ")
+        if separator and not detail.strip():
+            return slot
+    except (record.StopRequested, gitcall.Stopped):
+        raise
+    except Exception:
+        return slot
+    if label in ("waiting for memory", "waiting for ak's memory", "waiting for the unit's memory",
+                 "waiting for the runs' CPU", "waiting for disk", "waiting for the host to calm",
+                 "waiting for thread slots", "waiting for steady readings"):
+        return label, None   # queued_at dates the queue, not this refusal
+    return slot
 
 
 def _worker_wait(state, now):
