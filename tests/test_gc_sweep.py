@@ -1650,6 +1650,125 @@ class GcSweep(Sandbox):
                 self.assertFalse(self.branch_exists(self.repo, branch))
                 self.assertNotIn(str(beta), self.listed(self.repo))
 
+    def test_expiry_keeps_missing_checkouts_staged_work_with_or_without_a_stale_argument(self):
+        old = time.time() - 35 * DAY
+        runs = [self.receipt(name, self.repo, started_at=old, finished_at=old)
+                for name in ("idle", "argument")]
+        for _, wt, _ in runs:
+            self.stage_only(wt)
+            shutil.rmtree(wt)
+        proc = self.root / "123"
+        proc.mkdir()
+        (proc / "cmdline").write_bytes(b"editor\0" + os.fsencode(runs[1][1] / "tracked") + b"\0")
+        with (patch.object(retention, "process_dirs", return_value=[proc]),
+              patch.object(gc, "pack_repositories"), worktrees.removal_pass() as refused):
+            gc.gc(lambda _: None)
+            for directory, wt, branch in runs:
+                self.assertTrue({directory, wt} <= refused)
+                self.assertTrue((directory / "run.json").is_file())
+                self.assertTrue(self.branch_exists(self.repo, branch))
+                admin = self.repo / ".git/worktrees" / wt.name
+                self.assertEqual(self.git(self.repo, f"--git-dir={admin}", "show", ":tracked"),
+                                 "only staged")
+
+    def test_missing_checkout_waits_for_an_idle_index_and_keeps_private_modules(self):
+        old = time.time() - 35 * DAY
+        directory, wt, branch = self.receipt("busy", self.repo, started_at=old, finished_at=old)
+        admin = self.repo / ".git/worktrees/busy"
+        shutil.rmtree(wt)
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc/self").resolve()]))
+        for name in ("index.lock", "modules/draft/HEAD"):
+            path = admin / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("keep")
+            gc.gc(lambda _: None)
+            self.assertEqual(path.read_text(), "keep")
+            self.assertTrue((admin / "index").is_file())
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            self.assertTrue((directory / "run.json").is_file())
+            path.unlink()
+        shutil.rmtree(admin / "modules")
+        with (admin / "index").open("rb"):
+            gc.gc(lambda _: None)
+            self.assertTrue((admin / "index").is_file())
+        self.assertIn(str(directory), gc.gc(lambda _: None))
+        self.assertFalse(admin.exists())
+        self.assertFalse(self.branch_exists(self.repo, branch))
+
+    def test_missing_checkout_rechecks_the_proof_after_comparing_the_index(self):
+        tool = gitcall.tool_run
+        for change in ("index", "duplicate", "tip", "returned", "repository"):
+            with self.subTest(change=change):
+                repo = self.seat(self.repo, "linked") if change == "repository" else self.repo
+                directory, wt, branch = self.receipt(change, repo)
+                admin = self.repo / ".git/worktrees" / change
+                if change == "index":
+                    self.stage_only(wt)
+                    staged = (admin / "index").read_bytes()
+                    self.git(wt, "reset", "-q")
+                shutil.rmtree(wt)
+                compared = []
+
+                def during(cmd, **kw):
+                    result = tool(cmd, **kw)
+                    if "diff-index" in cmd and not compared:
+                        self.assertEqual(result[0], 0)
+                        compared.append(change)
+                        if change == "index":
+                            (admin / "index").write_bytes(staged)
+                        elif change == "duplicate":
+                            shutil.copytree(admin, admin.with_name("second"))
+                        elif change == "tip":
+                            self.git(repo, "commit", "-qm", "advance", "--allow-empty")
+                            self.git(repo, "update-ref", f"refs/heads/{branch}", "HEAD")
+                        elif change == "returned":
+                            wt.mkdir()
+                            (wt / "draft").write_text("new")
+                        else:
+                            repo.rename(self.root / "moved")
+                            self.other.rename(repo)
+                            self.git(repo, "branch", branch)
+                    return result
+
+                with patch.object(gitcall, "tool_run", during):
+                    self.assertIsNone(worktrees.stop_checkout(run_record.read_state(directory),
+                                                              lambda _: None, missing_only=True))
+                self.assertEqual(compared, [change])
+                self.assertTrue((admin / "index").is_file())
+                self.assertTrue(self.branch_exists(self.repo, branch))
+                if change == "repository":
+                    self.assertTrue(self.branch_exists(repo, branch))
+                if change == "returned":
+                    self.assertEqual((wt / "draft").read_text(), "new")
+
+    def test_missing_checkout_verifies_the_repository_again_before_releasing_the_branch(self):
+        repo = self.seat(self.repo, "linked")
+        directory, wt, branch = self.receipt("removed", repo)
+        admin = self.repo / ".git/worktrees/removed"
+        shutil.rmtree(wt)
+        self.git(self.other, "branch", branch)
+        remove = gc._remove_observed
+
+        def replace(path, *args, **kw):
+            done = remove(path, *args, **kw)
+            if path == admin:
+                repo.rename(self.root / "original")
+                self.other.rename(repo)
+            return done
+
+        state = run_record.read_state(directory)
+        with patch.object(gc, "_remove_observed", replace):
+            self.assertIsNone(worktrees.stop_checkout(state, lambda _: None))
+        self.assertFalse(admin.exists())
+        self.assertTrue(self.branch_exists(repo, branch))
+        self.assertTrue(self.branch_exists(self.repo, branch))
+        repo.rename(self.other)
+        (self.root / "original").rename(repo)
+        self.assertTrue(worktrees.stop_checkout(state, self.fail))
+        self.assertFalse(self.branch_exists(self.repo, branch))
+
     def test_orphan_removal_keeps_closed_siblings_staged_work(self):
         self_proc = [Path("/proc/self").resolve()]
         for automatic in (False, True):

@@ -96,7 +96,7 @@ def disposable_workspace(directory, state):
     return wt == config.WT / run_id and retention.safe(wt) and retention.safe(Path(repo))
 
 
-def drop_local_branch(repo, branch, log):
+def drop_local_branch(repo, branch, log, *, verify=None):
     """Delete the run's local `ak/` branch once nothing has it checked out.
 
     True only when git deleted it, the one proof the branch is gone.  None when there was
@@ -112,8 +112,11 @@ def drop_local_branch(repo, branch, log):
         return None
     env = gitcall.project_env(repo)
     try:
-        if not run.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}",
-                       check=False, env=env):
+        tip = run.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}",
+                      check=False, env=env)
+        if verify:
+            verify(commit=tip or None)
+        if not tip:
             return None
         code, out = run.git_out(repo, "branch", "-D", branch, env=env)
     except run.Stopped as exc:
@@ -761,8 +764,13 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
 
 def _stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
                    missing_only=False, only_if=None, recorded=True):
-    if missing_only and not tree_missing(Path(state["worktree"])):
-        return None
+    if missing_only:
+        wt = Path(state["worktree"])
+        try:
+            if not tree_missing(wt):
+                return _refuse(state, wt, log, "it returned during cleanup", run_dir)
+        except OSError as exc:
+            return _refuse(state, wt, log, exc, run_dir)
     if not checkout_removable(state):
         return True
     wt = Path(state["worktree"])
@@ -785,20 +793,22 @@ def _stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
                 own_locks = ()
             else:
                 held.callback(os.close, own)
+                if missing_only:
+                    return _refuse(state, wt, log, "it returned during cleanup", run_dir)
                 try:
                     fcntl.flock(own, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     return _refuse(state, wt, log, "another removal of it is still going", run_dir)
                 own_locks = (wt,)
             if not recorded:
-                return _take_checkout(state, wt, log, keep_branch, missing_only,
+                return _take_checkout(state, wt, log, keep_branch,
                                       own_locks=own_locks, only_if=only_if)
             run_dir = _owner(state, wt, run_dir)
             if not run_dir:
                 return _refuse(state, wt, log, "its run cannot be verified")
-            return _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
+            return _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                                     own_locks=own_locks, only_if=only_if)
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError, config.Error) as exc:
             return _refuse(state, wt, log, exc, run_dir)
 
 
@@ -818,7 +828,7 @@ def _refuse(state, wt, log, why, run_dir=None):
         log(f"WARN left worktree {wt}: {why}")
 
 
-def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
+def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                      *, own_locks=(), only_if=None):
     """Hold the checkout throughout, but let the project's command ask for its run's status."""
     def verify(current):
@@ -836,7 +846,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
             _check_preservation(state, current, wt)
             if (run_dir / "cleanup.log").exists():
                 worker.kill_marked(_line_mark(wt))     # the ak that ran it can have been killed
-            if wt.exists() and not preserve_checkout(state, wt, log, current=current):
+            if own_locks and wt.exists() and not preserve_checkout(state, wt, log, current=current):
                 return False
 
     with ExitStack() as receipt:
@@ -846,7 +856,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
             nonlocal current
             current = _claim(receipt, run_dir, wait=not keep_branch)
 
-        cleaned = None if missing_only else run_repo_cleanup(wt, run_dir, settle, verify)
+        cleaned = run_repo_cleanup(wt, run_dir, settle, verify) if own_locks else None
         if cleaned is False:
             return _refuse(state, wt, log,
                            "could not confirm the same checkout and branch after cleanup", run_dir)
@@ -859,7 +869,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
             if not keep_branch:
                 if not cleaned and (run_dir / "cleanup.log").exists():
                     worker.kill_marked(_line_mark(wt))
-                removed = _take_checkout(current, wt, log, keep_branch, missing_only,
+                removed = _take_checkout(current, wt, log, keep_branch,
                                          own_locks=own_locks, only_if=only_if, run_dir=run_dir)
                 if "branch_removed" in current:
                     state["branch_removed"] = current["branch_removed"]
@@ -869,7 +879,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
             worker.kill_marked(_line_mark(wt))
         if keep_branch and cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
             return False
-        return _take_checkout(state, wt, log, keep_branch, missing_only,
+        return _take_checkout(state, wt, log, keep_branch,
                               own_locks=own_locks, only_if=only_if, run_dir=run_dir)
 
 
@@ -894,47 +904,43 @@ def _has_checkout(repo, wt, env):
     return False
 
 
-def _take_checkout(state, wt, log, keep_branch, missing_only, *,
+def _take_checkout(state, wt, log, keep_branch, *,
                    own_locks=(), only_if=None, run_dir=None):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
-    from . import run
+    from . import gc, run
     repo, branch = state.get("repo"), state.get("branch")
-    env = gitcall.project_env(repo)
-    if not missing_only:
-        if only_if is not None and not only_if(state, own_locks):
-            return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
+    env = gitcall.project_env(repo) if own_locks else None
+    if only_if is not None and not only_if(state, own_locks):
+        return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
+    verify = None
+    if not own_locks:
+        # Git can remove a directory that returned since our failed open.
+        verify = gc.retire_missing_checkout(repo, wt, branch)
+    else:
+        if tree_missing(wt):
+            return _refuse(state, wt, log, "it disappeared during cleanup", run_dir)
         try:
             code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt), env=env)
         except run.Stopped as exc:
             log(f"WARN could not remove worktree {wt}: {exc}")
             return False
-        if code != 0 and own_locks:
-            try:
-                if _has_checkout(repo, wt, env):
-                    return _refuse(state, wt, log, out, run_dir)
-            except config.Error as exc:
-                return _refuse(state, wt, log, exc, run_dir)
-        if code != 0 and wt.parent == config.WT and retention.safe(wt):
-            if only_if is not None and not only_if(state, own_locks):
-                return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
-            shutil.rmtree(wt, ignore_errors=True)
-    # Pruning after an attempt on a present tree can drop an inaccessible sibling's index.
-    if not own_locks and (missing_only or code != 0):
-        try:
-            run.git(repo, "worktree", "prune", check=False, env=env)
-        except run.Stopped as exc:
-            log(f"WARN could not prune worktrees in {repo}: {exc}")
-    if missing_only:
-        if not tree_missing(wt):
-            return None
-    elif code != 0 and retention.present(wt):
-        log(f"WARN could not remove worktree {wt}: {out}")
-        return False
+        if code != 0:
+            if _has_checkout(repo, wt, env):
+                return _refuse(state, wt, log, out, run_dir)
+            if wt.parent == config.WT and retention.safe(wt):
+                if only_if is not None and not only_if(state, own_locks):
+                    return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
+                shutil.rmtree(wt, ignore_errors=True)
+            if retention.present(wt):
+                log(f"WARN could not remove worktree {wt}: {out}")
+                return False
     if keep_branch:
         return True
     if only_if is not None and not only_if(state, own_locks):
         return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
-    dropped = drop_local_branch(repo, branch, log)
+    dropped = drop_local_branch(repo, branch, log, verify=verify)
+    if dropped is False and not own_locks:
+        return _refuse(state, wt, log, "could not release its branch", run_dir)
     if dropped:
         state["branch_removed"] = branch
     return dropped is not False
