@@ -608,7 +608,20 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
 
     def spawn(argv, *, popen=None, **kw):
         nonlocal proc
-        proc = (popen or subprocess.Popen)(argv, start_new_session=True, **kw)
+        # Ctrl-C can arrive after exec but before Popen returns the session we must stop.
+        # Defer Python's handler until we own it. A blocked signal mask would reach the child.
+        pending = []
+        handler = signal.getsignal(signal.SIGINT)
+        protect = callable(handler) and threading.current_thread() is threading.main_thread()
+        try:
+            if protect:
+                signal.signal(signal.SIGINT, lambda *args: pending.append(args))
+            proc = (popen or subprocess.Popen)(argv, start_new_session=True, **kw)
+        finally:
+            if protect:
+                signal.signal(signal.SIGINT, handler)
+                for args in pending:
+                    handler(*args)
         return proc
 
     def watch_output():

@@ -2142,6 +2142,42 @@ class HelperMac(unittest.TestCase):
             worker.limited(cmd, 15, output=log, on_child=cb, on_spawn=lambda: order.append("spawn"), **kw)
             self.assertEqual((order, log.getvalue()), (want, want_log))
 
+    def test_worker_limited_reaps_a_child_interrupted_inside_popen(self):
+        read = os.read
+        handler = signal.getsignal(signal.SIGINT)
+        cmd, sleep = self._piece(), ["sleep", "30"]
+
+        class Interrupt(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                def interrupt(fd, size):
+                    data = read(fd, size)
+                    if not data and self.pid:   # EOF on the exec-status pipe
+                        children.append(self)
+                        signal.raise_signal(signal.SIGINT)
+                    return data
+
+                with patch.object(os, "read", interrupt):
+                    super().__init__(*args, **kwargs)
+
+        for target in (cmd, sleep):
+            children = []
+            try:
+                with patch.object(subprocess, "Popen", Interrupt), \
+                        patch.object(cmd, "observed", return_value=(sleep, b"notice")), \
+                        self.assertRaises(KeyboardInterrupt):
+                    worker.limited(target, 10, output=io.BytesIO(), stderr=subprocess.STDOUT,
+                                   on_child=lambda _: None, on_spawn=lambda: self.fail("spawn announced"))
+                child, = children
+                self.assertIsNotNone(child.returncode)
+                self.assertTrue(child.stdout.closed)
+                if child.stderr is not None:
+                    self.assertTrue(child.stderr.closed)
+                self.assertIs(signal.getsignal(signal.SIGINT), handler)
+            finally:
+                for child in children:
+                    child.kill()
+                    child.wait()
+
     def test_worker_limited_fallback_stops_failed_transport_and_no_retry(self):
         cmd = self._piece()
         _, notice = cmd.observed()
