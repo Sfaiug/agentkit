@@ -961,7 +961,7 @@ class CheckoutRemoval(unittest.TestCase):
 
     def _age_dir(self, path, age=2 * DAY):
         stamp = time.time() - age
-        if not path.is_symlink() and path.is_dir():
+        if not path.is_symlink() and path.is_dir() and path.parent == config.RUNS:
             for child in path.iterdir():
                 os.utime(child, (stamp, stamp), follow_symlinks=False)
         os.utime(path, (stamp, stamp), follow_symlinks=False)
