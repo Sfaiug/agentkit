@@ -1743,8 +1743,6 @@ class GcSweep(Sandbox):
                     with ExitStack() as open_files:
                         def on_rmdir(path, *args, **kw):
                             target = self.rmdir_path(path, **kw)
-                            if target == wt / "build" and target.exists() and not saved:
-                                (wt / "build" / "out").write_text("late")
                             if target == wt and not saved:
                                 self.assertFalse((wt / ".git").exists())
                                 stream = open_files.enter_context(draft.open("w"))
@@ -1816,6 +1814,30 @@ class GcSweep(Sandbox):
                     gc.gc(lambda _: None)
                 self.assertEqual(draft.read_text(), "saved after scan")
 
+    def test_late_build_output_stops_orphan_removal_before_git_is_lost(self):
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        self.stack.enter_context(patch.object(gc, "gc_due", return_value=True))
+        (self.repo / ".git/info/exclude").write_text("build/\n")
+        rmdir = os.rmdir
+        for automatic in (False, True):
+            with self.subTest(automatic=automatic):
+                wt = self.seat(self.repo, "auto-build" if automatic else "manual-build")
+                output = wt / "build" / "out"
+                output.parent.mkdir()
+                output.touch()
+                self.aged(wt, 2 * DAY)
+
+                def finish_build(path, *args, **kw):
+                    if self.rmdir_path(path, **kw) == output.parent:
+                        self.assertFalse(output.exists())
+                        output.write_text("late output")
+                    return rmdir(path, *args, **kw)
+
+                with patch.object(os, "rmdir", finish_build):
+                    gc.gc(lambda _: None, automatic=automatic)
+                self.assertEqual(output.read_text(), "late output")
+                self.assertTrue((wt / ".git").is_file())
+
     def test_writable_orphan_losing_git_during_partial_removal_keeps_drafts(self):
         self.stack.enter_context(patch.object(gc, "pack_repositories"))
         self.stack.enter_context(patch.object(retention, "process_dirs",
@@ -1840,10 +1862,9 @@ class GcSweep(Sandbox):
                     with ExitStack() as open_files:
                         def concurrent_rmdir(path, *args, **kw):
                             target = self.rmdir_path(path, **kw)
-                            if target in (open_wt / "build", closed_wt / "build") and target.is_dir():
-                                if target.parent not in saved:
-                                    (target / "out").write_text("late output")
-                            elif target == open_wt and target not in saved:
+                            # The draft itself keeps the root nonempty. Writing earlier
+                            # into build/ would stop cleanup before it takes .git.
+                            if target == open_wt and target not in saved:
                                 self.assertFalse((target / ".git").exists())
                                 stream = open_files.enter_context((target / "tracked").open("w"))
                                 stream.write("saved draft")
