@@ -407,6 +407,8 @@ class Slots(unittest.TestCase):
             self.assertEqual(gate.slot_queue()[3], 10600)
             clock.return_value = 10605
             self._refused(state, since=10090)
+            legacy = {key: value for key, value in state.items() if key not in gate.SLOT_WAIT_CLOCK}
+            self.assertEqual(status._activity(d, legacy), ("waiting", state["slot_wait_reason"]))
             # Peers can both drop and restore the disk waiter between its own polls.
             record.save_state(d, state)
             later = dict(run_id="later", state="queued", slot_waiting=True, queued_at=10500)
@@ -423,6 +425,7 @@ class Slots(unittest.TestCase):
             self.assertEqual(gate.slot_queue()[2:4], (["acme", "later"], 10615))
             self.assertIsNone(menu.task_projection(state).age)
             self.assertEqual(status._activity(d, state), ("waiting", gate.slot_line(0)))
+            self.assertEqual(status._activity(d, legacy), ("waiting", gate.slot_line(0)))
             clock.return_value = 10620
             self._refused(state, since=10620)
             self.assertEqual(menu.task_projection(state).age, "<1m")

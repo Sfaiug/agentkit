@@ -157,27 +157,26 @@ class SeatBar(Sandbox):
                      pid=42, transient_wait=dict(reason="retry", pid=42, since=NOW - 3800, until=NOW - 200),
                      queued_at=NOW - 200, slot_wait_kind="cpu",
                      slot_wait_reason="waiting for the runs' CPU · 3 cores waiting, 1 running")
+        gate._save_queue(1, ["acme"])
         with self.no_census():
-            for queue in (["acme"], ["first", "acme"]):
-                gate._save_queue(1, queue)
-                self.assertTask(state, (0, "waiting"), "paused")
-                self.assertEqual(status._activity("acme", state), ("waiting", gate.slot_line(None)))
-                with patch.object(gate, "_slot_sessions") as sessions:
-                    returning = dict(state, slot_started_at=NOW - 4000)
-                    if len(queue) == 1:
-                        self.assertTask(returning, (0, "waiting"), "waiting for the runs' CPU")
-                        for bad in (None, [], 4, " ", "waiting for ???", gate.slot_line(0)):
-                            self.assertTask(dict(returning, slot_wait_reason=bad), (0, "waiting"),
-                                            "waiting for a slot", NOW - 200)
-                    else:
-                        self.assertTask(returning, (0, "waiting"), "waiting for a slot")
-                        self.assertEqual(status._activity("acme", returning), ("waiting", gate.slot_line(1)))
-                    sessions.assert_not_called()
+            self.assertTask(state, (0, "waiting"), "paused")
+            gate._save_queue(1, ["first", "acme"])
+            self.assertTask(state, (0, "waiting"), "paused")
+            self.assertEqual(status._activity("acme", state), ("waiting", gate.slot_line(None)))
+        state["slot_started_at"] = NOW - 4000
+        with self.no_census(), patch.object(gate, "_slot_sessions") as sessions:
+            self.assertTask(state, (0, "waiting"), "waiting for a slot")
+            self.assertEqual(status._activity("acme", state), ("waiting", gate.slot_line(1)))
+            gate._save_queue(1, ["acme"])
+            self.assertTask(state, (0, "waiting"), "waiting for the runs' CPU")
+            for bad in (None, [], 4, " ", "waiting for ???", gate.slot_line(0)):
+                self.assertTask(dict(state, slot_wait_reason=bad), (0, "waiting"), "waiting for a slot", NOW - 200)
+            sessions.assert_not_called()
         with patch.object(gate, "_queue_snapshot", side_effect=RuntimeError):
-            self.assertTask(returning, (0, "waiting"), "waiting for a slot")
+            self.assertTask(state, (0, "waiting"), "waiting for a slot")
         for stop in (record.StopRequested, gitcall.Stopped):
             with patch.object(gate, "_queue_snapshot", side_effect=stop), self.assertRaises(stop):
-                statusbar.redress(seat, {"word": "working"}, mine=[("acme", returning)])
+                statusbar.redress(seat, {"word": "working"}, mine=[("acme", state)])
 
     def test_slot_refusal_needs_a_matching_interval_and_cause(self):
         self.seat("fix-api")
@@ -211,10 +210,7 @@ class SeatBar(Sandbox):
                     self.assertTask(preflight, (0, "waiting"), "paused")
                     self.assertTask(state, (0, "waiting"), "paused")
                     self.assertEqual(status._activity("acme", state), ("waiting", gate.slot_line(None)))
-            gate._save_queue(1, ["first"])
-            self.assertTask(preflight, (0, "waiting"), "paused")
             config.set_seat_paused("fix-api", False)
-            self.assertTask(preflight, (0, "waiting"), "waiting for a slot")
             gate._save_queue(1, ["first", "acme"])
             self.assertTask(preflight, (0, "waiting"), "waiting for a slot")
             returning = dict(state, slot_started_at=NOW - DAY, resume_from="interrupted")
@@ -238,16 +234,25 @@ class SeatBar(Sandbox):
                 self.assertEqual(status._activity("acme", state), ("waiting", note))
 
         with self.no_census():
-            with patch("time.time", return_value=NOW - 300):
-                gate._save_queue(0, ["acme"])
+            with patch("time.time", return_value=NOW - 299):
+                gate._save_queue(0, ["acme"], poller="acme")
             for state in (sentence, legacy):
                 self.assertTask(state, (0, "waiting"), "waiting for disk")
+                self.assertEqual(status._activity("acme", state)[1], state["slot_wait_reason"])
             config.set_seat_paused("fix-api", True)
+            with patch.object(gate, "_queue_snapshot", side_effect=OSError):
+                self.assertTask(legacy, (0, "waiting"), "paused")
+                self.assertEqual(status._activity("acme", legacy)[1], gate.slot_line(None))
             gate._save_queue(0, ["later"])
+            self.assertTask(preflight, (0, "waiting"), "paused")
             config.set_seat_paused("fix-api", False)
             unconfirmed("waiting for a slot")
             gate._save_queue(0, ["acme", "later"])
             unconfirmed(gate.slot_line(0))
+            with patch.object(gate, "_queue_snapshot", side_effect=OSError):
+                played = dict(preflight, slot_wait_kind="paused", slot_wait_reason=gate.slot_line(None))
+                self.assertTask(played, (0, "waiting"), "waiting for a slot")
+                self.assertEqual(status._activity("acme", played)[1], "waiting for a slot")
             with patch.object(config, "read_regular", side_effect=OSError):
                 unconfirmed("waiting for a slot")
 
