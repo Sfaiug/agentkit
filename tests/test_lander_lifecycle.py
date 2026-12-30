@@ -510,6 +510,25 @@ class LanderDelivery(unittest.TestCase):
         self.assertEqual(calls, [("project", "caller"), ("project", "caller")])
         self.assertEqual(os.environ.get("GIT_CONFIG_VALUE_0"), "caller")
 
+    def test_seat_excluded_git_control_stays_out_of_handoff_launches(self):
+        self.case.wake.side_effect = self._launch_resume
+        adapters = self.case.root / "private-adapters"
+        adapters.mkdir()
+        (adapters / "acme.toml").write_text('[launch]\nseat_env = ["GIT_CONFIG_GLOBAL"]\n')
+        private = self.case.root / "seat.gitconfig"
+        private.write_text("[acme]\nprofile = seat\n")
+        os.environ[config.ADAPTER_DIR_ENV] = str(adapters)
+        os.environ["GIT_CONFIG_GLOBAL"] = str(private)
+        (config.ENV / f"{self.case.wt.name}.env").write_text("GIT_CONFIG_GLOBAL=/dev/null\n")
+        seen = {}
+        with patch.object(orch, "start_in_slice",
+                          side_effect=lambda argv, _u, env, *a, **kw:
+                          seen.__setitem__(argv[-2], "GIT_CONFIG_GLOBAL" in env) or os.getpid()):
+            self.prepare()
+            self.assertEqual(run.cmd_resume([self.case.directory.name]), 0)
+        self.assertEqual(seen, {"resume": False, "--lander": False})
+        self.assertEqual(os.environ.get("GIT_CONFIG_GLOBAL"), str(private))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

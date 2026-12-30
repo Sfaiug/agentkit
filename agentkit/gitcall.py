@@ -688,7 +688,7 @@ def handoff_env():
     with _CALLER_LOCK:
         caller = _CALLER
     if caller is not None:
-        set_git_controls(env, caller)
+        set_git_controls(env, config.child_env_from(caller))
     return env
 
 
