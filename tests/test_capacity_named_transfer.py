@@ -111,6 +111,8 @@ class NamedTransfer(unittest.TestCase):
                 self.assertIs(stamp[2], stamp[3])
 
     def test_finished_records_share_key_storage(self):
+        for i in range(64):
+            self.put(f"000-{i}")
         expected = {}
         for i in range(64):
             name = f"entry-{i}"

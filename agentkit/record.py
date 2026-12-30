@@ -408,10 +408,6 @@ def _named(state):
     return named
 
 
-class _NamedFields:
-    """Its instance dictionaries share one key table on CPython, across the whole archive."""
-
-
 def _read_named_hints(path, root):
     header = 65   # SHA-256 in hex and the newline
     with config.open_regular(path) as file:
@@ -424,7 +420,14 @@ def _read_named_hints(path, root):
         # Stream-read, hash, decode, and share names per entry in one pass: never hold the whole
         # archive bytes or decoded text in memory, and never pass a Python hook into C _json.
         decoder, space = json.JSONDecoder(), json.decoder.WHITESPACE.match
-        fields = frozenset(_NAMED_FIELDS)
+        class Row:
+            """CPython shares the key table of these instance dictionaries."""
+
+        # A long prefix of sparse entries would shrink the shared table before
+        # we reach a record with every field.
+        fields = vars(Row())
+        for key in _NAMED_FIELDS:
+            fields[key] = None
         hasher, read_bytes, eof, inc, pending = hashlib.sha256(), 0, False, None, b""
         buf, pos, chunk_size = "", 0, 65536
 
@@ -510,14 +513,14 @@ def _read_named_hints(path, root):
                             or not all(type(n) is int for n in stamp)
                             or not isinstance(value := item[1], dict)
                             or value.get("state") not in ENDED
-                            or not value.keys() <= fields or _bad_retry_stamp(value)):
+                            or not value.keys() <= fields.keys() or _bad_retry_stamp(value)):
                         valid = False
                         entries.clear()
                         shared.clear()
                     else:
                         name = shared.setdefault(name, name)
-                        compact = vars(_NamedFields())
-                        for key in _NAMED_FIELDS:
+                        compact = vars(Row())
+                        for key in fields:
                             if key in value:
                                 word = value[key]
                                 compact[key] = shared.setdefault(word, word) if isinstance(word, str) else word
