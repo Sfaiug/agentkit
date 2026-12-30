@@ -115,8 +115,7 @@ def _open(directory, state):
         health = state.get("health")
         if (word != "stopped" and state.get("merged") and not state.get("live_at")
                 and isinstance(health, dict) and _valid_text(health.get("command"))
-                and _valid_text(state.get("repo"))
-                and record.finite_number(state.get("finished_at"))):
+                and _valid_text(state.get("repo"))):
             from . import watch
             return watch.awaiting_live(state)
     except record.StopRequested:
