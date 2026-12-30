@@ -25,11 +25,13 @@ import tempfile
 import threading
 import time
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from string import Template
 
 # What a box never passes on: GitHub tokens, and the SSH agent's address.
 TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK")
 PROCESSES = "box-processes.json"
+current_report = ContextVar("current_report", default=None)
 # A standby's copy leaves out box scratch wherever it lies.
 SCRATCH = ".box-"
 TRANSIENT = tuple(map(Path, ("/run", "/tmp", "/var/tmp", "/dev/shm")))
@@ -821,8 +823,12 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
                     if _view(config.WT, cwd, out_dir) != view:
                         raise config.Error("the worktree view's root, checkout or out dir moved")
                     report.unlink(missing_ok=True)
-                yield ([*cmd, *blank, *frozen_args, *filtered, "--info-fd", str(write), "--", *argv],
-                       clean, spawn)
+                token = current_report.set(report)
+                try:
+                    yield ([*cmd, *blank, *frozen_args, *filtered, "--info-fd", str(write), "--", *argv],
+                           clean, spawn)
+                finally:
+                    current_report.reset(token)
         finally:
             target = namespace()
             if target is not None:

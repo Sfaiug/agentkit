@@ -729,9 +729,10 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         return directory
 
     def inspecting(self, inspect):
-        launch = worker.limited
+        # Hold the test inside its box, after the supervisor is ready.
+        launch = worker.boxed
 
-        def limited(cmd, limit, **kw):
+        def boxed(cmd, limit, **kw):
             read, write = os.pipe()
             with open(read) as stdin, open(write, "w") as release:
                 def observe():
@@ -740,7 +741,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 wait = 'read -t 15; exec "$@"'
                 return launch(["bash", "-c", wait, "_", *cmd], limit, on_spawn=observe, **dict(kw, stdin=stdin))
 
-        return patch.object(worker, "limited", limited)
+        return patch.object(worker, "boxed", boxed)
 
     def test_behind_suite_lights_only_its_merges_across_menu_bar_and_later_arrival(self):
         self.stack.enter_context(patch.object(watch, "start_live_probe"))
