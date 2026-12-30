@@ -121,15 +121,6 @@ def _abs_path(value):
     return path if path.is_absolute() and path.parts[:1] == ("/",) and ".." not in path.parts else None
 
 
-def _standard_home():
-    home = _abs_path(config.HOME)
-    try:
-        return home if (home is not None and _abs_path(config.RUNS) == home / "runs"
-                        and _abs_path(config.WT) == home / "wt") else None
-    except TypeError:
-        return None
-
-
 def _walk_dir(parts, final_flags, *, start_fd=None, mount=None):
     # O_PATH traverses ancestors without following symlinks, updating atime, or needing ownership.
     path_flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -169,16 +160,18 @@ def _read_receipt(run_fd, mount, cancelled):
         return None
     try:
         chunks, total = [], 0
-        while not cancelled() and (chunk := os.read(fd, min(65536, _RECEIPT_LIMIT + 1 - total))):
-            total += len(chunk)
-            if total > _RECEIPT_LIMIT:
+        while not cancelled():
+            if not (chunk := os.read(fd, min(65536, _RECEIPT_LIMIT + 1 - total))):
+                break
+            if (total := total + len(chunk)) > _RECEIPT_LIMIT:
                 return None
             chunks.append(chunk)
-        if cancelled():
+        else:
             return None
     finally:
         closed_read = _close_fd(fd)
-    data = json.loads(b"".join(chunks).decode("utf-8")) if closed_read else None
+    # Reject non-JSON NaN/Infinity tokens at parse time.
+    data = json.loads(b"".join(chunks).decode("utf-8"), parse_constant=int) if closed_read else None
     return data if isinstance(data, dict) else None
 
 
@@ -195,7 +188,8 @@ def _valid_receipt(data, run_id, wt_path):
             or type(data.get("pid")) is not int or data["pid"] != pid or data.get("worktree") != expected_wt):
         return False
     repo = data.get("repo")
-    if isinstance(repo, str) and (repo == expected_wt or os.path.normpath(repo) == expected_wt):
+    # Collapse leading slashes too: Linux treats //path and /path identically, while normpath keeps //.
+    if isinstance(repo, str) and repo.startswith("/") and os.path.normpath("/" + repo.lstrip("/")) == expected_wt:
         return False
     if any(flag in data and data[flag] is not False for flag in ("slot_waiting", "launch_pending", "scratch")):
         return False
@@ -212,31 +206,35 @@ def sample(run_id, *, cancelled=_never):
     updating atime, reading tree file data, or crossing mounts beneath `config.HOME`.
     """
     home_fd = run_fd = wt_fd = None
+    stopped = False
+    def check_cancelled():
+        nonlocal stopped
+        stopped = stopped or bool(cancelled())
+        return stopped
     try:
-        if (not callable(cancelled) or cancelled() or not delivery_intervals._run_id(run_id)
+        if (not callable(cancelled) or check_cancelled() or not delivery_intervals._run_id(run_id)
                 or not all(hasattr(os, f) for f in ("O_PATH", "O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"))
-                or (home := _standard_home()) is None):
+                or (home := _abs_path(config.HOME)) is None
+                or _abs_path(config.RUNS) != home / "runs" or _abs_path(config.WT) != home / "wt"):
             return None
         dir_flags = retention.read_flags(directory=True)
-        if (home_fd := _walk_dir(home.parts[1:], os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)) is None:
-            return None
-        mount = retention.mount_id(home_fd)
-        if mount is None or isinstance(mount, bool):
+        if ((home_fd := _walk_dir(home.parts[1:], os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)) is None
+                or (mount := retention.mount_id(home_fd)) is None or isinstance(mount, bool)):
             return None
         run_fd = _walk_dir(("runs", run_id), dir_flags, start_fd=home_fd, mount=mount)
-        if (run_fd is None or not _valid_receipt(_read_receipt(run_fd, mount, cancelled), run_id, home / "wt" / run_id)
-                or cancelled()):
+        if (run_fd is None or not _valid_receipt(_read_receipt(run_fd, mount, check_cancelled), run_id, home / "wt" / run_id)
+                or check_cancelled()):
             return None
         wt_fd = _walk_dir(("wt", run_id), dir_flags, start_fd=home_fd, mount=mount)
         ok, home_fd = _close_fd(home_fd), None
         if not ok or wt_fd is None:
             return None
-        run_bytes, ok, run_fd = tree_bytes(run_fd, mount, cancelled), _close_fd(run_fd), None
+        run_bytes, ok, run_fd = tree_bytes(run_fd, mount, check_cancelled), _close_fd(run_fd), None
         if not ok or run_bytes is None:
             return None
-        wt_bytes, ok, wt_fd = tree_bytes(wt_fd, mount, cancelled), _close_fd(wt_fd), None
-        return (run_bytes, wt_bytes) if ok and wt_bytes is not None else None
-    except (OSError, ValueError, RecursionError):
+        wt_bytes, ok, wt_fd = tree_bytes(wt_fd, mount, check_cancelled), _close_fd(wt_fd), None
+        return (run_bytes, wt_bytes) if ok and wt_bytes is not None and not check_cancelled() else None
+    except (OSError, TypeError, ValueError, RecursionError):
         return None
     finally:
         for fd in (wt_fd, run_fd, home_fd):

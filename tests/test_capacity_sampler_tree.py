@@ -549,8 +549,8 @@ class RunStorageSample(unittest.TestCase):
         home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(config, "HOME", home))
         run, tree = config.RUNS / name, config.WT / name
-        run.mkdir(parents=True)
-        tree.mkdir(parents=True)
+        for d in (run, tree):
+            d.mkdir(parents=True)
         state = run / "run.json"
         rec = {"run_id": name, "state": "running", "pid": os.getpid(), "worktree": str(tree), **extra}
         state.write_text(json.dumps(rec))
@@ -580,8 +580,7 @@ class RunStorageSample(unittest.TestCase):
             self.assertEqual(self._sample(), expected)
         self.assertTrue(all(p.stat().st_atime == old for p in targets))
         file_reads = [p for p, f in opened if not (f & (os.O_PATH | os.O_DIRECTORY))]
-        self.assertEqual(len(file_reads), 1)
-        self.assertTrue(str(file_reads[0]).startswith("/proc/self/fd/"))
+        self.assertTrue(len(file_reads) == 1 and str(file_reads[0]).startswith("/proc/self/fd/"))
         identity = {"boot": "boot-1", "ticks": 12345}
         state.write_text(json.dumps({
             **rec, "repo": str(home / "code" / "acme"), "slot_waiting": False, "launch_pending": False,
@@ -596,19 +595,15 @@ class RunStorageSample(unittest.TestCase):
         identity, pid = {"boot": "boot-1", "ticks": 12345}, os.getpid()
         bad_cases = (
             {"run_id": "other"}, {"state": "queued"}, {"state": "pass"},
-            {"pid": pid + 1}, {"pid": True}, {"pid": float(pid)}, {"pid": str(pid)},
-            {"worktree": str(home)}, {"worktree": f"{tree}/"}, {"worktree": str(home / "runs/../wt/acme")},
-            {"repo": str(tree)}, {"repo": f"{tree}/"}, {"repo": str(home / "runs/../wt/acme")},
-            {"slot_waiting": True}, {"slot_waiting": 0}, {"slot_waiting": None},
-            {"launch_pending": True}, {"launch_pending": 0}, {"launch_pending": None},
-            {"scratch": True}, {"scratch": 0.0}, {"scratch": None},
-            {"process_identity": None}, {"process_identity": {}},
-            {"process_identity": {"boot": "", "ticks": 12345}}, {"process_identity": {"boot": " ", "ticks": 12345}},
-            {"process_identity": {"boot": "boot-1", "ticks": True}},
-            {"process_identity": {"boot": "boot-1", "ticks": 12345.0}},
-            {"process_identity": {"boot": "boot-1", "ticks": -1}},
-            {"process_identity": {"boot": "old", "ticks": 12345}},
-            {"process_identity": {"boot": "boot-1", "ticks": 12346}},
+            *({"pid": v} for v in (pid + 1, True, float(pid), str(pid))),
+            *({"worktree": v} for v in (str(home), f"{tree}/", str(home / "runs/../wt/acme"))),
+            *({"repo": v} for v in (str(tree), f"/{tree}", f"{tree}/", str(home / "runs/../wt/acme"))),
+            *({"elapsed": v} for v in (float("nan"), float("inf"), -float("inf"))),
+            *({k: v} for k in ("slot_waiting", "launch_pending", "scratch") for v in (True, 0, 0.0, None)),
+            *({"process_identity": v} for v in (
+                None, {}, {"boot": "", "ticks": 12345}, {"boot": " ", "ticks": 12345},
+                {"boot": "boot-1", "ticks": True}, {"boot": "boot-1", "ticks": 12345.0},
+                {"boot": "boot-1", "ticks": -1}, {"boot": "old", "ticks": 12345}, {"boot": "boot-1", "ticks": 12346})),
         )
         with patch.object(host, "process_identity", return_value=identity):
             for kw in bad_cases:
@@ -631,8 +626,8 @@ class RunStorageSample(unittest.TestCase):
         actual.mkdir()
         link.symlink_to(actual, target_is_directory=True)
         with patch.object(config, "HOME", link / ".agentkit"):
-            (config.RUNS / "acme").mkdir(parents=True)
-            (config.WT / "acme").mkdir(parents=True)
+            for d in (config.RUNS / "acme", config.WT / "acme"):
+                d.mkdir(parents=True)
             (config.RUNS / "acme" / "run.json").write_text(json.dumps({**rec, "worktree": str(config.WT / "acme")}))
             os.utime(link, (1_600_000_000, 1_600_000_000), follow_symlinks=False)
             old_ns = link.lstat().st_atime_ns
@@ -652,8 +647,7 @@ class RunStorageSample(unittest.TestCase):
         for make, clean, reps in ((state.mkdir, state.rmdir, 10), (lambda: os.mkfifo(state), state.unlink, 1),
                                   (lambda: state.symlink_to(other), state.unlink, 1)):
             make()
-            for _ in range(reps):
-                self.assertIsNone(self._sample())
+            self.assertTrue(all(self._sample() is None for _ in range(reps)))
             clean()
         for raw in (b"{bad", b"\xff\xfe", b"[]", b"[" * 2000 + b"]" * 2000, b" " * (run_storage._RECEIPT_LIMIT + 1)):
             state.write_bytes(raw)
@@ -666,23 +660,32 @@ class RunStorageSample(unittest.TestCase):
             self.assertIsNone(self._sample())
         with patch.object(os, "read", return_value=b"x" * 65536):
             self.assertIsNone(self._sample())
-        os.chmod(state, 0)
-        self.addCleanup(lambda: state.exists() and os.chmod(state, 0o600))
-        self.assertIsNone(self._sample())
-        os.chmod(state, 0o600)
-        self.assertEqual(self._sample(), (state.stat().st_blocks * 512, 0))
 
     def test_cancellation_failures_and_retry(self):
         _home, run, tree, state, _rec = self._setup()
         sub, src, run_sub = tree / "sub", tree / "sub" / "code", run / "locked"
-        sub.mkdir()
-        run_sub.mkdir()
+        for d in (sub, run_sub):
+            d.mkdir()
         src.write_bytes(b"a" * 8192)
-        expected, polls = (state.stat().st_blocks * 512, src.stat().st_blocks * 512), [0]
+        expected, polls, pending, stop = (state.stat().st_blocks * 512, src.stat().st_blocks * 512), [0], [], [False]
         with patch.object(os, "open", side_effect=AssertionError("must not open when cancelled")):
             self.assertIsNone(self._sample(cancelled=lambda: True))
         self.assertIsNone(self._sample(cancelled=lambda: (polls.__setitem__(0, polls[0] + 1) or polls[0] > 2)))
         self.assertIsNone(self._sample(cancelled=lambda: (_ for _ in ()).throw(OSError("cancel boom"))))
+        real_read, real_scan = os.read, os.scandir
+        with patch.object(os, "read", side_effect=lambda fd, n: (
+                (b := real_read(fd, n)), pending.append(True) if b else None)[0]):
+            self.assertIsNone(self._sample(cancelled=lambda: bool(pending) and pending.pop()))
+        def scan_eof_stop(fd):
+            if not os.path.samestat(os.fstat(fd), tree.stat()):
+                return real_scan(fd)
+            def entries():
+                with real_scan(fd) as lst:
+                    yield from lst
+                    stop[0] = True
+            return entries()
+        with patch.object(os, "scandir", side_effect=scan_eof_stop):
+            self.assertIsNone(self._sample(cancelled=lambda: stop[0]))
         moved = tree.with_name("elsewhere")
         tree.rename(moved)
         tree.symlink_to(moved, target_is_directory=True)
@@ -690,11 +693,11 @@ class RunStorageSample(unittest.TestCase):
         tree.unlink()
         moved.rename(tree)
         self.assertEqual(self._sample(), expected)
-        for locked in (sub, run_sub):
+        for locked, mode in ((state, 0o600), (sub, 0o700), (run_sub, 0o700)):
             os.chmod(locked, 0)
-            self.addCleanup(lambda p=locked: p.exists() and os.chmod(p, 0o700))
+            self.addCleanup(lambda p=locked, m=mode: p.exists() and os.chmod(p, m))
             self.assertIsNone(self._sample())
-            os.chmod(locked, 0o700)
+            os.chmod(locked, mode)
             self.assertEqual(self._sample(), expected)
 
 
