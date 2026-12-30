@@ -1622,9 +1622,9 @@ class GcSweep(Sandbox):
         ledger = config.STATE / "gc-leftovers.json"
         remove, read_bytes, lstat = retention.remove, retention.read_bytes, os.lstat
 
-        # Neither a transient read error on gc-leftovers.json nor a transient lstat error on an
-        # earlier leftover path may drop a previously protected draft.
-        for failure in ("read", "lstat"):
+        # Transient read/stat errors recover and preserve both drafts; persistent read errors
+        # keep the unreadable ledger intact instead of overwriting prior entries as empty.
+        for failure in ("read", "persistent-read", "lstat", "git-lstat"):
             with self.subTest(failure=failure):
                 previous = config.WT / f"previous-{failure}"
                 self.locked_tree(previous)
@@ -1645,13 +1645,15 @@ class GcSweep(Sandbox):
                         writers.append(stream)
 
                 def failing_read(path):
-                    if path == ledger and writers and not errors:
+                    if path == ledger and writers and (
+                            failure == "persistent-read" or not errors):
                         errors.append(path)
                         raise OSError(errno.EIO, "temporary read error")
                     return read_bytes(path)
 
                 def failing_lstat(path, *args, **kw):
-                    if path == previous and writers and not errors:
+                    target = wt / ".git" if failure == "git-lstat" else previous
+                    if path == target and writers and not errors:
                         errors.append(path)
                         raise OSError(errno.EIO, "temporary stat error")
                     return lstat(path, *args, **kw)
@@ -1659,19 +1661,19 @@ class GcSweep(Sandbox):
                 with ExitStack() as open_files:
                     with (patch.object(retention, "remove", save),
                           patch.object(retention, "read_bytes",
-                                       failing_read if failure == "read" else read_bytes),
+                                       failing_read if "read" in failure else read_bytes),
                           patch.object(os, "lstat",
-                                       failing_lstat if failure == "lstat" else lstat)):
+                                       failing_lstat if "lstat" in failure else lstat)):
                         gc.gc(lambda _: None)
                     self.assertEqual(len(writers), 1)
-                    self.assertEqual(len(errors), 1)
+                    self.assertTrue(errors)
                     self.assertFalse((wt / ".git").exists())
                 self.assertIn(str(previous), gc.leftovers())
-                self.assertEqual(str(wt) in gc.leftovers(), failure == "lstat")
+                self.assertEqual(str(wt) in gc.leftovers(), failure != "persistent-read")
                 with patch.object(time, "time", return_value=time.time() + 3 * DAY):
                     gc.gc(lambda _: None)
                 self.assertEqual(prev_draft.read_text(), "previous work")
-                if failure == "lstat":
+                if failure != "persistent-read":
                     self.assertEqual((wt / "tracked").read_text(), "second draft")
 
         # Losing search permission on a read-only checkout makes .git lookup inconclusive;

@@ -1006,29 +1006,39 @@ def clearable(tree):
             and tree.is_dir() and not worktrees.under_code(tree))
 
 
-def _absent(path):
-    """Whether lstat confirms `path` is gone, leaving permission and I/O errors inconclusive."""
-    try:
-        os.lstat(path)
-    except FileNotFoundError:
-        return True
-    except (OSError, ValueError):
-        return False
-    return False
+def _present_state(path):
+    """True if `path` exists, False if confirmed absent, None if lstat stays inconclusive."""
+    for attempt in range(2):
+        try:
+            os.lstat(path)
+            return True
+        except FileNotFoundError:
+            return False
+        except PermissionError:
+            return None
+        except (OSError, ValueError):
+            if attempt:
+                return None
+    return None
 
 
 def _read_leftovers():
     """Existing leftovers dict for updating, {} if absent, or None if unreadable."""
     ledger = config.STATE / "gc-leftovers.json"
-    if _absent(ledger):
-        return {}
-    try:
-        data = json.loads(retention.read_bytes(ledger))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError, RecursionError):
-        return None
-    return data if isinstance(data, dict) else None
+    for attempt in range(2):
+        if _present_state(ledger) is False:
+            return {}
+        try:
+            data = json.loads(retention.read_bytes(ledger))
+            return data if isinstance(data, dict) else None
+        except FileNotFoundError:
+            return {}
+        except (ValueError, RecursionError):
+            return None
+        except OSError:
+            if attempt:
+                return None
+    return None
 
 
 def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False):
@@ -1039,7 +1049,7 @@ def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False):
     reported once; every planner passes it by from then on, since no daily retry changes
     it.  One still there for any other reason, or one `clearable` refuses, is left as it is.
     """
-    if _absent(tree):
+    if _present_state(tree) is False:
         return False
     if not clearable(tree) or not unremovable(tree):
         return True
@@ -1049,20 +1059,27 @@ def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False):
         # remains without trying to distinguish it from a new save or deleting again.
         if retention.busy(tree, retention.process_paths()):
             worktrees.refuse(tree, run_dir)
-            if not (had_git and _absent(tree / ".git")):
+            git_state = _present_state(tree / ".git") if had_git else True
+            if git_state is None:
+                try:
+                    with retention.reading(tree, directory=True) as fd:
+                        git_state = ".git" in os.listdir(fd)
+                except OSError:
+                    git_state = None
+            if git_state is not False:
                 return None
             # Partial removal took .git, so a later manual pass would see a plain directory
             # and erase a draft written here. Preserve it in leftovers while still refusing it.
             refused = True
     elif not clear_tree(tree, report, run_dir=run_dir):
         return None
-    if _absent(tree):
+    if _present_state(tree) is False:
         return None if refused else False
     current = _read_leftovers()
     if current is None:
         worktrees.refuse(tree, run_dir)
         return None
-    left = {path: at for path, at in current.items() if not _absent(Path(path))}
+    left = {path: at for path, at in current.items() if _present_state(Path(path)) is not False}
     if str(tree) not in left:
         left[str(tree)] = time.time()
         config._write_json(config.STATE / "gc-leftovers.json", left)
