@@ -9215,8 +9215,8 @@ def run_last_write(run_dir, skip=(".lock", ".tmp")):
     try:
         for root, dirs, files in os.walk(run_dir):
             # A display writer can outlive the worker, or leave its report behind on death.
-            if activity._FOLDER in dirs and root == os.fspath(run_dir):
-                dirs.remove(activity._FOLDER)
+            if root == os.fspath(run_dir):
+                dirs[:] = [name for name in dirs if not activity.report_folder(name)]
             for name in files:
                 if name.endswith(skip):
                     continue

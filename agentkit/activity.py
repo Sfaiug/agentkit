@@ -24,7 +24,7 @@ class Work(NamedTuple):
     identity: dict
 
 
-_FOLDER = ".activity"
+_PREFIX = "tmp-activity-"
 _LIMIT = 4096
 # One page past the largest report so a normal read-only mmap of a leftover report after
 # failed unlink never matches the scope's VMA range in /proc/<pid>/map_files.
@@ -101,7 +101,7 @@ def _encode(row, *, changing=False):
 def _report(run_dir, kind, identity, changing, clear_on_error=True):
     owner, held = os.getpid(), ExitStack()
     guard = threading.Lock()
-    path = address = None
+    folder = path = address = None
 
     def unmap():
         nonlocal address
@@ -109,15 +109,18 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
         held.close()
 
     def release():
-        nonlocal path
+        nonlocal folder, path
         # A fork inherits the callbacks but the mapping address is free for the child's use.
         if os.getpid() == owner:
             with guard:
                 unmap()
-            if path:
+            if folder:
                 with suppress(OSError):
-                    os.unlink(path)
-                path = None
+                    if path:
+                        Path(path).unlink(missing_ok=True)
+                    (folder / record.SCRATCH).unlink(missing_ok=True)
+                    folder.rmdir()
+                folder = path = None
 
     def show(**fields):
         if os.getpid() != owner or address is None:
@@ -154,9 +157,11 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
             # Snapshot caller-owned values once, before acquiring the mapping.
             data = _encode(Work(kind, 0 if changing else time.time(), identity))
             base = Work(*json.loads(data, object_pairs_hook=waiter._strict))
-            folder = Path(run_dir) / _FOLDER
-            if os.getpid() == owner and not folder.is_symlink():
-                folder.mkdir(mode=0o700, exist_ok=True)
+            if os.getpid() == owner:
+                # Overlapping writers must never share a scratch mark. Only the owner above
+                # may clean up: a TemporaryDirectory finalizer could run in a forked child.
+                folder = Path(tempfile.mkdtemp(dir=run_dir, prefix=_PREFIX))
+                record.mark_scratch(folder)
                 with tempfile.NamedTemporaryFile(dir=folder, delete=False) as report:
                     path = report.name
                     address, libc = _lock(report.fileno(), held, changing)
@@ -238,12 +243,18 @@ def _read(path):
     return work
 
 
+def report_folder(name):
+    return name.startswith(_PREFIX) or name == ".activity"    # older writers shared one folder
+
+
 def current(run_dir):
     """The scopes on this run, across processes."""
     found = []
     with suppress(OSError, ValueError):
-        folder = Path(run_dir) / _FOLDER
-        if not folder.is_symlink():
+        for name in filter(report_folder, os.listdir(run_dir)):
+            folder = Path(run_dir) / name
+            if folder.is_symlink():
+                continue
             for path in folder.glob("*.json"):
                 with suppress(OSError, ValueError, RecursionError, TypeError):
                     if work := _read(path):
