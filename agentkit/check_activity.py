@@ -196,9 +196,15 @@ def _machine(place):
         return history.machine_name()
 
     def label():
+        shown = place    # A bad machine record cannot hide an admitted check.
         with _optional():
-            return machines.label(place)
-        return place    # A bad machine record cannot hide an admitted check.
+            shown = machines.label(place)
+        # The local host and helpers removed mid-test may not appear in Machines.
+        taken = look.once(_machine, lambda: {history.machine_name().casefold()})
+        if shown.casefold() in taken:
+            shown = place if place.casefold() not in taken else f"{place} (remote)"
+        taken.add(shown.casefold())
+        return shown
 
     return look.once((_machine, place), label)
 

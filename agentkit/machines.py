@@ -190,7 +190,7 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
               if isinstance(k, str) and k and isinstance(v, str) and v.strip()}
              if isinstance(cfg.get(NAMES), dict) else {})
     listed = _listed(cfg)
-    if record is None and table and (host is None or names is not None or listed):
+    if record is None and (table or names is None and name != HERE and name not in listed):
         record = _record()
 
     def given(item, h=None):
@@ -215,7 +215,10 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
             return shown
         names = [HERE, *listed]
         found, _ = stand_ins(listed, record)
-        taken = (*taken, *stand_in_labels(found, cfg, record).values())
+        standbys = stand_in_labels(found, cfg, record)
+        if record and (who := _said_host(record, name)) in standbys:
+            return standbys[who]
+        taken = (*taken, *standbys.values())
     fold = shown.casefold()
     if any(t.casefold() == fold for t in taken):
         return name
