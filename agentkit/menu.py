@@ -1474,50 +1474,95 @@ def _retry_wait(wait):
     return "waiting to retry", since
 
 
-def _slot_wait(state):
-    kind = state.get("slot_wait_kind")
-    if kind == "paused":
-        # Play clears a stale pause receipt before the next gate poll without running a census or priority check.
-        if (state.get("state") == "queued" and state.get("slot_waiting") is True
-                and not transitions.slot_started(state)
-                and (name := transitions.launched_name(state))):
-            from . import gate
-            try:
-                sessions, _, paused = gate._slot_sessions([state])
-                if paused.get(sessions.get(name)) is False:
-                    return "waiting for a slot", None
-            except (record.StopRequested, gitcall.Stopped):
-                raise
-            except Exception:
-                pass
-        return "paused", None     # each poll sets queued_at to now until play
-    if kind == "setup":
-        return "waiting for setup", None
-    slot = "waiting for a slot", state.get("queued_at")
-    # A resume can inherit the previous worker's slot and retry mark.
-    if (state.get("state") != "queued" or state.get("slot_waiting") is not True
-            or state.get("resume_from") or not transitions.slot_started(state) or not _retry_mark(state)):
-        return slot
-    run_id, reason = record.text(state, "run_id"), record.text(state, "slot_wait_reason")
-    if not run_id or not reason:
-        return slot
-    # A returning worker stays in line even on pause. Give slot_note only its
-    # id and a nonempty reason so it never needs a seat lookup or census.
+_SLOT_CAUSES = {
+    "waiting for memory": "memory",
+    "waiting for ak's memory": "unit memory",
+    "waiting for the unit's memory": "unit memory",
+    "waiting for the runs' CPU": "cpu",
+    "waiting for disk": "disk",
+    "waiting for the host to calm": "load",
+    "waiting for thread slots": "count",
+    "waiting for steady readings": "steady",
+}
+
+
+def _slot_wait(state, now):
+    """Short reason, start and status sentence from the same look at the queue."""
     from . import gate
+    slot = "waiting for a slot"
+    kind, reason = state.get("slot_wait_kind"), record.text(state, "slot_wait_reason") or ""
+    saved_pause = kind == "paused" or reason.strip() == gate.slot_line(None)
+    paused = "paused", None, gate.slot_line(None)
+    setup = "waiting for setup"
+    queued = state.get("queued_at")
+    if state.get("state") != "queued" or state.get("slot_waiting") is not True:
+        if kind == "setup":
+            return setup, None, setup
+        return paused if saved_pause else (slot, queued, slot)
+
+    run_id = record.text(state, "run_id")
+    started = transitions.slot_started(state)
+    since, last = state.get("slot_wait_since"), state.get("slot_wait_at")
+    dated = any(key in state for key in gate.SLOT_WAIT_CLOCK)
+    valid = (record.finite_number(since) and record.finite_number(last) and 0 < since <= last <= now
+             and started <= since and transitions.first_queued(state) <= (last if saved_pause else since))
+    if kind == "setup":
+        if reason.startswith("waiting for ") and reason.endswith("'s setup on this machine"):
+            return setup, since if valid else None, reason
+        return setup, None, setup
+
     try:
-        note = gate.slot_note(dict(run_id=run_id, slot_wait_reason=reason))
-        label, separator, detail = note.partition(" · ")
-        if separator and not detail.strip():
-            return slot
+        (at, _, queue, _, _, turns, _), head_since = gate._queue_snapshot()
+        ahead = queue.index(run_id) if run_id in queue else None
+        # The saved batch includes priority from a held install. Recomputing it can run Git.
+        priority = ahead is not None and any(
+            key[0] is False and all(type(bit) is bool for bit in key[:3]) and run_id in pending
+            for key, (_, pending) in turns.items())
+        mark = None
+        if not started and not priority and (name := transitions.launched_name(state)):
+            sessions, _, marks = gate._slot_sessions([state])
+            mark = marks.get(sessions.get(name))
     except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
-        return slot
-    if label in ("waiting for memory", "waiting for ak's memory", "waiting for the unit's memory",
-                 "waiting for the runs' CPU", "waiting for disk", "waiting for the host to calm",
-                 "waiting for thread slots", "waiting for steady readings"):
-        return label, None   # queued_at dates the queue, not this refusal
-    return slot
+        return paused if saved_pause else (slot, None, slot)
+
+    if mark:
+        # Only the gate's own paused poll resets queued_at to the time of the refusal.
+        if kind == "paused" and reason == gate.slot_line(None) and valid and ahead is None and queued == last:
+            return "paused", since, gate.slot_line(None)
+        return paused
+    position = gate.slot_line(ahead) if ahead is not None else slot
+    unknown = slot, None, position
+    if saved_pause:
+        return paused if mark is None and ahead is None else unknown
+    if ahead:
+        if kind == "count" and re.fullmatch(r"waiting for a slot · [1-9][0-9]* ahead", reason):
+            return slot, since if valid else None, position
+        return unknown
+
+    # The oldest receipts kept only a sentence, even for an unlisted run.
+    if not dated and kind is None and reason:
+        kind = _SLOT_CAUSES.get(reason.partition(" · ")[0])
+        state = dict(state, slot_wait_kind=kind)
+    elif at and ahead is None:
+        return unknown
+    # A peer may already have put us back first after Play. The gate preserves
+    # head_since across polling gaps, but resets it on displacement.
+    if dated and (not valid or not run_id or (at and not 0 < head_since <= since)):
+        return unknown
+
+    cause = gate._wait_cause(state)
+    if cause and cause[1] in _SLOT_CAUSES:
+        if _SLOT_CAUSES[cause[1]] != cause[0]:
+            return unknown
+        # An undated resume can inherit the previous worker's retry mark and reason.
+        if not dated and started and (state.get("resume_from") or not _retry_mark(state)):
+            return slot, queued, position
+        return cause[1], since if valid else None, reason.strip()
+    if dated or kind == "count":
+        return unknown
+    return slot, queued, position
 
 
 def _worker_wait(state, now):
@@ -1542,7 +1587,7 @@ def _worker_wait(state, now):
         if handback.pending_handoff(state):
             return "waiting to start", state.get("launch_started_at")
         if state.get("slot_waiting"):
-            return _slot_wait(state)
+            return _slot_wait(state, now)[:2]
         if state.get("frozen_since"):
             return "frozen", state["frozen_since"]
         if "pid" not in state:
@@ -1594,7 +1639,7 @@ def _parked_wait(state, now):
             if record.finite_number(since) and since < _worker_birth(state, now):
                 return "waiting", None
             return "model retry", since
-        return _slot_wait(state)
+        return _slot_wait(state, now)[:2]
     if word == "stalled":
         stalls = state.get("stalls")
         last = stalls[-1] if isinstance(stalls, list) and stalls else None
@@ -1634,6 +1679,11 @@ def task_projection(state, now=None, run_dir=None):
         return Task(task_stage(state), "waiting" if wait else "moving", run, reason, since, now)
     if transitions.going(state, now=now):
         stage = task_stage(state)
+        if word == "queued" and state.get("slot_waiting") is not False:
+            reason, since, note = _slot_wait(state, now)
+            task = Task(stage, "waiting", run, reason, since, now)
+            task.slot_note = note
+            return task
         if transitions.exhausted_wait(state) == "window":
             return Task(stage, "spent", run, "usage exhausted", ended, now)
         return Task(stage, "waiting", run, *_parked_wait(state, now), now)

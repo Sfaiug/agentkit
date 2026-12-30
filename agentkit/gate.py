@@ -1361,7 +1361,13 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             wait_kind = state.get("slot_wait_kind") or (None if wait_kind == "paused" else wait_kind)
             run_record.save_state(run_dir, state)
         if not announced:
-            print(slot_note(state), flush=True)
+            try:
+                note = slot_note(state)
+            except (run_record.StopRequested, gitcall.Stopped):
+                raise
+            except Exception:
+                note = "waiting for a slot"
+            print(note, flush=True)
             redress(state)
             announced = True
             counted = counted or (time.time(), time.monotonic())
