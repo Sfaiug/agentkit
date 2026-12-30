@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gate, host  # noqa: E402
+from agentkit import config, gate, gc, host  # noqa: E402
 
 
 class SlotNoteAhead(unittest.TestCase):
@@ -48,8 +48,22 @@ class SlotNoteAhead(unittest.TestCase):
         self.assertEqual(gate.slot_note(state), gate.slot_line(0))
         paused = {**state, "slot_wait_kind": "paused", "slot_wait_reason": gate.slot_line(None)}
         self.assertEqual(gate.slot_note(paused), gate.slot_line(0))
-        # A thread limit also records a count wait.
-        for reason in ("waiting for thread slots · 0 left", "waiting for steady readings · 8 G free"):
+        # A thread limit also records a count wait, and needs a confirmed head poll.
+        reasons = ("waiting for thread slots · 0 left", "waiting for steady readings · 8 G free")
+        for reason in reasons:
+            self.assertEqual(gate.slot_note({**state, "slot_wait_reason": reason}), gate.slot_line(0))
+        thread_state = {"run_id": "fix-api", "run_depth": 0, "state": "queued", "slot_waiting": True}
+        readings = {"free_mb": 16384, "mem_total_mb": 16384, "cpus": 8, "load": 0,
+                    "task_room": (0, 2, [(10, [0])])}
+        with patch.object(gate, "_slot_census", return_value=([{"run_id": "busy"}], 0, ["fix-api"], {})), \
+                patch.object(gc, "disk_short", return_value=None), \
+                patch.object(gate, "resource_limits", return_value=(0, 0)), \
+                patch.object(config, "max_load_is_set", return_value=False), \
+                patch.object(gate.history, "recent_peak_rss_mb", return_value=None):
+            self.assertFalse(gate.claim_slot(thread_state, readings=readings))
+        self.assertEqual(gate.slot_note(thread_state), reasons[0])
+        gate._save_queue(3, ["fix-api"], poller="fix-api")
+        for reason in reasons:
             self.assertEqual(gate.slot_note({**state, "slot_wait_reason": reason}), reason)
         gate._save_queue(3, [])
         self.assertEqual(gate.slot_note(state), gate.slot_line(3))

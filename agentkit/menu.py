@@ -1573,7 +1573,8 @@ def _slot_wait(state, now):
                 return unknown
             if head_since > since:
                 since = None
-    elif can_pause and (at or mark is False) and (ahead is None or not reason):
+    elif can_pause and (((at or mark is False) and (ahead is None or not reason))
+                        or gate._undated_played(state, mark, paused_at)):
         return unknown
 
     # The oldest receipts kept only a sentence, even for an unlisted run.
