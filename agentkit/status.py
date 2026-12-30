@@ -275,12 +275,24 @@ def step_word(state):
     return f"{state['step']} {orch.span(time.time() - at)}"
 
 
+def _date(at, machine=False):
+    if machine:
+        # JSON has always filtered and sorted missing dates as zero and booleans as numbers.
+        at = at or 0
+        return at if isinstance(at, (int, float)) else None
+    return at if run_record.finite_number(at) else None
+
+
+def _run_date(state, machine=False):
+    return _date(state.get("finished_at") or state.get("started_at"), machine)
+
+
 def actionable(state):
     if state.get("recovery_acknowledged_at"):
         return False
-    finished = state.get("finished_at") or state.get("started_at")
-    recent_failure = (state.get("state") in run_record.FAILED and
-                      type(finished) in (int, float) and time.time() - gc.GC_AGE < finished <= time.time())
+    recent_failure = (state.get("state") in run_record.FAILED
+                      and (finished := _run_date(state)) is not None
+                      and time.time() - gc.GC_AGE < finished <= time.time())
     pending_delivery = (state.get("state") == "pass" and state.get("repo")
                         and not state.get("merged") and not state.get("no_merge")
                         and not state.get("on_target")
@@ -288,10 +300,10 @@ def actionable(state):
     return bool(transitions.unfinished(state) or recent_failure or pending_delivery)
 
 
-def status_key(pair):
+def status_key(pair, machine=False):
     state = pair[1]
     return (state.get("state") in run_record.ACTIVE, bool(actionable(state)),
-            state.get("interrupted_at") or state.get("finished_at") or state.get("started_at") or 0)
+            _date(state.get("interrupted_at"), machine) or _run_date(state, machine) or 0)
 
 
 def result_paths(directory, state):
@@ -991,14 +1003,14 @@ def cmd_status(argv):
         live = kind in ("waiting", "error") and transitions.going(state)
         if (not wanted and not show_history and kind not in (*run_record.ACTIVE, "stalled", "unreadable")
                 and not actionable(state) and not live
-                and time.time() - (state.get("finished_at") or state.get("started_at") or 0) > gc.GC_AGE
+                and (ended := _run_date(state, machine)) is not None and ended < time.time() - gc.GC_AGE
                 and (machine or kind == "stopped" or not behind.for_run(directory.name, state))):
             hidden += 1
             continue
         found.append((directory, state))
     if pending:
         found = [(d, s) for d, s in found if handback_waiting(s)]
-    found.sort(key=status_key, reverse=True)
+    found.sort(key=lambda pair: status_key(pair, machine), reverse=True)
     if machine:
         rows = []
         for directory, state in found:
@@ -1011,11 +1023,11 @@ def cmd_status(argv):
     if not wanted:
         now = time.time()
         job_cfg = transitions.report_config() if receipts else None
-        for directory, job in sorted(receipts, key=lambda pair: pair[1].get("started_at") or 0,
+        for directory, job in sorted(receipts, key=lambda pair: _date(pair[1].get("started_at")) or 0,
                                      reverse=True):
-            finished = job.get("finished_at")
+            finished = _date(job.get("finished_at"))
             # finished jobs older than the run history window are history, like old runs
-            if not show_history and isinstance(finished, (int, float)) and now - finished > gc.GC_AGE:
+            if not show_history and finished is not None and now - finished > gc.GC_AGE:
                 continue
             alive = jobs.reap_job(directory, job)
             shown = jobs.job_now(job, alive, job_cfg, index, reap=_reap)

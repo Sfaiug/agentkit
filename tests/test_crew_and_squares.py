@@ -929,6 +929,49 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                     self.assertEqual(status.cmd_status(args), 0)
                 self.assertEqual(live.call_count, 0, args)
 
+    def test_bad_finish_keeps_the_other_runs_in_status_and_history(self):
+        self.stack.enter_context(patch("time.time", return_value=float(NOW)))
+        self.stack.enter_context(patch.object(terminal, "content_width", return_value=100))
+        old = NOW - gc.GC_AGE - 3600
+        self.ended("owed", merged=True, started_at=old - 60, finished_at=old)
+        behind.owe(deliver.merge_lock_path("acme", "origin/main"), None, "owed")
+        self.ended("neighbor", merged=True, started_at=NOW - 1800, finished_at=NOW - 600.0)
+        self.ended("newest", merged=True, started_at=NOW - 3600, finished_at=NOW - 60)
+        broken = dict(huge=10**400, text="soon", array=["bad"], missing=None, boolean=True)
+        for name, finish in broken.items():
+            self.ended(name, merged=True, started_at=NOW - 1800.0, finished_at=finish)
+        job = config.JOBS / "acme"
+        job.mkdir(parents=True)
+        (job / "job.json").write_text(json.dumps({
+            "job_id": job.name, "finished_at": NOW - 60,
+            "tasks": [dict(name="fix", run_id="text", state="merged", finished_at=NOW - 60,
+                           verdict_line="fix: merged")]}))
+
+        for args in ([], ["--history"]):
+            with self.subTest(args=args), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status(args), 0)
+                lines = [terminal.plain(line) for line in out.getvalue().splitlines()]
+                self.assertIn("fix: merged", lines)
+                ages = {line.split()[0]: line.split()[-1] for line in lines if " Finished " in line}
+                self.assertEqual([name for name in ages if name not in broken], ["newest", "neighbor", "owed"])
+                self.assertEqual(ages["neighbor"], "20m")
+                for name in broken:
+                    self.assertEqual(ages[name], "<1m")
+
+    def test_status_json_keeps_its_window_and_recorded_dates(self):
+        self.stack.enter_context(patch("time.time", return_value=float(NOW)))
+        self.ended("absent", merged=True, finished_at=None)
+        self.ended("boolean", merged=True, started_at=NOW - 60, finished_at=True)
+        self.ended("neighbor", merged=True, started_at=NOW - 60, finished_at=NOW - 10.0)
+        for args in (["--json"], ["--history", "--json"]):
+            with self.subTest(args=args), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status(args), 0)
+                dates = [(row["run_id"], row["finished_at"]) for row in json.loads(out.getvalue())]
+                expected = [("neighbor", NOW - 10.0)]
+                if "--history" in args:
+                    expected.extend([("boolean", True), ("absent", None)])
+                self.assertEqual(dates, expected)
+
     def test_status_shows_outstanding_post_merge_suite_even_after_live_or_without_health(self):
         self.stack.enter_context(patch.object(watch, "start_live_probe"))
         self.stack.enter_context(patch.object(terminal, "content_width", return_value=120))

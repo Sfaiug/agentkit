@@ -4421,15 +4421,16 @@ def run_state_word(state, now=None):
 
 def run_age_secs(state):
     """The seconds the age column and the follow header read for a run."""
-    now = time.time()
-    started = state.get("started_at") or 0
+    started = state.get("started_at")
+    ended = state.get("finished_at")
     if transitions.needs_recovery(state):
-        return max(0.0, now - (state.get("interrupted_at") or started or now))
-    if state.get("state") in record.ACTIVE or transitions.landing_line(state):
-        return max(0.0, now - (started or now))
-    if not started:
+        started = state.get("interrupted_at") or started
+        ended = time.time()
+    elif state.get("state") in record.ACTIVE or transitions.landing_line(state):
+        ended = time.time()
+    if not started or not record.finite_number(started) or not record.finite_number(ended):
         return 0.0
-    return max(0.0, (state.get("finished_at") or 0) - started)
+    return max(0.0, ended - started)
 
 
 def table(rows):

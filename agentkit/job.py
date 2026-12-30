@@ -851,8 +851,9 @@ def job_now(job, alive, cfg=None, index=None, *, reap=None):
                     job_classify(run_state, transitions.report_config(cfg)) if ended else
                     {"waiting": "waiting to merge"}.get(run_state["state"], run_state["state"]))
             # a run that finished after the job wrote its line has new rounds to tell
+            finished, saved = run_state.get("finished_at"), task.get("finished_at") or 0
             if word != task.get("state") or (
-                    (run_state.get("finished_at") or 0) > (task.get("finished_at") or 0)):
+                    record.finite_number(finished) and record.finite_number(saved) and finished > saved):
                 task = {**task, "state": word, "verdict_line": (
                     job_verdict_line({**task, "state": word}, run_state) if ended
                     else f"{task['name']}: {word}")}
