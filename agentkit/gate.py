@@ -4313,9 +4313,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                                  **prepare}
                         code, killed = None, False
                         if publish:
-                            # A lost piece gets first-go limits again, but has already run.
-                            here["on_child"] = publish.bind(
-                                piece, there and there.alias, retry=shard in asked_at)
+                            share = split_id, shard
+                            here["on_child"] = publish.bind(piece, there and there.alias, share=share)
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)
@@ -4329,7 +4328,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 raise
                         finally:
                             if publish:
-                                publish.finished(piece)
+                                # A lost piece ran, even with first-go limits again. A refusal didn't.
+                                refused = code in (None, SUITE_BUSY) or there and code == helper.FULL
+                                publish.finished(piece, share if killed or not refused else None)
                             if reported and flaky is not None and not speculative:
                                 flaky.extend(reported)
                             # Only FULL guarantees no box could replace a previous receipt.

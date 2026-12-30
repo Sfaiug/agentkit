@@ -42,10 +42,11 @@ class _Children:
 
     def __init__(self):
         self.updates = SimpleQueue()
+        self.executed = set()
 
     @_optional()
-    def bind(self, piece=None, place=None, *, retry=False):
-        return partial(self, piece=piece, place=place, retry=retry)
+    def bind(self, piece=None, place=None, *, retry=False, share=None):
+        return partial(self, piece=piece, place=place, retry=retry or share in self.executed)
 
     @_optional()
     def __call__(self, pid, piece=None, place=None, retry=False):
@@ -59,8 +60,10 @@ class _Children:
         self.updates.put((piece, (child, retry)))
 
     @_optional()
-    def finished(self, piece):
+    def finished(self, piece, executed=None):
         self.updates.put((piece, None))
+        if executed is not None:
+            self.executed.add(executed)
 
     def write(self, reports):
         live = {}

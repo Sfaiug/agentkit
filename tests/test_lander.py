@@ -958,6 +958,12 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assert_cleaned()
 
     def test_a_helper_piece_replayed_here_shows_each_machine_to_the_same_members(self):
+        self.helper_replays(1, helper.LOST, "retrying tests")
+
+    def test_a_busy_or_full_helper_leaves_the_first_execution_to_this_host(self):
+        self.helper_replays(gate.SUITE_BUSY, helper.FULL, "running tests")
+
+    def helper_replays(self, first, second, local_reason):
         suite = ': "$AK_SHARD"'
         members = [self.member("first", once=suite), self.member("later", 2, once=suite, more="yes")]
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
@@ -974,7 +980,7 @@ class Lander(LanderFixture, unittest.TestCase):
 
             def observe():
                 active = self.moving(tasks, 2)
-                reason = "running tests" if remote else "retrying tests"
+                reason = "running tests" if remote else local_reason
                 self.assertEqual([(t.reason, t.since) for t in active],
                                  [(f"{reason} on {place}", started)] * 2)
                 places.append(place)
@@ -983,8 +989,7 @@ class Lander(LanderFixture, unittest.TestCase):
             self.assertEqual(tasks(), [(2, "waiting")] * 2)
             launch(["cat"], limit, stdin=subprocess.PIPE, on_child=on_child, on_spawn=observe)
             self.assertEqual(tasks(), [(2, "waiting")] * 2)
-            # One failed normally, the other was lost and requeued as a first go.
-            code = 1 if env["AK_SHARD"] == "1/2" else helper.LOST
+            code = first if env["AK_SHARD"] == "1/2" else second
             return code if remote else 0, "", False
 
         with (patch.object(activity, "time") as display,
