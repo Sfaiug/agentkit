@@ -139,6 +139,17 @@ class NoWorkTwice(Sandbox):
             live.passing.acquire()
             live._look(found, [], {"acme-api": ("a1",), "acme-docs": ("d2",)})
             self.assertEqual(seen, ["acme-api", "acme-docs"])
+            # A focused pass skips unrelated seats and keeps unchanged gone seats cached.
+            seen.clear()
+            now[0] += 5.0
+            live.passing.acquire()
+            live._look(found, [], {"acme-api": ("a1",), "acme-docs": ("d2",)},
+                       only=frozenset({"acme-api"}))
+            self.assertEqual(seen, ["acme-api"])
+            seen.clear()
+            live.passing.acquire()
+            live._look(found, [], {"acme-api": ("a1",), "acme-docs": ("d2",)})
+            self.assertEqual(seen, ["acme-api"])
 
     def test_landing_ordinal_and_other_going_scan_once_per_pass(self):
         wait = {"state": "waiting", "merged": False,
