@@ -1545,8 +1545,12 @@ def _slot_wait(state, now):
     unknown = slot, None, position
     if saved_pause:
         return paused if mark is None and ahead is None else unknown
-    if view.resumed or at is None or (ahead == 0 and not gate._head_confirmed(state, unconfirmed)):
+    if at is None or (ahead != 0 and view.resumed):
         return unknown
+    if ahead == 0:
+        confirmed, since = gate._display_head(state, view, at, head_since, unconfirmed, now)
+        if not confirmed:
+            return unknown
     if ahead:
         if kind == "count" and re.fullmatch(r"waiting for a slot · [1-9][0-9]* ahead", reason):
             return slot, since if valid or (valid_start and view.saved) else None, position
@@ -1559,7 +1563,7 @@ def _slot_wait(state, now):
         if "slot_wait_turn" not in state:
             if not valid or not 0 < head_since <= last:
                 return unknown
-            if head_since > since:
+            if since is not None and head_since > since:
                 since = None
     elif (transitions.launched_name(state) and not view.exempt
           and (at or mark is False) and (ahead is None or not reason)):

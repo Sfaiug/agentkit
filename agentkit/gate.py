@@ -728,8 +728,8 @@ def _slot_seat(state, name):
         return None, None, None, None
 
 
-_SlotDisplay = namedtuple("_SlotDisplay", "ahead exempt paused edge resumed saved",
-                          defaults=(False, None, None, False, False))
+_SlotDisplay = namedtuple("_SlotDisplay", "ahead exempt paused edge resumed saved previous",
+                          defaults=(False, None, None, False, False, None))
 
 
 def _slot_display(state, started, queue, turns):
@@ -759,13 +759,45 @@ def _slot_display(state, started, queue, turns):
 
     mark, edge, played, observed = _slot_seat(state, name)
     resumed = False
+    previous = None
     if mark is False:
         if dated:
-            through, last_edge, priority_at = _play_evidence(saved, observed)
-            resumed = _new_play(played, through, edge, last_edge, since, priority_at)
+            if ahead == 0 and not saved and edge:
+                previous = _play_receipt(state, queued, _play_owner(state))
+                if not _valid_refusal_interval(previous.get("since"), previous.get("at"), previous.get("at")):
+                    previous = {}
+            evidence = previous or saved
+            through, last_edge, priority_at = _play_evidence(evidence, observed)
+            resumed = _new_play(played, through, edge, last_edge, evidence.get("since", since), priority_at)
         elif not any(key in state for key in SLOT_WAIT_CLOCK):
             resumed = run_record.finite_number(edge) and edge > queued
-    return _SlotDisplay(ahead, priority, False if priority else mark, edge, resumed, bool(saved))
+    return _SlotDisplay(ahead, priority, False if priority else mark, edge, resumed, bool(saved), previous)
+
+
+def _display_head(state, view, at, head_since, marker, now):
+    """Whether the head's refusal still applies, and the start it can prove."""
+    since, last = state.get("slot_wait_since"), state.get("slot_wait_at")
+    confirmed = _head_confirmed(state, marker)
+    if view.previous is None:
+        return confirmed and not view.resumed, since
+
+    # An older worker can advance the sample while leaving the preceding
+    # worker's Play and turn in place. A peer can advance the snapshot but
+    # the wall clock catching up alone cannot confirm a later sample.
+    previous = view.previous
+    if not (run_record.finite_number(at) and 0 < head_since <= last <= at and last <= now
+            and transitions.first_queued(state) <= since):
+        return False, None
+    if previous:
+        if previous["at"] >= last or (since != previous["since"] and since <= previous["at"]):
+            return False, None
+        if not confirmed:
+            confirmed = _head_confirmed(dict(state, slot_wait_since=previous["since"]), marker)
+    if view.resumed and not previous.get("at", 0) < view.edge < last:
+        return False, None
+    if head_since > since or (view.resumed and since <= view.edge):
+        since = None
+    return confirmed, since
 
 
 def slot_note(state):
@@ -779,7 +811,7 @@ def slot_note(state):
     try:
         with update._raise_on_git_timeout():
             try:
-                (at, _, queue, _, _, turns, _), _, unconfirmed = _queue_snapshot(strict=True)
+                (at, _, queue, _, _, turns, _), head_since, unconfirmed = _queue_snapshot(strict=True)
             except (run_record.StopRequested, gitcall.Stopped):
                 raise
             except Exception:
@@ -790,7 +822,7 @@ def slot_note(state):
                 return slot_line(None)
             if ahead is not None:
                 if (ahead or not reason or saved_pause or reason.startswith(_SLOT_POSITION)
-                        or not _head_confirmed(state, unconfirmed) or view.resumed):
+                        or not _display_head(state, view, at, head_since, unconfirmed, time.time())[0]):
                     return slot_line(ahead)
                 return reason
             if saved_pause:
@@ -1162,10 +1194,16 @@ def _play_owner(state):
 def _previous_play(state, queued, owner):
     # A previous launch or an older worker may have left these fields in place
     # while dating a different refusal. A peer's queue poll can't confirm them.
+    play = _play_receipt(state, queued, owner)
+    if play.get("since") == state.get("slot_wait_since") and play.get("at") == state.get("slot_wait_at"):
+        return play
+    return {}
+
+
+def _play_receipt(state, queued, owner):
     play = state.get("slot_wait_play")
     if (isinstance(play, dict) and type(play.get("priority")) is bool
-            and play.get("since") == state.get("slot_wait_since")
-            and play.get("at") == state.get("slot_wait_at") and play.get("queued") == queued
+            and play.get("queued") == queued
             and play.get("head") == state.get("slot_wait_head") and play.get("owner") == owner):
         return play
     return {}
