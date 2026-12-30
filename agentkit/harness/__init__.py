@@ -1512,10 +1512,22 @@ class Harness:
         hook = self._hook("turn_usage")
         return hook(Path(out)) if hook else None
 
+    def replay_turn_usage(self, out, recorded):
+        """`turn_usage`, given `recorded(turns)` for earlier turns already kept in this run."""
+        hook = self._hook("replay_turn_usage")
+        return hook(Path(out), recorded) if hook else self.turn_usage(out)
+
     def later_turns(self, out):
         """Later turns that could have counted this one's usage, nearest first."""
         hook = self._hook("later_turns")
         return hook(Path(out)) if hook else ()
+
+    def later_turn_counts(self, out, recorded):
+        """(turn, spent) for later turns, accounting for `recorded(turns)` where needed."""
+        hook = self._hook("later_turn_counts")
+        if hook:
+            return hook(Path(out), recorded)
+        return ((later, self.tokens(later)) for later in self.later_turns(out))
 
     def turn_meters(self, out):
         """The meters the turn in `out` reported about its own account, or [].

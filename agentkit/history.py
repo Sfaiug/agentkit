@@ -1516,13 +1516,42 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
 
 def _in_a_later_one(connection, plugin, run_id, out, counted):
     """A later turn kept before rollout counts were available may include this one's share."""
-    for later in plugin.later_turns(out):
-        if (turn := str(later.resolve())) not in counted:
+    uncounted = 0
+    for later, spent in plugin.later_turn_counts(
+            out, lambda turns: _recorded_usage(connection, run_id, turns)):
+        turn = str(later.resolve())
+        if turn not in counted:
+            if spent is not None:
+                uncounted += spent
             continue
         kept, = connection.execute(_RUN_TOKENS + " AND turn=?", (run_id, turn)).fetchone()
         # A counted turn predating per-model rows also predates rollout recovery.
-        return kept is None or kept > plugin.tokens(later)
+        if kept is None:
+            return True
+        if spent is None:
+            continue
+        excess = kept - spent
+        # Only excess beyond intervening uncounted turns could have absorbed this turn.
+        if excess > uncounted:
+            return True
+        if excess > 0:
+            uncounted -= excess
     return False
+
+
+def _recorded_usage(connection, run_id, turns):
+    """Per-type tokens already kept in this run for any of `turns`."""
+    wanted = {str(Path(one).resolve()) for one in turns}
+    if not wanted:
+        return (0, 0, 0, 0)
+    total = [0, 0, 0, 0]
+    for turn, *numbers in connection.execute(
+            "SELECT turn, input, cache_write, cache_read, output "
+            f"FROM {_RUN_USAGE} WHERE run_id=?", (run_id,)):
+        if turn in wanted:
+            for kind, number in enumerate(numbers):
+                total[kind] += number or 0
+    return tuple(total)
 
 
 def _turn_usage(connection, plugin, run_id, out):
@@ -1534,7 +1563,8 @@ def _turn_usage(connection, plugin, run_id, out):
     coming home later changes.  Turns are counted in whatever order their collectors find them,
     so the session's later totals kept already, which may have taken its share, are counted again.
     """
-    reported = plugin.turn_usage(out)
+    reported = plugin.replay_turn_usage(
+        out, lambda turns: _recorded_usage(connection, run_id, turns))
     if reported is None:
         return []
     session, own, counts = reported

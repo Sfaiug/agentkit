@@ -571,6 +571,173 @@ class RefusedTurn(Sandbox):
             (first / "events.jsonl", 1100, 1100), (last / "events.jsonl", 2860, 1760),
             (future / "events.jsonl", 3700, 840)])
 
+    def _usage_rows(self, run_id):
+        rows = []
+        history._write(lambda db: rows.extend(db.execute(
+            "SELECT turn, model, input, cache_write, cache_read, output "
+            "FROM turn_usage WHERE run_id=?", (run_id,))))
+        return rows
+
+    def test_recorded_retries_keep_their_share_when_rollout_disappears(self):
+        cases = (
+            ("first-only", (0,), 1100, (1100, 0, 500, 160), {"astra": 2860}),
+            ("first-retry", (0, 1), 1980, (600, 0, 200, 80), {"astra": 1980, "sol": 880}),
+            ("second-retry", (0, 2), 1320, (1000, 0, 400, 140), {"astra": 2640, "sol": 220}),
+            ("both-retries", (0, 1, 2), 2200, (500, 0, 100, 60), {"astra": 1760, "sol": 1100}),
+        )
+        for archive in (False, True):
+            for label, prior, before, last_counts, by_model in cases:
+                with self.subTest(archive=archive, case=label):
+                    run_id = f"run-{int(archive)}-{label}"
+                    first, retries, last, rollout = self.thread(run_id)
+                    outs = [first, *retries, last]
+                    self._stamp_reports(outs)
+
+                    def remember(paths):
+                        codex._rolled.cache_clear()
+                        history.add_turn_tokens(run_id, "executor", paths, harness="codex")
+                        return history.get(run_id)["executor_tokens"]
+
+                    history.start_run(run_id)
+                    self.assertEqual(remember([outs[i] for i in prior]), before)
+                    if archive:
+                        for out in outs:
+                            stream = out / "events.jsonl"
+                            self.assertTrue(retention.compress(stream, retention.fingerprint(stream)))
+                    away = rollout.rename(rollout.with_suffix(".away"))
+                    try:
+                        codex._rolled.cache_clear()
+                        # Standalone file readers never consult live history.
+                        self.assertEqual(codex.tokens(last), 1760)
+                        self.assertEqual(codex.turn_usage(last)[2], {"astra": (1100, 0, 500, 160)})
+                        self.assertEqual(remember(outs), 2860)
+                        self.assertEqual(remember(outs), 2860)
+                        rows = self._usage_rows(run_id)
+                        self.assertEqual({r[0]: r[2:] for r in rows}[str(last.resolve())], last_counts)
+                        totals = {}
+                        for _, model, *counts in rows:
+                            totals[model] = totals.get(model, 0) + sum(counts)
+                        self.assertEqual(totals, by_model)
+                        self.assertEqual(tuple(map(sum, zip(*(r[2:] for r in rows)))),
+                                         (1700, 0, 900, 260))
+                    finally:
+                        away.rename(rollout)
+                    self.assertEqual(remember(outs), 2860)
+                    self.assertEqual(self._usage_rows(run_id), rows)
+
+    def test_missing_rollout_replay_isolates_threads_runs_and_later_baselines(self):
+        first, retries, last, rollout = self.thread("acme")
+        after = self.turn("acme/round-3/executor", T + 1800, (3000, 1000, 300))
+        outs = [first, *retries, last, after]
+        self._stamp_reports(outs[:4])
+        rep = after / box.PROCESSES
+        rep.write_text("{}")
+        os.utime(rep, (T + 1801,) * 2)
+        # Independent thread in the same run, with its own baseline, retry, completion and rollout.
+        other_first = self.turn("acme/round-1/reviewer", T + 10, (1000, 400, 100), thread="other")
+        other_retry = self.turn("acme/round-1/reviewer-retry1", T + 110, thread="other")
+        other_last = self.turn("acme/round-2/reviewer", T + 1610, (2600, 900, 260), thread="other")
+        other_outs = [other_first, other_retry, other_last]
+        for i, out in enumerate(other_outs):
+            r = out / box.PROCESSES
+            r.write_text("{}")
+            at = (out / "events.jsonl").stat().st_mtime + 1
+            os.utime(r, (at, at))
+            (out / "model").write_text("sol" if i == 1 else "astra")
+        other_rollout = rollout.with_name(rollout.name.replace("-t.", "-other."))
+        other_rollout.write_text(rollout.read_text())
+        history.start_run("acme")
+        history.start_run("other-run")
+        history.start_run("both-missing")
+        codex._rolled.cache_clear()
+        history.add_turn_tokens("acme", "executor", outs[:3], harness="codex")
+        history.add_turn_tokens("acme", "reviewer", other_outs[:2], harness="codex")
+        history.add_turn_tokens("other-run", "executor", [first], harness="codex")
+        history.add_turn_tokens("both-missing", "executor", outs[:3], harness="codex")
+        history.add_turn_tokens("both-missing", "reviewer", [other_first], harness="codex")
+        self.assertEqual(history.get("acme")["executor_tokens"], 2200)
+        self.assertEqual(history.get("acme")["reviewer_tokens"], 1980)
+        # Remove only thread "t"'s rollout: "other" still uses its rollout without double subtraction.
+        away = rollout.rename(rollout.with_suffix(".away"))
+        try:
+            codex._rolled.cache_clear()
+            history.add_turn_tokens("acme", "executor", outs, harness="codex")
+            history.add_turn_tokens("acme", "reviewer", other_outs, harness="codex")
+            history.add_turn_tokens("other-run", "executor", outs[:4], harness="codex")
+            # With both rollouts missing, thread "t"'s recorded retries still never reduce "other".
+            other_away = other_rollout.rename(other_rollout.with_suffix(".away"))
+            try:
+                codex._rolled.cache_clear()
+                history.add_turn_tokens("both-missing", "reviewer", other_outs, harness="codex")
+            finally:
+                other_away.rename(other_rollout)
+        finally:
+            away.rename(rollout)
+        # Retries before `last` reduce `last` once and never reduce `after` (which sees `last`).
+        self.assertEqual(history.get("acme")["executor_tokens"], 3300)
+        # Independent thread keeps its exact total (not reduced by thread "t"'s retries, nor twice).
+        self.assertEqual(history.get("acme")["reviewer_tokens"], 2860)
+        self.assertEqual(history.get("both-missing")["reviewer_tokens"], 2860)
+        # Independent run reusing the same paths is never reduced by "acme"'s recorded retries.
+        self.assertEqual(history.get("other-run")["executor_tokens"], 2860)
+        by_turn = {r[0]: (r[1], r[2:]) for r in self._usage_rows("acme")}
+        self.assertEqual(by_turn[str(last.resolve())], ("astra", (500, 0, 100, 60)))
+        self.assertEqual(by_turn[str(after.resolve())], ("astra", (300, 0, 100, 40)))
+        self.assertEqual(by_turn[str(other_last.resolve())], ("astra", (600, 0, 200, 80)))
+        other_rows = self._usage_rows("other-run")
+        self.assertEqual({r[1] for r in other_rows}, {"astra"})
+        self.assertEqual({r[0]: r[2:] for r in other_rows}[str(last.resolve())], (1100, 0, 500, 160))
+
+    def test_rollout_loss_and_restoration_stay_fresh_without_cache_clear(self):
+        def with_retry3(roll):
+            lines = roll.read_text().splitlines()
+            entry = json.loads(lines[-2])
+            entry["timestamp"] = datetime.fromtimestamp(T + 1390, timezone.utc).isoformat()
+            entry["payload"]["info"]["total_token_usage"]["input_tokens"] += 300
+            lines.insert(-1, json.dumps(entry))
+            return "\n".join(lines) + "\n"
+
+        def add(run_id, paths):
+            history.add_turn_tokens(run_id, "executor", paths, harness="codex")
+            return history.get(run_id)["executor_tokens"]
+
+        # 1. Rollout disappearance invalidates cached hits, and restoration invalidates misses.
+        first, (a, b), last, roll = self.thread("fresh-loss")
+        c = self.turn("fresh-loss/round-1/executor-retry3", T + 1400)
+        self._stamp_reports([first, a, b, last])
+        self._stamp_reports([c])
+        roll.write_text(with_retry3(roll))
+        outs = [first, a, b, c, last]
+        for run_id in ("fresh-loss", "restart-restore", "other-run"):
+            history.start_run(run_id)
+        self.assertEqual(add("fresh-loss", [first, b]), 1320)
+        self.assertEqual(add("fresh-loss", [a]), 2200)
+        self.assertEqual(add("restart-restore", [first, a]), 1980)
+        off = roll.rename(roll.with_suffix(".off"))
+        try:
+            self.assertEqual(add("fresh-loss", [last]), 2860)
+            self.assertEqual(add("restart-restore", [b]), 1980)
+            codex._rolled.cache_clear()
+            self.assertEqual(add("restart-restore", [b]), 1980)
+        finally:
+            off.rename(roll)
+        self.assertEqual(add("restart-restore", outs), 2860)
+        self.assertEqual(add("other-run", [first, a]), 1980)
+        # 2. Completion excess covering retry 3 never skips unabsorbed retry 1 on replay.
+        first, (a, b), last, roll = self.thread("unabsorbed")
+        self._stamp_reports([first, a, b, last])
+        c = self.turn("unabsorbed/round-1/executor-retry3", T + 1400)
+        self._stamp_reports([c])
+        roll.write_text(with_retry3(roll))
+        history.start_run("unabsorbed")
+        self.assertEqual(add("unabsorbed", [first, b]), 1320)
+        # Hide retry 3 temporarily while b is visible so last absorbs only retry 3's 300.
+        hidden = c.rename(self.root / "hidden-c")
+        self.assertEqual(add("unabsorbed", [last]), 1980)
+        hidden.rename(c)
+        self.assertEqual(add("unabsorbed", [first, a, b, c, last]), 2860)
+        self.assertEqual(add("unabsorbed", [a, c]), 2860)
+
 
 if __name__ == "__main__":
     unittest.main()
