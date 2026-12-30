@@ -2528,6 +2528,7 @@ class SelectionEvidence(Selection):
             return real_run(args, *a, **kw)
         for guard in (patch.object(verification_selection, "timed_second", side_effect=record.StopRequested("stop")),
                       patch.object(verification_history, "recorded", side_effect=gitcall.Stopped("stop")),
+                      patch.object(local_objects, "reader", side_effect=subprocess.TimeoutExpired("git", 1)),
                       patch.object(subprocess, "run", slow_diff)):
             path.unlink(missing_ok=True)
             with guard:
