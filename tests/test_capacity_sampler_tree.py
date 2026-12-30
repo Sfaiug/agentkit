@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, history, host
+from agentkit import config, history, host, retention, run_storage
 from test_proc_stat import stat_line
 
 
@@ -345,6 +345,200 @@ class SamplerDiskWrites(unittest.TestCase):
             self.assertEqual((done.returncode, done.stderr), (0, ""))
             if check_file:
                 self.assertIn(expected, log_file.read_text())
+
+
+class RunStorageTreeBytes(unittest.TestCase):
+    def _fds(self):
+        return len(os.listdir("/proc/self/fd"))
+
+    def _measure(self, tree, *, mount=..., cancelled=lambda: False):
+        fd = os.open(tree, retention.read_flags(directory=True))
+        try:
+            before = self._fds()
+            result = run_storage.tree_bytes(
+                fd, retention.mount_id(fd) if mount is ... else mount, cancelled)
+            self.assertEqual(self._fds(), before)
+            os.fstat(fd)  # Borrowed root descriptor stays open on every exit.
+            return result
+        finally:
+            os.close(fd)
+
+    def test_counts_single_link_regular_files_and_skips_others_without_atime_change(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tree, nested = root / "acme", root / "acme" / "a" / "b"
+        nested.mkdir(parents=True)
+        outside, own1, own2, mode0 = root / "out", tree / "own1", nested / "own2", nested / "mode0"
+        for p, n in ((outside, 8192), (own1, 12288), (own2, 4096), (mode0, 4096)):
+            p.write_bytes(b"x" * n)
+        os.chmod(mode0, 0)
+        self.addCleanup(os.chmod, mode0, 0o600)
+        sparse = tree / "sparse"
+        with sparse.open("wb") as fh:
+            fh.truncate(1 << 28)
+        (tree / "empty").touch()
+        (tree / "link_out").hardlink_to(outside)
+        shared = tree / "shared_a"
+        shared.write_bytes(b"s" * 8192)
+        (nested / "shared_b").hardlink_to(shared)
+        for name, dst in (("sym_file", outside), ("sym_loop", tree), ("sym_dangling", root / "gone")):
+            (tree / name).symlink_to(dst)
+        os.mkfifo(tree / "pipe")
+        old = (1_000_000_000, 1_000_000_000)
+        checked = (tree, tree / "a", nested, own1, own2, mode0)
+        for p in checked:
+            os.utime(p, old)
+        expected = sum(p.lstat().st_blocks * 512 for p in (own1, own2, mode0, sparse))
+        seen_flags, real_open = [], os.open
+        with patch.object(os, "open", side_effect=lambda p, f, *a, **kw: (
+                seen_flags.append((p, f)), real_open(p, f, *a, **kw))[1]), \
+                patch.object(os, "listdir", side_effect=AssertionError("must stream")):
+            fd = real_open(tree, retention.read_flags(directory=True))
+            try:
+                got = run_storage.tree_bytes(fd, retention.mount_id(fd), lambda: False)
+            finally:
+                os.close(fd)
+        self.assertEqual(got, expected)
+        dir_flags, path_flags = retention.read_flags(directory=True), os.O_PATH | os.O_NOFOLLOW
+        self.assertTrue(seen_flags)
+        self.assertTrue(all(f == (dir_flags if n == "." else path_flags) for n, f in seen_flags))
+        self.assertTrue(all(p.lstat().st_atime == old[0] for p in checked))
+        (root / "empty_dir").mkdir()
+        self.assertEqual(self._measure(root / "empty_dir"), 0)
+
+    def test_rejects_wrong_or_missing_mount_and_invalid_root_descriptors(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tree, child = root / "tree", root / "tree" / "sub"
+        child.mkdir(parents=True)
+        reg, sym, fifo = tree / "file", tree / "sym", tree / "pipe"
+        reg.write_bytes(b"a" * 8192)
+        sym.symlink_to(reg)
+        os.mkfifo(fifo)
+        expected = reg.lstat().st_blocks * 512
+        fd = os.open(tree, retention.read_flags(directory=True))
+        try:
+            actual = retention.mount_id(fd)
+            for bad in (actual + 1, None, True, False):
+                with patch.object(os, "scandir", side_effect=AssertionError("must not scan")):
+                    self.assertIsNone(run_storage.tree_bytes(fd, bad, lambda: False))
+            with patch.object(retention, "read_flags", side_effect=OSError("no O_NOATIME")):
+                self.assertIsNone(run_storage.tree_bytes(fd, actual, lambda: False))
+        finally:
+            os.close(fd)
+        for kw in ({"return_value": None}, {"side_effect": OSError("unknown mount")},
+                   {"side_effect": FileNotFoundError("no proc")}):
+            with patch.object(retention, "mount_id", **kw):
+                self.assertIsNone(self._measure(tree, mount=1))
+        real_mount = retention.mount_id
+        for target in (reg, child, sym, fifo):
+            st = target.lstat()
+            with patch.object(retention, "mount_id", side_effect=lambda f, s=st: (
+                    real_mount(f) + int(os.path.samestat(os.fstat(f), s)))):
+                self.assertIsNone(self._measure(tree))
+        child_stat, seen = child.lstat(), [0]
+
+        def flip_reopen(f):
+            val = real_mount(f)
+            if os.path.samestat(os.fstat(f), child_stat):
+                seen[0] += 1
+                return val + (seen[0] == 2)
+            return val
+
+        with patch.object(retention, "mount_id", side_effect=flip_reopen):
+            self.assertIsNone(self._measure(tree))
+        self.assertEqual(self._measure(tree), expected)
+        for path, flags in ((reg, os.O_RDONLY | os.O_NOFOLLOW),
+                            (tree, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)):
+            bad_fd = os.open(path, flags)
+            try:
+                self.assertIsNone(run_storage.tree_bytes(bad_fd, retention.mount_id(bad_fd),
+                                                         lambda: False))
+                os.fstat(bad_fd)
+            finally:
+                os.close(bad_fd)
+        for bad_fd in (-1, True):
+            self.assertIsNone(run_storage.tree_bytes(bad_fd, 1, lambda: False))
+
+    def test_cancellation_streams_flat_directory_and_bounds_descriptors(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        flat = root / "flat"
+        flat.mkdir()
+        for i in range(40):
+            (flat / f"f{i}").write_bytes(b"a" * 4096)
+        for i in range(15):
+            (flat / f"d{i}").mkdir()
+            (flat / f"d{i}" / "leaf").write_bytes(b"b" * 4096)
+        with patch.object(os, "scandir", side_effect=AssertionError("must not scan")):
+            self.assertIsNone(self._measure(flat, cancelled=lambda: True))
+        polls, opened, real_open = [0], [0], os.open
+        with patch.object(os, "open", side_effect=lambda *a, **kw: (
+                opened.__setitem__(0, opened[0] + 1), real_open(*a, **kw))[1]):
+            fd = real_open(flat, retention.read_flags(directory=True))
+            try:
+                before = self._fds()
+                self.assertIsNone(run_storage.tree_bytes(
+                    fd, retention.mount_id(fd),
+                    lambda: (polls.__setitem__(0, polls[0] + 1) or polls[0] > 4)))
+                self.assertEqual(self._fds(), before)
+            finally:
+                os.close(fd)
+        self.assertLess(opened[0], 10)
+        cur = deep = root / "deep"
+        for i in range(6):
+            cur = cur / f"lvl{i}"
+            cur.mkdir(parents=True)
+        (cur / "data").write_bytes(b"c" * 4096)
+        deep_polls = [0]
+        self.assertIsNone(self._measure(deep, cancelled=lambda: (
+            deep_polls.__setitem__(0, deep_polls[0] + 1) or deep_polls[0] > 5)))
+        before_fds, peak_delta = self._fds(), [0]
+
+        def track_open(*a, **kw):
+            f = real_open(*a, **kw)
+            peak_delta[0] = max(peak_delta[0], self._fds() - before_fds)
+            return f
+
+        with patch.object(os, "open", side_effect=track_open):
+            self.assertGreater(self._measure(flat), 0)
+        self.assertLessEqual(peak_delta[0], 8)
+
+    def test_vanishing_entries_unreadable_directory_failure_and_retry(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tree, sub = root / "tree", root / "tree" / "sub"
+        sub.mkdir(parents=True)
+        keep, vanish, vanish_dir = sub / "keep", tree / "vanish", tree / "vanish_dir"
+        keep.write_bytes(b"k" * 8192)
+        vanish.write_bytes(b"v" * 4096)
+        vanish_dir.mkdir()
+        expected, real_open, vdir_stat, hit = keep.lstat().st_blocks * 512, os.open, vanish_dir.lstat(), set()
+
+        def drop_mid_walk(path, flags, *a, **kw):
+            if path == "vanish" and "file" not in hit:
+                hit.add("file")
+                vanish.unlink()
+            elif path == "." and kw.get("dir_fd") is not None and os.path.samestat(
+                    os.fstat(kw["dir_fd"]), vdir_stat):
+                hit.add("dir")
+                raise FileNotFoundError("vanished dir")
+            return real_open(path, flags, *a, **kw)
+
+        with patch.object(os, "open", side_effect=drop_mid_walk):
+            self.assertEqual(self._measure(tree), expected)
+        self.assertEqual(hit, {"file", "dir"})
+        os.chmod(sub, 0)
+        self.addCleanup(lambda: sub.exists() and os.chmod(sub, 0o700))
+        self.assertIsNone(self._measure(tree))
+        os.chmod(sub, 0o700)
+        self.assertEqual(self._measure(tree), expected)
+        with patch.object(os, "open", side_effect=lambda p, f, *a, **kw: (
+                (_ for _ in ()).throw(OSError(5, "EIO")) if p == "keep" else real_open(p, f, *a, **kw))):
+            self.assertIsNone(self._measure(tree))
+        self.assertEqual(self._measure(tree), expected)
+        real_fstat, keep_stat = os.fstat, keep.lstat()
+        bad_stat = type("BadStat", (), {"__getattr__": lambda self, n: getattr(keep_stat, n),
+                                        "st_blocks": -1})()
+        with patch.object(os, "fstat", side_effect=lambda f: (
+                bad_stat if os.path.samestat(st := real_fstat(f), keep_stat) else st)):
+            self.assertIsNone(self._measure(tree))
 
 
 if __name__ == "__main__":
