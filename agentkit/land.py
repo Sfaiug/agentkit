@@ -52,6 +52,10 @@ IDLE_SPAN = 60      # the seconds a mean of the host's idle processors spans at 
                     # them (16 Nov 2026, #3746)
 
 
+# Worktree and config-file selectors that belong to a caller or sibling checkout, never a landing pass.
+_LANDING_GIT_ENV = (*gitcall.WORKTREE_ENV, "GIT_CONFIG")
+
+
 def _trees(turn, kind="trees"):
     path = turn.with_suffix(".green")
     try:
@@ -440,9 +444,11 @@ def start_line(turn, log=lambda _: None):
             _, properties = run.run_scope_limits(cap_mb=math.ceil(max(caps)),
                                                  cpu_weight=host.CPU_WEIGHT_MAX)
         env = config.child_env()
-        # This work outlives its caller and must not belong to the caller's stop sweep.
+        # This work outlives its caller and must not belong to the caller's stop sweep,
+        # nor inherit a caller's checkout or config-file selector.
         for key in (worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG", "AK_RUN_ROLE",
-                    config.JOB_DIR_ENV, config.SESSION_ENV, config.UNATTENDED_ENV):
+                    config.JOB_DIR_ENV, config.SESSION_ENV, config.UNATTENDED_ENV,
+                    *_LANDING_GIT_ENV):
             env.pop(key, None)
         env["AK_RUN_DEPTH"] = "0"
         return orch.start_in_slice(
@@ -1053,13 +1059,17 @@ def _took_turn(turn, held, members, tests=None, over=()):
 
 @contextmanager
 def _landing_env():
-    # The pass owns the process. Let git discover each checkout from its cwd, from
-    # the first read of ak's commit until the last worker has finished cleaning up.
-    saved = {key: os.environ.pop(key) for key in gitcall.WORKTREE_ENV if key in os.environ}
+    # The pass owns the process. Let git discover each checkout and its config from its cwd,
+    # from the first read of ak's commit until the last worker has finished cleaning up.
+    saved = {key: os.environ.pop(key) for key in _LANDING_GIT_ENV if key in os.environ}
     try:
         yield
     finally:
-        os.environ.update(saved)
+        for key in _LANDING_GIT_ENV:
+            if key in saved:
+                os.environ[key] = saved[key]
+            else:
+                os.environ.pop(key, None)
 
 
 @_landing_env()
@@ -1309,7 +1319,7 @@ def _fetch_target(state, *, merged=False):
     gitcall.no_auto_gc(repo)
     # The repository's machine-side settings, as a run's own checks get them.
     os.environ.update((key, value) for key, value in config.repo_env(repo).items()
-                      if key not in gitcall.WORKTREE_ENV)
+                      if key not in _LANDING_GIT_ENV)
     upstream = _upstream(state)
     return repo, upstream, *refresh_target(repo, upstream)
 

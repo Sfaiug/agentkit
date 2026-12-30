@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -287,16 +288,21 @@ class Lander(LanderFixture, unittest.TestCase):
         directory = self.member(once='test "$ACME_LANDING" = from-env')
         other = self.root / "other"
         run.git(self.root, "clone", "-b", record.read_state(directory)["branch"], str(self.repo), str(other))
+        run.git(other, "config", "acme.ready", "true")
+        run.git(self.repo, "config", "acme.ready", "false")
         draft = other / "build/draft"
         draft.parent.mkdir()
         draft.write_text("owner draft")
         suite = ('git clean -fd -- build/ && git cat-file -e HEAD:work.txt && '
-                 'git cat-file -e HEAD:tip.txt && git diff --quiet HEAD')
+                 'git cat-file -e HEAD:tip.txt && git diff --quiet HEAD && '
+                 'test "$(git config --bool acme.ready)" = false')
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
         (config.ENV / "acme.env").write_text(
-            f"ACME_LANDING=from-env\nGIT_WORK_TREE={other}\nGIT_INDEX_FILE={other}/.git/index\n")
-        with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_COMMON_DIR=str(other / ".git")):
-            keys = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+            f"ACME_LANDING=from-env\nGIT_WORK_TREE={other}\nGIT_INDEX_FILE={other}/.git/index\n"
+            f"GIT_CONFIG={other}/.git/config\n")
+        with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_COMMON_DIR=str(other / ".git"),
+                        GIT_CONFIG=str(other / ".git/config")):
+            keys = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG")
             before = [os.environ.get(key) for key in keys]
             land.check_line(self.turn)
             self.assertEqual([os.environ.get(key) for key in keys], before)
@@ -304,6 +310,31 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertIn(suite, self.checks[0][0])
         self.assertNotIn("fix", self.wait(directory))
         self.assertIn("land", self.wait(directory))
+        self.assert_cleaned()
+
+    def test_landing_check_ignores_git_config_from_caller_or_project_env(self):
+        other = self.root / "sibling"
+        run.git(self.root, "clone", "-q", str(self.repo), str(other))
+        run.git(other, "config", "acme.ready", "true")
+        run.git(self.repo, "config", "acme.ready", "false")
+        suite = 'test "$(git config --bool acme.ready)" = true'
+        self.advance()
+        for case, env_file, inherited in (
+                ("caller", "", {"GIT_CONFIG": str(other / ".git/config")}),
+                ("project", f"GIT_CONFIG={other}/.git/config\n", {}),
+        ):
+            with self.subTest(case=case):
+                directory = self.member(f"fix-{case}", **{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+                (config.ENV / "acme.env").write_text(env_file)
+                with patch.dict(os.environ, inherited):
+                    before = os.environ.get("GIT_CONFIG")
+                    land.check_line(self.turn)
+                    self.assertEqual(os.environ.get("GIT_CONFIG"), before)
+                self.assertIn("fix", self.wait(directory))
+                self.assertNotIn("land", self.wait(directory))
+                shutil.rmtree(directory)
+                for path in config.RUNS.glob(f"{self.turn.stem}.*"):
+                    path.unlink(missing_ok=True)
         self.assert_cleaned()
 
     def test_narrow_check_restores_only_its_scratch_at_its_own_commit(self):

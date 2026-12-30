@@ -30,7 +30,9 @@ class LanderLifecycle(unittest.TestCase):
             "AK_RUN_LOG": "caller.log", "AK_RUN_DEPTH": "2", "AK_MAX_RUNS": "0",
             "AGENTKIT_SESSION": "caller-seat", "AGENTKIT_RUN_DIR": "caller",
             "AGENTKIT_JOB_DIR": "caller-job", "AK_RUN_SCOPE": "caller-scope",
-            "AK_RUN_ROLE": "executor", "AGENTKIT_UNATTENDED": "1"}))
+            "AK_RUN_ROLE": "executor", "AGENTKIT_UNATTENDED": "1",
+            "GIT_DIR": str(self.root / "sibling/.git"),
+            "GIT_CONFIG": str(self.root / "sibling/.git/config")}))
         for name in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
             self.stack.enter_context(patch.object(config, name, self.root / name.lower()))
         config.ensure_dirs()
@@ -105,7 +107,7 @@ class LanderLifecycle(unittest.TestCase):
         self.assertEqual(env["AK_RUN_DEPTH"], "0")
         for key in ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AK_RUN_SCOPE",
                     "AK_RUN_ROLE", config.RUN_DIR_ENV, config.JOB_DIR_ENV,
-                    config.SESSION_ENV, config.UNATTENDED_ENV):
+                    config.SESSION_ENV, config.UNATTENDED_ENV, "GIT_DIR", "GIT_CONFIG"):
             self.assertNotIn(key, env)
 
     def test_recorded_suite_need_can_exceed_the_current_run_allowance(self):
