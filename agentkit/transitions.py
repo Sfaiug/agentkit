@@ -870,7 +870,8 @@ def _rejected_rebased_review(state, run_dir=None):
             and all(isinstance(row, dict) and isinstance(row.get("kind"), str) for row in records)
             and hand_in.Review(records).verdict == "FAIL"):
         return False
-    if not run_record.kept_policy(state).get("review_rounds"):
+    limit = run_record.kept_policy(state).get("review_rounds")
+    if not limit or len(summaries) >= limit:
         return False
     if len(summaries) >= lineage_cap(state, run_dir or config.RUNS / state["run_id"]):
         return False
