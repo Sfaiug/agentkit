@@ -1050,8 +1050,15 @@ class SelectionEvidence(Selection):
                       "edit.t": peer + "assert action in ['fetch', 'list']\n"}, "accept both")
         head = self.head()
         cap = min(delivery_latency.TARGETS)
-        self.times = {"edit.t": 1, "limit.py": round_tests.LONGEST - 1, "part.py": 1, "use.t": 1, reader: cap}
         self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        self.times = {"./edit.t": 1, "limit.py": round_tests.LONGEST, reader: cap}
+        chosen, saved = self._receipt(head)
+        self.assertEqual(chosen, ["./edit.t", "limit.py", reader])
+        self.assertEqual(saved["tests"][-1]["reason"], "argument_reader")
+        self.assertEqual(self._receipt(head), (chosen, saved))
+        (self.round_dir / f"selection-{head}.json").unlink()
+
+        self.times = {"edit.t": 1, "limit.py": round_tests.LONGEST - 1, "part.py": 1, "use.t": 1, reader: cap}
         rows = self._solo_history(((reader, 2),))
         self.enterContext(patch.object(history, "round_audit", return_value=({}, rows)))
         ordinary = ["edit.t", "limit.py", "part.py", "use.t"]

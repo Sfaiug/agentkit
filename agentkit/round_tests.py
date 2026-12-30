@@ -603,7 +603,8 @@ def chosen(lp):
     # Only a repair alert can refresh an existing receipt.
     observing = sharded and (lp.state.get("waiting_on") or _observed(os.path.lexists, context[0]) is False)
     select_reader = sharded and files and any(
-        origins.get(name) == name and record.finite_number(cost) and cost > 0 for name, _, cost in proposals)
+        origins.get(path := os.path.normpath(name)) == path and record.finite_number(cost) and cost > 0
+        for name, _, cost in proposals)
     readers = set() if observing and audit_complete else None
     winner = deferred = None
 
