@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -662,6 +663,33 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         return proc
 
     launched = threading.Event()
+    notifying = False
+
+    def notify(pid):
+        nonlocal notifying
+        notifying = True
+        try:
+            on_child(pid)
+        finally:
+            notifying = False
+
+    def client_finished():
+        # Admission can hold up the reader after ssh exits. Leave its status and any
+        # queued bytes for the reader, and count writers inherited by descendants.
+        try:
+            status = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if status is None or status.si_pid != proc.pid:
+                return False
+            pipes = [proc.stdout.fileno()]
+            if proc.stderr is not None:
+                pipes.append(proc.stderr.fileno())
+            poller = select.poll()
+            for fd in pipes:
+                poller.register(fd, select.POLLHUP)
+            events = dict(poller.poll(0))
+            return all(events.get(fd) == select.POLLHUP for fd in pipes)
+        except (AttributeError, MemoryError, OSError, TypeError, ValueError):
+            return False
 
     def watch_output():
         launched.wait()
@@ -690,6 +718,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
                       "ceiling" if limit is not None and now - started >= limit else
                       "silence" if silence is not None and now - max(last, held) >= silence
                       else None)
+            if reason in ("ceiling", "silence") and notifying and client_finished():
+                break
             # a check that takes a while (a machine asked over ssh) can outlast the command: one
             # that ended meanwhile is not stopped
             if reason and not finished.is_set():
@@ -710,7 +740,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
             quiet.append(max(longest, clock() - last))
 
     try:
-        on_child, on_wait, chunks = piece_activity.launch(spawn, cmd, on_child, output,
+        announce = notify if isinstance(cmd, piece_activity.Command) and on_child is not None else on_child
+        announce, on_wait, chunks = piece_activity.launch(spawn, cmd, announce, output,
                                                          on_wait=on_wait, **kwargs)
         # Claim the watchdog's thread before the launch callbacks use the spare.
         # Don't reap the child until the callbacks have bound its PID.
@@ -723,8 +754,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
                 if spare is None or monitor.ident is not None:
                     raise
                 join = spare(watch_output)
-        if on_child is not None:
-            on_child(proc.pid)
+        if announce is not None:
+            announce(proc.pid)
         if on_wait is not None:
             on_wait()
         if on_spawn is not None:
