@@ -6,6 +6,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import resource
 import sqlite3
 import subprocess
 import sys
@@ -217,31 +218,26 @@ class WorkerCharge(Sandbox):
 
     def test_launch_marker_exists_only_for_the_current_local_attempt(self):
         prefix = f"/memfd:{launch_marker.PREFIX}:"
-        real_pid = int(os.readlink("/proc/self"))
-        repo = str(Path(__file__).resolve().parents[1])
+        real_pid, repo = int(os.readlink("/proc/self")), str(Path(__file__).resolve().parents[1])
 
         def markers(pid="self"):
             found = []
             for entry in os.scandir(f"/proc/{pid}/fd"):
                 with suppress(OSError):
-                    target = os.readlink(entry.path)
-                    if target.startswith(prefix):
+                    if (target := os.readlink(entry.path)).startswith(prefix):
                         found.append((int(entry.name), target))
             return found
 
         def open_fds():
             return len(os.listdir("/proc/self/fd"))
 
-        scan_src = (
-            "def scan(p):\n"
-            " r=[]\n"
-            " for e in os.scandir(f'/proc/{p}/fd'):\n"
-            "  try:\n"
-            "   t=os.readlink(e.path)\n"
-            "   if t.startswith(pfx): r.append(t)\n"
-            "  except OSError: pass\n"
-            " return r\n"
-        )
+        scan_src = ("def scan(p):\n"
+                    " r=[]\n"
+                    " for e in os.scandir(f'/proc/{p}/fd'):\n"
+                    "  try:\n"
+                    "   if (t:=os.readlink(e.path)).startswith(pfx): r.append(t)\n"
+                    "  except OSError: pass\n"
+                    " return r\n")
 
         def from_other_process():
             code = f"import json,os,sys\npfx=sys.argv[2]\n{scan_src}print(json.dumps([scan(sys.argv[1]),scan('self')]))"
@@ -250,7 +246,6 @@ class WorkerCharge(Sandbox):
         launch_memory.clear_launch()
         base_fds = open_fds()
         self.assertEqual(markers(), [])
-
         with patch.object(sqlite3, "connect", side_effect=AssertionError):
             self.stamp.unlink()
             self.start_worker(80, age=10)
@@ -285,9 +280,8 @@ class WorkerCharge(Sandbox):
             held, seen_mid = host.held_mb, []
             with patch.object(host, "held_mb", lambda u, *, swap: (seen_mid.append(markers()), held(u, swap=swap))[1]):
                 self.start_worker(120, age=10)
-            self.assertEqual(seen_mid, [[]])
             second = launch_memory.snapshot()
-            self.assertEqual((second.stamp, second.first, first.first), (first.stamp, False, True))
+            self.assertEqual((seen_mid, second.stamp, second.first, first.first), ([[]], first.stamp, False, True))
             self.assertEqual([t for _, t in markers()], [f"/memfd:{launch_marker.label(second)} (deleted)"])
             self.assertNotEqual(launch_marker.label(second), expected)
             self.assertEqual(open_fds(), base_fds + 1)
@@ -302,7 +296,6 @@ class WorkerCharge(Sandbox):
             if hasattr(os, "listxattr"):
                 with suppress(OSError):
                     self.assertEqual(os.listxattr(self.stamp), [])
-
             self.stamp.chmod(0o200)
             try:
                 self.start_worker(135, age=7)
@@ -323,12 +316,10 @@ class WorkerCharge(Sandbox):
             self.start_worker(145, age=6)
             self.start_worker(145, age=6, role=None)    # remote retry retires the old marker
             self.assertEqual((markers(), launch_memory.snapshot()), ([], None))
-
             self.start_worker(150, age=5)
             with patch.object(host, "held_mb", side_effect=RuntimeError):
                 self.start_worker(150, age=5)           # failed retry retires the old marker
             self.assertEqual(markers(), [])
-
             self.start_worker(155, age=4)
             self.stamp.unlink()
             self.stamp.symlink_to(self.run_dir / "missing" / "stamp")
@@ -336,7 +327,6 @@ class WorkerCharge(Sandbox):
                 self.start_worker(155, age=4)           # failed touch retires the old marker
             self.assertEqual(markers(), [])
             self.stamp.unlink()
-
             self.start_worker(160, age=4)
             self.assertEqual(len(markers()), 1)
             launch_memory.clear_launch()
@@ -347,8 +337,7 @@ class WorkerCharge(Sandbox):
             f"from agentkit import launch_marker,launch_memory\npfx=sys.argv[2]\n{scan_src}"
             "o=launch_memory.Identity(Path('/r/fix-api'),os.getpid(),'b',7,'executor',1.0,2.0,Path('/u/a.scope'),9)\n"
             "obs=launch_memory.Observation(o,(3,4),100.0,True,None,55)\n"
-            "n=launch_marker.publish(obs)\n"
-            "r,w=os.pipe()\npid=os.fork()\n"
+            "n=launch_marker.publish(obs)\nr,w=os.pipe()\npid=os.fork()\n"
             "if pid==0:\n os.close(r);out=[scan('self'),launch_marker.publish(obs),scan('self')];"
             "os.write(w,json.dumps(out).encode());os.close(w);os._exit(0)\n"
             "os.close(w);c=json.loads(os.read(r,4096).decode());os.close(r);os.waitpid(pid,0)\n"
@@ -359,6 +348,28 @@ class WorkerCharge(Sandbox):
 
         self.start_worker(90, age=3)
         self.assertEqual(len(markers()), 1)
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        held = []
+        try:
+            with open(os.devnull, "wb") as err:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (min(max(open_fds() + 8, 64), soft), hard))
+                with suppress(OSError):
+                    while True:
+                        held.append(os.open(os.devnull, os.O_RDONLY))
+                for _ in range(2):
+                    os.close(held.pop())
+                self.start_worker(95, age=3)
+                self.assertIsNotNone(launch_memory.snapshot())
+                self.assertEqual(markers(), [])
+                self.assertEqual(worker.limited(["/bin/true"], None, stderr=err)[0], 0)
+        finally:
+            for fd in held:
+                os.close(fd)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+        self.holds(240)
+        self.assertEqual(self.sample(), (240, None, self.boot))
+
+        self.start_worker(90, age=3)
         for ctx, age, peak in (
                 (patch.object(os, "memfd_create", side_effect=OSError(errno.ENOSYS, "no memfd")), 2, 260),
                 (patch.object(launch_marker.sys, "platform", "darwin"), 1, 280),
@@ -369,6 +380,7 @@ class WorkerCharge(Sandbox):
             self.holds(peak)
             self.assertEqual(self.sample(), (peak, None, self.boot))
         self.assertEqual(self.launches(), [
+            (RUN, self.boot, NOW - 100, (NOW - 3) * 10**9, "executor", 0, 95, 240, 145),
             (RUN, self.boot, NOW - 100, (NOW - 2) * 10**9, "executor", 0, 100, 260, 160),
             (RUN, self.boot, NOW - 100, (NOW - 1) * 10**9, "executor", 0, 100, 280, 180),
             (RUN, self.boot, NOW - 100, NOW * 10**9, "executor", 0, 100, 290, 190)])

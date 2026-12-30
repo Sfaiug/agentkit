@@ -17,6 +17,7 @@ import sys
 import threading
 
 PREFIX = "ak-launch-v1"
+_FD_HEADROOM = 8    # leave descriptors for worker.limited's Popen pipe and sampler threads
 _lock = threading.Lock()
 _fd = None
 
@@ -69,6 +70,17 @@ def clear():
         _close_locked()
 
 
+def _has_fd_headroom():
+    import resource
+    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft == resource.RLIM_INFINITY or soft < 0:
+        return True
+    # os.listdir opens one temporary directory fd below the soft limit.
+    used = sum(1 for name in os.listdir("/proc/self/fd")
+               if name.isdigit() and int(name) < soft) - 1
+    return soft - used > _FD_HEADROOM
+
+
 def publish(observation):
     """Publish a marker for `observation`, retiring any previous one first."""
     global _fd
@@ -79,6 +91,8 @@ def publish(observation):
                 or sys.platform != "linux" or create is None or flags is None):
             return None
         with suppress(Exception):
+            if not _has_fd_headroom():
+                return None
             name = label(observation)
             fd = create(name, flags)
             if type(fd) is int and fd >= 0:
