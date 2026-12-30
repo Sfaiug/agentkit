@@ -333,6 +333,22 @@ class QuickSetRunsWholeOnceMore(Sandbox):
                 self.assertEqual(gate.NEEDS_BEFORE in text, note == gate.NEEDS_BEFORE)
                 self.assertEqual(gate.PASSED_ALONE in text, note == gate.PASSED_ALONE)
 
+    def test_malformed_sibling_case_still_retries_valid_utf8_case_by_name(self):
+        body = (
+            'echo file.py >"$AK_RAN"\n'
+            'if [ ! -f seen ]; then\n'
+            '  touch seen\n'
+            '  printf "file.py::case_\\357\\277\\275\\nfile.py::case_\\377\\n" >"$AK_FAILED"\n'
+            '  cat "$AK_FAILED" >>"$AK_RAN"\n'
+            '  exit 1\n'
+            'fi\n'
+            'echo file.py::other >>"$AK_RAN"\n'
+            'exit 0\n')
+        ok, text, flaky, handed = self.run_quick(body, only=("file.py",))
+        self.assertFalse(ok, text)
+        self.assertEqual(handed, [["file.py"], ["file.py::case_\ufffd", "file.py"]])
+        self.assertEqual(flaky, [])
+
 
 if __name__ == "__main__":
     unittest.main()

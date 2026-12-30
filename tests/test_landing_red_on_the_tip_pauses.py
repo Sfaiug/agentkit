@@ -815,6 +815,27 @@ class RedOnTheTip(unittest.TestCase):
                 lambda _: None), sparse_new)
         self.assert_cleaned()
 
+    def test_mixed_malformed_shard_keeps_valid_failures_in_landing_history(self):
+        from agentkit import history
+        cmd = (
+            'if [ ! -f broken.txt ]; then if [ -f "$AK_ONLY" ]; then cp "$AK_ONLY" "$AK_RAN"; '
+            'fi; exit 0; fi; case "$AK_SHARD" in 1/*) ;; *) exit 0;; esac; '
+            'printf "cas\\303\\251.py\\ntest_\\357\\277\\275.py\\n" >"$AK_FAILED"; '
+            'cp "$AK_FAILED" "$AK_RAN"; if [ -f "$AK_ONLY" ]; then '
+            'printf "cas\\303\\251.py::bad_\\377\\n" >>"$AK_FAILED"; fi; exit 1')
+        self.declare(cmd)
+        member = self.member(**{"broken.txt": "breaks both\n"})
+        history.start_run(member.name, repo=self.repo)
+        self.advance()
+        with patch.object(gate, "derived_heavy_limit", return_value=2):
+            land.check_line(self.turn)
+        with history._connect(readonly=True) as db:
+            rows = {r[0] for r in db.execute(
+                "SELECT test FROM test_reds WHERE run_id=? AND kind='landing' AND flaky=0",
+                (member.name,))}
+        self.assertEqual(rows, {"cas\xe9.py", "test_\ufffd.py"})
+        self.assertNotIn("tests", self.wait(member)["fix"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

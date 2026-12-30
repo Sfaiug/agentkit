@@ -5591,7 +5591,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # a test it named as run and not as failed passed: not so one it never reached
                     narrow = again + [item for item in handed
                                       if item not in seen and item not in again]
-                    if set(handed) - set(narrow):
+                    if set(narrow) != set(handed):
                         whole, handed = handed, narrow
                 # A whole retry can clear an interruption without proving any named test failed.
                 if killed or not ran_to_end(code):

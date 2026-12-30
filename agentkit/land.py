@@ -1459,8 +1459,11 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
                 if codes[share] != gate.OUT_OF_MEMORY and still_open:
                     parts.append({"command": cmd, "piece": share, "tests": still_open})
                     asked.update(still_open)
-        failed = [] if codes else [test for tests in named.values() for test in tests
-                                   if test not in over and suite_times.runner_path(test)]
+        failed = (
+            [test for test in own[piece] if suite_times.runner_path(test)]
+            if piece and not tests
+            else [] if codes else [test for tests in named.values() for test in tests
+                                   if test not in over and suite_times.runner_path(test)])
         return {"command": cmd, "piece": piece, **({"tests": tests} if tests else {}),
                 **({"failed": failed} if failed else {}), **excused, **cut}
     if landed:
