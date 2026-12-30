@@ -377,6 +377,23 @@ class Slots(unittest.TestCase):
             self.assertFalse(gate.claim_slot(state))
             self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10090, 10600))
             self.assertEqual(gate.slot_queue()[3], 10600)
+            clock.return_value = 10605
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10090, 10605))
+            # Peers can both drop and restore the disk waiter between its own polls.
+            record.save_state(d, state)
+            later = dict(run_id="later", state="queued", slot_waiting=True, queued_at=10500)
+            config.set_seat_paused("fix-api", True)
+            clock.return_value = 10610
+            self.assertFalse(gate.claim_slot(later))
+            self.assertEqual(gate.slot_queue()[2], ["later"])
+            config.set_seat_paused("fix-api", False)
+            clock.return_value = 10615
+            self.assertFalse(gate.claim_slot(later))
+            self.assertEqual(gate.slot_queue()[2:4], (["acme", "later"], 10615))
+            clock.return_value = 10620
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10620, 10620))
             # Displaced from first place resets.
             self._put_queued("urgent", 10500, first=True)
             clock.return_value = 10630
@@ -418,8 +435,11 @@ class Slots(unittest.TestCase):
                 {"slot_wait_since": 10000, "slot_wait_at": 10000, "slot_started_at": 10050},
                 {"slot_wait_since": 10000, "slot_wait_at": 10000, "queued_at": 10050},
             ):
-                clock.return_value = 10275
+                # Keep the head older than the refusal so displacement cannot mask a bad interval.
+                clock.return_value = 9900
+                gate._save_queue(0, [])
                 gate._save_queue(0, ["acme"])
+                clock.return_value = 10275
                 state = {"run_id": "acme", "state": "queued", "slot_waiting": True, "queued_at": 9900,
                          "slot_wait_reason": "waiting for memory · 1 G free, needs 3 G",
                          "slot_wait_kind": "memory", **bad}
