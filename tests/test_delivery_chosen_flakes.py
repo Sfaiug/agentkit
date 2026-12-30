@@ -256,17 +256,14 @@ class ChosenFlakes(Sandbox):
 
 class RepeatedChosenFlakes(Sandbox):
     def git(self, repo, *args, data=b""):
-        env = {k: v for k, v in gitcall.tool_env().items() if not k.startswith("GIT_")}
-        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_ALLOW_PROTOCOL="file", **gitcall.STAMP)
+        env = {k: v for k, v in gitcall.tool_env().items() if not k.startswith("GIT_")} | dict(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_ALLOW_PROTOCOL="file", **gitcall.STAMP)
         return subprocess.check_output(["git", "-C", str(repo), *args], input=data, env=env).decode().strip()
 
-    def make_repo(self, name="acme", algorithm="sha1"):
-        repo = self.root / name
-        self.git(self.root, "init", "-q", f"--object-format={algorithm}", str(repo))
+    def make_repo(self, name="acme", alg="sha1"):
+        repo = self.root / name; self.git(self.root, "init", "-q", f"--object-format={alg}", str(repo))
         for rel, body in (("t/d/check.py", "current\n"), ("tests/café.py", "cafe\n"), (":foo?.sh", "sh\n")):
             (p := repo / rel).parent.mkdir(parents=True, exist_ok=True); p.write_text(body)
-        (repo / ":foo?.sh").chmod(0o755)
-        self.git(repo, "add", "-A"); self.git(repo, "commit", "-qm", "first")
+        (repo / ":foo?.sh").chmod(0o755); self.git(repo, "add", "-A"); self.git(repo, "commit", "-qm", "first")
         return repo, self.git(repo, "rev-parse", "HEAD")
 
     def step(self, repo, text, *parents, extra=()):
@@ -285,54 +282,43 @@ class RepeatedChosenFlakes(Sandbox):
             repo, a = self.make_repo(f"repo-{alg}", alg)
             review, b, other_target = self.step(repo, "review", a), self.step(repo, "merged", a), self.step(repo, "other", a)
             tree = lambda oid: self.git(repo, "rev-parse", f"{oid}^{{tree}}")
-            same_tree = self.git(repo, "commit-tree", tree(a), "-p", a, "-m", "dup")
-            self.git(repo, "tag", "-a", "v1", b, "-m", "tag")
-            r1, r2 = self.row(a, a, 1, "t/d/check.py::one"), self.row(review, b, 3, "t/d/check.py#block")
-            r3, r4 = self.row(b, b, 2, "tests/café.py::a"), self.row(a, a, 4, "tests/café.py::b")
-            r5, r6 = self.row(a, a, 1, ":foo?.sh"), self.row(b, b, 2, ":foo?.sh#2")
+            same_tree = self.git(repo, "commit-tree", tree(a), "-p", a, "-m", "dup"); self.git(repo, "tag", "-a", "v1", b, "-m", "tag")
+            r1, r2, r3, r4, r5, r6 = (self.row(a, a, 1, "t/d/check.py::one"), self.row(review, b, 3, "t/d/check.py#block"),
+                self.row(b, b, 2, "tests/café.py::a"), self.row(a, a, 4, "tests/café.py::b"), self.row(a, a, 1, ":foo?.sh"), self.row(b, b, 2, ":foo?.sh#2"))
             expected = {p: (self.git(repo, "rev-parse", f"{b}:{p}"), obs) for p, obs in (
-                ("t/d/check.py", [(r2, tree(review)), (r1, tree(a))]),
-                ("tests/café.py", [(r4, tree(a)), (r3, tree(b))]),
-                (":foo?.sh", [(r6, tree(b)), (r5, tree(a))]))}
+                ("t/d/check.py", [(r2, tree(review)), (r1, tree(a))]), ("tests/café.py", [(r4, tree(a)), (r3, tree(b))]), (":foo?.sh", [(r6, tree(b)), (r5, tree(a))]))}
             bad = [r1, (["bad"], "r", "c", a, a, 0), ("../t/d/check.py", "r", "c", a, b, 9), self.row(a, b, True), self.row(a, other_target, 9, change="off")]
-            (repo / "t/d/check.py").write_text("dirty\n")
-            edited = self.step(repo, "edited", b, extra=[("t/d/check.py", "replaced\n")])
-            self.git(repo, "replace", b, edited)
-            self.assertEqual(chosen_flakes.repeated(repo, b, iter([r1, r2, r3, r4, r5, r6, *bad])), expected)
+            (repo / "t/d/check.py").write_text("dirty\n"); edited = self.step(repo, "edited", b, extra=[("t/d/check.py", "replaced\n")])
+            self.git(repo, "replace", b, edited); self.assertEqual(chosen_flakes.repeated(repo, b, iter([r1, r2, r3, r4, r5, r6, *bad])), expected)
             sym, wrong = self.step(repo, "sym", b, extra=[("t/d/check.py", ("current\n",))]), "a" * (64 if alg == "sha1" else 40)
-            for tip, rows in ((other_target, [r1, r2]), (edited, [r1, r2]), (b, [r1, self.row(same_tree, b, 2)]),
-                              (self.git(repo, "rev-parse", "v1"), [r1, r2]), (sym, [r1, r2]), (b, [r1, self.row(sym, b, 5)]),
-                              (wrong, [self.row(wrong, wrong, 1), self.row("b" * len(wrong), "b" * len(wrong), 2)])):
+            for tip, rows in ((other_target, [r1, r2]), (edited, [r1, r2]), (b, [r1, self.row(same_tree, b, 2)]), (self.git(repo, "rev-parse", "v1"), [r1, r2]),
+                              (sym, [r1, r2]), (b, [r1, self.row(sym, b, 5)]), (wrong, [self.row(wrong, wrong, 1), self.row("b" * len(wrong), "b" * len(wrong), 2)])):
                 self.assertEqual(chosen_flakes.repeated(repo, tip, rows), {})
             with patch.object(subprocess, "Popen", side_effect=AssertionError("no git work")):
                 for tip, rows in ((None, [r1, r2]), (b.upper(), [r1, r2]), (b, []), (b, [r1, r1]),
                                   (b, [r1, self.row(b, b, 2, change=r1[2])]), (b, [self.row(a, b, 1), self.row(b, b, 2)])):
                     self.assertEqual(chosen_flakes.repeated(repo, tip, rows), {})
 
-    def test_missing_parents_partial_shallow_timeouts_and_constant_process_count(self):
+    def test_missing_or_bad_parents_caches_partial_shallow_and_process_count(self):
         repo, base = self.make_repo("graph")
-        first, side = self.step(repo, "first", base), self.step(repo, "side", base)
-        tip = self.step(repo, "merge", first, side)
-        pair = [self.row(first, first, 1), self.row(tip, tip, 2)]
-        other = [self.row(first, first, 3, "tests/café.py::c"), self.row(tip, tip, 4, "tests/café.py::d")]
-        good = chosen_flakes.repeated(repo, tip, pair)
-        self.assertEqual(len(good["t/d/check.py"][1]), 2)
+        first, side = self.step(repo, "first", base), self.step(repo, "side", base); tip = self.step(repo, "merge", first, side)
+        pair, other = [self.row(first, first, 1), self.row(tip, tip, 2)], [self.row(first, first, 3, "tests/café.py::c"), self.row(tip, tip, 4, "tests/café.py::d")]
+        good = chosen_flakes.repeated(repo, tip, pair); self.assertEqual(len(good["t/d/check.py"][1]), 2)
         for gone in (side, base):
             obj = self.loose(repo, gone); saved = obj.read_bytes(); obj.unlink()
-            self.assertEqual(chosen_flakes.repeated(repo, tip, pair), good)
-            obj.write_bytes(saved)
-        # Corrupt or wrong-content merge parent (first parent) still keeps the intact sibling route to base.
-        merge_bad = self.step(repo, "merge-side-first", side, first)
-        side_rows = [self.row(base, base, 1), self.row(first, first, 2), self.row(side, side, 3)]
+            self.assertEqual(chosen_flakes.repeated(repo, tip, pair), good); obj.write_bytes(saved)
+        # Truncated, wrong-content, or malformed-author first parent keeps the intact sibling route to base.
+        merge_bad, side_rows = self.step(repo, "merge-side-first", side, first), [self.row(base, base, 1), self.row(first, first, 2), self.row(side, side, 3)]
         side_obj = self.loose(repo, side); side_saved = side_obj.read_bytes(); side_obj.unlink()
-        intact = chosen_flakes.repeated(repo, merge_bad, side_rows)
+        intact, first_bytes = chosen_flakes.repeated(repo, merge_bad, side_rows), self.loose(repo, first).read_bytes()
         self.assertEqual([r[5] for r, _ in intact["t/d/check.py"][1]], [2, 1])
-        first_bytes = self.loose(repo, first).read_bytes()
         for damaged in (first_bytes[:6], first_bytes):
-            side_obj.write_bytes(damaged)
-            self.assertEqual(chosen_flakes.repeated(repo, merge_bad, side_rows), intact)
+            side_obj.write_bytes(damaged); self.assertEqual(chosen_flakes.repeated(repo, merge_bad, side_rows), intact)
         side_obj.write_bytes(side_saved)
-        # A damaged commit-graph cache cannot hide intact local objects.
+        bad_author = self.git(repo, "hash-object", "--literally", "-w", "-t", "commit", "--stdin",
+                              data=f"tree {self.git(repo, 'rev-parse', f'{first}^{{tree}}')}\nparent {base}\nauthor A 1735689599 +0000\ncommitter A <a@example.org> 1735689599 +0000\n\ns\n".encode())
+        self.assertEqual(chosen_flakes.repeated(repo, self.step(repo, "m-bad", bad_author, first), [self.row(base, base, 1), self.row(first, first, 2), self.row(bad_author, bad_author, 3)]), intact)
+        # Damaged commit-graph cache cannot hide intact local objects; process count stays constant.
         self.git(repo, "update-ref", "HEAD", tip); self.git(repo, "commit-graph", "write", "--reachable")
         graph = repo / ".git/objects/info/commit-graph"; gdata = graph.read_bytes()[:8]; graph.unlink(); graph.write_bytes(gdata)
         self.assertEqual(chosen_flakes.repeated(repo, tip, pair), good); graph.unlink()
@@ -342,57 +328,41 @@ class RepeatedChosenFlakes(Sandbox):
             with patch.object(subprocess, "Popen", side_effect=lambda *a, **kw: (seen.append(a[0]) if a[0][0] == "git" else None, real(*a, **kw))[1]):
                 self.assertEqual(set(chosen_flakes.repeated(repo, tip, rows)), expect)
             return len(seen)
-        self.assertEqual(count_git(pair, {"t/d/check.py"}), count_git(pair + other, {"t/d/check.py", "tests/café.py"}))
-        self.assertEqual(count_git([self.row(c, c, i) for i, c in enumerate(outside[:2])], set()),
-                         count_git([self.row(c, c, i) for i, c in enumerate(outside)], set()))
-        self.git(repo, "config", "uploadpack.allowFilter", "true"); self.git(repo, "branch", "tip", tip)
-        partial, shallow = self.root / "partial", self.root / "shallow"
-        self.git(self.root, "clone", "-q", "--no-checkout", "--filter=blob:none", repo.as_uri(), str(partial))
-        self.git(self.root, "clone", "-q", "--depth=2", "--branch=tip", repo.as_uri(), str(shallow))
-        snap = lambda d: {p: p.read_bytes() for p in (d / ".git/objects").rglob("*") if p.is_file()}
-        before = snap(partial)
+        self.assertEqual((count_git(pair, {"t/d/check.py"}), count_git([self.row(c, c, i) for i, c in enumerate(outside[:2])], set())),
+                         (count_git(pair + other, {"t/d/check.py", "tests/café.py"}), count_git([self.row(c, c, i) for i, c in enumerate(outside)], set())))
+        self.git(repo, "config", "uploadpack.allowFilter", "true"); self.git(repo, "branch", "tip", tip); partial, shallow = self.root / "partial", self.root / "shallow"
+        for flag, dst in (("--no-checkout --filter=blob:none", partial), ("--depth=2 --branch=tip", shallow)):
+            self.git(self.root, "clone", "-q", *flag.split(), repo.as_uri(), str(dst))
+        snap = lambda d: {p: p.read_bytes() for p in (d / ".git/objects").rglob("*") if p.is_file()}; before = snap(partial)
         self.assertEqual((chosen_flakes.repeated(partial, tip, pair), snap(partial), chosen_flakes.repeated(shallow, tip, pair)), ({}, before, good))
         with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)):
             self.assertEqual(chosen_flakes.repeated(repo, tip, pair), {})
 
     def test_malformed_trees_corrupt_objects_toctou_and_isolated_recovery(self):
         repo, a = self.make_repo("recover")
-        # Include an unpacked sibling directory named check.py under tests/ to exercise _regular_blobs recovery.
-        b = self.step(repo, "second", a, extra=[("tests/check.py/x", "dir\n")])
-        old = self.step(repo, "stale", b, extra=[("t/d/check.py", "old\n")])
-        pair, other = [self.row(a, a, 1), self.row(b, b, 2)], [self.row(a, a, 3, "tests/café.py::a"), self.row(b, b, 4, "tests/café.py::b")]
-        sh_pair = [self.row(a, a, 5, ":foo?.sh::a"), self.row(b, b, 6, ":foo?.sh::b")]
-        expected = chosen_flakes.repeated(repo, b, pair + other + sh_pair)
-        self.assertEqual(set(expected), {"t/d/check.py", "tests/café.py", ":foo?.sh"})
-        blob_c, blob_s = (bytes.fromhex(self.git(repo, "rev-parse", f"{a}:{p}")) for p in ("tests/café.py", ":foo?.sh"))
-        for raw in (b"100644 :foo?.sh\0" + blob_s + b"100664 x.py\0" + blob_c,
-                    b"100644 :foo?.sh\0" + blob_s + b"100644 :foo?.sh\0" + blob_s,
-                    b"100644 :foo?.sh\0" + blob_s + b"100644 x/y.py\0" + blob_c):
-            bad = self.git(repo, "commit-tree", self.git(repo, "hash-object", "--literally", "-w", "-t", "tree", "--stdin", data=raw), "-p", a, "-m", "bad")
-            bad_row = self.row(bad, b, 9, ":foo?.sh::m")
-            self.assertEqual(chosen_flakes.repeated(repo, b, [sh_pair[0], bad_row]), {})
-            self.assertEqual(chosen_flakes.repeated(repo, b, [*pair, *other, *sh_pair, bad_row]), expected)
-        # High-bit modes that Git normalizes (300644, 300755, 240000) cannot establish a review tree.
-        blob_t = bytes.fromhex(self.git(repo, "rev-parse", f"{b}:t/d/check.py"))
-        mk_tree = lambda mode, name, raw_oid: self.git(repo, "hash-object", "--literally", "-w", "-t", "tree", "--stdin",
-                                                       data=(f"{mode} {name}\0").encode() + raw_oid)
-        for parent_mode, leaf_mode in (("40000", "300644"), ("40000", "300755"), ("240000", "100644")):
-            d_tree = mk_tree(leaf_mode, "check.py", blob_t)
-            t_tree = mk_tree(parent_mode, "d", bytes.fromhex(d_tree))
-            root = mk_tree("40000", "t", bytes.fromhex(t_tree))
-            bad = self.git(repo, "commit-tree", root, "-p", a, "-m", "high-bit")
-            bad_row = self.row(bad, b, 9, "t/d/check.py::bad")
-            self.assertEqual(chosen_flakes.repeated(repo, b, [pair[0], bad_row]), {})
-            self.assertEqual(chosen_flakes.repeated(repo, b, [*pair, *other, *sh_pair, bad_row]), expected)
+        b = self.step(repo, "second", a, extra=[("tests/check.py/x", "dir\n")]); old = self.step(repo, "stale", b, extra=[("t/d/check.py", "old\n")])
+        pair, other, sh_pair = [self.row(a, a, 1), self.row(b, b, 2)], [self.row(a, a, 3, "tests/café.py::a"), self.row(b, b, 4, "tests/café.py::b")], [self.row(a, a, 5, ":foo?.sh::a"), self.row(b, b, 6, ":foo?.sh::b")]
+        expected = chosen_flakes.repeated(repo, b, pair + other + sh_pair); self.assertEqual(set(expected), {"t/d/check.py", "tests/café.py", ":foo?.sh"})
+        blob_c, blob_s, blob_t = (bytes.fromhex(self.git(repo, "rev-parse", f"{a}:{p}")) for p in ("tests/café.py", ":foo?.sh", "t/d/check.py"))
+        mk = lambda data: self.git(repo, "hash-object", "--literally", "-w", "-t", "tree", "--stdin", data=data)
+        for raw in (b"100644 :foo?.sh\0" + blob_s + b"100664 x.py\0" + blob_c, b"100644 :foo?.sh\0" + blob_s + b"100644 :foo?.sh\0" + blob_s, b"100644 :foo?.sh\0" + blob_s + b"100644 x/y.py\0" + blob_c):
+            bad_row = self.row(self.git(repo, "commit-tree", mk(raw), "-p", a, "-m", "bad"), b, 9, ":foo?.sh::m")
+            self.assertEqual((chosen_flakes.repeated(repo, b, [sh_pair[0], bad_row]), chosen_flakes.repeated(repo, b, [*pair, *other, *sh_pair, bad_row])), ({}, expected))
+        for p_mode, l_mode in (("40000", "300644"), ("40000", "300755"), ("240000", "100644")):
+            root = mk(b"40000 t\0" + bytes.fromhex(mk(f"{p_mode} d\0".encode() + bytes.fromhex(mk(f"{l_mode} check.py\0".encode() + blob_t)))))
+            bad_row = self.row(self.git(repo, "commit-tree", root, "-p", a, "-m", "hi"), b, 9, "t/d/check.py::bad")
+            self.assertEqual((chosen_flakes.repeated(repo, b, [pair[0], bad_row]), chosen_flakes.repeated(repo, b, [*pair, *other, *sh_pair, bad_row])), ({}, expected))
+        body, bad_rev = self.git(repo, "cat-file", "commit", b) + "\n", self.git(repo, "commit-tree", mk(b"100644 :foo?.sh\0" + blob_s + b"100664 x\0" + blob_c), "-m", "bad")
+        for oid in (a, self.git(repo, "rev-parse", f"{b}^{{tree}}")):
+            uc = self.git(repo, "hash-object", "-w", "-t", "commit", "--stdin", data=body.replace(oid, oid.upper()).encode())
+            uc_pair = [self.row(a, a, 1, ":foo?.sh::a"), self.row(uc, uc, 2, ":foo?.sh::b")]
+            self.assertEqual(chosen_flakes.repeated(repo, uc, uc_pair + [self.row(bad_rev, uc, 3, ":foo?.sh::c")]), chosen_flakes.repeated(repo, uc, uc_pair))
         target = self.loose(repo, self.git(repo, "rev-parse", f"{old}:t"))
         truth, lie, stale = target.read_bytes(), self.loose(repo, self.git(repo, "rev-parse", f"{b}:t")).read_bytes(), self.row(old, b, 8)
-        target.chmod(0o644); target.write_bytes(lie)
-        real = subprocess.run
-        with patch.object(subprocess, "run", side_effect=lambda argv, *a, **kw: (
-                target.write_bytes(truth) if "pack-objects" in argv else None, real(argv, *a, **kw))[1]):
+        target.chmod(0o644); target.write_bytes(lie); real = subprocess.run
+        with patch.object(subprocess, "run", side_effect=lambda argv, *a, **kw: (target.write_bytes(truth) if "pack-objects" in argv else None, real(argv, *a, **kw))[1]):
             self.assertEqual(chosen_flakes.repeated(repo, b, [*pair, *other, *sh_pair, stale]), expected)
-        target.write_bytes(b"corrupt")
-        self.assertEqual(chosen_flakes.repeated(repo, b, [*pair, *other, *sh_pair, stale]), expected)
+        target.write_bytes(b"corrupt"); self.assertEqual(chosen_flakes.repeated(repo, b, [*pair, *other, *sh_pair, stale]), expected)
 
 
 if __name__ == "__main__":

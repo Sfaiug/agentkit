@@ -7,7 +7,6 @@ to ask for a missing object.
 
 from collections.abc import Iterable, Mapping
 from contextlib import contextmanager, suppress
-import hashlib
 import os
 from pathlib import Path
 import re
@@ -61,9 +60,7 @@ def reader(checkout, algorithm, shallow=()):
         if shallow:
             (repo / "shallow").write_text("".join(f"{oid}\n" for oid in shallow))
         # Disable commit-graph so a damaged cache never masks intact local objects.
-        (repo / "config").write_bytes(
-            b"[core]\ncommitGraph = false\n"
-            + (b"repositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n" if algorithm == "sha256" else b""))
+        (repo / "config").write_bytes(b"[core]\ncommitGraph = false\n" + (b"repositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n" if algorithm == "sha256" else b""))
 
         env = {k: v for k, v in gitcall.tool_env().items() if not k.startswith("GIT_")}
         env.update(GIT_DIR=".", GIT_CONFIG_NOSYSTEM="1", HOME=scratch, XDG_CONFIG_HOME=scratch,
@@ -168,79 +165,6 @@ def _walk(repo, env, tip, targets, width):
         return (set(targets) - remaining, child) if ok else None
 
 
-def _read_commits(repo, env, oids, width, deadline):
-    if not oids:
-        return {}
-    if (wait := deadline - time.monotonic()) <= 0:
-        raise subprocess.TimeoutExpired(["git", "cat-file"], gitcall.local_cap())
-    out = subprocess.run(["git", "-c", "core.packedGitWindowSize=4m", "-c", "core.packedGitLimit=16m",
-                          "-c", "core.deltaBaseCacheLimit=16m", "cat-file", "--batch"], cwd=repo, env=env,
-                         input="".join(f"{oid}\n" for oid in oids).encode("ascii"),
-                         capture_output=True, timeout=wait)
-    if not out.returncode and not out.stderr:
-        parsed, buf, at, alg = {}, out.stdout, 0, (hashlib.sha1 if width == 40 else hashlib.sha256)
-        for oid in oids:
-            if (nl := buf.find(b"\n", at)) < 0:
-                parsed = None; break
-            header = buf[at:nl].decode("ascii", "replace").split(" ")
-            if header == [oid, "missing"]:
-                at = nl + 1; continue
-            if len(header) != 3 or not header[2].isdigit():
-                parsed = None; break
-            size, end = int(header[2]), nl + 1 + int(header[2])
-            if end >= len(buf) or buf[end:end + 1] != b"\n":
-                parsed = None; break
-            body, at = buf[nl + 1:end], end + 1
-            if header[0] == oid and header[1] == "commit" and alg(f"commit {size}\0".encode() + body).hexdigest() == oid:
-                parsed[oid] = body
-        if parsed is not None and at == len(buf):
-            return parsed
-    if len(oids) == 1:
-        return {}
-    mid = len(oids) // 2
-    return (_read_commits(repo, env, oids[:mid], width, deadline)
-            | _read_commits(repo, env, oids[mid:], width, deadline))
-
-
-def _commit_parents(body, width):
-    lines = body.partition(b"\n\n")[0].decode("ascii", "replace").split("\n")
-    if not lines or not lines[0].startswith("tree ") or not _oid(lines[0][5:], width):
-        return None
-    parents, has_author, has_committer = [], False, False
-    for line in lines[1:]:
-        if line.startswith("parent ") and not has_author and not has_committer:
-            if not _oid(oid := line[7:], width):
-                return None
-            parents.append(oid)
-        elif line.startswith("author "):
-            has_author = True
-        elif line.startswith("committer "):
-            has_committer = True
-    return parents if has_author and has_committer else None
-
-
-def _walk_safe(repo, env, tip, targets, width):
-    # Hash-checked BFS skips corrupt or wrong-content commits without losing intact sibling routes.
-    deadline = time.monotonic() + gitcall.local_cap()
-    remaining, child, visited, frontier = set(targets), {}, set(), [tip]
-    while frontier and remaining:
-        commits = _read_commits(repo, env, frontier, width, deadline)
-        nxt = []
-        for commit in frontier:
-            if commit in visited or commit not in commits or (parents := _commit_parents(commits[commit], width)) is None:
-                continue
-            visited.add(commit)
-            remaining.discard(commit)
-            if not remaining:
-                break
-            for parent in parents:
-                if parent not in visited and parent not in child:
-                    child[parent] = commit
-                    nxt.append(parent)
-        frontier = nxt
-    return (set(targets) - remaining, child) if tip in visited else None
-
-
 def _prove(git, tip, claims, inspect=None, *, safe_walk=False):
     """(found, inspected) on a verified pack, (set(), None) when none reach tip, or None."""
     ctx = getattr(git, "_context", None)
@@ -255,18 +179,8 @@ def _prove(git, tip, claims, inspect=None, *, safe_walk=False):
                 valid[merge] = deps
     if not valid:
         return set(), None
-    try:
-        walked = (_walk_safe if safe_walk else _walk)(repo, env, tip, valid, width)
-        if not walked or not walked[0]:
-            return None if walked is None else (set(), None)
-        found, child = walked
-        witness = {tip}
-        for merge in found:
-            node = merge
-            while node not in witness:
-                witness.add(node)
-                node = child[node]
-        needed = witness.union(*(valid[merge] for merge in found))
+
+    def pack_verify(needed, witness, check=None):
         with tempfile.TemporaryDirectory(dir=repo, prefix="proof-") as tmp:
             pack_dir = Path(tmp)
             (pack_dir / "pack").mkdir()
@@ -283,8 +197,7 @@ def _prove(git, tip, claims, inspect=None, *, safe_walk=False):
             # Re-read witness parents solely from the verified pack (no alternates).
             pack_env = {**env, "GIT_OBJECT_DIRECTORY": str(pack_dir)}
             pack_git = lambda *args, input=b"": subprocess.run(
-                ["git", *args], cwd=repo, env=pack_env, input=input,
-                capture_output=True, timeout=gitcall.local_cap())
+                ["git", *args], cwd=repo, env=pack_env, input=input, capture_output=True, timeout=gitcall.local_cap())
             recheck = pack_git("-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted", "--parents", "--stdin",
                                input="".join(f"{oid}\n" for oid in sorted(witness)).encode("ascii"))
             if recheck.returncode or recheck.stderr or not recheck.stdout.endswith(b"\n"):
@@ -295,9 +208,42 @@ def _prove(git, tip, claims, inspect=None, *, safe_walk=False):
                 if not tokens or not all(_oid(t, width) for t in tokens) or tokens[0] in parents:
                     return None
                 parents[tokens[0]] = set(tokens[1:])
-            if not (parents.keys() == witness and all(n in parents[child[n]] for n in witness if n != tip)):
-                return None
-            return (found, None) if inspect is None else (None if (got := inspect(pack_git, found)) is None else (found, got))
+            return None if parents.keys() != witness else (parents if check is None else check(pack_git, parents))
+
+    def walk_safe():
+        # Fsck-verified BFS drops corrupt/malformed parents without losing intact sibling routes.
+        deadline = time.monotonic() + gitcall.local_cap()
+        def verified(oids):
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(["git"], gitcall.local_cap())
+            if (got := pack_verify(set(oids), set(oids))) is not None:
+                return got
+            return {} if len(oids) == 1 else verified(oids[:len(oids) // 2]) | verified(oids[len(oids) // 2:])
+        remaining, child, visited, frontier = set(valid), {}, set(), [tip]
+        while frontier and remaining:
+            got, nxt = verified(frontier), []
+            for commit in (c for c in frontier if c in got):
+                visited.add(commit); remaining.discard(commit)
+                if not remaining:
+                    break
+                for parent in got[commit]:
+                    if parent not in visited and parent not in child:
+                        child[parent] = commit; nxt.append(parent)
+            frontier = nxt
+        return (set(valid) - remaining, child) if tip in visited else None
+
+    try:
+        if not (walked := walk_safe() if safe_walk else _walk(repo, env, tip, valid, width)) or not walked[0]:
+            return None if walked is None else (set(), None)
+        found, child = walked; witness = {tip}
+        for merge in found:
+            node = merge
+            while node not in witness:
+                witness.add(node); node = child[node]
+        needed = witness.union(*(valid[merge] for merge in found))
+        check = lambda pg, ps: (None if not all(n in ps[child[n]] for n in witness if n != tip)
+                                else (found, None) if inspect is None else (None if (g := inspect(pg, found)) is None else (found, g)))
+        return pack_verify(needed, witness, check)
     except subprocess.TimeoutExpired:
         raise
     except (OSError, subprocess.SubprocessError, ValueError):
