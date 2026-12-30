@@ -1190,9 +1190,8 @@ def do_merge(lp, url, upstream):
             lp.log(f"WARN {cause}; re-fetching, re-checking and retrying in {delay}s "
                    f"({raced}/{GITHUB_RETRIES})")
             _wait_out(lp, delay)
-            frc, fetched = gitcall.fetch(lp.wt, "origin")
-            if frc != 0:
-                return roundloop.note(lp, f"git fetch origin failed: {fetched[-400:]}", failed=True)
+            if not roundloop.fetch_origin(lp):
+                return False
             try:
                 current = pr_head(lp.run_dir, url, observe=observe)
             except gitcall.Stopped:

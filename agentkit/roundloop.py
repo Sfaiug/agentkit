@@ -2970,6 +2970,13 @@ def resolve_conflicts(lp, upstream, out, how, tip=None, *, recheck=True):
     return True
 
 
+def fetch_origin(lp, *args):
+    rc, out = gitcall.fetch(lp.wt, "origin", *args)
+    if rc != 0:
+        return note(lp, f"git fetch origin failed: {gitcall.fetch_diagnostic(out)[-400:]}", failed=True)
+    return True
+
+
 def integrate(lp, upstream, *, tip=None):
     """Integrate one pinned target tip, resolving conflicts and rechecking changed work.
 
@@ -2987,9 +2994,8 @@ def integrate(lp, upstream, *, tip=None):
     if tip is None:
         # --prune: a merged PR's branch, deleted on origin, otherwise leaves its tracking ref
         # behind, and push's lease holds a later run that reuses the name to that dead head
-        rc, out = gitcall.fetch(lp.wt, "origin", "--prune")
-        if rc != 0:
-            return note(lp, f"git fetch origin failed: {out[-400:]}", failed=True)
+        if not fetch_origin(lp, "--prune"):
+            return False
         tip = gitcall.upstream_tip(lp.wt, upstream, check=False)
         if not tip:
             return note(lp, f"{upstream} does not exist on origin; nothing to merge into",

@@ -3199,7 +3199,8 @@ def fetch_pr(repo, number, base, log):
         if code == 0:
             return
         if out != f"fatal: couldn't find remote ref {ref}" or tried == GITHUB_RETRIES:
-            raise config.Error(f"git fetch origin {ref} {base} failed in {repo}: {out}")
+            raise config.Error(f"git fetch origin {ref} {base} failed in {repo}: "
+                               f"{gitcall.fetch_diagnostic(out)}")
         delay = turns.transient_delay(tried + 1)
         log(f"WARN GitHub has not published {ref}; fetching again in {delay}s "
             f"({tried + 1}/{GITHUB_RETRIES})")
