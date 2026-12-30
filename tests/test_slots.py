@@ -343,6 +343,35 @@ class Slots(unittest.TestCase):
                     record.save_state(directory, state)
                     state = record.read_state(directory)
 
+    def test_clock_recovery_during_a_seat_outage_cannot_cover_an_unseen_play(self):
+        clock = self._seat_wait(10000)
+        _, state = self._put_queued("acme", 9800, launched_session="fix-api")
+        with patch.dict(os.environ, {pair_clock.NOW: "bad"}):
+            self._refused(state, since=10000)
+        self._play(clock, 10020)
+        for reader in ("followed_session", "seat_paused_at"):
+            clock.return_value += 5
+            with patch.object(config, reader, side_effect=OSError):
+                self._refused(state, since=10000)
+        for clock.return_value in (10040, 10050):
+            self._refused(state, since=10040)
+
+    def test_exemption_without_a_clock_keeps_the_latest_known_observation(self):
+        clock = self._seat_wait(10000)
+        _, state = self._put_queued("acme", 9800, launched_session="fix-api", first=True)
+        self._refused(state, since=10000)
+        clock.return_value = 10020
+        config.set_seat_paused("fix-api", True)
+        self._refused(state, since=10000)
+        clock.return_value = 10030
+        with patch.dict(os.environ, {pair_clock.NOW: "bad"}):
+            self._refused(state, since=10000)
+        state.pop("first")
+        clock.return_value = 10020
+        config.set_seat_paused("fix-api", False)
+        clock.return_value = 10040
+        self._refused(state, since=10040)
+
     def test_priority_covers_only_plays_through_its_last_exempt_poll(self):
         clock = self._seat_wait(10000)
         for kind in ("disk", "count"):
@@ -402,8 +431,18 @@ class Slots(unittest.TestCase):
         self._put_queued("first", 9000)
         with patch.object(config, "followed_session", side_effect=OSError):
             self._refused(state, since=10020)
+        self.assertIsNone(state["slot_wait_play"]["edge"])
         clock.return_value = 10210
         self._refused(state, since=10020)
+        # A new cause also starts with its own wall evidence when the stamp reader fails.
+        self._play(clock, 10220)
+        record.save_state(config.RUNS / "first", dict(run_id="first", state="pass", slot_waiting=False))
+        clock.return_value = 10230
+        with patch.object(config, "followed_session", side_effect=OSError):
+            self._refused(state, since=10230)
+        clock.return_value = 10240
+        with patch.object(config, "seat_played", side_effect=AttributeError):
+            self._refused(state, since=10230)
 
     def test_play_falls_back_to_the_edge_only_when_the_stamps_cannot_be_compared(self):
         clock = self._seat_wait(10000)

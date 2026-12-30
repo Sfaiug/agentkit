@@ -1145,13 +1145,15 @@ def _record_refusal(state, prior, ahead, now=None, *, marker=False):
     if priority is None:
         state.pop("slot_wait_play", None)
     else:
-        # Only a fresh start or an exemption covers Plays we couldn't read.
-        # Advancing this on an ordinary poll could hide a Play during an outage.
-        if (not keep or priority or not through
-                or (observed and paused_at is not None and observed.boot != through.boot)):
-            through = observed or played
         if not keep:
-            priority_at = None
+            through = last_edge = priority_at = None
+        # Only a fresh start or an exemption covers Plays we couldn't read.
+        # Otherwise wait for a readable seat to establish a clock on this boot.
+        if observed and (not keep or priority
+                         or (paused_at is not None and (not through or observed.boot != through.boot))):
+            through = observed
+        elif played and (not through or (played.boot == through.boot and played.since > through.since)):
+            through = played
         state["slot_wait_play"] = dict(
             edge=paused_at if paused_at or last_edge is None else last_edge, paused=paused,
             priority=priority, priority_at=now if priority else priority_at,
