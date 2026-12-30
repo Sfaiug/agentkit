@@ -103,29 +103,50 @@ def _encode(row, *, changing=False):
     return data
 
 
+def _remove_published(path, directory, payload):
+    folder = path.parent
+    fd = os.open(folder, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        opened = os.fstat(fd)
+        if not os.path.samestat(opened, directory):
+            return
+        if opened.st_mode & 0o300 != 0o300:
+            os.chmod(f"/proc/self/fd/{fd}", 0o700)
+        if not os.path.samestat(os.lstat(path.name, dir_fd=fd), payload):
+            return
+        os.unlink(path.name, dir_fd=fd)
+        if os.path.samestat(folder.lstat(), opened):
+            os.rmdir(folder)
+    finally:
+        os.close(fd)
+
+
 @contextmanager
 def _report(run_dir, kind, identity, changing, clear_on_error=True):
     owner, held = os.getpid(), ExitStack()
     guard = threading.Lock()
-    folder = address = None
-
-    def unmap():
-        nonlocal address
-        address = None
-        held.close()
+    folder = address = published = None
 
     def release():
-        nonlocal folder
+        nonlocal folder, address
         # A fork inherits the callbacks but the mapping address is free for the child's use.
-        if os.getpid() == owner:
-            with guard:
-                unmap()
-            if folder:
-                with suppress(OSError):
-                    clear_report(folder)
-                folder = None
+        if os.getpid() != owner:
+            return
+        with guard:
+            mine, folder, address = folder, None, None
+        if mine is None:
+            return
+        with suppress(*_ERRORS):
+            if published is None:
+                held.close()
+                clear_report(mine)
+            else:
+                # Keep the mapping through cleanup so neither inode can be recycled.
+                with held:
+                    _remove_published(published, directory, payload)
 
     def show(**fields):
+        nonlocal address
         if os.getpid() != owner or address is None:
             return
         data = _CLEAR
@@ -148,12 +169,18 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                 return
             if fields and not clear_on_error:
                 return
-            # A failed copy may have left the previous attempt intact. Drop the
-            # mapping if even clearing fails. Unlink still belongs to scope exit.
+            # A failed copy may have left the previous attempt intact.
             try:
                 _copy(write, address, _CLEAR)
+                return
             except _ERRORS:
-                unmap()
+                address = None
+        # A truncated file already shows nothing. Otherwise retire it now.
+        with suppress(*_ERRORS):
+            current = published.lstat()
+            if not current.st_size and os.path.samestat(current, payload):
+                return
+        release()
 
     try:
         try:
@@ -167,8 +194,10 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                 new = Path(run_dir) / f"{_PREFIX}{owner}-{ticks}-{secrets.token_hex(8)}"
                 new.mkdir(mode=0o700)
                 folder = new
+                directory = folder.lstat()
                 path = folder / "report"
                 with path.open("x+b") as report:
+                    payload = os.fstat(report.fileno())
                     address, libc = _lock(report.fileno(), held, changing)
                     if changing:
                         write = libc.process_vm_writev
@@ -177,7 +206,7 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                     else:
                         report.write(_encode((*base, owner, address)))
                         report.flush()
-                os.rename(path, path.with_suffix(_PROGRESS if changing else ".json"))
+                published = path.rename(path.with_suffix(_PROGRESS if changing else ".json"))
         except _ERRORS:
             release()
         del kind, identity    # don't retain discarded inputs in the suspended generator

@@ -341,6 +341,90 @@ class CrewAndSquares(Sandbox):
                 self.assertEqual(activity.current(directory), [])
                 raise record.StopRequested
 
+    def test_cleanup_spares_a_directory_swapped_in_at_open_even_with_a_link_to_the_report(self):
+        real_open = os.open
+
+        def swap(name, flags, *args, **kw):
+            if name == folder and flags & os.O_DIRECTORY:
+                folder.rename(directory / "old")
+                incoming.rename(folder)
+            return real_open(name, flags, *args, **kw)
+
+        for publish in (activity.scope, activity.progress):
+            directory = self.ended(publish.__name__)
+            incoming = directory / "incoming"
+            incoming.mkdir()
+            incoming.chmod(0o755)
+            folder = None
+            with patch.object(os, "open", swap), publish(directory, "test") as show:
+                folder, = directory.glob("tmp-activity-*")
+                report, = folder.iterdir()
+                if show:
+                    show(child=22)
+                    (incoming / report.name).hardlink_to(report)
+                else:
+                    (incoming / report.name).write_text("unrelated")
+                expected = (incoming / report.name).stat()
+            self.assertTrue(os.path.samestat(report.stat(), expected))
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
+
+    def test_cleanup_removes_only_the_published_name_and_rechecks_before_rmdir(self):
+        directory = self.ended("checks")
+        chmod = os.chmod
+        with patch.object(os, "chmod", side_effect=AssertionError), activity.scope(directory, "test"):
+            folder, = directory.glob("tmp-activity-*")
+            for name in ("report", "report.progress.json"):
+                (folder / name).write_text("other")
+            chmod(folder, 0o2700)
+        self.assertEqual(sorted(os.listdir(folder)), ["report", "report.progress.json"])
+
+        directory = self.ended("moved")
+        unlink = os.unlink
+
+        def move_after_unlink(*args, **kw):
+            # The mapping still pins the original inodes at unlink.
+            self.assertEqual(activity.current(directory), [("test", 10000, {})])
+            unlink(*args, **kw)
+            folder.rename(directory / "old")
+            folder.mkdir()
+
+        with patch.object(os, "unlink", move_after_unlink), activity.scope(directory, "test"):
+            folder, = directory.glob("tmp-activity-*")
+        self.assertEqual(os.listdir(directory / "old"), [])
+        self.assertTrue(folder.is_dir())
+
+    def test_failed_clear_retires_once_even_when_unlink_stops(self):
+        directory = self.ended("checks")
+
+        def stop(*args, **kw):
+            with patch.object(activity, "_copy", side_effect=AssertionError):
+                show(child=33)
+            raise record.StopRequested
+
+        with activity.progress(directory, "test") as show:
+            show(child=22)
+            report, = directory.glob("*/*.progress.json")
+            with (patch.object(activity, "_copy", side_effect=OSError),
+                  patch.object(os, "unlink", stop), self.assertRaises(record.StopRequested)):
+                show()
+            self.assertEqual(activity.current(directory), [])
+            report.unlink()
+            report.write_text("unrelated")
+        self.assertEqual(report.read_text(), "unrelated")
+
+    def test_truncated_progress_replaced_before_exit(self):
+        directory = self.ended("checks")
+        with activity.progress(directory, "test", clear_on_error=False) as show:
+            show(child=22)
+            report, = directory.glob("*/*.progress.json")
+            report.write_bytes(b"")
+            show()
+            report.unlink()
+            report.parent.rmdir()
+            report.parent.mkdir()
+            report.write_text("unrelated")
+        self.assertEqual(report.read_text(), "unrelated")
+
     def test_overlapping_scopes_and_a_writer_that_dies_without_cleanup(self):
         directory = self.ended("checks")
         with ExitStack() as parent:
@@ -664,6 +748,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                 report.write_bytes(raw)
                 self.assertEqual(activity.current(storage), [])
                 self.assertEqual(activity.current(link), [])
+            self.assertEqual(report.read_bytes(), raw)
             folder = storage / ".activity"
             folder.mkdir()
             unreadable = folder / "unreadable.json"
