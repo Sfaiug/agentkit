@@ -25,12 +25,10 @@ class Removal:
     def remove(self):
         return gc._remove_observed(self.session, self.observed, retry=self._retry)
 
-    def _retry(self, operation, child, code):
+    def _retry(self, operation, child, code, unchanged):
         original = self.observed.get(child.parent)
-        if (code != errno.EACCES or not hasattr(os, "O_PATH")
-                or original is None or original.st_mode & stat.S_IWUSR):
+        if code != errno.EACCES or original is None or original.st_mode & stat.S_IWUSR:
             return False
-        expected = self.observed[child]
         with ExitStack() as stack:
             chain = []
 
@@ -68,14 +66,7 @@ class Removal:
                 if (not os.path.samestat(folder, original) or folder.st_uid != os.getuid()
                         or folder.st_gid != original.st_gid or folder.st_mode != (original.st_mode | write)):
                     return False
-                current = os.lstat(child.name, dir_fd=parent)
-                if (not os.path.samestat(current, expected) or not os.path.samestat(current, os.fstat(entry))
-                        or current.st_uid != os.getuid() or current.st_mode != expected.st_mode):
-                    return False
-                # Emptying directories changes their times. Files may have new work
-                # even when the directory containing them is read-only.
-                return (stat.S_ISDIR(expected.st_mode)
-                        or retention._stat_fingerprint(current) == retention._stat_fingerprint(expected))
+                return unchanged(parent, entry)
 
             mode = stat.S_IMODE(original.st_mode)
             # chmod silently drops setgid outside our groups, even on restore.
