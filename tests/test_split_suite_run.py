@@ -443,12 +443,19 @@ class TidyRun(unittest.TestCase):
         self.now -= 1
         self.start(1)
         self.now += 1
+        self.commit({LOGIN: "cart_total session"})
         self.assertEqual(self.start(2), [CART, LOGIN])
+        path = self.spawned[-1] / "task.md"
+        self.assertEqual(task.done_when(task.parse_task(path)[1], path),
+                         [f"{config.REPO}/bin/ak cheaper {LOGIN}"])
         record.save_state(self.spawned[-1], {"state": "fail"})
         self.now += 89 * 86400
         self.start(2)           # each file had its run
         self.now += 1
         self.assertEqual(self.start(3), [LOGIN, CART])
+        path = self.spawned[-1] / "task.md"
+        self.assertEqual(task.done_when(task.parse_task(path)[1], path),
+                         [f"{config.REPO}/bin/ak cheaper {CART} {TAX}"])
 
     def test_a_failed_start_spends_no_file_unless_the_tick_takes_it_up(self):
         for failure in (OSError("disk full"), RuntimeError("no start")):

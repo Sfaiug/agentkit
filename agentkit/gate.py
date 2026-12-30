@@ -3944,7 +3944,7 @@ def tidy_suite_run(directory, state, command, cwd, path, log):
         if today or not fresh:
             return
         first = min(fresh, key=lambda file: (-times[file], file))
-        (_, alike), = alike_tests.nearest(cwd, "HEAD", "HEAD", sorted(times.keys() - {first}),
+        (_, alike), = alike_tests.nearest(cwd, "HEAD", "HEAD", sorted(fresh - {first}),
                                           [first], most=29)
         files = [first, *alike]
         target = (state.get("target") or state["base"]).removeprefix("origin/")
