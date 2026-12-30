@@ -438,6 +438,93 @@ class HealthAfterMerge(unittest.TestCase):
             {"session": SEAT, "kind": "needs", "text": "Ship the parser today?", "time": when,
              **extra}) + "\n")
 
+    def test_notified_passes_skip_delivery_work_only_after_history_has_their_exact_proof(self):
+        first = self.merged(self.declare("exit 0"))
+        second = self.merged(self.declare("true"), "run-b")
+        monitored = self.declare("true", deployed="exit 0")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+        before = [record.read_state(d) for d in (first, second)]
+        self.assertTrue(all(st.get("live_notified") and "health" not in st for st in before))
+        self.probes.reset_mock()
+        self.api.reset_mock()
+        with patch.object(history, "_write", wraps=history._write) as writes, \
+                patch.object(handback, "delivery_lock", wraps=handback.delivery_lock) as locks, \
+                patch.object(history, "_connect", wraps=history._connect) as opens:
+            self.tick(NOW + 1)
+            self.assertEqual((writes.call_count, locks.call_count, opens.call_count), (0, 0, 1))
+        self.assertEqual([record.read_state(d) for d in (first, second)], before)
+
+        # Lost or earlier stored live_at still repairs history; default run_evidence keeps MAX semantics.
+        history.done("seat:acme", NOW, NOW - 800, [second.name])
+        for stored in (None, NOW - 30, NOW - 0.001):
+            history.update_run(second.name, live_at=stored)
+            if stored is not None:
+                self.assertEqual(history.run_evidence([second.name], now=NOW + 2)[0][second.name][1], NOW)
+                self.assertEqual(history.run_evidence([second.name], now=NOW + 2, exact_live=True)[0], {})
+            self.tick(NOW + 2, dry_run=True)
+            self.assertEqual(history.get(second.name)["live_at"], stored)
+            with patch.object(history, "update_run", wraps=history.update_run) as saves:
+                self.tick(NOW + 2)
+                self.assertEqual({call.args[0] for call in saves.call_args_list}, {second.name})
+            self.assertEqual(history.get(second.name)["live_at"], NOW)
+        receipt, = history.delivery_receipts(NOW, NOW)
+        self.assertEqual(receipt["live_at"], NOW)
+        self.probes.assert_not_called()
+        self.api.assert_not_called()
+
+        self.merged(monitored, "run-c")
+        with patch.object(history, "time", watch.time):
+            self.tick(NOW + 3)
+            self.probes.reset_mock()
+            self.tick(NOW + 4)
+        self.assertCountEqual([call.args[1:3] for call in self.probes.call_args_list],
+                              [(monitored, "true"), (monitored, "exit 0")])
+
+    def test_colliding_run_ids_are_excluded_from_settled_pass_shortcut(self):
+        with self.subTest("earlier run claims later run's id"):
+            first = self.merged(self.declare("exit 0 # earlier"), "run-a", age=700)
+            second = self.merged(self.declare("true"), "run-b", age=600)
+            with patch.object(history, "time", watch.time):
+                self.tick()
+            expected = (record.read_state(second)["merge_sha"], NOW)
+            with record.record(first) as st:
+                st["run_id"] = second.name
+            self.tick(NOW + 1)
+            self.assertEqual(history.run_evidence([second.name], now=NOW + 2)[0].get(second.name), expected)
+
+        with self.subTest("copied record keeps both rows' proofs"):
+            self.setUp()
+            with patch.object(history, "time", watch.time):
+                first = self.merged(self.declare("exit 0"))
+                self.tick()
+                second = self.merged(self.declare("true"), "run-b", age=300)
+                self.tick(NOW + 30)
+            before = history.run_evidence([first.name, second.name], now=NOW + 60)[0]
+            self.assertEqual(len(before), 2)
+            (first / "run.json").write_bytes((second / "run.json").read_bytes())
+            self.tick(NOW + 60)
+            self.assertEqual(history.run_evidence([first.name, second.name], now=NOW + 60)[0], before)
+
+    def test_mismatched_deployed_record_preserves_rollback_monitoring(self):
+        up = self.root / "up"
+        up.touch()
+        self.declare(None)
+        first = self.merged(self.declare("exit 0"))
+        sha = self.declare(f'test -e "{up}"', "exit 0")
+        second = self.merged(sha, "run-b")
+        with record.record(second) as st:
+            st["pr"] = PR.replace("/pull/7", "/pull/8")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+            with record.record(second) as st:
+                st["run_id"] = first.name
+            up.unlink()
+            for elapsed in (1, 152, 303):
+                self.tick(NOW + elapsed)
+        self.assertTrue(self.launch.called)
+        self.assertEqual(self.launch.call_args.kwargs["repair"]["revert"], sha)
+
     def test_a_live_change_is_recorded_on_the_run_and_the_seat_is_never_told(self):
         """Whatever the seat's last notice: a change being live is nothing of its to decide."""
         for when, extra in ((NOW - 300, {}), (NOW - 900, {}), (NOW - 300, {"seen": True})):
