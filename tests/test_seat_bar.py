@@ -276,14 +276,27 @@ class SeatBar(Sandbox):
                 statusbar.redress(seat, {"word": "working"}, mine=[("acme", state)])
 
     def test_legacy_refusal_survives_a_queue_older_than_the_waiter(self):
+        self.seat("fix-api")
         memory = "waiting for memory · 1 G free, needs 3 G"
+        steady = "waiting for steady readings · 8 G free, load 0"
         state = dict(state="queued", run_id="acme", slot_waiting=True, slot_wait_kind="memory",
                      slot_wait_reason=memory, queued_at=NOW - 100)
+        named = dict(state, launched_session="fix-api")
+        sentence = dict(named, slot_wait_reason=steady)
+        del sentence["slot_wait_kind"]
         with self.no_census():
             for queue in ([], ["peer"]):
                 with patch("time.time", return_value=NOW - 400):
                     gate._save_queue(0, queue)
                 self.assertSlot(state, "waiting for memory", memory)
+                self.assertSlot(named, "waiting for memory", memory)
+                self.assertSlot(sentence, "waiting for steady readings", steady)
+                with patch.object(config, "followed_session", side_effect=OSError):
+                    self.assertSlot(named, "waiting for a slot", "waiting for a slot")
+            config.set_seat_paused("fix-api", True)
+            self.assertSlot(named, "paused", gate.slot_line(None))
+            config.set_seat_paused("fix-api", False)
+            self.assertSlot(sentence, "waiting for a slot", "waiting for a slot")
             gate._save_queue(0, ["peer"])
             self.assertSlot(state, "waiting for a slot", "waiting for a slot")
 

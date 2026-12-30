@@ -1565,9 +1565,10 @@ def _slot_wait(state, now):
                 return unknown
             if since is not None and head_since > since:
                 since = None
-    elif (transitions.launched_name(state) and not view.exempt
-          and (at or mark is False) and (ahead is None or not reason)):
-        return unknown
+    elif transitions.launched_name(state) and not view.exempt and (at or mark is False):
+        # A readable seat with no pause history cannot have interrupted this old refusal.
+        if not reason or (ahead is None and not (paused_at == 0 and 0 < at < transitions.first_queued(state))):
+            return unknown
 
     # The oldest receipts kept only a sentence, even for an unlisted run.
     if not dated and kind is None and reason:
