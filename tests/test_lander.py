@@ -829,8 +829,8 @@ class Lander(LanderFixture, unittest.TestCase):
             earlier = work._replace(identity=work.identity | {"children": work.identity["children"][:-1]})
             with patch.object(activity, "current", side_effect=[[earlier], [work]]):
                 self.assertEqual(menu.own_tasks(saved)[0].reason, active.reason)
-            live.clear()
-            self.assertEqual(menu.own_tasks(saved), [(2, "waiting")])
+            live[200] = live[200]._replace(start=work.identity["children"][-1][1] + 1)
+            self.assertEqual(menu.own_tasks(saved), [(2, "waiting")])    # PID reused
 
     def test_display_failures_leave_the_verdict_and_stops_alone(self):
         members = [self.member("first"), self.member("later", 2, more="yes")]
