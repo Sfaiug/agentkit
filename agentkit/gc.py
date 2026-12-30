@@ -961,7 +961,15 @@ def uncertain_checkout(state):
         not isinstance(state.get(flag, False), bool) for flag in ("merged", "scratch"))
 
 
-def old_run_scope(directory, state, paths):
+def tree_missing(tree):
+    try:
+        tree.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def old_run_scope(directory, state, paths, held):
     """What can expire with a run whose seat is gone."""
     try:
         if session_lives(transitions.launched_session(state)):
@@ -977,11 +985,9 @@ def old_run_scope(directory, state, paths):
             return None
     elif tree is None or not retention.busy(tree, paths):
         return "whole"
-    # A process argument can still name a file long after its tree is gone.
-    try:
-        tree.lstat()
-    except FileNotFoundError:
-        return "record" if kept else "whole"
+    # A rename after the inventory cannot turn an open file into a stale argument.
+    if tree_missing(tree) and not retention.busy(tree, held):
+        return "record" if kept else "missing"
     return None
 
 
@@ -1047,7 +1053,8 @@ def gc_candidates(now=None, *, automatic=False):
     now = time.time() if now is None else now
     pressure = disk_pressure()
     age = retention.PRESSURE_AGE if pressure else GC_AGE
-    paths = retention.process_paths()
+    held = set()
+    paths = retention.process_paths(held=held)
     left = leftovers()
     yield from gone_jobs(now)
     for directory in retention.children(config.RUNS):
@@ -1076,7 +1083,7 @@ def gc_candidates(now=None, *, automatic=False):
                 and not record.writing(directory) and not scratch_lives(directory)
                 and retention.safe(directory)):
             try:
-                scope = old_run_scope(directory, state, paths)
+                scope = old_run_scope(directory, state, paths, held)
             except OSError:
                 continue
             if scope:
@@ -1666,7 +1673,8 @@ def gc(report, automatic=False):
                             state = retention.read_json(directory / "run.json")
                             if retention.fingerprint(directory / "run.json") != item["state_identity"]:
                                 continue
-                            paths = retention.process_paths(own_locks=(recovery, delivery))
+                            held = set()
+                            paths = retention.process_paths(own_locks=(recovery, delivery), held=held)
                             if item.get("throwaway"):
                                 # A write can land between reading the record and fingerprinting it.
                                 age = retention.PRESSURE_AGE if disk_pressure() else GC_AGE
@@ -1685,10 +1693,21 @@ def gc(report, automatic=False):
                                         if item["final"] else item["interrupted_at"]
                                         == idle_interrupted(state, time.time())):
                                     continue
-                                scope = old_run_scope(directory, state, paths)
+                                scope = old_run_scope(directory, state, paths, held)
                                 if not scope:
                                     continue
-                                if scope == "whole":
+                                if scope == "missing":
+                                    # A stale argument permits retiring a gone checkout's branch,
+                                    # never removing a tree that returns under the same name.
+                                    tree = own_tree(state)
+                                    if tree in refused or not tree_missing(tree):
+                                        continue
+                                    if (worktrees.checkout_removable(state)
+                                            and not worktrees.under_code(tree)):
+                                        worktrees.prune_worktrees(state["repo"], report)
+                                        worktrees.drop_local_branch(state["repo"], state.get("branch"),
+                                                                    report)
+                                elif scope == "whole":
                                     # The record naming this checkout and branch is going.
                                     # Never retry a tree already reported as left behind.
                                     tree = own_tree(state)

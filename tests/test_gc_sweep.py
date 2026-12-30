@@ -1011,6 +1011,22 @@ class GcSweep(Sandbox):
         (directory / "result.md").write_text("result\n")
         return directory, work
 
+    def replay_during_rename(self, plan):
+        # The inventory saw the writer, but the workspace moves away during the check.
+        scope = gc.old_run_scope
+
+        def during_rename(directory, state, *args, **kw):
+            tree = gc.own_tree(state)
+            moved = tree.rename(tree.with_suffix(".bak"))
+            try:
+                return scope(directory, state, *args, **kw)
+            finally:
+                moved.rename(tree)
+
+        with (patch.object(gc, "gc_candidates", return_value=iter(plan)),
+              patch.object(gc, "old_run_scope", during_rename)):
+            self.assertEqual(gc.gc(lambda _: None), [])
+
     def test_old_runs_stay_while_their_workspaces_are_open(self):
         self.stack.enter_context(patch.object(retention, "process_dirs",
                                               return_value=[Path("/proc") / str(os.getpid())]))
@@ -1030,6 +1046,8 @@ class GcSweep(Sandbox):
                 self.assertEqual([item for item in preview if item.get("run") in runs], [])
             with patch.object(gc, "gc_candidates", return_value=iter(plan)):
                 self.assertEqual(gc.gc(lambda _: None), [])
+
+            self.replay_during_rename(plan)
             for run in (directory, scratch):
                 self.assertTrue((run / "run.json").is_file())
             for stream in (checkout, deliverable):
@@ -1042,21 +1060,26 @@ class GcSweep(Sandbox):
 
     def test_stale_arguments_do_not_keep_runs_whose_workspaces_are_gone(self):
         old = time.time() - 35 * DAY
-        directory, wt, _ = self.receipt("archived", self.repo, started_at=old, finished_at=old)
+        directory, wt, branch = self.receipt("archived", self.repo, started_at=old, finished_at=old)
         scratch, work = self.scratch("scratch", 35 * DAY)
         runs = [str(directory), str(scratch)]
+        plan = [item for item in gc.gc_plan() if item["kind"] == "old-run"]
+        self.assertCountEqual([item["path"] for item in plan], runs)
         proc = self.root / "123"
         proc.mkdir()
         (proc / "cmdline").write_bytes(b"editor\0" + os.fsencode(wt / "tracked") + b"\0"
                                        + os.fsencode(work / "crosscheck.md") + b"\0")
         with patch.object(retention, "process_dirs", return_value=[proc]):
             self.assertFalse(any(item.get("run") in runs for item in gc.gc_plan()))
-            self.git(self.repo, "worktree", "remove", str(wt))
+            self.replay_during_rename(plan)
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            shutil.rmtree(wt)
             shutil.rmtree(work)
             for automatic in (False, True):
                 plan = gc.gc_plan(automatic=automatic)
                 self.assertCountEqual([item["path"] for item in plan if item["kind"] == "old-run"], runs)
             self.assertCountEqual(gc.gc(lambda _: None), runs)
+            self.assertFalse(self.branch_exists(self.repo, branch))
 
     def test_a_scratch_workspace_goes_only_with_its_run_directory(self):
         # Its files are what the run delivered: neither the collector nor the sweep takes

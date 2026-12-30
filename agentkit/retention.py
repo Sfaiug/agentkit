@@ -358,13 +358,14 @@ def process_dirs():
     return Path("/proc").iterdir()
 
 
-def process_paths(*, own_locks=()):
+def process_paths(*, own_locks=(), held=None):
     """Additional protection for orphaned writers holding a path after their owner exits.
 
     Login daemons may hide descriptors even from their own uid. They are not the recorded
     artifact writers: each candidate separately requires a dead process identity and a free
     writer lease. An unreadable *owner* is always treated as live by process_active. A missing
     process inventory, unlike individual disappearing/privileged descriptors, fails closed.
+    If supplied, `held` gets just working directories and open files, excluding arguments.
     """
     paths = set()
     own_locks = {str(path) for path in own_locks}
@@ -391,6 +392,8 @@ def process_paths(*, own_locks=()):
                     continue
                 if target.startswith("/"):
                     paths.add(target)
+                    if held is not None:
+                        held.add(target)
             except OSError:
                 pass
         try:
