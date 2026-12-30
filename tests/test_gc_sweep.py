@@ -1378,25 +1378,26 @@ class GcSweep(Sandbox):
         self._declare_cleanup()
         self_proc = [Path("/proc") / str(os.getpid())]
         then = time.time() - 35 * DAY
-        git, stat_fn, lstat_fn = run.git, os.stat, os.lstat
+        git_out, stat_fn, lstat_fn = run.git_out, os.stat, os.lstat
         for mode in ("reader", "estale"):
             for collect in (gc.gc, gc.sweep):
                 with self.subTest(mode=mode, collect=collect.__name__):
                     directory, wt, branch = self.receipt(
                         f"{mode}-{collect.__name__}", self.repo, started_at=then, finished_at=then)
-                    pruned, errors, readers = [], [], []
+                    removed, errors, readers = [], [], []
                     with ExitStack() as held:
-                        def after_prune(repo, *args, **kw):
-                            result = git(repo, *args, **kw)
-                            if args[:2] == ("worktree", "prune") and not wt.exists() and not pruned:
-                                pruned.append(wt)
+                        def after_remove(repo, *args, **kw):
+                            result = git_out(repo, *args, **kw)
+                            if (args[:2] == ("worktree", "remove") and args[-1] == str(wt)
+                                    and result[0] == 0 and not wt.exists() and not removed):
+                                removed.append(wt)
                                 if mode == "reader":
                                     readers.append(held.enter_context((directory / "result.md").open()))
                             return result
 
                         def fail_once(fn):
                             def lookup(path, *args, **kw):
-                                if pruned and path in (wt, str(wt)) and not errors:
+                                if removed and path in (wt, str(wt)) and not errors:
                                     errors.append(path)
                                     raise OSError(errno.ESTALE, "Stale file handle", str(wt))
                                 return fn(path, *args, **kw)
@@ -1405,11 +1406,12 @@ class GcSweep(Sandbox):
                         if mode == "estale":
                             held.enter_context(patch.object(os, "stat", fail_once(stat_fn)))
                             held.enter_context(patch.object(os, "lstat", fail_once(lstat_fn)))
-                        with (patch.object(run, "git", after_prune),
+                        with (patch.object(run, "git_out", after_remove),
                               patch.object(retention, "process_dirs", return_value=self_proc),
                               patch.object(worktrees.worker, "kill_marked")):
                             collect(lambda _: None)
-                    self.assertEqual(len(pruned), 1)
+                    self.assertEqual(len(removed), 1)
+                    self.assertEqual(len(errors), 1 if mode == "estale" else 0)
                     self.assertEqual(len(readers), 1 if mode == "reader" else 0)
                     self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
                     if collect is gc.gc:
@@ -1419,6 +1421,35 @@ class GcSweep(Sandbox):
                         self.git(self.repo, "switch", "main")
                         gc.gc(lambda _: None)
                         self.assertTrue(self.branch_exists(self.repo, branch))
+
+    def test_successful_merged_removal_keeps_closed_siblings_staged_work(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads a chmod 000 directory")
+        self_proc = [Path("/proc") / str(os.getpid())]
+        for collect in (gc.sweep, gc.gc):
+            with self.subTest(collect=collect.__name__):
+                name = f"alpha-{collect.__name__}"
+                alpha = self.seat(self.repo, name)
+                self.addCleanup(lambda p=alpha: p.exists() and p.chmod(0o755))
+                original = (alpha / "tracked").read_text()
+                (alpha / "tracked").write_text("only staged\n")
+                self.git(alpha, "add", "tracked")
+                (alpha / "tracked").write_text(original)
+                self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
+                alpha.chmod(0)
+                _, beta, branch = self.receipt(f"beta-{collect.__name__}", self.repo)
+                with (patch.object(retention, "process_dirs", return_value=self_proc),
+                      patch.object(run, "git", wraps=run.git) as git_call):
+                    collect(lambda _: None)
+                self.assertFalse(any(call.args[1:3] == ("worktree", "prune")
+                                     for call in git_call.call_args_list))
+                self.assertFalse(beta.exists())
+                self.assertFalse(self.branch_exists(self.repo, branch))
+                self.assertNotIn(str(beta), self.listed(self.repo))
+                alpha.chmod(0o755)
+                self.assertTrue((self.repo / ".git" / "worktrees" / name / "index").is_file())
+                self.assertTrue((alpha / ".git").is_file())
+                self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
 
     def test_lstat_error_at_pre_removal_gate_refuses_before_git(self):
         self._declare_cleanup()
