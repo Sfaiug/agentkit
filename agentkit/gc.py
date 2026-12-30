@@ -1903,25 +1903,30 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
         # Outside the tree, changes to siblings (e.g. in /tmp) are normal.
         return libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x800 | events) >= 0
 
+    event = struct.Struct("iIII")
+
     def unchanged():
-        # Removing an emptied folder retires its watch (IN_IGNORED). Any
-        # other event, including queue overflow, invalidates the inventory.
+        # Removing a folder retires its watch (IN_IGNORED). A permission
+        # retry changes folder modes (IN_ISDIR | IN_ATTRIB), never file metadata.
         while True:
             try:
                 events = os.read(queue, 4096)
             except BlockingIOError:
                 return True
-            for _, mask, _, size in struct.iter_unpack("iIII", events):
-                if mask != 0x8000 or size:
+            offset = 0
+            while offset < len(events):
+                _, mask, _, size = event.unpack_from(events, offset)
+                if mask not in (0x8000, 0x40000004):
                     return False
+                offset += event.size + size
 
     def open_dir(path, parent):
         expected = retention._stat_fingerprint(observed[path])
         opened = os.open(path.name, flags, dir_fd=parent)
         same = False
         try:
-            # IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE
-            same = (watch_folder(opened, 0x1ca)
+            # IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE
+            same = (watch_folder(opened, 0x1ce)
                     and retention._stat_fingerprint(os.fstat(opened)) == expected)
             return opened if same else None
         finally:

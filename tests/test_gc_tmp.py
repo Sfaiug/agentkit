@@ -462,6 +462,24 @@ class GcTmp(Sandbox):
         for path in reports[1::2]:
             self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o555)
 
+    def test_report_refreshed_after_the_last_stat_survives_even_on_retry(self):
+        reports = [self.session_with_output(name) / "output" / "previous" for name in ("plain", "locked")]
+        reports[1].parent.chmod(0o555)
+        self.now += DAY + 3600
+        lstat = os.lstat
+
+        def refresh(name, *, dir_fd=None):
+            info = lstat(name, dir_fd=dir_fd)
+            if name == "previous" and dir_fd is not None and os.access(".", os.W_OK, dir_fd=dir_fd):
+                os.utime(name, (self.now, self.now), dir_fd=dir_fd)
+            return info
+
+        with patch.object(os, "lstat", refresh):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        for path in reports:
+            self.assertEqual(int(path.stat().st_mtime), int(self.now))
+        self.assertEqual(stat.S_IMODE(reports[1].parent.stat().st_mode), 0o555)
+
     def test_only_removal_opens_read_only_session_folders_to_writing(self):
         gone = self.scratch()
         outer = gone / "outer"
