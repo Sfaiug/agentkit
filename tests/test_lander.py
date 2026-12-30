@@ -268,6 +268,7 @@ class Lander(LanderFixture, unittest.TestCase):
             run.git(checkout, "add", "base.txt")
             (checkout / "base.txt").write_text("unstaged")
             (checkout / "draft").write_text("draft")
+            run.git(checkout, "clone", "-q", str(self.remote), "fixture")
         run.git(scratch, "config", "--worktree", "core.worktree", str(self.repo))
         with patch.dict(os.environ, GIT_DIR=str(self.repo / ".git"), GIT_WORK_TREE=str(self.repo),
                         GIT_INDEX_FILE=str(self.repo / ".git/index")):
@@ -277,6 +278,7 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertEqual(run.git(self.repo, "show", ":base.txt"), "staged")
         self.assertEqual((self.repo / "base.txt").read_text(), "unstaged")
         self.assertEqual((self.repo / "draft").read_text(), "draft")
+        self.assertTrue((self.repo / "fixture/.git").is_dir())
         run.git(scratch, "config", "--worktree", "--unset", "core.worktree")
         self.assertEqual(run.git(scratch, "rev-parse", "HEAD"), head)
         self.assertEqual(run.git_out(scratch, "symbolic-ref", "-q", "HEAD")[0], 1)
