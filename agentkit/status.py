@@ -896,7 +896,10 @@ def _if_free(directory, operation, *args):
 
 
 def _reap(directory, state):
-    current = _if_free(directory, handback.reap, state)
+    try:
+        current = _if_free(directory, handback.reap, state)
+    except run_record.UnreadableIdentity:
+        current = None  # As for a busy lock, show the latest receipt without recovery.
     return current if current is not None else run_record.read_state(directory) or state
 
 

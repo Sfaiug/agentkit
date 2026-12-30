@@ -846,6 +846,10 @@ def writable_scratch(name, parent=None):
         os.close(fd)
 
 
+class UnreadableIdentity(AttributeError):
+    """A live PID with a damaged fingerprint cannot be safely reaped."""
+
+
 def process_active(state):
     pid = state.get("pid")
     if not host.alive(pid):
@@ -857,6 +861,8 @@ def process_active(state):
         return stat is None or not stat.exited
     saved = state.get("process_identity")
     if saved:
+        if not isinstance(saved, dict):
+            raise UnreadableIdentity("invalid process_identity")
         return all(saved.get(key) == current[key] for key in ("boot", "ticks"))
     # Old records lack the fingerprint: check birth time and the actual run command. A
     # recycled PID starts after the old receipt, or belongs to a different kind of process.
