@@ -7,7 +7,9 @@ reviewed; a crash anywhere resumes without repeating a round.
 
 import os
 from pathlib import Path
+import shutil
 import sys
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -15,7 +17,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
-from fixtures.own_pr import BRANCH, OwnPr, URL
+from fixtures.own_pr import BRANCH, OwnPr, URL, end_runs_going
 from agentkit import config, deliver, gitcall, history, round_tests, roundloop, run, worker, worktrees
 from agentkit import record
 
@@ -512,6 +514,163 @@ class OwnPrRounds(OwnPr):
             with self.assertRaisesRegex(config.Error, "review checkout HEAD changed during tests"):
                 self.review(["PASS"])
         self.assertEqual(self.merges, [])
+
+    def _sibling_checkout(self):
+        sibling = self.root / "sibling"
+        run.git(self.root, "clone", "-q", str(self.repo), str(sibling))
+        draft = sibling / "fence.txt"
+        draft.write_text("owner staged\n")
+        run.git(sibling, "add", "fence.txt")
+        draft.write_text("owner working\n")
+        (sibling / "draft").write_text("owner\n")
+        idx = sibling / ".git" / "index"
+        inherited = {
+            "GIT_DIR": str(sibling / ".git"),
+            "GIT_COMMON_DIR": str(sibling / ".git"),
+            "GIT_WORK_TREE": str(sibling),
+            "GIT_IMPLICIT_WORK_TREE": "1",
+            "GIT_INDEX_FILE": str(idx),
+            "GIT_PREFIX": "sub/",
+            "GIT_CONFIG": str(sibling / ".git" / "config"),
+        }
+        self.assertEqual(set(inherited), {*gitcall.WORKTREE_ENV, "GIT_CONFIG"})
+
+        def snapshot():
+            files = [("index", idx), ("config", sibling / ".git" / "config"),
+                     ("file", draft), ("extra", sibling / "draft"), ("HEAD", sibling / ".git" / "HEAD")]
+            return [(k, p.read_bytes() if p.exists() else None) for k, p in files] + [
+                ("refs", run.git(sibling, "show-ref"))]
+
+        return inherited, snapshot
+
+    def test_pr_review_ignores_inherited_and_project_git_env_through_fix_checks_and_cleanup(self):
+        inherited, snapshot = self._sibling_checkout()
+        project_env = config.ENV / f"{self.repo.name}.env"
+        cases = (
+            ("index", {"GIT_INDEX_FILE": inherited["GIT_INDEX_FILE"]}, ["PASS"]),
+            ("dir", {"GIT_DIR": inherited["GIT_DIR"]}, ["PASS"]),
+            ("config", {"GIT_CONFIG": inherited["GIT_CONFIG"]}, ["PASS"]),
+            ("all", inherited, ["FAIL", "PASS"]),
+            ("project", {}, ["FAIL", "PASS"]),
+        )
+        for case, extra, verdicts in cases:
+            with self.subTest(case=case):
+                for entry in list(config.RUNS.iterdir()):
+                    if entry.is_dir():
+                        shutil.rmtree(entry)
+                self.hand_push(0)
+                for items in (self.prompts, self.fixes, self.merges, self.events,
+                              self.reviewers, self.fix_names, self.sessions):
+                    items.clear()
+                self.run_dir = config.RUNS / f"own-pr-env-{case}"
+                self.run_dir.mkdir()
+                (self.run_dir / "log.txt").touch()
+                run.capture_launch(self.run_dir, {"--review-pr": URL})
+                project_env.unlink(missing_ok=True)
+                if case == "project":
+                    config.ENV.mkdir(exist_ok=True, parents=True)
+                    project_env.write_text(
+                        "".join(f"{k}={v}\n" for k, v in inherited.items())
+                        + "ACME_PROJECT_VAR=kept\n")
+                env = {**extra, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "acme.requested",
+                       "GIT_CONFIG_VALUE_0": "retained"}
+                before = snapshot()
+                expected_head = self.heads[len(verdicts) - 1]
+                proof = []
+
+                def dirty(lp, named, head):
+                    self.assertEqual(run.git(lp.wt, "config", "--get", "acme.requested"), "retained")
+                    if case == "project":
+                        self.assertEqual(os.environ.get("ACME_PROJECT_VAR"), "kept")
+
+                    def probe():
+                        proof.append((
+                            run.git(lp.wt, "rev-parse", "HEAD"),
+                            run.git(lp.wt, "rev-parse", "--show-toplevel") == str(lp.wt),
+                            not any(k in os.environ for k in inherited),
+                        ))
+
+                    worker_thread = threading.Thread(target=probe)
+                    worker_thread.start()
+                    worker_thread.join(10)
+                    self.assertFalse(worker_thread.is_alive())
+                    (lp.wt / "fence.txt").write_text("dirty from tests\n")
+                    return True, "$ suite\n[exit 0]"
+
+                with patch.dict(os.environ, env), \
+                        patch.object(round_tests, "chosen", return_value=("true", ["tests/often.sh"])), \
+                        patch.object(roundloop, "chosen_tests", side_effect=dirty):
+                    original = {k: os.environ.get(k) for k in inherited}
+                    state = self.review(verdicts)
+                    self.assertEqual({k: os.environ.get(k) for k in inherited}, original)
+                self.assertTrue(state["merged"])
+                self.assertEqual(state["head_sha"], expected_head)
+                self.assertEqual(len(self.prompts), len(verdicts))
+                self.assertEqual(proof, [(self.heads[i], True, True) for i in range(len(verdicts))])
+                self.assertIn("dirty from tests", (self.run_dir / "tests-changes.patch").read_text())
+                self.assertEqual(run.git(state["worktree"], "status", "--porcelain"), "")
+                self.assertEqual(snapshot(), before)
+
+        # Caller Git variables are also restored unchanged when review_pr fails with an error.
+        with patch.dict(os.environ, {"GIT_DIR": inherited["GIT_DIR"],
+                                     "GIT_CONFIG": inherited["GIT_CONFIG"]}), \
+                patch.object(run, "pr_view", side_effect=config.Error("fixture failure")):
+            original = {k: os.environ.get(k) for k in inherited}
+            with self.assertRaisesRegex(config.Error, "fixture failure"):
+                self.review(["PASS"])
+            self.assertEqual({k: os.environ.get(k) for k in inherited}, original)
+
+    def test_pr_background_preflight_ignores_inherited_and_project_git_env(self):
+        inherited, snapshot = self._sibling_checkout()
+        project_env = config.ENV / f"{self.repo.name}.env"
+        cases = (
+            ("all", inherited),
+            ("index", {"GIT_INDEX_FILE": inherited["GIT_INDEX_FILE"]}),
+            ("config", {"GIT_CONFIG": inherited["GIT_CONFIG"]}),
+            ("project", {}),
+        )
+        for case, extra in cases:
+            with self.subTest(case=case):
+                project_env.unlink(missing_ok=True)
+                if case == "project":
+                    config.ENV.mkdir(exist_ok=True, parents=True)
+                    project_env.write_text("".join(f"{k}={v}\n" for k, v in inherited.items()))
+                env = {**extra, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "acme.requested",
+                       "GIT_CONFIG_VALUE_0": "retained"}
+                before = snapshot()
+                child_env = []
+
+                def record_spawn(*_args, **_kw):
+                    child_env.append((
+                        {k for k in inherited if k in os.environ},
+                        os.environ.get("GIT_CONFIG_COUNT"),
+                    ))
+                    return 0
+
+                end_runs_going()
+                with patch.dict(os.environ, env), \
+                        patch.object(run, "spawn_bg", side_effect=record_spawn):
+                    original = {k: os.environ.get(k) for k in inherited}
+                    before_runs = set(config.RUNS.iterdir())
+                    run.review_pr_main(self.cfg, {"--review-pr": URL, "--review": None},
+                                       {"--bg": True}, ["--review-pr", URL, "--bg"], None)
+                    self.assertEqual({k: os.environ.get(k) for k in inherited}, original)
+                self.assertEqual(child_env, [(set(), "1")])
+                self.assertEqual(snapshot(), before)
+                for created in set(config.RUNS.iterdir()) - before_runs:
+                    if created.is_dir():
+                        shutil.rmtree(created)
+
+        # Preflight refusals still run against the PR checkout and restore caller Git variables on error.
+        self.hand_push(1)
+        before = snapshot()
+        with patch.dict(os.environ, inherited):
+            original = {k: os.environ.get(k) for k in inherited}
+            why, spawned, _ = self.launch()
+            self.assertEqual({k: os.environ.get(k) for k in inherited}, original)
+        self.assertEqual(spawned, 0)
+        self.assertIn("PR #7 adds 5000 lines", why)
+        self.assertEqual(snapshot(), before)
 
 
 if __name__ == "__main__":
