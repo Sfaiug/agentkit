@@ -163,8 +163,9 @@ def estimate(plan):
                     return
             with _opened(parent, name, os.O_PATH, verify_entry) as (fd, info):
                 verify_entry(before, info)
-                # Direct inputs still get a final lookup even when empty.
-                keep_file = not directory and (mount is None or info.st_blocks > 0)
+                # Direct inputs and shared names need final checks even when empty.
+                multiple = info.st_nlink > 1
+                keep_file = not directory and (mount is None or multiple or info.st_blocks > 0)
                 if take or mount is not None:
                     mount = mount or retention.mount_id(parent)
                     if mount is None or retention.mount_id(fd) != mount:
@@ -182,7 +183,7 @@ def estimate(plan):
                     _verify(shared[key].info, info)
                 elif keep_file:
                     watch = add_watch(fd, _FILE_CHANGED)
-                    if info.st_nlink > 1:
+                    if multiple:
                         shared[key] = _Shared(info, watch, set())
                         del owners[key]
                     else:
@@ -190,7 +191,7 @@ def estimate(plan):
             if children or keep_file:
                 names[name] = info, mount, children
             elif not directory:
-                # A verified zero-block leaf has no credit to retract if it moves.
+                # A verified zero-block single link has no credit to retract if it moves.
                 owners.pop(key, None)
         except (OSError, ValueError):
             incomplete = True

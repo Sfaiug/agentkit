@@ -176,6 +176,38 @@ class GcRepoTmp(Sandbox):
         small = peak(0, 128)
         self.assertLessEqual(peak(128, 2048), 3 * small)
 
+    def test_preview_checks_all_names_of_an_empty_shared_file(self):
+        tree, direct, good = self.tmp / "tree", self.tmp / "direct", self.tmp / "good"
+        tree.mkdir()
+        direct.touch()
+        alias = tree / "alias"
+        os.link(direct, alias)
+        good.write_bytes(b"g" * 8192)
+        size = good.stat().st_blocks * 512
+
+        def preview(*paths):
+            return file_blocks.estimate([dict(kind="tmp-entry", action="remove", path=str(p)) for p in paths])
+
+        self.assertEqual(preview(direct, tree, good), (size, False))
+        self.assertEqual(preview(tree, direct, good), (size, False))
+        self.assertEqual(preview(tree, good), (size, True))
+        direct.rename(tree / "other")
+        self.assertEqual(preview(tree, good), (size, False))
+        opening = os.open
+        hits = 0
+
+        def allocate(name, flags, **kwargs):
+            nonlocal hits
+            if name == good.name:
+                hits += 1
+                if hits == 2:
+                    alias.write_bytes(b"x" * 16384)
+            return opening(name, flags, **kwargs)
+
+        with patch.object(os, "open", allocate):
+            self.assertEqual(preview(tree, good), (size, True))
+        self.assertGreater(alias.stat().st_blocks, 0)
+
     def test_preview_reserves_watches_for_other_applications(self):
         tree = self.tmp / "tree"
         tree.mkdir()
