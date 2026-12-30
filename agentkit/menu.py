@@ -506,13 +506,13 @@ class Live:
         else:
             unvisited.clear()          # completed pass covered every carried opening
         finally:
-            # Over before the next is decided, not when its thread ends: a seat listed while this
-            # one was going gets its own pass here, on what the read listing it read (`away`).
-            self.passing.release()
-        with self.reading:
-            if unvisited:
-                self._met_closed |= unvisited & self.met
-            self.meet()
+            # Restore unvisited openings and release `passing` under `reading` so no concurrent
+            # refresh can take over `passing` before they are restored (`away`).
+            with self.reading:
+                if unvisited:
+                    self._met_closed |= unvisited & self.met
+                self.passing.release()
+                self.meet()
         self.ask()
 
     def say(self, message):

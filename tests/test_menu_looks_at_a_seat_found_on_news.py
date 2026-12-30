@@ -205,13 +205,21 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
                 live.close()
                 live.watcher.join(30)
 
+    def said(self, name):
+        row = watch.seat_read(name)
+        return row.get("word"), row.get("reason")
+
+    def next_look(self, live, previous):
+        previous.join(30)
+        self.assertIsNot(live.looker, previous)
+        live.looker.join(30)
+
     def test_record_opens_after_the_pass(self):
         """A record-only seat already announced closed gets a focused look when it opens under
         the same name, without rechecking unrelated seats or starting passes on closing alone."""
         found = [self.seat(SEAT, restart="starts fresh", closed=None),
                  self.seat("acme-exited", exited=True), self.seat("acme-live")]
         looked, real_state = [], menu.seat_row_state
-        said = lambda n: (watch.seat_read(n).get("word"), watch.seat_read(n).get("reason"))
 
         def spy(cfg, session, look=True, **facts):
             if look:
@@ -232,16 +240,14 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         live.read()
         self.assertIsNot(live.looker, first_looker)
         live.looker.join(30)
-        self.assertEqual(looked, [(SEAT, 1)])
-        self.assertEqual(said(SEAT), ("needs you", "Ship this fix?"))
-        self.assertEqual(watch.seat_read("acme-exited")["reason"], "untouched exited")
+        self.assertEqual((looked, self.said(SEAT), self.said("acme-exited")[1]),
+                         ([(SEAT, 1)], ("needs you", "Ship this fix?"), "untouched exited"))
 
         # Next ordinary news read draws the published live state and starts no extra pass.
         looked.clear()
         second_looker = live.looker
         live.read()
-        self.assertIs(live.looker, second_looker)
-        self.assertEqual(looked, [])
+        self.assertEqual((live.looker is second_looker, looked), (True, []))
         row = {r["name"]: r for r in live.last[1][1]}[SEAT]
         self.assertEqual((row["number"], row["word"], live.last[1][2]), ("1", "needs you", 1))
 
@@ -249,15 +255,14 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         live.read()
         found[2] = self.seat("acme-live", exited=True)
         live.read()
-        self.assertIs(live.looker, second_looker)
-        self.assertEqual(looked, [])
+        self.assertEqual((live.looker is second_looker, looked), (True, []))
         found[2] = self.seat("acme-live")
         notify.record("acme-live", "needs", "Ready now?")
         live.read()
         self.assertIsNot(live.looker, second_looker)
         live.looker.join(30)
-        self.assertEqual(looked, [("acme-live", 3)])
-        self.assertEqual(said("acme-live"), ("needs you", "Ready now?"))
+        self.assertEqual((looked, self.said("acme-live")),
+                         ([("acme-live", 3)], ("needs you", "Ready now?")))
 
     def test_opening_during_pass_and_explicit_refresh_keep_one_pass_in_flight(self):
         """An opening learned during a pass still gets a focused look (even if the owner leaves
@@ -269,7 +274,6 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         in_pass1, gate1, after_focus, gate2 = (threading.Event() for _ in range(4))
         hold = {"pass1": False, "focus": False}
         real_groups, real_state = menu.v5o_groups, menu.seat_row_state
-        said = lambda n: (watch.seat_read(n).get("word"), watch.seat_read(n).get("reason"))
 
         def spy_state(cfg, session, look=True, **facts):
             if look:
@@ -315,10 +319,8 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         live.away()                     # owner enters seat before pass 1 finishes
         first, hold["pass1"] = live.looker, False
         gate1.set()
-        first.join(30)
-        self.assertIsNot(live.looker, first)
-        live.looker.join(30)
-        self.assertEqual((passes[-1], said(SEAT)), ([(SEAT, 2)], ("needs you", "Open while busy?")))
+        self.next_look(live, first)
+        self.assertEqual((passes[-1], self.said(SEAT)), ([(SEAT, 2)], ("needs you", "Open while busy?")))
 
         # Part 2: Explicit refresh lands while a focused opening pass is finishing after its look.
         live.watching.set()
@@ -334,11 +336,9 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         live.read(look=True)            # explicit refresh during finishing focused pass
         focused, hold["focus"] = live.looker, False
         gate2.set()
-        focused.join(30)
-        self.assertIsNot(live.looker, focused)
-        live.looker.join(30)
+        self.next_look(live, focused)
         self.assertEqual(passes, [[(SEAT, 2)], [("acme-exited", 1), (SEAT, 2)]])
-        self.assertEqual((said(SEAT), peak), (("needs you", "Asked after first live look?"), 1))
+        self.assertEqual((self.said(SEAT), peak), (("needs you", "Asked after first live look?"), 1))
 
     def test_full_pass_coalesces_refresh_and_focused_pass_isolates_errors(self):
         """An explicit look during an ordinary full pass stays coalesced; focused passes isolate
@@ -347,7 +347,6 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         started, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)
         seen, real_state, fail_first = [], menu.seat_row_state, [False]
-        said = lambda n: (watch.seat_read(n).get("word"), watch.seat_read(n).get("reason"))
 
         def spy(cfg, session, look=True, **kw):
             if look:
@@ -356,6 +355,8 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
                     started.set()
                     release.wait(30)
                 if fail_first[0] and session["name"] == "acme-api":
+                    if fail_first[0] == "hold":
+                        release.wait(30)
                     raise OSError("locked")
             return real_state(cfg, session, look=look, **kw)
 
@@ -370,18 +371,16 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         watch.seat_write("acme-exited", word="working", reason="")
         release.set()
         first.join(30)
-        self.assertIs(live.looker, first)
-        self.assertEqual(seen, [("acme-exited", 1), ("acme-slow", 2)])
-        self.assertEqual(watch.seat_read("acme-exited")["word"], "working")
+        self.assertEqual((live.looker is first, seen, self.said("acme-exited")[0]),
+                         (True, [("acme-exited", 1), ("acme-slow", 2)], "working"))
 
         # Two seats open together; an OSError on the first still lets the second publish.
         seen.clear()
-        for ev in (started, release):
-            ev.clear()
+        started.clear()
+        release.clear()
         live.watching.set()
-        found[:] = [self.seat("acme-api", restart="starts fresh", closed=None),
-                    self.seat("acme-docs", restart="starts fresh", closed=None),
-                    self.seat("acme-slow")]
+        found[:] = [self.seat(n, restart="starts fresh", closed=None)
+                    for n in ("acme-api", "acme-docs")] + [self.seat("acme-slow")]
         live.read(look=True)
         first = live.looker
         self.assertTrue(started.wait(30))
@@ -391,10 +390,8 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         live.read()
         live.away()
         release.set()
-        first.join(30)
-        self.assertIsNot(live.looker, first)
-        live.looker.join(30)
-        self.assertEqual((seen[-2:], said("acme-docs")),
+        self.next_look(live, first)
+        self.assertEqual((seen[-2:], self.said("acme-docs")),
                          ([("acme-api", 1), ("acme-docs", 2)], ("needs you", "Publish docs?")))
 
         # Full pass stops at failing seat, but still runs a focused pass for an unvisited opening.
@@ -408,12 +405,13 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         found[1] = self.seat("acme-docs")
         notify.record("acme-docs", "needs", "After aborted full pass?")
         seen.clear()
+        release.clear()
+        fail_first[0] = "hold"
         live.read(look=True)
         first = live.looker
-        first.join(30)
-        self.assertIsNot(live.looker, first)
-        live.looker.join(30)
-        self.assertEqual((seen, said("acme-docs")),
+        release.set()
+        self.next_look(live, first)
+        self.assertEqual((seen, self.said("acme-docs")),
                          ([("acme-api", 1), ("acme-docs", 2)],
                           ("needs you", "After aborted full pass?")))
 
