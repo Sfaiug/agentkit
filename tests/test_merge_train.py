@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from test_lander import LanderFixture, SUITE, land, record, run, gate
-from agentkit import deliver as delivery, gitcall
+from agentkit import deliver as delivery, gitcall, menu
 
 
 class MergeTrain(LanderFixture, unittest.TestCase):
@@ -317,6 +317,9 @@ class MergeTrain(LanderFixture, unittest.TestCase):
                     state["verdict_at"] = 1
                 saved = record.read_state(directory)
                 self.assertEqual(saved["verdict_at"], since)
+                self.assertEqual(menu.task_projection(saved).since, since)
+                for bad in (None, 42, True, [], now + 1):
+                    self.assertIsNone(menu.task_projection(dict(saved, verdict_at=bad)).age)
                 self.assertEqual(saved.get("line_since"), None if "fix" in verdict else 10000)
             with record.record(directory) as state:
                 state["state"] = "running"
