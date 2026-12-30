@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import behind, menu, status
+from agentkit import batch_replay, behind, menu, status
 from agentkit import (config, delivery_latency, gitcall, history, landing_history, machines, owner,
                       suite_times, verification, verification_delta, verification_history, verification_patterns,
                       verification_repair, verification_result, verification_trial, verification_worker)
@@ -38,6 +38,20 @@ class LandingHistoryFixture(LanderFixture):
     def rows(self, sql):
         with closing(sqlite3.connect(history.path())) as db:
             return db.execute(sql).fetchall()
+
+    def unanswered_pair(self, members, pieces=2, command=': "$AK_SHARD"; true'):
+        directory = self.member(members[-1], once="", **{"case.txt": members[-1]})
+        state = record.read_state(directory)
+        scratch, _ = land._scratch(self.repo, state["review"]["head_sha"], self.stack)
+        tree = gitcall.commit_identity(scratch)["tree_sha"]
+        target = gitcall.commit_identity(self.repo)["tree_sha"]
+        batch = members, len(members)
+        with patch.object(gate, "derived_heavy_limit", return_value=pieces):
+            self.assertEqual(land._check_tests(directory, state, scratch, tree, command, "1/2",
+                                               ["t_missing"], lambda *_: None, batch=batch), {})
+            result = land._check_tree(directory, state, scratch, tree, (command,), lambda *_: None,
+                                      command, batch=batch, target_tree=target)
+            self.assertEqual(result.get("land"), tree)
 
     def assert_no_maintenance(self):
         columns = self.rows("PRAGMA table_info(landing_decisions)")
@@ -338,6 +352,97 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                 self.assertEqual(narrow("true"), {})
                 self.assertEqual(self.rows("SELECT outcome FROM landing_decisions "
                                            "ORDER BY rowid DESC LIMIT 1"), [(None,)])
+
+    def test_unanswered_pairs_survive_other_lines_and_probes_but_only_within_the_line_window(self):
+        self.unanswered_pair(["first"])
+        self.unanswered_pair(["first", "last"], pieces=3)
+        query = landing_history.unanswered_window
+        with closing(sqlite3.connect(history.path())) as db:
+            line, end = db.execute("SELECT line, finished_at FROM landing_decisions WHERE rowid=4").fetchone()
+            self.assertEqual([verification_result.clean_split(i)[2] for i in (2, 4)], [2, 3])
+            self.assertIsNone(query(db, line, end - 1))
+            self.assertIsNone(query(db, line + "x", end))
+            db.execute("ANALYZE")
+            add = "INSERT INTO landing_decisions(line, decision, started_at) VALUES (?,?,?)"
+            db.executemany(add, [("other", "hold", end), (line, "probe", end)] * 5000)
+            db.execute("PRAGMA query_only=ON")
+            db.row_factory, db.text_factory = sqlite3.Row, bytes
+            db.set_progress_handler(True.__bool__, 1000)
+            try:
+                self.assertEqual(query(db, line, end), (1, 2, 3, 4))
+            finally:
+                db.set_progress_handler(None, 0)
+            self.assertTrue(db.in_transaction)
+            self.assertEqual(db.execute("PRAGMA query_only").fetchone()[0], 1)
+            db.execute("PRAGMA query_only=OFF")
+            future = line, "hold", end + 1
+            db.executemany(add, [future] * (batch_replay.LIMIT - 4))
+            self.assertEqual(query(db, line, end), (1, 2, 3, 4))
+            self.assertIsNone(query(db, line, end + 1))
+            db.execute(add, future)
+            self.assertIsNone(query(db, line, end))
+
+    def test_unanswered_window_requires_every_decision_and_clock_in_order(self):
+        query = landing_history.unanswered_window
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute(landing_history.SCHEMA)
+            db.executemany("INSERT INTO landing_decisions(line, decision, outcome, started_at, finished_at) "
+                           "VALUES ('main',?,?,?,?)",
+                           [("narrow", "unanswered", 1, 2), ("check", "pass", 2, 3),
+                            ("narrow", "unanswered", 3, 4), ("check", "pass", 4, 4)])
+            db.commit()
+            self.assertIsNone(query(db, "main", 4))
+            db.execute(landing_history._WINDOW_INDEX)
+            self.assertEqual(query(db, "main", 4), (1, 2, 3, 4))
+            for until in (True, "4", 3, float("inf"), float("nan"), 10**400):
+                self.assertIsNone(query(db, "main", until))
+            limit = db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
+            for change in ("outcome=NULL", "outcome='pass'", "decision=NULL", "decision='behind'",
+                           "decision='probe'", "started_at=0", "started_at=2", "started_at=1e999",
+                           "started_at='?'", "finished_at=NULL", "finished_at=2", "finished_at=5",
+                           "outcome=CAST(zeroblob(1048576) AS TEXT)"):
+                db.execute(f"UPDATE landing_decisions SET {change} WHERE rowid=3")
+                self.assertIsNone(query(db, "main", 4), change)
+                self.assertEqual(db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), limit)
+                db.rollback()
+            db.execute("INSERT INTO landing_decisions(line, started_at) VALUES ('main',4)")
+            self.assertIsNone(query(db, "main", 4))
+            db.rollback()
+            db.execute("UPDATE landing_decisions SET rowid=0 WHERE rowid=1")
+            self.assertIsNone(query(db, "main", 4))
+            db.rollback()
+            db.execute("UPDATE landing_decisions SET rowid=20 WHERE rowid=4")
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4096)
+            self.assertEqual(query(db, "main", 4), (1, 2, 3, 20))
+            for stop in (record.StopRequested, gitcall.Stopped):
+                with patch.object(landing_history, "_index_only", side_effect=stop("stop")), self.assertRaises(stop):
+                    query(db, "main", 4)
+            self.assertEqual(db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), 4096)
+
+    def test_index_failure_leaves_the_unanswered_decision_committed(self):
+        first = self.member("first")
+        state = record.read_state(first)
+        connect, attempts = history._connect, []
+
+        def deny_index(**kw):
+            db = connect(**kw)
+
+            def authorize(action, *_):
+                if action == sqlite3.SQLITE_CREATE_INDEX:
+                    attempts.append(db.in_transaction)
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            db.set_authorizer(authorize)
+            return db
+
+        with patch.object(history, "_connect", deny_index):
+            for outcome in (None, "pass", "unanswered"):
+                with landing_history.check(first, state, state["review"], "narrow", None) as attempt:
+                    attempt.outcome = outcome
+        self.assertEqual(attempts, [False])
+        self.assertEqual(self.rows("SELECT outcome FROM landing_decisions ORDER BY rowid"),
+                         [(None,), ("pass",), ("unanswered",)])
 
     def test_neither_an_expired_ceiling_nor_a_kill_is_a_returned_failure(self):
         first = self.member("first")

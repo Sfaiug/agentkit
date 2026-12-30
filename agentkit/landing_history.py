@@ -9,6 +9,10 @@ A `behind` decision uses the same bounds for the whole default branch suite's
 `tip` pieces. It lists the merges owed a check before the fetch. The result
 applies only to the commit checked. Its seal and alert keep what that run saw,
 with the tip as both base and subject. No reader of a `check` counts them.
+
+`unanswered_window(db, line, until)` finds two unanswered narrowings each followed
+by a passing whole check in the caller's snapshot. Its rowids are candidates only.
+It neither verifies the pieces nor attributes a result to a run.
 """
 
 from collections.abc import Mapping, Set
@@ -31,6 +35,9 @@ from . import (batch_replay, config, delivery_latency, gitcall, history, record,
 REPLAY = "decision IN ('hold','check')"
 _REPLAY_INDEX = ("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
                  f"ON landing_decisions(line) WHERE {REPLAY}")
+_NON_PROBE = "decision IS NOT 'probe' COLLATE BINARY"
+_WINDOW_INDEX = ("CREATE INDEX IF NOT EXISTS ak_landing_non_probe "
+                 f"ON landing_decisions(line) WHERE {_NON_PROBE}")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS landing_decisions (
@@ -50,6 +57,13 @@ CREATE TABLE IF NOT EXISTS landing_decisions (
 """
 
 
+def _index_only(db, bounds, args):
+    # IF NOT EXISTS checks only the name. With the right index SQLite can return
+    # rowids directly. A Column instruction means it must filter or sort rows.
+    plan = db.execute("EXPLAIN SELECT rowid " + bounds, args)
+    return not any(op[1] in ("Column", b"Column") for op in plan)
+
+
 def _observe(db, row, stack, now):
     if "batch_estimate" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
         db.execute("ALTER TABLE landing_decisions ADD COLUMN batch_estimate TEXT")
@@ -59,10 +73,7 @@ def _observe(db, row, stack, now):
     bounds = ("FROM landing_decisions INDEXED BY ak_landing_batch_replay "
               f"WHERE {REPLAY} AND line=? AND rowid<? ORDER BY rowid DESC LIMIT ?")
     args = line, row, batch_replay.LIMIT
-    # IF NOT EXISTS checks only the name. With the right index SQLite can return
-    # rowids directly. A Column instruction means it must filter or sort rows.
-    plan = db.execute("EXPLAIN SELECT rowid " + bounds, args)
-    if any(op[1] == "Column" for op in plan):
+    if not _index_only(db, bounds, args):
         return
     rows = db.execute("SELECT decision, members, batch_size, started_at, finished_at, outcome "
                       + bounds, args).fetchall()
@@ -199,12 +210,62 @@ def _suite(line, repository, command, since, until):
         return hashlib.sha256(command.encode()).hexdigest()
 
 
+_CLOCKS = (
+    "CASE WHEN typeof(started_at) IN ('integer', 'real') THEN started_at END, "
+    "CASE WHEN typeof(finished_at) IN ('integer', 'real') THEN finished_at END")
+
+
+def unanswered_window(db, line, until):
+    """Four rowids in insertion order, or None unless the latest four non-probes
+    started by `until` are two narrow/unanswered, check/pass pairs, finished in
+    order by then. Only the last batch_replay.LIMIT non-probes on `line` are visible."""
+    try:
+        if not (type(line) is str and len(line) <= _TEST_BYTES and line.strip() and "\0" not in line
+                and len(line.encode()) <= _TEST_BYTES and batch_replay._in_order(0, until) and until > 0):
+            return None
+        # Older SQLite has no octet_length(). Bound even values loaded for comparison.
+        limit = db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
+        try:
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, min(limit, _PAYLOAD_BYTES))
+            with closing(db.cursor()) as cursor:
+                cursor.row_factory = None
+                return _window(cursor, line, until)
+        finally:
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, limit)
+    except (OverflowError, UnicodeEncodeError, sqlite3.Error):
+        return None
+
+
+def _window(cursor, line, until):
+    bounds = ("FROM landing_decisions INDEXED BY ak_landing_non_probe "
+              f"WHERE line=? COLLATE BINARY AND {_NON_PROBE} AND rowid>0 ORDER BY rowid DESC LIMIT ?")
+    args = line, batch_replay.LIMIT
+    if not _index_only(cursor, bounds, args):
+        return None
+    expected = (("check", "pass"), ("narrow", "unanswered")) * 2
+    found, before = [], until
+    # Fetch only ids up front. An oversized older record must leave a newer pair intact.
+    for rowid, in cursor.execute("SELECT rowid " + bounds, args).fetchall():
+        started, finished, matches = cursor.execute(
+            f"SELECT {_CLOCKS}, decision=? COLLATE BINARY AND outcome=? COLLATE BINARY "
+            "FROM landing_decisions WHERE rowid=?", (*expected[len(found)], rowid)).fetchone()
+        if not record.finite_number(started) or started <= 0:
+            return None
+        if started > until:
+            continue
+        if not matches or not batch_replay._in_order(started, finished, before):
+            return None
+        found.append(rowid)
+        before = started
+        if len(found) == len(expected):
+            return tuple(reversed(found))
+    return None
+
+
 # Decode text only when needed. Unreadable older rows must leave newer evidence intact,
 # and spend must work with any text_factory. The known text gives SQLite's encoding.
 _EVIDENCE = (
-    "CASE WHEN typeof(started_at) IN ('integer', 'real') THEN started_at END, "
-    "CASE WHEN typeof(finished_at) IN ('integer', 'real') THEN finished_at END, "
-    "rowid, CAST('a' AS BLOB), "
+    f"{_CLOCKS}, rowid, CAST('a' AS BLOB), "
     "CASE typeof(after_check) WHEN 'integer' THEN after_check END, "
     "CASE typeof(through_check) WHEN 'integer' THEN through_check END, "
     "CASE typeof(tree_sha) WHEN 'text' THEN CAST(tree_sha AS BLOB) END, "
@@ -827,9 +888,12 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
                 updated = db.execute(
                     "UPDATE landing_decisions SET finished_at=?, outcome=?, through_check=? WHERE rowid=?",
                     (finished, result.outcome, upper, row)).rowcount
-                if updated == 1 and normal and seal:
-                    _optional(db, _record_verification_alert, result, row, stack, head,
-                              started_at, finished, seal, lower, upper, forecast, decision)
+                if updated == 1 and normal:
+                    if seal:
+                        _optional(db, _record_verification_alert, result, row, stack, head,
+                                  started_at, finished, seal, lower, upper, forecast, decision)
+                    elif decision == "narrow" and result.outcome == "unanswered":
+                        _optional(db, lambda db: db.execute(_WINDOW_INDEX))
                 return updated
 
             updated = history._write(finish)
