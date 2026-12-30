@@ -41,8 +41,7 @@ def _launches(prices, starters, at):
     until = prices.until if at is None else min(at, prices.until)
     with suppress(OSError, sqlite3.Error), closing(history._connect(readonly=True)) as db:
         for i, (holder, stamp, measured, _, *evidence) in enumerate(starters):
-            repo = history._checkout_path(holder.get("repo"))
-            if not repo or stamp is None:
+            if stamp is None:
                 continue
             inode = evidence[0] if evidence else None
             cutoff_ns = evidence[1] if len(evidence) > 1 else None
@@ -57,7 +56,7 @@ def _launches(prices, starters, at):
                         credit, snapshot = measured, None
                     else:
                         credit = launch_memory.matched_peak(snapshot, holder, first, key)
-                    yield i, repo, credit, first, key, snapshot
+                    yield i, history._checkout_path(holder.get("repo")), credit, first, key, snapshot
 
 
 def distinct_starters(starters):
@@ -83,7 +82,7 @@ def project(prices, state, peak, starters, *, at=None):
     incoming = _incoming_checkout(state)
     continuing = launch_memory.continuing(state)
     launches = list(_launches(prices, starters, at))
-    wanted = {repo for _, repo, *_ in launches}
+    wanted = {repo for _, repo, *_ in launches if repo}
     if incoming:
         wanted.add(incoming)
     inputs = history.forecast_inputs(prices, wanted)

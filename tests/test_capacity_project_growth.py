@@ -354,8 +354,15 @@ class CapacityProjectGrowth(Sandbox):
 
     def starting_peer(self, peak=500):
         self.seed_launch_history(500, 180, 20)
+        held, launch, poll = self.peer_launches(SMALL_REPO)
+        launch("executor", 80, NOW - 40)
+        held.return_value = peak
+        self.assertEqual(history.sample_rss("peer"), peak)
+        return held, launch, poll
+
+    def peer_launches(self, repo):
         scope, held = self.local_unit("peer")
-        peer = dict(self.add_holder("peer", SMALL_REPO), pid=os.getpid(), scope=scope)
+        peer = dict(self.add_holder("peer", repo), pid=os.getpid(), scope=scope, scratch=repo is None)
         history.start_run("peer", started_at=peer["slot_started_at"])
         directory = config.RUNS / "peer"
         touch = Path.touch
@@ -377,9 +384,6 @@ class CapacityProjectGrowth(Sandbox):
                 ok, _ = self.probe(SMALL_REPO, self.unit_readings(room), extra=dict(process_identity=BIRTH))
             self.assertFalse(ok)
 
-        launch("executor", 80, NOW - 40)
-        held.return_value = peak
-        self.assertEqual(history.sample_rss("peer"), peak)
         return held, launch, poll
 
     def test_trial_keeps_the_sample_when_the_peer_advances(self):
@@ -525,6 +529,27 @@ class CapacityProjectGrowth(Sandbox):
         self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[score]] * 3)
         self._sql("UPDATE launch_memory SET slot_started_at=slot_started_at+1 WHERE run_id='peer'")
         self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[None]] * 3)
+
+    def test_scratch_fallback_before_and_after_the_first_sample(self):
+        self.add_history(500, SMALL_REPO)
+        held, launch, poll = self.peer_launches(None)
+        first = launch("executor", 80, NOW - 6)
+        poll(650)    # The first sample creates launch_memory.
+        held.return_value = 180
+        self.assertEqual(history.sample_rss("peer"), 180)
+        poll(650)
+        history.time.time.return_value += 1
+        held.return_value = 700
+        self.assertEqual(history.sample_rss("peer"), 700)
+        history.finish_run("peer", final_state="pass")
+
+        before, after = memory_comparison.evaluate(NOW)
+        score = dict(run_id="peer", boot="acme", role="executor", launched_ns=first.stamp[1],
+                     observed_ns=first.observed_ns, kind="fallback", first=True, peak_mb=700, growth_mb=620)
+        self.assertEqual(before["starters"], [dict(score, basis="launch_growth", peak_at_poll_mb=None,
+                                                   estimate_mb=500, observed_mb=620, shortfall_mb=120)])
+        self.assertEqual(after["starters"], [dict(score, basis="since_poll", peak_at_poll_mb=180,
+                                                  estimate_mb=320, observed_mb=520, shortfall_mb=200)])
 
     def test_fallback_holder_reports_subsequent_growth(self):
         held, launch, poll = self.starting_peer(500)
