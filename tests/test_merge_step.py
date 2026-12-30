@@ -1385,6 +1385,11 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         write_dotgit(f"gitdir: {alias}\n".encode())
         self.assertEqual(transitions.upstream_sha(linked, "origin/main"), expected)
         refused(lambda _r: select(alias, decoy_own), lambda _r: select(alias, linked_own), repo=linked)
+        for ptr in (linked / ".git", linked_own / "commondir"):
+            saved_ptr = ptr.read_bytes()
+            ptr.write_bytes(saved_ptr.rstrip(b"\n") + b"\0\n")
+            self.assertEqual(transitions.upstream_sha(linked, "origin/main"), expected)
+            ptr.write_bytes(saved_ptr)
 
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)

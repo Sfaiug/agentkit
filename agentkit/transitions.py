@@ -1856,7 +1856,7 @@ def _read_git_pointer(base, path, file_id, wt, prefix=b"gitdir: "):
         return ptr_id, None, None
     try:
         _, _, data = _read_regular_ref(ptr_id[1][1])
-        target = gitcall.retention.git_pointer(base, data, prefix)
+        target = gitcall.retention.git_pointer(base, data.partition(b"\0")[0], prefix)
     except (OSError, ValueError, config.Error):
         raise config.Error(f"cannot read Git directory in {wt}") from None
     return ptr_id, target, file_id(target, optional=True)
@@ -1891,7 +1891,7 @@ def _origin_settings(wt, env):
     def file_id(path, *, optional=False):
         try:
             return _config_file_id(path, optional=optional)
-        except OSError:
+        except (OSError, ValueError):
             raise config.Error(f"cannot read Git config file in {wt}") from None
 
     prefix = None
