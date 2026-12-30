@@ -13,8 +13,8 @@ import re
 import unittest
 from unittest.mock import patch
 
-from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, handback, harness, job as jobs, notify, orch, run, watch
+from fixtures.sandbox import REPO, Sandbox, parses
+from agentkit import config, handback, harness, job as jobs, notify, orch, parsed, run, watch
 from agentkit import record as run_record
 
 SEAT = "seat"
@@ -162,6 +162,29 @@ class V5s(Sandbox):
         watch.revive_seats(self.cfg, self.logs.append)
         self.assertEqual(len(self.reopened), 2)
         self.assertEqual(self.cards, [])
+
+    @patch.object(parsed, "FRESH", 0)
+    def test_revival_reuses_unchanged_runs_and_rechecks_who_is_going(self):
+        project = config.CODE / "acme"
+        (project / ".git").mkdir(parents=True)
+        self.ended("run-1", owner=SEAT, project=str(project))
+        going = self.going("run-2")
+        self.rows = [self.exited()]
+        before = dict(run_record.runs_now())
+
+        run_record.save_state(going, {**before[going], "state": "pass"})
+        with parses() as opened:
+            watch.revive_seats(self.cfg, self.logs.append)
+        self.assertEqual(opened, ["run-2"])
+        self.assertEqual(self.reopened, [])
+        self.assertEqual(config.session_record(SEAT)["repo"], str(project))
+
+        self.going("run-3")
+        with parses() as opened:
+            watch.revive_seats(self.cfg, self.logs.append)
+        self.assertEqual(opened, ["run-3"])
+        self.assertEqual(self.reopened, [(SEAT, True)])
+        self.assertIn("run-3", self.owed[0])
 
     def test_v5s_the_tick_asks_tmux_only_with_a_run_going_or_a_marker_to_clear(self):
         asked = []

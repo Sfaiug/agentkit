@@ -10609,7 +10609,7 @@ def revive_seats(cfg, log):
     """
     going, states = {}, []
     for run_dir in run_record.run_dirs():
-        state = run_record.read_state(run_dir)
+        state = run_record.read_state(run_dir, shared=True)
         if state:
             states.append(state)
         if not state or state.get("state") not in run_record.ACTIVE:
