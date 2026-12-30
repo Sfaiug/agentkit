@@ -1683,6 +1683,48 @@ class GcSweep(Sandbox):
                     gc.gc(lambda _: None)
                 self.assertEqual(draft.read_text(), "saved draft")
 
+        # If .git disappears during the activity scan, rechecking still records the draft.
+        for opened in (True, False):
+            with self.subTest(vanish_git_open=opened):
+                wt = self.seat(self.repo, f"vanish-git-{opened}")
+                if opened:
+                    self.locked_tree(wt)
+                    wt.chmod(0o555)
+                self.aged(wt, 2 * DAY)
+                self.addCleanup(lambda p=wt: p.exists() and p.chmod(0o755))
+                draft, started, saved = wt / "tracked", [], []
+                with worktrees.removal_pass() as refused:
+                    with ExitStack() as open_files:
+                        def on_remove(path, **kw):
+                            if path == wt and not started:
+                                started.append(wt)
+                                if not opened:
+                                    return
+                            return remove(path, **kw)
+
+                        def take_git_during_scan():
+                            if started and not saved:
+                                self.assertTrue((wt / ".git").exists())
+                                wt.chmod(0o755)
+                                (wt / ".git").unlink()
+                                stream = open_files.enter_context(draft.open("w"))
+                                stream.write("saved after scan")
+                                stream.flush()
+                                saved.append(stream)
+                                if not opened:
+                                    stream.close()
+                            return [Path("/proc") / str(os.getpid())]
+
+                        with (patch.object(retention, "remove", on_remove),
+                              patch.object(retention, "process_dirs", take_git_during_scan)):
+                            gc.gc(lambda _: None)
+                        self.assertTrue(saved)
+                        self.assertEqual(wt in refused, opened)
+                        self.assertIn(str(wt), gc.leftovers())
+                with patch.object(time, "time", return_value=time.time() + 3 * DAY):
+                    gc.gc(lambda _: None)
+                self.assertEqual(draft.read_text(), "saved after scan")
+
     def test_writable_orphan_losing_git_during_partial_removal_keeps_drafts(self):
         self.stack.enter_context(patch.object(gc, "pack_repositories"))
         self.stack.enter_context(patch.object(retention, "process_dirs",
