@@ -666,6 +666,44 @@ class CleanupExclusive(unittest.TestCase):
                     self.assertFalse(wt.exists())
                     self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
 
+    def test_dangling_linked_env_or_agents_preserves_cleanup_until_restored(self):
+        for kind in ("acme.env", "AGENTS.md"):
+            with self.subTest(kind=kind):
+                run_id = f"20261219-0900-link-{kind.replace('.', '-')}"
+                wt, run_dir = config.WT / run_id, config.RUNS / run_id
+                self.git("worktree", "add", "-q", str(wt), "-b", f"ak/{run_id}")
+                run_dir.mkdir()
+                state = {**self.state, "run_id": run_id, "worktree": str(wt),
+                         "branch": f"ak/{run_id}"}
+                (run_dir / "run.json").write_text(json.dumps(state))
+                releases = self.root / f"releases-{run_id}"
+                (self.root / "during").write_text(
+                    f'echo "${{RESOURCE:-wrong-job}}" >> "{releases}"\n')
+                env_file = config.ENV / "acme.env"
+                env_file.unlink(missing_ok=True)
+                if kind == "acme.env":
+                    target = self.root / f"target-{run_id}"
+                    target.write_text("RESOURCE=acme-job\n")
+                    env_file.symlink_to(target)
+                else:
+                    env_file.write_text("RESOURCE=acme-job\n")
+                    target = self.root / f"target-{run_id}"
+                    target.write_text((wt / "AGENTS.md").read_text())
+                    (wt / "AGENTS.md").unlink()
+                    (wt / "AGENTS.md").symlink_to(target)
+                moved = target.rename(self.root / f"offline-{run_id}")
+                told = []
+                with (patch.object(worktrees.worker, "kill_marked"),
+                      patch.object(gc, "unremovable", return_value=True)):
+                    self.assertIsNone(gc.drop_tree(state, wt, told.append))
+                    self.assertTrue(wt.exists())
+                    self.assertFalse(releases.exists())
+                    self.assertFalse((run_dir / "cleanup.log").exists())
+                    moved.rename(target)
+                    self.assertTrue(worktrees.drop_checkout(state, told.append))
+                self.assertFalse(wt.exists())
+                self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

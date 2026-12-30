@@ -384,7 +384,9 @@ def repo_env(repo):
     path = _self.ENV / f"{Path(repo).name}.env"
     try:
         text = path.read_text()
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if path.is_symlink() or (_self.ENV.is_symlink() and not _self.ENV.exists()):
+            raise Error(f"cannot read {path}: {exc}") from exc
         return {}
     except OSError as exc:
         raise Error(f"cannot read {path}: {exc}") from exc

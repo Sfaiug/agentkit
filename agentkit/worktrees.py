@@ -367,7 +367,7 @@ def run_repo_cleanup(wt, run_dir, ended=lambda: None):
         return
     except FileNotFoundError:
         pass
-    cmd = gitcall.declared(wt, "cleanup")
+    cmd = gitcall.declared(wt, "cleanup", strict=True)
     if not cmd:
         return
     with ExitStack() as held:

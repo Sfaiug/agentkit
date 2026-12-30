@@ -14,7 +14,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from agentkit import config, record, run, stop, worktrees  # noqa: E402
+from agentkit import config, gitcall, record, run, stop, worktrees  # noqa: E402
 
 
 class RepoCleanup(unittest.TestCase):
@@ -187,6 +187,20 @@ class RepoCleanup(unittest.TestCase):
             self.assertTrue(worktrees.stop_checkout(state, lambda _: None))
         self.assertFalse(wt.exists())
         self.assertEqual(marker.read_text().splitlines(), ["acme-job"])
+
+    def test_declared_only_raises_io_errors_when_strict(self):
+        wt, _, _ = self.make_run("declared-strict", "---\ntests: echo ok\ncleanup: true\n---\n")
+        read = Path.read_text
+
+        def io_error(path, *args, **kw):
+            if path == wt / "AGENTS.md":
+                raise OSError(5, "Input/output error")
+            return read(path, *args, **kw)
+
+        with patch.object(Path, "read_text", io_error):
+            self.assertIsNone(gitcall.declared(wt, "tests"))
+            with self.assertRaises(OSError):
+                gitcall.declared(wt, "cleanup", strict=True)
 
 
 if __name__ == "__main__":
