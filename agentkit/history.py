@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from statistics import median
 
-from . import closed_stream, config, gitcall, hand_in, host, launch_memory, record, waiter
+from . import closed_stream, config, gitcall, hand_in, host, launch_memory, record, run_storage, waiter
 
 _LOCK = threading.Lock()
 SUMMARY_TASKS = 20    # the status line looks back over this many finished runs per repo
@@ -3327,7 +3327,7 @@ def read_event_tokens(path, *, observe=None):
 
 
 class Sampler(threading.Thread):
-    """A quiet 30-second memory sampler owned by one run loop; it checkpoints the step."""
+    """Sample memory and disk allocation and checkpoint the run loop's step every 30 seconds."""
 
     daemon = True
 
@@ -3337,14 +3337,20 @@ class Sampler(threading.Thread):
         self.stop_event = threading.Event()
 
     def run(self):
+        pid = os.getpid()
+        measure = self.log is not None and self.pid in (None, pid, str(pid))
+        peak = run_storage.SampledPeak()
         try:
             while not self.stop_event.wait(self.interval):
                 sample_rss(self.run_id, self.pid, log=self.log)
                 close_step(self.run_id, keep=True, log=self.log)
+                if measure:
+                    peak.observe(self.run_id, self.stop_event.is_set)
         finally:
             with contextlib.suppress(Exception):
                 if self.log is not None and (unit := _run_unit(self.run_id, self.pid)):
                     log_disk_writes(host.cgroup_path(str(unit)), self.log)
+            peak.log(self.log)
 
     def stop(self):
         self.stop_event.set()
