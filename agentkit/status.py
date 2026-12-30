@@ -20,7 +20,8 @@ def parked_line(state, run_id=None, now=None, *, activity=None):
 
     An error with a scheduled retry names its hour (`error · retry 14:32`, or
     `retry due` once the hour has passed and the tick just has not fired yet); a
-    `waiting` run names its place in the landing line or the merge it waits for;
+    `waiting` run names its current landing activity, its place in the landing
+    line, or the merge it waits for;
     an `exhausted` run off a dead reviewer names the reviewer it waits for.
     A quota run already says its
     window on the waiting line, and a stalled one its stall lines, so neither
@@ -31,14 +32,9 @@ def parked_line(state, run_id=None, now=None, *, activity=None):
     (`status_state_word`), so its line says only how it ended: `error: <reason>`.
     """
     name = run_id or state.get("run_id") or "?"
-    line = transitions.landing_line(state)
-    if line:
-        ahead = [directory.name for directory, _ in landing.line(config.RUNS / line)]
-        place = ahead.index(name) + 1 if name in ahead else len(ahead) + 1
-        suffix = ("th" if 10 <= place % 100 <= 20 else
-                  {1: "st", 2: "nd", 3: "rd"}.get(place % 10, "th"))
-        target = (state.get("target") or state.get("base") or "main").removeprefix("origin/")
-        return f"waiting · {place}{suffix} in line to land on {target}"
+    if transitions.landing_line(state):
+        return (activity[1] if activity is not None
+                else _landing_activity(None, state, now, run_id=run_id)[1])
     word = state.get("state")
     if word in ("error", "waiting"):
         return (activity or _retry_activity(state, name, now))[1]
@@ -377,6 +373,73 @@ def death_lines(state):
 STATUS_HEADERS = ["id", "title", "state", "worker", "round", "age"]
 
 
+def _safe_run_dir(candidate):
+    """Return `candidate` if it is a direct non-symlink child directory of config.RUNS, else None."""
+    try:
+        path = Path(candidate)
+        runs = config.RUNS.resolve()
+        if (not path.name or path.name.startswith(".")
+                or path.parent not in (config.RUNS, runs) or path.is_symlink()):
+            return None
+        if path.resolve().parent != runs:
+            return None
+        if path.exists() and not path.is_dir():
+            return None
+    except (OSError, TypeError, ValueError):
+        return None
+    return path
+
+
+def _run_dir(name):
+    """A direct non-symlink run directory under config.RUNS, or None if untrusted."""
+    if (not isinstance(name, str) or not name or name.startswith(".")
+            or any(ch in name for ch in ("/", "\\", "\0"))):
+        return None
+    return _safe_run_dir(config.RUNS / name)
+
+
+def _landing_ordinal(state, name, line):
+    if (not isinstance(line, str) or not line or line in (".", "..")
+            or any(ch in line for ch in ("/", "\\", "\0"))):
+        return "waiting to land"
+    ahead = [directory.name for directory, _ in landing.line(config.RUNS / line)]
+    place = ahead.index(name) + 1 if name in ahead else len(ahead) + 1
+    suffix = ("th" if 10 <= place % 100 <= 20 else
+              {1: "st", 2: "nd", 3: "rd"}.get(place % 10, "th"))
+    target = (run_record.text(state, "target") or run_record.text(state, "base") or "main").removeprefix("origin/")
+    return f"waiting · {place}{suffix} in line to land on {target}"
+
+
+def _landing_activity(directory, state, now=None, run_id=None, *, need_ordinal=True):
+    """(state word, activity note) for a landing-line member, projected once with its directory."""
+    from . import terminal
+    line = transitions.landing_line(state)
+    raw_name = (run_id if run_id is not None else
+                Path(directory).name if isinstance(directory, (str, os.PathLike)) else
+                getattr(directory, "name", None) or state.get("run_id"))
+    if not raw_name:
+        raw_name = state.get("run_id")
+    name = raw_name if isinstance(raw_name, str) and raw_name else "?"
+    run_dir = (_safe_run_dir(directory) if isinstance(directory, (str, os.PathLike))
+               else _run_dir(raw_name))
+    activity, reason, age = _projection(run_dir, state, now)
+    if activity == "moving":
+        note = " ".join(part for part in (reason, age) if part)
+        return "working", "" if note == "working" else note
+    if activity == "spent":
+        return "out of usage", " ".join(part for part in (reason or "out of usage", age) if part)
+    if activity == "waiting" and reason not in ("", "waiting", "waiting to land"):
+        return "waiting", " ".join(part for part in (reason, age) if part)
+    if not need_ordinal:
+        return "waiting", ""
+    try:
+        return "waiting", terminal.plain(_landing_ordinal(state, name, line))
+    except (run_record.StopRequested, gitcall.Stopped):
+        raise
+    except Exception:
+        return "waiting", "waiting to land"
+
+
 def _projection(directory, state, now):
     from . import menu, terminal
     try:
@@ -387,10 +450,10 @@ def _projection(directory, state, now):
             return None, "", ""
         reason = getattr(projected, "reason", None)
         age = getattr(projected, "age", None)
-        reason = terminal.plain(reason) if isinstance(reason, str) else ""
-        age = terminal.plain(age) if isinstance(age, str) else ""
+        reason = terminal.plain(reason).strip() if isinstance(reason, str) else ""
+        age = terminal.plain(age).strip() if isinstance(age, str) else ""
         return projected[1], reason, age
-    except run_record.StopRequested:
+    except (run_record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
         return None, "", ""
@@ -408,13 +471,16 @@ def _provider_wait(state, providers, cfg, now):
         return ""
 
 
-def _activity(directory, state, now=None, index=None, *, providers=None, cfg=None, summary=False, owed=False):
+def _activity(directory, state, now=None, index=None, *, providers=None, cfg=None,
+              summary=False, owed=False, need_note=True):
     """(state word, activity note) for a worker or wait, read once for this draw."""
     from . import terminal
     kind = state.get("state")
     try:
         if kind in ("error", "waiting"):
-            if transitions.landing_line(state) or not transitions.may_be_going(state):
+            if transitions.landing_line(state):
+                return _landing_activity(directory, state, now, need_ordinal=need_note)
+            if not transitions.may_be_going(state):
                 return None
             word, note = _retry_activity(state, directory.name, now, index)
             return word, terminal.plain(note)
@@ -447,7 +513,7 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
         word = "waiting" if activity == "waiting" else "working"
         if activity == "waiting" and reason == "waiting for tests":
             reason = gate.gate_turn_note(state) or reason
-    except run_record.StopRequested:
+    except (run_record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
         return "unknown", "activity unavailable"
@@ -470,8 +536,8 @@ def status_state_word(state, index=None, owed=False, *, activity=None):
         return "needs you"
     if activity is not None:
         return activity[0]
-    if isinstance(state, dict) and state.get("state") == "running":
-        return _activity(None, state)[0]
+    if isinstance(state, dict) and (state.get("state") == "running" or transitions.landing_line(state)):
+        return _activity(None, state, need_note=False)[0]
     word = menu.run_state_word(state)
     return "done" if word == "needs you" and transitions.settled(state, index) else word
 
@@ -544,7 +610,7 @@ def status_rows(found, width, index=None, cfg=None, owed=(), *, activities=None)
         if staffing.self_reviewed(state, cfg):
             worker += " self-reviewed"
         activity = (activities.get(directory) if activities is not None
-                    else _activity(directory, state, index=index, summary=True))
+                    else _activity(directory, state, index=index, summary=True, need_note=False))
         rows.append([directory.name, state.get("title") or directory.name,
                      status_state_word(state, index, directory in owed, activity=activity),
                      worker, rounds,
@@ -690,7 +756,8 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
     if stalled:
         lines.append(f"  {stalled}")
     lines.extend(death_lines(state))
-    if activity is None and state.get("state") in (*run_record.ACTIVE, "waiting_login", "exhausted"):
+    if activity is None and (state.get("state") in (*run_record.ACTIVE, "waiting_login", "exhausted")
+                             or transitions.landing_line(state)):
         activity = _activity(directory, state, providers=providers, cfg=cfg)
     if state.get("state") in run_record.ACTIVE and activity[1]:
         lines.append(f"  {activity[1]}")
@@ -988,8 +1055,6 @@ def cmd_status(argv):
             print(line)
             if d in owed:
                 print(f"  {owed[d]}")
-            if transitions.landing_line(state):
-                print(f"  {parked_line(state, d.name)}")
             if state.get("first"):
                 print("  first")
             living, ended = alive_line(state), stop_note(state)
