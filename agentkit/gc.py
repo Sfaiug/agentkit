@@ -1126,8 +1126,9 @@ def _run_dir_for(state, run_dir, wt):
 
 def _checkout_idle(state, own_locks, run_dir=None):
     # Project cleanup can let a reader open run output while the checkout itself stays idle.
+    # Once the checkout is gone, keep only the original checkout check before branch removal.
     wt = Path(state["worktree"])
-    directory = _run_dir_for(state, run_dir, wt)
+    directory = _run_dir_for(state, run_dir, wt) if retention.present(wt) else None
     paths = retention.process_paths(own_locks=(*own_locks, *_run_locks(directory)))
     return not retention.busy(wt, paths) and (
         directory is None or not retention.busy(directory, paths))
@@ -2109,6 +2110,9 @@ def sweep_merged_state(directory, paths, left, *, allow_missing=False, check_run
 
 def _sweep_ready(item, path, *, own_locks=(), allow_missing=False, check_run=False):
     """Revalidate a planned sweep item against live process activity and current state."""
+    check_run = check_run and item["kind"] == "merged-worktree" and retention.present(path)
+    if check_run:
+        own_locks = (*own_locks, *_run_locks(item["run"]))
     paths = retention.process_paths(own_locks=own_locks)
     left = leftovers()
     if item["kind"] == "merged-worktree":
@@ -2196,7 +2200,7 @@ def sweep(report):
                         if worktrees.stop_checkout(
                                 ready, report, run_dir=item["run"],
                                 only_if=lambda _cur, own: _sweep_ready(
-                                    item, path, own_locks=(*own, *_run_locks(item["run"])),
+                                    item, path, own_locks=own,
                                     allow_missing=True, check_run=True) is not None) is None:
                             continue
                     else:

@@ -1336,6 +1336,40 @@ class GcSweep(Sandbox):
                 self.assertFalse(self.branch_exists(self.repo, branch))
                 self.assertEqual((directory / "run.json").exists(), days != 35)
 
+    def test_run_output_opened_after_checkout_removal_does_not_veto_branch_cleanup(self):
+        (self.repo / "AGENTS.md").write_text("---\ncleanup: true\n---\n")
+        self.git(self.repo, "add", "AGENTS.md")
+        self.git(self.repo, "commit", "-qm", "declare cleanup")
+        then = time.time() - 35 * DAY
+        git = run.git
+        for collect in (gc.gc, gc.sweep):
+            with self.subTest(collect=collect.__name__):
+                directory, wt, branch = self.receipt(
+                    collect.__name__, self.repo, started_at=then, finished_at=then)
+                readers = []
+                with ExitStack() as held:
+                    def after_prune(repo, *args, **kw):
+                        result = git(repo, *args, **kw)
+                        if args[:2] == ("worktree", "prune") and not wt.exists() and not readers:
+                            readers.append(held.enter_context((directory / "result.md").open()))
+                        return result
+
+                    with (patch.object(run, "git", after_prune),
+                          patch.object(retention, "process_dirs",
+                                       return_value=[Path("/proc") / str(os.getpid())]),
+                          patch.object(worktrees.worker, "kill_marked")):
+                        collect(lambda _: None)
+                self.assertEqual(len(readers), 1)
+                self.assertFalse(wt.exists())
+                self.assertFalse(self.branch_exists(self.repo, branch))
+                if collect is gc.gc:
+                    self.assertFalse(directory.exists())
+                    self.git(self.repo, "switch", "-C", branch)
+                    self.git(self.repo, "commit", "-qm", "new work", "--allow-empty")
+                    self.git(self.repo, "switch", "main")
+                    gc.gc(lambda _: None)
+                    self.assertTrue(self.branch_exists(self.repo, branch))
+
     def test_collector_rechecks_before_fallback_and_refuses_for_the_pass(self):
         old = time.time() - 35 * DAY
         directory, wt, branch = self.receipt("old", self.repo, started_at=old, finished_at=old)
