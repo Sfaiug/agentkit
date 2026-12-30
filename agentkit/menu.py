@@ -1768,8 +1768,13 @@ def task_projection(state, now=None, run_dir=None):
             since = deployed if record.finite_number(deployed) and deployed >= ended else None
         return Task(2, "waiting", run, "waiting for health", since, now)
     if owed:
-        return suite or held_task(owed) or Task(2, "waiting", run, "waiting for suite",
-                                                min(at for _, _, at in owed), now)
+        if suite:
+            return suite
+        _, merge = min(owed, key=lambda entry: entry[1]["at"])
+        failed = merge.get("failed_at")
+        if record.finite_number(failed) and failed > 0 and merge["at"] <= failed <= now:
+            return Task(2, "waiting", run, "waiting for suite retry", failed, now)
+        return held_task(owed) or Task(2, "waiting", run, "waiting for suite", merge["at"], now)
     return None
 
 

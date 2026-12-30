@@ -24,8 +24,8 @@ def owe(turn, commit, run):
 
 
 def owed(turn):
-    """The merges the line owes, oldest first: each its `commit`, `run` and since when (`at`), and
-    `proven` where only the run is still needed (`prove`)."""
+    """The merges the line owes, oldest first: each its `commit`, `run` and since when (`at`),
+    `failed_at` for display only and `proven` where only the run is still needed (`prove`)."""
     try:
         return json.loads(turn.with_suffix(".behind").read_text())
     except FileNotFoundError:
@@ -47,6 +47,22 @@ def settle(turn, runs):
     """Drop the merges of `runs`; one owed since stays."""
     with _writing(turn) as kept:
         kept[:] = [merge for merge in kept if merge["run"] not in runs]
+
+
+def failed(turn, attempted):
+    """Date the retry wait only on receipts still here from this check."""
+    now = time.time()
+    checked = {(row["run"], row["commit"], row["at"]) for row in attempted}
+    with _locked(turn, wait=False) as path:
+        rows = read_receipt(path)
+        changed = False
+        for row in rows:
+            if (row.get("proven", False) is False and _timestamp(row["at"]) and row["at"] <= now
+                    and (row["run"], row["commit"], row["at"]) in checked):
+                row["failed_at"] = now
+                changed = True
+        if changed and len(data := json.dumps(rows, allow_nan=False)) <= _LIMIT:
+            config.replace_config(path, data)
 
 
 def lines():
@@ -90,7 +106,7 @@ def matches(state, line, at):
 def for_run(name, state):
     if (state.get("run_id") == name and (state.get("merged") is True or state.get("on_target") is True)
             and (entries := pending().get(name))):
-        return [entry for entry in entries if matches(state, entry[0], entry[2])]
+        return [(line, row) for line, row in entries if matches(state, line, row["at"])]
 
 
 def read_receipt(path):
@@ -121,7 +137,7 @@ def _read_pending():
                 if (isinstance(run, str) and run.strip() and run not in (".", "..")
                         and "/" not in run and "\0" not in run
                         and _timestamp(at) and (commit is None or prompts.commit_sha(commit))):
-                    found.setdefault(run, []).append((line, commit, at))
+                    found.setdefault(run, []).append((line, row))
     return found
 
 
@@ -131,10 +147,21 @@ def pending():
 
 
 @contextmanager
+def _locked(turn, *, wait=True):
+    def nonblocking(name, flags):
+        return os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW)
+
+    path = turn.with_suffix(".behind.lock")
+    with open(path, "a", opener=None if wait else nonblocking) as lock:
+        if not wait:
+            config._check_lock(path, os.fstat(lock.fileno()))
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        yield turn.with_suffix(".behind")
+
+
+@contextmanager
 def _writing(turn):
-    path = turn.with_suffix(".behind")
-    with turn.with_suffix(".behind.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _locked(turn) as path:
         yield (kept := owed(turn))
         fresh = path.with_name(path.name + ".new")
         fresh.write_text(json.dumps(kept))

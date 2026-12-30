@@ -179,8 +179,8 @@ def _close(report):
     report.close()
 
 
-def _delivery(state, line, commit, at):
-    return {**_owner(state), "line": line, "commit": commit, "at": at,
+def _delivery(state, line, merge):
+    return {**_owner(state), "line": line, "commit": merge["commit"], "at": merge["at"],
             "delivery_sha": state.get("delivery_sha"), "merge_sha": state.get("merge_sha")}
 
 
@@ -220,7 +220,7 @@ def _deliveries(left):
     def delivery(state):
         line = state["waiting_on"]["line"]
         if (merge := owed.get(state["run_id"])) and behind.matches(state, line, merge["at"]):
-            return _delivery(state, line, merge["commit"], merge["at"])
+            return _delivery(state, line, merge)
 
     return delivery
 

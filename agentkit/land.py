@@ -1456,8 +1456,11 @@ def _prove_tip(turn, held, log):
             if not ok:
                 again = red.get("tests")
                 with check_activity.prepare_behind(runs, left, isolating=True):
-                    return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
-                                    red["piece"] if again else "", text, again, log, attempt=attempt)
+                    result = _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
+                                      red["piece"] if again else "", text, again, log, attempt=attempt)
+                with check_activity._optional():
+                    behind.failed(turn, left)
+                return result
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
     behind.settle(turn, [merge["run"] for merge in owed])
     log(f"{upstream} at {tip[:12]} settles the {len(left)} merged ahead of its whole suite")
