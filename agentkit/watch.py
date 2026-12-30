@@ -11066,20 +11066,20 @@ def _wake_probe_menus(scope):
         wake()
 
 
+def _owns_merge_history(run_dir, st):
+    # Legacy records lack an id. A conflicting id could mean the whole file was moved.
+    return st.get("run_id") in (None, "", run_dir.name)
+
+
 def _probe_scope(checked, sha, attempt):
     if not checked or len(checked) < 4 or checked[3] != sha:
         return nullcontext()
     directory = Path(checked[0])
-    # A direct command has only the run directory. Followers pass the attempt that asked,
-    # even if a resume has already replaced it on disk.
     if attempt is None:
-        try:
+        with suppress(OSError, ValueError):
             if not (directory / "run.json").is_file():
                 return activity.scope(directory, checked[2], unrecorded=sha)
-        except (OSError, ValueError):
-            return nullcontext()
-        if (attempt := run_record.read_state(directory)) is None:
-            return nullcontext()
+        return nullcontext()
     identity = {key: attempt.get(key) for key in ("pid", "finished_at", "interrupted_at")}
     scope = activity.scope(directory, checked[2], merge_sha=sha, **identity)
     try:
@@ -11120,8 +11120,17 @@ def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT, *, 
     the tick, leaving a row in history with `checked` where its answer is new (`history.check`):
     no exit where it timed out."""
     try:
+        receipt = checked
+        if checked:
+            directory = Path(checked[0])
+            # Direct commands have only the directory. Followers pass the attempt that asked,
+            # even if a resume has already replaced it on disk.
+            if attempt is None:
+                attempt = run_record.read_state(directory, nonblocking=True)
+            if attempt is not None and not _owns_merge_history(directory, attempt):
+                receipt = None
         with tempfile.TemporaryFile() as output, \
-                history.check(checked, command, time.time(), changes=True) as ended:
+                history.check(receipt, command, time.time(), changes=True) as ended:
             with _probe_scope(checked, sha, attempt):
                 proc = subprocess.Popen(["bash", "-c", command], cwd=repo,
                                         env={**os.environ, "AK_MERGE_SHA": sha},
@@ -11442,8 +11451,7 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
 
 
 def _update_merge_history(run_dir, st, log, **fields):
-    # Legacy records lack an id. A conflicting id could mean the whole file was moved.
-    if st.get("run_id") in (None, "", run_dir.name):
+    if _owns_merge_history(run_dir, st):
         history.update_run(run_dir.name, log=log, **fields)
 
 
