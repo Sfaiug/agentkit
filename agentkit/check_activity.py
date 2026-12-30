@@ -10,7 +10,7 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import partial
 import os
-from queue import SimpleQueue
+from queue import Empty, SimpleQueue
 import re
 import stat
 import time
@@ -91,6 +91,54 @@ def _exited(pid, admission=False):
     return status or (reaped is not None and piece_activity.client_exited(pid))
 
 
+def _process(pid, birth, earliest=0):
+    child = host.proc_stat(pid)
+    if child and not child.exited and earliest <= child.start <= birth:
+        return child
+
+
+def _paused(pid, place, child):
+    # After remote admission the local PID is only the ssh client.
+    return not place and (child.state in ("T", "t") or host.frozen_cgroup(pid))
+
+
+def _overlap(live, since):
+    """Keep the start only on pieces that can carry it to the next handoff."""
+    groups = {}
+    for piece, (child, retry, _) in live.items():
+        groups.setdefault((child[2], retry), []).append(piece)
+    pending = set()
+    for pieces in groups.values():
+        if len(pieces) < 2:
+            continue
+        # Check liveness after all the touches. The first command could
+        # exit while we look for a later box's readiness.
+        started = {}
+        for piece in pieces:
+            child, _, scratch = live[piece]
+            with _optional():
+                started[piece] = _began(scratch, child[3])
+        active, building = {}, []
+        for piece, began in started.items():
+            previous = since.pop(piece, None)
+            (pid, birth, place, _), _, scratch = live[piece]
+            with _optional():
+                child = _process(pid, birth)
+                if not child or _paused(pid, place, child):
+                    continue
+                if began is None:
+                    building.append(scratch)
+                else:
+                    active[piece] = began if previous is None else previous
+        if active:
+            since.update(dict.fromkeys(active, min(active.values())))
+        # A pause or exit can precede finished(). Only share the interval
+        # once we see the commands running together, in either launch order.
+        if len(active) + len(building) > 1:
+            pending.update(building)
+    return pending
+
+
 class _Children:
     """A slow report must never hold up a pipe, a watchdog or another launch."""
 
@@ -119,7 +167,7 @@ class _Children:
 
     @_optional()
     def __call__(self, pid, piece=None, place=None, retry=False):
-        # Leave birth ticks to the reader so the writer takes no launch descriptors.
+        # Leave birth checks off the launch thread.
         waited = self.spawned.pop(piece, None)
         tick = _tick() if waited is None else waited
         if self._exited(pid):
@@ -140,21 +188,47 @@ class _Children:
         if executed is not None:
             self.executed.add(executed)
 
-    def write(self, reports):
-        live, queued = {}, {}
-        shown_wait = False
-        while update := self.updates.get():
+    def _changes(self):
+        live, queued, since = {}, {}, {}
+        pending = set()
+        while True:
+            # Two supervisors can both touch and one disappear between notices.
+            try:
+                update = self.updates.get(timeout=.1 if pending else None)
+            except Empty:
+                with look.one_look():
+                    if not any(_touch(scratch) is not None for scratch in pending):
+                        continue
+                    pending = _overlap(live, since)
+                yield live, queued, since
+                continue
+            if update is None:
+                return
             piece, launch = update
             if isinstance(launch, Waiting):
                 if piece not in live:
                     queued.setdefault(piece, launch.since)
-            else:
-                live.pop(None, None)    # an unsplit command ends before any other starts
-                queued.pop(piece, None)
-                if launch is None:
-                    live.pop(piece, None)
-                else:
-                    live[piece] = launch
+                yield live, queued, since
+                continue
+            queued.pop(piece, None)
+            if launch is not None:
+                # An unsplit command never overlaps another command.
+                if piece is None or None in live:
+                    live.clear()
+                    since.clear()
+                since.pop(piece, None)
+                live[piece] = launch
+                pending = _overlap(live, since)
+            elif piece in live:
+                del live[piece]
+                since.pop(piece, None)
+                if pending:
+                    pending = _overlap(live, since)
+            yield live, queued, since
+
+    def write(self, reports):
+        shown_wait = False
+        for live, queued, since in self._changes():
             # Catch up with concurrent launches before encoding one snapshot.
             if not self.updates.empty():
                 continue
@@ -168,6 +242,8 @@ class _Children:
                 fields["retries"] = tuple(child[0] for child, retry in zip(children, retries) if retry)
                 if any(boxes):
                     fields["boxes"] = boxes
+                if since:
+                    fields["since"] = tuple(since.get(piece) for piece in live)
             shown_wait = bool(queued)
             if queued:
                 fields["waiting"] = min(queued.values())
@@ -419,16 +495,22 @@ def _ready(scratch):
         return info.st_mtime
 
 
-def _began(boxes, index, started):
-    if not isinstance(boxes, (list, tuple)) or index >= len(boxes):
-        return
-    scratch = boxes[index]
+def _touch(scratch):
+    return look.once(("box", scratch), lambda: _ready(scratch))
+
+
+def _began(scratch, started):
     if scratch is None:    # plain argv alongside a supervised piece
         return started
-    ready = look.once(("box", scratch), lambda: _ready(scratch))
+    ready = _touch(scratch)
     if ready is not None:
         # A coarse filesystem clock can precede launch, or disagree with the display clock.
         return ready if started <= ready <= activity.time.time() else started
+
+
+def _at(values, index):
+    if isinstance(values, (list, tuple)) and index < len(values):
+        return values[index]
 
 
 def _check(reports, kind, matches):
@@ -453,18 +535,22 @@ def _check(reports, kind, matches):
                 continue
             with _optional():
                 if not place and "boxes" in info:
-                    started = _began(info["boxes"], index, started)
-                child = host.proc_stat(pid)
-                earliest = 0 if "children" in info else birth
-                if not child or child.exited or not earliest <= child.start <= birth:
+                    boxes = info["boxes"]
+                    if not isinstance(boxes, (list, tuple)) or index >= len(boxes):
+                        continue
+                    started = _began(boxes[index], started)
+                child = _process(pid, birth, 0 if "children" in info else birth)
+                if not child:
                     stale = True
                     continue
                 if started is None:
                     continue
-                # After remote admission the local PID is only the ssh client.
-                if not place and (child.state in ("T", "t") or host.frozen_cgroup(pid)):
+                if _paused(pid, place, child):
                     suspended = SUSPENDED
                     continue
+                since = _at(info.get("since"), index)
+                if record.finite_number(since) and 0 <= since <= started:
+                    started = since
                 reason = "isolating a failure" if info.get("isolating") else "running tests"
                 if isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries):
                     reason = "retrying tests"
