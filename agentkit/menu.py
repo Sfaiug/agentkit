@@ -1776,12 +1776,14 @@ def task_projection(state, now=None, run_dir=None):
     if word == "running":
         born = _worker_birth(state, now)
         stage = task_stage(state)
-        # The round's own checks run before review and again after approval,
-        # still on the reviewer step. Speculative chosen tests don't publish here.
-        if run_dir is not None and state.get("step") in ("done-when", "reviewer"):
-            if check := check_task(check_activity.running_worker(run_dir, state), stage, born):
-                return check
+        # A running piece outranks a sibling's gate wait. A suspended one
+        # leaves the worker's actual wait and its start visible.
+        check = check_activity.running_worker(run_dir, state) if run_dir is not None else None
+        if check is not None and check is not check_activity.SUSPENDED:
+            return check_task(check, stage, born)
         wait = _worker_wait(state, now)
+        if not wait and check is check_activity.SUSPENDED:
+            return check_task(check, stage, born)
         if wait and record.finite_number(wait[1]) and wait[1] < born:
             wait = "waiting", None
         reason, since = wait or _working_step(state, born, now)

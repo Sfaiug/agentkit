@@ -13,6 +13,7 @@ import os
 from queue import Empty, SimpleQueue
 import re
 import stat
+import threading
 import time
 
 from . import activity, behind, box, config, gitcall, handback, history, host, look, piece_activity, record
@@ -310,6 +311,22 @@ def prepare_worker(run_dir, snapshot):
 
 
 @contextmanager
+def worker_box(run_dir, snapshot, retry):
+    """Each local piece owns its scope before launch, outside the watchdog."""
+    opened = ExitStack()
+    try:
+        with _optional():
+            report = box.current_report.get()
+            if report and (attempt := _own_worker(run_dir, snapshot)):
+                opened.enter_context(activity.scope(
+                    run_dir, "worker", attempt=attempt, retry=retry,
+                    launcher=threading.get_native_id(), report=str(report)))
+        yield
+    finally:
+        _close(opened)
+
+
+@contextmanager
 def worker_command(run_dir, snapshot, place):
     """Publish one admitted remote worker command without queuing or a writer thread."""
     opened = on_child = on_wait = None
@@ -484,15 +501,20 @@ def _ready(scratch):
     if not match:
         return
     run, folder = match.groups()
+    if info := _report_stat(config.RUNS / run, folder):
+        return info.st_mtime
+
+
+def _report_stat(root, folder):
     flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
     with ExitStack() as opened:
-        parent = os.open(config.RUNS / run, flags)
+        parent = os.open(root, flags)
         opened.callback(os.close, parent)
         directory = os.open(folder, flags, dir_fd=parent)
         opened.callback(os.close, directory)
         info = os.stat(box.PROCESSES, dir_fd=directory, follow_symlinks=False)
     if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-        return info.st_mtime
+        return info
 
 
 def _touch(scratch):
@@ -502,10 +524,39 @@ def _touch(scratch):
 def _began(scratch, started):
     if scratch is None:    # plain argv alongside a supervised piece
         return started
-    ready = _touch(scratch)
+    return _start_time(_touch(scratch), started)
+
+
+def _start_time(ready, started):
     if ready is not None:
         # A coarse filesystem clock can precede launch, or disagree with the display clock.
         return ready if started <= ready <= activity.time.time() else started
+
+
+@_optional()
+def _local_child(work):
+    # A late read can find the launcher already running another piece. Only
+    # this box's bwrap carries the supervisor's unique scratch path.
+    info = work.identity
+    owner, thread = info["attempt"]["pid"], info["launcher"]
+    if type(thread) is not int or thread <= 0:
+        return
+    children = host.PROC / str(owner) / "task" / str(thread) / "children"
+    for pid in map(int, children.read_text().split()):
+        with _optional():
+            child = host.proc_stat(pid)
+            if not child or child.exited or child.ppid != owner:
+                continue
+            argv = (host.PROC / str(pid) / "cmdline").read_bytes().split(b"\0")
+            if argv[0] != b"bwrap":
+                continue
+            report = os.fsdecode(argv[argv.index(b"--") + 5])
+            if report != info["report"] or os.path.basename(report) != box.PROCESSES:
+                continue
+            root, folder = os.path.split(os.path.dirname(report))
+            # The supervisor touches the file at readiness and fills it at exit.
+            if (stamp := _report_stat(root, folder)) and not stamp.st_size:
+                return pid, child.start, None, _start_time(stamp.st_mtime, work.started_at)
 
 
 def _at(values, index):
@@ -523,6 +574,12 @@ def _check(reports, kind, matches):
         local = info.get("child"), info.get("birth"), None, work.started_at
         children = info.get("children", (local,) if kind == "landing" else ())
         retries = info.get("retries")
+        if kind == "worker" and "launcher" in info:
+            if not (child := _local_child(work)):
+                stale = True
+                continue
+            children = (child,)
+            retries = (child[0],) if info.get("retry") else ()
         if not isinstance(children, (list, tuple)):
             children = ()
         for index, item in enumerate(children):

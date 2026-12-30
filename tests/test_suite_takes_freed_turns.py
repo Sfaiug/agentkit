@@ -1,9 +1,10 @@
 """A sharded suite splits into twice the pieces the host's full derived limit fits, and its
 pieces take turns freed after it starts; each suite of one check does, by its own piece's cost.
 
-Offline: temporary HOME, fake turn files under it, injected host readings, a fake box.
+Offline: temporary HOME, fake turn files under it, injected host readings.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import fcntl
 import json
@@ -19,8 +20,9 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
-from agentkit import config, gate, gitcall, host, worker
-from agentkit import record
+from agentkit import activity, box, config, gate, gitcall, helper, history, host, menu, record, worker
+
+_REAL_BOXED = worker.boxed
 
 # 4 cores and 1.7 GB: four pieces at 0.7 core and 0.41 GB each.  It reads idle, as the gate counts
 # held turns itself: a use read just before a turn frees would split the next suite into fewer.
@@ -179,6 +181,107 @@ class SuiteTakesFreedTurns(unittest.TestCase):
         # each suite's first piece starts before any of its pieces ends and gives a turn back
         self.assertEqual([self.held[0], *self.held[8:11]], [4, 1, 1, 4])
         self.assertEqual(len(gate._heavy_held()), 0)
+
+    def until(self, job, ready):
+        deadline = time.monotonic() + 15
+        while not ready():
+            if job.done():
+                self.fail(job.result())
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+
+    def command(self, start):
+        return (f'{start}; for i in {{1..600}}; do test -e {self.root / "go"} && exit 0; '
+                'sleep .05; done; exit 1')
+
+    def test_only_an_executing_shard_outranks_its_siblings_gate_wait(self):
+        self.hold_others(3)
+        run_dir = config.RUNS / "acme"
+        setup, admit, started, release = (self.root / name for name in ("setup", "admit", "started", "go"))
+        delay = f"""import os, time
+open({str(setup)!r}, "w").close()
+for _ in range(600):
+    if os.path.exists({str(admit)!r}): break
+    time.sleep(.05)
+"""
+        cmd = self.command(f'echo "$AK_SHARD" >> {started}')
+        with (patch.object(box, "SUPERVISOR", delay + box.SUPERVISOR),
+              patch.object(helper, "start", return_value=(None, "none")),
+              patch.object(worker, "boxed", _REAL_BOXED), ThreadPoolExecutor(1) as pool):
+            job = pool.submit(self.suite, "acme", [cmd])
+            try:
+                self.until(job, lambda: setup.exists() and gate.gate_turn_note(record.read_state(run_dir)))
+                state = record.read_state(run_dir)
+                waiting = menu.task_projection(state, run_dir=run_dir)
+                self.assertEqual((waiting, waiting.reason), ((0, "waiting"), gate.GATE_WAIT))
+                self.assertFalse(started.exists())
+                admit.touch()
+                self.until(job, started.exists)
+                task, = menu.own_tasks([(run_dir, state)])
+                self.assertEqual((task, task.reason),
+                                 ((0, "moving"), f"running tests on {history.machine_name()}"))
+                self.assertIsNotNone(task.since)
+                with patch.object(host, "frozen_cgroup", return_value="/held"):
+                    frozen = menu.task_projection(state, run_dir=run_dir)
+                    self.assertEqual((frozen, frozen.reason, frozen.since),
+                                     (waiting, gate.GATE_WAIT, waiting.since))
+                for other in (dict(state, slot_started_at=30), dict(state, run_id="other")):
+                    self.assertEqual(menu.task_projection(other, run_dir=run_dir).reason, gate.GATE_WAIT)
+                late = activity.current(run_dir)
+            finally:
+                admit.touch()
+                release.touch()
+                self.free_others()
+            self.assertTrue(job.result()[0])
+        self.assertEqual(activity.current(run_dir), [])
+        with patch.object(activity, "current", return_value=late):
+            self.assertEqual(menu.task_projection(state, run_dir=run_dir).reason, gate.GATE_WAIT)
+
+    def test_pinned_and_fallback_boxes_belong_to_the_slot_that_asked(self):
+        run_dir = config.RUNS / "acme"
+        run_dir.mkdir()
+        state = dict(run_id="acme", state="running", step="reviewer", **record.process_owner())
+        started, release = self.root / "started", self.root / "go"
+        cmd = self.command(f"touch {started}")
+        args = self.root, run_dir / "gate.log", None, 60, None, 60, run_dir
+
+        def refuse(*_args, **_kw):
+            if changed:
+                record.save_state(run_dir, dict(state, slot_started_at=30))
+            return None, "none"
+
+        with (patch.object(helper, "start", refuse), patch.object(worker, "boxed", _REAL_BOXED),
+              ThreadPoolExecutor(1) as pool):
+            for pinned, changed in ((True, False), (False, False), (False, True)):
+                record.save_state(run_dir, state)
+                started.unlink(missing_ok=True)
+                release.unlink(missing_ok=True)
+                if pinned:
+                    retry = f"mkdir {self.root / 'first'} && exit 1; {cmd}"
+                    job = pool.submit(gate.run_done_when, [retry], *args, shard="1/1")
+                else:
+                    job = pool.submit(gate.run_round, [cmd], *args)
+                try:
+                    self.until(job, started.exists)
+                    task = menu.task_projection(record.read_state(run_dir), run_dir=run_dir)
+                    if changed:
+                        self.assertEqual(activity.current(run_dir), [])
+                    else:
+                        action = "retrying" if pinned else "running"
+                        self.assertEqual((task, task.reason),
+                                         ((1, "moving"), f"{action} tests on {history.machine_name()}"))
+                finally:
+                    release.touch()
+                self.assertTrue(job.result()[0])
+
+    def test_a_display_failure_leaves_the_command_alone_and_a_stop_propagates(self):
+        with patch.object(worker, "boxed", _REAL_BOXED):
+            with patch.object(activity, "scope", side_effect=OSError):
+                self.assertTrue(self.suite("acme", ["true"])[0])
+            with (patch.object(activity, "scope", side_effect=record.StopRequested),
+                  patch.object(worker, "limited") as launch, self.assertRaises(record.StopRequested)):
+                self.suite("other", ["true"])
+            launch.assert_not_called()
 
 
 if __name__ == "__main__":
