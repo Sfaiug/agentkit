@@ -233,13 +233,28 @@ class Lander(LanderFixture, unittest.TestCase):
         self.wake.assert_called_once()
         self.assert_cleaned()
 
-    def test_the_checks_get_the_repositorys_env_file(self):
-        (config.ENV / "acme.env").write_text("ACME_LANDING=from-env\n")
+    def test_checks_get_project_settings_but_no_checkout_from_the_project_or_caller(self):
         directory = self.member(once='test "$ACME_LANDING" = from-env')
-        self.advance()
-        land.check_line(self.turn)
+        other = self.root / "other"
+        run.git(self.root, "clone", "-b", record.read_state(directory)["branch"], str(self.repo), str(other))
+        draft = other / "build/draft"
+        draft.parent.mkdir()
+        draft.write_text("owner draft")
+        suite = ('git clean -fd -- build/ && git cat-file -e HEAD:work.txt && '
+                 'git cat-file -e HEAD:tip.txt && git diff --quiet HEAD')
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        (config.ENV / "acme.env").write_text(
+            f"ACME_LANDING=from-env\nGIT_WORK_TREE={other}\nGIT_INDEX_FILE={other}/.git/index\n")
+        with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_COMMON_DIR=str(other / ".git")):
+            keys = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+            before = [os.environ.get(key) for key in keys]
+            land.check_line(self.turn)
+            self.assertEqual([os.environ.get(key) for key in keys], before)
+        self.assertEqual(draft.read_text(), "owner draft")
+        self.assertIn(suite, self.checks[0][0])
         self.assertNotIn("fix", self.wait(directory))
         self.assertIn("land", self.wait(directory))
+        self.assert_cleaned()
 
     def test_a_failing_declared_suite_wakes_a_fix(self):
         directory = self.member(**{"broken.txt": "broken\n"})

@@ -412,12 +412,14 @@ def allowance_reset(cwd):
     return max(spent) if code == 0 and spent else None
 
 
+WORKTREE_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE",
+                "GIT_INDEX_FILE", "GIT_PREFIX")
+
+
 def _worktree_env(repo):
     """Pin git to `repo`'s checkout while keeping caller config and object-store overrides."""
     # Keep ".." after a symlink for the filesystem to follow just as git -C does.
-    return {"GIT_DIR": str(Path(repo).absolute() / ".git"),
-            "GIT_COMMON_DIR": None, "GIT_WORK_TREE": None, "GIT_IMPLICIT_WORK_TREE": None,
-            "GIT_INDEX_FILE": None, "GIT_PREFIX": None}
+    return {**dict.fromkeys(WORKTREE_ENV), "GIT_DIR": str(Path(repo).absolute() / ".git")}
 
 
 def project_env(repo):
@@ -435,10 +437,8 @@ def project_env(repo):
 # GIT_OBJECT_DIRECTORY would write the checkout's commits into another repository's store.
 # A newer git's answer adds to it.
 LOCAL_ENV = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
-             "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
-             "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
-             "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
-             "GIT_COMMON_DIR")
+             "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_GRAFT_FILE",
+             "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", *WORKTREE_ENV)
 
 
 def tracked_file(cwd, path, ref="HEAD"):
