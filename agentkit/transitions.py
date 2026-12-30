@@ -1881,21 +1881,35 @@ def _system_config(wt, base, env):
     if code == 1 and not out:
         return None
     if code == 129:
-        # Git < 2.42 lacks `git var GIT_CONFIG_SYSTEM` and exits 129 with usage.
-        # Git resolves symlinks before calling the editor. Keep the wrapper's spelling if set.
-        editor = r"""sh -c 'printf "%s\0%s" "$GIT_CONFIG_NOSYSTEM" "${GIT_CONFIG_SYSTEM-$1}"' _"""
-        ecode, eout, eerr = gitcall.tool_run(
-            ["git", "-C", str(wt), "config", "--system", "--edit"],
-            env={**env, "GIT_EDITOR": editor}, decode=bytes)
-        if gitcall.stopped(ecode, eerr):
-            raise gitcall.Stopped(f"git config stopped in {wt}")
-        nosys, sep, raw = eout.partition(b"\0")
-        if ecode or not sep or not raw:
+        # Older Git resolves the editor argument, losing symlinks or failing on a
+        # missing parent. Read the wrapper's environment inside Git first. Only the
+        # compiled default needs an editor. Prefer Git's own helpers over the
+        # wrapper and check that Git will use printf before asking for the path.
+        probe = r"""alias.ak-system-config=!f() {
+            printf '%s\0' "$GIT_CONFIG_NOSYSTEM"
+            if test "${GIT_CONFIG_SYSTEM+set}"; then
+                printf '%s' "$GIT_CONFIG_SYSTEM"
+            else
+                helpers=$(unset GIT_EXEC_PATH; git --exec-path) || exit 1
+                PATH="$helpers:$PATH"
+                export GIT_EDITOR='printf %s'
+                test "$(git var GIT_EDITOR)" = "$GIT_EDITOR" && git config "$@"
+            fi
+        }; f"""
+        out = _origin_git(wt, env, "-c", probe, "ak-system-config", "--system", "--edit")
+        nosys, sep, raw = out.partition(b"\0")
+        if not sep:
+            raise config.Error(f"cannot read origin config in {wt}")
+        if not raw:
             return None
         if nosys and _origin_git(wt, env, "config", "--file", os.devnull, "--bool", "--default",
                                  os.fsdecode(nosys), "--get", "a.b") == b"true\n":
             return None
-        return base / os.fsdecode(raw)
+        # Git folds .. before following links unless it would back past the start.
+        path = os.fsdecode(raw)
+        if ".." not in Path(os.path.normpath(path.lstrip("/"))).parts:
+            path = os.path.normpath(path)
+        return base / path
     raise config.Error(f"cannot read origin config in {wt}")
 
 

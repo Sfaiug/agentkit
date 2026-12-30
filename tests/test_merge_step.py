@@ -1441,13 +1441,14 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         def swap_link(cmd, *args, **kwargs):
             if "ls-remote" not in cmd:
                 return real_run(cmd, *args, **kwargs)
+            saved = link_cfg.readlink()
             tmp = self.root / ".link.new"
             tmp.symlink_to(mirror_cfg)
             tmp.replace(link_cfg)
             try:
                 return real_run(cmd, *args, **kwargs)
             finally:
-                tmp.symlink_to(global_cfg)
+                tmp.symlink_to(saved)
                 tmp.replace(link_cfg)
 
         with clean_env(GIT_CONFIG_GLOBAL=str(link_cfg), GIT_CONFIG_NOSYSTEM="1"):
@@ -1540,13 +1541,14 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             f'  *) export GIT_CONFIG_SYSTEM="{other_sys}" ;;\nesac\nexec "{real_git}" "$@"\n'
         )
         tools_git.chmod(0o755)
-        profile = dict(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path, GIT_CONFIG_SYSTEM=str(other_sys))
-        check_refused(link_cfg, profile)
+        profile = dict(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path)
+        override = dict(profile, GIT_CONFIG_SYSTEM=str(other_sys), GIT_CONFIG_NOSYSTEM=zeros[-1])
+        for caller in (profile, override):
+            check_refused(link_cfg, caller)
         with clean_env(**profile), \
                 patch.object(gitcall, "run_capped", side_effect=transient_rewrite(other_sys)):
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
-        # Older Git (< 2.42) exits 129 on `git var GIT_CONFIG_SYSTEM` and falls back to `--system --edit`,
-        # honoring both an active wrapper profile and a wrapper's GIT_CONFIG_NOSYSTEM=1.
+        # Older Git (< 2.42) exits 129 on `git var GIT_CONFIG_SYSTEM`.
         def older_git(during):
             def intercept(cmd, *args, **kwargs):
                 if cmd[-2:] == ["var", "GIT_CONFIG_SYSTEM"]:
@@ -1554,19 +1556,41 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                 return during(cmd, *args, **kwargs)
             return patch.object(gitcall, "run_capped", side_effect=intercept)
 
-        with clean_env(**profile, GIT_CONFIG_NOSYSTEM=zeros[-1]):
-            with older_git(real_run):
+        def check_legacy_link(caller):
+            with clean_env(**caller), older_git(real_run):
                 self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
-            with older_git(swap_link):
+            with clean_env(**caller), older_git(swap_link):
                 self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))
+
+        check_legacy_link(profile)
+        check_legacy_link(override)
+        # Even with no resolvable editor argument, the wrapper's link can select a mirror.
+        link_cfg.unlink()
+        link_cfg.symlink_to("unmounted/system")
+        check_legacy_link(profile)
+
+        # Git removes current/.. before following symlinks. The wrapper's editor must stay closed.
+        (self.root / "versions/v1").mkdir(parents=True)
+        (self.root / "current").symlink_to("versions/v1")
+        editor = self.root / "editor"
+        editor.write_text(f'#!/bin/sh\ntouch "{self.root}/opened"\n')
+        editor.chmod(0o755)
+        tools_git.write_text(
+            f'#!/bin/sh\nexport GIT_EDITOR="{editor}" GIT_CONFIG_SYSTEM="{self.root}/current/../{link_cfg.name}"\n'
+            f'exec "{real_git}" "$@"\n'
+        )
+        link_cfg.unlink()
+        link_cfg.symlink_to(global_cfg)
+        check_legacy_link(profile)
+        self.assertFalse((self.root / "opened").exists())
+
         tools_git.write_text(
             f'#!/bin/sh\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM="{tools_cfg}"\nexec "{real_git}" "$@"\n'
         )
-        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path, GIT_TRACE="1"):
+        with clean_env(**profile, GIT_TRACE="1"):
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
 
-        with clean_env(HOME=str(home), GIT_CONFIG_GLOBAL="", PATH=tools_path), \
-                older_git(transient_rewrite(tools_cfg)):
+        with clean_env(**profile), older_git(transient_rewrite(tools_cfg)):
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
 
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
