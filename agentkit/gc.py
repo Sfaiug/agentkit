@@ -11,6 +11,7 @@ from datetime import datetime
 import errno
 import fcntl
 import functools
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -973,20 +974,142 @@ def _tree_busy(tree):
     return retention.busy(tree, retention.process_paths())
 
 
-def clear_tree(tree, report, *, only_if=None, run_dir=None, observed=None):
-    """Everything of a tree this user can remove, then git's registration of it in the
-    repository git names (`orch.git_dirs`), whatever the layout, unlocked first: git never
-    prunes a locked one, and one ak was still making is."""
-    dirs = orch.git_dirs(tree)
-    if _tree_busy(tree) or (only_if and not only_if(dirs)):
-        worktrees.refuse(tree, run_dir)
+def _target_registration(tree, dirs, observed, held):
+    """Pin and snapshot the checkout's Git directory before the final eligibility checks."""
+    if dirs is None or not dirs[1]:
+        return None
+    try:
+        dot = tree / ".git"
+        admin = retention.git_directory(tree, follow_links=True)
+        if (admin.parent != dirs[0] / "worktrees" or observed[dot].st_uid != os.getuid()
+                or any(retention.fingerprint(p) != retention._stat_fingerprint(observed[p])
+                       for p in (tree, dot))):
+            return None
+        parent_fd = held.enter_context(retention.reading(admin.parent, directory=True))
+        admin_fd = held.enter_context(retention.reading(admin, directory=True))
+        entries = _observe_admin(admin, admin_fd)
+        if entries is None:
+            return None
+        shared = {p: _index_digest(p) for p in entries
+                  if p.parent == admin and p.name.startswith("sharedindex.")}
+        return admin, parent_fd, entries, shared
+    except (OSError, ValueError):
+        return None
+
+
+def _index_digest(path):
+    with retention.reading(path) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
+def _observe_admin(admin, admin_fd):
+    """Snapshot every admin entry, returning None if unsafe or changed."""
+    fp, flags = retention._stat_fingerprint, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root_info = os.fstat(admin_fd)
+        if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != os.getuid():
+            return None
+        observed, dirs, stack = {admin: root_info}, [(admin, root_info)], [(admin, admin_fd, False)]
+        try:
+            while stack:
+                folder, fd, owned = stack.pop()
+                try:
+                    if fp(os.fstat(fd)) != fp(observed[folder]):
+                        return None
+                    for name in os.listdir(fd):
+                        child, info = folder / name, os.lstat(name, dir_fd=fd)
+                        if info.st_uid != os.getuid() or name.endswith(".lock"):
+                            return None
+                        if stat.S_ISDIR(info.st_mode):
+                            child_fd = os.open(name, flags, dir_fd=fd)
+                            stack.append((child, child_fd, True))
+                            child_info = os.fstat(child_fd)
+                            if not os.path.samestat(info, child_info):
+                                return None
+                            observed[child] = child_info
+                            dirs.append((child, child_info))
+                        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                            observed[child] = info
+                        else:
+                            return None
+                finally:
+                    if owned:
+                        os.close(fd)
+        finally:
+            for _, fd, owned in stack:
+                if owned:
+                    os.close(fd)
+        # Unlink lock and back-pointers first so a concurrent lock or move aborts before HEAD/index.
+        for name in ("commondir", "gitdir", "locked"):
+            if (entry := admin / name) in observed:
+                observed[entry] = observed.pop(entry)
+        if any(fp(directory.lstat()) != fp(before) for directory, before in dirs):
+            return None
+        return observed
+    except OSError:
+        return None
+
+
+def _unchanged_registration(tree, target, *, after_status=False):
+    admin, parent_fd, entries, shared = target
+    fp = retention._stat_fingerprint
+    lock = admin / "locked"
+    try:
+        if (not retention.safe(admin) or not os.path.samestat(admin.parent.lstat(), os.fstat(parent_fd))
+                or retention.shared_directory(admin) != admin.parent.parent
+                or (after_status and retention.git_directory(tree, follow_links=True) != admin)):
+            return False
+        # Resolve the back-pointer's parent on both sides of checkout removal.
+        back = retention.read_bytes(admin / "gitdir").rstrip(b"\r\n")
+        checkout = (admin / os.fsdecode(back)).parent
+        if (not back.endswith(b"/.git") or checkout.name != tree.name
+                or retention.resolved_directory(checkout.parent) != tree.parent):
+            return False
+        if (_present_state(lock) != (lock in entries)
+                or (lock in entries and retention.read_bytes(lock).rstrip(b"\n") != gitcall.MAKING.encode())):
+            return False
+        for path, before in entries.items():
+            current = path.lstat()
+            if fp(current) == fp(before):
+                continue
+            # Git freshens split-index timestamps even with --no-optional-locks.
+            # Accept only the same file with identical contents across status.
+            if (not after_status or path not in shared or fp(current)[:-2] != fp(before)[:-2]
+                    or _index_digest(path) != shared[path]):
+                return False
+            entries[path] = current
+        return True
+    except (OSError, ValueError):
         return False
-    if observed is None:
-        retention.remove(tree, directory=True, ignore_errors=True)
-    else:
-        # Even a failed traversal can have taken .git. Judge what remains below.
-        with suppress(OSError):
-            _remove_observed(tree, observed, best_effort=True)
+
+
+def _retire_worktree_registration(tree, target):
+    admin, _, entries, _ = target
+    if (_present_state(tree) is False
+            and not retention.busy(admin, retention.process_paths(own_locks=(admin,)))
+            and _unchanged_registration(tree, target) and _present_state(tree) is False):
+        _remove_observed(admin, entries)
+
+
+def clear_tree(tree, report, *, only_if=None, run_dir=None, observed=None):
+    """Remove an observed orphan and only its own unchanged registration.
+    A repository-wide prune can lose an inaccessible sibling's index."""
+    dirs = orch.git_dirs(tree)
+    with ExitStack() as held:
+        target = _target_registration(tree, dirs, observed, held) if observed is not None else None
+        if _tree_busy(tree) or (only_if and not only_if(dirs)):
+            worktrees.refuse(tree, run_dir)
+            return False
+        if observed is not None:
+            if target and not _unchanged_registration(tree, target, after_status=True):
+                target = None
+            # Even a failed traversal can have taken .git. Judge what remains below.
+            with suppress(OSError):
+                if _remove_observed(tree, observed, best_effort=True) and target:
+                    _retire_worktree_registration(tree, target)
+            return True
+
+    retention.remove(tree, directory=True, ignore_errors=True)
     if dirs is not None and dirs[1] and dirs[0].is_dir():
         # named, not found by looking: git's safe.bareRepository refuses one it only finds
         named = f"--git-dir={dirs[0]}"
