@@ -875,9 +875,9 @@ class GcSweep(Sandbox):
                             finished_at=time.time() - 8 * DAY)
         directory, wt, _ = self.receipt("locked", self.repo, **failed_merge)
         held, take = [], worktrees.stop_checkout
-        def watched(state, log, keep_branch=False):
+        def watched(state, log, keep_branch=False, **kw):
             held.append(str(directory) in getattr(run_record._RECOVERY_HELD, "paths", set()))
-            return take(state, log, keep_branch=keep_branch)
+            return take(state, log, keep_branch=keep_branch, **kw)
         with patch.object(worktrees, "stop_checkout", side_effect=watched):
             self.gc()
         self.assertEqual(held, [True])
@@ -1075,10 +1075,15 @@ class GcSweep(Sandbox):
             self.assertTrue(self.branch_exists(self.repo, branch))
             shutil.rmtree(wt)
             shutil.rmtree(work)
+            cleanup = directory / "cleanup.log"
+            cleanup.write_text("cleanup started\n")
             for automatic in (False, True):
                 plan = gc.gc_plan(automatic=automatic)
                 self.assertCountEqual([item["path"] for item in plan if item["kind"] == "old-run"], runs)
-            self.assertCountEqual(gc.gc(lambda _: None), runs)
+            with patch.object(worktrees.worker, "kill_marked",
+                              side_effect=lambda mark: self.assertTrue(cleanup.exists())) as end:
+                self.assertCountEqual(gc.gc(lambda _: None), runs)
+            end.assert_called_once_with(worktrees._line_mark(wt))
             self.assertFalse(self.branch_exists(self.repo, branch))
 
     def test_a_scratch_workspace_goes_only_with_its_run_directory(self):

@@ -642,7 +642,15 @@ def _save_checkout(state, wt, log, current):
     return True
 
 
-def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None):
+def tree_missing(tree):
+    try:
+        tree.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *, missing_only=False):
     """Remove a run's worktree, and its local branch unless kept: the one way a checkout goes.
 
     A kept branch takes the checkout's committable work first, without repository hooks;
@@ -665,7 +673,12 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None):
     Once the line is over the run's receipt is held, and decides whether the checkout and its
     branch still go. `told` is the ending a drop that waited for that receipt was asked about
     (`_drop_told`).
+
+    With `missing_only`, finish interrupted cleanup and retire the registration and branch
+    without removing a tree that returns under the same name.
     """
+    if missing_only and not tree_missing(Path(state["worktree"])):
+        return None
     if not checkout_removable(state):
         return True
     wt = Path(state["worktree"])
@@ -687,7 +700,7 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None):
         except OSError:
             pass                        # nothing there to have to itself
         try:
-            return _remove_checkout(state, wt, log, keep_branch, told, run_dir)
+            return _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only)
         except (OSError, RuntimeError, ValueError) as exc:
             return _refuse(state, wt, log, exc)
 
@@ -702,7 +715,7 @@ def _refuse(state, wt, log, why):
         log(f"WARN left worktree {wt}: {why}")
 
 
-def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
+def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only):
     """Hold the checkout throughout, but let the project's command ask for its run's status."""
     with ExitStack() as held:
         if keep_branch:
@@ -716,7 +729,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
         if keep_branch and wt.exists() and not preserve_checkout(state, wt, log, current=current):
             return False
     if not run_dir:
-        return _take_checkout(state, wt, log, keep_branch)
+        return _take_checkout(state, wt, log, keep_branch, missing_only)
 
     with ExitStack() as receipt:
         current = None
@@ -725,7 +738,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
             nonlocal current
             current = _claim(receipt, run_dir, wait=not keep_branch)
 
-        cleaned = run_repo_cleanup(wt, run_dir, settle)
+        cleaned = None if missing_only else run_repo_cleanup(wt, run_dir, settle)
         if cleaned is False:
             return _refuse(state, wt, log,
                            "could not confirm the same checkout and branch after cleanup")
@@ -736,7 +749,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
             if keep_branch is None:
                 return _refuse(state, wt, log, "its run was kept or moved on during cleanup")
             if not keep_branch:
-                removed = _take_checkout(current, wt, log, keep_branch=False)
+                removed = _take_checkout(current, wt, log, keep_branch, missing_only)
                 if "branch_removed" in current:
                     state["branch_removed"] = current["branch_removed"]
                 return removed
@@ -744,31 +757,30 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
             _check_preservation(state, current, wt)
             if cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
                 return False
-        return _take_checkout(state, wt, log, keep_branch)
+        return _take_checkout(state, wt, log, keep_branch, missing_only)
 
 
-def prune_worktrees(repo, log, env=None):
-    from . import run
-    try:
-        run.git(repo, "worktree", "prune", check=False, env=env or gitcall.project_env(repo))
-    except run.Stopped as exc:
-        log(f"WARN could not prune worktrees in {repo}: {exc}")
-
-
-def _take_checkout(state, wt, log, keep_branch):
+def _take_checkout(state, wt, log, keep_branch, missing_only):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
     from . import run
     repo, branch = state.get("repo"), state.get("branch")
     env = gitcall.project_env(repo)
+    if not missing_only:
+        try:
+            code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt), env=env)
+        except run.Stopped as exc:
+            log(f"WARN could not remove worktree {wt}: {exc}")
+            return False
+        if code != 0 and wt.parent == config.WT and retention.safe(wt):
+            shutil.rmtree(wt, ignore_errors=True)
     try:
-        code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt), env=env)
+        run.git(repo, "worktree", "prune", check=False, env=env)
     except run.Stopped as exc:
-        log(f"WARN could not remove worktree {wt}: {exc}")
-        return False
-    if code != 0 and wt.parent == config.WT and retention.safe(wt):
-        shutil.rmtree(wt, ignore_errors=True)
-    prune_worktrees(repo, log, env)
-    if code != 0 and retention.present(wt):
+        log(f"WARN could not prune worktrees in {repo}: {exc}")
+    if missing_only:
+        if not tree_missing(wt):
+            return None
+    elif code != 0 and retention.present(wt):
         log(f"WARN could not remove worktree {wt}: {out}")
         return False
     if keep_branch:

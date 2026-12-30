@@ -961,14 +961,6 @@ def uncertain_checkout(state):
         not isinstance(state.get(flag, False), bool) for flag in ("merged", "scratch"))
 
 
-def tree_missing(tree):
-    try:
-        tree.lstat()
-    except FileNotFoundError:
-        return True
-    return False
-
-
 def old_run_scope(directory, state, paths, held):
     """What can expire with a run whose seat is gone."""
     try:
@@ -986,7 +978,7 @@ def old_run_scope(directory, state, paths, held):
     elif tree is None or not retention.busy(tree, paths):
         return "whole"
     # A rename after the inventory cannot turn an open file into a stale argument.
-    if tree_missing(tree) and not retention.busy(tree, held):
+    if worktrees.tree_missing(tree) and not retention.busy(tree, held):
         return "record" if kept else "missing"
     return None
 
@@ -1697,16 +1689,8 @@ def gc(report, automatic=False):
                                 if not scope:
                                     continue
                                 if scope == "missing":
-                                    # A stale argument permits retiring a gone checkout's branch,
-                                    # never removing a tree that returns under the same name.
-                                    tree = own_tree(state)
-                                    if tree in refused or not tree_missing(tree):
+                                    if worktrees.stop_checkout(state, report, missing_only=True) is None:
                                         continue
-                                    if (worktrees.checkout_removable(state)
-                                            and not worktrees.under_code(tree)):
-                                        worktrees.prune_worktrees(state["repo"], report)
-                                        worktrees.drop_local_branch(state["repo"], state.get("branch"),
-                                                                    report)
                                 elif scope == "whole":
                                     # The record naming this checkout and branch is going.
                                     # Never retry a tree already reported as left behind.
