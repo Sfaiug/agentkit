@@ -564,13 +564,27 @@ class GcSweep(Sandbox):
             self.assertFalse(wt.exists())
             self.assertFalse(self.branch_exists(self.repo, ref))
 
+    def test_broken_pointers_go_when_the_recorded_repository_is_gone(self):
+        then = time.time() - 35 * DAY
+        _, merged, _ = self.receipt("merged", self.repo)
+        directory, old, _ = self.receipt("expired", self.other, state="stopped", merged=False,
+                                         started_at=then, finished_at=then)
+        shutil.rmtree(self.repo)
+        shutil.rmtree(self.other / ".git")
+        gc.sweep(lambda _: None)
+        self.assertFalse(merged.exists())
+        gc.gc(lambda _: None)
+        self.assertFalse(old.exists())
+        self.assertFalse(directory.exists())
+
     def test_repaired_checkout_stays_when_the_recorded_repository_was_replaced(self):
         _, wt, branch = self.receipt("repaired", self.repo)
         moved = self.repo.rename(self.root / "moved")
         self.git(moved, "worktree", "repair", str(wt))
         self.git(moved, "worktree", "lock", str(wt))
-        self.make_repo("repo")
         (wt / "tracked").write_text("only copy")
+        self.assertEqual(gc.sweep(lambda _: None), [])
+        self.make_repo("repo")
         self.assertEqual(gc.sweep(lambda _: None), [])
         self.assertEqual((wt / "tracked").read_text(), "only copy")
         self.assertEqual(self.git(wt, "branch", "--show-current"), branch)

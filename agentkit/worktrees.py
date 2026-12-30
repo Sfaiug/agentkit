@@ -875,9 +875,11 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
 
 def _has_checkout(repo, wt, env):
     # A moved repository can still have a working checkout at the recorded path.
-    code, _ = gitcall.git_out(repo, "rev-parse", "--resolve-git-dir", str(wt / ".git"), env=env)
+    code, _ = gitcall.git_out(wt, "rev-parse", "--resolve-git-dir", ".git", env=env)
     if code == 0:
         return True
+    if tree_missing(Path(repo) / ".git"):
+        return False
     # During repairs only the repository may still name the checkout. Git's
     # worktree listing silently skips registrations it cannot read.
     registrations = gitcall.common_dir(repo, env) / "worktrees"
