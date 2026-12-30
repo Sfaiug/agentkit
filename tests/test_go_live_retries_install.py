@@ -12,6 +12,7 @@ read or written here.
 
 from contextlib import ExitStack
 from pathlib import Path
+import json
 import os
 import subprocess
 import sys
@@ -276,6 +277,48 @@ class GoLiveRetriesInstall(unittest.TestCase):
              lambda: None,
              lambda: git(self.clone, "update-ref", "refs/remotes/origin/main", self.new),
              warn_after=True)
+
+    def test_a_local_branch_named_origin_main_is_never_installed_after_a_retry(self):
+        git(self.clone, "checkout", "-qb", "origin/main")
+        (self.clone / "notes").write_text("unpublished\n")
+        git(self.clone, "add", "notes")
+        git(self.clone, "commit", "-qm", "local only")
+        local = git(self.clone, "rev-parse", "HEAD")
+        git(self.clone, "checkout", "-q", "main")
+        git(self.origin, "update-ref", "refs/heads/live", self.new)
+        lock = self.clone / ".git" / "refs" / "remotes" / "origin" / "live.lock"
+        lock.touch()
+        real, codes = update._git, []
+
+        def observe(*args, **kw):
+            result = real(*args, **kw)
+            if args[:1] == ("fetch",):
+                codes.append(result[0])
+                lock.unlink(missing_ok=True)
+            return result
+
+        with patch.object(update, "_git", side_effect=observe), \
+                patch.object(update, "may_push", return_value=False):
+            update.go_live(lambda _: None)
+        self.assertEqual(codes, [1, 0])
+        self.assertNotEqual(local, self.new)
+        self.assertEqual(git(self.clone, "rev-parse", "HEAD"), self.new)
+        self.assertEqual(self.installs(), 1)
+
+    def test_the_tracking_ref_probe_never_triggers_a_lazy_fetch_in_a_partial_clone(self):
+        git(self.clone, "config", "remote.origin.promisor", "true")
+        git(self.clone, "config", "remote.origin.partialclonefilter", "blob:none")
+        git(self.origin, "config", "uploadpack.allowFilter", "true")
+        (self.clone / ".git" / "refs" / "remotes" / "origin" / "main").write_text(self.new + "\n")
+        trace = self.root / "trace"
+        with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}), \
+                patch.object(update, "may_push", return_value=False), \
+                patch.object(update, "live_tick") as tick, patch.object(update, "_move"):
+            update.go_live(lambda _: None)
+        events = [json.loads(line) for line in trace.read_text().splitlines()]
+        fetches = [e["argv"] for e in events if e.get("event") == "start" and "fetch" in e["argv"]]
+        self.assertTrue(tick.call_args.args[2])
+        self.assertEqual(len(fetches), 1, fetches)
 
 
 if __name__ == "__main__":

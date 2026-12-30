@@ -955,7 +955,7 @@ def update_once(where, **kw):
         # a refusal comes before any pull, so origin is asked afresh: a stale origin/main
         # would hold a new commit to the one already said
         _git("fetch", "--quiet", "origin", "main", timeout=FETCH_CAP)
-        head = _git("rev-parse", "origin/main")[1]
+        head = _origin_main()
         record = config.STATE / f"agentkit-said-{where}"
         try:
             if record.read_text().strip() == head:
@@ -1034,8 +1034,11 @@ def go_live(log, now=None):
 
 def _origin_main(timeout=FETCH_CAP):
     from . import release_batch
+    # Keep tracking-ref probes local: in a partial clone show-ref otherwise lazy-fetches
+    # a missing object from the promisor remote.
     code, oid = _git("show-ref", "--verify", "--hash", "refs/remotes/origin/main",
-                     timeout=timeout, strict=True)
+                     timeout=timeout, strict=True,
+                     env={"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""})
     return oid if not code and release_batch._id(oid) else ""
 
 
@@ -1066,7 +1069,7 @@ def _live_passes(lock, log, now=None, previous=None):
         # pass, so a failed install is still tried just once per tick.
         lock.truncate(0)
         fetched = _fetch_origin()
-        tip = _git("rev-parse", "origin/main")[1] if fetched else ""
+        tip = _origin_main() if fetched else ""
         if previous is not None and (not fetched or tip == previous):
             return
         previous = tip
@@ -1274,7 +1277,7 @@ def _published():
 def _live_target(failed, hold, pushes=None):
     # Owner, 25 Dec 2026, on going live right after approval, full suite and live checks
     # following with automatic undo: "I guess you convinced me. You'll do the work now."
-    tip = _git("rev-parse", "--verify", "--quiet", "origin/main")[1]
+    tip = _origin_main()
     if (tip and not _git("cat-file", "-e", f"{tip}:tests/live.sh")[0]
             and not (may_push() if pushes is None else pushes)):
         tip = _published()
@@ -1548,7 +1551,8 @@ def live_tick(log, now, fetched, pushes=None):
         reds += 1
         if not (record and (record["typed"] or record["told"])):
             episode = (commit, check, code)
-    if pushes and _git("merge-base", "--is-ancestor", tip, "origin/main")[0]:
+    if pushes and (not (main := _origin_main())
+                   or _git("merge-base", "--is-ancestor", tip, main)[0]):
         fetched = False    # never publish a checkout's own commits
     if (pushes and fetched and release_batch._id(passed)
             and not _git("push", "--quiet", "origin", f"{passed}:refs/heads/live",
