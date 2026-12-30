@@ -127,6 +127,54 @@ class LandingReviewSpendsNoRound(Sandbox):
         self.assertEqual(state["round_summaries"][:1], self.history)
         self.assertTrue(state["merged"])
 
+    def test_landing_review_and_fix_keep_the_integrated_tip(self):
+        self.pending_merge(spent=1)
+        self.verdicts = iter(["FAIL", "PASS"])
+        merged = run.git(self.wt, "rev-parse", "HEAD")
+        run.git(self.wt, "checkout", "-b", "other")
+        (self.wt / "unrelated.txt").write_text("only on other\n")
+        run.git(self.wt, "add", ".")
+        run.git(self.wt, "commit", "-m", "other work")
+        other = run.git(self.wt, "rev-parse", "HEAD")
+        run.git(self.wt, "checkout", "ak/test")
+        tracking = "refs/remotes/origin/main"
+        run.git(self.wt, "symbolic-ref", tracking, "refs/heads/other")
+        run.git(self.wt, "fetch", ".", "HEAD")
+        fetched = self.wt / ".git/FETCH_HEAD"
+        before = fetched.read_bytes()
+
+        def chosen(lp, named, head):
+            self.assertEqual(run.git(lp.wt, "rev-parse", "HEAD"), head)
+            self.assertEqual(lp.base_sha, self.tip)
+            return True, ""
+
+        with patch.object(roundloop.round_tests, "chosen", side_effect=[None, ("suite", ["a"])]), \
+                patch.object(roundloop, "chosen_tests", side_effect=chosen) as tests:
+            self.assertTrue(roundloop.integrate(self.lp, "origin/main", tip=self.tip))
+        fixed = run.git(self.wt, "rev-parse", "HEAD")
+        self.assertEqual([call.kwargs["checked"][-1] for call in gate.run_done_when.call_args_list],
+                         [merged, fixed])
+        self.assertEqual(tests.call_args.args[-1], fixed)
+        self.assertEqual(self.events, [("reviewer", "round-1"), ("fixer", 2),
+                                       ("reviewer", "round-2")])
+        self.assertTrue(roundloop.current_review(self.lp))
+        self.assertEqual((self.lp.base_sha, self.lp.state["target_sha"]), (self.tip, self.tip))
+        self.assertEqual((self.wt / "work.txt").read_text(), "mended\n")
+        self.assertFalse((self.wt / "unrelated.txt").exists())
+        self.assertEqual(run.git(self.wt, "symbolic-ref", tracking), "refs/heads/other")
+        self.assertEqual(run.git(self.wt, "rev-parse", "other"), other)
+        self.assertEqual(fetched.read_bytes(), before)
+
+    def test_ordinary_round_fetches_and_rebases_before_review(self):
+        self.lp.state.update(merge_method="rebase", round_summaries=[])
+        self.lp.rnd = 1
+        self.lp.round_dir.mkdir()
+        run.git(self.wt, "update-ref", "refs/remotes/origin/main", self.lp.base_sha)
+        run.git(self.wt, "checkout", self.tip, "--", "base.txt")
+        self.assertTrue(roundloop.verify_work(self.lp)[0])
+        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD^"), self.tip)
+        self.assertEqual(self.lp.base_sha, self.tip)
+
     def test_two_findings_left_at_the_budget_get_an_extra_round(self):
         self.pending_merge()
         self.left = 2
