@@ -553,9 +553,16 @@ class Live:
         with self.reading:
             if self.leaves != leaves:
                 return
-            if self._read_from_at is None or read_started >= self._read_from_at:
-                self.read_from, self._read_from_at = (found, records), read_started
+            if (self._read_from_at is None or read_started >= self._read_from_at
+                    or cfg is not self._drawn_cfg):
+                self.read_from = found, records
+                self._read_from_at = (read_started if self._read_from_at is None
+                                      else max(self._read_from_at, read_started))
                 self.stamped = {name: entry[0] for name, entry in self.kept.items()}
+            else:
+                # Keep closure evidence from an older local read without replacing a newer listing.
+                self._met_closed |= {seat["name"] for seat in found
+                                     if _seat_closed(seat)} & self.met
             self.meet(look)
             # begun before a warm read drawn since, it is not drawn over it but on a reloaded config
             if read_started >= self.fresh_at or cfg is not self._drawn_cfg:
@@ -699,7 +706,10 @@ class Live:
         """Accept a newer warm server frame under `reading` and schedule any look its seats owe."""
         self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
         switches_handed(fresh[1])
-        self.read_from, self._read_from_at, self.stamped = (fresh[0], None), read_at, {}
+        records = self.read_from[1] if self.read_from is not None else None
+        if self.read_from is None or self.read_from[0] != fresh[0]:
+            self.stamped = {}
+        self.read_from, self._read_from_at = (fresh[0], records), read_at
         self.meet()
 
     def back(self):

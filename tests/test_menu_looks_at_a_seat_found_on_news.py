@@ -7,8 +7,10 @@ as its owner stayed in it.  Offline: `Sandbox`'s temporary HOME, a fake listing 
 attach; no tmux server and no seat.
 """
 
+import errno
 import io
 import itertools
+import os
 import sys
 import threading
 from contextlib import redirect_stdout
@@ -524,6 +526,104 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
             release.set()
             self.next_look(live, first)
             self.assertEqual(self.said(SEAT), ("needs you", "Fresh warm?"))
+
+    def test_warm_frame_reloaded_config_closure_evidence_and_kept_records(self):
+        """Reloaded-config local reads schedule looks for the listing they draw; stale local reads
+        keep closure evidence across warm reopenings; and warm frames keep in-hand run records so
+        queued openings never re-list `config.RUNS` after `away()`."""
+        real_rows, real_groups, real_scandir = menu.rows, menu.v5o_groups, os.scandir
+
+        # 1. Reloaded config displays a reopened seat after a warm closed frame: schedules look.
+        with patch.object(menu.time, "monotonic", side_effect=itertools.count(100.0, 1.0)):
+            seats = [self.seat(SEAT, restart="starts fresh", closed=None)]
+            live = self.menu(seats)
+            live.read(look=True)
+            live.looker.join(30)
+            live.cfg = dict(live.cfg)
+
+            def reload_rows(cfg, kept=None):
+                found, _, groups = real_rows(cfg, {})
+                with patch.object(warm, "latest_stamped",
+                                  return_value=([found, groups], menu.time.monotonic())):
+                    self.assertTrue(live.apply_hub())
+                seats[0] = self.seat(SEAT)
+                notify.record(SEAT, "needs", "Ready on reload?")
+                return real_rows(cfg, kept)
+
+            with patch.object(menu, "rows", side_effect=reload_rows):
+                live.read()
+            self.assertEqual(live.last[0], seats)
+            live.away()
+            orch.seen_by_user(SEAT, live.last[0][0])
+            live.looker.join(30)
+            self.assertEqual(self.said(SEAT), ("needs you", "Ready on reload?"))
+
+        # 2. Stale local read observing closure after warm reopening still triggers opening look.
+        with patch.object(menu.time, "monotonic", side_effect=itertools.count(200.0, 1.0)):
+            config.notify_path(SEAT).unlink(missing_ok=True)
+            seats = [self.seat(SEAT)]
+            live = self.menu(seats)
+            live.read(look=True)
+            live.looker.join(30)
+            seats[0] = self.seat(SEAT, restart="starts fresh", closed=None)
+            menu.seat_row_state(self.cfg, seats[0], number=1)
+            self.assertIn("reopen", self.said(SEAT)[1])
+
+            def closed_then_warm(cfg, kept=None):
+                closed = real_rows(cfg, kept)
+                seats[0] = self.seat(SEAT)
+                notify.record(SEAT, "needs", "Reopened fast?")
+                found, _, groups = real_rows(cfg, {})
+                with patch.object(warm, "latest_stamped",
+                                  return_value=([found, groups], menu.time.monotonic())):
+                    self.assertTrue(live.apply_hub())
+                return closed
+
+            with patch.object(menu, "rows", side_effect=closed_then_warm):
+                live.read()
+            self.assertEqual(live.last[0], seats)
+            live.away()
+            orch.seen_by_user(SEAT, live.last[0][0])
+            live.looker.join(30)
+            self.assertEqual(self.said(SEAT), ("needs you", "Reopened fast?"))
+
+        # 3. Warm frame keeps in-hand run records so queued opening never re-lists RUNS after away().
+        with patch.object(menu.time, "monotonic", side_effect=itertools.count(300.0, 1.0)):
+            config.notify_path(SEAT).unlink(missing_ok=True)
+            gate, started = threading.Event(), threading.Event()
+            self.addCleanup(gate.set)
+            seats = [self.seat(SEAT, restart="starts fresh", closed=None)]
+
+            def pause(*args, **kw):
+                answer = real_groups(*args, **kw)
+                if kw.get("look", True) and not started.is_set():
+                    started.set()
+                    gate.wait(30)
+                return answer
+
+            live = self.menu(seats, v5o_groups=pause)
+            live.read(look=True)
+            first = live.looker
+            self.assertTrue(started.wait(30))
+            seats[0] = self.seat(SEAT)
+            notify.record(SEAT, "needs", "Ship without rescan?")
+            live.read()
+            found, _, groups = real_rows(self.cfg, {})
+            with patch.object(warm, "latest_stamped",
+                              return_value=([found, groups], menu.time.monotonic())):
+                self.assertTrue(live.apply_hub())
+            live.away()
+            orch.seen_by_user(SEAT, live.last[0][0])
+
+            def refuse_runs_scan(path):
+                if str(path) == str(config.RUNS):
+                    raise OSError(errno.EIO, "I/O error")
+                return real_scandir(path)
+
+            with patch.object(os, "scandir", side_effect=refuse_runs_scan):
+                gate.set()
+                self.next_look(live, first)
+            self.assertEqual(self.said(SEAT), ("needs you", "Ship without rescan?"))
 
 
 if __name__ == "__main__":
