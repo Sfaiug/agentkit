@@ -387,6 +387,110 @@ class CrewAndSquares(Sandbox):
                 self.assertEqual(set(directory.iterdir()), before)
                 self.assertEqual([w.kind for w in activity.current(directory)], ["health"])
 
+    def test_orphaned_locked_activity_stops_showing_when_its_writer_is_gone_or_replaced(self):
+        directory = self.ended("checks")
+        # A preparation-time fork keeps flock held after the writer exits without cleanup.
+        for report in (activity.scope, activity.progress):
+            hold_r, hold_w = os.pipe()
+            done_r, done_w = os.pipe()
+            writer = os.fork()
+            if not writer:
+                try:
+                    lock = activity._lock
+
+                    def during_prep(*args, **kw):
+                        result = lock(*args, **kw)
+                        if not os.fork():
+                            os.close(hold_w)
+                            os.close(done_r)
+                            os.read(hold_r, 1)
+                            os._exit(0)
+                        return result
+
+                    with patch.object(activity, "_lock", during_prep), \
+                            report(directory, "test", piece=report.__name__) as show:
+                        if show:
+                            show(child=22)
+                        assert activity.current(directory)
+                        os._exit(0)
+                finally:
+                    os._exit(2)
+            os.close(hold_r)
+            os.close(done_w)
+            try:
+                self.assertEqual(os.waitpid(writer, 0), (writer, 0))
+                report_file, = directory.glob("tmp-activity-*/*.json")
+                with report_file.open("rb") as fh, self.assertRaises(BlockingIOError):
+                    fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                self.assertEqual(activity.current(directory), [])
+            finally:
+                os.close(hold_w)
+                os.read(done_r, 1)
+                os.close(done_r)
+            activity.clear_report(report_file.parent)
+            self.assertEqual(activity.current(directory), [])
+
+        # A replaced writer (reused PID with different ticks) is rejected even on the last FD,
+        # and a report whose PID disagrees with its folder is rejected while 3-field reports match.
+        pid = os.getpid()
+        ticks = host.proc_stat(pid).start
+        page = activity.mmap.PAGESIZE
+        replaced = directory / f"tmp-activity-{pid}-{ticks + 1}-{'0' * 16}"
+        replaced.mkdir()
+        with (replaced / "report.json").open("w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            json.dump(["health", 1, {}, pid, page], fh)
+            fh.flush()
+            with descriptors(1):
+                self.assertEqual(activity.current(directory), [])
+        activity.clear_report(replaced)
+
+        mismatch = directory / f"tmp-activity-{pid}-{ticks}-{'1' * 16}"
+        mismatch.mkdir()
+        with (mismatch / "report.json").open("w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            json.dump(["health", 1, {}, 1 if pid != 1 else 2, page], fh)
+            fh.flush()
+            self.assertEqual(activity.current(directory), [])
+            fh.seek(0)
+            fh.truncate()
+            json.dump(["health", 1, {}], fh)
+            fh.flush()
+            self.assertEqual(activity.current(directory), [("health", 1, {})])
+        activity.clear_report(mismatch)
+
+        # Older shared-folder 5-field reports stay visible while their writer lives, not after.
+        legacy = directory / ".activity"
+        legacy.mkdir()
+        with (legacy / "live.json").open("w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            json.dump(["health", 1, {"v": 1}, pid, page], fh)
+            fh.flush()
+            self.assertEqual(activity.current(directory), [("health", 1, {"v": 1})])
+            with patch.object(host, "alive", return_value=False):
+                self.assertEqual(activity.current(directory), [])
+        (legacy / "live.json").unlink()
+        legacy.rmdir()
+
+        # Live writers remain visible with /proc/<pid>/map_files masked and on a bind-mounted run.
+        alias = self.root / "bind-run"
+        alias.mkdir()
+        reader = (
+            "import json, sys; from agentkit import activity; "
+            "print(json.dumps([sorted(w.kind for w in activity.current(p)) for p in sys.argv[1:]]))"
+        )
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}
+        with activity.scope(directory, "health"), activity.progress(directory, "landing") as show:
+            show(child=22)
+            result = subprocess.run(
+                ["bwrap", "--unshare-user", "--ro-bind", "/", "/",
+                 "--ro-bind", str(directory), str(alias),
+                 "--tmpfs", f"/proc/{pid}/map_files",
+                 "--", sys.executable, "-c", reader, str(directory), str(alias)],
+                env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertEqual(json.loads(result.stdout), [["health", "landing"]] * 2)
+
     def test_broken_activity_neither_blocks_nor_changes_the_command_or_a_stop(self):
         self.stack.enter_context(patch.object(watch.history, "_write", return_value=None))
         directory = config.RUNS / "gone"
