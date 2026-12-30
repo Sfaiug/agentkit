@@ -467,14 +467,15 @@ def _head_confirmed(state, marker):
     return marker is False or (marker in _HEAD_MARKERS and state.get("slot_wait_head") == marker)
 
 
-def _save_queue(running, queue, let_in=None, turns=None, *, poller=None, marker=False):
+def _save_queue(running, queue, let_in=None, turns=None, *, poller=None, refusal=None):
     """Under slot_lock: the queue as this poll decided it, for the waiters behind its first,
     since when that first has waited there while polled (`first_in_line`), how long the last
     20 firsts waited there before they were let in (`let_in`, the state this poll lets in), kept
     across gaps in the polling, and when the last run went in."""
     path, now = config.RUNS / ".slots.queue", time.time()
     waits = first_in_line(now)
-    saved, head_since, unconfirmed = _queue_snapshot()
+    previous = _queue_snapshot()
+    saved, head_since, unconfirmed = previous
     took = saved[4]
     turns = saved[5] if turns is None else turns
     # A stall's wait is no pace: counted, each one let in would raise the next one's bar.
@@ -494,8 +495,14 @@ def _save_queue(running, queue, let_in=None, turns=None, *, poller=None, marker=
                 "took": took, "last_in": now if let_in else saved[6], "turns": batches}
     # A peer can restore first place, but only the head can confirm its refusal.
     same_head = queue[:1] == saved[2][:1]
+    marker = False
     if queue and queue[0] != poller:
         marker = unconfirmed if same_head else True
+    elif queue and refusal is not None and (not same_head or not _head_confirmed(refusal, unconfirmed)):
+        # The queue write can outlive this poll. The receipt may have no date
+        # or the very same date, so choose a marker it cannot already confirm.
+        a, b = _HEAD_MARKERS
+        marker = b if refusal.get("slot_wait_head") == a else a
     if marker is not False:
         snapshot["head_unconfirmed"] = marker if marker in _HEAD_MARKERS else True
     # A gap restarts the stall clock even if a peer polls first. Keep the earlier
@@ -505,7 +512,7 @@ def _save_queue(running, queue, let_in=None, turns=None, *, poller=None, marker=
     temp = path.with_name(".slots.queue.tmp")
     temp.write_text(json.dumps(snapshot))
     temp.replace(path)
-    return now, since
+    return now, since, previous, marker
 
 
 def slot_queue():
@@ -1010,7 +1017,7 @@ def _record_refusal(state, prior, ahead, now=None, *, paused_at=None, marker=Fal
     prev_since, prev_at = state.get("slot_wait_since"), state.get("slot_wait_at")
     cause = _wait_cause(state)
     keep = (
-        previous is not None and cause is not None and cause == prev_cause
+        cause is not None and cause == prev_cause
         and state.get("state") in (None, "queued") and state.get("slot_waiting") is not False
         and run_record.finite_number(prev_since) and run_record.finite_number(prev_at)
         and run_record.finite_number(now) and 0 < prev_since <= prev_at <= now
@@ -1036,8 +1043,7 @@ def _claim_slot(state, readings=None, launch=False):
     if state.get("run_depth", 0) or ungated:
         _let_in(state)
         return True
-    previous = _queue_snapshot() if "slot_wait_at" in state else None
-    prior = _wait_cause(state), transitions.first_queued(state), previous
+    prev_cause, prev_queued = _wait_cause(state), transitions.first_queued(state)
     if (capture := _active_capture()) is not None and (copied := _copy_for_observe(state)) is not _FAILED:
         capture["state"] = copied
     else:
@@ -1059,19 +1065,13 @@ def _claim_slot(state, readings=None, launch=False):
         _REFUSAL.paused_at = None
         capture and capture.pop("census", None)
     running = len(holders)
-    poller = state.get("run_id")
-    marker = False
-    if previous and queue[:1] == [poller]:
-        (_, _, before, *_), _, unconfirmed = previous
-        if before[:1] != queue[:1] or not _head_confirmed(state, unconfirmed):
-            # The queue write can outlive this poll. Even at the same timestamp the
-            # old receipt must not match until a new refusal reaches disk.
-            a, b = _HEAD_MARKERS
-            marker = b if state.get("slot_wait_head") == a else a
     # The host gates judge a stall on this poll's queue. A green going straight in never
     # heads that queue: publishing it there would restart the real wait and record a zero.
-    saved = (_save_queue(running, queue, turns=turns, poller=poller, marker=marker)
-             if not green or ahead != 0 or launch else None)
+    if not green or ahead != 0 or launch:
+        at, since, previous, marker = _save_queue(
+            running, queue, turns=turns, poller=state.get("run_id"),
+            refusal=state if "slot_wait_reason" in state else None)
+        prior = prev_cause, prev_queued, previous
     if setup:
         return _record_refusal(state, prior, ahead)
     is_first = not slot_order(state)[0]
@@ -1093,7 +1093,7 @@ def _claim_slot(state, readings=None, launch=False):
         return _record_refusal(state, prior, ahead)
     state.pop("slot_stall", None)
     if capture is not None and not green:
-        capture["at"], capture["queue_since"] = saved if isinstance(saved, tuple) else (time.time(), 0.0)
+        capture["at"], capture["queue_since"] = at, since
     if not green and not _host_admits(state, readings, is_first, holders):
         return _record_refusal(state, prior, ahead, marker=marker)
     if launch:

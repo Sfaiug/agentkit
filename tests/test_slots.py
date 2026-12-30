@@ -385,6 +385,26 @@ class Slots(unittest.TestCase):
                 gate._save_queue(0, ["acme", "later"])
             self._refused(state, since=11031)
 
+    def test_interrupted_return_cannot_restore_an_undated_refusal(self):
+        self.enterContext(patch.object(time, "time", return_value=10000))
+        self.enterContext(patch.object(gc, "disk_short", return_value=(2048, 5120)))
+        for restored, fields in ((False, {"slot_wait_kind": "disk"}), (True, {})):
+            directory, state = self._put_queued(
+                "acme", 9000, slot_wait_reason="waiting for disk · 2 G free, needs 5 G", **fields)
+            gate._save_queue(0, ["acme"], poller="acme")
+            self.assertEqual(menu.task_projection(state).reason, "waiting for disk")
+            gate._save_queue(0, ["urgent", "acme"])
+            if restored:
+                gate._save_queue(0, ["acme"])
+            with patch.object(gate, "_host_admits", side_effect=record.StopRequested), \
+                    self.assertRaises(record.StopRequested):
+                gate.claim_slot(record.read_state(directory))
+            self.assertEqual(menu.task_projection(state).reason, "waiting for a slot")
+            self.assertEqual(status._activity(directory, state), ("waiting", gate.slot_line(0)))
+            fresh = record.read_state(directory)
+            self._refused(fresh, since=10000)
+            self.assertEqual(menu.task_projection(fresh).reason, "waiting for disk")
+
     def test_returning_first_needs_its_own_saved_refusal_even_at_the_same_time(self):
         directory, state = self._put_queued("acme", 9000)
         _, later = self._put_queued("later", 9200)
