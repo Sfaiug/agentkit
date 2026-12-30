@@ -1591,6 +1591,63 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
                 else:
                     self.assertEqual(gzip.decompress(part.read_bytes()), data)
 
+    def test_named_archive_rechecks_links_after_lease_query(self):
+        data, control = os.urandom(16384), fcntl.fcntl
+        for stage in ("fresh", "empty", "legacy"):
+            with self.subTest(stage=stage):
+                log, part, saved = (self.root / (stage + suffix) for suffix in ("", ".gz.part", ".saved"))
+                log.write_bytes(data)
+                if stage != "fresh":
+                    part.write_bytes(b"old partial" if stage == "legacy" else b"")
+
+                def link_on_query(fd, op, *args):
+                    if op == fcntl.F_GETLEASE and os.fstat(fd).st_size and not saved.exists():
+                        os.link(part, saved)
+                    return control(fd, op, *args)
+
+                error = OSError(errno.EDQUOT, "full")
+                with patch.object(retention, "_supports_anonymous", return_value=False), \
+                        patch.object(fcntl, "fcntl", link_on_query), patch.object(os, "fsync", side_effect=error):
+                    if stage == "legacy":
+                        self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                        self.assertEqual(saved.read_bytes(), b"old partial")
+                    else:
+                        with self.assertRaises(OSError) as caught:
+                            retention.compress(log, retention.fingerprint(log))
+                        self.assertIs(caught.exception, error)
+                        self.assertEqual(gzip.decompress(saved.read_bytes()), data)
+                self.assertEqual(log.read_bytes(), data)
+
+    def test_named_archive_keeps_writes_through_a_shared_descriptor(self):
+        data, copy = os.urandom(65536), shutil.copyfileobj
+        for stage in ("extend", "overwrite"):
+            with self.subTest(stage=stage):
+                log, part = self.root / stage, self.root / (stage + ".gz.part")
+                log.write_bytes(data)
+                error = OSError(errno.ENOSPC, "full")
+
+                def change_on_flush(source, packed):
+                    copy(source, packed)
+                    output = packed.fileobj
+                    flush = output.flush
+
+                    def fail():
+                        output.flush = flush
+                        flush()
+                        with os.fdopen(os.dup(output.fileno()), "wb") as other:
+                            offset = part.stat().st_size if stage == "extend" else 0
+                            os.pwrite(other.fileno(), b"child", offset)
+                        raise error
+
+                    output.flush = fail
+
+                with patch.object(retention, "_supports_anonymous", return_value=False), \
+                        patch.object(shutil, "copyfileobj", change_on_flush), self.assertRaises(OSError) as caught:
+                    retention.compress(log, retention.fingerprint(log))
+                self.assertIs(caught.exception, error)
+                self.assertEqual(log.read_bytes(), data)
+                self.assertEqual(part.read_bytes()[-5:] if stage == "extend" else part.read_bytes()[:5], b"child")
+
     def test_named_archive_refuses_competing_partials(self):
         log, part = self.root / "log", self.root / "log.gz.part"
         log.write_bytes(b"original")

@@ -5,6 +5,8 @@ import ctypes
 import errno
 import fcntl
 import gzip
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -248,7 +250,6 @@ def index_entries(path):
     Split/sparse indexes, submodules, symlinks and unfamiliar index versions are deliberately
     ineligible. Retention must understand every tracked file before removing a checkout.
     """
-    import hashlib
     import struct
     data = read_bytes(path)
     magic, version, count = struct.unpack_from("!4sII", data)
@@ -282,7 +283,6 @@ def index_entries(path):
 
 
 def git_hash(kind, data):
-    import hashlib
     return hashlib.sha1(kind + b" " + str(len(data)).encode() + b"\0" + data).digest()
 
 
@@ -1156,14 +1156,48 @@ def _close_writer(close):
         close()
 
 
-def _same_part(part, info, expected):
-    identity = _stat_fingerprint(info)
-    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
-            and (expected is None or identity == expected) and fingerprint(part) == identity)
+class _PartWriter(io.FileIO):
+    # A fork inherits the lease and can even overwrite bytes without moving the
+    # offset. Record just the bytes accepted by the kernel, including short writes.
+    def __init__(self, fd):
+        super().__init__(fd, "wb", closefd=False)
+        self.digest = hashlib.sha256()
+        self.size = 0
+
+    def write(self, data):
+        count = super().write(data)
+        if count:
+            self.digest.update(memoryview(data)[:count])
+            self.size += count
+        return count
+
+    def matches(self, fd, info):
+        if info.st_size != self.size:
+            return False
+        actual = hashlib.sha256()
+        offset = 0
+        while offset < self.size:
+            chunk = os.pread(fd, min(1024 * 1024, self.size - offset), offset)
+            if not chunk:
+                return False
+            actual.update(chunk)
+            offset += len(chunk)
+        return actual.digest() == self.digest.digest()
+
+
+def _checked_part(part, fd, expected, leased):
+    # Hard links do not break a lease. Check the name and link count last.
+    if leased and fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
+        return None
+    identity = fingerprint(part)
+    info = os.fstat(fd)
+    if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+            and (expected is None or identity == expected) and _stat_fingerprint(info) == identity):
+        return info
 
 
 def _write_named(source, name, part, previous):
-    flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
     if previous is None:
         flags |= os.O_CREAT | os.O_EXCL
     try:
@@ -1178,35 +1212,35 @@ def _write_named(source, name, part, previous):
             return False
         except OSError:
             leased = False             # compression can still succeed without reclamation
-        info = os.fstat(fd)
-        if not _same_part(part, info, previous) or (previous is None and info.st_size):
+        info = _checked_part(part, fd, previous, leased)
+        if info is None or (previous is None and info.st_size):
             return False
         if info.st_size:
             # Legacy partials can be rewritten before publication. Leave them to
             # the existing archive validation, without claiming their bytes on failure.
-            if leased and fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
-                return False
             os.ftruncate(fd, 0)
             if leased:
                 fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
                 leased = False
 
         before_sync = None
+        raw = _PartWriter(fd)
         try:
-            output = os.fdopen(fd, "wb", closefd=False)
+            output = io.BufferedWriter(raw)
             with _close_writer(output.close):
                 packed = gzip.GzipFile(filename=name, mode="wb", fileobj=output, mtime=0)
                 with _close_writer(packed.close):
                     shutil.copyfileobj(source, packed)
                 output.flush()
             if leased:
-                before_sync = _stat_fingerprint(os.fstat(fd))
+                before_sync = os.fstat(fd)
             os.fsync(fd)
         except OSError:
             # Close both buffers before truncation so neither can put the bytes back.
             with suppress(OSError):
-                if (leased and _same_part(part, os.fstat(fd), before_sync)
-                        and fcntl.fcntl(fd, fcntl.F_GETLEASE) == fcntl.F_WRLCK):
+                info = before_sync or os.fstat(fd)
+                if (leased and raw.matches(fd, info)
+                        and _checked_part(part, fd, _stat_fingerprint(info), leased)):
                     os.ftruncate(fd, 0)
             raise
         return True
