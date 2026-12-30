@@ -1529,20 +1529,13 @@ def _slot_wait(state, now):
     except Exception:
         at, queue, turns = None, [], {}
 
-    mark, paused_at = None, None
-    try:
-        ahead, exempt = gate._slot_position(state, started, queue, turns)
-        name = transitions.launched_name(state)
-        can_pause = name and not exempt
-        if can_pause:
-            sessions, _, marks, paused_at = gate._slot_sessions([state], edge_for=name)
-            mark = marks.get(sessions.get(name))
-        elif name:
-            mark = False
-    except (record.StopRequested, gitcall.Stopped):
-        raise
-    except Exception:
-        return paused if saved_pause else (slot, None, slot)
+    ahead, exempt = gate._slot_position(state, started, queue, turns)
+    name = transitions.launched_name(state)
+    can_pause = name and not exempt
+    if can_pause:
+        mark, paused_at = gate._slot_seat(state, name)
+    else:
+        mark, paused_at = (False if name else None), None
 
     if mark:
         # Only the gate's own paused poll resets queued_at to the time of the refusal,
@@ -1573,14 +1566,16 @@ def _slot_wait(state, now):
                 return unknown
             if head_since > since:
                 since = None
-    elif can_pause and (at or mark is False) and (ahead is None or not reason):
+    elif can_pause and (((at or mark is False) and (ahead is None or not reason))
+                        or gate._undated_played(state, mark, paused_at)):
         return unknown
 
     # The oldest receipts kept only a sentence, even for an unlisted run.
     if not dated and kind is None and reason:
         kind = _SLOT_CAUSES.get(reason.partition(" · ")[0])
         state = dict(state, slot_wait_kind=kind)
-    elif at and ahead is None:
+    elif at and ahead is None and not 0 < at < transitions.first_queued(state):
+        # Older gates could record a refusal without rewriting a queue that predates the waiter.
         return unknown
 
     cause = gate._wait_cause(state)

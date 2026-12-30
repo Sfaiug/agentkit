@@ -170,7 +170,7 @@ sys.exit(0 if ok else 1)
         def observed_git(cwd, *args, **kw):
             if args[0] == "push":
                 self.assertEqual(Path(cwd), self.wt)
-                self.assertEqual(args[-2:], ("origin", "ak/task"))
+                self.assertEqual(args[-2:], ("origin", "refs/heads/ak/task"))
                 self.record("push")
                 self.pr_head = run.git(self.wt, "rev-parse", "HEAD")
             return git_out(cwd, *args, **kw)

@@ -735,6 +735,25 @@ def _slot_position(state, started, queue, turns):
         for key, (_, pending) in turns.items())
 
 
+def _slot_seat(state, name):
+    """(paused mark, pause edge) for `name`, or (None, None) when seat lookup fails."""
+    try:
+        sessions, _, marks, paused_at = _slot_sessions([state], edge_for=name)
+        return marks.get(sessions.get(name)), paused_at
+    except (run_record.StopRequested, gitcall.Stopped):
+        raise
+    except Exception:
+        return None, None
+
+
+def _undated_played(state, mark, paused_at):
+    """Whether a readable Play newer than the original queue entry invalidates an undated wait."""
+    return (mark is False
+            and not any(key in state for key in SLOT_WAIT_CLOCK)
+            and run_record.finite_number(paused_at)
+            and paused_at > transitions.first_queued(state))
+
+
 def slot_note(state):
     # A peer's poll can drop a paused waiter or put a resumed one first before the
     # waiter's own poll updates its reason. Setup takes precedence as in claim_slot.
@@ -745,24 +764,49 @@ def slot_note(state):
         return reason if reason and not saved_pause else "waiting for setup"
     try:
         with update._raise_on_git_timeout():
-            _, _, queue, _, _, turns, _ = slot_queue()
+            try:
+                (at, _, queue, _, _, turns, _), _, unconfirmed = _queue_snapshot(strict=True)
+            except (run_record.StopRequested, gitcall.Stopped):
+                raise
+            except Exception:
+                at, queue, turns, unconfirmed = None, [], {}, None
             ahead, exempt = _slot_position(state, transitions.slot_started(state), queue, turns)
-            exempt = exempt and bool(transitions.launched_name(state))
-            paused = False if exempt else _paused_out(state)
+            name = transitions.launched_name(state)
+            exempt = exempt and bool(name)
+            mark = paused_at = None
+            if exempt:
+                paused = False
+            elif name:
+                mark, paused_at = _slot_seat(state, name)
+                paused = mark and bool(slot_order(state)[0])
+            else:
+                paused = None
             if paused:
                 return slot_line(None)
+            played = _undated_played(state, mark, paused_at)
             if ahead is not None:
-                if ahead or not reason or saved_pause or reason.startswith(_SLOT_POSITION):
+                if (ahead or not reason or saved_pause or reason.startswith(_SLOT_POSITION)
+                        or not _head_confirmed(state, unconfirmed) or played):
                     return slot_line(ahead)
-            elif saved_pause:
+                return reason
+            if saved_pause:
                 reason = slot_line(None) if paused is None else ""
+            elif (reason and state.get("slot_waiting") is not False
+                  and not reason.startswith(_SLOT_POSITION)):
+                if at is None:
+                    return "waiting for a slot"
+                if played or (at and at >= transitions.first_queued(state)
+                              and (queue or (name and not exempt))):
+                    reason = ""
             if reason:
                 return reason
-            if exempt:
+            if at is None or exempt:
                 return "waiting for a slot"
             return slot_line(slot_counts(state, saved_turns=turns)[1])
-    except subprocess.TimeoutExpired:
-        # Reading ~/agentkit timed out during priority ranking; omit the count rather than invent one.
+    except (run_record.StopRequested, gitcall.Stopped):
+        raise
+    except Exception:
+        # Reading ~/agentkit or scanning runs failed; omit the count rather than disturb display.
         return "waiting for a slot"
 
 
