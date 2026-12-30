@@ -1216,6 +1216,38 @@ class HistoryTests(unittest.TestCase):
             rows = db.execute("SELECT model, input, output FROM turn_usage ORDER BY model").fetchall()
         self.assertEqual(rows, [("anvil", 0, 0), ("chisel", 13, 17)])
 
+    def test_a_new_turn_visits_only_its_runs_history(self):
+        earlier, later = self.home / "earlier", self.home / "later"
+        for out, total in ((earlier, 20), (later, 40)):
+            out.mkdir()
+            (out / "harness").write_text("claude")
+            os.utime(out / "harness", (total, total))
+            (out / "events.jsonl").write_text(json.dumps({
+                "type": "result", "session_id": "s", "usage": {"input_tokens": 20},
+                "modelUsage": {"anvil": {"inputTokens": total}}}))
+        history.start_run("first")
+        history.add_turn_tokens("first", "executor", [later], harness="claude")
+        with closing(history._connect()) as db, db:
+            db.execute("ANALYZE turn_usage")   # statistics still put every turn in one run
+
+        def measure(run_id, more):
+            with closing(history._connect()) as db, db:
+                db.executemany("INSERT INTO turn_usage (run_id) VALUES (?)",
+                               ((f"other-{n}",) for n in more))
+            history.start_run(run_id)
+            steps = []
+            with closing(history._connect()) as db, db:
+                db.set_progress_handler(lambda: steps.append(1), 10)
+                history._add_turn_tokens(db, run_id, "executor", [later, earlier], "claude")
+            self.assertEqual(history.get(run_id)["executor_tokens"], 40)
+            return len(steps)
+
+        small = measure("fix-api", range(500))
+        self.assertLess(measure("fix-web", range(500, 10000)), 4 * small)
+        with closing(history._connect()) as db:
+            kept = db.execute("SELECT run_id, input FROM turn_usage WHERE turn=?", (str(later.resolve()),))
+            self.assertEqual(dict(kept), {"first": 40, "fix-api": 20, "fix-web": 20})
+
     def test_an_earlier_turn_counted_late_trims_only_its_models_counts_from_the_later_turn(self):
         def turn(name, began, own, models):
             out = self.home / "runs" / "fix-api" / "round-1" / name

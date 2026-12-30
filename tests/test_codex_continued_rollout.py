@@ -217,10 +217,11 @@ class RefusedTurn(Sandbox):
         self.assertEqual([codex.tokens(out) for out in (*refused, later)], [880, 220, 660])
 
     def test_one_counted_with_its_thread_s_next_turn_is_not_counted_again(self):
+        # Reuse the paths so a later turn's counts from another run cannot stand in for its own.
+        first, refused, later, _ = self.thread("acme")
         # A missing completed turn still needs counting even if the refused ones were included.
         for run, before in (("fix-api", 2860), ("missing-first", 1760), ("new", 1760), ("old", 2860)):
             history.start_run(run)
-            first, refused, later, _ = self.thread(run)
             kept = [later] if run == "missing-first" else [first, later]
             with nullcontext() if run == "new" else patch.object(codex, "_rolled", return_value=None):
                 history.add_turn_tokens(run, "executor", kept, harness="codex")
