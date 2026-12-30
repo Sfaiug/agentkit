@@ -2,15 +2,17 @@
 
 from contextlib import redirect_stdout
 import io
+import json
 import os
+import subprocess
 from types import SimpleNamespace
 import threading
 import unittest
 from unittest.mock import Mock, call, patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import (config, deliver, job as jobs, land, menu, record, run, status, terminal,
-                      transitions, watch)
+from agentkit import (check_activity, config, deliver, history, job as jobs, land, menu,
+                      record, run, status, terminal, transitions, watch)
 
 
 class LandingLine(Sandbox):
@@ -27,9 +29,10 @@ class LandingLine(Sandbox):
         self.stack.enter_context(patch.object(run.time, "time", return_value=200000))
 
     def member(self, name="fix-api", joined=100, **extra):
-        return self.ended(name, state="waiting", base="main", target="main",
-                          started_at=10, finished_at=1,
-                          waiting_on={"line": self.line, "joined": joined}, **extra)
+        return self.ended(name, **{
+            "state": "waiting", "base": "main", "target": "main",
+            "started_at": 10, "finished_at": 1,
+            "waiting_on": {"line": self.line, "joined": joined}, **extra})
 
     def test_members_keep_going_without_an_ending_or_a_live_seat(self):
         directory = self.member()
@@ -164,6 +167,142 @@ class LandingLine(Sandbox):
                     sleep.assert_called_once()
                     self.assertEqual(task["state"], expected)
                     self.assertNotIn("rerun_attempted", task)
+
+    def test_executing_landing_batch_shows_working_and_test_note_until_check_ends(self):
+        now = 200000
+        first = self.member("first", joined=10, started_at=now - 900, launched_session="seat")
+        second = self.member("second", joined=20, started_at=now - 900, launched_session="seat")
+        config.save_session(self.cfg, "seat", "fable", ["astra"])
+        members = (first, second)
+        before_bytes = {d: (d / "run.json").read_bytes() for d in members}
+        mine = [(d, record.read_state(d)) for d in members]
+        ordinals = {first: "waiting · 1st in line to land on main",
+                    second: "waiting · 2nd in line to land on main"}
+        expected_note = f"running tests on {history.machine_name()} 2m"
+        session = {"name": "seat", "created": 1}
+
+        def draw(args):
+            with patch.object(menu, "task_projection", wraps=menu.task_projection) as proj, \
+                    redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status(args), 0)
+            return [terminal.plain(line) for line in out.getvalue().splitlines()], proj.call_count
+
+        def seat_reason():
+            ans = watch.session_state("seat", now, session=session, cfg=self.cfg, records=mine,
+                                      live={}, harness=None, auth_out={}, gh_out={}, token_out={},
+                                      previous={})
+            return ans["reason"]
+
+        child = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        with patch("time.time", return_value=now), \
+                patch.object(terminal, "content_width", return_value=120):
+            for d, s in mine:
+                self.assertEqual(status.parked_line(s, d.name), ordinals[d])
+                self.assertEqual(status.status_state_word(s), "waiting")
+            with check_activity.prepare(mine):
+                with patch("time.time", return_value=now - 120):
+                    check_activity.on_child.get()(child.pid)
+                rows = [terminal.plain(" ".join(lines)) for lines in status.status_rows(mine, 120)[1]]
+                self.assertTrue(all("● working" in row and row.endswith(" 15m") for row in rows), rows)
+                for d, s in mine:
+                    self.assertEqual(status.parked_line(s, d.name), expected_note)
+                    self.assertEqual(status.parked_line(s), expected_note)
+                    self.assertEqual(status.status_state_word(s), "working")
+                    self.assertEqual(status.status_state_word(s, owed=True), "needs you")
+                self.assertEqual(seat_reason(), expected_note)
+                for args, count in (([], 2), (["--why"], 2), ([first.name], 1), (["--plain"], 2)):
+                    lines, calls = draw(args)
+                    text = "\n".join(lines)
+                    self.assertEqual(calls, count, args)
+                    self.assertEqual(text.count(expected_note), count, (args, text))
+                    for d in (first,) if args == [first.name] else members:
+                        row = next(line for line in lines if line.startswith(d.name + " "))
+                        self.assertIn("working", row)
+                        self.assertNotIn("in line to land", text)
+                        if args != ["--plain"]:
+                            self.assertTrue(row.endswith(" 15m"), row)
+                with patch.object(menu, "task_projection", wraps=menu.task_projection) as proj, \
+                        redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(status.cmd_status(["--json"]), 0)
+                self.assertEqual(proj.call_count, 0)
+                self.assertEqual([item["state"] for item in json.loads(out.getvalue())],
+                                 ["waiting", "waiting"])
+                for d in members:
+                    self.assertEqual((d / "run.json").read_bytes(), before_bytes[d])
+            rows = [terminal.plain(" ".join(lines)) for lines in status.status_rows(mine, 120)[1]]
+            self.assertTrue(all("○ waiting" in row for row in rows), rows)
+            for d, s in mine:
+                self.assertEqual(status.parked_line(s, d.name), ordinals[d])
+                self.assertEqual(status.status_state_word(s), "waiting")
+            self.assertEqual(seat_reason(), ordinals[second])
+            for args in ([], ["--why"], ["--plain"]):
+                lines, _ = draw(args)
+                text = "\n".join(lines)
+                for d in members:
+                    self.assertIn(ordinals[d], text)
+                    self.assertNotIn(expected_note, text)
+
+    def test_specific_landing_waits_replace_ordinal_and_guard_paths_and_errors(self):
+        now = 200000
+        first = self.member("first", joined=10, started_at=now - 900)
+        state = record.read_state(first)
+        fixing = {**state, "waiting_on": {**state["waiting_on"], "fix": {"reason": "red"}}}
+        record.save_state(first, fixing)
+        with patch("time.time", return_value=now), \
+                patch.object(terminal, "content_width", return_value=120):
+            self.assertEqual(status.parked_line(fixing, first.name), "waiting for a fix")
+            for args in ([], ["--why"], ["--plain"]):
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(status.cmd_status(args), 0)
+                text = terminal.plain(out.getvalue())
+                self.assertIn("waiting for a fix", text)
+                self.assertNotIn("in line to land", text)
+            record.save_state(first, state)
+            capacity = menu.Task(2, "waiting", first.name, "waiting for test capacity", now - 120, now)
+            with patch.object(menu, "task_projection", return_value=capacity):
+                self.assertEqual(status.parked_line(state, first.name), "waiting for test capacity 2m")
+                for args in ([], ["--why"], ["--plain"]):
+                    with redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(status.cmd_status(args), 0)
+                    text = terminal.plain(out.getvalue())
+                    self.assertEqual(text.count("waiting for test capacity 2m"), 1, (args, text))
+                    self.assertNotIn("in line to land", text)
+            outside = self.root / "outside"
+            outside.mkdir()
+            link = config.RUNS / "escape-link"
+            link.symlink_to(outside, target_is_directory=True)
+            seen = []
+
+            def record_dir(st, now=None, run_dir=None):
+                seen.append(run_dir)
+                return menu.Task(2, "waiting", "x", "waiting to land", 10, 200000)
+
+            with patch.object(menu, "task_projection", side_effect=record_dir):
+                for bad_state, bad_id in ((state, "../outside"), ({**state, "run_id": "../outside"}, None),
+                                          ({**state, "run_id": "escape-link"}, "escape-link")):
+                    self.assertIn("in line to land on main", status.parked_line(bad_state, bad_id))
+            link.unlink()
+            self.assertEqual(seen, [None, None, None])
+            with patch.object(menu, "task_projection", side_effect=RuntimeError("down")):
+                self.assertEqual(status.status_state_word(state), "waiting")
+                self.assertEqual(status.parked_line(state, first.name),
+                                 "waiting · 1st in line to land on main")
+                self.assertIn("○ waiting", terminal.plain(status.status_rows([(first, state)], 120)[1][0][0]))
+                self.assertTrue(any("waiting · 1st in line to land on main" in terminal.plain(line)
+                                    for line in status.status_details(first, state)))
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(status.cmd_status([]), 0)
+                self.assertIn("waiting · 1st in line to land on main", terminal.plain(out.getvalue()))
+            with patch.object(menu, "task_projection", side_effect=record.StopRequested):
+                for call_fn in (
+                        lambda: status.parked_line(state, first.name),
+                        lambda: status.status_state_word(state),
+                        lambda: status.status_rows([(first, state)], 120),
+                        lambda: status.status_details(first, state),
+                        lambda: status.cmd_status([])):
+                    with self.assertRaises(record.StopRequested), redirect_stdout(io.StringIO()):
+                        call_fn()
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
