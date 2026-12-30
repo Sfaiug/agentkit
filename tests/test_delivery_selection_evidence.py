@@ -1692,9 +1692,15 @@ class SelectionEvidence(Selection):
         (self.wt / "c#").mkdir()
         (self.wt / "c#/alias.test").symlink_to("../lint.test")
         # Red, excused, alias and malformed waiting_on never fall back to style.test.
-        for case in ("lint.test::bad", "lint.test#blk", "./lint.test", "c#/alias.test#blk"):
+        for case in ("lint.test::bad", "lint.test#blk", "./lint.test", "c#/alias.test#blk",
+                     "c#/alias.test:::format"):
             self.assertEqual(observed(red=(case,)), [], case)
             self.assertEqual(observed(waiting_on={"fix": {"excused": [case]}}), [], case)
+        # A relative path inside a selected case suffix does not suppress another file.
+        self.times.update({"part.py::examples/../lint.test": 1, "limit.py": 299})
+        self.assertEqual(observed(), ["lint.test"])
+        del self.times["part.py::examples/../lint.test"]
+        self.times["limit.py"] = 300
         for bad_wait in ({"fix": "bad"}, {"fix": {"excused": "lint.test"}}, {"fix": {"excused": [1]}}):
             self.assertEqual(observed(waiting_on=bad_wait), [], bad_wait)
         # Selected normalized or symlink alias blocks lint.test without falling back.

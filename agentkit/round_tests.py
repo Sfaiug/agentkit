@@ -232,11 +232,11 @@ def _path_matches(times, edited_paths, excluded):
     return picked
 
 
-def _solo_matches(wt, past, times, selected, excluded, changed, waiting_on, reviewed_edits):
+def _solo_matches(wt, past, times, selected, labels, git_paths, waiting_on, reviewed_edits):
     """At most one omitted file that repeatedly failed alone across unrelated changes."""
     from . import land
 
-    if changed is None or not past:
+    if git_paths is None or not past:
         return None
     by_file, all_runs = {}, set()
     for run, test, paths, named in past:
@@ -265,7 +265,7 @@ def _solo_matches(wt, past, times, selected, excluded, changed, waiting_on, revi
         return None
     if Fraction(str(times[leader])) > Fraction(str(min(delivery_latency.TARGETS))) * count / len(all_runs):
         return None
-    if not _whole_file(leader) or leader in excluded or leader in changed or not _regular(wt, leader):
+    if not _whole_file(leader) or leader in git_paths or not _regular(wt, leader):
         return None
     if isinstance(waiting_on, dict) and (fix := waiting_on.get("fix")) is not None:
         if not isinstance(fix, dict):
@@ -277,22 +277,24 @@ def _solo_matches(wt, past, times, selected, excluded, changed, waiting_on, revi
         excused = ()
     if not (reviewed := reviewed_edits()):
         return None
-    protected = excluded | changed | reviewed.in_place | reviewed.unavailable | set(excused)
-    names = set()
-    for other in protected:
-        if os.path.normpath(other) == leader or os.path.normpath(land._file(other)) == leader:
-            return None
-        while other:
-            names.add(other)
-            other = other.rpartition("::")[0]
     root = Path(wt).resolve(strict=True)
-    for name in names:
+
+    def hits(path):
+        try:
+            return os.path.relpath(os.path.realpath(root / path), root) == leader
+        except (OSError, ValueError):
+            return False
+
+    # Literal Git paths can contain `::` or `#`, whereas test labels carry case/block suffixes.
+    for path in git_paths | reviewed.in_place | reviewed.unavailable:
+        if path == leader or hits(path):
+            return None
+    for name in _files((*labels, *excused)):
+        if os.path.normpath(land._file(name)) == leader:
+            return None
         while name:
-            try:
-                if os.path.relpath(os.path.realpath(root / name), root) == leader:
-                    return None
-            except (OSError, ValueError):
-                pass
+            if hits(name):
+                return None
             name = name.rpartition("#")[0]
     return [leader]
 
@@ -710,7 +712,9 @@ def chosen(lp):
                                                   lp.wt, lp.base_sha, context[-1], times, excluded),
                 "coedit_matches": coedits(),
                 "module_matches": _observed(modules),
-                "solo_matches": _observed(_solo_matches, lp.wt, past, times, _files(tests),
-                                          excluded, changed, lp.state.get("waiting_on"), reviewed_edits)}
+                "solo_matches": _observed(
+                    _solo_matches, lp.wt, past, times, _files(tests), (*tests, *red),
+                    None if changed is None else moved | origins.keys() | changed,
+                    lp.state.get("waiting_on"), reviewed_edits)}
         _publish(context, at, repository_id, line, proposals, observe)
     return (line, _Chosen(tests, fill)) if tests else None
