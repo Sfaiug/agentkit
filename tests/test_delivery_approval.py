@@ -9,7 +9,8 @@ FAIL.  A review whose PASS never stood has none; each review keeps its own.  In-
 faked, ak's clock counting reads.
 """
 
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
+from functools import partial
 import os
 from pathlib import Path
 import shutil
@@ -23,7 +24,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.hand_in import submitting
-from agentkit import config, gitcall, history, round_tests, roundloop, run
+from agentkit import (activity, beside_review, config, gitcall, history, menu, record, round_tests,
+                      roundloop, run, status)
 
 PASS = (0, "VERDICT: PASS", None, False)
 FAIL = (0, "VERDICT: FAIL\n## Findings\n- api.py:1 - wrong answer - breaks callers", None, False)
@@ -129,6 +131,63 @@ class Approving(unittest.TestCase):
 
 
 class DeliveryApproval(Approving):
+    def test_only_the_joins_wait_for_tests_on_this_review(self):
+        lp, check, joins = self.lp, beside_review.check, []
+        began = self.clock.now = time.time()
+        lp.state.update(state="running", base_proof="owed", slot_started_at=began, **record.process_owner())
+        lp.save = lambda: record.save_state(lp.run_dir, lp.state)
+        lp.save()
+
+        def reviewing(*_args, **_kw):
+            task = menu.task_projection(record.read_state(lp.run_dir), run_dir=lp.run_dir)
+            self.assertEqual((task, task.reason), ((1, "moving"), "reviewing"))
+            return PASS
+
+        def join(name, finish, discard=False):
+            joins.append(name)
+            state = record.read_state(lp.run_dir)
+            self.assertEqual(state["step"], "reviewer")
+            now = began + 420
+            task = menu.task_projection(state, now, lp.run_dir)
+            self.assertEqual((task, task.since), ((1, "waiting"), began + 300))
+            self.assertEqual(status._activity(lp.run_dir, state, now), ("waiting", "waiting for tests 2m"))
+            retry = dict(pid=state["pid"], since=began + 360, until=now + 300, reason="retry")
+            task = menu.task_projection(dict(state, transient_wait=retry), now, lp.run_dir)
+            self.assertEqual((task.reason, task.age), ("waiting to retry", "1m"))
+            for changed in (dict(slot_started_at=began + 1), dict(started_at=began),
+                            dict(run_id="other"), dict(finished_at=now)):
+                self.assertEqual(menu.task_projection(state | changed, now, lp.run_dir), (1, "moving"))
+            return finish(discard)
+
+        @contextmanager
+        def observed(name, *args, **kwargs):
+            with check(name, *args, **kwargs) as start:
+                yield lambda: partial(join, name, start())
+
+        with patch.object(beside_review, "check", observed), patch.object(activity, "time") as clock:
+            clock.time.return_value = began + 300
+            self.assertEqual(self.review(reviewing, chosen=("sh suite.sh", ["a.py"]))[0], "PASS")
+        self.assertEqual(joins, ["base-proof", "chosen", "own"])
+        reviewing()
+        self.assertEqual(activity.current(lp.run_dir), [])
+
+    def test_a_failed_join_and_a_broken_display_leave_the_verdict_to_the_worker(self):
+        lp = self.lp
+        lp.state.update(state="running", step="reviewer", **record.process_owner())
+        record.save_state(lp.run_dir, lp.state)
+        chosen = "sh suite.sh", ["a.py"]
+        with patch.object(activity, "scope", side_effect=OSError):
+            self.assertEqual(self.review(PASS, chosen=chosen, passed=False)[0], "FAIL")
+        with patch.object(activity, "scope", side_effect=gitcall.Stopped), self.assertRaises(gitcall.Stopped):
+            self.review(PASS, chosen=chosen)
+
+        def stopped(*_args):
+            raise record.StopRequested
+
+        with patch.object(self, "behind", return_value=stopped), self.assertRaises(record.StopRequested):
+            self.review(PASS, chosen=chosen)
+        self.assertEqual(activity.current(lp.run_dir), [])
+
     def test_a_pass_keeps_its_approval_even_if_the_tests_turn_it(self):
         pr = {"review_pr": "https://github.com/acme/api/pull/7", "head_sha": self.head}
         kept = None
