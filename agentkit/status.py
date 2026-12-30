@@ -10,7 +10,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import (behind, config, gate, gc, gitcall, handback, history, host, look, orch, parsed,
+from . import (behind, check_activity, config, gate, gc, gitcall, handback, history, host, look, orch, parsed,
                scoreboard, staffing, stop, transitions)
 from . import job as jobs
 from . import land as landing
@@ -416,7 +416,7 @@ def _listed_record(directory):
     return state
 
 
-def _landing_record(directory, saved, found):
+def _landing_record(directory, saved, found, *, ended=False):
     # Pin the folder even when we can only search it. A link or pipe can replace either
     # entry between listing the runs and opening a record.
     with ExitStack() as held:
@@ -433,7 +433,11 @@ def _landing_record(directory, saved, found):
             return saved
         listed = (_listed_record, directory, parsed._stamp(info))
         if listed in found:
-            return found[listed]
+            if found[listed] is not None or not ended:
+                return found[listed]
+            # An ended dependency's finish can date a wait. The listing already read it.
+            if (key := run_record._seen(directory)) in found:
+                return found[key]
 
         def opener(_, flags):
             return os.open("run.json", flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
@@ -448,7 +452,7 @@ def _landing_record(directory, saved, found):
 
         path, opened = directory / "run.json", False
         state = parsed.read(path, run_record._state, from_open=read,
-                            select=(run_record._named, run_record.not_ended))
+                            select=None if ended else (run_record._named, run_record.not_ended))
         if state is not None and not opened:
             # parsed's path stat follows links. Accept a hit only for the regular file we saw.
             kept = parsed.kept(path, run_record._state)
@@ -488,6 +492,82 @@ def _safe_landing_record(state):
     return True, False
 
 
+@check_activity._optional()
+def _read_peer(name):
+    if not (directory := _run_dir(name)):
+        return
+    found = getattr(look._FOUND, "by", {})
+    snapshot = found.get(("landing records", config.RUNS))
+    if snapshot:
+        # Another row already froze the line, including continuing deliveries.
+        state = next((s for d, s in snapshot[0]["runs"] if d == directory), None)
+    if not snapshot or state is None:
+        saved = found.get(("task record", directory), ...)
+        if "runs" in found:
+            saved = look.once(("task records", config.RUNS), lambda: dict(found["runs"])).get(directory)
+        state = _landing_record(directory, saved, found, ended=True)
+        # The ordinal omits ended records. Only borrow their finish times.
+        if snapshot and isinstance(state, dict) and run_record.not_ended(state):
+            return
+    if not isinstance(state, dict):
+        return
+    if not run_record.not_ended(state):
+        return state, False
+    safe, member = _safe_landing_record(state)
+    if safe:
+        return state, member
+
+
+def _peer(name):
+    peer = look.once((_peer, config.RUNS, name), lambda: _read_peer(name))
+    return peer if peer and peer[0].get("run_id", name) == name else ({}, False)
+
+
+def _green_peers(line, peers):
+    for name, (state, member) in peers.items():
+        if member and (wait := state["waiting_on"])["line"] == line and landing.green_delivery(wait):
+            yield name, state
+
+
+def dependencies(wait, run):
+    """Read through one more hop for land.line's counts and deliver_next's exclusions.
+    Even when identical trees point at each other, each rank needs only direct prerequisites.
+    """
+    peers = {name: _peer(name) for name in wait["after"] if name != run}
+    if landing.green_delivery(wait):
+        for _, other in list(_green_peers(wait["line"], peers)):
+            for name in other["waiting_on"].get("after", {}):
+                if name != run and name not in peers:
+                    peers[name] = _peer(name)
+    return peers
+
+
+def blockers(state, run, peers, order):
+    """The names in after that would hold this verdict at the lander's next wake."""
+    wait = state["waiting_on"]
+    line, after = wait["line"], wait["after"]
+    if landing.red_stack(wait):
+        return {name for name, (other, member) in peers.items()
+                if member and other["waiting_on"]["line"] == line}
+
+    records = [(config.RUNS / name, other) for name, (other, _) in peers.items() if other]
+    with look.aside(), look.one_look({"runs": records}):
+        anew = landing.landing_anew()
+    green = dict(_green_peers(line, peers))
+    if order is None and green and _safe_landing_record(state)[1]:
+        # Only deliveries: sorting unchecked members would ask Git about priority.
+        deliveries = [(config.RUNS / name, dict(other, state="waiting")) for name, other in green.items()]
+        deliveries.append((config.RUNS / run, state))
+        with look.aside(), look.one_look({"runs": deliveries}):
+            order = [d.name for d, _ in landing.line(config.RUNS / line)]
+    held = anew.intersection(after)
+    if order and run in order:
+        for name in order[:order.index(run)]:
+            if name in after and name in green and anew.isdisjoint(green[name]["waiting_on"].get("after", ())):
+                held.add(name)
+    return held
+
+
 def _landing_view():
     """A private look and per-line membership index for land.line, leaving outer snapshots intact."""
     found = getattr(look._FOUND, "by", {})
@@ -512,10 +592,15 @@ def _landing_view():
             directory = Path(candidate)
             if not directory.name or directory.name.startswith(".") or directory.parent not in roots:
                 continue
-            state = _landing_record(directory, saved, found)
-            safe, is_member = _safe_landing_record(state)
-            if not safe:
-                continue
+            if (_peer, root, directory.name) in found:
+                state, is_member = _peer(directory.name)
+                if not state or not run_record.not_ended(state):
+                    continue
+            else:
+                state = _landing_record(directory, saved, found)
+                safe, is_member = _safe_landing_record(state)
+                if not safe:
+                    continue
             # Freeze continuing-delivery membership for the pass so green and full lookups agree
             # without re-polling live processes or worktrees mid-draw.
             if is_member:
@@ -530,6 +615,9 @@ def _landing_view():
                 frozen = {k: v for k, v in state.items() if k != "waiting_on"}
             else:
                 frozen = state
+            # Only the sort sees a continuing delivery as parked. landing_anew needs its real step and state.
+            if frozen is not state and _valid_line(directory.name):
+                look.keep((_peer, root, directory.name), (state, is_member))
             records.append((directory, frozen))
         except (run_record.StopRequested, gitcall.Stopped):
             raise
@@ -545,6 +633,8 @@ def _landing_order(line, name, requested=None):
     remaining count. Sort unchecked members (and query Git for priority) only when a requested
     name is currently non-green in the post-refresh snapshot.
     """
+    if not _valid_line(line):
+        return None
     if (snapshot := look.once(("landing records", config.RUNS), _landing_view)) is None:
         return None
     view, lines = snapshot
@@ -572,10 +662,10 @@ def _landing_order(line, name, requested=None):
     return look.once(key, compute)
 
 
-def _landing_ordinal(state, name, line, requested=None):
-    if not _valid_line(line):
-        return ""
-    if (order := _landing_order(line, name, requested)) is None:
+def _landing_ordinal(state, name, line, requested=None, *, order=...):
+    if order is ...:
+        order = _landing_order(line, name, requested)
+    if order is None:
         return ""
     ahead, total = order
     place = ahead.index(name) + 1 if name in ahead else total + 1
@@ -594,6 +684,13 @@ def _project_landing(directory, state, now=None, run_id=None, *, need_ordinal=Tr
     if not raw_name:
         raw_name = state.get("run_id")
     name = raw_name if isinstance(raw_name, str) and raw_name else "?"
+    wait = state["waiting_on"]
+    if need_ordinal and isinstance(wait.get("after"), dict) and wait["after"]:
+        # Wait for the listing's one sort, including any unchecked rows requesting a place.
+        with check_activity._optional():
+            if (_valid_line(line) and landing.green_delivery(wait)
+                    and landing.member(state) and not state.get("on_target")):
+                return None, dependencies(wait, name), (name, line)
     run_dir = (_safe_run_dir(directory) if isinstance(directory, (str, os.PathLike))
                else _run_dir(raw_name))
     activity, reason, age = _projection(run_dir, state, now)
@@ -613,16 +710,24 @@ def _project_landing(directory, state, now=None, run_id=None, *, need_ordinal=Tr
 def _finish_landing(state, now, note, name, line, requested=None):
     from . import terminal
     try:
-        ordinal = terminal.plain(_landing_ordinal(state, name, line, requested))
+        order = _landing_order(line, name, requested)
+        ordinal = terminal.plain(_landing_ordinal(state, name, line, order=order))
     except (run_record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
-        ordinal = ""
+        ordinal, order = "", None
+    if isinstance(note, dict):
+        from . import menu
+        peers, note = note, ""
+        with check_activity._optional():
+            task = menu.verdict_task(state, name, now, peers, order[0] if order else None)
+            note = " ".join(filter(None, (task.reason, task.age)))
     if ordinal:
         return "waiting", f"{note or 'waiting'} · {ordinal}"
     return "waiting", note or transitions.tick_admission(state, now=now)
 
 
+@look.one_look()
 def _landing_activity(directory, state, now=None, run_id=None, *, need_ordinal=True):
     """(state word, activity note) for a landing-line member, projected once with its directory."""
     word, note, pending = _project_landing(directory, state, now, run_id, need_ordinal=need_ordinal)
