@@ -5,10 +5,12 @@ target a sharded one goes once, as one piece, and clears the fix only by naming 
 none of them as failed or not there too."""
 
 from contextlib import ExitStack, closing
+import copy
 import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import threading
 import sys
@@ -16,9 +18,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.sandbox import Sandbox, account_home
-from agentkit import (config, gate, gitcall, helper, history, machines, nightly, record, roundloop,
-                      run, suite_times, task as taskfile, turns, worker)
+from fixtures.sandbox import SHM, Sandbox, account_home
+from agentkit import (box, config, gate, gitcall, helper, history, machines, nightly, record,
+                      roundloop, run, suite_times, task as taskfile, turns, waiter, worker)
 
 SUITE = 'cat "$AK_ONLY"'
 SHARDED = 'test -f "$AK_TIMES" -a -n "$AK_SHARD" && cat "$AK_ONLY"'
@@ -36,7 +38,7 @@ eval "set -- $2"
 echo "$5" >>"$here/calls"
 case $5 in
 probe) printf 'cpus 6\nload 0\nroom_mb 524288\n' ;;
-prepare) mkdir "$here/$6" && tar -x -C "$here/$6" ;;
+prepare) echo "$6" >>"$here/trees"; mkdir "$here/$6" && tar -x -C "$here/$6" ;;
 run) for name in AK_TIMES AK_ONLY; do [ ! -f "$here/$6/$name" ] || export "$name=$here/$6/$name"; done
   AK_SHARD=${12} bwrap --dev-bind / / --tmpfs "$here/../home/tasks" bash -c "${16}" \
     >"$here/said-$6-${12%/*}" ;;
@@ -45,15 +47,43 @@ esac
 
 
 class NightlyFixCost(Sandbox):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Static for the git binary and this checkout: probe once instead of every subtest.
+        cls._local_vars = gitcall.tool_run(["git", "rev-parse", "--local-env-vars"])
+        cls._repo_head = waiter.head(config.REPO)
+
     def setUp(self):
-        super().setUp()
+        # Keep fixture repos, SQLite history and records off the busy checkout disk.
+        super().setUp(directory=SHM)
         # A gate ends by killing what its run marked: never the run these tests are started in.
         self.stack.enter_context(patch.dict(os.environ, {
             worker.RUN_MARKER: "", "AK_PARENT_RUN": "", "AK_RUN_LOG": ""}))
         self.stack.enter_context(patch.object(worker, "kill_marked"))
+        # Neither host /run services nor Go builds exist in these fixtures.
+        self.stack.enter_context(patch.object(box, "_copy_run", lambda *_args, **_kw: None))
+        self.stack.enter_context(patch.object(box, "_go_cache", lambda *_args, **_kw: None))
+        real_tool_run, real_head = gitcall.tool_run, waiter.head
+        self.stack.enter_context(patch.object(
+            gitcall, "tool_run",
+            side_effect=lambda cmd, *args, **kw: self._local_vars
+            if cmd == ["git", "rev-parse", "--local-env-vars"] and not args and not kw
+            else real_tool_run(cmd, *args, **kw)))
+        self.stack.enter_context(patch.object(
+            waiter, "head",
+            side_effect=lambda repo, env=None, **_kw: self._repo_head
+            if Path(repo) == config.REPO else real_head(repo, env=env)))
         self.repo = self.make_repo("acme", SUITE)
-        self.linked = self.root / "linked"
-        gitcall.git(self.repo, "worktree", "add", "-q", "-b", "side", str(self.linked), "HEAD")
+        self._linked = None
+        self._previous_fix = None
+
+    @property
+    def linked(self):
+        if self._linked is None:
+            self._linked = self.root / "linked"
+            gitcall.git(self.repo, "worktree", "add", "-q", "-b", "side", str(self._linked), "HEAD")
+        return self._linked
 
     def make_repo(self, name, tests):
         origin = self.root / f"{name}.git"
@@ -69,8 +99,11 @@ class NightlyFixCost(Sandbox):
         return repo
 
     def set_tests(self, repo, tests):
-        (repo / "AGENTS.md").write_text(f"---\ntests: {tests}\nhealth: none\n---\n# acme\n")
-        gitcall.git(repo, "commit", "--allow-empty", "-aqm", "tests", env=gitcall.STAMP)
+        content = f"---\ntests: {tests}\nhealth: none\n---\n# acme\n"
+        if (repo / "AGENTS.md").read_text() == content:
+            return
+        (repo / "AGENTS.md").write_text(content)
+        gitcall.git(repo, "commit", "-aqm", "tests", env=gitcall.STAMP)
         gitcall.git(repo, "push", "-q", "origin", "main")
 
     def cost_path(self, command, checkout):
@@ -81,15 +114,17 @@ class NightlyFixCost(Sandbox):
         _, body, _ = taskfile.parse_task(task)
         return taskfile.split_once(taskfile.done_when(body, task)[0])[0]
 
-    def launch(self, checkout, tests=SUITE, started="night-1", names=("tests/a.py::t1",)):
+    def launch(self, checkout, tests=SUITE, started="night-1", names=("tests/a.py::t1",),
+               *, measure=True):
         seen = {}
 
         def spawn(run_dir, argv):
             _, body, _ = taskfile.parse_task(run_dir / "task.md")
             cmd, once = taskfile.split_once(taskfile.done_when(body, run_dir / "task.md")[0])
-            seen.update(run_dir=run_dir, cmd=cmd, once=once,
-                        at_launch=gate.suite_cost(cmd, checkout, run_dir)[1:],
-                        landing=gate.suite_cost(cmd, checkout, None)[1:])
+            seen.update(run_dir=run_dir, cmd=cmd, once=once)
+            if measure:
+                seen.update(at_launch=gate.suite_cost(cmd, checkout, run_dir)[1:],
+                            landing=gate.suite_cost(cmd, checkout, None)[1:])
 
         with patch.object(run, "spawn_bg", side_effect=spawn), \
                 patch.object(run, "preset_models", return_value=("opus", "astra")):
@@ -213,7 +248,8 @@ class NightlyFixCost(Sandbox):
         gitcall.git(self.repo, "add", helper.RECIPE)
         gitcall.git(self.repo, "commit", "-qm", "recipe", env=gitcall.STAMP)
         for target, name, value in (
-                (machines, "ssh", lambda alias, *_: [str(self.fake / "ssh"), alias]),
+                # Run through bash so the fake works even when /dev/shm is mounted noexec.
+                (machines, "ssh", lambda alias, *_: ["bash", str(self.fake / "ssh"), alias]),
                 (machines, "helpers", lambda: ["acme-box"]), (machines, "work", lambda _: ["tests"]),
                 (worker, "ACTIVITY_POLL", 0.01), (gate, "_acquire_gate_turn", lambda *_a, **_kw: None)):
             self.stack.enter_context(patch.object(target, name, value))
@@ -222,13 +258,13 @@ class NightlyFixCost(Sandbox):
 
     def said(self):
         """What each piece there said, by tree in the order they were prepared."""
-        trees = {}
-        for path in sorted(self.fake.glob("said-*"), key=lambda path: path.stat().st_mtime_ns):
-            trees.setdefault(path.name.split("-")[1], []).append(path.read_text())
-        return list(trees.values())
+        log = self.fake / "trees"
+        trees = log.read_text().splitlines() if log.exists() else []
+        return [[path.read_text() for path in sorted(self.fake.glob(f"said-{tree}-*"))]
+                for tree in trees if any(self.fake.glob(f"said-{tree}-*"))]
 
     def test_the_helper_receives_the_night_selection(self):
-        seen = self.launch(self.repo, names=NAMES)
+        seen = self.launch(self.repo, names=NAMES, measure=False)
         home = subprocess.run(["bash", "-c", seen["cmd"]], cwd=self.repo, capture_output=True, text=True)
         self.assertEqual((home.returncode, home.stdout), (0, LISTED))
         self.on_helper()
@@ -241,7 +277,7 @@ class NightlyFixCost(Sandbox):
 
     def test_a_split_night_and_the_suites_beside_it_each_read_their_own_tree(self):
         # As a landing runs them: a `# once` line, a list's shared trees and no run directory.
-        night = self.launch(self.repo, tests=f"{SHARDED} # once", names=NAMES)["cmd"]
+        night = self.launch(self.repo, tests=f"{SHARDED} # once", names=NAMES, measure=False)["cmd"]
         self.on_helper()
         cmds = [f"{ORDINARY} # $AK_SHARD", night, f"{ORDINARY} # again $AK_SHARD"]
         ok, text = gate.run_done_when(cmds, self.repo, self.root / "gate.log", set(), heavy=True)
@@ -252,7 +288,7 @@ class NightlyFixCost(Sandbox):
         self.assertEqual((calls.count("prepare"), calls.count("finish")), (3, 3))
 
     def test_a_helper_joining_a_split_night_late_reads_its_names_too(self):
-        seen = self.launch(self.repo, tests=SHARDED, names=NAMES)
+        seen = self.launch(self.repo, tests=SHARDED, names=NAMES, measure=False)
         self.on_helper()
         there, limited = threading.Event(), worker.limited
 
@@ -275,7 +311,7 @@ class NightlyFixCost(Sandbox):
         self.assertEqual({told for tree in self.said() for told in tree}, {LISTED})
 
     def test_only_a_night_under_way_ships_names_and_a_piece_without_them_runs_nothing(self):
-        seen = self.launch(self.repo, names=NAMES)
+        seen = self.launch(self.repo, names=NAMES, measure=False)
         times = suite_times.handed(self.repo)
         line, files = gate.pinned(seen["cmd"], times)
         self.assertEqual(files, {"AK_TIMES": times, "AK_ONLY": LISTED})
@@ -299,8 +335,14 @@ class NightlyFixCost(Sandbox):
 
     def fix(self, tests, started, names=NAMES, **changed):
         """The loop of a night's fix run before its first turn, its record as launched but `changed`."""
+        if self._previous_fix is not None:
+            # Earlier subtests' runs are done; leaving them running makes already_under_way scan all of them.
+            prior = record.read_state(self._previous_fix)
+            if prior and prior.get("state") == "running":
+                record.save_state(self._previous_fix, {**prior, "state": "pass"})
         self.set_tests(self.repo, tests)
-        directory = self.launch(self.repo, tests, started, names)["run_dir"]
+        directory = self.launch(self.repo, tests, started, names, measure=False)["run_dir"]
+        self._previous_fix = directory
         state = record.read_state(directory)
         state.update({"base": "main", "target": "main", "rounds": 2, "round_summaries": [],
                       "base_sha": gitcall.git(self.repo, "rev-parse", "HEAD"), "executor": "opus",
@@ -317,6 +359,30 @@ class NightlyFixCost(Sandbox):
                                       scratch=False, landing=not state.get("no_merge"))
         return roundloop.Loop(self.cfg, directory, state, {}, lambda _: None, self.repo, body, cmds, "")
 
+    def clone_fix(self, base, suffix):
+        """A fresh run directory and history row sharing a launched fix's task and command."""
+        directory = base.run_dir.parent / f"{base.run_dir.name}-{suffix}"
+        directory.mkdir()
+        (directory / "task.md").write_text((base.run_dir / "task.md").read_text())
+        state = {**base.state, "run_id": directory.name}
+        record.save_state(directory, state)
+        run.history_start(state, lambda _: None)
+        return roundloop.Loop(self.cfg, directory, state, {}, lambda _: None, self.repo,
+                              base.body, base.cmds, "")
+
+    def cache_checkouts(self):
+        """Run real `_check_checkout` once per `(source, head)` and copy it for repeated subtests."""
+        real, saved = roundloop._check_checkout, {}
+
+        def checkout(source, dst, head):
+            key = (Path(source).resolve(), head)
+            if key not in saved:
+                saved[key] = self.root / f"tip-{len(saved)}"
+                real(source, saved[key], head)
+            shutil.copytree(saved[key], dst, symlinks=True)
+
+        self.stack.enter_context(patch.object(roundloop, "_check_checkout", side_effect=checkout))
+
     def cleared(self, loop):
         try:
             roundloop.check_fix_on_tip(loop)
@@ -329,6 +395,7 @@ class NightlyFixCost(Sandbox):
             return [tuple(row) for row in db.execute(query, (loop.run_dir.name,))]
 
     def test_the_target_check_runs_the_list_once_and_clears_only_what_it_names_as_run(self):
+        self.cache_checkouts()
         work = self.root / "goes"
         work.mkdir()
         self.stack.enter_context(account_home(self.root, places=(work,)))
@@ -338,22 +405,37 @@ class NightlyFixCost(Sandbox):
         full, part = 'cat "$AK_ONLY" >"$AK_RAN"', 'head -n1 "$AK_ONLY" >"$AK_RAN"'
         red = 'head -n1 "$AK_ONLY" >"$AK_FAILED"; exit 1'
         once = "test -e seen-{0} || {{ touch seen-{0}; {1}; }}"
-        for name, body, clears, exits, reds in (
+        script = work / "step.sh"
+        script_trace = work / "trace"
+        script_tests = (f'{{ echo "$AK_SHARD"; cat "$AK_ONLY"; }} >>{shlex.quote(str(script_trace))}; '
+                        f'bash {shlex.quote(str(script))}')
+        # Launch the passing case on its own tip/command first, then switch the same repo to a
+        # second tip/command for the remaining cases so stale tips or cached suites still fail.
+        shared = None
+        for index, (name, body, clears, exits, reds) in enumerate((
                 ("full", full, True, [0], []),
                 ("partial", part, False, [1], []),
                 ("silent", "true", False, [1], []),
                 ("failed", f"{full}; {red}", False, [1, 1], [(NAMES[0], 0)]),
                 ("recovered", f"{full}; {once.format('red', red)}", True, [1, 0], [(NAMES[0], 1)]),
                 ("half recovered", f"{once.format('half', f'{full}; {red}')}; {part}", False, [1, 1], []),
-                ("busy", f"{once.format('busy', 'exit 75')}; {full}", True, [75, 0], [])):
+                ("busy", f"{once.format('busy', 'exit 75')}; {full}", True, [75, 0], []))):
             with self.subTest(name):
-                trace = work / name
-                tests = (f'{{ echo "$AK_SHARD"; cat "$AK_ONLY"; }} >>{shlex.quote(str(trace))}; '
-                         + body.replace("seen-", f"{work}/seen-"))
-                loop = self.fix(tests, name)
+                if index == 0:
+                    trace = work / name
+                    tests = f'{{ echo "$AK_SHARD"; cat "$AK_ONLY"; }} >>{shlex.quote(str(trace))}; {body}'
+                    loop = self.fix(tests, name)
+                    tip = gitcall.git(self.repo, "rev-parse", "origin/main")
+                else:
+                    if shared is None:
+                        shared = self.fix(script_tests, "goes")
+                        shared_tip = gitcall.git(self.repo, "rev-parse", "origin/main")
+                    trace, tests, tip = script_trace, script_tests, shared_tip
+                    trace.unlink(missing_ok=True)
+                    script.write_text(body.replace("seen-", f"{work}/seen-"))
+                    loop = self.clone_fix(shared, index)
                 self.assertEqual(self.cleared(loop), clears, (loop.run_dir / "tip.log").read_text())
                 self.assertEqual(trace.read_text(), f"1/1\n{LISTED}" * len(exits))
-                tip = gitcall.git(self.repo, "rev-parse", "origin/main")
                 self.assertEqual(self.rows("SELECT round, kind, tree, command, exit FROM checks "
                                            "WHERE run_id=? ORDER BY rowid", loop),
                                  [(0, "done-when", tip, tests, code) for code in exits])
@@ -361,6 +443,7 @@ class NightlyFixCost(Sandbox):
                                  reds)
 
     def test_a_green_exit_that_contradicts_itself_clears_nothing_and_goes_once(self):
+        self.cache_checkouts()
         work = self.root / "replies"
         work.mkdir()
         self.stack.enter_context(account_home(self.root, places=(work,)))
@@ -370,7 +453,12 @@ class NightlyFixCost(Sandbox):
         failed, absent = 'echo "{}" >"$AK_FAILED"', 'echo "{}" >"$AK_NOT_THERE"'
         both = f"{failed}; {absent}"
         once = f"test -e {work}/seen || {{ touch {work}/seen; {failed.format(names[1])}; exit 1; }}; "
-        for name, reply, exits, said, reds in (
+        script = work / "reply.sh"
+        script_trace = work / "trace"
+        script_tests = (f'echo "$AK_SHARD" >>{shlex.quote(str(script_trace))}; '
+                        f'tac "$AK_ONLY" >"$AK_RAN"; bash {shlex.quote(str(script))}')
+        shared = None
+        for index, (name, reply, exits, said, reds) in enumerate((
                 ("other order", "true", [0], None, []),
                 ("failed", failed.format(names[1]), [1], "as failed (AK_FAILED)", [(names[1], 0)]),
                 ("failed case", failed.format("tests/b.py::case"), [1], "as failed (AK_FAILED)", []),
@@ -382,11 +470,20 @@ class NightlyFixCost(Sandbox):
                 ("failed and absent case", both.format(*["tests/b.py::case"] * 2), [1],
                  "as failed (AK_FAILED)", []),
                 ("contradicting re-run", once + failed.format("tests/b.py::case"), [1, 1],
-                 "as failed (AK_FAILED)", [])):
+                 "as failed (AK_FAILED)", []))):
             with self.subTest(name):
-                trace = work / name
-                loop = self.fix(f'echo "$AK_SHARD" >>{shlex.quote(str(trace))}; '
-                                f'tac "$AK_ONLY" >"$AK_RAN"; {reply}', name, names)
+                if index == 0:
+                    trace = work / name
+                    loop = self.fix(f'echo "$AK_SHARD" >>{shlex.quote(str(trace))}; '
+                                    f'tac "$AK_ONLY" >"$AK_RAN"; {reply}', name, names)
+                else:
+                    if shared is None:
+                        shared = self.fix(script_tests, "replies", names)
+                    trace = script_trace
+                    trace.unlink(missing_ok=True)
+                    (work / "seen").unlink(missing_ok=True)
+                    script.write_text(reply)
+                    loop = self.clone_fix(shared, index)
                 self.assertEqual(self.cleared(loop), exits == [0])
                 self.assertEqual(trace.read_text(), "1/1\n" * len(exits))
                 self.assertEqual(self.rows("SELECT exit FROM checks WHERE run_id=? ORDER BY rowid",
@@ -415,6 +512,7 @@ class NightlyFixCost(Sandbox):
         self.assertEqual(given, [(2, 20 * 60)])
 
     def test_any_other_check_on_the_target_runs_as_it_is_written(self):
+        self.cache_checkouts()
         def extra(line):
             def add(loop):
                 task = loop.run_dir / "task.md"
@@ -432,8 +530,11 @@ class NightlyFixCost(Sandbox):
             pass
 
         listed = LISTED.encode()
+        base = self.fix(SHARDED, "sharded")
+        base_task = (base.run_dir / "task.md").read_text()
+        base_names = nightly._names_file(base.state["task_file"])
+        base_state = copy.deepcopy(base.state)
         for name, tests, change, changed in (
-                ("unsplit", SUITE, same, {}),
                 ("older", SHARDED, lambda loop: loop.state.pop("night_tests"), {}),
                 ("other names", SHARDED, same, {"night_names": NAMES[1:100]}),
                 ("no names", SHARDED, names(b""), {"night_names": []}),
@@ -442,11 +543,18 @@ class NightlyFixCost(Sandbox):
                 ("gone", SHARDED, lambda loop: nightly._names_file(loop.state["task_file"]).unlink(), {}),
                 ("beside", SHARDED, extra("./also"), {}), ("landing", SHARDED, extra("./also # once"), {}),
                 ("longer", SHARDED, swap, {}),
+                ("unsplit", SUITE, same, {}),
                 ("once", f"{SHARDED} # once", same, {"no_merge": True})):
             with self.subTest(name):
-                loop = self.fix(tests, name, **changed)
-                change(loop)
-                loop = self.loop(loop.run_dir, loop.state)
+                if tests == SHARDED:
+                    (base.run_dir / "task.md").write_text(base_task)
+                    base_names.write_bytes(listed)
+                    loop = self.loop(base.run_dir, {**copy.deepcopy(base_state), **changed})
+                    change(loop)
+                    if change is not same:
+                        loop = self.loop(loop.run_dir, loop.state)
+                else:
+                    loop = self.fix(tests, name, **changed)
                 with patch.object(gate, "run_round", return_value=(True, "")) as written, \
                         patch.object(gate, "run_done_when", side_effect=AssertionError(name)):
                     self.assertTrue(self.cleared(loop))
