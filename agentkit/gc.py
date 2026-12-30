@@ -1080,6 +1080,21 @@ def throwaway_run_eligible(directory, state, now, age, paths):
             and not record.writing(directory) and not scratch_lives(directory))
 
 
+def _small_log(path, info, fragments):
+    # A gzip header alone can cost a fragment. Count allocated space even for sparse logs.
+    blocks = getattr(info, "st_blocks", None)
+    if not info.st_size or blocks == 0:
+        return True
+    if blocks is None or blocks < 0:
+        return False
+    if info.st_dev not in fragments:
+        try:
+            fragments[info.st_dev] = os.statvfs(path).f_frsize or 0
+        except (OSError, AttributeError, NotImplementedError):
+            fragments[info.st_dev] = 0
+    return blocks * 512 <= fragments[info.st_dev]
+
+
 def gc_candidates(now=None, *, automatic=False):
     """Incremental read-only planner shared by dry-run and collection."""
     now = time.time() if now is None else now
@@ -1088,6 +1103,7 @@ def gc_candidates(now=None, *, automatic=False):
     held = set()
     paths = retention.process_paths(held=held)
     left = leftovers()
+    fragments = {}
     yield from gone_jobs(now)
     for directory in retention.children(config.RUNS):
         candidates = []
@@ -1166,22 +1182,31 @@ def gc_candidates(now=None, *, automatic=False):
                                "run": str(directory), "final": True, "state_identity": identity})
         # Keep task, result, prompts, final answers and arbitrary attachments in place. Only
         # known generated streams are compressed, losslessly, beside their original paths.
-        # A provably final run does not wait for those streams to go quiet: the first
-        # pass gzips them. The fingerprint on the stream itself still has to match.
+        # A provably final run does not wait for those streams to go quiet.
+        # The fingerprint on the stream itself still has to match.
         snapshot = retention.tree(directory)
-        for value, info in (snapshot or {}).items():
+        for value, fingerprint in (snapshot or {}).items():
             path = Path(value)
             relative = path.relative_to(directory).as_posix()
             generated = re.fullmatch(r"log\.txt|round-[0-9]+/donewhen\.log|"
                                      r"round-[0-9]+/(?:executor|reviewer)(?:-[A-Za-z0-9_-]+)?/"
                                      r"(?:events\.jsonl|stderr\.log|stdout\.log)", relative)
-            if (not generated
-                    or not retention.safe(path) or not path.is_file()
-                    or (retention.present(path.with_name(path.name + ".gz")) and not retention.same_archive(path))):
+            if not generated or not retention.safe(path):
+                continue
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if retention.present(path.with_name(path.name + ".gz")):
+                if not retention.same_archive(path):
+                    continue
+            elif automatic and value + ".gz.part" not in snapshot and _small_log(path, info, fragments):
                 continue
             candidates.append({"action": "compress", "kind": "merged-log", "path": str(path),
                                "run": str(directory), "final": True,
-                               "state_identity": identity, "identity": info})
+                               "state_identity": identity, "identity": fingerprint})
         yield from candidates
     if retention.safe(config.JOBS):
         for directory in retention.children(config.JOBS):
