@@ -33,12 +33,12 @@ def _verify(info, other):
 
 
 @contextmanager
-def _opened(parent, name, flags):
+def _opened(parent, name, flags, verify=_verify):
     fd = os.open(name, flags | os.O_NOFOLLOW, dir_fd=parent)
     try:
         info = os.fstat(fd)
         yield fd, info
-        _verify(info, os.lstat(name, dir_fd=parent))
+        verify(info, os.lstat(name, dir_fd=parent))
     finally:
         os.close(fd)
 
@@ -88,12 +88,23 @@ def estimate(plan):
     watched, direct = set(), {}
     singles, shared, folders = {}, {}, {}
 
-    def reject_duplicate(info):
+    def observe(info):
         key = info.st_dev, info.st_ino
         if key in singles:
             # A move can follow an unrelated event that consumed the first watch.
             singles[key] = None
             raise OSError("duplicate entry")
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            # Even a failed lookup can be the first sighting of a moved file.
+            singles[key] = None
+        return key
+
+    def verify_entry(expected, actual):
+        try:
+            _verify(expected, actual)
+        except OSError:
+            observe(actual)
+            raise
 
     def add_watch(fd, events):
         nonlocal incomplete
@@ -141,18 +152,15 @@ def estimate(plan):
         watch = None
         try:
             before = os.lstat(name, dir_fd=parent)
+            key = observe(before)
             directory = stat.S_ISDIR(before.st_mode)
             if not directory:
-                if stat.S_ISREG(before.st_mode):
-                    reject_duplicate(before)
                 if planned:
                     incomplete = True
                 if not take or not stat.S_ISREG(before.st_mode):
                     return
-            with _opened(parent, name, os.O_PATH) as (fd, info):
-                key = info.st_dev, info.st_ino
-                reject_duplicate(info)
-                _verify(info, before)
+            with _opened(parent, name, os.O_PATH, verify_entry) as (fd, info):
+                verify_entry(before, info)
                 if take or mount is not None:
                     mount = mount or retention.mount_id(parent)
                     if mount is None or retention.mount_id(fd) != mount:

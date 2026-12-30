@@ -188,6 +188,25 @@ class GcRepoTmp(Sandbox):
         self.assertFalse((first / "inner").exists())
         self.assertEqual(estimate, (0, True))
 
+    def test_preview_remembers_a_single_link_even_if_its_name_disappears(self):
+        data, second, plan = self.preview_entries()
+        original = data.stat()
+        copy = second / "copy"
+        lookup = os.fstat
+
+        def move(fd):
+            info = lookup(fd)
+            if os.path.samestat(info, original) and data.exists():
+                (data.parent / "marker").touch()
+                data.rename(copy)
+                os.link(copy, second / "alias")
+            return info
+
+        with patch.object(os, "fstat", move):
+            estimate = file_blocks.estimate(plan)
+        self.assertTrue(os.path.samestat(original, copy.stat()))
+        self.assertEqual(estimate, ((second / "inner").stat().st_blocks * 512, True))
+
     def test_recent_entry_stays(self):
         base = self.var_tmp / "ak-acme"
         base.mkdir()
