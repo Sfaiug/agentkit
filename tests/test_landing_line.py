@@ -204,7 +204,8 @@ class LandingLine(Sandbox):
                 with patch("time.time", return_value=now - 120):
                     check_activity.on_child.get()(child.pid)
                 rows = [terminal.plain(" ".join(lines)) for lines in status.status_rows(mine, 120)[1]]
-                self.assertTrue(all("● working" in row and row.endswith(" 15m") for row in rows), rows)
+                working_label = terminal.state_text("working")
+                self.assertTrue(all(working_label in row and row.endswith(" 15m") for row in rows), rows)
                 for d, s in mine:
                     self.assertEqual(status.parked_line(s, d.name), expected_note)
                     self.assertEqual(status.parked_line(s), expected_note)
@@ -231,7 +232,8 @@ class LandingLine(Sandbox):
                 for d in members:
                     self.assertEqual((d / "run.json").read_bytes(), before_bytes[d])
             rows = [terminal.plain(" ".join(lines)) for lines in status.status_rows(mine, 120)[1]]
-            self.assertTrue(all("○ waiting" in row for row in rows), rows)
+            waiting_label = terminal.state_text("waiting")
+            self.assertTrue(all(waiting_label in row for row in rows), rows)
             for d, s in mine:
                 self.assertEqual(status.parked_line(s, d.name), ordinals[d])
                 self.assertEqual(status.status_state_word(s), "waiting")
@@ -284,11 +286,25 @@ class LandingLine(Sandbox):
                     self.assertIn("in line to land on main", status.parked_line(bad_state, bad_id))
             link.unlink()
             self.assertEqual(seen, [None, None, None])
+            moved = self.root / "moved"
+            first.rename(moved)
+            first.symlink_to(moved, target_is_directory=True)
+            try:
+                seen.clear()
+                for args in ([], ["--why"], ["--plain"], [first.name]):
+                    with patch.object(menu, "task_projection", side_effect=record_dir), \
+                            redirect_stdout(io.StringIO()):
+                        self.assertEqual(status.cmd_status(args), 0)
+                self.assertEqual(seen, [None, None, None, None])
+            finally:
+                first.unlink()
+                moved.rename(first)
             with patch.object(menu, "task_projection", side_effect=RuntimeError("down")):
                 self.assertEqual(status.status_state_word(state), "waiting")
                 self.assertEqual(status.parked_line(state, first.name),
                                  "waiting · 1st in line to land on main")
-                self.assertIn("○ waiting", terminal.plain(status.status_rows([(first, state)], 120)[1][0][0]))
+                self.assertIn(terminal.state_text("waiting"),
+                              terminal.plain(status.status_rows([(first, state)], 120)[1][0][0]))
                 self.assertTrue(any("waiting · 1st in line to land on main" in terminal.plain(line)
                                     for line in status.status_details(first, state)))
                 with redirect_stdout(io.StringIO()) as out:

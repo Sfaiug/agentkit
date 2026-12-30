@@ -373,22 +373,29 @@ def death_lines(state):
 STATUS_HEADERS = ["id", "title", "state", "worker", "round", "age"]
 
 
+def _safe_run_dir(candidate):
+    """Return `candidate` if it is a direct non-symlink child directory of config.RUNS, else None."""
+    try:
+        path = Path(candidate)
+        runs = config.RUNS.resolve()
+        if (not path.name or path.name.startswith(".") or ".." in path.parts
+                or path.parent not in (config.RUNS, runs) or path.is_symlink()):
+            return None
+        if not path.resolve().is_relative_to(runs):
+            return None
+        if path.exists() and not path.is_dir():
+            return None
+    except (OSError, TypeError, ValueError):
+        return None
+    return path
+
+
 def _run_dir(name):
     """A direct non-symlink run directory under config.RUNS, or None if untrusted."""
     if (not isinstance(name, str) or not name or name.startswith(".")
             or any(ch in name for ch in ("/", "\\", "\0"))):
         return None
-    candidate = config.RUNS / name
-    try:
-        if candidate.parent != config.RUNS or candidate.is_symlink():
-            return None
-        if not candidate.resolve().is_relative_to(config.RUNS.resolve()):
-            return None
-        if candidate.exists() and not candidate.is_dir():
-            return None
-    except (OSError, ValueError):
-        return None
-    return candidate
+    return _safe_run_dir(config.RUNS / name)
 
 
 def _landing_ordinal(state, name, line):
@@ -413,7 +420,8 @@ def _landing_activity(directory, state, now=None, run_id=None, *, need_ordinal=T
     if not raw_name:
         raw_name = state.get("run_id")
     name = raw_name if isinstance(raw_name, str) and raw_name else "?"
-    run_dir = directory if isinstance(directory, (str, os.PathLike)) else _run_dir(raw_name)
+    run_dir = (_safe_run_dir(directory) if isinstance(directory, (str, os.PathLike))
+               else _run_dir(raw_name))
     activity, reason, age = _projection(run_dir, state, now)
     if activity == "moving":
         note = " ".join(part for part in (reason, age) if part)
