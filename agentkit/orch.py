@@ -1460,6 +1460,14 @@ def _processes():
     return table
 
 
+def _agentless(panes):
+    """Of `{session: live pane pids}`, the ones with no interactive harness (`agent_in`)."""
+    table = processes_of(_pane_pids(panes)) if panes else None
+    if table is None:
+        return set()
+    return {name for name, pids in panes.items() if not agent_in(pids, table)}
+
+
 def agentless(socket, names):
     """Of those sessions, the ones with no interactive harness under a live pane of theirs
     (`agent_in`).
@@ -1469,11 +1477,7 @@ def agentless(socket, names):
     is kept.  A pane that reading has not seen either has ended, and runs nothing.
     What tmux or `ps` could not answer says nothing, and nothing is called agentless on it.
     """
-    panes = live_panes(socket, names)
-    table = processes_of(_pane_pids(panes)) if panes else None
-    if table is None:
-        return set()
-    return {name for name, pids in panes.items() if not agent_in(pids, table)}
+    return _agentless(live_panes(socket, names))
 
 
 def live_panes(socket, names):
@@ -1643,7 +1647,7 @@ def tagged(socket, ids):
             if sid in ids and owner}
 
 
-def seated(socket, sessions, finding=None):
+def seated(socket, sessions, finding=None, panes=None):
     """Of one tmux server's sessions, each name with its id and mark, the names that are seats.
 
     A session agentkit did not start -- no mark and no record -- is a seat only while an agent
@@ -1652,7 +1656,8 @@ def seated(socket, sessions, finding=None):
     a seat started is that seat's, whatever runs in it, so neither is ever listed, carded or
     counted, on any screen or bar.  A new pane in any untagged session can refresh the reading
     that decides which server wins.  Where none can match `find`, leave that refresh to the
-    next reader, even if the pane closes in the meantime.
+    next reader, even if the pane closes in the meantime.  `panes`, when already read for those
+    sessions (`{name: live pids}`), avoids a second server-wide pane scan.
     """
     unmarked = {name: sid for name, (sid, mark) in sessions.items() if mark != "1"}
     if unmarked and finding is not None and not look.passing() and named(finding, unmarked) is None:
@@ -1674,11 +1679,15 @@ def seated(socket, sessions, finding=None):
     if not untagged:
         return seats
     if finding is None or named(finding, untagged) is not None:
-        return seats | (untagged - agentless(socket, untagged))
+        if panes is None:
+            return seats | (untagged - agentless(socket, untagged))
+        return seats | (untagged - _agentless({name: panes.get(name, []) for name in untagged}))
     with _PROCESSES_LOCK:
         table = _PROCESSES.get("table")
     if table is not None:
-        pids = _pane_pids(live_panes(socket, untagged) or {})
+        known = (live_panes(socket, untagged) if panes is None
+                 else {name: panes.get(name, []) for name in untagged})
+        pids = _pane_pids(known or {})
         with _PROCESSES_LOCK:
             _invalidate(table, pids)
     return seats
@@ -1738,8 +1747,8 @@ def server_sessions(socket, marked_only, legacy, finding=None):
 _HOME_PATH = "#{s/\\\\/\\\\\\\\/;s/\t/\\\\t/;s/\n/\\\\n/;s/\r/\\\\r/:HOME}"
 
 
-def open_seat(name):
-    """That exact seat if it is open on agentkit's own server, else None.
+def own_seat(name):
+    """That exact seat on agentkit's own server, live or retained dead, else None.
 
     Asks tmux only for `={name}:` -- never a server listing and never the legacy server --
     and stays conservative on any failed, malformed or ambiguous read.
@@ -1748,25 +1757,27 @@ def open_seat(name):
         return None
     socket = socket_name()
     rc, out = tmux_out("list-panes", "-s", "-t", f"={name}:", "-F",
-                       f"{_SESSION_FIELDS}\t{_HOME_PATH}\t#{{pane_dead}}",
+                       f"{_SESSION_FIELDS}\t{_HOME_PATH}\t#{{pane_pid}}\t#{{pane_dead}}",
                        socket=socket, utf8=True, errors="surrogateescape")
     if rc != 0 or not out:
         return None
-    alive, row = False, None
+    live_pids, row = [], None
     for line in out.split("\n"):
         parts = line.split("\t")
-        if len(parts) != 8:
+        if len(parts) != 9:
             return None
-        sname, path, created, attached, mark, sid, home_raw, dead_flag = parts
+        sname, path, created, attached, mark, sid, home_raw, pid_raw, dead_flag = parts
         if sname != name or not re.fullmatch(r"\$[0-9]+", sid) or dead_flag not in ("0", "1"):
             return None
         if row is None:
             row = (path, created, attached, mark, sid, home_raw)
-        elif row[4] != sid:
+        elif row[3:] != (mark, sid, home_raw):
             return None
         if dead_flag == "0":
-            alive = True
-    if not alive or row is None:
+            if not re.fullmatch(r"[1-9][0-9]*", pid_raw):
+                return None
+            live_pids.append(int(pid_raw))
+    if row is None:
         return None
     path, created, attached, mark, sid, home_raw = row
     try:
@@ -1776,11 +1787,18 @@ def open_seat(name):
         found = _session_row(name, path, created, attached, False, sid)
     except (UnicodeError, ValueError):
         return None
+    found["exited"] = not live_pids
     if mark != "1":
         with look.aside():
-            if name not in seated(socket, {name: (sid, mark)}, finding=name):
+            if name not in seated(socket, {name: (sid, mark)}, panes={name: live_pids}):
                 return None
     return found
+
+
+def open_seat(name):
+    """That exact seat if it is open on agentkit's own server, else None."""
+    seat = own_seat(name)
+    return None if seat is None or seat["exited"] else seat
 
 
 def sessions():
