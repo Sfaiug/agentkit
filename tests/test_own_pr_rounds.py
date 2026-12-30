@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
 from fixtures.own_pr import BRANCH, OwnPr, URL, end_runs_going
-from agentkit import config, deliver, gitcall, history, round_tests, roundloop, run, worker, worktrees
+from agentkit import config, deliver, gitcall, history, land, round_tests, roundloop, run, worker, worktrees
 from agentkit import record
 
 
@@ -672,6 +672,96 @@ class OwnPrRounds(OwnPr):
         self.assertEqual(spawned, 0)
         self.assertIn("PR #7 adds 5000 lines", why)
         self.assertEqual(snapshot(), before)
+
+    def check_failed_landing_fetch(self, resume):
+        private = "acme-unavailable-upload-pack"
+        (config.ENV / "acme.env").write_text(
+            "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=remote.origin.uploadpack\n"
+            f"GIT_CONFIG_VALUE_0={private}\n")
+        if resume:
+            with patch.object(gitcall, "gh", return_value=(1, "HTTP 502")):
+                self.assertEqual(self.review(["PASS"])["state"], "error")
+        write = record._write_state
+
+        def observe(directory, *args, **kwargs):
+            written = write(directory, *args, **kwargs)
+            if written and directory == self.run_dir:
+                self.assertNotIn(private, (directory / "run.json").read_text())
+            return written
+
+        self.verdicts = ["PASS"]
+        with patch.object(record, "_write_state", observe), \
+                patch.object(deliver, "join_line", run.join_line), patch.object(land, "start_line"):
+            state = run.review_pr(self.cfg, self.run_dir, URL, {"--review": None, "--review-pr": URL},
+                                  run.logger(self.run_dir))
+        self.assertFalse(state["merged"])
+        self.assertTrue(state["merge_failed"])
+        self.assertIn("git fetch origin failed", state["merge_note"])
+        self.assertNotIn(private, (self.run_dir / "log.txt").read_text())
+
+    def test_landing_fetch_keeps_project_settings_out_of_every_write(self):
+        self.check_failed_landing_fetch(False)
+
+    def test_resumed_landing_fetch_keeps_project_settings_out_of_every_write(self):
+        self.check_failed_landing_fetch(True)
+
+    def test_fetch_keeps_raw_output_out_of_exceptions_only_with_inline_settings(self):
+        private = "acme-unavailable-upload-pack"
+        key = "remote.origin.uploadpack"
+        env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": private}
+        with self.assertRaisesRegex(config.Error, "git fetch origin failed") as explicit:
+            gitcall.fetch(self.repo, "origin", check=True, env=env)
+        self.assertNotIn(private, str(explicit.exception))
+
+        with patch.dict(os.environ, GIT_CONFIG_PARAMETERS=f"'{key}={private}'"), \
+                patch.object(run, "fetch", gitcall.fetch):
+            code, out = gitcall.fetch(self.repo, "origin")
+            self.assertNotEqual(code, 0)
+            self.assertIn(private, out)
+            with self.assertRaisesRegex(config.Error, "git fetch origin pull/7/head main failed") as pr:
+                run.fetch_pr(self.repo, 7, "main", self.fail)
+            self.assertNotIn(private, str(pr.exception))
+            with self.assertRaisesRegex(config.Error, "git fetch origin failed") as checked:
+                gitcall.fetch(self.repo, "origin", check=True)
+            self.assertNotIn(private, str(checked.exception))
+
+            self.git("config", key, private)
+            with self.assertRaisesRegex(config.Error, private):
+                gitcall.fetch(self.repo, "origin", check=True, env={"GIT_CONFIG_PARAMETERS": None})
+
+        # A refused prompt is classified on the original diagnostic, too.
+        with patch.object(gitcall, "tool_run", return_value=(1, private, "terminal prompts disabled")):
+            with self.assertRaisesRegex(gitcall.Stopped, "git fetch origin stopped") as stopped:
+                gitcall.fetch(self.repo, "origin", env=env)
+            self.assertNotIn(private, str(stopped.exception))
+            self.assertNotIn("terminal prompts disabled", str(stopped.exception))
+
+    def test_inline_values_leave_pull_ref_and_lock_retries_intact(self):
+        lock = self.repo / ".git/refs/remotes/origin/main.lock"
+        capped = gitcall.run_capped
+        failures = []
+
+        def publish_then_unlock(cmd, **kwargs):
+            result = capped(cmd, **kwargs)
+            if "fetch" in cmd:
+                failures.append(result.returncode != 0)
+                if len(failures) == 1:
+                    self.git("push", "-q", "origin", f"{self.heads[0]}:refs/pull/7/head")
+                    self.git("update-ref", "-d", "refs/remotes/origin/main")
+                    lock.touch()
+                else:
+                    lock.unlink(missing_ok=True)
+            return result
+
+        with patch.dict(os.environ, GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="acme.profile",
+                        GIT_CONFIG_VALUE_0="remote", GIT_CONFIG_KEY_1="apply.whitespace",
+                        GIT_CONFIG_VALUE_1="error", LC_ALL="C"), \
+                patch.object(gitcall, "run_capped", publish_then_unlock), \
+                patch.object(run, "fetch", gitcall.fetch), \
+                patch.object(run.turns, "transient_delay", return_value=0):
+            run.fetch_pr(self.repo, 7, "main", lambda _: None)
+        self.assertEqual(failures, [True, True, False])
+        self.assertEqual(self.git("rev-parse", "origin/main"), self.git("rev-parse", "main"))
 
     def test_pr_cleanup_ignores_project_env_git_vars(self):
         objects = self.root / "objects.git"

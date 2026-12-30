@@ -848,6 +848,21 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         # the last read follows the merge that succeeded, for its revert line
         self.assertEqual([name for name, _ in events], ["merge", "view", "checks", "merge", "view"])
 
+    def test_a_failed_fetch_after_a_base_race_hides_even_a_truncated_inline_setting(self):
+        _, _, wt = make_repos(self.root)
+        lp, run_dir, _ = make_loop(self.root, wt)
+        self.assertTrue(run.integrate(lp, "origin/main"))
+        private = "acme-unavailable-" * 40
+        with patch.object(gitcall, "gh", return_value=(1, BASE_RACE)), \
+                patch.object(delivery, "_wait_out"), \
+                patch.dict(os.environ, GIT_CONFIG_PARAMETERS=f"'remote.origin.uploadpack={private}'"):
+            self.assertFalse(run.do_merge(lp, URL, "origin/main"))
+        state = record.read_state(run_dir)
+        self.assertTrue(state["merge_failed"])
+        self.assertIn("git fetch origin failed", state["merge_note"])
+        self.assertNotIn("acme-unavailable-", state["merge_note"])
+        self.assertNotIn("acme-unavailable-", self.log_text(run_dir))
+
     def test_a_merge_that_loses_the_base_race_retries_then_parks_waiting(self):
         # `gh pr merge` answering `Base branch was modified` is a race, not an ending:
         # re-fetch, re-check the PR is still mergeable, try again -- three times, with a

@@ -278,8 +278,20 @@ def git_out(repo, *args, timeout=None, env=None, before_retry=None):
     extra = {"before_retry": before_retry} if before_retry is not None else {}
     code, out, err = tool_run(["git", "-C", str(repo), *args], timeout=timeout, env=env, **extra)
     if stopped(code, err):
-        raise Stopped(shown(f"git {' '.join(args)} stopped in {repo}: {(out + err).strip()}"))
+        detail = (out + err).strip()
+        if args[:1] == ("fetch",):
+            detail = fetch_diagnostic(detail, env)
+        raise Stopped(shown(f"git {' '.join(args)} stopped in {repo}: {detail}"))
     return code, trimmed(args, out if code == 0 else out + err)
+
+
+def fetch_diagnostic(out, env=None):
+    """Git can echo inline settings in pieces. Hide the whole diagnostic only when
+    reporting a failure, since ref lock and missing pull ref retries need the original."""
+    call = {**tool_env(), **(env or {})}
+    if call.get("GIT_CONFIG_PARAMETERS") or call.get("GIT_CONFIG_COUNT") not in (None, "", "0"):
+        return "check the inline Git settings (Git output hidden)"
+    return out
 
 
 def fetch(repo, *args, check=False, env=None):
@@ -303,7 +315,7 @@ def fetch(repo, *args, check=False, env=None):
                 raise       # refused a prompt, which no retry answers
             break           # the limit ran out mid-try: the lock it kept losing is the answer
     if check and code != 0:
-        raise config.Error(f"git fetch {' '.join(args)} failed in {repo}: {out}")
+        raise config.Error(f"git fetch {' '.join(args)} failed in {repo}: {fetch_diagnostic(out, env)}")
     return code, out
 
 
