@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, orch
+from agentkit import config, look, orch
 
 SESSIONS = orch.sessions   # the real listing, which the sandbox stands in for
 PANES = "#{session_name}\t#{pane_pid}\t#{pane_dead}"
@@ -76,6 +76,27 @@ class FindSeat(Sandbox):
         orch.sessions()
         self.asked.assert_called_once_with(None, {"acme-watch", " other-name "})
         self.ps.assert_called_once()
+
+    def test_only_a_possible_match_or_a_shared_reading_needs_the_records(self):
+        with orch.one_reading(), patch.object(config, "session_records", wraps=config.session_records) as records:
+            for name in ("fix-api", " fix  api "):
+                self.assertEqual(self.where(orch.find(name)), ("fix-api", False))
+            self.assertEqual(self.where(orch.find("old-seat")), ("old-seat", True))
+            self.assertIsNone(orch.find("absent"))
+            records.assert_not_called()
+            self.assertEqual(self.where(orch.find(" atoll ")), ("atoll", False))
+            records.assert_called_once()
+            self.assertIn("atoll", {s["name"] for s in orch.sessions()})
+            records.reset_mock()
+            orch.processes()
+            orch.find("fix-api")
+            records.assert_called_once()
+
+        with look.one_look():
+            orch.find("fix-api")
+            config.session_path("atoll").unlink()
+            self.assertEqual(self.where(orch.find("atoll")), ("atoll", False))
+        self.assertIsNone(orch.find("atoll"))
 
     def test_only_a_possible_match_or_a_kept_reading_needs_owner_tags(self):
         def asks():
