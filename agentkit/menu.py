@@ -1514,6 +1514,9 @@ def _worker_wait(state, now):
         stat = host.proc_stat(pid)
         if stat is None or stat.exited or stat.start != ticks or host.boot_id() != boot:
             return unknown
+        # A stopped worker retains its PID and its step. The kernel gives no stop time.
+        if stat.state in ("T", "t"):
+            return "worker suspended", None
         return ("frozen", None) if host.frozen_cgroup(pid) else None
     except (OSError, ValueError, TypeError, AttributeError, OverflowError):
         return unknown
