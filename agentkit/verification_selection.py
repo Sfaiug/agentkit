@@ -115,7 +115,8 @@ def _receipt(db, run, suite, began, measured):
             if not any(matches(command) for command, in commands):
                 return None
         return {key: _files(saved[key] if key == "tests" else saved.get(key, []),
-                            key in ("tests", "path_matches")) for key in ("tests", *PANELS)}
+                            key in ("tests", "path_matches"),
+                            limit=1 if key == "solo_matches" else None) for key in ("tests", *PANELS)}
     # Whatever cannot be read as such a receipt leaves only this run unknown.
     except Exception:
         return None
@@ -175,9 +176,9 @@ def _group_times(blob, remaining):
     return times, len(raw)
 
 
-def _files(items, objects):
+def _files(items, objects, *, limit=None):
     """Digests of the files `items` name, each spelled as recorded and folded as an alert's is."""
-    if type(items) is not list:
+    if type(items) is not list or (limit is not None and len(items) > limit):
         raise ValueError("not a list of names")
 
     def file(name):

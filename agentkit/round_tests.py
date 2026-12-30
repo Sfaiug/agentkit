@@ -232,7 +232,7 @@ def _path_matches(times, edited_paths, excluded):
     return picked
 
 
-def _solo_matches(wt, past, times, selected, excluded, changed, waiting_on):
+def _solo_matches(wt, past, times, selected, excluded, changed, waiting_on, reviewed_edits):
     """At most one omitted file that repeatedly failed alone across unrelated changes."""
     from . import land
 
@@ -275,12 +275,18 @@ def _solo_matches(wt, past, times, selected, excluded, changed, waiting_on):
             return None
     else:
         excused = ()
-    protected = excluded | changed | set(excused)
-    root = Path(wt).resolve(strict=True)
+    if not (reviewed := reviewed_edits()):
+        return None
+    protected = excluded | changed | reviewed.in_place | reviewed.unavailable | set(excused)
+    names = set()
     for other in protected:
-        if os.path.normpath(land._file(other)) == leader:
+        if os.path.normpath(other) == leader or os.path.normpath(land._file(other)) == leader:
             return None
-    for name in _files(protected):
+        while other:
+            names.add(other)
+            other = other.rpartition("::")[0]
+    root = Path(wt).resolve(strict=True)
+    for name in names:
         while name:
             try:
                 if os.path.relpath(os.path.realpath(root / name), root) == leader:
@@ -705,6 +711,6 @@ def chosen(lp):
                 "coedit_matches": coedits(),
                 "module_matches": _observed(modules),
                 "solo_matches": _observed(_solo_matches, lp.wt, past, times, _files(tests),
-                                          excluded, changed, lp.state.get("waiting_on"))}
+                                          excluded, changed, lp.state.get("waiting_on"), reviewed_edits)}
         _publish(context, at, repository_id, line, proposals, observe)
     return (line, _Chosen(tests, fill)) if tests else None

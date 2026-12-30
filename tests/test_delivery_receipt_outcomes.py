@@ -386,11 +386,14 @@ class DeliveryReceipts(Sandbox):
         with history.check(("land", 1, "chosen", "d" * 40), SUITE, 20):
             pass    # a retry is no second choice
         self.approve("older")
-        self.propose(["fee.t", "./bad.t"], "older", reference_matches=["bad.t"])
-        self.assertEqual(verification_selection.compare(1), dict(expected, observed=2, choices=4, distinct=3))
+        self.propose(["fee.t", "./bad.t"], "older", reference_matches=["bad.t"], solo_matches=["bad.t"])
+        self.assertEqual(verification_selection.compare(1),
+                         dict(expected, observed=2, choices=4, distinct=3,
+                              extra=extra | {"solo_matches": 2}))
         with patch.object(verification_selection, "MEMBERS", 1):
             self.assertEqual(verification_selection.compare(1),
-                             dict(expected, extra=dict.fromkeys(extra, 0) | {"reference_matches": 1}))
+                             dict(expected, extra=dict.fromkeys(extra, 0) | {"reference_matches": 1,
+                                                                             "solo_matches": 1}))
 
     def test_measured_requires_each_exact_case_once_before_counting_files_and_panels(self):
         self.failed_tip()
@@ -527,7 +530,8 @@ class DeliveryReceipts(Sandbox):
                        {"command_fingerprint": fingerprint}, {"tests": None}, {"tests": ["fee.t"]},
                        {"tests": [{"name": "::null"}]}, {"coedit_matches": [1]}, {"coedit_matches": "fee.t"},
                        {"reintroduced_matches": [None]}, {"module_matches": [None]}, {"module_matches": "fee.t"},
-                       {"solo_matches": [None]}, {"solo_matches": "fee.t"}):
+                       {"solo_matches": [None]}, {"solo_matches": "fee.t"},
+                       {"solo_matches": ["worker.t", "bad.t"]}):
             with self.subTest(str(fields)[:60]):
                 self.propose(["fee.t"], **fields)
                 self.assertEqual(observed(), 0)

@@ -1603,7 +1603,7 @@ class SelectionEvidence(Selection):
     def _solo_setup(self):
         self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n", "app.inc": "run\n",
                       "lint.test": "scan\n", "style.test": "fmt\n", "dir/sub.test": "sub\n",
-                      "whole_edit.py": "old\n"}, "solo base")
+                      "alert.t": "check\n", "whole_edit.py": "old\n"}, "solo base")
         self.base = self.head()
         self._commit({"app.inc": "changed\n", "whole_edit.py": "new\n"}, "solo change")
         self.times = {"whole_edit.py": 0.2, "lint.test": 30, "style.test": 2, "limit.py": 300}
@@ -1726,6 +1726,38 @@ class SelectionEvidence(Selection):
         self._commit({}, "delete lint")
         (self.wt / "lint.test").write_text("regenerated\n")
         self.assertEqual(observed(), [])
+        # A changed symlink whose literal Git path contains :: still blocks its target.
+        self._commit({"lint.test": "scan\n"}, "restore lint")
+        head = self.head()
+        path = self.round_dir / f"selection-{head}.json"
+        for link_name in ("compat", "suite::lint"):
+            link = self.wt / link_name
+            link.symlink_to("lint.test")
+            self._commit({}, f"link {link_name}")
+            head = self.head()
+            path = self.round_dir / f"selection-{head}.json"
+            self.assertEqual(observed(), [], link_name)
+            self.git(self.wt, "rm", "-q", link_name)
+            self._commit({}, f"drop {link_name}")
+        # Reviewed deletions or edits stay protected on repair retries even after a later restore.
+        self.times.update({"alert.t": 1, "limit.py": 299})
+        for prep, first_solo in (
+                (lambda: (self.git(self.wt, "rm", "-q", "lint.test"), self._commit({}, "rm lint")), []),
+                (lambda: self._commit({"lint.test": "edited\n"}, "edit lint"), ["style.test"])):
+            prep()
+            reviewed = self.head()
+            with patch.object(history, "round_audit", return_value=({}, rows)):
+                first = self._receipt(reviewed)[1]
+                self._commit({"lint.test": "scan\n"}, "restore")
+                retry = self._receipt(reviewed, waiting_on={"fixed": True})[1]
+            self.assertEqual(first.get("solo_matches", []), first_solo)
+            self.assertNotIn("solo_matches", retry)
+            self.assertIn({"name": "alert.t", "reason": "repair_batch_alert", "estimated_seconds": 1.0},
+                          retry["tests"])
+        with patch.object(verification_coedit, "edits", return_value=None):
+            head = self.head()
+            path = self.round_dir / f"selection-{head}.json"
+            self.assertEqual(observed(), [])
 
     def test_solo_matches_respects_retry_and_drops_before_existing_evidence(self):
         from agentkit import verification_selection
