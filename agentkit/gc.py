@@ -6,6 +6,7 @@ supply their temporary-folder rules.
 
 from collections import Counter
 from contextlib import ExitStack, nullcontext, suppress
+import ctypes
 from datetime import datetime
 import errno
 import fcntl
@@ -1879,20 +1880,6 @@ def remove_tmp_entry(path, kind, *, automatic):
     return not retention.present(path)
 
 
-def _still_observed(path, entry, expected):
-    info = os.fstat(entry)
-    if stat.S_ISDIR(expected.st_mode):
-        # Emptying a directory changes its times, size and link count.
-        if (not os.path.samestat(info, expected) or info.st_uid != expected.st_uid
-                or info.st_mode != expected.st_mode):
-            return False
-    elif retention._stat_fingerprint(info) != retention._stat_fingerprint(expected):
-        return False
-    # The kernel names the held entry through its current ancestors. A
-    # replacement or a move hidden by a link changes that name too.
-    return os.readlink(f"/proc/self/fd/{entry}") == str(path)
-
-
 def _remove_observed(root, observed, *, retry=None, best_effort=False):
     """Remove only the entries observed before the final checks.
 
@@ -1927,9 +1914,34 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
         operation = os.rmdir if path in children else os.unlink
         original = retention._stat_fingerprint(observed[path])
         before = links.get(original, observed[path])
+
+        def verified(entry):
+            # A writer can finish an in-place save between fstat and readlink.
+            # IN_ONESHOT consumes the watch on IN_MODIFY or IN_ATTRIB. An
+            # unreadable file can only be watched through its parent.
+            watch = None
+            if stat.S_ISREG(before.st_mode):
+                for fd in (entry, parent):
+                    watch = libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x80000006)
+                    if watch >= 0:
+                        break
+                else:
+                    return False
+            info = os.fstat(entry)
+            if path in children:
+                # Emptying a directory changes its times, size and link count.
+                if (not os.path.samestat(info, before) or info.st_uid != before.st_uid
+                        or info.st_mode != before.st_mode):
+                    return False
+            elif retention._stat_fingerprint(info) != retention._stat_fingerprint(before):
+                return False
+            # The held name includes every ancestor, even one moved behind a link.
+            return (os.readlink(f"/proc/self/fd/{entry}") == str(path)
+                    and (watch is None or libc.inotify_rm_watch(queue, watch) == 0))
+
         entry = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
         try:
-            if not _still_observed(path, entry, before):
+            if not verified(entry):
                 return False
             try:
                 operation(path.name, dir_fd=parent)
@@ -1938,7 +1950,7 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
                     return True
                 # Re-raising inside the retry would let its traceback hold the inventory in a cycle.
                 if (not isinstance(error, PermissionError) or retry is None
-                        or not retry(operation, path, error.errno)):
+                        or not retry(operation, path, error.errno, verified)):
                     raise
             # Unlink changes the count and ctime of every other name. Only the
             # held inode can supply the new baseline for those names.
@@ -1953,6 +1965,12 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
         finally:
             os.close(entry)
 
+    libc = ctypes.CDLL(None)
+    if not hasattr(libc, "inotify_init1"):
+        return False
+    queue = libc.inotify_init1(os.O_CLOEXEC)
+    if queue < 0:
+        return False
     parent_fd = fd = None
     try:
         parent_fd = os.open(root.parent, flags)
@@ -1992,6 +2010,7 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
             return False
         raise
     finally:
+        os.close(queue)
         if fd is not None:
             os.close(fd)
         if parent_fd is not None:

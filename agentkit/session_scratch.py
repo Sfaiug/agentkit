@@ -25,7 +25,7 @@ class Removal:
     def remove(self):
         return gc._remove_observed(self.session, self.observed, retry=self._retry)
 
-    def _retry(self, operation, child, code):
+    def _retry(self, operation, child, code, unchanged):
         original = self.observed.get(child.parent)
         if code != errno.EACCES or original is None or original.st_mode & stat.S_IWUSR:
             return False
@@ -68,7 +68,7 @@ class Removal:
                         or folder.st_gid != original.st_gid or folder.st_mode != (original.st_mode | write)):
                     return False
                 return (os.path.samestat(os.lstat(child.name, dir_fd=parent), expected)
-                        and gc._still_observed(child, entry, expected))
+                        and unchanged(entry))
 
             mode = stat.S_IMODE(original.st_mode)
             # chmod silently drops setgid outside our groups, even on restore.

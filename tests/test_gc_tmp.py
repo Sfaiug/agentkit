@@ -423,6 +423,26 @@ class GcTmp(Sandbox):
         self.assertEqual(file.read_text(), "finished")
         self.assertTrue(os.path.samestat(folder.stat(), replacement))
 
+    def test_in_place_save_during_verification_survives_even_on_retry(self):
+        reports = [self.session_with_output(name) / "output" / "previous" for name in ("plain", "locked")]
+        reports[1].parent.chmod(0o555)
+        self.now += DAY + 3600
+        pending = {path.stat().st_ino: path for path in reports}
+        fstat = os.fstat
+
+        def finish(fd):
+            info = fstat(fd)
+            path = pending.get(info.st_ino)
+            if path and os.access(path.parent, os.W_OK):
+                pending.pop(info.st_ino).write_text("finished")
+            return info
+
+        with patch.object(os, "fstat", finish):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        for path in reports:
+            self.assertEqual(path.read_text(), "finished")
+        self.assertEqual(stat.S_IMODE(reports[1].parent.stat().st_mode), 0o555)
+
     def test_only_removal_opens_read_only_session_folders_to_writing(self):
         gone = self.scratch()
         outer = gone / "outer"
