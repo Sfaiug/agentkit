@@ -11,8 +11,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
 from fixtures.hand_in import submitting
-from agentkit import (activity, config, gate, gitcall, helper, history, host, menu, piece_activity,
-                      prompts, record, round_tests, roundloop, suite_times, worker)
+from agentkit import (activity, beside_review, config, gate, gitcall, helper, history, host, menu,
+                      piece_activity, prompts, record, retry_slot, round_tests, roundloop, suite_times,
+                      turns, worker)
 
 SHA = "a" * 40
 WAIT = 'i=0; while [ ! -f {p} ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done'
@@ -1005,6 +1006,69 @@ class ElsewhereToo(Groups):
     def _lit(self):
         task = self._task()
         return task if "acme" in task.reason else None
+
+    def test_reviewer_backoff_shows_the_helper_and_its_local_retry_but_not_the_queue(self):
+        self.machine(1)
+        self.state.update(step="reviewer", step_at=time.time(), slot_started_at=time.time(), slot_waiting=False)
+        record.save_state(self.run_dir, self.state)
+        quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        queued = threading.Event()
+        lose, local, release = [self.sync / name for name in ("lose", "local", "release")]
+        self.piece.return_value = self._observed(
+            f'printf "\\0%s\\n" "$tok"; until test -e {lose}; do sleep .02; done; exit {helper.LOST}')
+        (self.repo / "suite.sh").write_text(
+            f'touch {local}; until test -e {release}; do sleep .02; done; cat "$AK_ONLY" > "$AK_RAN"\n')
+
+        def waiting():
+            task = self._task()
+            self.assertEqual((task, task.reason, task.since), ((1, "waiting"), "waiting to retry", since))
+            self.assertEqual(activity.current(self.run_dir), [])
+
+        with patch.object(gate, "places", side_effect=lambda *_: queued.set() or 0), \
+                beside_review.check("chosen", lambda: self.run_chosen(["a"], cpus=1),
+                                    run_id=self.run_id, cancel=quick.cancel) as start:
+            join = start()
+            since = time.time()
+            wait, _, _ = turns.mark_wait(self.run_dir, 300, during=retry_slot.backoff)
+            with wait:
+                try:
+                    self.assertEqual(self._until(self._lit), (1, "moving"))
+                    lose.touch()
+                    self.assertTrue(queued.wait(15))
+                    waiting()
+                    quick.promote()
+                    self._until(local.exists)
+                    here = self._task()
+                    self.assertEqual(here, (1, "moving"))
+                    self.assertEqual(here.reason, f"running tests on {history.machine_name()}")
+                    self.assertIsNotNone(here.since)
+                finally:
+                    lose.touch()
+                    release.touch()
+                self.assertTrue(join()[0], self.said)
+                waiting()
+
+    def test_frozen_local_chosen_test_leaves_the_reviewer_visible_until_cancelled(self):
+        self.machine(1)
+        quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        record.save_state(self.run_dir, dict(self.state, step="reviewer", step_at=time.time()))
+        started = self.sync / "started"
+        (self.repo / "suite.sh").write_text(f"touch {started}; exec sleep 30\n")
+        with patch.object(gate, "places", return_value=1), patch.object(roundloop, "CHOSEN_STOP_POLL", 0.02), \
+                ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.run_chosen, ["full"], cpus=1)
+            try:
+                self._until(started.exists)
+                with patch.object(host, "frozen_cgroup", side_effect=lambda pid: pid != os.getpid()):
+                    self.assertEqual(self._task().reason, "reviewing")
+                    turns.mark_wait(self.run_dir, 300)
+                    self.assertEqual(self._task(), (1, "waiting"))
+                self.assertEqual(self._task(), (1, "moving"))
+            finally:
+                quick.cancel()
+            with self.assertRaises(record.StopRequested):
+                job.result()
+        self.assertEqual((self._task(), activity.current(self.run_dir)), ((1, "waiting"), []))
 
     def test_admitted_helper_command_lights_backed_off_reviewer_without_hiding_a_working_one(self):
         self.machine(1)

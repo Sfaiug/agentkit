@@ -5720,11 +5720,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     `clean_start`), leaves in its `history.check` dict as `selected` the seconds of each of `only`.
     """
     # A fallback still belongs to the slot that asked the helper.
-    if run_dir is None or chosen:
+    if run_dir is None:
         snapshot = None
     elif snapshot is ...:
         snapshot = check_activity.worker_state(run_dir)
-    concurrent = bool(snapshot and checked and checked[2] == "base-proof")
+    concurrent = bool(snapshot and (chosen or checked and checked[2] == "base-proof"))
     if clean_timings is not None:
         clean_timings.clear()
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
