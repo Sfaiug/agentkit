@@ -85,6 +85,28 @@ class SeatRecords(Sandbox):
         path.unlink()
         self.same("new")
 
+    def test_known_peers_need_their_paths_only_for_final_selection(self):
+        tasks = [str(self.root / f"task-{i}") for i in range(8)]
+        for i, task in enumerate(tasks):
+            write(config.RUNS / f"peer-{i}", session="web", task=task,
+                  title="Fix", merged=True, finished_at=20 + i)
+        resolved, realpath = [], os.path.realpath
+
+        def resolve(path, *args, **kwargs):
+            if path in tasks:
+                resolved.append(path)
+            return realpath(path, *args, **kwargs)
+
+        with patch.object(os.path, "realpath", resolve):
+            view = menu.seat_records("api")
+        self.assertEqual(set(resolved), set(tasks))
+        # A seat's first run can need a path check before we follow its rename.
+        self.assertLessEqual(len(resolved), len(tasks) + 1)
+        self.assertEqual(transitions.supersession_index(view),
+                         transitions.supersession_index(menu.run_records()))
+        config.session_path("web").write_text('{"renamed":"api"}')
+        self.assertEqual(len(watch.own_runs("api", self.same())), 1 + len(tasks))
+
     def test_a_rename_during_the_scan_rechecks_smoke_paths_and_new_replacements(self):
         project = self.root / "project"
         project.symlink_to(config.TMP / "smoke-test")
