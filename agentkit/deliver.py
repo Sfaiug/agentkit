@@ -16,6 +16,7 @@ import re
 import shutil
 import time
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -1773,6 +1774,31 @@ def land_from_line(lp, upstream, deliver):
     return rejoin_line(lp, upstream, "landing fixes passed review")
 
 
+_HELD_LOCK = ContextVar("_HELD_LOCK", default=None)
+
+
+@contextmanager
+def _delivery_env():
+    """Keep caller Git checkout pins out of raw subprocesses during direct delivery."""
+    saved = {key: os.environ.pop(key) for key in gitcall.REDIRECTS if key in os.environ}
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+    try:
+        yield
+    finally:
+        for key in gitcall.REDIRECTS:
+            if key in saved:
+                os.environ[key] = saved[key]
+            else:
+                os.environ.pop(key, None)
+
+
+def _same_lock_file(lock, path):
+    try:
+        return os.path.samestat(os.fstat(lock.fileno()), os.stat(path))
+    except OSError:
+        return False
+
+
 def land(lp, upstream, verify, deliver):
     """Consume a line verdict, or verify once before taking the delivery lock.
 
@@ -1780,11 +1806,18 @@ def land(lp, upstream, verify, deliver):
     """
     if (lp.state.get("waiting_on") or {}).get("line"):
         return join_line(lp, upstream, deliver)
-    with gitcall.integration_checkout(lp.wt), landing_weight(lp), landing_mark(lp):
+    wt = Path(lp.wt).absolute()
+
+    def check_checkout():
+        if not lp.wt or Path(lp.wt).absolute() != wt:
+            raise config.Error(f"Git checkout changed during verification at {wt}")
+
+    with _delivery_env(), gitcall.integration_checkout(wt), landing_weight(lp), landing_mark(lp):
         destination = turn_path(lp, upstream)
         gitcall.check_integration(hold_head=False)
         if not verify():
             return False
+        check_checkout()
         gitcall.check_integration(hold_head=True)
         if turn_path(lp, upstream) != destination:
             raise config.Error("delivery destination changed during verification")
@@ -1792,13 +1825,16 @@ def land(lp, upstream, verify, deliver):
             _merge_step(lp)
         with merge_lock(lp, upstream) as locked:
             def check_destination():
+                check_checkout()
                 gitcall.check_integration()
                 if locked != destination or turn_path(lp, upstream) != locked:
                     raise config.Error("delivery destination changed during verification")
+                if (held := _HELD_LOCK.get()) and (held[0] != locked or not _same_lock_file(held[1], locked)):
+                    raise config.Error("delivery destination changed during verification")
 
             check_destination()
-            gitcall.fetch(lp.wt, "origin", "--prune", check=True)
-            tip = gitcall.upstream_tip(lp.wt, upstream)
+            gitcall.fetch(wt, "origin", "--prune", check=True)
+            tip = gitcall.upstream_tip(wt, upstream)
             check_destination()
             if tip != lp.base_sha:
                 return roundloop.park_waiting(lp, f"{upstream} changed since verification",
@@ -1829,9 +1865,12 @@ def merge_lock(lp, upstream):
             raise config.Error(f"saved landing line {saved!r} is not a genuine lock name")
     else:
         turn = turn_path(lp, upstream)
-    with turn.open("a") as lock:
+    lock = None
+    try:
         try:
             while True:
+                if lock is None:
+                    lock = turn.open("a")
                 # Only the first and the next behind it ask for the lock: the next wakes the
                 # moment the first lets go, and nobody further back hands it on in between.
                 ahead = members_ahead(lp, turn)
@@ -1843,6 +1882,11 @@ def merge_lock(lp, upstream):
                         lp.state["delivery_wait"] = os.getpid()
                         lp.write()
                         fcntl.flock(lock, fcntl.LOCK_EX)
+                    if not _same_lock_file(lock, turn):
+                        # Stale-lock cleanup replaced the path while waiting; lock the current inode.
+                        lock.close()
+                        lock = None
+                        continue
                     ahead = members_ahead(lp, turn)
                     if not ahead:
                         break
@@ -1855,7 +1899,14 @@ def merge_lock(lp, upstream):
         finally:
             if lp.state.pop("delivery_wait", None) is not None:
                 lp.write()
-        yield turn
+        token = _HELD_LOCK.set((turn, lock))
+        try:
+            yield turn
+        finally:
+            _HELD_LOCK.reset(token)
+    finally:
+        if lock is not None:
+            lock.close()
 
 
 def prioritize(lp):
