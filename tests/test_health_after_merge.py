@@ -482,18 +482,50 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertCountEqual([call.args[1:3] for call in self.probes.call_args_list],
                               [(monitored, "true"), (monitored, "exit 0")])
 
-    def test_active_merge_with_stale_id_keeps_its_proof_separate_from_expired_delivery(self):
+    def test_active_merge_with_stale_id_passes_without_touching_expired_proof(self):
         old_sha = self.declare("true")
         old = self.merged(old_sha, "old", age=watch.AFTER_MERGE_WINDOW - 60)
         with patch.object(history, "time", watch.time):
             self.tick()
-            new_sha = self.declare("exit 0")
-            new = self.merged(new_sha, "new", age=0)
+            new = self.merged(self.declare("exit 0"), "new", age=0)
             with record.record(new) as st:
                 st["run_id"] = old.name
             self.tick(NOW + 120)
+        active = record.read_state(new)
+        self.assertEqual(active["live_at"], NOW + 120)
+        self.assertTrue(active["live_notified"])
         proofs, _ = history.run_evidence([old.name, new.name], now=NOW + 120, exact_live=True)
-        self.assertEqual(proofs, {old.name: (old_sha, NOW), new.name: (new_sha, NOW + 120)})
+        self.assertEqual(proofs, {old.name: (old_sha, NOW)})
+
+    def test_misplaced_pass_with_same_finish_time_proves_neither_delivery(self):
+        original = self.merged(self.declare("exit 1"))
+        with patch.object(history, "finish_run"):
+            other = self.merged(self.declare("exit 0"), "run-b")
+        with record.record(other) as st:
+            st["pr"] = PR.replace("/pull/7", "/pull/8")
+        (other / "run.json").replace(original / "run.json")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+            watch.transitions.history_agree()
+            self.tick(NOW + 1)
+        self.assertEqual(record.read_state(original)["live_at"], NOW)
+        for directory in (original, other):
+            row = history.get(directory.name)
+            self.assertEqual((row["merge_sha"], row["live_at"]), (None, None))
+        self.assertEqual(history.run_evidence([original.name, other.name], now=NOW + 2)[0], {})
+
+    def test_numeric_id_is_neither_a_matching_text_id_nor_a_missing_legacy_id(self):
+        sha = self.declare("true")
+        numeric = self.merged(sha, "0")
+        legacy = self.merged(sha, "legacy")
+        with record.record(numeric) as st:
+            st["run_id"] = 0
+        with record.record(legacy) as st:
+            del st["run_id"]
+        self.tick()
+        for directory, expected in ((numeric, (None, None)), (legacy, (sha, NOW))):
+            row = history.get(directory.name)
+            self.assertEqual((row["merge_sha"], row["live_at"]), expected)
 
     def test_colliding_run_ids_preserve_each_delivery_proof(self):
         with self.subTest("earlier run claims later run's id"):

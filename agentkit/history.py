@@ -738,22 +738,6 @@ def update_run(run_id, *, log=None, check=None, **fields):
     return _write(lambda connection: _update(connection, run_id, fields), log, check)
 
 
-def update_merge(run_dir, state, log, *, live_at=None):
-    """Keep the merge and its health check under the same directory name."""
-    sha = state["merge_sha"]
-    if (state.get("run_id") or run_dir.name) == run_dir.name:
-        fields = {"merge_sha": sha} if live_at is None else {"live_at": live_at}
-        return update_run(run_dir.name, log=log, **fields)
-    # A stale id could also mean the entire record was copied. Only fill a matching
-    # attempt's missing evidence, never replace a delivery already recorded here.
-    _write(lambda db: db.execute(
-        "UPDATE runs SET merge_sha=:sha, live_at=:live WHERE run_id=:run AND repo=:repo "
-        "AND finished_at=:finished AND final_state='pass' AND live_at IS NULL "
-        "AND (merge_sha IS NULL OR merge_sha=:sha)",
-        {"run": run_dir.name, "repo": _repo_name(state.get("repo")),
-         "finished": state.get("finished_at"), "sha": sha, "live": live_at}), log)
-
-
 def blame_merge(sha, source, *, log=None):
     """Mark the run that merged `sha` broken after merge, once; return its id, if known."""
     def blame(connection):

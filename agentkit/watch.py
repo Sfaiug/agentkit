@@ -11441,6 +11441,12 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
     return probes[probe][0]
 
 
+def _update_merge_history(run_dir, st, log, **fields):
+    # Legacy records lack an id. A conflicting id could mean the whole file was moved.
+    if st.get("run_id") in (None, "", run_dir.name):
+        history.update_run(run_dir.name, log=log, **fields)
+
+
 def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes, records=None):
     """Keep the merge commit `sha` on the run and its history row, for the next tick and the
     scoreboard; then follow the merge's declaration in its original checkout. A project with
@@ -11451,7 +11457,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 current["merge_sha"] = sha
             st["merge_sha"] = sha
         # every tick: history swallows a write that failed, and the next tick repeats it
-        history.update_merge(run_dir, st, log)
+        _update_merge_history(run_dir, st, log, merge_sha=sha)
     inside = after_merge_window(st, now)
     if ((not st.get("live_at") or st.get("deployed"))
             and ("health" not in st or "deployed" not in st)
@@ -11545,7 +11551,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
 
 def live_passed(run_dir, st, now, log, records=None):
     """The tick and the detached follower deliver a pass under the same delivery lock."""
-    history.update_merge(run_dir, st, log, live_at=st["live_at"])
+    _update_merge_history(run_dir, st, log, live_at=st["live_at"])
     # A prompt may have carried the notice since this tick read the run. The deciding,
     # typing and mark share its delivery lock, so either path tells it once.
     with handback.delivery_lock(run_dir):
