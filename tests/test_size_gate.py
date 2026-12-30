@@ -342,5 +342,48 @@ class SizeGate(Sandbox):
         self.assertEqual(carried, 4 * sum(name.startswith("lib2/") for name in whole.splitlines()))
         self.assertLessEqual(steps, 20 * (3001 + 3003 + 2 * 300 * 13))
 
+    def test_checks_only_and_diff_counts_ignore_inherited_sibling_git_selectors(self):
+        from agentkit import gitcall as g
+        project, sibling = self.root / "project", self.root / "sibling"
+        g.git(self.root, "init", "-q", str(project))
+        (project / "item").write_text("base\n")
+        (project / ".gitattributes").write_text("docs.md ak-checks-only\n")
+        g.git(project, "add", ".")
+        g.git(project, "commit", "-qm", "init", env=g.STAMP)
+        base = g.git(project, "rev-parse", "HEAD")
+        g.git(self.root, "clone", "-q", str(project), str(sibling))
+        for repo, path in ((project, "item"), (sibling, "docs.md")):
+            (repo / path).write_text("changed\nline2\n")
+            g.git(repo, "add", path)
+            g.git(repo, "commit", "-qm", "change", env=g.STAMP)
+        # Also mark every path in the sibling's local attributes and config to prove `_marked`
+        # reads the project's attributes rather than the sibling's.
+        (sibling / ".git" / "info" / "attributes").write_text("* ak-checks-only linguist-generated\n")
+        (sibling / "attrs").write_text("* ak-checks-only linguist-generated\n")
+        g.git(sibling, "config", "core.attributesFile", str(sibling / "attrs"))
+        inherited = {"GIT_DIR": str(sibling / ".git"), "GIT_WORK_TREE": str(sibling),
+                     "GIT_INDEX_FILE": str(sibling / ".git/index"),
+                     "GIT_COMMON_DIR": str(sibling / ".git"),
+                     "GIT_CONFIG": str(sibling / ".git/config"),
+                     "GIT_OBJECT_DIRECTORY": str(sibling / ".git/objects")}
+        self.assertFalse(transitions.checks_only(project, base))
+        with patch.dict(os.environ, inherited):
+            self.assertFalse(transitions.checks_only(project, base))
+            self.assertEqual(transitions.changed_files({"worktree": str(project), "base_sha": base}),
+                             ["item"])
+            self.assertEqual(transitions.diff_lines(project, base, added_only=True), 2)
+            self.assertEqual(transitions.reviewed_lines(project, base)[0].total(), 2)
+        # And a project changing only a marked path stays checks-only even when the sibling
+        # changes an unmarked file.
+        g.git(project, "reset", "-q", "--hard", base)
+        (project / "docs.md").write_text("doc\n")
+        g.git(project, "add", "docs.md")
+        g.git(project, "commit", "-qm", "docs", env=g.STAMP)
+        (sibling / "item").write_text("code\n")
+        g.git(sibling, "add", "item")
+        g.git(sibling, "commit", "-qm", "code", env=g.STAMP)
+        with patch.dict(os.environ, inherited):
+            self.assertTrue(transitions.checks_only(project, base))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
