@@ -687,6 +687,35 @@ class SuiteHelper(unittest.TestCase):
             self.assertEqual(tar.extractfile("heads").read().decode().split()[0], first)
         helper.finish(away)
 
+        # A transient spawn error or stop during the post-prepare recheck releases the prepared key.
+        for exc, raises in ((BlockingIOError(11, "try again"), False),
+                            (gitcall.Stopped("timed out"), True)):
+            with self.subTest(exc=type(exc).__name__):
+                reset("main", first)
+                seen, remote, rev = [], helper._remote, helper._revision
+
+                def observe(alias, verb, *args, **kwargs):
+                    reply = remote(alias, verb, *args, **kwargs)
+                    if verb == "prepare":
+                        seen.append(args[0])
+                    return reply
+
+                def fail_after_prepare(*args, _exc=exc):
+                    if seen:
+                        raise _exc
+                    return rev(*args)
+
+                with patch.object(helper, "_remote", side_effect=observe), \
+                        patch.object(helper, "_revision", side_effect=fail_after_prepare):
+                    if raises:
+                        with self.assertRaises(type(exc)):
+                            helper.start(1, 512, self.repo, lambda _: None, "true")
+                    else:
+                        away, why = helper.start(1, 512, self.repo, lambda _: None, "true")
+                        self.assertIsNone(away)
+                        self.assertTrue(why)
+                self.assertEqual(verbs(), ["probe", "known", "prepare", "finish"])
+
         # Movement during prepare (whether LACKS or exit 0, including turns) declines and finishes.
         for label, code, move, turn_case in (
                 ("lacks then advance", helper.LACKS, lambda: git("checkout", "-q", "--detach", second), False),

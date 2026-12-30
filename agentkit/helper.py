@@ -438,18 +438,27 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             if began < until:
                 rooms[alias] = None, failure(BROKEN)
                 continue
-            if _revision(cwd, commit, env)[0] != revision:
-                return None, "checkout changed during suite helper setup"
-            sent, known, prepared_any = LOST, [] if warm else _known(alias, repo), False
+            sent, known, prepared_any = LOST, None, False
+
+            def cleanup():
+                nonlocal prepared_any
+                if prepared_any:
+                    prepared_any = False
+                    finish(away)
 
             def stale():
                 try:
-                    return _revision(cwd, commit, env)[0] != revision
-                except gitcall.Stopped:
-                    if prepared_any:
-                        finish(away)
+                    return ("" if _revision(cwd, commit, env)[0] == revision
+                            else "checkout changed during suite helper setup")
+                except OSError:
+                    return "cannot verify checkout during suite helper setup"
+                except BaseException:
+                    cleanup()
                     raise
 
+            if why := stale():
+                return None, why
+            known = [] if warm else _known(alias, repo)
             if turn:
                 holds = [piece_cpus]
             else:
@@ -465,10 +474,12 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                         heads = _parcel(cwd, away.default, known, {**recipe, **handed}, parcel,
                                         turn, commit=commit, warm=warm)
                         # Confirm the parcel and live checkout still match the outset recipe and names.
-                        if len(heads) != 1 + bool(away.default) or heads[0] != target or stale():
-                            if prepared_any:
-                                finish(away)
+                        if len(heads) != 1 + bool(away.default) or heads[0] != target:
+                            cleanup()
                             return None, "checkout changed during suite helper setup"
+                        if why := stale():
+                            cleanup()
+                            return None, why
                         parcel.seek(0)
                         prepared_any = True
                         # a new recipe's build fetches packages, a first suite sends the whole history
@@ -477,10 +488,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                     # The copy went since `known` answered: the whole history, once.
                     known = [] if known and sent == LACKS else None
             except (OSError, subprocess.SubprocessError):
-                if stale():
-                    if prepared_any:
-                        finish(away)
-                    return None, "checkout changed during suite helper setup"
+                if why := stale():
+                    cleanup()
+                    return None, why
                 sent = LOST
             elapsed = time.monotonic() - began
             if sent == BROKEN:
@@ -489,9 +499,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             elif sent == 0:
                 broke.pop((alias, image), None)
                 # A commit or branch switch while prepare ran makes the prepared tree stale.
-                if stale():
-                    finish(away)
-                    return None, "checkout changed during suite helper setup"
+                if why := stale():
+                    cleanup()
+                    return None, why
         if sent == 0 and not kept and alias in trees and alias in _takers(work):
             (retire or finish)(trees.pop(alias))
         if sent == 0 and alias in _takers(work):
