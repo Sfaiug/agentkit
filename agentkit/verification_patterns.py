@@ -28,6 +28,8 @@ _QUOTED = re.compile(
 _NAME_PATTERN = re.compile(r"[^/]*\.[A-Za-z0-9]{2,}")
 _MODULE_NAME = re.compile(rb"[A-Za-z0-9_][A-Za-z0-9._-]*")
 _QUOTED_NAME = re.compile(rb"""(['"`])([A-Za-z0-9_][A-Za-z0-9._-]*+)(?=\1)""")
+_ARGUMENT = re.compile(rb"""(?<![\\\w-])(['"`])([.-]*+\w[\w.-]*+)\1(?![\w-])""")
+_COMMA = re.compile(rb"\s*+,\s*+")
 _MODULE_LINE = re.compile(
     rb"""^[ \t]*+(?:(?:import|export)[ \t]++([^\r\n]{1,4})|import[*{'"])""", re.MULTILINE)
 
@@ -482,6 +484,76 @@ def module_references(checkout, before, after, edited, timed, readers):
             if len(matched) > 1:
                 return []
     return matched
+
+
+def verified_reader(checkout, tree, seen, winner):
+    """A local replacement can invent a winner or hide a tie. Verify all unchanged peers."""
+    empty = _empty_tree(tree)
+    with local_objects.reader(checkout, empty.name) as (git, _):
+        files = _lookup(git, empty.hexdigest(), tree, seen)
+    return winner in files and files.items() <= seen.items()
+
+
+def _arguments(blob, wanted=None):
+    """Count simple quoted tokens and comma-adjacent pairs left to right."""
+    words, pairs, previous, end = Counter(), set(), None, 0
+    for match in _ARGUMENT.finditer(blob):
+        if wanted is None or match[2] in wanted:
+            word = match[2]
+            words[word] += 1
+            if previous and _COMMA.fullmatch(blob, end, match.start()):
+                pairs.add((previous, word))
+            previous, end = word, match.end()
+    return words, pairs
+
+
+def argument_matcher(checkout, before, after, edited, timed):
+    """Score readers only for one transition witnessed by one test and one source."""
+    if (not _valid_paths(edited, MAX_CHANGED, _relative)
+            or timed.isdisjoint(edited) or timed.issuperset(edited)):
+        return
+    edits, _ = _reference_blobs(checkout, before, after, list(map(_GitPath, edited)), []) or ({}, {})
+    lost, gained, original = defaultdict(set), defaultdict(set), {}
+    remaining = MAX_COMBINATIONS
+    # Index the two directions separately. A rewrite needn't pair every loss with every gain.
+    for path in edits.keys() - timed:
+        (old, _), (new, _) = map(_arguments, edits[path])
+        if (remaining := remaining - len(old) - len(new)) < 0:
+            return
+        original[path] = old.keys()
+        for word in old - new:
+            lost[word].add(path)
+        for word in new - old:
+            gained[word].add(path)
+
+    question = None
+    for path in edits.keys() & timed:
+        (old, first), (new, last) = map(_arguments, edits[path])
+        kept = first & last
+        anchors = {word for pair in kept for word in pair}
+        transitions = {(a, b) if a in old else (b, a) for a, b in last if (a in old) != (b in old)}
+        for prior, replacement in transitions:
+            if prior not in anchors or prior not in lost or replacement not in gained:
+                continue
+            sources, targets = lost[prior], gained[replacement]
+            if (remaining := remaining - min(len(sources), len(targets))) < 0:
+                return
+            for source in sources & targets:
+                if question:
+                    return
+                question = (replacement, {pair for pair in kept if prior in pair},
+                            old.keys() & new.keys() & original[source])
+    if not question or len(question[2]) < 3:
+        return
+    replacement, pairs, common = question
+    wanted = common | {replacement} | {word for pair in pairs for word in pair}
+
+    def score(blob):
+        words, adjacent = _arguments(blob, wanted)
+        points = len(common & words.keys())
+        return points if points >= 3 and replacement not in words and not pairs.isdisjoint(adjacent) else 0
+
+    return score
 
 
 def _elsewhere(mentions, changed, matched):

@@ -6,6 +6,7 @@ Words (`[A-Za-z_][A-Za-z0-9_]{2,}`) count once per file. Rare words weigh more, 
 """
 
 from collections import Counter
+from functools import partial
 import math
 import re
 
@@ -101,13 +102,15 @@ def _file_words(wt, base, files, *, changed=None, subsequent=False, env=None, ob
         at = end + 2 + size
         if at > len(out) or out[end + 1 + size:at] != b"\n":
             return None
-        if head[1] == b"blob" and b"\0" not in body:
+        if head[1] == b"blob":
+            words = None
             try:
-                body.decode("utf-8")
+                if b"\0" not in body:
+                    body.decode("utf-8")
+                    words = set(WORD.findall(body))
+                    found[path] = _match(words, changed)
             except UnicodeDecodeError:
-                continue
-            words = set(WORD.findall(body))
-            found[path] = _match(words, changed)
+                pass
             if observe:
                 observe(path, words, body)
             del words
@@ -123,22 +126,30 @@ def rarity(n, counts):
 
 
 def scores(wt, base, times, files, renamed, *, env=None, scan=None):
-    """scan receives the compared paths and returns an observer for the base blobs."""
+    """scan can observe the batched read of base blobs for the compared paths.
+    Without changed words there's no ranking, so it can defer the read entirely."""
     entries = {name: p for name in times if (p := _git_path(name))}
     keep = sorted(files - set(entries.values()) - renamed)
-    if not entries or not (changed := _changed_words(wt, base, keep, env)):
+    if not entries or (changed := _changed_words(wt, base, keep, env)) is None or not (changed or scan):
         return {}
-    observe = scan(keep) if scan else None
+    read = partial(_read, wt, base, entries, changed, env)
+    matches = scan(keep if changed else None, read) if scan else read()
+    if not matches:
+        return {}
+    score = _scores(matches)
+    return {name: score[p] for name, p in entries.items() if p in score}
+
+
+def _read(wt, base, entries, changed, env, observe=None):
     paths = list(dict.fromkeys(entries.values()))
     matches = {}
     for i in range(0, len(paths), _BATCH):
         batch = _file_words(wt, base, paths[i:i + _BATCH], changed=changed, subsequent=i > 0,
                             env=env, observe=observe)
         if batch is None:
-            return {}
+            return None
         matches.update(batch)
-    score = _scores(matches)
-    return {name: score[p] for name, p in entries.items() if p in score}
+    return matches
 
 
 def nearest(wt, base, head, existing, added, most=2):
