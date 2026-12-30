@@ -282,6 +282,24 @@ class CrewAndSquares(Sandbox):
                     self.assertRaises(record.StopRequested):
                 show(child=44)
 
+    def test_consecutive_replacements_between_reads_still_show_a_complete_snapshot(self):
+        directory = self.ended("checks")
+        with activity.progress(directory, "test") as show:
+            show(child=22, padding="a" * 10000)
+            path, = directory.glob("*/*.progress.json")
+            with path.open("rb", buffering=4096) as file:
+                read, children = file.read, iter((33, 44))
+
+                def overlap(size):
+                    header = read(size)
+                    if file.tell() == 4 and (child := next(children, None)):
+                        show(child=child, padding=str(child) * 6000)
+                    return header
+
+                file.read = overlap
+                with patch.object(config, "open_regular", return_value=file):
+                    self.assertEqual(activity.current(directory)[0].identity["child"], 44)
+
     def test_failed_attempt_updates_leave_no_old_or_partial_report(self):
         directory = self.ended("checks")
         cycle = []

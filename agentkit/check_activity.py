@@ -1,13 +1,16 @@
-"""Show one local landing command on every parked run sharing its answer.
+"""Show live landing commands on every parked run sharing their answer.
 
 The check thread prepares the mappings outside history and the gate clock. Only the
-unsplit box takes its callback. The child's birth ticks suffice within a live mapping
+display needs each child's birth ticks. They suffice within a live mapping
 (it cannot survive a reboot), and exit invalidates even a report we couldn't replace.
 """
 
-from contextlib import ExitStack, contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
-from functools import partial
+import os
+from queue import SimpleQueue
+import time
 
 from . import activity, gitcall, history, host, record
 
@@ -33,13 +36,52 @@ def _attempt(state):
             **{key: review.get(key) for key in revision}}
 
 
-@_optional()
-def _publish(reports, pid):
-    child = host.proc_stat(pid)
-    if child and not child.exited:
-        for show in reports:
-            with _optional():
-                show(child=pid, birth=child.start)
+class _Children:
+    """A slow report must never hold up a pipe, a watchdog or another launch."""
+
+    def __init__(self):
+        self.updates = SimpleQueue()
+
+    @_optional()
+    def __call__(self, pid, piece=None, place=None):
+        # Popen still owns this PID. Any reuse must be born after this point.
+        # Leave /proc to the reader so the writer takes no launch descriptors.
+        tick = int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
+        with suppress(ChildProcessError):
+            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                return
+        self.updates.put((piece, (pid, tick, place, activity.time.time())))
+
+    @_optional()
+    def finished(self, piece):
+        self.updates.put((piece, None))
+
+    def write(self, reports):
+        live = {}
+        while update := self.updates.get():
+            piece, launch = update
+            live.pop(None, None)    # an unsplit command ends before any other starts
+            if launch is None:
+                live.pop(piece, None)
+            else:
+                live[piece] = launch
+            # Catch up with concurrent launches before encoding one snapshot.
+            if not live or not self.updates.empty():
+                continue
+            children = tuple(live.values())
+            for show in reports:
+                with _optional():
+                    show(children=children)
+
+    @contextmanager
+    def reporting(self, reports):
+        with ThreadPoolExecutor(1) as pool:
+            try:
+                writer = pool.submit(self.write, reports)
+                yield self
+            finally:
+                self.updates.put(None)
+            writer.result()    # a stop must reach the checker, even at shutdown
 
 
 @_optional()
@@ -61,7 +103,8 @@ def prepare(members):
                     progress = activity.progress(directory, "landing", clear_on_error=False,
                                                  attempt=_attempt(state))
                     reports.append(report.enter_context(progress))
-            token = on_child.set(partial(_publish, reports) if reports else None)
+            children = opened.enter_context(_Children().reporting(reports)) if reports else None
+            token = on_child.set(children)
         yield
     finally:
         if token is not None:
@@ -70,18 +113,34 @@ def prepare(members):
             _close(opened)
 
 
+def _reports(directory):
+    # All the children we saw can exit during validation after a sibling started.
+    previous = []
+    while (current := activity.current(directory)) != previous:
+        yield from current
+        previous = current
+
+
 @_optional()
 def running(directory, state):
     """The current command's reason and start, if this attempt is still parked."""
     if ("land" in state["waiting_on"] or state.get("merged")
             or (state.get("review") or {}).get("verdict") != "PASS"):
         return
-    for work in activity.current(directory):
+    for work in _reports(directory):
         info = work.identity
         if work.kind != "landing" or info.get("attempt") != _attempt(state):
             continue
-        pid = info.get("child")
-        if type(pid) is int and pid > 0 and not record.process_active(state):
+        if record.process_active(state):
+            return
+        # A lander already running at upgrade still reports a single local child.
+        local = info.get("child"), info.get("birth"), None, work.started_at
+        for pid, birth, place, started in info.get("children", (local,)):
+            if (type(pid) is not int or pid <= 0 or type(birth) is not int
+                    or place is not None and not isinstance(place, str)
+                    or not record.finite_number(started) or started < 0):
+                continue
             child = host.proc_stat(pid)
-            if child and not child.exited and child.start == info.get("birth"):
-                return f"running tests on {history.machine_name()}", work.started_at
+            earliest = 0 if "children" in info else birth
+            if child and not child.exited and earliest <= child.start <= birth:
+                return f"running tests on {history.machine_name(place)}", started

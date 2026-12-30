@@ -3991,6 +3991,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     else:
         prepare, remote_commit = {}, {}
     env = suite_env(git_env)
+    publish = check_activity.on_child.get()    # the piece pool does not inherit the check
+    split = shard is None and names_shard(command)
+    if publish and not split:
+        kwargs["on_child"] = publish
     if shard is not None:
         label, share = go_label(shard, only, chosen), shard if only is None else "1/1"
         if log is not None:
@@ -4061,7 +4065,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         if pieces is not None:
             pieces[shard] = None if killed else code
         return code, text, killed
-    if not names_shard(command):
+    if not split:
         if log is not None:
             log("check runs here: command is not sent to the suite helper (does not name AK_SHARD)")
         path, _, planned = suite_cost(command, cwd, run_dir) if measure else (None,) * 3
@@ -4072,8 +4076,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 measured.sample()
             return aborting() if aborting else False
         failed = []
-        if publish := check_activity.on_child.get():
-            kwargs["on_child"] = publish
         result = worker.boxed(["bash", "-c", command], limit, cwd=str(cwd), activity=activity,
                               output=output, env=env, times=times, abort=abort,
                               cpu=measured.cpu if measured else None,
@@ -4304,6 +4306,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                                  "ran": ran, "flaky": reported, "used": ended,
                                                  **prepare}
                         code, killed = None, False
+                        if publish:
+                            here["on_child"] = lambda pid: publish(pid, piece, there and there.alias)
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)
@@ -4316,6 +4320,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if not speculative or only is None:
                                 raise
                         finally:
+                            if publish:
+                                publish.finished(piece)
                             if reported and flaky is not None and not speculative:
                                 flaky.extend(reported)
                             # Only FULL guarantees no box could replace a previous receipt.

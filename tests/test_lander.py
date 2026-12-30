@@ -7,6 +7,7 @@ No model, delivery, live state or process cleanup is allowed.
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -23,7 +24,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
-from agentkit import (activity, config, deliver, gate, gc, host, land, menu, record, roundloop,
+from test_capacity_reserve_before_slots import descriptors
+from agentkit import (activity, config, deliver, gate, gc, helper, host, land, menu, record, roundloop,
                       run, suite_times, turns, watch, worker)
 
 SUITE = "test -f base.txt && test ! -f broken.txt"
@@ -131,6 +133,15 @@ class LanderFixture:
 
     def wait(self, directory):
         return record.read_state(directory)["waiting_on"]
+
+    def moving(self, read, count=1):
+        # The command starts without waiting for the display writer.
+        deadline = time.monotonic() + 10
+        expected = [(2, "moving")] * count
+        while (tasks := read()) != expected and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(tasks, expected)
+        return tasks
 
     def assert_cleaned(self):
         self.assertEqual(list(config.WT.glob("land-*")), [])
@@ -712,9 +723,7 @@ class Lander(LanderFixture, unittest.TestCase):
             job = pool.submit(land.check_line, self.turn)
             try:
                 self.assertTrue(spawned.wait(15))
-                active = tasks()
-                self.assertEqual(active, [(2, "moving")] * 2)
-                for task in active:
+                for task in self.moving(tasks, 2):
                     self.assertEqual(task.reason, f"running tests on {gate.history.machine_name()}")
                     self.assertEqual(task.age, "2m")
                 for d, state in saved:
@@ -765,14 +774,63 @@ class Lander(LanderFixture, unittest.TestCase):
 
     def test_a_failed_display_update_never_writes_a_clear(self):
         directory = self.member()
+        returned, failed, encoded = (threading.Event() for _ in range(3))
+
+        def fail(*_args):
+            if returned.wait(10):
+                failed.set()
+            raise OSError
+
+        def too_large(*_args, **_kw):
+            encoded.set()
+            raise MemoryError
+
         with land.check_activity.prepare([(directory, record.read_state(directory))]):
             publish = land.check_activity.on_child.get()
-            with patch.object(activity, "_copy", side_effect=OSError) as writes:
-                publish(os.getpid())
-                with patch.object(activity, "_encode", side_effect=MemoryError):
+            with patch.object(activity, "_copy", side_effect=fail) as writes, descriptors(0):
+                publish(os.getpid(), "1/1")
+                returned.set()
+                self.assertTrue(failed.wait(10))
+                with patch.object(activity, "_encode", too_large):
                     publish(os.getpid())
+                    self.assertTrue(encoded.wait(10))
             writes.assert_called_once()
             self.assertTrue(any(writes.call_args.args[2]))
+
+    def test_a_pinned_lander_still_shows_its_local_command_after_an_update(self):
+        directory = self.member()
+        state = record.read_state(directory)
+        folder = directory / ".activity"
+        folder.mkdir()
+        with (folder / "old.progress.json").open("wb") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            info = dict(attempt=land.check_activity._attempt(state), child=os.getpid(),
+                        birth=host.proc_stat(os.getpid()).start)
+            data = json.dumps(["landing", 100, info]).encode().ljust(4064)
+            file.write(hashlib.sha256(data).digest() + data)
+            file.flush()
+            active = menu.task_projection(state, now=200, run_dir=directory)
+            self.assertEqual((active, active.since), ((2, "moving"), 100))
+
+    def test_the_last_live_shard_shows_before_the_others_finish_cleanup(self):
+        directory = self.member()
+        saved = [(directory, record.read_state(directory))]
+        live = {200: host.ProcStat("S", 1, 200, 1)}
+        with (patch.object(host, "proc_stat", live.get), patch.object(activity, "time") as display,
+              land.check_activity.prepare(saved)):
+            publish = land.check_activity.on_child.get()
+            for pid in range(1, 201):
+                display.time.return_value = pid
+                publish(pid, str(pid), f"helper-{pid}")
+            # No piece has returned its box yet. The evidence exceeds one page.
+            active, = self.moving(lambda: menu.own_tasks(saved, now=250))
+            self.assertEqual((active.reason, active.since), ("running tests on helper-200", 200))
+            work, = activity.current(directory)
+            earlier = work._replace(identity=work.identity | {"children": work.identity["children"][:-1]})
+            with patch.object(activity, "current", side_effect=[[earlier], [work]]):
+                self.assertEqual(menu.own_tasks(saved)[0].reason, active.reason)
+            live[200] = live[200]._replace(start=work.identity["children"][-1][1] + 1)
+            self.assertEqual(menu.own_tasks(saved), [(2, "waiting")])    # PID reused
 
     def test_display_failures_leave_the_verdict_and_stops_alone(self):
         members = [self.member("first"), self.member("later", 2, more="yes")]
@@ -783,6 +841,17 @@ class Lander(LanderFixture, unittest.TestCase):
         with patch.object(activity, "progress", side_effect=record.StopRequested):
             with self.assertRaises(record.StopRequested):
                 land.check_line(self.turn)
+        stopped = threading.Event()
+
+        def stop(**_kw):
+            stopped.set()
+            raise record.StopRequested
+
+        with patch.object(activity, "progress") as progress, self.assertRaises(record.StopRequested):
+            progress.return_value.__enter__.return_value = stop
+            with land.check_activity.prepare([(d, record.read_state(d)) for d in members]):
+                land.check_activity.on_child.get()(os.getpid(), "1/1")
+                self.assertTrue(stopped.wait(10))
         first, second = MagicMock(), MagicMock()
         first.__exit__.side_effect = MemoryError
         second.__exit__.side_effect = record.StopRequested
@@ -800,22 +869,52 @@ class Lander(LanderFixture, unittest.TestCase):
             self.assertIn("land", self.wait(directory))
 
     def test_a_sharded_suite_holds_derived_turns_without_claiming_its_member(self):
-        pieces = self.root / "pieces"
-        suite = f'printf "%s\\n" "$AK_SHARD" >> "{pieces}" && {SUITE}'
+        pieces, go = self.root / "pieces", self.root / "go"
+        os.mkfifo(go)
+        fd = os.open(go, os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        suite = (f'printf "%s\\n" "$AK_SHARD" >> "{pieces}" && {SUITE} && '
+                 f'{{ test "$AK_SHARD" != 1/4 || read -t 25 < "{go}"; }}')
         directory = self.member(once=suite)     # leading its list, it takes its turns first
         original = record.read_state(directory)
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
         (config.HOME / config.CONFIG_NAME).write_text("max_gates = 9\n")
+        launch = worker.limited
+        last_sibling = iter((False, False, True))
+
+        def tasks():
+            return menu.own_tasks([(directory, record.read_state(directory))], now=1120)
+
+        def overlap(*args, **kw):
+            shard = kw["env"]["AK_SHARD"]
+            if shard != "1/4":
+                self.moving(tasks)    # hold the first command across all three siblings
+                display.time.return_value = 1100
+            result = launch(*args, **kw)
+            if shard == "1/4":
+                self.assertEqual(tasks(), [(2, "waiting")])
+            elif next(last_sibling):
+                try:
+                    active, = self.moving(tasks)
+                    self.assertEqual(active.reason, f"running tests on {gate.history.machine_name()}")
+                    self.assertEqual(active.since, 1000)
+                finally:
+                    os.write(fd, b"go\n")
+            return result
 
         def check(cmds, cwd, log_path, *args, **kw):
             self.assertEqual(len(gate._heavy_held()), 2)
+            self.assertEqual(tasks(), [(2, "waiting")])
             return self.check(cmds, cwd, log_path, *args, **kw)
 
         with (patch.dict(os.environ, {"AK_MAX_RUNS": "", "AK_HOST_READINGS": json.dumps(
                 {"cpus": 4, "load": 0, "free_mb": 820})}),
+              patch.object(activity, "time") as display,
+              patch.object(worker, "limited", overlap),
               patch.object(gate, "run_done_when", side_effect=check),
               patch.object(gate, "mark_gate_wait", side_effect=AssertionError("member write")),
               patch.object(gate.history, "close_step", side_effect=AssertionError("member step"))):
+            display.time.return_value = 1000
             land.check_line(self.turn)
         self.assertEqual(sorted(pieces.read_text().splitlines()), ["1/4", "2/4", "3/4", "4/4"])
         current = record.read_state(directory)
@@ -826,6 +925,42 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertEqual(len(gate._heavy_held()), 0)
         self.wake.assert_called_once()
         self.assert_cleaned()
+
+    def test_a_helper_piece_replayed_here_shows_each_machine_to_the_same_members(self):
+        suite = ': "$AK_SHARD"'
+        members = [self.member("first", once=suite), self.member("later", 2, once=suite, more="yes")]
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        away = helper.Away("acme-helper", "key", "acme", "img", 1, 2, 820, 1, "", "", "")
+        launch, places = worker.limited, []
+
+        def tasks():
+            return menu.own_tasks([(d, record.read_state(d)) for d in members], now=1120)
+
+        def run(argv, limit, *, env, on_child, **_kw):
+            remote = argv == ["remote"]
+            place = gate.history.machine_name(away.alias if remote else None)
+            display.time.return_value = started = 1000 + len(places)
+
+            def observe():
+                active = self.moving(tasks, 2)
+                self.assertEqual([(t.reason, t.since) for t in active],
+                                 [(f"running tests on {place}", started)] * 2)
+                places.append(place)
+
+            # The pipe holds the child until communicate closes it after on_spawn.
+            self.assertEqual(tasks(), [(2, "waiting")] * 2)
+            launch(["cat"], limit, stdin=subprocess.PIPE, on_child=on_child, on_spawn=observe)
+            self.assertEqual(tasks(), [(2, "waiting")] * 2)
+            return int(remote and env["AK_SHARD"] == "1/2"), "", False
+
+        with (patch.object(activity, "time") as display,
+              patch.object(worker, "limited", run),
+              patch.object(helper, "start", return_value=(away, "")),
+              patch.object(helper, "finish"), patch.object(helper, "piece", return_value=["remote"]),
+              patch.object(helper, "failed", return_value=[])):
+            land.check_line(self.turn)
+        self.assertEqual(places, [away.alias, away.alias, gate.history.machine_name()])
+        self.assertTrue(all("land" in self.wait(d) for d in members))
 
     def test_a_checked_member_claimed_before_the_verdict_ends_the_pass(self):
         first = self.member("first", joined=1)
