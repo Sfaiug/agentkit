@@ -1451,11 +1451,50 @@ class GcSweep(Sandbox):
                         gc.gc(lambda _: None)
                         self.assertTrue(self.branch_exists(self.repo, branch))
 
+    def test_checkout_lock_errors_leave_work_and_receipt_for_retry(self):
+        self_proc = [Path("/proc/self").resolve()]
+        self.stack.enter_context(patch.object(retention, "process_dirs", return_value=self_proc))
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        old = time.time() - 35 * DAY
+        raw_open, flock = os.open, fcntl.flock
+        for error, collect in ((errno.ENOENT, gc.gc), (errno.EMFILE, gc.sweep), (errno.ENOLCK, gc.sweep)):
+            name = errno.errorcode[error].lower()
+            with self.subTest(name):
+                directory, wt, branch = self.receipt(name, self.repo, started_at=old, finished_at=old)
+                shutil.rmtree(self.repo / ".git/worktrees" / name)
+                (wt / "work").write_text("keep")
+                failed = []
+
+                def open_tree(path, flags, *args, **kw):
+                    if path == wt and flags & os.O_DIRECTORY and not failed:
+                        failed.append(path)
+                        raise OSError(error, os.strerror(error), str(path))
+                    return raw_open(path, flags, *args, **kw)
+
+                def lock_tree(fd, flags):
+                    if not failed and isinstance(fd, int) and os.path.samefile(fd, wt):
+                        failed.append(wt)
+                        raise OSError(error, os.strerror(error))
+                    return flock(fd, flags)
+
+                with (patch.object(fcntl, "flock", lock_tree) if error == errno.ENOLCK
+                      else patch.object(os, "open", open_tree)):
+                    collect(lambda _: None)
+                self.assertEqual(failed, [wt])
+                self.assertEqual((wt / "work").read_text(), "keep")
+                self.assertTrue((directory / "run.json").is_file())
+                self.assertTrue(self.branch_exists(self.repo, branch))
+                self.assertNotIn(str(wt), gc.leftovers())
+                collect(lambda _: None)
+                self.assertFalse(wt.exists())
+                self.assertFalse(self.branch_exists(self.repo, branch))
+                self.assertEqual(directory.exists(), collect is gc.sweep)
+
     def test_successful_merged_removal_keeps_closed_siblings_staged_work(self):
         if os.geteuid() == 0:
             self.skipTest("root reads a chmod 000 directory")
         self_proc = [Path("/proc") / str(os.getpid())]
-        for collect in (gc.sweep, gc.gc):
+        for collect in (gc.sweep, gc.gc, worktrees.stop_checkout):
             with self.subTest(collect=collect.__name__):
                 name = f"alpha-{collect.__name__}"
                 alpha = self.seat(self.repo, name)
@@ -1466,10 +1505,15 @@ class GcSweep(Sandbox):
                 (alpha / "tracked").write_text(original)
                 self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
                 alpha.chmod(0)
-                _, beta, branch = self.receipt(f"beta-{collect.__name__}", self.repo)
+                directory, beta, branch = self.receipt(f"beta-{collect.__name__}", self.repo)
                 with (patch.object(retention, "process_dirs", return_value=self_proc),
                       patch.object(run, "git", wraps=run.git) as git_call):
-                    collect(lambda _: None)
+                    if collect is worktrees.stop_checkout:
+                        shutil.rmtree(beta)
+                        self.assertIn(str(beta), self.listed(self.repo))
+                        self.assertTrue(collect(run_record.read_state(directory), lambda _: None))
+                    else:
+                        collect(lambda _: None)
                 self.assertFalse(any(call.args[1:3] == ("worktree", "prune")
                                      for call in git_call.call_args_list))
                 self.assertFalse(beta.exists())
