@@ -1704,9 +1704,9 @@ class SelectionEvidence(Selection):
               patch.object(history, "round_audit", return_value=({}, rows)) as audit):
             chosen, data = self._receipt(head)
             self.assertEqual(audit.call_count, 1)
-        self.assertEqual(chosen, ["whole_edit.py", "part.py::c0", "limit.py", "lint.test"])
+        self.assertEqual(chosen, ["whole_edit.py", "part.py::c0", "limit.py", "lint.test", "style.test"])
         self.assertEqual(data["solo_matches"], ["lint.test"])
-        self.assertEqual(data["tests"][-1], dict(name="lint.test", reason="solo_failure", estimated_seconds=30))
+        self.assertEqual(data["tests"][-2], dict(name="lint.test", reason="solo_failure", estimated_seconds=30))
 
         def check(past, want):
             with patch.object(history, "round_audit", return_value=({}, past)):
@@ -1749,11 +1749,12 @@ class SelectionEvidence(Selection):
             data = strict_json(path)
             path.unlink()
             self.assertEqual([item["name"] for item in data["tests"]], chosen)
+            matches = data.get("solo_matches", []) + data.get("second_matches", [])
             self.assertEqual([name for name in chosen if name in ("lint.test", "style.test", "dir/sub.test")],
-                             data.get("solo_matches", []))
-            return data.get("solo_matches", [])
+                             matches)
+            return matches
 
-        self.assertEqual(observed(), ["lint.test"])
+        self.assertEqual(observed(), ["lint.test", "style.test"])
         (self.wt / "c#").mkdir()
         (self.wt / "c#/alias.test").symlink_to("../lint.test")
         # Red, excused, alias and malformed waiting_on never fall back to style.test.
@@ -1763,7 +1764,7 @@ class SelectionEvidence(Selection):
             self.assertEqual(observed(waiting_on={"fix": {"excused": [case]}}), [], case)
         # A relative path inside a selected case suffix does not suppress another file.
         self.times.update({"part.py::examples/../lint.test": 1, "limit.py": 299})
-        self.assertEqual(observed(), ["lint.test"])
+        self.assertEqual(observed(), ["lint.test", "style.test"])
         del self.times["part.py::examples/../lint.test"]
         self.times["limit.py"] = 300
         for bad_wait in ({"fix": "bad"}, {"fix": {"excused": "lint.test"}}, {"fix": {"excused": [1]}}):
@@ -1785,7 +1786,7 @@ class SelectionEvidence(Selection):
         # Symlink parent directory, missing file, and deleted-then-regenerated file are blocked.
         sub_rows = self._solo_history((("dir/sub.test", 4), ("style.test", 2)))
         self.times["dir/sub.test"] = 5
-        self.assertEqual(observed(past=sub_rows), ["dir/sub.test"])
+        self.assertEqual(observed(past=sub_rows), ["dir/sub.test", "style.test"])
         (self.wt / "dir").rename(self.wt / "real_dir")
         (self.wt / "dir").symlink_to("real_dir")
         self.assertEqual(observed(past=sub_rows), [])
@@ -1830,11 +1831,11 @@ class SelectionEvidence(Selection):
             path = self.round_dir / f"selection-{head}.json"
             self.assertEqual(observed(), [])
 
-    def test_solo_failure_needs_a_sharded_review_and_proof_it_ran(self):
+    def test_failure_matches_need_a_sharded_review_and_proof_each_ran(self):
         from agentkit import gate, host, roundloop
 
         head = self._solo_setup()
-        self.keep_times({"limit.py": 300, "lint.test": 30})
+        self.keep_times({"limit.py": 300, "lint.test": 30, "style.test": 2})
         lp = self.loop(head=head)
         path = self.round_dir / f"selection-{head}.json"
         with (patch.object(history, "round_audit", return_value=({}, self._solo_history())),
@@ -1847,13 +1848,13 @@ class SelectionEvidence(Selection):
             with patch.object(os, "link", side_effect=PermissionError):
                 named = round_tests.chosen(lp)
             self.assertFalse(path.exists())
-            self.assertEqual(named, (SHARDED, ["limit.py", "lint.test"]))
+            self.assertEqual(named, (SHARDED, ["limit.py", "lint.test", "style.test"]))
 
         lp.run_dir, lp.artifacts, lp.log = lp.round_dir.parent, set(), None
         lp.done_when_limit, lp.turn_limit = 60, 30
         with (patch.object(host, "cpu_count", return_value=2),
               patch.object(gate, "_piece_fits", return_value=True)):
-            for report, passes in (("sed '/lint.test/d'", False), ("cat", True)):
+            for report, passes in (("sed '/lint.test/d'", False), ("sed '/style.test/d'", False), ("cat", True)):
                 (self.wt / "suite.sh").write_text(f'{report} "$AK_ONLY" > "$AK_RAN"\n')
                 ok, log = roundloop.chosen_tests(lp, named, head)
                 self.assertIs(ok, passes, log)
@@ -1873,11 +1874,12 @@ class SelectionEvidence(Selection):
         with (patch.object(round_tests, "_solo_matches", wraps=round_tests._solo_matches) as solo,
               patch.object(verification_coedit, "edits", wraps=verification_coedit.edits) as edits):
             chosen, saved = self._receipt(head)
-            self.assertEqual((list(chosen), chosen.fill), ([*ordinary, "lint.test"], {"alert.t"}))
+            self.assertEqual((list(chosen), chosen.fill), ([*ordinary, "lint.test", "style.test"], {"alert.t"}))
             self.assertIn("lint.test", saved["coedit_matches"])
             self.assertEqual(saved, dict(without, solo_matches=["lint.test"], second_matches=["style.test"],
                                          tests=without["tests"] + [
-                                             dict(name="lint.test", reason="solo_failure", estimated_seconds=30)]))
+                                             dict(name="lint.test", reason="solo_failure", estimated_seconds=30),
+                                             dict(name="style.test", reason="second_failure", estimated_seconds=2)]))
             rows[:] = self._solo_history((("style.test", 2),))
             self.assertEqual(self._receipt(head), ([*ordinary, "style.test"], saved))
             got, updated = self._receipt(head, waiting_on={"fixed": True})
@@ -1899,13 +1901,15 @@ class SelectionEvidence(Selection):
         self.times.update({f"part.py::case{i}": 1 for i in range(20)})
         path = self.round_dir / f"selection-{head}.json"
 
-        for winner in ("pane.test", "recent.py"):
+        for matches in (["pane.test"], ["recent.py"], ["recent.py", "pane.test"]):
             path.unlink(missing_ok=True)
-            rows = self._solo_history(((winner, 2),))
-            with self.subTest(winner=winner), patch.object(history, "round_audit", return_value=({}, rows)):
+            rows = self._solo_history(zip(matches, (4, 2)))
+            with self.subTest(matches=matches), patch.object(history, "round_audit", return_value=({}, rows)):
                 chosen, saved = self._receipt(head)
-                self.assertEqual(saved["tests"][-1]["reason"], "solo_failure")
-                self.assertEqual(saved["solo_matches"], [winner])
+                self.assertEqual(chosen[-len(matches):], matches)
+                self.assertEqual(saved["tests"][-len(matches)]["reason"], "solo_failure")
+                self.assertEqual(saved["solo_matches"], matches[:1])
+                self.assertEqual(saved.get("second_matches", []), matches[1:])
                 for panel in ("coedit_matches", "module_matches"):
                     self.assertEqual(saved[panel], ["pane.test"])
                 limit = len(json.dumps(dict(saved, tests=saved["tests"][:-1]))) + 1
@@ -1914,9 +1918,10 @@ class SelectionEvidence(Selection):
                     self.assertEqual(self._receipt(head), (chosen, saved))
                     self.assertLessEqual(path.stat().st_size, limit)
                 self._check_compact_receipts(head, chosen, saved)
-                for panel in ("solo_matches", "module_matches"):
-                    del saved[panel]
-                    self._check_compact_receipts(head, chosen, saved)
+                for panel in ("second_matches", "solo_matches", "module_matches"):
+                    if panel in saved:
+                        del saved[panel]
+                        self._check_compact_receipts(head, chosen, saved)
 
     def test_solo_matches_respects_retry_and_drops_before_existing_evidence(self):
         from agentkit import verification_selection
@@ -1956,8 +1961,8 @@ class SelectionEvidence(Selection):
                 self.assertRaises(type(stop), self._receipt, head)
             self.assertFalse(path.exists())
 
-    def test_second_matches_measures_runner_up_within_combined_share_and_protections(self):
-        from agentkit import gate, host, roundloop
+    def test_second_failure_adds_runner_up_within_combined_share_and_protections(self):
+        from agentkit import verification_selection
 
         head = self._solo_setup()
         self.keep_times({"whole_edit.py": 0.2, "lint.test": 20, "style.test": 25,
@@ -1967,20 +1972,19 @@ class SelectionEvidence(Selection):
         path = self.round_dir / f"selection-{head}.json"
         with (patch.object(history, "round_audit", return_value=({}, rows)),
               patch.object(land, "red_tests", return_value=())):
+            with (patch.object(verification_selection, "RECEIPT", 0),
+                  patch.object(round_tests, "_path_matches") as report):
+                unrecorded = round_tests.chosen(lp)
+                self.assertFalse(path.exists())
+                report.assert_not_called()
             named = round_tests.chosen(lp)
         saved = strict_json(path)
-        self.assertEqual(named, (SHARDED, ["whole_edit.py", "limit.py", "lint.test"]))
+        self.assertEqual(named, (SHARDED, ["whole_edit.py", "limit.py", "lint.test", "style.test"]))
+        self.assertEqual(unrecorded, named)
         self.assertEqual((saved["solo_matches"], saved["second_matches"]), (["lint.test"], ["style.test"]))
-        self.assertEqual(saved["tests"][-1], dict(name="lint.test", reason="solo_failure", estimated_seconds=20))
-        # The shadow runner-up never runs in the sharded check.
-        lp.run_dir, lp.artifacts, lp.log = lp.round_dir.parent, set(), None
-        lp.done_when_limit, lp.turn_limit = 60, 30
-        (self.wt / "suite.sh").write_text(
-            'grep -qx style.test "$AK_ONLY" && exit 1; cat "$AK_ONLY" > "$AK_RAN"\n')
-        with (patch.object(host, "cpu_count", return_value=2),
-              patch.object(gate, "_piece_fits", return_value=True)):
-            ok, log = roundloop.chosen_tests(lp, named, head)
-            self.assertTrue(ok, log)
+        self.assertEqual(saved["tests"][-2:], [
+            dict(name="lint.test", reason="solo_failure", estimated_seconds=20),
+            dict(name="style.test", reason="second_failure", estimated_seconds=25)])
         path.unlink()
 
         self.times = {"whole_edit.py": 0.2, "lint.test": 20, "style.test": 25,
@@ -1996,7 +2000,7 @@ class SelectionEvidence(Selection):
                 _, chosen = round_tests.chosen(lp)
             data = strict_json(path)
             path.unlink()
-            self.assertEqual(chosen, ["whole_edit.py", "limit.py", *leader])
+            self.assertEqual(chosen, ["whole_edit.py", "limit.py", *leader, *data.get("second_matches", [])])
             self.assertEqual(data.get("solo_matches", []), list(leader))
             return data.get("second_matches", [])
 
@@ -2098,8 +2102,7 @@ class SelectionEvidence(Selection):
         self.assertEqual(strict_json(path)["solo_matches"], ["lint.test"])
         self.assertNotIn("second_matches", strict_json(path))
         path.unlink()
-        # When solo_failure IS added: runner-up is deferred until publish, skipped on retry,
-        # refreshed on repair alert, isolated on failure, and dropped before existing panels.
+        # A retry repeats the choice. Only a new receipt needs the reporting work.
         self.times["pane.test"] = 400
         calls = []
         orig = round_tests._solo_matches
@@ -2112,14 +2115,20 @@ class SelectionEvidence(Selection):
             return leader, lambda: (calls.append(1), second())[1]
 
         with (patch.object(history, "round_audit", return_value=({}, rows)),
-              patch.object(round_tests, "_solo_matches", side_effect=spy)):
+              patch.object(round_tests, "_solo_matches", side_effect=spy),
+              patch.object(round_tests, "_path_matches", wraps=round_tests._path_matches) as report):
             chosen, saved = self._receipt(head)
-            self.assertEqual((chosen[-1], saved["solo_matches"], saved["second_matches"]),
-                             ("lint.test", ["lint.test"], ["style.test"]))
+            self.assertEqual((chosen[-2:], saved["solo_matches"], saved["second_matches"]),
+                             (["lint.test", "style.test"], ["lint.test"], ["style.test"]))
+            self.assertEqual((len(calls), report.call_count), (1, 1))
             self.assertEqual(self._receipt(head), (chosen, saved))
-            self.assertEqual(len(calls), 1)
-            _, updated = self._receipt(head, waiting_on={"fixed": True})
-            self.assertEqual((updated["second_matches"], len(calls)), (["style.test"], 2))
+            self.assertEqual((len(calls), report.call_count), (2, 1))
+            self.times["style.test"] = 25.1
+            self.assertEqual(self._receipt(head), (chosen[:-1], saved))
+            self.times["style.test"] = 25
+            got, updated = self._receipt(head, waiting_on={"fixed": True})
+            self.assertEqual((got, updated["second_matches"]), (chosen, ["style.test"]))
+            self.assertEqual((len(calls), report.call_count), (4, 2))
         without_second = {k: v for k, v in saved.items() if k != "second_matches"}
         pretty_no_second = len(json.dumps(without_second, sort_keys=True).encode()) + 1
         # When compacting keeps all prior evidence plus second_matches, retain it; only drop it when tight.
@@ -2139,7 +2148,8 @@ class SelectionEvidence(Selection):
             with (patch.object(history, "round_audit", return_value=({}, rows)),
                   patch.object(round_tests, "_solo_matches", side_effect=broken)):
                 if isinstance(exc, RuntimeError):
-                    self.assertEqual(self._receipt(head), (chosen, without_second))
+                    winner_only = dict(without_second, tests=saved["tests"][:-1])
+                    self.assertEqual(self._receipt(head), (chosen[:-1], winner_only))
                 else:
                     self.assertRaises(type(exc), self._receipt, head)
                     self.assertFalse(path.exists())
