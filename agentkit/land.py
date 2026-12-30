@@ -769,7 +769,7 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
     try:
         commits = run.git(scratch, "rev-list", "--first-parent", "--max-count=64",
                           f"--since=@{int(time.time() - KEEP)} +0000", tip,
-                          env=_reset_env(scratch)).splitlines()[::-1]
+                          env=gitcall.reset_env(scratch)).splitlines()[::-1]
         low, high, broken = -1, len(commits) - 1, tests
         while high - low > 1:
             mid = (low + high) // 2 if low >= 0 else 0
@@ -1648,16 +1648,11 @@ def _upstream(state):
     return upstream if upstream.startswith("origin/") else f"origin/{upstream}"
 
 
-def _reset_env(scratch):
-    # Pin both the commit read and the reset. Even scratch's own core.worktree can point elsewhere.
-    return {**gitcall._worktree_env(scratch), "GIT_WORK_TREE": str(Path(scratch).absolute())}
-
-
 def _put_back(scratch, commit):
     """Put `scratch` at `commit`, clean, for the next check on it: detached, as a branch a check
     checked out there is shared with the repository and keeps its commit."""
     from . import run
-    env = _reset_env(scratch)
+    env = gitcall.reset_env(scratch)
     run.git(scratch, "checkout", "--force", "--detach", commit, env=env)
     # With one -f, Git skips repositories cloned by a check and still succeeds.
     run.git(scratch, "clean", "-ffdx", env=env)
@@ -1778,7 +1773,7 @@ def _check_tests(directory, state, scratch, tree, command, piece, tests, log, ov
     tests = [test for test in tests if test not in over]
     if not tests:
         return {"land": tree}
-    identity = gitcall.commit_identity(scratch, env=_reset_env(scratch))
+    identity = gitcall.commit_identity(scratch, env=gitcall.reset_env(scratch))
     log_path = directory / f"lander-{tree}-tests.log"
     absent, exits = [], []
     with landing_history.check(directory, state, identity, "narrow", batch) as attempt:
@@ -1813,7 +1808,7 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
     It takes no turn and keeps no flaky sighting: a red only a probe shows is no evidence
     (`_check_tests` decides)."""
     from . import gate, history, run
-    asked, head = time.time(), run.git(scratch, "rev-parse", "HEAD", env=_reset_env(scratch))
+    asked, head = time.time(), run.git(scratch, "rev-parse", "HEAD", env=gitcall.reset_env(scratch))
     times = suite_times.handed(scratch)
     log_path = directory / f"lander-{tree}-probe.log"
     silence = 60 * state.get("silence_minutes", record.SILENCE_MINUTES)

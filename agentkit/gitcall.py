@@ -422,6 +422,11 @@ def _worktree_env(repo):
     return {**dict.fromkeys(WORKTREE_ENV), "GIT_DIR": str(Path(repo).absolute() / ".git")}
 
 
+def reset_env(wt):
+    # Pin both the commit read and the reset. Even the checkout's own core.worktree can point elsewhere.
+    return {**_worktree_env(wt), "GIT_WORK_TREE": str(Path(wt).absolute())}
+
+
 def project_env(repo):
     """What git's environment changes to work on the checkout at `repo` and nothing else, None
     for a variable it drops (`tool_run`).  GIT_DIR names the checkout's own `.git`, so git looks
@@ -1269,9 +1274,8 @@ def _selects(checkout, own, wt, env):
     the git directory `own` as git reads it?  Read from `wt`, as every write is: a variable
     naming a path reads the same.  The work tree is pinned to `checkout`: a core.worktree a
     move left stale would have git refuse the read, though it never changes what `.git` names."""
-    pinned = {**_worktree_env(checkout), "GIT_WORK_TREE": str(Path(checkout).absolute())}
     try:
-        return os.path.samefile(git_dir(wt, {**env, **pinned}), own)
+        return os.path.samefile(git_dir(wt, {**env, **reset_env(checkout)}), own)
     except Stopped:
         raise       # a read that never answered is no evidence either way
     except (OSError, config.Error):     # no git directory there
