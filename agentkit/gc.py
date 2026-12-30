@@ -1053,36 +1053,53 @@ def _ledger_safe(ledger):
     return False
 
 
+def _git_present(tree):
+    """True if `tree/.git` exists, False if confirmed absent, None if lookup stays inconclusive."""
+    state = _present_state(tree / ".git")
+    if state is None:
+        try:
+            with retention.reading(tree, directory=True) as fd:
+                return ".git" in os.listdir(fd)
+        except OSError:
+            return None
+    return state
+
+
 def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False, known=None):
     """Whether a tree gc just tried to remove is still there, or None on refusal.
 
     One that holds what this user cannot remove -- root's, from a container build inside
     a checkout -- gives up what is ours, is written down in gc-leftovers.json and is
     reported once; every planner passes it by from then on, since no daily retry changes
-    it.  One still there for any other reason, or one `clearable` refuses, is left as it is.
+    it.  A known checkout that survives partial removal without `.git` is recorded the
+    same way even while writable, so a later manual pass cannot erase files left or saved
+    there.  One still there for any other reason, or one `clearable` refuses, is left as it is.
     """
     if _present_state(tree) is False:
         return False
-    if not clearable(tree) or not unremovable(tree):
+    if not clearable(tree):
         return True
+    stuck = unremovable(tree)
     refused = False
     if cleared:
         # Our own deletions can dirty the checkout or take .git. Report what
         # remains without trying to distinguish it from a new save or deleting again.
+        # Keep confirmed .git absence across the scan; recheck any other result after.
+        def git_gone():
+            return had_git and _git_present(tree) is False
+
+        lost_git = git_gone()
         if retention.busy(tree, retention.process_paths()):
             worktrees.refuse(tree, run_dir)
-            git_state = _present_state(tree / ".git") if had_git else True
-            if git_state is None:
-                try:
-                    with retention.reading(tree, directory=True) as fd:
-                        git_state = ".git" in os.listdir(fd)
-                except OSError:
-                    git_state = None
-            if git_state is not False:
+            if not (lost_git or git_gone()):
                 return None
             # Partial removal took .git, so a later manual pass would see a plain directory
             # and erase a draft written here. Preserve it in leftovers while still refusing it.
             refused = True
+        elif not stuck and not (lost_git or git_gone()):
+            return True
+    elif not stuck:
+        return True
     elif not clear_tree(tree, report, run_dir=run_dir):
         return None
     if _present_state(tree) is False:

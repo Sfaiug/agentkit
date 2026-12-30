@@ -1613,6 +1613,184 @@ class GcSweep(Sandbox):
                 self.assertFalse(any(f"gc: left {resave}:" in line for line in later_logs))
                 self.assertEqual(sum(f"gc: left {locked}:" in line for line in later_logs), 1)
 
+        # A writer opening during unremovable()'s permission check on a temporarily read-only
+        # checkout with .git intact is refused for the pass, not permanently recorded.
+        temporary = self.aged(self.seat(self.repo, "temporary-ro"), 2 * DAY)
+        temporary.chmod(0o555)
+        self.addCleanup(lambda: temporary.exists() and temporary.chmod(0o755))
+        access, handles = os.access, []
+        with worktrees.removal_pass() as refused:
+            with ExitStack() as open_files:
+                def check_access(path, mode, *args, **kw):
+                    if path == temporary and mode == (os.R_OK | os.W_OK | os.X_OK) and not handles:
+                        handles.append(open_files.enter_context((temporary / "tracked").open("a")))
+                    return access(path, mode, *args, **kw)
+
+                with patch.object(os, "access", check_access):
+                    gc.gc(lambda _: None)
+                self.assertEqual(len(handles), 1)
+                self.assertTrue((temporary / ".git").exists())
+                self.assertIn(temporary, refused)
+                self.assertNotIn(str(temporary), gc.leftovers())
+        temporary.chmod(0o755)
+        with patch.object(time, "time", return_value=time.time() + 3 * DAY):
+            gc.gc(lambda _: None)
+        self.assertFalse(temporary.exists())
+
+        # Access changing in either direction across the activity scan still preserves
+        # drafts saved after partial removal took .git.
+        rmdir = os.rmdir
+        for mode in ("restore", "restrict-open", "restrict-closed"):
+            with self.subTest(access=mode):
+                wt = self.seat(self.repo, f"temp-{mode}")
+                if mode != "restore":
+                    (wt / "build").mkdir()
+                    (wt / "build" / "out").touch()
+                self.aged(wt, 2 * DAY)
+                self.addCleanup(lambda p=wt: p.exists() and p.chmod(0o755))
+                draft, saved, flipped = wt / "tracked", [], []
+                with worktrees.removal_pass() as refused:
+                    with ExitStack() as open_files:
+                        def on_rmdir(path, *args, **kw):
+                            if Path(path) == wt / "build" and (wt / "build").exists() and not saved:
+                                (wt / "build" / "out").write_text("late")
+                            if path == wt and not saved:
+                                self.assertFalse((wt / ".git").exists())
+                                stream = open_files.enter_context(draft.open("w"))
+                                stream.write("saved draft")
+                                stream.flush()
+                                saved.append(stream)
+                                if mode == "restore":
+                                    wt.chmod(0)
+                                elif mode == "restrict-closed":
+                                    stream.close()
+                            return rmdir(path, *args, **kw)
+
+                        def flip_during_scan():
+                            if saved and not flipped:
+                                wt.chmod(0o755 if mode == "restore" else 0)
+                                flipped.append(wt)
+                            return [Path("/proc") / str(os.getpid())]
+
+                        with (patch.object(os, "rmdir", on_rmdir),
+                              patch.object(retention, "process_dirs", flip_during_scan)):
+                            gc.gc(lambda _: None)
+                        wt.chmod(0o755)
+                        self.assertTrue(flipped)
+                        self.assertEqual(wt in refused, mode != "restrict-closed")
+                        self.assertIn(str(wt), gc.leftovers())
+                with patch.object(time, "time", return_value=time.time() + 3 * DAY):
+                    gc.gc(lambda _: None)
+                self.assertEqual(draft.read_text(), "saved draft")
+
+        # If .git disappears during the activity scan, rechecking still records the draft.
+        for opened in (True, False):
+            with self.subTest(vanish_git_open=opened):
+                wt = self.seat(self.repo, f"vanish-git-{opened}")
+                if opened:
+                    self.locked_tree(wt)
+                    wt.chmod(0o555)
+                self.aged(wt, 2 * DAY)
+                self.addCleanup(lambda p=wt: p.exists() and p.chmod(0o755))
+                draft, started, saved = wt / "tracked", [], []
+                with worktrees.removal_pass() as refused:
+                    with ExitStack() as open_files:
+                        def on_remove(path, **kw):
+                            if path == wt and not started:
+                                started.append(wt)
+                                if not opened:
+                                    return
+                            return remove(path, **kw)
+
+                        def take_git_during_scan():
+                            if started and not saved:
+                                self.assertTrue((wt / ".git").exists())
+                                wt.chmod(0o755)
+                                (wt / ".git").unlink()
+                                stream = open_files.enter_context(draft.open("w"))
+                                stream.write("saved after scan")
+                                stream.flush()
+                                saved.append(stream)
+                                if not opened:
+                                    stream.close()
+                            return [Path("/proc") / str(os.getpid())]
+
+                        with (patch.object(retention, "remove", on_remove),
+                              patch.object(retention, "process_dirs", take_git_during_scan)):
+                            gc.gc(lambda _: None)
+                        self.assertTrue(saved)
+                        self.assertEqual(wt in refused, opened)
+                        self.assertIn(str(wt), gc.leftovers())
+                with patch.object(time, "time", return_value=time.time() + 3 * DAY):
+                    gc.gc(lambda _: None)
+                self.assertEqual(draft.read_text(), "saved after scan")
+
+    def test_writable_orphan_losing_git_during_partial_removal_keeps_drafts(self):
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        (self.repo / ".git" / "info" / "exclude").write_text("build/\n")
+        rmdir, remove = os.rmdir, retention.remove
+        for automatic in (False, True):
+            tag = "auto" if automatic else "manual"
+            with self.subTest(automatic=automatic):
+                (config.STATE / "gc.json").unlink(missing_ok=True)
+                open_wt = self.seat(self.repo, f"{tag}-open")
+                closed_wt = self.seat(self.repo, f"{tag}-closed")
+                intact_wt = self.seat(self.repo, f"{tag}-intact")
+                for wt in (open_wt, closed_wt):
+                    (wt / "build").mkdir()
+                    (wt / "build" / "out").touch()
+                for wt in (open_wt, closed_wt, intact_wt):
+                    self.aged(wt, 2 * DAY)
+
+                saved, opened, logs = set(), {}, []
+                with worktrees.removal_pass() as refused:
+                    with ExitStack() as open_files:
+                        def concurrent_rmdir(path, *args, **kw):
+                            target = Path(path)
+                            if target in (open_wt / "build", closed_wt / "build") and target.is_dir():
+                                if target.parent not in saved:
+                                    (target / "out").write_text("late output")
+                            elif target == open_wt and target not in saved:
+                                self.assertFalse((target / ".git").exists())
+                                stream = open_files.enter_context((target / "tracked").open("w"))
+                                stream.write("saved draft")
+                                stream.flush()
+                                opened[target] = stream
+                                saved.add(target)
+                            elif target == closed_wt and target not in saved:
+                                self.assertFalse((target / ".git").exists())
+                                (target / "tracked").write_text("closed draft")
+                                saved.add(target)
+                            return rmdir(path, *args, **kw)
+
+                        def partial_remove(path, **kw):
+                            if path == intact_wt and intact_wt not in opened:
+                                opened[intact_wt] = open_files.enter_context(
+                                    (intact_wt / "tracked").open())
+                                return
+                            return remove(path, **kw)
+
+                        with (patch.object(os, "rmdir", concurrent_rmdir),
+                              patch.object(retention, "remove", partial_remove),
+                              patch.object(gc, "gc_due", return_value=True)):
+                            self.assertEqual(gc.gc(logs.append, automatic=automatic), [])
+                        self.assertEqual(saved, {open_wt, closed_wt})
+                        self.assertTrue({open_wt, intact_wt} <= refused)
+                        self.assertNotIn(closed_wt, refused)
+                        self.assertTrue({str(open_wt), str(closed_wt)} <= set(gc.leftovers()))
+                        self.assertNotIn(str(intact_wt), gc.leftovers())
+                        for wt in (open_wt, closed_wt):
+                            self.assertEqual(sum(f"gc: left {wt}:" in line for line in logs), 1)
+                        self.assertFalse(any(f"gc: left {intact_wt}:" in line for line in logs))
+                with patch.object(time, "time", return_value=time.time() + 3 * DAY):
+                    later = gc.gc(lambda _: None)
+                self.assertEqual((open_wt / "tracked").read_text(), "saved draft")
+                self.assertEqual((closed_wt / "tracked").read_text(), "closed draft")
+                self.assertFalse(intact_wt.exists())
+                self.assertEqual(later, [str(intact_wt)])
+
     def test_leftover_update_preserves_prior_entries_and_inconclusive_git_checks(self):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
