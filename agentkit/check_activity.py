@@ -6,7 +6,7 @@ display needs each child's birth ticks. They suffice within a live mapping
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import partial
 import os
@@ -73,12 +73,18 @@ def _worker(state):
                 started_at=started, slot_started_at=slot)
 
 
+def _tick():
+    return int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
+
+
 class _Children:
     """A slow report must never hold up a pipe, a watchdog or another launch."""
 
-    def __init__(self):
+    def __init__(self, admission=False):
         self.updates = SimpleQueue()
         self.executed = set()
+        self.admission = admission
+        self.spawned = {}
 
     @_optional()
     def bind(self, piece=None, place=None, *, retry=False, share=None):
@@ -88,22 +94,32 @@ class _Children:
     def wait(self, piece):
         @_optional()
         def queued():
+            # The watchdog can reap the client before we drain its admission notice.
+            # Even another child of ours could have its PID by then.
+            self.spawned[piece] = _tick()
             self.updates.put((piece, Waiting(activity.time.time())))
         return queued
 
     @_optional()
     def __call__(self, pid, piece=None, place=None, retry=False):
-        # Popen still owns this PID. Any reuse must be born after this point.
         # Leave /proc to the reader so the writer takes no launch descriptors.
-        tick = int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
-        with suppress(ChildProcessError):
-            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
-                return
+        tick = self.spawned.pop(piece, None)
+        if tick is None:
+            tick = _tick()
+        try:
+            exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            exited = self.admission
+        if exited:
+            if self.admission:
+                self.finished(piece)
+            return
         child = pid, tick, place, activity.time.time()
         self.updates.put((piece, (child, retry)))
 
     @_optional()
     def finished(self, piece, executed=None):
+        self.spawned.pop(piece, None)
         self.updates.put((piece, None))
         if executed is not None:
             self.executed.add(executed)
@@ -187,7 +203,7 @@ def prepare_worker(run_dir, snapshot):
                 and _same(_worker(worker_state(run_dir)), attempt)):
             return attempt
 
-    return prepare([(run_dir, snapshot)], kind="worker", identify=own, clear_on_error=True)
+    return prepare([(run_dir, snapshot)], kind="worker", identify=own, admission=True)
 
 
 def prepare_behind(runs, left, *, isolating=False):
@@ -205,7 +221,7 @@ def prepare_behind(runs, left, *, isolating=False):
 
 
 @contextmanager
-def prepare(members, *, isolating=False, kind="landing", identify=_attempt, clear_on_error=False):
+def prepare(members, *, isolating=False, kind="landing", identify=_attempt, admission=False):
     opened = token = children = None
     try:
         with _optional():
@@ -216,10 +232,10 @@ def prepare(members, *, isolating=False, kind="landing", identify=_attempt, clea
                         continue
                     report = ExitStack()
                     opened.callback(_close, report)
-                    progress = activity.progress(directory, kind, clear_on_error=clear_on_error,
+                    progress = activity.progress(directory, kind, clear_on_error=admission,
                                                  attempt=attempt, isolating=isolating)
                     reports.append(report.enter_context(progress))
-            children = opened.enter_context(_Children().reporting(reports)) if reports else None
+            children = opened.enter_context(_Children(admission).reporting(reports)) if reports else None
         with _optional():
             token = on_child.set(children)
         yield children

@@ -4,6 +4,7 @@ faked, in a temporary directory."""
 
 import errno
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import activity, check_activity, gate, helper, host
+from agentkit import activity, check_activity, gate, helper, host, piece_activity
 from agentkit import record as run_record
 
 AWAY = helper.Away("acme-mac", "key", "repo", "image", 1, 2, 1024, 1, "main", "", "")
@@ -106,6 +107,34 @@ class RoundOnHelper(unittest.TestCase):
                   patch.object(host, "frozen_cgroup", return_value="/held")):
                 report.bind("1/1")(local.pid)
                 self.evidence(state, lambda seen: seen is check_activity.SUSPENDED)
+
+    def test_buffered_admission_after_exit_ends_the_wait_without_reporting_a_child(self):
+        state = self.worker()
+        cmd = piece_activity.Command(["bash", "-c", r"printf '\0admit\n'; echo result >&2"], None, "")
+        for reaped in (False, True):
+            with (self.subTest(reaped=reaped), check_activity.prepare_worker(self.run_dir, state) as report,
+                  subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client):
+                report.wait("1/1")()
+                self.evidence(state, lambda seen: isinstance(seen, check_activity.Waiting))
+                if reaped:
+                    client.wait()
+                else:
+                    os.waitid(os.P_PID, client.pid, os.WEXITED | os.WNOWAIT)
+                log = cmd.log(client, b"\0admit\n", report.bind("1/1", "acme-mac"))
+                self.assertEqual(next(log), b"result\n")
+                self.evidence(state, lambda seen: seen is None)
+                self.assertEqual(activity.current(self.run_dir), [])
+
+    def test_another_child_born_during_the_wait_cannot_inherit_admission(self):
+        state = self.worker()
+        with (check_activity.prepare_worker(self.run_dir, state) as report,
+              subprocess.Popen(["cat"], stdin=subprocess.PIPE) as replacement):
+            born = host.proc_stat(replacement.pid).start
+            with patch.object(check_activity, "_tick", return_value=born - 1):
+                report.wait("1/1")()
+            self.evidence(state, lambda seen: isinstance(seen, check_activity.Waiting))
+            report.bind("1/1", "acme-mac")(replacement.pid)
+            self.evidence(state, lambda seen: seen is None)
 
     def test_display_failures_leave_the_command_and_stops_alone(self):
         state = self.worker()
