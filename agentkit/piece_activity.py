@@ -3,10 +3,9 @@
 Hidden here: the opt-in `run` argv that asks tools/helper/mac.sh to write a one-use notice
 token once on stdout right before starting the container and merge all test output onto stderr,
 the prefix separating that opt-in from an ordinary `run`'s unused image argument, the wire
-format of that notice, the opt-in log reader (`Command.log`) and `launch` helper that streams
-both output pipes and strips the frame, and the argument-length budget covering both forms
-(`arg_bytes`). Both
-forms reuse the single remote script snapshot already built for the piece so a later script
+format of that notice, the opt-in log reader (`Command.log`) and `launch` helper that strips
+the frame, and the argument-length budget covering both forms (`arg_bytes`). Both forms
+reuse the single remote script snapshot already built for the piece so a later script
 update cannot grow an already budgeted command past MAX_ARG_STRLEN.
 
 Wire contract on the dedicated opt-in stdout channel:
@@ -22,6 +21,7 @@ Wire contract on the dedicated opt-in stdout channel:
 
 from contextlib import contextmanager
 import errno
+import io
 import os
 import secrets
 import select
@@ -120,8 +120,10 @@ class Command(list):
         """Yield logged bytes from an observed process's pipes and announce admission once."""
         # Only stdout carries the notice; stderr carries wrapper diagnostics and merged test output.
         notice = notice if isinstance(notice, bytes) and notice else None
-        stdout_fd, stderr_fd = proc.stdout.fileno(), proc.stderr.fileno()
-        live = [stdout_fd] if stderr_fd == stdout_fd else [stdout_fd, stderr_fd]
+        stdout_fd = proc.stdout.fileno()
+        live = [stdout_fd]
+        if proc.stderr is not None and (fd := proc.stderr.fileno()) != stdout_fd:
+            live.append(fd)
         poller = None
         if len(live) > 1:
             poller = _retry(select.poll)
@@ -198,9 +200,39 @@ def _attempt_class(popen):
     return popen
 
 
+def _two_pipes(spawn, argv, kwargs):
+    attempt = None
+    with _optional():
+        select.poll()
+        attempt = _attempt_class(subprocess.Popen)
+    if attempt is None:
+        return None
+    _FORKED.value = True
+    try:
+        return spawn(argv, popen=attempt, **{**kwargs, "stderr": subprocess.PIPE})
+    except (MemoryError, OSError) as exc:
+        # Only fall back when Popen proved no child was forked before failing on the extra pipe.
+        if _FORKED.value or (isinstance(exc, OSError)
+                             and exc.errno not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM)):
+            raise
+
+
 def _consume(cmd, proc, notice, on_child):
     with proc.stderr:
         yield from cmd.log(proc, notice, on_child)
+
+
+class chosen_output:
+    """Opt in a fresh, dedicated append log kept open by the caller for one chosen ssh."""
+
+    def __new__(cls, out):
+        # Bypassing write() would lose the second copy of a tee, even one exposing fileno().
+        if type(out) is not io.FileIO or out.mode != "ab":
+            return out
+        self = super().__new__(cls)
+        self.stderr = out
+        self.write, self.flush = out.write, out.flush
+        return self
 
 
 def launch(spawn, cmd, on_child, output, *, on_wait=None, **kwargs):
@@ -209,24 +241,22 @@ def launch(spawn, cmd, on_child, output, *, on_wait=None, **kwargs):
         kwargs["stdout"] = subprocess.PIPE
     if (isinstance(cmd, Command) and on_child is not None and output is not None
             and kwargs.get("stderr") == subprocess.STDOUT):
-        observed = attempt = None
+        framed = False
         with _optional():
             argv, notice = cmd.observed()
-            if argv and isinstance(notice, bytes) and notice:
-                select.poll()
-                attempt = _attempt_class(subprocess.Popen)
-                observed = argv, notice
-        if observed:
-            _FORKED.value = True
-            try:
-                proc = spawn(observed[0], popen=attempt, **{**kwargs, "stderr": subprocess.PIPE})
-            except (MemoryError, OSError) as exc:
-                # Only fall back when Popen proved no child was forked before failing on the extra pipe.
-                if _FORKED.value or (isinstance(exc, OSError)
-                                     and exc.errno not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM)):
-                    raise
-            else:
-                return None, on_wait, _consume(cmd, proc, observed[1], on_child)
+            framed = bool(argv and isinstance(notice, bytes) and notice)
+        if framed:
+            if isinstance(output, chosen_output):
+                # ssh holds stdout until the remote command returns. Only that pipe
+                # needs draining here; diagnostics and test bytes append directly.
+                if on_wait is not None:
+                    on_wait = _optional()(on_wait)
+                kwargs["stderr"] = output.stderr
+                proc = spawn(argv, **kwargs)
+                return None, on_wait, cmd.log(proc, notice, on_child)
+            proc = _two_pipes(spawn, argv, kwargs)
+            if proc is not None:
+                return None, on_wait, _consume(cmd, proc, notice, on_child)
         on_child = None    # Without a notice we cannot claim the piece started.
     proc = spawn(cmd, **kwargs)
     return on_child, None, None if output is None else iter(lambda: proc.stdout.read1(_CHUNK), b"")

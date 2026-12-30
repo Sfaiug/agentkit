@@ -32,7 +32,7 @@ from fixtures.clock import Clock
 from fixtures.sandbox import account_home
 from test_capacity_reserve_before_slots import descriptors
 from agentkit import (config, delivery_latency, gate, gitcall, helper, land, machine_turn,
-                      machines, record, verification_delta, verification_worker, worker)
+                      machines, piece_activity, record, verification_delta, verification_worker, worker)
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
 NEW = f"ak-helper:new-{os.getuid()}-{os.getgid()}"    # the Mac's name for ak's ak-helper:new
@@ -2102,32 +2102,40 @@ class HelperMac(unittest.TestCase):
                     self.assertLess(time.monotonic(), deadline, "vms.lock still held")
                     time.sleep(0.02)
 
-        for memory, code in ((999999, helper.FULL), (512, 7)):
-            events, log = [], io.BytesIO()
+        for memory, code, chosen in ((999999, helper.FULL, False), (512, 7, False),
+                                     (999999, helper.FULL, True), (512, 7, True)):
+            events, path = [], self.fake / f"chosen-{memory}.log"
             (self.fake / "seen").unlink(missing_ok=True)
+            def waiting():
+                events.append("waiting")
+                if chosen:
+                    raise OSError("display unavailable")
             def admitted(pid):
                 events.append((pid, os.getpgid(pid))); (self.fake / "seen").touch()
                 raise OSError("display unavailable")
-            with (self.root / "vms.lock").open("a") as hold, ThreadPoolExecutor(1) as pool:
+            with ((self.root / "vms.lock").open("a") as hold, ThreadPoolExecutor(1) as pool,
+                  (path.open("ab", buffering=0) if chosen else io.BytesIO()) as out):
+                log = piece_activity.chosen_output(out)
+                contents = path.read_bytes if chosen else out.getvalue
                 lock(hold)
                 job = pool.submit(worker.limited, self._piece(memory), 30, output=log, stderr=subprocess.STDOUT,
-                                  on_child=admitted, on_wait=lambda: events.append("waiting"),
-                                  on_spawn=lambda: events.append("spawn"))
+                                  on_child=admitted, on_wait=waiting, on_spawn=lambda: events.append("spawn"))
                 try:
                     deadline = time.monotonic() + 15
                     while not ("spawn" in events and any((self.root / "key").glob("*.admit"))):
                         if job.done():
-                            self.fail(f"exited while locked: {job.result()!r} {log.getvalue()!r}")
+                            self.fail(f"exited while locked: {job.result()!r} {contents()!r}")
                         self.assertLess(time.monotonic(), deadline)
                         time.sleep(0.02)
                     before = list(events)
                 finally:
                     fcntl.flock(hold, fcntl.LOCK_UN)
                 result = job.result(timeout=15)
+                self.assertFalse(out.closed)
+                self.assertEqual(contents(), b"" if code == helper.FULL else b"mac\x00out\nerr\n")
             pid = int((self.fake / "pid").read_text())
             self.assertEqual((before, result), (["waiting", "spawn"], (code, "", False)))
             self.assertEqual(events, before if code == helper.FULL else [*before, (pid, pid)])
-            self.assertEqual(log.getvalue(), b"" if code == helper.FULL else b"mac\x00out\nerr\n")
 
         # Wait for mac.sh's background lock holder to exit before temp cleanup, then check ordinary paths.
         with (self.root / "vms.lock").open("a") as hold:
@@ -2142,6 +2150,50 @@ class HelperMac(unittest.TestCase):
             cb = (lambda _: order.append("child")) if "child" in want else None
             worker.limited(cmd, 15, output=log, on_child=cb, on_spawn=lambda: order.append("spawn"), **kw)
             self.assertEqual((order, log.getvalue()), (want, want_log))
+
+    def test_chosen_helpers_share_the_ordinary_descriptor_budget(self):
+        _, notice = self._piece().observed()
+        diagnostic = b"ssh:\xff\0" + notice
+        refused, admitted = self.fake / "refused", self.fake / "admitted"
+        events = []
+
+        def run(path, out, spawn):
+            # The first stdout read can only contain a banner and part of the frame.
+            # Even a complete copy on stderr cannot admit the other client.
+            start, end = (notice[:5], notice[5:]) if path == admitted else (b"", b"")
+            prog = (f"import os, time\n"
+                    f"os.write(1, {b'node-a' + start!r})\n"
+                    f"while os.stat({str(path)!r}).st_size < 6: time.sleep(.01)\n"
+                    f"os.write(2, {diagnostic!r})\n"
+                    f"os.write(1, {end!r})\n"
+                    f"os._exit({7 if path == admitted else helper.FULL})")
+            argv = [sys.executable, "-c", prog]
+            cmd = self._piece()
+            with patch.object(cmd, "observed", return_value=(argv, notice)):
+                return worker.limited(cmd, 15, activity=path, output=piece_activity.chosen_output(out),
+                                      stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+                                      on_child=lambda _: events.append(path), on_spawn=spawn)
+
+        def fill():
+            # Two stdout readers leave four slots from the second launch. Siblings
+            # take them all before either client can have its banner logged.
+            for _ in range(4):
+                files.enter_context(open(os.devnull, "rb"))
+            with self.assertRaises(OSError) as exc:
+                files.enter_context(open(os.devnull, "rb"))
+            self.assertEqual(exc.exception.errno, errno.EMFILE)
+
+        def sibling():
+            result = pool.submit(run, admitted, second, fill).result(timeout=20)
+            self.assertEqual(result, (7, "", False))
+
+        with (refused.open("ab", buffering=0) as first, admitted.open("ab", buffering=0) as second,
+              descriptors(6), ExitStack() as files, ThreadPoolExecutor(1) as pool):
+            self.assertEqual(run(refused, first, sibling), (helper.FULL, "", False))
+            self.assertFalse(first.closed or second.closed)
+        self.assertEqual(events, [admitted])
+        for path in (refused, admitted):
+            self.assertEqual(path.read_bytes(), b"node-a" + diagnostic)
 
     def test_worker_limited_ctrl_c_on_either_side_of_fork(self):
         fork = subprocess._fork_exec
