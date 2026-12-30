@@ -490,6 +490,29 @@ class HealthAfterMerge(unittest.TestCase):
         row = history.get(earlier.name)
         self.assertEqual((row["merge_sha"], row["live_at"]), (None, None))
 
+    def test_a_copied_record_cannot_supply_a_probe_or_receipt_for_another_attempt(self):
+        failed = self.declare("exit 1")
+        earlier = self.merged(failed, age=700)
+        tied = self.merged(failed, "run-aa", age=300)
+        sha = self.declare("exit 0")
+        passing = self.merged(sha, "run-b", age=300)
+        with record.record(passing) as st:
+            st["health"] = {"command": "exit 0"}
+        for directory in (earlier, tied):
+            (directory / "run.json").write_bytes((passing / "run.json").read_bytes())
+        with patch.object(history, "time", watch.time):
+            watch.follow_live(earlier)
+            self.probes.assert_not_called()
+            self.tick()
+            self.assertEqual(history.run_evidence([earlier.name, tied.name, passing.name], now=NOW)[0],
+                             {passing.name: (sha, NOW)})
+            later = self.merged(sha, "run-c", age=100)
+            self.tick(NOW + 90)
+        history.update_run(passing.name, live_at=None)
+        (passing / "run.json").write_bytes((later / "run.json").read_bytes())
+        self.tick(NOW + 91)
+        self.assertIsNone(history.get(passing.name)["live_at"])
+
     def test_a_live_change_is_recorded_on_the_run_and_the_seat_is_never_told(self):
         """Whatever the seat's last notice: a change being live is nothing of its to decide."""
         for when, extra in ((NOW - 300, {}), (NOW - 900, {}), (NOW - 300, {"seen": True})):

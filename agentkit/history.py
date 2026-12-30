@@ -722,6 +722,24 @@ def update_run(run_id, *, log=None, check=None, **fields):
     return _write(lambda connection: _update(connection, run_id, fields), log, check)
 
 
+def delivery_attempt(run_dir, state):
+    """If the ID disagrees, the directory's run must be the only matching attempt.
+    Checking after the probe would let a copied record create its own evidence."""
+    claimed = state.get("run_id")
+    if not claimed or claimed == run_dir.name:
+        return True
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            matches = db.execute(
+                "SELECT run_id FROM runs WHERE run_id IN (?, ?) AND final_state='pass' AND finished_at=? "
+                "AND repo IS ? AND (merge_sha IS NULL OR merge_sha=?)",
+                (run_dir.name, claimed, state["finished_at"], _repo_name(state.get("repo")),
+                 record.merge_sha(state))).fetchall()
+            return matches == [(run_dir.name,)]
+    except (OSError, sqlite3.Error, ValueError, OverflowError):
+        return False
+
+
 def record_delivery(run_dir, state, log, *, live=False):
     """A misplaced run.json cannot replace either run's receipt. A passing probe recorded
     under the directory itself can still fill in a missing receipt for that merge."""
@@ -734,10 +752,11 @@ def record_delivery(run_dir, state, log, *, live=False):
     elif live and record.finite_number(state["live_at"]):
         _write(lambda db: db.execute(
             "UPDATE runs SET merge_sha=:sha, live_at=:at WHERE run_id=:run AND final_state='pass' "
+            "AND finished_at=:finished "
             "AND (merge_sha IS NULL OR merge_sha=:sha) AND (live_at IS NULL OR live_at=:at) "
             "AND EXISTS (SELECT 1 FROM checks WHERE run_id=:run AND kind='health' AND tree=:sha "
             "AND exit=0 AND runs.finished_at<=started_at AND started_at<=finished_at AND finished_at<=:at)",
-            {"run": run, "sha": sha, "at": state["live_at"]}), log)
+            {"run": run, "sha": sha, "at": state["live_at"], "finished": state["finished_at"]}), log)
 
 
 def blame_merge(sha, source, *, log=None):

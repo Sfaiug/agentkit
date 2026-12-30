@@ -11362,6 +11362,8 @@ def follow_live(run_dir, records=None):
                 # A merge precedes its ending; delivery must see that stable attempt.
                 time.sleep(0.1)
                 continue
+            if not history.delivery_attempt(run_dir, st):
+                return 0
             sha = after_merge_sha(st.get("pr"), st, print)
             if sha:
                 health = after_merge_health(run_dir, st, st.get("repo"), sha, st.get("pr"),
@@ -11966,7 +11968,7 @@ def after_merge_checks(state, dry_run, log, now=None):
         if not st or not st.get("merged"):
             continue
         finished = _when(st.get("finished_at"))
-        if finished is None or not 0 <= now - finished:
+        if finished is None or not 0 <= now - finished or not history.delivery_attempt(run_dir, st):
             continue
         # Past the window, retain failed probes and passes that bound their episodes.
         # A declaration no probe ever ran is let go, the merge commit unasked.
