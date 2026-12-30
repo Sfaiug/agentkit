@@ -394,6 +394,24 @@ class NamesWhatItTold(Sandbox):
         self.assertEqual(self.option("acme", statusbar.WHY), "")
         self.assertTrue(statusbar.told_tasks(self.told(), []))
 
+    def test_a_transient_marker_error_still_advances_the_stamp(self):
+        for operation, name in (("fstat", "acme"), ("utime", "beta")):
+            original = getattr(os, operation)
+            before = self.marker.stat().st_mtime_ns
+            failed = False
+
+            def once(fd, *args, **kw):
+                nonlocal failed
+                if not failed and isinstance(fd, int) and os.path.samefile(fd, self.marker):
+                    failed = True
+                    raise OSError("temporary marker error")
+                return original(fd, *args, **kw)
+
+            with self.subTest(operation), patch.object(os, operation, once):
+                statusbar.redress({"name": name}, {"word": "working"}, mine=[])
+                self.assertTrue(failed)
+                self.assertGreater(self.marker.stat().st_mtime_ns, before)
+
     def test_a_failed_timestamp_cannot_hide_a_stop_during_the_write(self):
         with patch.object(orch, "tmux_options", side_effect=record.StopRequested), \
                 patch.object(os, "utime", side_effect=OSError) as touch:
@@ -401,7 +419,7 @@ class NamesWhatItTold(Sandbox):
                 statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
             with self.assertRaises(record.StopRequested):
                 statusbar.dress("acme")
-        self.assertEqual(touch.call_count, 2)
+        self.assertEqual(touch.call_count, 4)
 
     def test_a_right_end_refused_part_way_comes_right_on_the_next_look_whatever_it_says(self):
         self.refused = ("=acme:", statusbar.FOLD)
