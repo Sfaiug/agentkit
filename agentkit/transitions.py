@@ -2201,7 +2201,8 @@ def runs_on(*, pr=None, change=None, exclude=None):
     if wanted is None and change is None:
         return
     for _, state in run_record.matching(
-            lambda state: wanted in pr_keys(state) or (change is not None and change_of(state) == change),
+            lambda state: (change is not None and change_of(state) == change)
+                          or (wanted is not None and wanted in pr_keys(state)),
             exclude=exclude):
         yield state
 

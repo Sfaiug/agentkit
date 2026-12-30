@@ -80,6 +80,16 @@ class DeliveryReviewRecords(Sandbox):
         self.assert_matches_complete(pr=URL, change=first)
         self.assertIsNone(parsed.kept(retry, record._state))
 
+    def test_change_lookup_does_not_read_every_pull_request(self):
+        self.receipt("first", pr=URL)
+        self.receipt("inherited", 1, change="first", review_pr=OTHER)
+        self.receipt("unrelated", review_pr=URL)
+        with patch.object(transitions, "pr_keys", side_effect=AssertionError):
+            self.assertEqual(self.ids(change="first"), ["first", "inherited"])
+            self.assertTrue(transitions.change_reviewed(change="first"))
+            self.assertFalse(transitions.change_reviewed(pr="invalid", change="later"))
+        self.assertEqual(self.ids(pr=URL, change="first"), ["first", "inherited", "unrelated"])
+
     def test_cold_lookup_retains_no_unrelated_whole_receipts_and_shares_compact_with_branches(self):
         for n in range(UNRELATED):
             self.receipt(f"other-{n:03}", 1, pr=f"https://github.com/acme/widget/pull/{100 + n}", repo=self.root / f"other-{n}", notes="x" * BULK)
