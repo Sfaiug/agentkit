@@ -618,6 +618,67 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertEqual(self.probes.call_args.args[1:3], (bad, "exit 1"))
         self.assertIsNone(history.get(directory.name)["live_at"])
 
+    def test_a_fork_probing_the_same_commit_cannot_mark_the_restored_run_live(self):
+        command = "test -f up"
+        sha = self.declare(command, command)
+        directory = self.merged(sha)
+        original = dict(record.read_state(directory), health={"command": command}, deployed=command)
+        fork = self.root / "fork"
+        self.git("clone", "-q", str(self.repo), str(fork))
+        (fork / "up").touch()
+        for during in ("declaration", "health", "deployed"):
+            with self.subTest(during=during):
+                other = dict(original, run_id="run-b", repo=str(fork), pr="https://github.com/acme/fork/pull/8")
+                if during == "declaration":
+                    del other["deployed"]
+                record.save_state(directory, other)
+
+                def restore(*args, **kw):
+                    if during == "declaration":
+                        record.save_state(directory, original)
+                        return {}
+                    if kw["checked"][2] == during:
+                        record.save_state(directory, original)
+                    return self.probes(*args, **kw)
+
+                name = "merge_record" if during == "declaration" else "health_command"
+                with patch.object(watch, name, restore):
+                    self.tick()
+                self.assertEqual(record.read_state(directory), original)
+                self.assertIsNone(history.get(directory.name)["live_at"])
+                self.assertEqual(self.lines, [])
+
+    def test_lookup_and_probe_results_belong_to_the_delivery_under_the_write_lock(self):
+        bad = self.declare("exit 1")
+        directory = self.merged(bad)
+        original = record.read_state(directory)
+        good = self.declare("exit 0")
+        lock = record._write_lock
+
+        def restore(path):
+            if backup.exists():
+                self.assertEqual(path, directory)
+                directory.rename(self.root / f"misplaced-{lookup}")
+                backup.rename(directory)
+            return lock(path)
+
+        for lookup, changes in (
+                ("pr", dict(run_id="run-b", merge_sha=None)),
+                ("declaration", dict(run_id="run-b", merge_sha=good)),
+                ("health", dict(target="origin/staging", health={"command": "exit 0"}, deployed=None)),
+                ("deployed", dict(run_id="run-b", health={"command": "exit 0"}, deployed="exit 0"))):
+            with self.subTest(lookup=lookup):
+                backup = self.root / f"backup-{lookup}"
+                record.save_state(directory, original)
+                directory.rename(backup)
+                directory.mkdir()
+                record.save_state(directory, {**original, **changes})
+                with patch.object(record, "_write_lock", side_effect=restore), \
+                        patch.object(watch, "gh_json", return_value=({"mergeCommit": {"oid": good}}, "")):
+                    self.tick()
+                self.assertEqual(record.read_state(directory), original)
+                self.assertIsNone(history.get(directory.name)["live_at"])
+
     def test_numeric_id_is_neither_a_matching_text_id_nor_a_missing_legacy_id(self):
         sha = self.declare("true")
         numeric = self.merged(sha, "0")

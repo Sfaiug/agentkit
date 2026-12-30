@@ -11102,7 +11102,7 @@ def verifying(run_dir, state):
     for work in activity.current(run_dir):
         if work.kind not in _PROBE_KINDS:
             continue
-        if same_merge(work.identity, state):
+        if work.identity.get("merge_sha") == sha and handback.same_attempt(work.identity, state):
             return work
         # A record that appeared since a direct command started is another attempt, even
         # if a clock correction puts its ending before the command.
@@ -11429,28 +11429,48 @@ def after_merge_window(st, now):
     return now - anchor < AFTER_MERGE_WINDOW
 
 
-def same_merge(st, current):
-    return handback.same_attempt(st, current) and current.get("merge_sha") == st.get("merge_sha")
+def _same_delivery(st, current, lookup=None):
+    sha = run_record.merge_sha(st)
+    return (current is not None and handback.same_attempt(st, current)
+            and all(st.get(key) == current.get(key) for key in (
+                "run_id", "process_identity", "merged", "repo", "pr", "delivery_sha"))
+            and after_merge_target(st) == after_merge_target(current)
+            and run_record.merge_sha(current) in (sha, lookup or sha))
+
+
+def _record_merge(run_dir, st, apply, *, lookup=None):
+    """A restore can replace even the directory holding the recovery lock. Decide and
+    apply the result on the record the write lock covers, keeping concurrent marks."""
+    updated = None
+
+    def onto(current):
+        nonlocal updated
+        if not _same_delivery(st, current, lookup):
+            return None
+        updated = current.copy()
+        apply(updated)
+        return updated if updated != current else None
+
+    with run_record.recovery_lock(run_dir):
+        run_record._write_state(run_dir, st, onto=onto)
+    if updated is None:
+        return False
+    st.clear()
+    st.update(updated)
+    return True
 
 
 def _record_merge_lookup(run_dir, st, sha, found=None):
     # The follower may have confirmed this very commit or recorded a probe during
     # the last lookup in the window. Keep its results and fill only what it missed.
-    with run_record.record(run_dir) as current:
-        if (not handback.same_attempt(st, current)
-                or any(st.get(key) != current.get(key) for key in (
-                    "run_id", "process_identity", "merged", "repo", "pr", "delivery_sha"))
-                or after_merge_target(st) != after_merge_target(current)
-                or run_record.merge_sha(current) not in (run_record.merge_sha(st), sha)):
-            return False
+    def fill(current):
         current["merge_sha"] = sha
         if found:
             current.setdefault("deployed", found["deployed"])
             if not current.get("live_at") or current["deployed"]:
                 current.setdefault("health", found["health"])
-    st.clear()
-    st.update(current)
-    return True
+
+    return _record_merge(run_dir, st, fill, lookup=sha)
 
 
 def after_merge_deployed(run_dir, st, key, sha, now, probes):
@@ -11461,14 +11481,13 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
         probes[probe] = health_command(st["repo"], sha, st["deployed"],
                                        checked=(run_dir, None, "deployed", sha), attempt=st)
         probes[(*probe, "at")] = epoch + (time.time() - started)
-    with run_record.record(run_dir) as current:
-        if not same_merge(st, current):
-            return None
+
+    def stamp(current):
         current["deployed_passed"], current["deployed_asked"] = probes[probe][0], now
         if current["deployed_passed"] and not run_record.finite_number(current.get("deployed_at")):
             current["deployed_at"] = probes.get((*probe, "at"), now)
-        st.update({key: current[key] for key in ("deployed_passed", "deployed_asked", "deployed_at") if key in current})
-    return probes[probe][0]
+
+    return probes[probe][0] if _record_merge(run_dir, st, stamp) else None
 
 
 def _update_merge_history(run_dir, st, log, **fields):
@@ -11518,11 +11537,10 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                     probes[(*probe, "at")] = epoch + max(0, began - started, time.time() - started)
             passed, output = probes[probe]
             deployed = st.get("deployed")
-            if deployed:
-                after_merge_deployed(run_dir, st, key, sha, now, probes)
-            with run_record.record(run_dir) as current:
-                if not same_merge(st, current):
-                    return "unknown", None, None
+            if deployed and after_merge_deployed(run_dir, st, key, sha, now, probes) is None:
+                return "unknown", None, None
+
+            def observe(current):
                 if deployed:
                     current["health_failures"] = (min(REVERT_FAILURES, current.get("health_failures", 0) + 1)
                                                   if not passed and current["deployed_passed"] else 0)
@@ -11534,8 +11552,9 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                         current.pop("health", None)
                 else:
                     current["health"] = {"command": command, "output": output}
-                st.clear()
-                st.update(current)
+
+            if not _record_merge(run_dir, st, observe):
+                return "unknown", None, None
             if not st.get("live_at") or deployed and not passed:
                 return "pending", None, None
         else:
@@ -11543,11 +11562,12 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
             if not dry_run:
                 # Discover a late deployment once even unobserved, so it opens a fresh window.
                 if st.get("deployed") and (observed or not run_record.finite_number(st.get("deployed_at"))):
-                    after_merge_deployed(run_dir, st, key, sha, now, probes)
+                    if after_merge_deployed(run_dir, st, key, sha, now, probes) is None:
+                        return "unknown", None, None
                 # The follower may have recorded a probe since this run was read: the record as it
                 # stands decides, and only while it is still this attempt's and merge's.
-                current = run_record.read_state(run_dir) or {}
-                if not same_merge(st, current):
+                current = run_record.read_state(run_dir)
+                if not _same_delivery(st, current):
                     return "unknown", None, None
                 st.clear()
                 st.update(current)
@@ -11584,8 +11604,7 @@ def live_passed(run_dir, st, now, log, records=None):
     # typing and mark share its delivery lock, so either path tells it once.
     with handback.delivery_lock(run_dir):
         current = run_record.read_state(run_dir)
-        if (not current or not handback.same_attempt(st, current)
-                or current.get("live_notified")):
+        if not _same_delivery(st, current) or current.get("live_notified"):
             return "passed", None, None
         st.clear()
         st.update(current)
@@ -12084,14 +12103,15 @@ def after_merge_checks(state, dry_run, log, now=None):
             # Once the episode owns the evidence, an expired probe no longer needs polling.
             if not dry_run:
                 for directory, seen in expired_health:
+                    def close(current):
+                        # Without this failure, its earlier live_at would end the episode as a pass;
+                        # a probe recorded since it was read is a replacement nobody has heard.
+                        if not current.get("live_at") and current.get("health") == seen.get("health"):
+                            current.pop("health", None)
+
                     try:
-                        with run_record.record(directory) as current:
-                            # Without this failure, its earlier live_at would end the episode as a pass;
-                            # a probe recorded since it was read is a replacement nobody has heard.
-                            if (not current.get("live_at") and same_merge(seen, current)
-                                    and current.get("health") == seen.get("health")):
-                                current.pop("health", None)
-                    except run_record.Unreadable:
+                        _record_merge(directory, seen, close)
+                    except FileNotFoundError:
                         continue    # archived meanwhile: no probe polls it, and other repositories wait
 
         for finished, name, run_dir, st, pr_url in found:
