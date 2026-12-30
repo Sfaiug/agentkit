@@ -84,7 +84,7 @@ def current(db, state, launched, since, until, inode=None, cutoff_ns=None):
     run_id, boot, slot, role = checked
 
     # A newer marker can invalidate the only sample even when the stamp is identical.
-    marker = published(state, (inode, launched), cutoff_ns, since, until, conflict=launch_marker.CONFLICT)
+    marker, live = _marker(state, run_id, (inode, launched), cutoff_ns)
     if marker is launch_marker.CONFLICT:
         return None
 
@@ -92,18 +92,19 @@ def current(db, state, launched, since, until, inode=None, cutoff_ns=None):
     rows = db.execute(
         "SELECT observed_ns, first, baseline_mb, peak_mb, slot_started_at, role FROM launch_memory "
         "WHERE launched_ns=? AND run_id=? AND boot=? AND ((slot_started_at=? AND role=?) OR observed_ns=?) LIMIT 2",
-        (launched, run_id, boot, slot, role, marker[1]["observed_ns"] if marker else None)).fetchall()
+        (launched, run_id, boot, slot, role, marker[1] if marker else None)).fetchall()
     if len(rows) > 1:
         return None
     if not rows:
-        return marker if marker and not marker[0] else None
+        if live and not marker[0]:
+            return 0, _key(run_id, boot, launched, marker[1])
+        return None
     observed, first, baseline, peak, saved_slot, saved_role = rows[0]
     if (saved_slot == slot and saved_role == role
             and type(observed) is int and observed >= 0 and (cutoff_ns is None or observed <= cutoff_ns)
             and first in (0, 1) and _measured(baseline, peak)):
-        sample = first, _key(run_id, boot, launched, observed)
-        if not marker or marker == sample:
-            return sample
+        if marker is None or marker == (first, observed):
+            return first, _key(run_id, boot, launched, observed)
 
 
 def _current_stamp(owner):
@@ -111,39 +112,41 @@ def _current_stamp(owner):
     return owner.stamp((owner.run_dir / worker.LAUNCHED).lstat())
 
 
-def published(state, stamp, cutoff_ns, since, until, *, conflict=None):
-    """Return a live marker's first-worker flag and key, or `conflict` for a replacement."""
-    if not (isinstance(stamp, tuple) and len(stamp) == 2
-            and type(stamp[0]) is int and stamp[0] >= 0
-            and type(cutoff_ns) is int and cutoff_ns >= 0):
-        return None
-    checked = _valid_launch(state, stamp[1], since, until)
-    if not checked:
-        return None
-    run_id, boot, _, _ = checked
+def _marker(state, run_id, stamp, cutoff_ns):
+    """Keep the identity read even if the marker stops being live during the recheck.
+    It can still contradict a sample, but can no longer stand in for one."""
     pid = state.get("pid")
-    if type(pid) is not int or pid <= 0:
-        return None
+    if not (type(pid) is int and pid > 0 and type(stamp[0]) is int and stamp[0] >= 0
+            and type(cutoff_ns) is int and cutoff_ns >= 0):
+        return None, False
+    found = None
     with suppress(Exception):
         owner = identity(run_id, pid, state)
         if not owner:
-            return None
+            return None, False
         live = _current_stamp(owner)
         if live == stamp:
             found = launch_marker.read(owner, stamp)
-            if found is None:
-                return None
-            # A replacement during the read cannot vouch for the snapshot.
-            same_owner = identity(run_id, pid, state) == owner
+            if found is None or found is launch_marker.CONFLICT:
+                return found, False
+            if found[1] > cutoff_ns or identity(run_id, pid, state) != owner:
+                return launch_marker.CONFLICT, False
             live = _current_stamp(owner)
-            if live == stamp and same_owner and found is not launch_marker.CONFLICT:
-                first, observed = found
-                if observed <= cutoff_ns:
-                    return first, _key(run_id, boot, stamp[1], observed)
-        # Only a reused timestamp puts the original sampler key in doubt.
+            if live == stamp:
+                return found, True
+        # A different inode at the same timestamp makes the sampler key ambiguous.
         if live and live[1] == stamp[1]:
-            return conflict
-    return None
+            return launch_marker.CONFLICT, False
+    return found, False
+
+
+def published(state, stamp, cutoff_ns, since, until):
+    """The first-worker flag and exact observation key from a live launch marker, if valid."""
+    if isinstance(stamp, tuple) and len(stamp) == 2 and (checked := _valid_launch(state, stamp[1], since, until)):
+        run_id, boot, _, _ = checked
+        marker, live = _marker(state, run_id, stamp, cutoff_ns)
+        if live:
+            return marker[0], _key(run_id, boot, stamp[1], marker[1])
 
 
 _LAUNCH_RANGE = (

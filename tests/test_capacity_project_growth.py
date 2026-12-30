@@ -405,11 +405,23 @@ class CapacityProjectGrowth(Sandbox):
             memory_comparison.observe(saved[0])
             with patch.object(launch_marker, "read", advance):
                 memory_comparison.observe(saved[1])
+
+        # A retry reusing the reviewer's stamp disagrees with that sample even if
+        # another launch replaces its marker before the observer finishes reading.
+        for peaks in ({"peer": 500}, {}):
+            retry = launch("reviewer", 120, NOW - 6)
+            self.assertEqual(retry.stamp, reviewer.stamp)
+            with patch.object(launch_marker, "read", advance), \
+                    patch.object(history, "peaks_so_far", return_value=peaks):
+                poll()
         history.time.time.return_value += 1
         history.finish_run("peer", final_state="pass")
+        executor, review, *retries = memory_comparison.evaluate(NOW)
         self.assertEqual([(r["trial_starting_mb"], r["trial_admitted"], r["starters"][0].get("observed_ns"))
-                          for r in memory_comparison.evaluate(NOW)],
+                          for r in (executor, review)],
                          [(81.25, 1, first.observed_ns), (171.875, 0, reviewer.observed_ns)])
+        self.assertEqual([(r["trial_starting_mb"], r["trial_admitted"], r["starters"][0]["kind"])
+                          for r in retries], [(0, 1, "fallback"), (500, 0, "fallback")])
 
     def test_trial_rejects_conflicting_launch_evidence(self):
         held, launch, poll = self.starting_peer()
