@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 import test_capacity_warm_archive as archive
 from agentkit import record
@@ -114,6 +116,27 @@ class Pool(unittest.TestCase):
         self.assertIsInstance(record._parsed(nested(low)), dict)
         with record.share_strings():
             self.assertIsInstance(record._parsed(nested(low)), dict)
+
+    def test_a_shared_read_can_reach_as_deep_as_a_private_read(self):
+        with tempfile.TemporaryDirectory() as folder, record.share_strings():
+            path = Path(folder) / "run.json"
+
+            def readable(depth, shared):
+                path.write_text('{"extra":' + "[" * depth + "1" + "]" * depth + "}")
+                return record.read_state(path.parent, shared=shared) is not None
+
+            low, high = 1, 100_000
+            while high - low > 1:
+                middle = (low + high) // 2
+                if readable(middle, False):
+                    low = middle
+                else:
+                    high = middle
+            self.assertTrue(readable(low, True))
+            # Some JSON decoders have a depth limit independent of Python's call stack.
+            with patch.object(record.parsed, "read", side_effect=RecursionError):
+                self.assertTrue(readable(low, True))
+                self.assertIsNone(record.read_state(path.parent, nonblocking=True))
 
 
 if __name__ == "__main__":

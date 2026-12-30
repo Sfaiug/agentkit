@@ -188,7 +188,11 @@ def read_state(run_dir, shared=False, strict=False, *, nonblocking=False):
         if nonblocking:
             return parsed.read(os.path.join(run_dir, "run.json"), _state, from_open=_regular)
         if shared:
-            return parsed.read(os.path.join(run_dir, "run.json"), _state, from_text=_parsed)
+            try:
+                return parsed.read(os.path.join(run_dir, "run.json"), _state, from_text=_parsed)
+            except RecursionError:
+                # The cache's extra frames can put a readable record just past the decoder's limit.
+                run_dir = Path(run_dir)
         return _state(run_dir / "run.json")
     except (OSError, ValueError, RecursionError) as error:
         if strict and isinstance(error, OSError) and error.errno not in GONE:
