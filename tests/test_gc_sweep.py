@@ -1735,6 +1735,75 @@ class GcSweep(Sandbox):
             gc.gc(lambda _: None)
         self.assertFalse(locked.exists())
 
+    def test_preview_skips_stale_worktrees_when_leftovers_cannot_be_read(self):
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        kept = self.aged(self.seat(self.repo, "kept"), 2 * DAY)
+        clean = self.aged(self.seat(self.repo, "clean"), 2 * DAY)
+        draft_wt = config.WT / "left-draft"
+        draft_wt.mkdir()
+        draft = draft_wt / "draft"
+        draft.write_text("unique")
+        self.aged(draft_wt, 2 * DAY)
+        _, unmerged_wt, _ = self.receipt("unmerged", self.other, merged=False, no_merge=True,
+                                         finished_at=time.time() - 8 * DAY)
+        box = self.sandbox("smoke-independent", age=2 * DAY)
+        ledger = config.STATE / "gc-leftovers.json"
+        self.assertFalse(ledger.exists())
+        for flags in (["--dry-run"], ["--dry-run", "--automatic"]):
+            preview = self.gc(*flags)
+            box_kind = "smoke" if "--automatic" in flags else "smoke-sandbox"
+            self.assertIn(f"gc: would remove orphan-worktree {clean}", preview)
+            self.assertIn(f"gc: would remove unmerged-worktree {unmerged_wt}", preview)
+            self.assertIn(f"gc: would remove {box_kind} {box}", preview)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        config._write_json(ledger, {str(kept): time.time(), str(draft_wt): time.time()})
+        before = ledger.read_bytes()
+
+        backup = self.root / "leftovers-backup"
+        os.link(ledger, backup)
+        for flags in (["--dry-run"], ["--dry-run", "--automatic"]):
+            preview = self.gc(*flags)
+            box_kind = "smoke" if "--automatic" in flags else "smoke-sandbox"
+            self.assertNotIn("would remove orphan-worktree", preview)
+            self.assertNotIn("would remove unmerged-worktree", preview)
+            self.assertIn(f"gc: would remove {box_kind} {box}", preview)
+        self.assertEqual(backup.read_bytes(), before)
+        backup.unlink()
+
+        read = retention.read_bytes
+        def unavailable(path):
+            if path == ledger:
+                raise OSError("collector state temporarily unavailable")
+            return read(path)
+
+        stale_plan = [item for item in gc.gc_plan()
+                      if item["kind"] in ("orphan-worktree", "unmerged-worktree")]
+        self.assertEqual({item["path"] for item in stale_plan}, {str(clean), str(unmerged_wt)})
+        with patch.object(retention, "read_bytes", unavailable):
+            for flags in (["--dry-run"], ["--dry-run", "--automatic"]):
+                preview = self.gc(*flags)
+                box_kind = "smoke" if "--automatic" in flags else "smoke-sandbox"
+                self.assertNotIn("would remove orphan-worktree", preview)
+                self.assertNotIn("would remove unmerged-worktree", preview)
+                self.assertIn(f"gc: would remove {box_kind} {box}", preview)
+            with patch.object(gc, "gc_candidates", return_value=iter(stale_plan)):
+                self.assertEqual(gc.gc(lambda _: None), [])
+            removed = gc.gc(lambda _: None)
+        self.assertEqual(removed, [str(box)])
+        self.assertEqual(draft.read_text(), "unique")
+        for path in (kept, clean, draft_wt, unmerged_wt):
+            self.assertTrue(path.is_dir(), path)
+        self.assertEqual(ledger.read_bytes(), before)
+
+        for flags in (["--dry-run"], ["--dry-run", "--automatic"]):
+            preview = self.gc(*flags)
+            self.assertIn(f"gc: would remove orphan-worktree {clean}", preview)
+            self.assertIn(f"gc: would remove unmerged-worktree {unmerged_wt}", preview)
+            self.assertNotIn(str(kept), preview)
+            self.assertNotIn(str(draft_wt), preview)
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertEqual(set(gc.leftovers()), {str(kept), str(draft_wt)})
+
     def test_orphan_worktree_stays_if_writer_starts_during_final_git_queries(self):
         self.stack.enter_context(patch.object(retention, "process_dirs",
                                               return_value=[Path("/proc") / str(os.getpid())]))

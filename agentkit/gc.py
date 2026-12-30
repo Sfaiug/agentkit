@@ -959,7 +959,9 @@ def _opened(name, parent):
 def stale_worktrees(now, paths, *, automatic=False):
     if not retention.safe(config.WT):
         return []
-    left = leftovers()
+    left = _read_leftovers()
+    if left is None:
+        return []
     return [item for wt in retention.children(config.WT)
             if (item := stale_worktree(wt, now, paths, left, automatic=automatic))]
 
