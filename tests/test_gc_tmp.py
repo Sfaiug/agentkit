@@ -370,7 +370,52 @@ class GcTmp(Sandbox):
         self.assertEqual(stat.S_IMODE(locked.stat().st_mode), 0o1550)
         self.assertTrue(any(f"gc: kept {gone}:" in line and "still denied" in line for line in log))
 
-    def test_no_repair_across_mounts_or_a_swapped_directory(self):
+        change = os.fchmod
+
+        def interrupt(fd, mode):
+            change(fd, mode)
+            if mode & stat.S_IWUSR:
+                raise KeyboardInterrupt
+
+        with patch.object(os, "fchmod", interrupt), self.assertRaises(KeyboardInterrupt):
+            gc.gc(lambda _: None)
+        self.assertEqual(stat.S_IMODE(locked.stat().st_mode), 0o1550)
+
+    def test_recheck_does_not_follow_a_replacement_session_link(self):
+        gone = self.scratch()
+        self.now += DAY + 3600
+        plan = list(self.planned().values())
+        self.assertEqual([item["kind"] for item in plan], ["claude-session"])
+        outside = self.root / "outside"
+        outside.symlink_to(gone.rename(self.root / "saved"))
+        os.utime(outside, (1000, 1000), follow_symlinks=False)
+        gone.symlink_to(outside)
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertEqual(outside.lstat().st_atime, 1000)
+
+    def test_no_repair_in_a_folder_moved_after_opening(self):
+        results = self.scratch() / "results"
+        locked = results / "locked"
+        locked.mkdir(parents=True)
+        (locked / "work").write_bytes(b"keep")
+        locked.chmod(0o555)
+        self.now += DAY + 3600
+        saved = self.scratch("current") / "saved"
+        opening = os.open
+
+        def move(name, flags, *args, **kwargs):
+            fd = opening(name, flags, *args, **kwargs)
+            if name == results.name and flags & os.O_PATH and not saved.exists():
+                results.symlink_to(results.rename(saved))
+            return fd
+
+        with patch.object(os, "open", move), patch.object(os, "fchmod", wraps=os.fchmod) as change:
+            self.assertEqual(gc.gc(lambda _: None), [])
+            change.assert_not_called()
+        self.assertEqual((saved / "locked" / "work").read_bytes(), b"keep")
+
+    def test_no_repair_for_changed_output_a_mount_or_a_swapped_directory(self):
         gone = self.scratch()
         locked = gone / "locked"
         locked.mkdir()
@@ -382,17 +427,24 @@ class GcTmp(Sandbox):
         def bound(fd):
             return -1 if os.path.samestat(os.fstat(fd), gone.stat()) else mount(fd)
 
+        def write(name, *, dir_fd=None):
+            if name == "work":
+                (locked / name).write_bytes(b"new results")
+                raise PermissionError(errno.EACCES, "denied", name)
+            return unlink(name, dir_fd=dir_fd)
+
         def swap(name, *, dir_fd=None):
             if name == "work":
                 locked.symlink_to(locked.rename(gone / "saved"))
                 raise PermissionError(errno.EACCES, "denied", name)
             return unlink(name, dir_fd=dir_fd)
 
-        for fault in (patch.object(retention, "mount_id", bound), patch.object(os, "unlink", swap)):
+        for fault in (patch.object(os, "unlink", write), patch.object(retention, "mount_id", bound),
+                      patch.object(os, "unlink", swap)):
             with fault, patch.object(os, "fchmod", wraps=os.fchmod) as change:
                 self.assertNotIn(str(gone), gc.gc(lambda _: None))
                 change.assert_not_called()
-            self.assertEqual((locked / "work").read_bytes(), b"keep")
+            self.assertEqual((locked / "work").read_bytes(), b"new results")
         self.assertTrue(locked.is_symlink())
 
     def test_no_repair_for_a_whole_scratch_tree(self):

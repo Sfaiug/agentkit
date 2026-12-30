@@ -849,7 +849,7 @@ def tmp_rule(table):
         if kind is None:
             return (tmp_top_stale(path, now, paths, live),
                     tmp_session_entries(path, now, paths, live))
-        if kind != TMP_SESSION or not path.is_dir():
+        if kind != TMP_SESSION:
             return None
         from .. import gc, session_scratch
         base = gc.TMP_BASE if root.parent == gc.TMP_BASE else gc.VAR_TMP_BASE
