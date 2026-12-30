@@ -821,7 +821,8 @@ def is_scratch_root(path):
             and os.path.isdir(path))
 
 
-def tmp_claude_session_stale(path, now, paths, live, *, observe=None):
+def tmp_claude_session_stale(path, now, paths, live, *, observe=None, expected=None,
+                             on_identity=None):
     """Why that Claude session folder goes, or None when it stays.
 
     Its session is gone, untouched for a day, and held by nobody.
@@ -829,19 +830,26 @@ def tmp_claude_session_stale(path, now, paths, live, *, observe=None):
     from .. import gc, retention
     if retention.busy(path, paths) or path.name in live[0] or path.parent.name in live[1]:
         return None
-    newest = gc.tmp_tree_newest(path, observe=observe)
+    newest = gc.tmp_tree_newest(path, observe=observe, expected=expected,
+                                on_identity=on_identity)
     if newest is None or not retention.expired(newest, now, TMP_CLAUDE_AGE):
         return None
     days = int((now - newest) // 86400)
     return f"session {path.name} is gone, untouched for {days} day{'s' if days != 1 else ''}"
 
 
-def tmp_top_stale(path, now, paths, live, *, observe=None):
+def tmp_top_stale(path, now, paths, live, *, observe=None, expected=None, on_identity=None):
     """Why that top-level /tmp entry goes whole, or None.
 
     The same live-client protection covers both whole trees and session folders.
     """
-    from .. import gc
+    from .. import gc, retention
+    if expected is not None:
+        try:
+            if retention.fingerprint(path) != expected:
+                return None
+        except OSError:
+            return None
     sessions, projects = live
     try:
         if any(folder in projects
@@ -850,7 +858,8 @@ def tmp_top_stale(path, now, paths, live, *, observe=None):
             return None
     except OSError:
         return None
-    return gc.tmp_entry_stale(path, now, paths, observe=observe)
+    return gc.tmp_entry_stale(path, now, paths, observe=observe, expected=expected,
+                              on_identity=on_identity)
 
 
 def tmp_session_entries(path, now, paths, live):
@@ -881,10 +890,13 @@ def tmp_session_entries(path, now, paths, live):
                     continue
             except OSError:
                 continue
-            why = tmp_claude_session_stale(session_path, now, paths, live)
-            if why:
+            identity = []
+            why = tmp_claude_session_stale(session_path, now, paths, live,
+                                           on_identity=identity.append)
+            if why and identity:
                 yield {"action": "remove", "kind": TMP_SESSION,
-                       "path": str(session_path), "why": why}
+                       "path": str(session_path), "why": why,
+                       "identity": identity[0]}
                 if not is_scratch_root(path):
                     return
 
@@ -893,21 +905,25 @@ def tmp_rule(table):
     """Protect live clients in scratch trees and collect gone sessions within our own."""
     live = tmp_claude_live(table)
 
-    def rule(path, now, paths, *, kind=None, observe=None):
+    def rule(path, now, paths, *, kind=None, observe=None, expected=None, on_identity=None):
         root = path if kind is None else path.parents[1]
         if not (root.name.startswith("claude-") and root.name[7:].isdigit()):
             return None
         if live is None or not is_scratch_root(root):
             return (None, ()) if kind is None else None
         if kind is None:
-            return (tmp_top_stale(path, now, paths, live, observe=observe),
+            return (tmp_top_stale(path, now, paths, live, observe=observe,
+                                  expected=expected, on_identity=on_identity),
                     tmp_session_entries(path, now, paths, live))
-        if kind != TMP_SESSION:
+        if kind != TMP_SESSION or expected is None:
             return None
-        from .. import gc, session_scratch
+        from .. import gc, retention, session_scratch
         base = gc.TMP_BASE if root.parent == gc.TMP_BASE else gc.VAR_TMP_BASE
         scratch = session_scratch.Removal(base, path)
-        if tmp_claude_session_stale(path, now, paths, live, observe=scratch.observe):
+        if (tmp_claude_session_stale(path, now, paths, live,
+                                     observe=scratch.observe, expected=expected)
+                and path in scratch.observed
+                and retention._stat_fingerprint(scratch.observed[path]) == expected):
             return scratch.remove
         return None
 
