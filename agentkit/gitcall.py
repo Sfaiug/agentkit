@@ -953,9 +953,14 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
         if default := git(wt, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False,
                           env=source_env):
             git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", default, env=copy_env)
-        # Read the source index without write-tree's cache rewrite and index lock.
-        staged = git(wt, "ls-files", "--stage", "-z", env=source_env, decode=bytes)
-        git(checkout, "update-index", "-z", "--index-info", env=copy_env, decode=bytes, data=staged)
+        # Write the staged tree from a disposable copy so the source index stays untouched.
+        with tempfile.TemporaryDirectory() as tmp:
+            index = Path(tmp) / "index"
+            with suppress(FileNotFoundError):
+                shutil.copyfile(_git_dir(wt, "--path-format=absolute", "--git-path", "index",
+                                         env=source_env), index)
+            tree = git(wt, "write-tree", env={**source_env, "GIT_INDEX_FILE": str(index)})
+        git(checkout, "read-tree", tree, env=copy_env)
         copy_files(wt, checkout)
         for key in ("user.name", "user.email"):
             value = git(wt, "config", "--get", key, check=False, env=source_env)

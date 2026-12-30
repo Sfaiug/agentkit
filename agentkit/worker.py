@@ -889,8 +889,8 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
         extra = {"BASH_DEFAULT_TIMEOUT_MS": cap, "BASH_MAX_TIMEOUT_MS": cap}
     turn_env = {**config.seatless_env(), **extra, **(env or {}), "AK_RUN_CODE": str(config.REPO)}
     if role in ("reviewer", "reviewer-pr"):
-        # Drop inherited checkout selectors so git discovers the private copy and nested subprojects.
-        for key in gitcall.WORKTREE_ENV:
+        # Drop inherited checkout/config-file selectors so git uses the private copy and nested subprojects.
+        for key in (*gitcall.WORKTREE_ENV, "GIT_CONFIG"):
             turn_env.pop(key, None)
     ok, why = auth_ok(entry["harness"], run_id=turn_env.get(RUN_MARKER),
                       account=turn_env.get(config.ACCOUNT_ENV), provider=entry["provider"])

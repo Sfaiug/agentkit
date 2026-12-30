@@ -34,7 +34,7 @@ said = {"files": found, "prompt": pathlib.Path(sys.argv[5]).read_text(),
         "sub": git("-C", "sub", "rev-parse", "--show-toplevel").strip() if pathlib.Path("sub/.git").exists() else "",
         "git_env": {k: os.environ[k] for k in (
             "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE",
-            "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_CONFIG_COUNT") if k in os.environ}}
+            "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_CONFIG", "GIT_CONFIG_COUNT") if k in os.environ}}
 for site, quote in json.loads((state / "findings.json").read_text()):
     done = subprocess.run([sys.executable, AK, "hand-in", "finding", site, "wrong rule",
                            "misleads workers", "--quote", quote], capture_output=True, text=True)
@@ -210,7 +210,8 @@ class ReviewerWorkspaceInstructions(unittest.TestCase):
         gitcall.git(other, "commit", "-qam", "other", env=gitcall.STAMP)
         wrong = gitcall.git(other, "rev-parse", "HEAD")
         other_before = (gitcall.git(other, "remote"), gitcall.git(other, "write-tree"),
-                        gitcall.git(other, "for-each-ref"), (other / "AGENTS.md").read_text())
+                        gitcall.git(other, "for-each-ref"), (other / "AGENTS.md").read_text(),
+                        (other / ".git/config").read_bytes())
         self.at = self.commit(agents="---\nusers: real\n---\nBase.\n", code="base\n")
         self.git("update-ref", "refs/remotes/origin/main", self.at)
         head = self.commit(agents="---\nusers: real\n---\nBranch.\n", code="change\n")
@@ -222,6 +223,7 @@ class ReviewerWorkspaceInstructions(unittest.TestCase):
         env = {"GIT_DIR": str(other / ".git"), "GIT_COMMON_DIR": str(other / ".git"),
                "GIT_WORK_TREE": str(other), "GIT_IMPLICIT_WORK_TREE": "1",
                "GIT_INDEX_FILE": str(other / ".git/index"), "GIT_PREFIX": "p/",
+               "GIT_CONFIG": str(other / ".git/config"),
                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "acme.from",
                "GIT_CONFIG_VALUE_0": "caller"}
         expected_diff = self.git("diff", f"{self.at}...HEAD")
@@ -240,7 +242,8 @@ class ReviewerWorkspaceInstructions(unittest.TestCase):
             self.assertEqual((Path(said["sub"]).parent.name, Path(said["sub"]).name),
                              ("review-checkout", "sub"))
         self.assertEqual((gitcall.git(other, "remote"), gitcall.git(other, "write-tree"),
-                          gitcall.git(other, "for-each-ref"), (other / "AGENTS.md").read_text()),
+                          gitcall.git(other, "for-each-ref"), (other / "AGENTS.md").read_text(),
+                          (other / ".git/config").read_bytes()),
                          other_before)
         self.assertEqual((self.repo / "AGENTS.md").read_text(), "---\nusers: real\n---\nBranch.\n")
 

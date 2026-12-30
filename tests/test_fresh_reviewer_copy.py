@@ -281,12 +281,14 @@ class FreshReviewerCopy(unittest.TestCase):
         (repo / "staged.txt").write_text("staged v1\n")
         gitcall.git(repo, "add", "staged.txt")
         (repo / "staged.txt").write_text("staged v2\n")
+        (repo / "draft.txt").write_text("intent to add\n")
+        gitcall.git(repo, "add", "-N", "draft.txt")
         (repo / "work.txt").write_text("unstaged edit\n")
         owner = self.root / "owner"
         gitcall.git(self.root, "clone", "-q", str(repo), str(owner))
         (owner / "owner.txt").write_text("owner staged\n")
         gitcall.git(owner, "add", "owner.txt")
-        repo_staged = gitcall.git(repo, "ls-files", "--stage", "-z", decode=bytes)
+        repo_cached = gitcall.git(repo, "diff", "--cached", "--name-status")
         before_repo = (work(repo, exact=True), head, (repo / ".git/index").read_bytes(),
                        gitcall.git(repo, "for-each-ref"))
         before_owner = (work(owner, exact=True), gitcall.git(owner, "remote"),
@@ -313,8 +315,8 @@ class FreshReviewerCopy(unittest.TestCase):
                         ce = {**gitcall._worktree_env(copy), "GIT_CONFIG": None}
                         self.assertEqual(copy, self.round / "review-checkout")
                         self.assertEqual(gitcall.git(copy, "rev-parse", "HEAD", env=ce), head)
-                        self.assertEqual(gitcall.git(copy, "ls-files", "--stage", "-z", env=ce,
-                                                     decode=bytes), repo_staged)
+                        self.assertEqual(gitcall.git(copy, "diff", "--cached", "--name-status",
+                                                     env=ce), repo_cached)
                         self.assertEqual(gitcall.git(copy, "symbolic-ref",
                                                      "refs/remotes/origin/HEAD", env=ce),
                                          "refs/remotes/origin/main")
