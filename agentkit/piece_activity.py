@@ -192,21 +192,45 @@ _WAIT_CODES = (
 _HANDLE_CODE = _POPEN._handle_exitstatus.__code__
 
 
+def _pipes_closed(proc):
+    """Whether every pipe captured from `proc` already reports hangup."""
+    pipes = []
+    for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+        if stream is not None and not getattr(stream, "closed", False):
+            fd = stream.fileno()
+            if fd not in pipes:
+                pipes.append(fd)
+    if not pipes:
+        return False
+    poller = _retry(select.poll)
+    for fd in pipes:
+        _retry(poller.register, fd, select.POLLHUP)
+    events = dict(_retry(poller.poll, 0))
+    return all(events.get(fd, 0) & select.POLLHUP for fd in pipes)
+
+
 def _finishing(proc):
     """True when another thread already reaped `proc` and has not yet set `returncode`."""
     lock = getattr(proc, "_waitpid_lock", None)
     if lock is None or not lock.locked():
         return False
-    for frame in sys._current_frames().values():
-        while frame is not None:
-            code = frame.f_code
-            if code is _HANDLE_CODE or code in _WAIT_CODES:
-                loc = frame.f_locals
-                if loc.get("self") is proc and (
-                        code is _HANDLE_CODE or loc.get("pid") == proc.pid
-                        or getattr(loc.get("e"), "errno", None) == errno.ECHILD):
-                    return True
-            frame = frame.f_back
+    # Pipe hangup catches a reap right at waitpid's C return before Popen binds `pid`,
+    # and works even when an audit hook denies cross-thread frame inspection.
+    with _optional():
+        if _pipes_closed(proc):
+            return True
+    # Fall back to Popen's active wait frames when a descendant still holds a pipe open.
+    with _optional():
+        for frame in sys._current_frames().values():
+            while frame is not None:
+                code = frame.f_code
+                if code is _HANDLE_CODE or code in _WAIT_CODES:
+                    loc = frame.f_locals
+                    if loc.get("self") is proc and (
+                            code is _HANDLE_CODE or loc.get("pid") == proc.pid
+                            or getattr(loc.get("e"), "errno", None) == errno.ECHILD):
+                        return True
+                frame = frame.f_back
     return False
 
 
