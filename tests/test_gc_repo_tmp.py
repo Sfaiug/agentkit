@@ -307,6 +307,105 @@ class GcRepoTmp(Sandbox):
         self.assertTrue(os.path.samestat(original, copy.stat()))
         self.assertEqual(estimate, ((second / "inner").stat().st_blocks * 512, True))
 
+    def test_preview_requires_stable_parents_through_final_single_link_checks(self):
+        first, last = self.tmp / "first", self.tmp / "last"
+        first.mkdir()
+        last.mkdir()
+        log, good = first / "log", last / "good"
+        log.write_bytes(b"x" * 16384)
+        good.write_bytes(b"g" * 4096)
+        good_size = good.stat().st_blocks * 512
+        full_size = good_size + log.stat().st_blocks * 512
+
+        def plan(*paths):
+            return [dict(kind="tmp-entry", action="remove", path=str(p)) for p in paths]
+
+        opening = os.open
+
+        # Moving a parent after its single-link child passed confirmation drops that subtree,
+        # while a sibling rename in the shared ancestor leaves both entries intact.
+        bystander = self.tmp / "bystander"
+        bystander.mkdir()
+        hits = 0
+
+        def touch_sibling(name, flags, **kwargs):
+            nonlocal hits
+            if name == good.name:
+                hits += 1
+                if hits == 2:
+                    bystander.rename(self.tmp / "moved")
+            return opening(name, flags, **kwargs)
+
+        with patch.object(os, "open", touch_sibling):
+            self.assertEqual(file_blocks.estimate(plan(log, last)), (full_size, False))
+        self.assertEqual(hits, 2)
+        self.assertTrue((self.tmp / "moved").is_dir())
+
+        saved = self.tmp / "saved"
+
+        def move_first(name, flags, **kwargs):
+            nonlocal hits
+            if name == good.name:
+                hits += 1
+                if hits == 2:
+                    first.rename(saved)
+            return opening(name, flags, **kwargs)
+
+        for planned in (log, first):
+            hits = 0
+            with patch.object(os, "open", move_first):
+                self.assertEqual(file_blocks.estimate(plan(planned, last)), (good_size, True))
+            self.assertEqual(hits, 2)
+            self.assertTrue((saved / "log").exists() and not log.exists())
+            saved.rename(first)
+
+        # Returning a folder before single-link checks must not clear earlier movement evidence.
+        one = first / "one"
+        one.write_bytes(b"s" * 8192)
+        os.link(one, last / "two")
+        hits = 0
+
+        def bounce_first(name, flags, **kwargs):
+            nonlocal hits
+            if name == "two":
+                hits += 1
+                if hits == 2:
+                    first.rename(saved)
+                    saved.rename(first)
+            return opening(name, flags, **kwargs)
+
+        with patch.object(os, "open", bounce_first):
+            self.assertEqual(file_blocks.estimate(plan(first, last)), (good_size, True))
+        self.assertEqual(hits, 2)
+
+    def test_preview_excludes_a_single_link_behind_a_search_only_parent(self):
+        private = self.tmp / "queue"
+        tree = private / "job" / "run"
+        tree.mkdir(parents=True)
+        sibling = self.tmp / "public"
+        sibling.mkdir()
+        output = tree / "output"
+        output.write_bytes(b"x" * 8192)
+        proof = sibling / "result"
+        proof.write_bytes(b"z" * 4096)
+        size = proof.stat().st_blocks * 512
+        self.assertGreater(size, 0)
+
+        def inspect(path):
+            return file_blocks.estimate(
+                [dict(kind="old-run", action="remove", path=str(p)) for p in (path, sibling)])
+
+        for path in (tree, output):
+            self.assertEqual(inspect(path), (size + output.stat().st_blocks * 512, False))
+            for modes in ((0o311, 0o311), (0o700, 0o311), (0o311, 0o700)):
+                private.chmod(modes[0])
+                tree.parent.chmod(modes[1])
+                try:
+                    self.assertEqual(inspect(path), (size, True))
+                finally:
+                    private.chmod(0o700)
+                    tree.parent.chmod(0o700)
+
     def test_recent_entry_stays(self):
         base = self.var_tmp / "ak-acme"
         base.mkdir()
