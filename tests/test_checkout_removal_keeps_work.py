@@ -768,6 +768,64 @@ class CheckoutRemoval(unittest.TestCase):
                 self.assertEqual(gc.gc(lambda _: None), [str(under_pressure)])
         self.assertFalse(under_pressure.exists())
 
+        # A delivery writer racing under the recovery lock cannot commit a lost handback,
+        # and a held delivery lock defers throwaway removal.
+        for held_first in (False, True):
+            with self.subTest(held_first=held_first):
+                raced = config.RUNS / f"acme-delivery-{held_first}"
+                raced.mkdir()
+                state = {
+                    "run_id": raced.name, "repo": str(config.TMP / "smoke-repo"),
+                    "state": "fail", "finished_at": old, "started_at": old,
+                    "pid": 99999999, "launched_session": "acme",
+                }
+                record.save_state(raced, state)
+                result = raced / "result.md"
+                result.write_text("owed")
+                plan = [item for item in gc.gc_plan() if item.get("run") == str(raced)]
+                self.assertEqual([item["kind"] for item in plan], ["throwaway-run"])
+                if held_first:
+                    locked, release = threading.Event(), threading.Event()
+
+                    def hold_delivery():
+                        with gc.handback.delivery_lock(raced):
+                            gc.handback.mark_delivery(raced, state, handback_pending=True)
+                            locked.set()
+                            release.wait(5)
+
+                    with ThreadPoolExecutor(1) as pool:
+                        worker = pool.submit(hold_delivery)
+                        self.assertTrue(locked.wait(5))
+                        try:
+                            with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+                                self.assertEqual(gc.gc(lambda _: None), [])
+                        finally:
+                            release.set()
+                            worker.result(timeout=5)
+                    self.assertTrue(result.is_file())
+                    self.assertTrue(record.read_state(raced)["handback_pending"])
+                else:
+                    real = gc.retention.fingerprint
+                    committed = []
+
+                    def deliver():
+                        with gc.handback.delivery_lock(raced, wait=False) as held:
+                            return (bool(gc.handback.mark_delivery(raced, state, handback_pending=True))
+                                    if held else False)
+
+                    def snapshot(path):
+                        stamp = real(path)
+                        if path == raced / "run.json" and str(raced) in record.held_locks():
+                            committed.append(pool.submit(deliver).result(timeout=5))
+                        return stamp
+
+                    with ThreadPoolExecutor(1) as pool, \
+                            patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                            patch.object(gc.retention, "fingerprint", snapshot):
+                        self.assertEqual(gc.gc(lambda _: None), [str(raced)])
+                    self.assertEqual(committed, [False])
+                    self.assertFalse(raced.exists())
+
     def mixed_edit(self, wt):
         (wt / "tracked.txt").write_text("only in index\n")
         self.git(wt, "add", "tracked.txt")
