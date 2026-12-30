@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.clock import Clock  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
 from agentkit import (  # noqa: E402
-    config, gate, history, host, launch_marker, launch_memory, machine_turn, orch, record, turns, worker)
+    config, gate, history, host, launch_marker, launch_memory, machine_turn, memory_forecast,
+    orch, record, turns, worker)
 
 RUN, PID, NOW = "fix-api", 4242, 10000     # NOW: the sandbox's fixed clock
 MIB = 1 << 20
@@ -558,6 +559,46 @@ class WorkerCharge(Sandbox):
         self.stamp.unlink()
         self.stamp.symlink_to(self.run_dir / "run.json")
         self.assertIsNone(lookup(holder, stamp, retry_cutoff))
+
+    def test_first_launch_keeps_its_startup_price_before_sampling(self):
+        repo = "/work/acme"
+        prices = history.PeakPrices()
+        prices[repo] = 500
+        prices.k, prices.since, prices.until = 1, NOW - 300, NOW
+        prices.runs["prior"] = repo, NOW - 100
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(launch_memory.SCHEMA)
+            db.execute("INSERT INTO launch_memory VALUES ('prior', ?, ?, ?, 0, 'executor', 1, 100, 900)",
+                       (self.boot, NOW - 250, (NOW - 200) * 10**9))
+
+        (host.PROC / str(PID) / "fd").symlink_to("/proc/self/fd")
+        self.stamp.unlink()
+        self.start_worker(80, age=6)
+        first = launch_memory.snapshot()
+        inode, launched = first.stamp
+        projection = dict(run_id=RUN, boot=self.boot, launched_ns=launched,
+                          observed_ns=first.observed_ns, startup_mb=900)
+
+        def project(measured, cutoff=first.observed_ns):
+            starter = gate.StartingHolder(dict(self.state, repo=repo), launched, measured,
+                                          500 - (measured or 0), inode, cutoff)
+            with patch.object(launch_memory, "_current", None):
+                return memory_forecast.project(prices, {}, 500, [starter], at=NOW)
+
+        details = dict(startup_mb=None, starters=[projection])
+        self.assertEqual(project(80), (500, (820, 1), details))
+        self.assertEqual(project(None), (500, (900, 1), details))
+        fallback = 500, (420, 1), dict(startup_mb=None, starters=[None])
+        self.assertEqual(project(80, first.observed_ns - 1), fallback)
+        with patch.object(self, "ticks", self.ticks + 1):
+            self.assertEqual(project(80), fallback)
+        self.assertEqual([row[0] for row in self.launches()], ["prior"])
+
+        self.holds(110)
+        self.assertEqual(self.sample(), (110, None, self.boot))
+        self.assertEqual(project(None), (500, (900, 1), details))
+        self.assertEqual(project(80), (500, (820, 1), details))
+        self.assertEqual(project(110), (500, (790, 1), details))
 
     def start_worker(self, mb, age=10, role="executor"):
         touch, at = Path.touch, time.time() - age

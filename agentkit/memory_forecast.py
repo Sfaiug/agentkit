@@ -86,11 +86,11 @@ def project(prices, state, peak, starters, *, at=None):
     details = [None] * len(starters)
     for i, repo, measured, first, key in launches:
         start, growth = predictions.get(repo, (None, None))
-        if first and start is not None and measured is not None:
-            remaining[i] = max(0, start - measured)
+        if first and start is not None:
+            # Only credit the gate's reading. The stored launch peak may already be newer.
+            remaining[i] = max(0, start - (measured or 0))
             details[i] = dict(key, startup_mb=start)
         elif not first and growth is not None:
-            # The stored launch peak may already be newer than the gate's memory reading.
             remaining[i] = growth
             details[i] = dict(key, growth_mb=growth)
 
