@@ -2728,11 +2728,13 @@ class SelectionEvidence(Selection):
                   patch.object(land, "red_tests", return_value=(case,))):
                 self.assertEqual(round_tests.chosen(self.loop(head=head))[1], ordinary)
             self.assertEqual(self._receipt(head, waiting_on={"fix": {"excused": [case]}})[0], ordinary)
-        for alias in ("./style.test::case", "c#/alias.test"):
+        (self.wt / "legacy.test").hardlink_to(self.wt / "style.test")
+        for alias in ("./style.test::case", "c#/alias.test", "legacy.test"):
             self.times["limit.py"], self.times[alias] = round_tests.LONGEST - 2, 1
             self.assertEqual(self._receipt(head)[0][-1], "lint.test")
             del self.times[alias]
             self.times["limit.py"] = round_tests.LONGEST - 1
+        (self.wt / "legacy.test").unlink()
         (self.wt / "c#/alias.test").unlink()
         (self.wt / "c#").rmdir()
         with patch.dict(self.times, {"arg.test": 5}):
@@ -2782,6 +2784,14 @@ class SelectionEvidence(Selection):
             self.assertEqual((data["argument_matches"], data["timed_second_matches"], spy.call_count),
                              (["style.test"], ["style.test"], 1))
             self.assertEqual((self._receipt(dup_head), spy.call_count), ((got, data), 1))
+        # When an edit is priced only by case (select_reader is false), appending timed_second keeps argument_matches.
+        (self.round_dir / f"selection-{dup_head}.json").unlink()
+        case_times = dict(self.times, **{"whole_edit.py::case": self.times["whole_edit.py"]})
+        del case_times["whole_edit.py"]
+        with patch.object(self, "times", case_times):
+            got, data = self._receipt(dup_head)
+        self.assertEqual((got, data["tests"][-1]["reason"]), ([*ordinary, "style.test"], "timed_second_failure"))
+        self.assertEqual((data["argument_matches"], data["timed_second_matches"]), (["style.test"], ["style.test"]))
         # Earlier sharded signal (removed_reference) preempts solo_failure and timed_second_failure.
         self.times.update({"limit.py": round_tests.LONGEST, "use.t": 0.2})
         with patch.object(verification_selection, "timed_second") as spy:

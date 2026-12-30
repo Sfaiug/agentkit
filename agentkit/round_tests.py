@@ -884,11 +884,21 @@ def chosen(lp):
                 lp.wt, repo, repository_id, line, since, at, context[1], lp.state.get("change"),
                 trees()[1], leader, other, Fraction(str(times[leader])), allowance)
 
-        def uncovered(path):
+        def uncovered(path, *, same_inode=False):
             if not (0 < times[path] <= min(delivery_latency.TARGETS)) or path in map(path_of, (*tests, *held)):
                 return False
-            target = os.path.realpath(os.path.join(lp.wt, path))
-            return all(os.path.realpath(os.path.join(lp.wt, other)) != target for other in covered())
+            target_path = os.path.join(lp.wt, path)
+            target = os.path.realpath(target_path)
+            target_stat = os.stat(target_path) if same_inode else None
+            for other in covered():
+                other_path = os.path.join(lp.wt, other)
+                if os.path.realpath(other_path) == target:
+                    return False
+                if target_stat is not None:
+                    with contextlib.suppress(OSError):
+                        if os.path.samestat(target_stat, os.stat(other_path)):
+                            return False
+            return True
 
         def argument_match():
             if deferred:
@@ -929,7 +939,7 @@ def chosen(lp):
             if not (candidate := timed_candidate()):
                 return
             leader, other, _ = candidate
-            if not uncovered(other):
+            if not uncovered(other, same_inode=True):
                 return
             found = timed_second_offer()
             blobs = getattr(found, "blobs", None)
@@ -939,6 +949,9 @@ def chosen(lp):
                 return other
 
         if choice := _observed(timed_second_choice):
+            # Measure argument_matches before this addition counts as covered.
+            if observing:
+                argument_offer()
             add(choice, "timed_second_failure")
 
         def observe():
