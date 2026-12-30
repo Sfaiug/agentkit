@@ -122,11 +122,12 @@ def _omissions(saved):
 
 
 @contextmanager
-def _snapshot():
+def _snapshot(steps=50_000):
     with closing(history._connect(readonly=True)) as db:
         db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, verification_result.TEXT)
-        # Return true in C. SQLite swallows even KeyboardInterrupt in a Python callback.
-        db.set_progress_handler(True.__bool__, 50_000)
+        if steps:
+            # Return true in C. SQLite swallows even KeyboardInterrupt in a Python callback.
+            db.set_progress_handler(True.__bool__, steps)
         db.execute("PRAGMA busy_timeout=0")
         db.execute("BEGIN")
         yield db
@@ -142,34 +143,34 @@ def timed_second(wt, repo, repository_id, command, since, at, current_run, curre
         return None
     width = len(current_tree)
     digest = (hashlib.sha1 if width == 40 else hashlib.sha256)(b"tree 0\0")
-    empty = digest.hexdigest()
-    if current_tree == empty:
+    if current_tree == (empty := digest.hexdigest()):
         return None
     suite = _sha256(json.dumps([command], separators=(",", ":")))
     seen_changes = {c for c in (current_run, current_change) if isinstance(c, str) and c}
     candidates = []
     try:
-        with _snapshot() as db:
+        # Scanning older repo history before LIMIT can exceed 50k VM steps; keep the cap for _receipt.
+        with _snapshot(steps=None) as db:
             rows = db.execute(
                 "SELECT run_id, CASE WHEN typeof(change)='text' AND change<>'' THEN change ELSE run_id END "
                 "FROM runs WHERE repo=? AND suite_repository_id=? AND final_state='pass' "
+                "AND typeof(merge_observed_at) IN ('integer', 'real') AND merge_observed_at>=? AND merge_observed_at<? "
+                "AND (finished_at IS NULL OR (typeof(finished_at) IN ('integer', 'real') AND finished_at<?)) "
                 f"AND run_id IS NOT ? AND {delivery_latency.GIT_ID.format('merge_sha')} "
-                "AND typeof(merge_observed_at) IN ('integer', 'real') "
-                "AND merge_observed_at>=? AND merge_observed_at<=? "
                 "ORDER BY merge_observed_at DESC, run_id DESC LIMIT ?",
-                (repo, repository_id, current_run, since, at, PAIR_RUNS)).fetchall()
+                (repo, repository_id, since, at, at, current_run, PAIR_RUNS)).fetchall()
+            db.set_progress_handler(True.__bool__, 50_000)
             for run, change in rows:
                 if (type(run) is not str or not run or run in (".", "..") or any(ch in run for ch in "/\\\0")
-                        or type(change) is not str or not change or change in seen_changes):
-                    continue
-                if not (got := _receipt(db, run, suite, at, measured=True)):
+                        or type(change) is not str or not change or change in seen_changes
+                        or not (got := _receipt(db, run, suite, at, measured=True))):
                     continue
                 _, saved, times = got
                 head = saved["head_sha"]
-                if saved.get("repository_id") != repository_id or not local_objects._oid(head, width):
-                    continue
                 a, b = times.get(leader), times.get(other)
-                if type(a) in (int, float) and type(b) in (int, float) and 0 < a < math.inf and 0 < b < math.inf:
+                if (saved.get("repository_id") == repository_id and local_objects._oid(head, width)
+                        and type(a) in (int, float) and type(b) in (int, float)
+                        and 0 < a < math.inf and 0 < b < math.inf):
                     candidates.append((change, head, a, b))
     except (OSError, sqlite3.Error):
         return None
@@ -182,7 +183,13 @@ def timed_second(wt, repo, repository_id, command, since, at, current_run, curre
         return None
     try:
         with local_objects.reader(wt, digest.name) as (git, matches_format):
-            blobs = suite_maintenance._blobs(git, empty, [current_tree, *other_trees], [leader, other]) if matches_format() else None
+            def run_git(*args, **kw):
+                try:
+                    return git(*args, **kw)
+                except subprocess.TimeoutExpired as exc:
+                    raise gitcall.Stopped(f"reading test blobs stopped in {wt}") from exc
+            blobs = (suite_maintenance._blobs(run_git, empty, [current_tree, *other_trees], [leader, other])
+                     if matches_format() else None)
     except (gitcall.Stopped, record.StopRequested):
         raise
     except subprocess.TimeoutExpired as exc:
