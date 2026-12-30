@@ -388,23 +388,36 @@ class CapacityProjectGrowth(Sandbox):
         saved = []
         with patch.object(gate, "observe_admission", saved.append):
             poll()
-            reviewer = launch("reviewer", 110, NOW - 6)
-            held.return_value = 500
-            self.assertEqual(history.sample_rss("peer"), 500)
-            poll()
 
-        # The executor's stamp changed before observation, the reviewer's during the read.
         read = launch_marker.read
+
+        def before_scan(owner, stamp):
+            launch("reviewer", 110, NOW - 10)
+            return read(owner, stamp)
+
+        # A distinct stamp can arrive either during the lookup or before observation.
+        with patch.object(launch_marker, "read", before_scan):
+            poll()
+        with patch.object(launch_memory, "_current", None):
+            memory_comparison.observe(saved[0])
+
+        reviewer = launch("reviewer", 110, NOW - 6)
+        held.return_value = 500
+        self.assertEqual(history.sample_rss("peer"), 500)
 
         def advance(owner, stamp):
             found = read(owner, stamp)
             launch("reviewer", 150, NOW - 1)
             return found
 
-        with patch.object(launch_memory, "_current", None):
-            memory_comparison.observe(saved[0])
-            with patch.object(launch_marker, "read", advance):
-                memory_comparison.observe(saved[1])
+        def lose_scope(owner, stamp):
+            found = advance(owner, stamp)
+            scope.return_value = None
+            return found
+
+        with patch.object(launch_marker, "read", lose_scope), \
+                patch.object(host, "process_cgroup", wraps=host.process_cgroup) as scope:
+            poll()
 
         # A retry reusing the reviewer's stamp disagrees with that sample even if
         # another launch replaces its marker before the observer finishes reading.
@@ -416,10 +429,10 @@ class CapacityProjectGrowth(Sandbox):
                 poll()
         history.time.time.return_value += 1
         history.finish_run("peer", final_state="pass")
-        executor, review, *retries = memory_comparison.evaluate(NOW)
+        during, before, review, *retries = memory_comparison.evaluate(NOW)
         self.assertEqual([(r["trial_starting_mb"], r["trial_admitted"], r["starters"][0].get("observed_ns"))
-                          for r in (executor, review)],
-                         [(81.25, 1, first.observed_ns), (171.875, 0, reviewer.observed_ns)])
+                          for r in (during, before, review)],
+                         [(81.25, 1, first.observed_ns)] * 2 + [(171.875, 0, reviewer.observed_ns)])
         self.assertEqual([(r["trial_starting_mb"], r["trial_admitted"], r["starters"][0]["kind"])
                           for r in retries], [(0, 1, "fallback"), (500, 0, "fallback")])
 

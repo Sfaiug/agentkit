@@ -127,14 +127,16 @@ def _marker(state, run_id, stamp, cutoff_ns):
         live = _current_stamp(owner)
         if live == stamp:
             found = launch_marker.read(owner, stamp)
-            if found is None or found is launch_marker.CONFLICT:
-                return found, False
-            if found[1] > cutoff_ns or identity(run_id, pid, state) != owner:
-                return launch_marker.CONFLICT, False
+            if found is None:
+                return None, False
+            matched = found is not launch_marker.CONFLICT
+            valid = matched and found[1] <= cutoff_ns and identity(run_id, pid, state) == owner
             live = _current_stamp(owner)
-            if live == stamp:
+            if live == stamp and valid:
                 return found, True
-        # A different inode at the same timestamp makes the sampler key ambiguous.
+            # Only a matching digest ties the marker to the original stamp across a change.
+            if live and live[1] != stamp[1]:
+                return (found if matched else None), False
         if live and live[1] == stamp[1]:
             return launch_marker.CONFLICT, False
     return found, False
