@@ -172,7 +172,7 @@ def _pass(turn):
         took = kept.get("took") or []
         held = SimpleNamespace(moved=None, fruitless=0 if kept.get("moved") else kept.get(
             "fruitless", 0) + bool(kept.get("started") and not record.process_active(kept)),
-            waited=False, idle=host.IdleReading.of(kept.get("idle")), capacity=None)
+            waited=False, idle=host.IdleReading.of(kept.get("idle")), suite_hold=None)
         counted = {"fruitless": held.fruitless} if held.fruitless else {}
         started = time.time()
         held.start = {"took": took, **counted, "started": started, **record.process_owner()}
@@ -180,8 +180,8 @@ def _pass(turn):
             held.start["yielded"] = kept["yielded"]
         # Keep the last decision visible while we look again. Only a fresh refusal
         # carries it past the end of this pass.
-        if kept.get("capacity"):
-            held.start["capacity"] = kept["capacity"]
+        if kept.get("suite_hold"):
+            held.start["suite_hold"] = kept["suite_hold"]
         _keep_passes(turn, held.start)
         try:
             yield held
@@ -192,7 +192,7 @@ def _pass(turn):
             _keep_passes(turn, {"took": (took + [spent])[-20:] if checked else took,
                                 **({"fruitless": fruitless} if fruitless else {}),
                                 **({"yielded": held.start["yielded"]} if "yielded" in held.start else {}),
-                                **({"capacity": held.capacity} if held.capacity else {}),
+                                **({"suite_hold": held.suite_hold} if held.suite_hold else {}),
                                 **({"idle": held.idle._asdict()} if held.waited and held.idle
                                    else {})})
 
@@ -200,7 +200,7 @@ def _pass(turn):
 def passes(turn):
     """The line's passes (`_pass`): `took`, the seconds of its last passes that checked
     something, `fruitless` while the last of those moved nobody, `idle` where the last held a
-    suite off, `capacity` for display only, `yielded` for the members that let an overdue tip
+    suite off, `suite_hold` for display only, `yielded` for the members that let an overdue tip
     go first and still wait, and while one runs its `started`, process and, once it wrote a
     verdict, `moved`."""
     try:
@@ -218,11 +218,27 @@ def _keep_passes(turn, data):
         fresh.write_text(json.dumps(data))
         fresh.replace(path)
 
-    if "capacity" in data:
+    if "suite_hold" in data:
         with check_activity._optional():
             return write()
-        del data["capacity"]
+        del data["suite_hold"]
     write()
+
+
+@check_activity._optional()
+def _admitted(turn, held, snapshots):
+    # Queuing at the gate can take hours. A split batch may still have members
+    # waiting for room, each with its original start.
+    if not (previous := held.start.get("suite_hold")):
+        return
+    members = previous["members"]
+    before = len(members)
+    for directory, _ in snapshots:
+        members.pop(directory.name, None)
+    if len(members) != before:
+        if not members:
+            del held.start["suite_hold"]
+        _keep_passes(turn, held.start)
 
 
 def member(state):
@@ -1428,6 +1444,7 @@ def _prove_tip(turn, held, log):
             if held.waited:
                 check_activity.hold(held, runs, left)
                 return
+            _admitted(turn, held, runs)
             identity = gitcall.commit_identity(scratch, env=_scratch_env(scratch))
             batch = [merge["run"] for merge in left], len(left)
             with check_activity.prepare_behind(runs, left), landing_history.check(
@@ -2602,6 +2619,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                     held.waited = short = True      # this pass ends
                                     check_activity.hold(held, snapshots)
                                     break
+                                _admitted(turn, held, snapshots)
                                 job = pool.submit(_check_tree, member, saved, scratch, tree,
                                                   checks, log, suite, excused, group, target_tree,
                                                   (repo, upstream, tip), covered=snapshots,

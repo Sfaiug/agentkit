@@ -149,6 +149,21 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             self.assertEqual(held(), {})
             self.assertEqual(self.checks, [])
 
+            # The batch splits. Only the first gets as far as the gate.
+            limit.return_value = 1
+            land.check_line(self.turn)
+            now.return_value += 65
+            limit.return_value = 2
+            fits.side_effect = (True, False)
+
+            def queued(*_args, **_kw):
+                self.assertEqual(held(), {"last": 183})
+                raise InterruptedError
+
+            with patch.object(gate, "list_turn", queued), self.assertRaises(InterruptedError):
+                land.check_line(self.turn)
+            self.assertEqual(held(), {"last": 183})
+
     def test_bad_pass_data_neither_holds_a_task_nor_needs_repair_on_display(self):
         first = self.member("first")
         state = record.read_state(first)
@@ -162,7 +177,7 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
 
         self.assertEqual(reason(), gate.GATE_WAIT)
         valid = path.read_bytes()
-        for raw in (b"{", b'{"capacity":[]}', valid + b" " * (1 << 20)):
+        for raw in (b"{", b'{"suite_hold":[]}', valid + b" " * (1 << 20)):
             path.write_bytes(raw)
             self.assertEqual(reason(), "waiting to land")
             self.assertEqual(path.read_bytes(), raw)

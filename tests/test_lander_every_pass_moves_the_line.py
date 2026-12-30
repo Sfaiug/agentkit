@@ -181,7 +181,9 @@ class EveryPassMovesTheLine(fixture.LanderFixture, unittest.TestCase):
             self.checked()
         self.assertEqual((self.taken_by_each_pass(), self.checks), ([2, 2], []))
         self.unanswered(*members)
-        self.assertEqual(land.passes(self.turn), {"took": []})
+        kept = land.passes(self.turn)
+        self.assertCountEqual(kept.pop("suite_hold")["members"], [m.name for m in members])
+        self.assertEqual(kept, {"took": []})
 
     def test_a_pass_that_waited_on_a_delivery_ahead_counts_for_nothing(self):
         head = self.member("head", joined=0, **{"head.txt": "h\n"})

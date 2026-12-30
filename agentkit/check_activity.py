@@ -245,7 +245,7 @@ def _since(hold, attempt, now):
 def hold(held, snapshots, left=None):
     """Keep the age of each uninterrupted wait, even when the batch grows."""
     now, ends = held.window
-    previous = held.start.get("capacity")
+    previous = held.start.get("suite_hold")
     identify = _attempt if left is None else _deliveries(left)
     members = {}
     for directory, state in snapshots:
@@ -254,16 +254,16 @@ def hold(held, snapshots, left=None):
                 since = _since(previous, attempt, now) or now
                 members[directory.name] = {"attempt": attempt, "since": since}
     if members:
-        held.capacity = {"at": now, "ends": ends, "members": members}
+        held.suite_hold = {"at": now, "ends": ends, "members": members}
 
 
 @_optional()
 def _read_hold(turn):
-    return behind.read_receipt(turn.with_suffix(".passes")).get("capacity")
+    return behind.read_receipt(turn.with_suffix(".passes")).get("suite_hold")
 
 
 @_optional()
-def capacity(run, state, now, owed=None):
+def suite_hold(run, state, now, owed=None):
     """The last refusal for this still-parked attempt or still-unproven merge."""
     from . import deliver, land
     verdict = (state.get("review") or {}).get("verdict")
@@ -277,7 +277,7 @@ def capacity(run, state, now, owed=None):
         attempts = (_attempt(state),)
     for attempt in attempts:
         if turn := deliver.saved_turn_path(attempt["line"]):
-            hold = look.once(("capacity", turn), lambda: _read_hold(turn))
+            hold = look.once(("suite_hold", turn), lambda: _read_hold(turn))
             if (since := _since(hold, attempt, now)) and (owed or not record.process_active(state)):
                 return since, hold["ends"]
 
