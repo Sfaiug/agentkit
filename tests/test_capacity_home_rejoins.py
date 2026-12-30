@@ -3,6 +3,7 @@ has at rest. Each home piece still needs a turn."""
 
 from contextlib import ExitStack, contextmanager
 import fcntl
+from functools import cache
 import io
 import json
 import os
@@ -77,7 +78,11 @@ class HomeRejoins(unittest.TestCase):
                                               return_value=gitcall.repository_ids(self.repo)))
         recipe = helper._recipe(self.repo, gitcall.repository_id(self.repo))
         self.stack.enter_context(patch.object(helper, "_recipe", return_value=recipe))
-        head = gitcall.git(self.repo, "rev-parse", "HEAD")
+        revision, why = helper._revision(self.repo, None, gitcall.base_env(self.repo))
+        self.assertIsNotNone(revision, why)
+        head = revision[0]
+        self.stack.enter_context(patch.object(helper, "_revision", return_value=(revision, why)))
+        self.stack.enter_context(patch.object(gitcall, "main_checkout", cache(gitcall.main_checkout)))
         self.stack.enter_context(patch.object(helper, "_parcel", return_value=[head, head]))
         os.environ["AK_MAX_RUNS"] = ""
         os.environ.pop("AK_MIN_FREE_MB", None)
