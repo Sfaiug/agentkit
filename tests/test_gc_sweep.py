@@ -1060,6 +1060,35 @@ class GcSweep(Sandbox):
         self.assertTrue((ancient_wt / "ours.txt").exists())
         self.assertNotIn(str(ancient_wt), out.replace(f"old-run {ancient}", ""))
 
+    def test_draft_saved_after_partial_checkout_removal_survives(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        stop = worktrees.stop_checkout
+        for collect, days in ((gc.sweep, 1), (gc.gc, 35)):
+            for error in (False, True):
+                with self.subTest(collect=collect.__name__, error=error):
+                    stamp = time.time() - days * DAY
+                    directory, wt, _ = self.receipt(f"partial-{days}-{error}", self.repo,
+                                                    started_at=stamp, finished_at=stamp)
+                    self.locked_tree(wt)
+                    messages = []
+
+                    def save(*args, **kw):
+                        result = stop(*args, **kw)
+                        self.assertIs(result, False)
+                        (wt / "draft").write_text("new")
+                        if error:
+                            raise OSError("checkout removal failed")
+                        return result
+
+                    with patch.object(worktrees, "stop_checkout", save):
+                        collect(messages.append)
+                    self.assertFalse((wt / "tracked").exists())
+                    self.assertEqual((wt / "draft").read_text(), "new")
+                    self.assertIn(str(wt), gc.leftovers())
+                    self.assertEqual(sum(m.startswith(f"gc: left {wt}:") for m in messages), 1)
+                    self.assertEqual(directory.exists(), collect is gc.sweep)
+
     def test_a_refused_removal_is_never_followed_by_one_by_hand(self):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
@@ -1422,11 +1451,50 @@ class GcSweep(Sandbox):
                         gc.gc(lambda _: None)
                         self.assertTrue(self.branch_exists(self.repo, branch))
 
+    def test_checkout_lock_errors_leave_work_and_receipt_for_retry(self):
+        self_proc = [Path("/proc/self").resolve()]
+        self.stack.enter_context(patch.object(retention, "process_dirs", return_value=self_proc))
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        old = time.time() - 35 * DAY
+        raw_open, flock = os.open, fcntl.flock
+        for error, collect in ((errno.ENOENT, gc.gc), (errno.EMFILE, gc.sweep), (errno.ENOLCK, gc.sweep)):
+            name = errno.errorcode[error].lower()
+            with self.subTest(name):
+                directory, wt, branch = self.receipt(name, self.repo, started_at=old, finished_at=old)
+                shutil.rmtree(self.repo / ".git/worktrees" / name)
+                (wt / "work").write_text("keep")
+                failed = []
+
+                def open_tree(path, flags, *args, **kw):
+                    if path == wt and flags & os.O_DIRECTORY and not failed:
+                        failed.append(path)
+                        raise OSError(error, os.strerror(error), str(path))
+                    return raw_open(path, flags, *args, **kw)
+
+                def lock_tree(fd, flags):
+                    if not failed and isinstance(fd, int) and os.path.samefile(fd, wt):
+                        failed.append(wt)
+                        raise OSError(error, os.strerror(error))
+                    return flock(fd, flags)
+
+                with (patch.object(fcntl, "flock", lock_tree) if error == errno.ENOLCK
+                      else patch.object(os, "open", open_tree)):
+                    collect(lambda _: None)
+                self.assertEqual(failed, [wt])
+                self.assertEqual((wt / "work").read_text(), "keep")
+                self.assertTrue((directory / "run.json").is_file())
+                self.assertTrue(self.branch_exists(self.repo, branch))
+                self.assertNotIn(str(wt), gc.leftovers())
+                collect(lambda _: None)
+                self.assertFalse(wt.exists())
+                self.assertFalse(self.branch_exists(self.repo, branch))
+                self.assertEqual(directory.exists(), collect is gc.sweep)
+
     def test_successful_merged_removal_keeps_closed_siblings_staged_work(self):
         if os.geteuid() == 0:
             self.skipTest("root reads a chmod 000 directory")
         self_proc = [Path("/proc") / str(os.getpid())]
-        for collect in (gc.sweep, gc.gc):
+        for collect in (gc.sweep, gc.gc, worktrees.stop_checkout):
             with self.subTest(collect=collect.__name__):
                 name = f"alpha-{collect.__name__}"
                 alpha = self.seat(self.repo, name)
@@ -1437,10 +1505,15 @@ class GcSweep(Sandbox):
                 (alpha / "tracked").write_text(original)
                 self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
                 alpha.chmod(0)
-                _, beta, branch = self.receipt(f"beta-{collect.__name__}", self.repo)
+                directory, beta, branch = self.receipt(f"beta-{collect.__name__}", self.repo)
                 with (patch.object(retention, "process_dirs", return_value=self_proc),
                       patch.object(run, "git", wraps=run.git) as git_call):
-                    collect(lambda _: None)
+                    if collect is worktrees.stop_checkout:
+                        shutil.rmtree(beta)
+                        self.assertIn(str(beta), self.listed(self.repo))
+                        self.assertTrue(collect(run_record.read_state(directory), lambda _: None))
+                    else:
+                        collect(lambda _: None)
                 self.assertFalse(any(call.args[1:3] == ("worktree", "prune")
                                      for call in git_call.call_args_list))
                 self.assertFalse(beta.exists())
@@ -2789,8 +2862,10 @@ class GcSweep(Sandbox):
                                               return_value=[Path("/proc") / str(os.getpid())]))
         old = time.time() - 35 * DAY
         _, drawing_wt, drawing_branch = self.receipt("drawing", self.repo, started_at=old, finished_at=old)
-        _, partial_wt, _ = self.receipt("partial", self.other)
+        partial_wt = config.TMP / "smoke-partial"
+        self.git(self.other, "worktree", "add", "-q", str(partial_wt), "-b", "ak/partial")
         (partial_wt / "output").mkdir()
+        self.aged(partial_wt, 2 * DAY)
         partial_wt.chmod(0o555)
         self.addCleanup(lambda: partial_wt.exists() and partial_wt.chmod(0o755))
         opened = {}
@@ -2817,6 +2892,7 @@ class GcSweep(Sandbox):
             with (patch.object(gitcall, "tool_run", during_query),
                   patch.object(orch, "git_in", during_lookup)):
                 self.gc()
+            self.assertIn(partial_wt / "output" / "edit", opened)
             for path, handle in opened.items():
                 self.assertGreater(os.fstat(handle.fileno()).st_nlink, 0, path)
                 self.assertTrue(os.path.samefile(handle.name, handle.fileno()), path)

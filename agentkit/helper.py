@@ -436,9 +436,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         if useful and not useful(alias):
             continue
         fit = rooms[alias][0]
-        # A machine whose role went is sent nothing more, nor granted what it answers after;
-        # `sent` stays None while nothing was sent.
-        sent, kept = None, trees.get(alias)
+        # A machine whose role went is sent nothing more, nor granted what it answers after.
+        sent, kept, prepared_any = None, trees.get(alias), False
         # One that cannot take this command, or would hand it another's tests, is replaced afresh.
         if kept and (longs[kept] or kept.only != fresh.only):
             kept = None
@@ -461,7 +460,6 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             if began < until:
                 rooms[alias] = None, failure(BROKEN)
                 continue
-            sent, known, prepared_any = LOST, None, False
 
             def cleanup():
                 nonlocal prepared_any
@@ -482,6 +480,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             if why := stale():
                 return None, why
             known = [] if warm else _known(alias, repo, checkout=env)
+            sent = LOST
             if turn:
                 holds = [piece_cpus]
             else:
@@ -493,6 +492,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                 holds = [cpus, kind, away.memory_mb]
             try:
                 while known is not None:
+                    sent = None
+                    if alias not in _takers(work):
+                        break
                     with tempfile.TemporaryFile() as parcel:
                         heads = _parcel(cwd, away.default, known, {**recipe, **handed}, parcel,
                                         turn, commit=commit, warm=warm, env=env)
@@ -504,6 +506,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                             cleanup()
                             return None, why
                         parcel.seek(0)
+                        if alias not in _takers(work):
+                            break
                         prepared_any = True
                         # a new recipe's build fetches packages, a first suite sends the whole history
                         sent = _remote(alias, "prepare", away.key, image, repo, *holds,
@@ -524,10 +528,10 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                 broke[alias, image] = until, times + 1
             elif sent == 0:
                 broke.pop((alias, image), None)
-                # A commit or branch switch while prepare ran makes the prepared tree stale.
-                if why := stale():
-                    cleanup()
-                    return None, why
+            # The checkout may have changed during known or prepare even if we skip packing.
+            if sent in (None, 0) and (why := stale()):
+                cleanup()
+                return None, why
         if sent == 0 and not kept and alias in trees and alias in _takers(work):
             (retire or finish)(trees.pop(alias))
         if sent == 0 and alias in _takers(work):
@@ -536,7 +540,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             trees[alias] = away
             log(f"suite on {machines.label(alias)}: {fit[0]} pieces, {fit[1]} CPUs and {fit[2]} MiB each")
             return away, ""
-        if not kept and sent is not None:
+        if prepared_any:
             finish(away)
         rooms[alias] = None, failure(sent) if sent else f"takes no {work}"   # its room is gone
     return None, " · ".join(f"helper {machines.label(alias)} {reason}" for alias, (_, reason) in rooms.items())

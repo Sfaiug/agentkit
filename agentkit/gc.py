@@ -256,7 +256,7 @@ def tmp_changed(info):
     return info.st_mtime if stat.S_ISDIR(info.st_mode) else max(info.st_mtime, info.st_ctime)
 
 
-def tmp_tree_newest(path, *, observe=None):
+def tmp_tree_newest(path, *, observe=None, expected=None, on_identity=None):
     """The newest change of any entry, or None when it is not ours alone to take.
 
     Ours alone is every entry owned by this user, no link at the top, and no
@@ -268,7 +268,12 @@ def tmp_tree_newest(path, *, observe=None):
         return None
     try:
         info = path.lstat()
+        identity = retention._stat_fingerprint(info)
+        if expected is not None and identity != expected:
+            return None
         newest = tmp_changed(info)
+        if on_identity is not None:
+            on_identity(identity)
         if observe:
             observe(path, info)
     except OSError:
@@ -311,22 +316,22 @@ def tmp_tree_newest(path, *, observe=None):
     return newest
 
 
-def untouched(path, now, paths, age, *, observe=None):
+def untouched(path, now, paths, age, *, observe=None, expected=None, on_identity=None):
     """Why that entry goes, or None when it stays: ours alone (`tmp_tree_newest`), nothing in
     it changed for `age`, and held by nobody."""
     if retention.busy(path, paths):
         return None
-    newest = tmp_tree_newest(path, observe=observe)
+    newest = tmp_tree_newest(path, observe=observe, expected=expected, on_identity=on_identity)
     if newest is None or not retention.expired(newest, now, age):
         return None
     return f"untouched for {int((now - newest) // 86400)} days"
 
 
-def tmp_entry_stale(path, now, paths, *, observe=None):
+def tmp_entry_stale(path, now, paths, *, observe=None, expected=None, on_identity=None):
     """Why that top-level /tmp entry goes, or None when it stays: untouched for two days, and
     held by nobody, since anything a running process holds stays where it is."""
-    return None if tmp_protected(path.name) else untouched(path, now, paths, TMP_AGE,
-                                                           observe=observe)
+    return None if tmp_protected(path.name) else untouched(
+        path, now, paths, TMP_AGE, observe=observe, expected=expected, on_identity=on_identity)
 
 
 def tmp_harness_rules(table):
@@ -338,15 +343,18 @@ def tmp_harness_rules(table):
     return [rule for name in names if (rule := harness_plugin(name).tmp_rule(table))]
 
 
-def tmp_top_stale(path, now, paths, rules, *, automatic=False, observe=None):
+def tmp_top_stale(path, now, paths, rules, *, automatic=False, observe=None,
+                  expected=None, on_identity=None):
     """Only a harness can claim shared /tmp entries for automatic collection."""
     for rule in rules:
-        answer = rule(path, now, paths, observe=observe)
+        answer = rule(path, now, paths, observe=observe, expected=expected,
+                      on_identity=on_identity)
         if answer is not None:
             return answer
     if automatic and path.parent == TMP_BASE:
         return None, ()
-    return tmp_entry_stale(path, now, paths, observe=observe), ()
+    return tmp_entry_stale(path, now, paths, observe=observe, expected=expected,
+                           on_identity=on_identity), ()
 
 
 def stale_tmp_entries(now, base=None, *, automatic=False):
@@ -371,10 +379,12 @@ def stale_tmp_entries(now, base=None, *, automatic=False):
         if tmp_protected(name):
             continue
         path = base / name
-        why, entries = tmp_top_stale(path, now, paths, rules, automatic=automatic)
-        if why:
+        identity = []
+        why, entries = tmp_top_stale(path, now, paths, rules, automatic=automatic,
+                                     on_identity=identity.append)
+        if why and identity:
             found.append({"action": "remove", "kind": "tmp-entry", "path": str(path),
-                          "why": why})
+                          "why": why, "identity": identity[0]})
         else:
             nested.append(entries)
     for entries in nested:
@@ -1444,6 +1454,8 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=Non
     owner = run_dir if run_dir is not None else (
         config.RUNS / state["run_id"] if allowed else None)
     known = _read_leftovers() if allowed else None
+    # Even on error, retrying after stop_checkout releases the lock can erase a new draft.
+    checkout = not state.get("scratch")
     try:
         if worktrees.drop_checkout(
                 state, report, keep_branch=keep_branch, with_run=with_run, run_dir=run_dir,
@@ -1452,7 +1464,7 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=Non
     except OSError:
         if not allowed:
             raise
-        left = left_behind(tree, report, run_dir=owner, known=known)
+        left = left_behind(tree, report, run_dir=owner, cleared=checkout, known=known)
         if left is None:
             return None
         if left and str(tree) not in leftovers():
@@ -1460,7 +1472,7 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=Non
         return not retention.present(tree)
     if not allowed or (kept_checkout(state) and keep_branch is not False):
         return tree is None or not retention.present(tree)
-    left = left_behind(tree, report, run_dir=owner, known=known)
+    left = left_behind(tree, report, run_dir=owner, cleared=checkout, known=known)
     return None if left is None else not left
 
 
@@ -1979,26 +1991,32 @@ def _free_space():
         return "unknown"
 
 
-def remove_tmp_entry(path, kind, *, automatic):
+def remove_tmp_entry(path, kind, *, automatic, identity=None):
     # An earlier removal can let another process open a later target or start a live session.
+    if identity is None:
+        return False
     paths, table = tmp_processes()
     if paths is None or table is None:
         return False
     rules = tmp_harness_rules(table)
     if kind != "tmp-entry":
         for rule in rules:
-            if remove := rule(path, time.time(), paths, kind=kind):
+            if remove := rule(path, time.time(), paths, kind=kind, expected=identity):
                 return not path.is_symlink() and remove() and not retention.present(path)
         return False
 
     observed = {}
     why, _ = tmp_top_stale(path, time.time(), paths, rules, automatic=automatic,
-                           observe=observed.__setitem__)
-    if why is None or path not in observed or path.is_symlink():
+                           observe=observed.__setitem__, expected=identity)
+    if (why is None or path not in observed or path.is_symlink()
+            or retention._stat_fingerprint(observed[path]) != identity):
         return False
     if stat.S_ISDIR(observed[path].st_mode):
         return _remove_observed(path, observed)
-    if retention.fingerprint(path) != retention._stat_fingerprint(observed[path]):
+    try:
+        if retention.fingerprint(path) != identity:
+            return False
+    except OSError:
         return False
     retention.remove(path)
     return not retention.present(path)
@@ -2304,7 +2322,8 @@ def gc(report, automatic=False):
                             for child in partial:
                                 report(f"gc: remove home-entry {child}")
                     elif item["kind"] == "tmp-entry" or item.get("tmp"):
-                        done = remove_tmp_entry(path, item["kind"], automatic=automatic)
+                        done = remove_tmp_entry(path, item["kind"], automatic=automatic,
+                                                identity=item.get("identity"))
                     elif item["kind"] == "repo-tmp":
                         # A TMPDIR gc never sweeps: named once per pass, then left alone.
                         report(f"gc: {item['action']} {item['kind']} {path}{gc_why(item)}")
@@ -2577,7 +2596,8 @@ def sweep(report):
                     report(f"gc: kept {path}: {exc}")
                     continue
                 try:
-                    if item["kind"] == "merged-worktree":
+                    checkout = item["kind"] == "merged-worktree"
+                    if checkout:
                         if worktrees.stop_checkout(
                                 ready, report, run_dir=item["run"],
                                 only_if=lambda _cur, own: _sweep_ready(
@@ -2596,7 +2616,8 @@ def sweep(report):
                     continue
                 except OSError as exc:
                     report(f"gc: kept {path}: {exc}")
-                if left_behind(path, report, run_dir=item.get("run"), known=known) is not False:
+                left = left_behind(path, report, run_dir=item.get("run"), cleared=checkout, known=known)
+                if left is not False:
                     continue
                 removed.append({**item, "bytes": size})
                 report(f"gc: {item['action']} {item['kind']} {path}")

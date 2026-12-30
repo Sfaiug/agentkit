@@ -1,5 +1,6 @@
 """One headless model call: role preamble + task text -> adapter -> final.md."""
 
+import io
 import json
 import os
 import re
@@ -851,7 +852,14 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
             env = {**env, "AK_ONLY": str(listed)}
         if times is not None:
             timed = Path(out_dir) / "AK_TIMES"
-            timed.write_text(times)
+            # Each parallel check's thread can retain a buffer as large as its biggest write.
+            block = io.DEFAULT_BUFFER_SIZE
+            if isinstance(times, str) and len(times) > block:
+                with timed.open("w") as stream:
+                    for start in range(0, len(times), block):
+                        stream.write(times[start:start + block])
+            else:
+                timed.write_text(times)
             env = {**env, "AK_TIMES": str(timed)}
         said = Path(out_dir) / "first"
         if first is not None:

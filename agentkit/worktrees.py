@@ -777,16 +777,20 @@ def _stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
         log(f"WARN left worktree {wt}: the run is still going")
         return False
     with ExitStack() as held:
-        own = None
         try:
-            held.callback(os.close, own := os.open(wt, os.O_RDONLY | os.O_DIRECTORY))
-            fcntl.flock(own, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return _refuse(state, wt, log, "another removal of it is still going", run_dir)
-        except OSError:
-            pass                        # nothing there to have to itself
-        own_locks = (wt,) if own is not None else ()
-        try:
+            try:
+                own = os.open(wt, os.O_RDONLY | os.O_DIRECTORY)
+            except FileNotFoundError:
+                if not tree_missing(wt):
+                    return _refuse(state, wt, log, "could not confirm it was missing", run_dir)
+                own_locks = ()
+            else:
+                held.callback(os.close, own)
+                try:
+                    fcntl.flock(own, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return _refuse(state, wt, log, "another removal of it is still going", run_dir)
+                own_locks = (wt,)
             if not recorded:
                 return _take_checkout(state, wt, log, keep_branch, missing_only,
                                       own_locks=own_locks, only_if=only_if)
