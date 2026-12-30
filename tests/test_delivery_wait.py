@@ -99,23 +99,52 @@ class DeliveryWait(unittest.TestCase):
                                  ("acme", "waiting", "waiting for checks", ()),
                                  ("acme", "moving", "merging", ())])
 
-    def test_mergeability_polls_redraw_once_each_way(self):
+    def test_mergeability_polls_redraw_after_an_allowance_retry(self):
         lp = self.lp
         lp.state.update(merge_method="rebase", delivery_origin="acme", delivery_sha="a" * 40,
                         review={"head_sha": "a" * 40})
         clock, moves = self.watch_bar()
-        answers = [(1, "Pull Request is not mergeable"), (0, "UNKNOWN"), (0, "UNKNOWN"),
-                   (0, "CLEAN"), (0, "")]
+
+        def answers():
+            yield 1, "Pull Request is not mergeable"
+            yield 0, "UNKNOWN"
+            yield 0, "UNKNOWN"
+            turns.run_wait(lp.run_dir, 60)
+            yield 0, "UNKNOWN"
+            yield 0, "CLEAN"
+            yield 0, ""
 
         def pause(seconds):
             self.assertEqual(watch.loop_wait(record.read_state(lp.run_dir)), clock.return_value + seconds)
             clock.return_value += seconds
 
-        with patch.object(time, "sleep", pause), patch.object(gitcall, "gh", side_effect=answers), \
+        with patch.object(time, "sleep", pause), patch.object(gitcall, "gh", side_effect=answers()), \
                 patch.object(delivery, "require_review_pass"), patch.object(delivery, "merged", return_value=True):
             self.assertTrue(delivery.do_merge(lp, "https://github.com/acme/widget/pull/1", "origin/main"))
         self.assertEqual(moves, [("acme", "waiting", "waiting for GitHub", ()),
+                                 ("acme", "waiting", "waiting to retry", ()),
+                                 ("acme", "moving", "merging", ()),
+                                 ("acme", "waiting", "waiting for GitHub", ()),
                                  ("acme", "moving", "merging", ())])
+
+    def test_harness_swap_renews_each_deadline_but_redraws_once_each_way(self):
+        lp = self.lp
+        clock, moves = self.watch_bar()
+        end = clock.return_value + 3 * turns.SWAP_POLL
+        sleeps = []
+
+        def pause(seconds):
+            sleeps.append(seconds)
+            clock.return_value += seconds
+            self.assertEqual(watch.loop_wait(record.read_state(lp.run_dir)), clock.return_value)
+
+        answers = [(127, "", None, False, False), (0, "Done.", "sess-1", False, False)]
+        with patch.object(time, "sleep", pause), patch.object(turns.update, "swap_end", return_value=end), \
+                patch.object(turns.worker, "turn", side_effect=answers):
+            turns.call_retrying(config.load(), "opus", "body", self.root, lp.run_dir / "round-1" / "executor",
+                                "executor", None, lp.log)
+        self.assertEqual(sleeps, [turns.SWAP_POLL] * 3)
+        self.assertEqual([move[1] for move in moves], ["waiting", "moving"])
 
     def test_run_wait_redraws_only_for_its_recorded_owner(self):
         lp = self.lp
@@ -137,16 +166,24 @@ class DeliveryWait(unittest.TestCase):
         self.assertEqual(moves, [("acme", "waiting", "waiting to retry", ()),
                                  ("acme", "moving", "merging", ())])
 
-    def test_replaced_owner_during_sleep_gets_no_redraw(self):
+    def test_resume_follows_a_seat_rename_but_never_a_replaced_process(self):
         lp = self.lp
-        _, moves = self.watch_bar()
+        clock, moves = self.watch_bar()
 
-        def replace(seconds):
-            record.save_state(lp.run_dir, {**lp.state, "pid": os.getpid() + 1, "launched_session": "other"})
+        def change_owner(seconds):
+            with record.record(lp.run_dir) as state:
+                if state["launched_session"] == "acme":
+                    state["launched_session"] = "build"
+                else:
+                    state.update(pid=os.getpid() + 1, launched_session="other")
+            clock.return_value += seconds
 
-        with patch.object(time, "sleep", replace):
+        with patch.object(time, "sleep", change_owner):
             delivery._wait_out(lp, 60)
-        self.assertEqual(moves, [("acme", "waiting", "GitHub retry", ())])
+            delivery._wait_out(lp, 60)
+        self.assertEqual(moves, [("acme", "waiting", "GitHub retry", ()),
+                                 ("build", "moving", "merging", ()),
+                                 ("build", "waiting", "GitHub retry", ())])
 
     def test_slow_or_broken_bar_cannot_delay_a_retry_or_hide_a_stop(self):
         lp = self.lp

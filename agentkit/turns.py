@@ -707,27 +707,31 @@ def run_wait(run_dir, delay, *, during=None):
     only sleeps.
     """
     with waiting(run_dir) as mark:
-        try:
-            wait = mark(delay, during=during)
-        finally:
-            step = history.close_step(run_dir.name)     # the wait is no step's work
-        if during and wait is None and getattr(gitcall._RUN_CONTEXT, "state", {}).get("run_id") == run_dir.name:
-            raise run_record.StopRequested(f"{run_dir.name}: lost the retry receipt")
-        with wait or nullcontext():
-            time.sleep(delay)
+        _sleep_between_steps(run_dir, mark, delay, during)
+
+
+def _sleep_between_steps(run_dir, mark, delay, during=None):
+    try:
+        wait = mark(delay, during=during)
+    finally:
+        step = history.close_step(run_dir.name)     # the wait is no step's work
+    if during and wait is None and getattr(gitcall._RUN_CONTEXT, "state", {}).get("run_id") == run_dir.name:
+        raise run_record.StopRequested(f"{run_dir.name}: lost the retry receipt")
+    with wait or nullcontext():
+        time.sleep(delay)
     history.open_step(run_dir.name, step)
 
 
-def _redress_wait(run_dir, session):
-    # Even handing a bar update to tmux can block. A resume or rename can also
-    # have taken this record away from us by the time the handoff runs.
+def _redress_wait(run_dir):
+    # Even handing a bar update to tmux can block. A rename keeps this loop's
+    # process but changes the name to wake. A resume changes the process.
     def redraw():
         try:
             from . import handback
             state = run_record.read_state(run_dir) or {}
-            if (state.get("state") in run_record.ACTIVE and state.get("pid") == os.getpid()
-                    and state.get("run_id") == run_dir.name and state.get("launched_session") == session
-                    and run_record.process_active(state)):
+            session = run_record.text(state, "launched_session")
+            if (session and state.get("run_id") == run_dir.name and state.get("state") in run_record.ACTIVE
+                    and state.get("pid") == os.getpid() and run_record.process_active(state)):
                 handback.redress_seat(session)
         except run_record.StopRequested:
             raise
@@ -751,36 +755,39 @@ def waiting(run_dir, reason="retry"):
         nonlocal session
         if active:
             if session:
-                _redress_wait(run_dir, session)
+                _redress_wait(run_dir)
                 session = None
             return
-        wait, owner = mark_wait(run_dir, delay, reason, during=during)
-        if owner and owner != session:
-            _redress_wait(run_dir, owner)
+        # A poll can itself wait for GitHub's allowance and redraw as moving.
+        wait, owner, renewed = mark_wait(run_dir, delay, reason, during=during)
+        if owner and (owner != session or not renewed):
+            _redress_wait(run_dir)
             session = owner
         return wait
 
     yield mark
     if session:
-        _redress_wait(run_dir, session)
+        _redress_wait(run_dir)
 
 
 def mark_wait(run_dir, delay, reason="retry", *, during=None):
-    """Return the sleep context and, only after saving this loop's wait, its launching seat."""
+    """Return the sleep context, the saved wait's launching seat and whether it renewed the same wait."""
     wait = None
     try:
         if (run_dir / "run.json").is_file():
             with run_record.record(run_dir) as state:
                 if state.get("state") != "running" or state.get("pid", os.getpid()) != os.getpid():
-                    return None, None
+                    return None, None, False
+                previous = state.get("transient_wait")
                 now = time.time()
                 state["transient_wait"] = {"since": now, "until": now + delay,
                                            "pid": os.getpid(), "reason": reason}
                 wait = during(state) if during else None
-            return wait, run_record.text(state, "launched_session")
+            renewed = isinstance(previous, dict) and previous.get("reason") == reason
+            return wait, run_record.text(state, "launched_session"), renewed
     except OSError:
         pass            # an unwritten mark costs a stall rung, never the wait itself
-    return wait, None
+    return wait, None, False
 
 
 def shell_foreground_note():
@@ -1311,8 +1318,9 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         log(f"WARN {role} {name} exited {code} while {entry['harness']} was being swapped; "
             "starting again once that swap has ended"
             + (f", resuming session {session}" if session else ""))
-        while (end := update.swap_end(entry["harness"], *span) or 0) > (now := time.time()):
-            transient_wait(out_dir, min(SWAP_POLL, end - now))
+        with waiting(run_dir) as mark:
+            while (end := update.swap_end(entry["harness"], *span) or 0) > (now := time.time()):
+                _sleep_between_steps(run_dir, mark, min(SWAP_POLL, end - now))
         return True
 
     def next_account(until, message):
