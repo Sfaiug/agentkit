@@ -1057,16 +1057,20 @@ def _target_registration(tree, dirs, observed, held):
                 or any(retention.fingerprint(p) != retention._stat_fingerprint(observed[p])
                        for p in (tree, dot))):
             return None
-        parent_fd = held.enter_context(retention.reading(admin.parent, directory=True))
-        admin_fd = held.enter_context(retention.reading(admin, directory=True))
-        entries = _observe_admin(admin, admin_fd)
-        if entries is None:
-            return None
-        shared = {p: _index_digest(p) for p in entries
-                  if p.parent == admin and p.name.startswith("sharedindex.")}
-        return admin, parent_fd, entries, shared
+        return _pin_registration(admin, held)
     except (OSError, ValueError):
         return None
+
+
+def _pin_registration(admin, held):
+    parent_fd = held.enter_context(retention.reading(admin.parent, directory=True))
+    admin_fd = held.enter_context(retention.reading(admin, directory=True))
+    entries = _observe_admin(admin, admin_fd)
+    if entries is None:
+        raise ValueError(f"busy or uncertain Git directory {admin}")
+    shared = {p: _index_digest(p) for p in entries
+              if p.parent == admin and p.name.startswith("sharedindex.")}
+    return admin, parent_fd, entries, shared
 
 
 def _index_digest(path):
@@ -1122,6 +1126,16 @@ def _observe_admin(admin, admin_fd):
         return None
 
 
+def _points_to(admin, tree):
+    # Resolve the back-pointer's parent on both sides of checkout removal.
+    back = retention.read_bytes(admin / "gitdir").rstrip(b"\r\n")
+    if not back.endswith(b"/.git") or b"\0" in back:
+        raise ValueError(f"invalid backlink in {admin}")
+    checkout = (admin / os.fsdecode(back)).parent
+    return (checkout.name == tree.name
+            and retention.resolved_directory(checkout.parent) == tree.parent)
+
+
 def _unchanged_registration(tree, target, *, after_status=False):
     admin, parent_fd, entries, shared = target
     fp = retention._stat_fingerprint
@@ -1131,11 +1145,7 @@ def _unchanged_registration(tree, target, *, after_status=False):
                 or retention.shared_directory(admin) != admin.parent.parent
                 or (after_status and retention.git_directory(tree, follow_links=True) != admin)):
             return False
-        # Resolve the back-pointer's parent on both sides of checkout removal.
-        back = retention.read_bytes(admin / "gitdir").rstrip(b"\r\n")
-        checkout = (admin / os.fsdecode(back)).parent
-        if (not back.endswith(b"/.git") or checkout.name != tree.name
-                or retention.resolved_directory(checkout.parent) != tree.parent):
+        if not _points_to(admin, tree):
             return False
         if (_present_state(lock) != (lock in entries)
                 or (lock in entries and retention.read_bytes(lock).rstrip(b"\n") != gitcall.MAKING.encode())):
@@ -1155,12 +1165,76 @@ def _unchanged_registration(tree, target, *, after_status=False):
         return False
 
 
-def _retire_worktree_registration(tree, target):
+def _retire_worktree_registration(tree, target, verify=None):
     admin, _, entries, _ = target
-    if (_present_state(tree) is False
-            and not retention.busy(admin, retention.process_paths(own_locks=(admin,)))
-            and _unchanged_registration(tree, target) and _present_state(tree) is False):
-        _remove_observed(admin, entries)
+    held = set()
+    paths = retention.process_paths(own_locks=(admin,), held=held)
+    if retention.busy(admin, paths) or retention.busy(tree, held):
+        return False
+    if verify:
+        verify(expected=admin)
+    return (_unchanged_registration(tree, target) and _present_state(tree) is False
+            and _remove_observed(admin, entries))
+
+
+def _run_registration(common, tree, ref):
+    # Git's listing skips unreadable entries. A second backlink, or a branch
+    # registered at another path, makes the missing checkout ambiguous.
+    folder = common / "worktrees"
+    if _present_state(folder) is False:
+        return None
+    found = None
+    with retention.reading(folder, directory=True) as fd:
+        for name in os.listdir(fd):
+            admin = folder / name
+            matches = _points_to(admin, tree)
+            head = retention.read_bytes(admin / "HEAD").rstrip(b"\r\n")
+            if matches != (head == os.fsencode(f"ref: {ref}")) or (matches and found is not None):
+                raise ValueError(f"conflicting registration in {admin}")
+            if matches:
+                found = admin
+    return found
+
+
+def retire_missing_checkout(repo, tree, branch):
+    """Retire only a clean private index. Return the check to repeat before branch deletion."""
+    if not isinstance(branch, str) or not branch.startswith("ak/"):
+        raise ValueError("unknown run branch")
+    registration = gitcall._registration(repo)
+    (_, _, common, *_), _, _ = registration
+    if not retention.safe(Path(repo) / ".git"):
+        raise ValueError(f"unsafe repository at {repo}")
+    ref = f"refs/heads/{branch}"
+    tip = retention.git_ref(common, ref)
+
+    def verify(*, expected=None, commit=tip):
+        if (commit != tip or gitcall._registration(repo) != registration
+                or _run_registration(common, tree, ref) != expected
+                or retention.git_ref(common, ref) != tip or _present_state(tree) is not False):
+            raise ValueError("repository, branch or checkout changed")
+
+    admin = _run_registration(common, tree, ref)
+    if admin is not None:
+        with ExitStack() as held:
+            target = _pin_registration(admin, held)
+            _, _, entries, _ = target
+            # A clean parent index says nothing about a private submodule in modules/.
+            known = {".", "HEAD", "ORIG_HEAD", "index", "commondir", "gitdir", "logs", "logs/HEAD",
+                     "refs", "COMMIT_EDITMSG", "FETCH_HEAD"}
+            if (not tip or admin / "index" not in entries
+                    or any(str(p.relative_to(admin)) not in known for p in entries)
+                    or not _unchanged_registration(tree, target)):
+                raise ValueError(f"unverified Git directory {admin}")
+            env = {**gitcall.project_env(repo), "GIT_INDEX_FILE": str(admin / "index"),
+                   "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}
+            if (gitcall.common_dir(repo, env) != common
+                    or gitcall.git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}", env=env) != tip
+                    or gitcall.git_out(repo, "diff-index", "--cached", "--quiet",
+                                       "--ignore-submodules=none", tip, "--", env=env)[0]
+                    or not _retire_worktree_registration(tree, target, verify)):
+                raise ValueError(f"could not confirm and retire a clean index in {admin}")
+    verify()
+    return verify
 
 
 def clear_tree(tree, report, *, only_if=None, run_dir=None, observed=None):
