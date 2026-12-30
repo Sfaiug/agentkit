@@ -286,15 +286,18 @@ class FreshReviewerCopy(unittest.TestCase):
         gitcall.git(self.root, "clone", "-q", str(repo), str(owner))
         (owner / "owner.txt").write_text("owner staged\n")
         gitcall.git(owner, "add", "owner.txt")
-        before_repo = (work(repo, exact=True), head, gitcall.git(repo, "write-tree"),
+        repo_staged = gitcall.git(repo, "ls-files", "--stage", "-z", decode=bytes)
+        before_repo = (work(repo, exact=True), head, (repo / ".git/index").read_bytes(),
                        gitcall.git(repo, "for-each-ref"))
         before_owner = (work(owner, exact=True), gitcall.git(owner, "remote"),
-                        gitcall.git(owner, "rev-parse", "HEAD"), gitcall.git(owner, "write-tree"),
+                        gitcall.git(owner, "rev-parse", "HEAD"),
+                        (owner / ".git/index").read_bytes(), (owner / ".git/config").read_bytes(),
                         gitcall.git(owner, "for-each-ref"))
         cases = (
             {"GIT_DIR": str(owner / ".git"), "GIT_COMMON_DIR": str(owner / ".git"),
              "GIT_WORK_TREE": str(owner), "GIT_IMPLICIT_WORK_TREE": "1",
              "GIT_INDEX_FILE": str(owner / ".git/index"), "GIT_PREFIX": "sub/",
+             "GIT_CONFIG": str(owner / ".git/config"),
              "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name",
              "GIT_CONFIG_VALUE_0": "Caller Name"},
             {"GIT_DIR": str(owner / ".git")},
@@ -307,10 +310,11 @@ class FreshReviewerCopy(unittest.TestCase):
                     before_env = {k: os.environ[k] for k in env}
                     with gitcall.reviewer_checkout(repo, self.round / "reviewer",
                                                    self.logs.append, log_allocation=True) as copy:
-                        ce = gitcall._worktree_env(copy)
+                        ce = {**gitcall._worktree_env(copy), "GIT_CONFIG": None}
                         self.assertEqual(copy, self.round / "review-checkout")
                         self.assertEqual(gitcall.git(copy, "rev-parse", "HEAD", env=ce), head)
-                        self.assertEqual(gitcall.git(copy, "write-tree", env=ce), before_repo[2])
+                        self.assertEqual(gitcall.git(copy, "ls-files", "--stage", "-z", env=ce,
+                                                     decode=bytes), repo_staged)
                         self.assertEqual(gitcall.git(copy, "symbolic-ref",
                                                      "refs/remotes/origin/HEAD", env=ce),
                                          "refs/remotes/origin/main")
@@ -323,11 +327,12 @@ class FreshReviewerCopy(unittest.TestCase):
                     self.assertEqual({k: os.environ[k] for k in env}, before_env)
                 self.assertIn("review-note", patch_file.read_text())
                 self.assertEqual((work(repo, exact=True), gitcall.git(repo, "rev-parse", "HEAD"),
-                                  gitcall.git(repo, "write-tree"), gitcall.git(repo, "for-each-ref")),
-                                 before_repo)
+                                  (repo / ".git/index").read_bytes(),
+                                  gitcall.git(repo, "for-each-ref")), before_repo)
                 self.assertEqual((work(owner, exact=True), gitcall.git(owner, "remote"),
                                   gitcall.git(owner, "rev-parse", "HEAD"),
-                                  gitcall.git(owner, "write-tree"),
+                                  (owner / ".git/index").read_bytes(),
+                                  (owner / ".git/config").read_bytes(),
                                   gitcall.git(owner, "for-each-ref")), before_owner)
         plain, sub = self.root / "plain", repo / "plain-sub"
         plain.mkdir()

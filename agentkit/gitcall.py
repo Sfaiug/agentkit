@@ -870,7 +870,8 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
     `prepare` changes the private copy before its first look, so nothing it does there reads as
     the reviewer's edit; a plain workspace is no copy and is never prepared."""
     wt = Path(wt).resolve()
-    source_env = _worktree_env(wt)
+    # Keep caller global/CLI config and object stores, but ignore GIT_CONFIG targeting another repo.
+    source_env = {**_worktree_env(wt), "GIT_CONFIG": None}
     # Only the root is inside a worktree with no directories to climb.
     if git(wt, "rev-parse", "--is-inside-work-tree", "--show-cdup", check=False,
            env=source_env) != "true":
@@ -941,23 +942,25 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
     with ExitStack() as stack:
         remove_checkout()
         stack.callback(remove_checkout)
-        copy_env = _worktree_env(checkout)
+        copy_env = {**_worktree_env(checkout), "GIT_CONFIG": None}
         # A mirror keeps the source's base refs but owns its refs and index; a linked
         # worktree would still let a reviewer move the task branch through shared refs.
         clone_borrowing(wt, checkout / ".git", "--mirror", env=source_env)
         # Keep the copied refs without a mirror push destination back into the source.
-        git(checkout, "config", "--remove-section", "remote.origin", env=copy_env)
-        git(checkout, "config", "core.bare", "false", env=copy_env)
+        git(checkout, "config", "--local", "--remove-section", "remote.origin", env=copy_env)
+        git(checkout, "config", "--local", "core.bare", "false", env=copy_env)
         # A mirror copies origin/HEAD as a commit; it names the default branch here as there.
         if default := git(wt, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False,
                           env=source_env):
             git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", default, env=copy_env)
-        git(checkout, "read-tree", git(wt, "write-tree", env=source_env), env=copy_env)
+        # Read the source index without write-tree's cache rewrite and index lock.
+        staged = git(wt, "ls-files", "--stage", "-z", env=source_env, decode=bytes)
+        git(checkout, "update-index", "-z", "--index-info", env=copy_env, decode=bytes, data=staged)
         copy_files(wt, checkout)
         for key in ("user.name", "user.email"):
             value = git(wt, "config", "--get", key, check=False, env=source_env)
             if value:
-                git(checkout, "config", key, value, env=copy_env)
+                git(checkout, "config", "--local", key, value, env=copy_env)
         exclude = common_dir(wt, env=source_env) / "info/exclude"
         if exclude.is_file():
             (checkout / ".git/info").mkdir(exist_ok=True)
