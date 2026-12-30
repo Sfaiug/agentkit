@@ -424,8 +424,8 @@ def _publish(context, at, repository_id, line, proposals, observe, shadow):
         if not body:
             panels, body = {}, roster
         # A shadow must never displace a panel, even in a compact receipt.
-        if shadow:
-            body = _observed(lambda: encode(payload | panels | {"shadow_omissions": shadow(items)})) or body
+        if shadow and (omissions := _observed(shadow, items)) is not None:
+            body = _observed(encode, payload | panels | {"shadow_omissions": omissions}) or body
         dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
                 dir=dest.parent, prefix=f".selection-{head_sha}-", suffix=".tmp",
@@ -821,14 +821,19 @@ def chosen(lp):
             protected = set(map(path_of, reds))
             protected.update(path_of(test) for _, test, _, _ in past)
             protected.update(readers)
-            omissions = []
+            candidates = []
             with localcontext(prec=650):
                 remaining = Decimal(str(min(delivery_latency.TARGETS)))
                 for i, name, cost, score in rows:
                     if remaining <= 0 and score < threshold and name not in protected and _whole_file(name):
-                        omissions.append(i)
+                        candidates.append((i, name))
                     remaining -= Decimal(str(cost))
-            return omissions
+            if not candidates:
+                return []
+            if (recent := history.recent_test_reds(repo, since, at, context[1])) is None:
+                return None
+            protected.update(map(path_of, recent))
+            return [i for i, name in candidates if name not in protected]
 
         _publish(context, at, repository_id, line, proposals, observe, shadow if readers is not None else None)
     return (line, _Chosen(tests, fill)) if tests else None

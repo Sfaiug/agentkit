@@ -1190,6 +1190,39 @@ def round_audit(repo, since, current=None):
     return stops, past
 
 
+def recent_test_reds(repo, since, until, current=None):
+    """Test names in `test_reds` for other runs of `repo` within `[since, until]`.
+    Empty where no history exists yet; None when reading existing history fails.
+    """
+    if repo is None:
+        return set()
+    if (not isinstance(repo, str)
+            or isinstance(since, bool) or isinstance(until, bool)
+            or not isinstance(since, (int, float)) or not isinstance(until, (int, float))
+            or not (math.isfinite(since) and math.isfinite(until))):
+        return None
+    if since > until:
+        return set()
+    try:
+        os.lstat(path())
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        return None
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            # Correlated EXISTS scans test_reds once and probes runs by primary key,
+            # avoiding nested scans or Bloom filters over runs with stale statistics.
+            return {row[0] for row in db.execute(
+                "SELECT DISTINCT t.test FROM test_reds t "
+                "WHERE typeof(t.at) IN ('integer', 'real') AND t.at >= ? AND t.at <= ? "
+                "AND t.run_id IS NOT ? AND typeof(t.test) = 'text' "
+                "AND EXISTS (SELECT 1 FROM runs WHERE run_id = t.run_id AND repo = ?)",
+                (since, until, current, repo))}
+    except (OSError, sqlite3.Error, UnicodeEncodeError):
+        return None
+
+
 def test_audit(repo):
     """Per-file outcomes, the median seconds of a piece of the latest landing check that ran the
     suite whole, and the span in days of retained repo rows. Whole is every one of its more than one
