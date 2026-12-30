@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from types import FunctionType
 
@@ -815,7 +816,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
 
 def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times=None, only=None,
           failed=None, ran=None, flaky=None, absent=None, offline=False, worktree_view=False,
-          first=None, **kwargs):
+          first=None, reporting=nullcontext, **kwargs):
     """The check watchdog and status, with worker walls and throwaway HOME writes.
 
     `first`, a shell line, goes before the command, and both see a throwaway copy of the checkout
@@ -865,7 +866,7 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
                    str(said), str(script), *cmd]
         with box.command(cmd, env, out_dir, cwd=cwd, home_overlay=True, thrown=first is not None,
                          drain=True, offline=offline, frozen_times=frozen_times,
-                         worktree_view=worktree_view) as (cmd, env, spawn):
+                         worktree_view=worktree_view) as (cmd, env, spawn), reporting():
             check = getattr(gitcall._RUN_CONTEXT, "check", None)
             def oom_kills():
                 return host._oom_kill_count(host.process_cgroup()) + (check.oom_kills() if check else 0)

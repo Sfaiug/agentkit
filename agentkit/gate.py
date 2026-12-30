@@ -4173,7 +4173,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
               clean_start=None, git_env=None, append_summary=True, retrying=False,
-              split_attempts=None, **kwargs):
+              split_attempts=None, snapshot=None, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -4262,6 +4262,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     split = shard is None and names_shard(command)
     if publish and not split:
         kwargs["on_child"] = publish.bind(retry=retrying)
+    elif snapshot and not split:
+        prepare["reporting"] = functools.partial(check_activity.worker_box, run_dir, snapshot, retrying)
     if shard is not None:
         label, share = go_label(shard, only, chosen), shard if only is None else "1/1"
         if log is not None:
@@ -4599,6 +4601,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         if publish:
                             share = split_id, shard
                             here["on_child"] = publish.bind(piece, there and there.alias, share=share)
+                        elif snapshot and not there:
+                            here["reporting"] = functools.partial(
+                                check_activity.worker_box, run_dir, snapshot, not first)
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)
@@ -5594,7 +5599,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   clean_timings=None, excluded=None, fill=(), deciding=None,
                   before_replay=None, spare_replay=None, helper_free=None, night=False,
                   stop_after=None, seen=None, missing=None, failed=None, git_env=None,
-                  split_attempts=None, retry_commands=True):
+                  split_attempts=None, retry_commands=True, snapshot=...):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -5697,6 +5702,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     A check of kind `chosen` that is one command, clean on its first go (`_run_suite`'s
     `clean_start`), leaves in its `history.check` dict as `selected` the seconds of each of `only`.
     """
+    # A fallback still belongs to the slot that asked the helper. Chosen
+    # tests and the base proof can run alongside a model.
+    if run_dir is None or chosen or (checked and checked[2] == "base-proof"):
+        snapshot = None
+    elif snapshot is ...:
+        snapshot = check_activity.worker_state(run_dir)
     if clean_timings is not None:
         clean_timings.clear()
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
@@ -5808,7 +5819,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # The summary loses raw filename bytes. Write it only after timing the log.
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest, append_summary=False,
-                        retrying=first_span is not None,
+                        retrying=first_span is not None, snapshot=snapshot,
                         silence=rest if first_span is not None else window or silence,
                         on_timeout=stopped, cwd=str(cwd), output=progress,
                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -6037,6 +6048,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
     AK_SHARD runs here, as a suite has its own way there (`run_suite`).  `checked` is as
     `run_done_when` takes it: the list on the helper leaves one row."""
     say, there, asked = log or (lambda line: None), "", time.time()
+    snapshot = check_activity.worker_state(run_dir)
     if cmds and not any(map(names_shard, cmds)):
         cost = suite_cost(gitcall.declared(cwd, "tests") or "", cwd, run_dir)[1:]
         from . import nightly
@@ -6047,7 +6059,6 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
         script = "\n".join(f"printf '%s\\n' {shlex.quote(f'--- $ {cmd} ---')} && "
                            f"bash -c {shlex.quote(line)} || exit" for cmd, line in zip(cmds, lines))
         there_command, files = pinned(script, suite_times.handed(cwd), only=only)
-        snapshot = check_activity.worker_state(run_dir)
         away, why = helper.start(*cost, cwd, lambda line: None, there_command, files=files)
         if away:
             who = machines.label(away.alias)
@@ -6094,7 +6105,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
                                       helper.failure(code))
         say(f"done-when runs here: {why}")
     ok, text = run_done_when(cmds, cwd, log_path, artifacts, limit, log, silence=silence,
-                             run_dir=run_dir, checked=checked)
+                             run_dir=run_dir, checked=checked, snapshot=snapshot)
     if there:
         text = f"{there}\n\n{text}"
         log_path.write_text(text)
