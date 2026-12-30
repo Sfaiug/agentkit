@@ -204,7 +204,7 @@ class ReserveBeforeSlots(unittest.TestCase):
 
         for index in (0, 12):
             gate.gate_lock(None, index).touch()
-        for name in (".heavy-.lock", ".heavy-[99].lock", ".heavy-99.lock.tmp", ".a.b", ".a..b",
+        for name in (".heavy-.lock", ".heavy-[99].lock", ".heavy-99.lock.tmp",
                      ".merge-acme.behind.lock"):
             (runs / name).touch()
         (runs / ".heavy-7.lock").mkdir()
@@ -213,8 +213,10 @@ class ReserveBeforeSlots(unittest.TestCase):
         (runs / ".landing-wait-broken").symlink_to(runs / "missing-target")
         dead = runs / ".landing-wait-dead"
         dead.write_text(json.dumps({"since": 1.0, "run_id": "dead"}))
-        behind_file = runs / ".merge-acme.behind"
-        behind_file.write_text("[]")
+        behind_files = [runs / name for name in (".merge-acme.behind", ".merge-.behind",
+                                                 ".merge-[1].behind")]
+        for path in behind_files:
+            path.write_text("[]")
         now = 1_700_000_000.0
         passing = json.dumps({"took": [10, 10, 10], "started": now - 60, **record.process_owner()})
         for name in (".merge-b.passes", ".merge-a.passes"):
@@ -222,10 +224,6 @@ class ReserveBeforeSlots(unittest.TestCase):
 
         # Warm lazy imports before tracing memory so the bound measures only the lookups.
         self.assertIsNone(update.owed_live(now))
-        self.assertEqual(record.runs_entries(".a.", ".b"), [runs / ".a..b"])
-        self.assertEqual({p.name for p in record.runs_entries(".heavy-", ".lock")},
-                         {".heavy-0.lock", ".heavy-7.lock", ".heavy-8.lock", ".heavy-12.lock",
-                          ".heavy-.lock", ".heavy-[99].lock"})
 
         bound = unrelated_bytes / 4
         with gate.landing_wait(True, 100.0, "live-waiter", "acme.lock", False):
@@ -239,7 +237,8 @@ class ReserveBeforeSlots(unittest.TestCase):
                         ("health", lambda: watch.gates_health([]),
                          lambda got: self.assertIn("suite turns holding now", got)),
                         ("behind", behind.lines,
-                         lambda got: self.assertEqual(got, {".merge-acme.lock"})),
+                         lambda got: self.assertEqual(
+                             got, {".merge-acme.lock", ".merge-.lock", ".merge-[1].lock"})),
                         ("stalls", lambda: list(stuck.stalls(now)),
                          lambda got: self.assertEqual(
                              got, [(".merge-a.lock:" + str(now - 60), None, None),
@@ -266,26 +265,51 @@ class ReserveBeforeSlots(unittest.TestCase):
             higher.unlink()
             self.assertEqual(gate._heavy_max_existing(), 12)
 
+            dir_slot = gate.gate_lock(None, 15)
+            dir_slot.mkdir()
+            self.assertEqual(gate._heavy_max_existing(), 15)
+            dir_slot.rmdir()
+            link_slot = gate.gate_lock(None, 14)
+            link_slot.symlink_to(runs / "missing-target")
+            self.assertEqual(gate._heavy_max_existing(), 14)
+            link_slot.unlink()
+
+            closed, real_scandir = [], os.scandir
+
+            class FailingScan:
+                def __enter__(self):
+                    return self
+
+                def __iter__(self):
+                    raise OSError(errno.EIO, "scan failed")
+
+                def __exit__(self, *exc):
+                    closed.append(True)
+
+            def failing_scandir(path):
+                return FailingScan() if os.fspath(path) == str(runs) else real_scandir(path)
+
+            with patch.object(os, "scandir", failing_scandir):
+                self.assertEqual(gate._heavy_max_existing(), -1)
+                for call, empty in (
+                        (gate._landing_waiters, []),
+                        (behind.lines, set()),
+                        (lambda: watch.gates_health([]),
+                         "admission never held · suite turns never held · memory never held"),
+                        (lambda: list(stuck.stalls(now)), [])):
+                    if sys.version_info < (3, 13):
+                        with self.assertRaises(OSError) as raised:
+                            call()
+                        self.assertEqual(raised.exception.errno, errno.EIO)
+                    else:
+                        self.assertEqual(call(), empty)
+            self.assertEqual(len(closed), 5)
+
         self.assertEqual(gate._landing_waiters(), [])
         self.assertNotIn("suite turns holding now", watch.gates_health([]))
-        behind_file.unlink()
+        for path in behind_files:
+            path.unlink()
         self.assertEqual(behind.lines(), set())
-
-        closed = []
-
-        class FailingScan:
-            def __enter__(self):
-                return self
-
-            def __iter__(self):
-                raise OSError(errno.EIO, "scan failed")
-
-            def __exit__(self, *exc):
-                closed.append(True)
-
-        with patch.object(record.os, "scandir", return_value=FailingScan()):
-            self.assertEqual(record.runs_entries(".heavy-", ".lock"), [])
-        self.assertEqual(closed, [True])
 
         other = self.root / "other-runs"
         with patch.object(config, "RUNS", other):
@@ -294,6 +318,24 @@ class ReserveBeforeSlots(unittest.TestCase):
             other.mkdir()
             gate.gate_lock(None, 4).touch()
             self.assertEqual(gate._heavy_max_existing(), 4)
+
+    def test_runs_entries_matches_literal_prefix_and_suffix(self):
+        runs = gate.config.RUNS
+        runs.mkdir(parents=True, exist_ok=True)
+        for name in (".a.b", ".a..b", ".a.x.b", ".a.b.extra"):
+            (runs / name).touch()
+        self.assertEqual(sorted(record.runs_entries(".a.", ".b")),
+                         [runs / ".a..b", runs / ".a.x.b"])
+        unreadable = self.root / "unreadable"
+        unreadable.mkdir()
+        os.chmod(unreadable, 0)
+        self.addCleanup(os.chmod, unreadable, 0o700)
+        with patch.object(config, "RUNS", unreadable):
+            self.assertEqual(record.runs_entries(".a.", ".b"), [])
+        plain = self.root / "not-a-dir"
+        plain.touch()
+        with patch.object(config, "RUNS", plain):
+            self.assertEqual(record.runs_entries(".a.", ".b"), [])
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ import json
 import math
 import os
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -317,13 +318,15 @@ def runs_entries(prefix, suffix=""):
     every run directory, and closes the scan before returning so callers never hold the directory
     descriptor while opening a matched file.
     """
-    minimum = len(prefix) + len(suffix)
+    runs, minimum = config.RUNS, len(prefix) + len(suffix)
+    if sys.version_info < (3, 13) and not runs.is_dir():
+        return []
     try:
-        with os.scandir(config.RUNS) as entries:
+        with os.scandir(runs) as entries:
             return [Path(entry.path) for entry in entries
                     if (name := entry.name).startswith(prefix)
                     and (not suffix or (len(name) >= minimum and name.endswith(suffix)))]
-    except OSError:
+    except (OSError if sys.version_info >= (3, 13) else PermissionError):
         return []
 
 
