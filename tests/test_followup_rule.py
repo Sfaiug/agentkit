@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import records, submitting
-from agentkit import config, deliver, gate, gitcall, hand_in, prompts, run, transitions, turns, worker
+from agentkit import config, deliver, gate, gitcall, hand_in, land, prompts, run, transitions, turns, worker
 from agentkit import record as run_record
 
 DEFECT = "a.py:1 - empty input crashes - base abc123: `parse([])` raises IndexError"
@@ -210,7 +210,8 @@ class FollowupRule(unittest.TestCase):
         self.lp.once = ["fixture check"]
         with patch.object(gitcall, "git", return_value="abc123"), \
                 patch.object(gitcall, "commit_identity", return_value=dict(head_sha="abc123", tree_sha="tree")), \
-                patch.object(gitcall, "git_out", return_value=(0, "")), \
+                patch.object(land, "_absent_sparse", return_value=()), \
+                patch.object(land, "_clean_checkout", return_value=True), \
                 patch.object(gate, "run_done_when", return_value=(True, output)):
             self.assertTrue(run.final_check(self.lp, "origin/main"))
         self.assert_followups([DEFECT, flake])

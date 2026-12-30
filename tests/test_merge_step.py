@@ -26,6 +26,7 @@ from agentkit import config, deliver as delivery, gate, gc, gitcall, handback, h
 from agentkit import turns as model_turns     # `turns` is a list in the tests below
 from agentkit import record
 
+REAL_DONE_WHEN = gate.run_done_when
 URL = "https://github.com/fixture/repo/pull/7"
 BASE_RACE = ("GraphQL: Base branch was modified. Review and try the merge again. "
              "(mergePullRequest)")
@@ -238,6 +239,215 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         self.assertFalse(state["merge_failed"])
         self.assertEqual(len(state["round_summaries"]), 1)   # no conflict round counted
         self.assertFalse(gitcall.in_progress(wt, "rebase"))
+
+    def test_final_check_rejects_tracked_and_index_edits_at_every_boundary(self):
+        hide = "git update-index --assume-unchanged work.txt && echo debug > work.txt"
+        index_only = "echo debug > work.txt && git add work.txt && git show HEAD:work.txt > work.txt"
+        cases = (
+            ("light-undone-by-heavy", "echo debug > work.txt",
+             "touch ran_heavy && grep -x debug work.txt && git restore work.txt", False, False),
+            ("hidden-before", "touch ran_light && grep -x debug work.txt",
+             "touch ran_heavy && grep -x debug work.txt", False, False),
+            ("hidden-between", hide, "touch ran_heavy && grep -x debug work.txt", False, False),
+            ("index-between", index_only,
+             "touch ran_heavy && git show :work.txt | grep -x debug", False, False),
+            ("skip-between", "git update-index --skip-worktree work.txt && rm work.txt",
+             "touch ran_heavy && test ! -e work.txt", False, False),
+            ("ita-between", "touch generated.txt && git add -N generated.txt && rm generated.txt",
+             "git ls-files --error-unmatch generated.txt && touch ran_heavy", False, False),
+            ("ita-empty-between", "git rm -q --cached py.typed && git add -N py.typed",
+             "test -z \"$(git ls-tree $(git write-tree) -- py.typed)\" && touch ran_heavy",
+             False, False),
+            ("hook-between", "printf local > work.txt",
+             "grep -qx local work.txt && touch ran_heavy", False, False),
+            ("stat-cache-between", "cp -p test.cfg work.txt",
+             "grep -qx test work.txt && touch ran_heavy", False, False),
+            ("sparse-later", "git sparse-checkout set --no-cone '!*'",
+             "touch ran_heavy && test ! -e work.txt", False, False),
+            ("hidden-after", "grep -x work work.txt", hide, True, False),
+            ("index-after", "grep -x work work.txt", index_only, True, False),
+            ("dirty-reuse", "grep -x work work.txt", "grep -x work work.txt", False, True),
+        )
+        for name, light, heavy, runs_heavy, reused in cases:
+            with self.subTest(case=name):
+                case_root = self.root / name
+                _, _, wt = make_repos(case_root)
+                if name == "sparse-later":
+                    (wt / "omit").mkdir()
+                    (wt / "omit/thing").write_text("sparse\n")
+                    run.git(wt, "add", "omit/thing")
+                    run.git(wt, "commit", "-qm", "add omitted")
+                    run.git(wt, "sparse-checkout", "set", "--cone", "sub")
+                    self.assertFalse((wt / "omit/thing").exists())
+                if name == "ita-empty-between":
+                    (wt / "py.typed").touch()
+                    run.git(wt, "add", "py.typed")
+                    run.git(wt, "commit", "-qm", "add empty marker")
+                if name == "hook-between":
+                    hook = wt / ".git/hooks/post-index-change"
+                    hook.write_text("#!/bin/sh\nif test \"$1\" = 1 && ! git ls-files -v work.txt "
+                                    "| grep -q '^S '; then git update-index --skip-worktree "
+                                    "work.txt; fi\n")
+                    hook.chmod(0o755)
+                if name == "stat-cache-between":
+                    run.git(wt, "config", "core.trustctime", "false")
+                    (wt / "test.cfg").write_text("test\n")
+                    for file in ("work.txt", "test.cfg"):
+                        os.utime(wt / file, (1600000000, 1600000000))
+                    run.git(wt, "update-index", "--refresh")
+                lp, run_dir, _ = make_loop(case_root, wt)
+                lp.every, lp.once = [light], [heavy]
+                with patch.object(gate, "run_done_when", REAL_DONE_WHEN), \
+                        patch.object(roundloop, "fix_final_check", return_value=False), \
+                        patch.object(delivery, "prioritize"), \
+                        patch.object(delivery, "restore_weight"):
+                    if reused:
+                        self.assertTrue(roundloop.final_check(lp, "origin/main"))
+                        lp.every, lp.once = ["touch ran_light"], ["touch ran_heavy"]
+                    if name in ("hidden-before", "dirty-reuse"):
+                        run.git(wt, "update-index", "--assume-unchanged", "work.txt")
+                        (wt / "work.txt").write_text("debug\n")
+                    self.assertFalse(roundloop.final_check(lp, "origin/main"))
+                receipt = record.read_state(run_dir).get("final_check") or {}
+                self.assertEqual(receipt.get("outcome"), "failed")
+                self.assertIn("Checkout changed during the final check",
+                              (run_dir / "final-check.log").read_text())
+                if not runs_heavy:
+                    self.assertFalse((wt / "ran_heavy").exists())
+                if name in ("hidden-before", "dirty-reuse"):
+                    self.assertFalse((wt / "ran_light").exists())
+
+        # An edit during suite retiming must also be rejected before accepting a pass.
+        retime_root = self.root / "edit-during-retiming"
+        _, _, wt = make_repos(retime_root)
+        lp, run_dir, _ = make_loop(retime_root, wt)
+        lp.every, lp.once = [], ["sh checks.sh"]
+
+        def edit_while_timing(*_args, **_kw):
+            (wt / "work.txt").write_text("pending\n")
+            return ""
+
+        with patch.object(roundloop.suite_times, "refusal", side_effect=edit_while_timing), \
+                patch.object(roundloop, "fix_final_check", return_value=False), \
+                patch.object(delivery, "restore_weight"):
+            self.assertFalse(roundloop.final_check(lp, "origin/main"))
+        self.assertEqual(record.read_state(run_dir)["final_check"]["outcome"], "failed")
+
+        # Rejecting a dirty sparse-index submodule must preserve its staged-only index entry.
+        sub_root = self.root / "sparse-sub-staged"
+        _, owner, wt = make_repos(sub_root)
+        for folder in ("src", "docs"):
+            (owner / folder).mkdir()
+            (owner / folder / "data").write_text("v1\n")
+        run.git(owner, "add", ".")
+        run.git(owner, "commit", "-qm", "add package")
+        run.git(wt, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(owner), "lib")
+        run.git(wt, "commit", "-qm", "lib")
+        sub = wt / "lib"
+        run.git(sub, "sparse-checkout", "set", "--cone", "--sparse-index", "src")
+        (sub / "src/data").write_text("staged only\n")
+        run.git(sub, "add", "src/data")
+        (sub / "src/data").write_text("v1\n")
+        (sub / "src/new").touch()
+        run.git(sub, "add", "-N", "src/new")
+        lp, _, _ = make_loop(sub_root, wt)
+        lp.once = ["true"]
+        with patch.object(roundloop, "fix_final_check", return_value=False), \
+                patch.object(delivery, "restore_weight"):
+            self.assertFalse(roundloop.final_check(lp, "origin/main"))
+        self.assertEqual(run.git_out(sub, "show", ":src/data"), (0, "staged only"))
+
+    def test_final_check_allows_clean_sparse_separate_ignored_and_recovers(self):
+        for kind in ("clean", "sparse", "linked", "separate-git-dir", "ignored"):
+            with self.subTest(kind=kind):
+                case_root = self.root / kind
+                remote, _, base_wt = make_repos(case_root)
+                wt = base_wt
+                if kind == "sparse":
+                    (wt / "omit").mkdir()
+                    (wt / "omit/thing").write_text("sparse\n")
+                    run.git(wt, "add", "omit/thing")
+                    run.git(wt, "commit", "-qm", "add omitted")
+                    run.git(wt, "sparse-checkout", "set", "--cone", "sub")
+                    self.assertFalse((wt / "omit/thing").exists())
+                elif kind == "linked":
+                    wt = case_root / "linked"
+                    run.git(base_wt, "worktree", "add", "--detach", str(wt), "HEAD")
+                elif kind == "separate-git-dir":
+                    wt = case_root / "separate"
+                    run.git(case_root, "clone", "--separate-git-dir", str(case_root / "sep.git"),
+                            str(remote), str(wt))
+                    run.git(wt, "checkout", "-q", "-b", "ak/test")
+                    (wt / "work.txt").write_text("work\n")
+                    run.git(wt, "add", "work.txt")
+                    run.git(wt, "-c", "user.name=fixture", "-c", "user.email=fixture@localhost",
+                            "commit", "-qm", "work")
+                lp, run_dir, _ = make_loop(case_root, wt)
+                if kind == "ignored":
+                    lp.every, lp.once = ["echo build > unrelated"], ["test -s unrelated"]
+                else:
+                    lp.every, lp.once = ["grep -x work work.txt"], ["grep -x work work.txt"]
+                with patch.object(gate, "run_done_when", REAL_DONE_WHEN), \
+                        patch.object(delivery, "prioritize"), \
+                        patch.object(delivery, "restore_weight"):
+                    self.assertTrue(roundloop.final_check(lp, "origin/main"))
+                with patch.object(gate, "run_done_when", side_effect=AssertionError("re-ran")):
+                    self.assertTrue(roundloop.final_check(lp, "origin/main"))
+                self.assertEqual(record.read_state(run_dir)["final_check"]["outcome"], "passed")
+
+        # Normal failure recovery: a light edit stops heavy, then the fixer cleans up and passes.
+        rec_root = self.root / "recover"
+        _, _, wt = make_repos(rec_root)
+        lp, run_dir, _ = make_loop(rec_root, wt)
+        lp.every = ["test -f cleaned.txt || echo debug > work.txt"]
+        lp.once = ["touch ran_heavy && grep -x work work.txt"]
+
+        def fixer(lp2, role, text, name):
+            self.assertEqual(name, "final-fixer")
+            self.assertIn("Checkout changed during the final check", text)
+            self.assertFalse((wt / "ran_heavy").exists())
+            lp2.round_dir.mkdir(parents=True, exist_ok=True)
+            run.git(wt, "restore", "work.txt")
+            (wt / "cleaned.txt").write_text("ok\n")
+            run.git(wt, "add", "cleaned.txt")
+            run.git(wt, "commit", "-qm", "stop editing tracked file")
+            return "## Summary\nRestored work.txt."
+
+        with patch.object(gate, "run_done_when", REAL_DONE_WHEN), \
+                patch.object(roundloop, "execute", side_effect=fixer), \
+                patch.object(delivery, "prioritize"), \
+                patch.object(delivery, "restore_weight"):
+            self.assertTrue(roundloop.final_check(lp, "origin/main"))
+        self.assertTrue((wt / "ran_heavy").exists())
+        self.assertEqual(record.read_state(run_dir)["final_check"]["outcome"], "passed")
+
+    def test_final_check_noop_skips_index_scan_and_propagates_stopped(self):
+        _, _, wt = make_repos(self.root)
+        lp, _, _ = make_loop(self.root, wt)
+        lp.once = []
+        with patch.object(land, "_absent_sparse", side_effect=AssertionError("scanned index")), \
+                patch.object(land, "_clean_checkout", side_effect=AssertionError("checked clean")):
+            self.assertTrue(roundloop.final_check(lp, "origin/main"))
+
+        lp.state["target_sha"] = lp.base_sha
+        with patch.object(gitcall, "git", side_effect=gitcall.Stopped("git timed out")):
+            with self.assertRaises(gitcall.Stopped):
+                roundloop.final_check(lp, "origin/main")
+        lp.once = ["true"]
+        with patch.object(land, "_absent_sparse", side_effect=gitcall.Stopped("ls-files stopped")):
+            with self.assertRaises(gitcall.Stopped):
+                roundloop.final_check(lp, "origin/main")
+        with patch.object(land, "_clean_checkout", side_effect=gitcall.Stopped("diff stopped")):
+            with self.assertRaises(gitcall.Stopped):
+                roundloop.final_check(lp, "origin/main")
+        lp.state["final_check"] = {"outcome": "passed", "where": "landing",
+                                   "sha": lp.state["review"]["head_sha"], "suite": None}
+        with patch.object(roundloop, "current_review", side_effect=gitcall.Stopped("review stopped")):
+            with self.assertRaises(gitcall.Stopped):
+                roundloop.final_check(lp, "origin/main")
+        with patch.object(land, "_clean_checkout", side_effect=gitcall.Stopped("reuse diff stopped")):
+            with self.assertRaises(gitcall.Stopped):
+                roundloop.final_check(lp, "origin/main")
 
     def test_a_failing_final_check_spends_no_task_round_and_parks_waiting(self):
         # every review passed and the budget is spent; the once suite keeps failing on the
