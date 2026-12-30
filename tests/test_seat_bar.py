@@ -193,7 +193,11 @@ class SeatBar(Sandbox):
                               dict(state, slot_started_at=NOW - 500),
                               dict(state, slot_waiting=False)):
                 self.assertTask(unchanged, (1, "waiting"), "paused")
-            self.assertTask(dict(state, slot_wait_kind="setup"), (1, "waiting"), "waiting for setup")
+            setup = dict(state, slot_wait_kind="setup")
+            self.assertTask(setup, (1, "waiting"), "waiting for setup")
+            for note in (saved, ["setup"], 4, "   "):
+                self.assertEqual(status._activity(config.RUNS / "acme", dict(setup, slot_wait_reason=note), NOW),
+                                 ("waiting", "waiting for setup"), note)
         for note in notes:
             self.assertEqual(status._activity(config.RUNS / "acme", dict(state, slot_wait_reason=note), NOW),
                              ("waiting", "waiting for a slot · 0 ahead"), note)

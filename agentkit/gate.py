@@ -573,13 +573,15 @@ def slot_note(state):
     # A peer's poll can drop a paused waiter or put a resumed one first before the
     # waiter's own poll updates its reason. Setup takes precedence as in claim_slot.
     kind = state.get("slot_wait_kind")
-    paused = None if kind == "setup" else _paused_out(state)
+    reason = (run_record.text(state, "slot_wait_reason") or "").strip()
+    saved_pause = kind == "paused" or reason == slot_line(None)
+    if kind == "setup":
+        return reason if reason and not saved_pause else "waiting for setup"
+    paused = _paused_out(state)
     if paused:
         return slot_line(None)
     _, _, queue, *_ = slot_queue()
     run_id = state.get("run_id")
-    reason = (run_record.text(state, "slot_wait_reason") or "").strip()
-    saved_pause = kind == "paused" or reason == slot_line(None)
     if run_id in queue:
         if queue[0] != run_id or saved_pause or reason.startswith(_SLOT_POSITION):
             return slot_line(queue.index(run_id))
