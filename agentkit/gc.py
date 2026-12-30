@@ -1514,6 +1514,29 @@ def _record_unlocked(message, caller):
     caller(message)
 
 
+def _repack_deferral(git, options, objects):
+    # Git writes the new pack before dropping the old one. A second copy is an estimate:
+    # compression can change and other writers can take space during the rewrite.
+    try:
+        counts = gitcall.run_capped([*git, "count-objects", "-v"], gitcall.local_cap(), **options)
+    except subprocess.TimeoutExpired:
+        return "git count-objects timed out"
+    if counts.returncode:
+        return f"git count-objects failed (exit {counts.returncode})"
+    needed = 0
+    for key in (b"size", b"size-pack"):
+        values = re.findall(rb"^" + key + rb": (.*)$", counts.stdout, re.MULTILINE)
+        if len(values) != 1 or not re.fullmatch(rb"[0-9]{1,20}", values[0]):
+            return f"git count-objects gave no reliable {key.decode()}"
+        needed += int(values[0])
+    disk = host.disk_use(objects)
+    if disk is None or not 0 <= disk[0] <= disk[1] < float("inf"):
+        return "free space unknown"
+    free = (disk[1] - disk[0]) * 1024
+    if free < needed:
+        return f"only {int(free)} KiB free for {needed} KiB of objects"
+
+
 def pack_repositories(report):
     """Pack every Git store ak knows at the lowest priority, in use or not."""
     clean = {key: value for key, value in config.child_env().items()
@@ -1525,9 +1548,13 @@ def pack_repositories(report):
             env = {**clean,
                    "GIT_CEILING_DIRECTORIES": os.fsdecode(os.path.dirname(os.path.abspath(repo)))}
             options = {"stdin": subprocess.DEVNULL, "env": env}
+            git = ["nice", "-n", "19", "git", "-C", str(repo),
+                   "-c", "pack.threads=1", "-c", "pack.windowMemory=256m"]
+            if why := _repack_deferral(git, options, common / "objects"):
+                report(f"WARN git repack deferred in {repo}: {why}")
+                continue
             for args in PACK_COMMANDS:
-                cmd = ["nice", "-n", "19", "git", "-C", str(repo),
-                       "-c", "pack.threads=1", "-c", "pack.windowMemory=256m", *args]
+                cmd = [*git, *args]
                 if args[0] == "commit-graph":
                     result = gitcall.run_capped(cmd, gitcall.local_cap(), **options)
                 else:
