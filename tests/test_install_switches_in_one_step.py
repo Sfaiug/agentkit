@@ -12,10 +12,12 @@ test_go_live_retries_install's offline clone, its origin one commit ahead.
 
 import errno
 import importlib.util
+import json
 import os
 from pathlib import Path
 import py_compile
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -25,7 +27,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_go_live_retries_install as base
-from agentkit import config, gc, gitcall, retention, update, versions
+from agentkit import config, gc, gitcall, record, retention, update, versions
 
 git = base.git
 
@@ -353,6 +355,96 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         self.assertFalse(swapped.exists())
         self.assertNotIn(self.new, git(self.clone, "worktree", "list", "--porcelain"))
         self.live(third)
+
+    def test_checkout_and_pinned_resume_ignore_inherited_git_env(self):
+        (self.clone / "bin").mkdir()
+        # Simulates a pre-fix pinned bin/ak whose startup resolves its commit with raw os.environ.
+        (self.clone / "bin" / "ak").write_text(
+            "import json, os, subprocess, sys\n"
+            "from pathlib import Path\n"
+            "src = Path.home() / 'agentkit'\n"
+            "pin = Path(__file__).resolve().parents[1]\n"
+            "rev = subprocess.run(['git', '-C', str(src), 'rev-parse', '--verify',\n"
+            "                      f'{pin.name}^{{commit}}'], capture_output=True, text=True)\n"
+            "if rev.returncode:\n"
+            "    print(f'cannot read ak version: {rev.stderr.strip()}', file=sys.stderr)\n"
+            "    raise SystemExit(2)\n"
+            "print(json.dumps({'sha': rev.stdout.strip(), 'argv': sys.argv[1:],\n"
+            "                  'env': dict(os.environ)}))\n"
+        )
+        git(self.clone, "add", "bin/ak")
+        git(self.clone, "commit", "-q", "-m", "bin/ak")
+        commit = git(self.clone, "rev-parse", "HEAD")
+
+        other = self.root / "other"
+        other.mkdir()
+        git(other, "init", "-q", "-b", "main")
+        tracked = other / "tracked.txt"
+        tracked.write_text("base\n")
+        git(other, "add", "tracked.txt")
+        git(other, "commit", "-q", "-m", "other")
+        tracked.write_text("staged\n")
+        git(other, "add", "tracked.txt")
+        tracked.write_text("working\n")
+
+        def snapshot():
+            paths = (other / ".git" / "HEAD", other / ".git" / "index",
+                     other / ".git" / "config", tracked)
+            return [(p.name, p.read_bytes()) for p in paths] + [("refs", git(other, "show-ref"))]
+
+        before = snapshot()
+        repo_local = {
+            "GIT_DIR": str(other / ".git"),
+            "GIT_COMMON_DIR": str(other / ".git"),
+            "GIT_WORK_TREE": str(other),
+            "GIT_IMPLICIT_WORK_TREE": "1",
+            "GIT_INDEX_FILE": str(other / ".git" / "index"),
+            "GIT_PREFIX": "sub/",
+            "GIT_OBJECT_DIRECTORY": str(other / ".git" / "objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(other / ".git" / "objects"),
+            "GIT_CONFIG": str(other / ".git" / "config"),
+            "GIT_QUARANTINE_PATH": str(other / ".git" / "objects" / "incoming"),
+        }
+        inherited = {
+            **repo_local,
+            "GIT_CONFIG_PARAMETERS": "'core.bare=true' 'safe.bareRepository=explicit'",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.worktree",
+            "GIT_CONFIG_VALUE_0": str(other),
+        }
+        with patch.dict(os.environ, inherited), versions.checkout(self.clone) as pinned:
+            self.assertEqual(pinned, (config.HOME / versions.VERSIONS / commit).resolve())
+            self.assertTrue((pinned / "bin" / "ak").is_file())
+        run_dir = config.RUNS / "fix-api"
+        run_dir.mkdir()
+        record.save_state(run_dir, {"state": "interrupted", "ak_checkout": str(pinned),
+                                    "recovery_pending": True})
+        for env in ({"GIT_DIR": str(other / ".git")}, inherited):
+            with self.subTest(dispatch=sorted(env)), patch.dict(os.environ, env), \
+                    patch.object(versions, "enter") as enter:
+                versions.dispatch(["run", "resume", run_dir.name])
+                enter.assert_called_once_with(pinned)
+        # Real execv handoff from this launcher into a pre-fix pinned bin/ak drops repo-local
+        # Git variables while preserving caller config controls.
+        caller = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "acme.requested",
+                  "GIT_CONFIG_VALUE_0": "retained"}
+        for extra in ({"GIT_DIR": str(other / ".git")}, {**repo_local, **caller}):
+            with self.subTest(handoff=sorted(extra)):
+                proc = subprocess.run(
+                    [sys.executable, str(base.REPO / "bin" / "ak"), "run", "resume", run_dir.name],
+                    cwd=other, env={**os.environ, **extra},
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                said = json.loads(proc.stdout)
+                self.assertEqual(said["sha"], commit)
+                self.assertEqual(said["argv"], ["run", "resume", run_dir.name])
+                for key in repo_local:
+                    self.assertNotIn(key, said["env"])
+                if "GIT_CONFIG_COUNT" in extra:
+                    self.assertEqual(said["env"].get("GIT_CONFIG_COUNT"), "1")
+                    self.assertEqual(said["env"].get("GIT_CONFIG_VALUE_0"), "retained")
+        self.assertEqual(snapshot(), before)
 
 
 if __name__ == "__main__":
