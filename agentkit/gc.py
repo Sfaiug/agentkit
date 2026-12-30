@@ -873,11 +873,14 @@ def stale_worktrees(now, paths, *, automatic=False):
             if (item := stale_worktree(wt, now, paths, left, automatic=automatic))]
 
 
-def clear_tree(tree, report):
+def clear_tree(tree, report, *, recheck=False, run_dir=None):
     """Everything of a tree this user can remove, then git's registration of it in the
     repository git names (`orch.git_dirs`), whatever the layout, unlocked first: git never
     prunes a locked one, and one ak was still making is."""
     dirs = orch.git_dirs(tree)
+    if recheck and retention.busy(tree, retention.process_paths()):
+        worktrees.refuse(tree, run_dir)
+        return False
     retention.remove(tree, directory=True, ignore_errors=True)
     if dirs is not None and dirs[1] and dirs[0].is_dir():
         # named, not found by looking: git's safe.bareRepository refuses one it only finds
@@ -887,6 +890,7 @@ def clear_tree(tree, report):
             run.git(dirs[0], named, "worktree", "prune", check=False)
         except run.Stopped as exc:
             report(f"gc: {tree}: {exc}")
+    return True
 
 
 def unremovable(tree):
@@ -906,7 +910,7 @@ def clearable(tree):
             and tree.is_dir() and not worktrees.under_code(tree))
 
 
-def left_behind(tree, report):
+def left_behind(tree, report, *, run_dir=None):
     """Whether a tree gc just tried to remove is still there.
 
     One that holds what this user cannot remove -- root's, from a container build inside
@@ -918,7 +922,8 @@ def left_behind(tree, report):
         return False
     if not clearable(tree) or not unremovable(tree):
         return True
-    clear_tree(tree, report)
+    if not clear_tree(tree, report, recheck=True, run_dir=run_dir):
+        return True
     if not retention.present(tree):
         return False
     left = {path: at for path, at in leftovers().items() if retention.present(Path(path))}
@@ -1789,6 +1794,46 @@ def gc(report, automatic=False):
     return removed
 
 
+def sweep_merged_state(directory, paths, left, *, allow_missing=False):
+    """The run record when `directory` owns a merged worktree `ak run gc` may sweep, else None."""
+    if directory.parent != config.RUNS:
+        return None
+    recovery = directory / record.RECOVERY_LOCK
+    if retention.present(recovery) and not retention.safe(recovery):
+        return None
+    state = retention.read_json(directory / "run.json")
+    if (not state or state.get("run_id") != directory.name or state.get("scratch")
+            or state.get("state") != "pass" or state.get("merged") is not True
+            or kept_checkout(state) or retention.writer_active(state)
+            or not worktrees.provably_final(state) or record.writing(directory)):
+        return None
+    repo, worktree = state.get("repo"), state.get("worktree")
+    if (not isinstance(repo, str) or not repo or not isinstance(worktree, str)
+            or Path(worktree) != config.WT / directory.name or Path(repo) == Path(worktree)):
+        return None
+    wt = Path(worktree)
+    if worktrees.under_code(wt) or retention.busy(wt, paths) or str(wt) in left:
+        return None
+    if retention.present(wt):
+        if not retention.safe(wt):
+            return None
+    elif not allow_missing:
+        return None
+    return state
+
+
+def _sweep_ready(item, path, *, own_locks=(), allow_missing=False):
+    """Revalidate a planned sweep item against live process activity and current state."""
+    paths = retention.process_paths(own_locks=own_locks)
+    left = leftovers()
+    if item["kind"] == "merged-worktree":
+        state = sweep_merged_state(Path(item["run"]), paths, left, allow_missing=allow_missing)
+        return state if state is not None and Path(state["worktree"]) == path else None
+    if item["kind"] == "smoke-sandbox":
+        return True if str(path) not in left and retention.stale_sandbox(path, time.time(), paths) else None
+    return None
+
+
 def sweep_plan(now=None):
     """What `ak run gc` takes past the collector's proofs: every merged checkout, and
     every `smoke-*` a day old.  Read-only; the dry run prints it.
@@ -1806,21 +1851,10 @@ def sweep_plan(now=None):
     left = leftovers()
     found = []
     for directory in retention.children(config.RUNS):
-        state = retention.read_json(directory / "run.json")
-        if (not state or state.get("run_id") != directory.name or state.get("scratch")
-                or state.get("state") != "pass" or not state.get("merged") or kept_checkout(state)
-                or not worktrees.provably_final(state) or record.writing(directory)):
-            continue
-        repo, worktree = state.get("repo"), state.get("worktree")
-        if (not isinstance(repo, str) or not repo or not isinstance(worktree, str)
-                or Path(worktree) != config.WT / directory.name or Path(repo) == Path(worktree)):
-            continue
-        wt = Path(worktree)
-        if (worktrees.under_code(wt) or not retention.present(wt) or not retention.safe(wt)
-                or retention.busy(wt, paths) or str(wt) in left):
-            continue
-        found.append({"action": "remove", "kind": "merged-worktree", "path": str(wt),
-                      "run": str(directory)})
+        state = sweep_merged_state(directory, paths, left)
+        if state is not None:
+            found.append({"action": "remove", "kind": "merged-worktree",
+                          "path": str(Path(state["worktree"])), "run": str(directory)})
     found.extend(item for item in retention.stale_sandboxes(now, paths)
                  if item["path"] not in left)
     return found
@@ -1853,15 +1887,30 @@ def sweep(report):
     """Apply `sweep_plan` under the collector's lock: the items removed, `bytes` on each."""
     removed = []
     try:
-        with retention.reading(config.STATE, directory=True) as lock:
+        with worktrees.removal_pass() as refused, retention.reading(config.STATE, directory=True) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             for item in sweep_plan():
                 path = Path(item["path"])
-                size = tree_bytes(path)
+                if path in refused:
+                    continue
+                try:
+                    # Skip unsafe or busy items before walking them, then revalidate after
+                    # sizing so edits or receipt updates during the walk still keep the tree.
+                    if _sweep_ready(item, path) is None:
+                        continue
+                    size = tree_bytes(path)
+                    ready = _sweep_ready(item, path)
+                    if ready is None:
+                        continue
+                except (KeyError, TypeError, OSError) as exc:
+                    report(f"gc: kept {path}: {exc}")
+                    continue
                 try:
                     if item["kind"] == "merged-worktree":
-                        state = retention.read_json(Path(item["run"]) / "run.json") or {}
-                        if kept_checkout(state) or worktrees.stop_checkout(state, report) is None:
+                        if worktrees.stop_checkout(
+                                ready, report,
+                                only_if=lambda _cur, own: _sweep_ready(
+                                    item, path, own_locks=own, allow_missing=True) is not None) is None:
                             continue
                     else:
                         retention.remove(path, directory=True)
@@ -1875,7 +1924,7 @@ def sweep(report):
                     continue
                 except OSError as exc:
                     report(f"gc: kept {path}: {exc}")
-                if left_behind(path, report):
+                if left_behind(path, report, run_dir=item.get("run")):
                     continue
                 removed.append({**item, "bytes": size})
                 report(f"gc: {item['action']} {item['kind']} {path}")
