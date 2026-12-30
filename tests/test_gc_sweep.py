@@ -1613,6 +1613,30 @@ class GcSweep(Sandbox):
                 self.assertFalse(any(f"gc: left {resave}:" in line for line in later_logs))
                 self.assertEqual(sum(f"gc: left {locked}:" in line for line in later_logs), 1)
 
+        # A writer opening during unremovable()'s permission check on a temporarily read-only
+        # checkout with .git intact is refused for the pass, not permanently recorded.
+        temporary = self.aged(self.seat(self.repo, "temporary-ro"), 2 * DAY)
+        temporary.chmod(0o555)
+        self.addCleanup(lambda: temporary.exists() and temporary.chmod(0o755))
+        access, handles = os.access, []
+        with worktrees.removal_pass() as refused:
+            with ExitStack() as open_files:
+                def check_access(path, mode, *args, **kw):
+                    if path == temporary and mode == (os.R_OK | os.W_OK | os.X_OK) and not handles:
+                        handles.append(open_files.enter_context((temporary / "tracked").open("a")))
+                    return access(path, mode, *args, **kw)
+
+                with patch.object(os, "access", check_access):
+                    gc.gc(lambda _: None)
+                self.assertEqual(len(handles), 1)
+                self.assertTrue((temporary / ".git").exists())
+                self.assertIn(temporary, refused)
+                self.assertNotIn(str(temporary), gc.leftovers())
+        temporary.chmod(0o755)
+        with patch.object(time, "time", return_value=time.time() + 3 * DAY):
+            gc.gc(lambda _: None)
+        self.assertFalse(temporary.exists())
+
     def test_writable_orphan_losing_git_during_partial_removal_keeps_drafts(self):
         self.stack.enter_context(patch.object(gc, "pack_repositories"))
         self.stack.enter_context(patch.object(retention, "process_dirs",

@@ -1079,20 +1079,22 @@ def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False, kno
         return False
     if not clearable(tree):
         return True
+    stuck = unremovable(tree)
     refused = False
     if cleared:
-        # Our own deletions can dirty the checkout or take .git. Report what
-        # remains without trying to distinguish it from a new save or deleting again.
+        # Our own deletions can dirty the checkout or take .git. Inspect permissions and
+        # .git before activity so a writer opening during either check is still refused.
+        lost_git = had_git and _git_present(tree) is False
         if retention.busy(tree, retention.process_paths()):
             worktrees.refuse(tree, run_dir)
-            if not (had_git and _git_present(tree) is False):
+            if not lost_git:
                 return None
             # Partial removal took .git, so a later manual pass would see a plain directory
             # and erase a draft written here. Preserve it in leftovers while still refusing it.
             refused = True
-        elif not unremovable(tree) and not (had_git and _git_present(tree) is False):
+        elif not stuck and not lost_git:
             return True
-    elif not unremovable(tree):
+    elif not stuck:
         return True
     elif not clear_tree(tree, report, run_dir=run_dir):
         return None
