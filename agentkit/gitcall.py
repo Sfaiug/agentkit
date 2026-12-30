@@ -2371,16 +2371,18 @@ def declared(wt, key, *, strict=False):
     path = Path(wt) / "AGENTS.md"
     try:
         text = path.read_text(errors="replace")
-    except FileNotFoundError:
-        if strict and path.is_symlink():
+    except OSError as exc:
+        if not strict:
+            return None
+        try:
+            mode = path.lstat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+                return None
             raise
-        return None
-    except (NotADirectoryError, IsADirectoryError):
-        return None
-    except OSError:
-        if strict:
-            raise
-        return None
+        if isinstance(exc, IsADirectoryError) and stat.S_ISDIR(mode):
+            return None
+        raise
     return front_value(text, key)
 
 

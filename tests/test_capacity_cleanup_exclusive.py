@@ -704,6 +704,73 @@ class CleanupExclusive(unittest.TestCase):
                 self.assertFalse(wt.exists())
                 self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
 
+    def test_transient_rotation_or_linked_declaration_fault_preserves_cleanup(self):
+        real_open = Path.open
+        for kind in ("acme.env", "AGENTS.md", "env-dir", "parent-is-file", "target-is-dir"):
+            with self.subTest(kind=kind):
+                run_id = f"20261219-0900-rot-{kind.replace('.', '-')}"
+                wt, run_dir = config.WT / run_id, config.RUNS / run_id
+                self.git("worktree", "add", "-q", str(wt), "-b", f"ak/{run_id}")
+                run_dir.mkdir()
+                state = {**self.state, "run_id": run_id, "worktree": str(wt),
+                         "branch": f"ak/{run_id}"}
+                (run_dir / "run.json").write_text(json.dumps(state))
+                releases = self.root / f"releases-{run_id}"
+                (self.root / "during").write_text(
+                    f'echo "${{RESOURCE:-wrong-job}}" >> "{releases}"\n')
+                env_dir = self.root / f"env-{run_id}"
+                env_dir.mkdir()
+                env_file = env_dir / "acme.env"
+                env_file.write_text("RESOURCE=acme-job\n")
+                told = []
+                with (patch.object(config, "ENV", env_dir),
+                      patch.object(worktrees.worker, "kill_marked"),
+                      patch.object(gc, "unremovable", return_value=True)):
+                    if kind in ("acme.env", "AGENTS.md", "env-dir"):
+                        target = wt / "AGENTS.md" if kind == "AGENTS.md" else env_file
+                        if kind == "env-dir":
+                            backing = env_dir.rename(self.root / f"settings-{run_id}")
+                            env_dir.symlink_to(backing)
+                        else:
+                            backing = target
+                        outages = []
+
+                        def rotating(path, *args, **kw):
+                            if path != target or outages:
+                                return real_open(path, *args, **kw)
+                            saved = backing.rename(self.root / f"backup-{run_id}")
+                            try:
+                                return real_open(path, *args, **kw)
+                            except FileNotFoundError:
+                                outages.append(kind)
+                                raise
+                            finally:
+                                saved.rename(backing)
+
+                        with patch.object(Path, "open", rotating):
+                            self.assertIsNone(gc.drop_tree(state, wt, told.append))
+                        self.assertEqual(outages, [kind])
+                    else:
+                        folder = self.root / f"shared-{run_id}"
+                        folder.mkdir()
+                        declaration = wt / "AGENTS.md"
+                        target = declaration.rename(folder / "rules")
+                        declaration.symlink_to(target)
+                        broken = folder if kind == "parent-is-file" else target
+                        saved = broken.rename(self.root / f"backup-{run_id}")
+                        broken.touch() if broken == folder else broken.mkdir()
+                        try:
+                            self.assertIsNone(gc.drop_tree(state, wt, told.append))
+                        finally:
+                            broken.unlink() if broken == folder else broken.rmdir()
+                            saved.rename(broken)
+                    self.assertTrue(wt.exists())
+                    self.assertFalse(releases.exists())
+                    self.assertFalse((run_dir / "cleanup.log").exists())
+                    self.assertTrue(worktrees.drop_checkout(state, told.append))
+                self.assertFalse(wt.exists())
+                self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
