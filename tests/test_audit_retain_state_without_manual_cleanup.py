@@ -772,6 +772,49 @@ if not review:
                     self.assertTrue(mutated)
                 self.assertEqual(log.read_bytes(), b"new" if (mutated and case == "source") else b"old")
 
+            # Even if opened and mapped after file watches are disarmed while the directory watch
+            # is still armed, and kept open (no close-write yet), the directory watch catches IN_OPEN.
+            with self.subTest(mode="fresh", point=f"mmap-open-held-{case}"), ExitStack() as held:
+                work = self.root / f"post-sync-mmap-held-{case}"
+                work.mkdir()
+                log, dest = work / "log.txt", work / "log.txt.gz"
+                log.write_bytes(b"old")
+                expected = retention.fingerprint(log)
+                buf = io.BytesIO()
+                with gzip.GzipFile(filename=log.name, mode="wb", fileobj=buf, mtime=0) as packed:
+                    packed.write(b"new")
+                libc = retention.ctypes.CDLL(None)
+                add, remove = libc.inotify_add_watch, libc.inotify_rm_watch
+                directories, wrote = set(), False
+
+                def observe_watch(queue, watch_path, mask):
+                    wd = add(queue, watch_path, mask)
+                    if wd >= 0 and stat.S_ISDIR(os.stat(watch_path).st_mode):
+                        directories.add(wd)
+                    return wd
+
+                def held_mmap_race(queue, wd):
+                    nonlocal wrote
+                    if wd in directories and not wrote:
+                        target = dest if case == "archive" else log
+                        try:
+                            writer = os.open(target, os.O_RDWR | os.O_NONBLOCK)
+                        except BlockingIOError:
+                            return remove(queue, wd)
+                        stream = held.enter_context(os.fdopen(writer, "r+b"))
+                        mapping = held.enter_context(mmap.mmap(stream.fileno(), 0))
+                        mapping[:] = buf.getvalue() if case == "archive" else b"new"
+                        wrote = True
+                    return remove(queue, wd)
+
+                libc.inotify_add_watch = observe_watch
+                libc.inotify_rm_watch = held_mmap_race
+                with patch.object(retention.ctypes, "CDLL", return_value=libc):
+                    self.assertFalse(retention.compress(log, expected))
+                if self._can_anonymous_archive(work):
+                    self.assertTrue(wrote)
+                self.assertEqual(log.read_bytes(), b"new" if (wrote and case == "source") else b"old")
+
         # If inotify watches cannot be armed, decline removal and leak no descriptors.
         work = self.root / "post-sync-no-watch"
         work.mkdir()

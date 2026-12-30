@@ -1028,9 +1028,9 @@ def _source_matches(path, expected, parent, fd):
 
 
 # inotify(7): file changes (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_OPEN |
-# IN_DELETE_SELF | IN_MOVE_SELF) and directory entry or child changes.
+# IN_DELETE_SELF | IN_MOVE_SELF) plus directory entry events (MOVED_FROM/TO, CREATE, DELETE).
 _ARCHIVE_FILE_WATCH = 0xc2e
-_ARCHIVE_DIR_WATCH = 0xfce
+_ARCHIVE_DIR_WATCH = _ARCHIVE_FILE_WATCH | 0x3c0
 
 
 @contextmanager
