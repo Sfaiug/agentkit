@@ -722,55 +722,29 @@ def _sleep_between_steps(run_dir, mark, delay, during=None):
     history.open_step(run_dir.name, step)
 
 
-def _redress_wait(run_dir):
-    # Even handing a bar update to tmux can block. A rename keeps this loop's
-    # process but changes the name to wake. A resume changes the process.
-    def redraw():
-        try:
-            from . import handback
-            state = run_record.read_state(run_dir) or {}
-            session = run_record.text(state, "launched_session")
-            pid = os.getpid()
-            stat = host.proc_stat(pid)
-            if (session and state.get("run_id") == run_dir.name and state.get("state") in run_record.ACTIVE
-                    and stat is not None and not stat.exited
-                    and handback._birth(state) == (pid, host.boot_id(), stat.start)):
-                handback.redress_seat(session)
-        except run_record.StopRequested:
-            raise
-        except Exception:
-            pass     # display only
-
-    try:
-        threading.Thread(target=redraw, daemon=True).start()
-    except run_record.StopRequested:
-        raise
-    except Exception:
-        pass
-
-
 @contextmanager
 def waiting(run_dir, reason="retry"):
     """Renew the watchdog's mark on every sleep, redraw only when the wait changes."""
+    from . import handback
     session = None
 
     def mark(delay, *, during=None, active=False):
         nonlocal session
         if active:
             if session:
-                _redress_wait(run_dir)
+                handback.redress_run(run_dir)
                 session = None
             return
         # A poll can itself wait for GitHub's allowance and redraw as moving.
         wait, owner, renewed = mark_wait(run_dir, delay, reason, during=during)
         if owner and (owner != session or not renewed):
-            _redress_wait(run_dir)
+            handback.redress_run(run_dir)
             session = owner
         return wait
 
     yield mark
     if session:
-        _redress_wait(run_dir)
+        handback.redress_run(run_dir)
 
 
 def mark_wait(run_dir, delay, reason="retry", *, during=None):
