@@ -778,6 +778,19 @@ def scratch(near, *, prefix=None):
         yield folder
 
 
+@contextmanager
+def writable_scratch(name, parent=None):
+    """Restore owner access through the no-follow handle. A folder closed to reading
+    can still be opened with O_PATH."""
+    fd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        if stat.S_IMODE(os.fstat(fd).st_mode) != 0o700:
+            os.chmod(f"/proc/self/fd/{fd}", 0o700)
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def process_active(state):
     pid = state.get("pid")
     if not host.alive(pid):

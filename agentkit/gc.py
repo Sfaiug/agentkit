@@ -862,14 +862,8 @@ def clear_scratch(folder):
 
 
 def _opened(name, parent):
-    """The folder `name` in the one open as `parent`, open to its owner: its mode is set
-    through a handle that reads nothing (`O_PATH`), as one closed to reading opens no other."""
-    held = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-    try:
-        os.chmod(f"/proc/self/fd/{held}", 0o700)
+    with record.writable_scratch(name, parent) as held:
         return os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=held)
-    finally:
-        os.close(held)
 
 
 def stale_worktrees(now, paths, *, automatic=False):

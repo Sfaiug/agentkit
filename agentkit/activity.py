@@ -258,14 +258,11 @@ def writer_alive(match):
 
 def clear_report(folder, *, parent=None):
     """Only our own names, even if another file arrived or a link took the folder."""
-    fd = os.open(folder, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-    try:
+    with record.writable_scratch(folder, parent) as fd:
         for name in ("report", "report.json", "report" + _PROGRESS):
             with suppress(FileNotFoundError):
                 os.unlink(name, dir_fd=fd)
         os.rmdir(folder, dir_fd=parent)
-    finally:
-        os.close(fd)
 
 
 def current(run_dir):
