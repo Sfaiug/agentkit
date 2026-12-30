@@ -103,7 +103,7 @@ linux() {
   # probe: docker answers; half of `cpus`, what one suite takes at most, and a load that leaves
   # what is spare of them.
   probe() {
-    docker info >/dev/null 2>&1 && spare Memory || return
+    spare Memory || return    # listing the containers already requires a working engine
     cpus=$(( limit / 2 ))
     load=$(awk -v half="$cpus" -v spare="$spare" 'BEGIN {
       printf "%.15g\n", (spare < half ? half - spare : 0) }')

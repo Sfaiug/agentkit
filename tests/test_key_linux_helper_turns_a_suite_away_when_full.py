@@ -30,6 +30,7 @@ OTHER = "ak-helper-widgets:ba9876543210"
 DOCKER = r"""#!/bin/bash
 cd "$(dirname "$0")/../docker" || exit 1
 case $1 in
+info) echo info >>calls ;;
 build)    # build -q -t IMAGE -f RECIPE CONTEXT
   : >"started-$4"
   while [ -e together ] && [ "$(ls started-* | wc -l)" -lt 2 ]; do sleep 0.1; done
@@ -275,6 +276,14 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         calls = self.machine / "docker/calls"
         self.assertEqual(calls.read_text().split(), expected.split())
         calls.unlink()
+
+    def test_a_probe_checks_docker_through_its_inventory(self):
+        self.assertEqual(self.offer(), (4, 58982))
+        self.inventory_calls("ps")
+        self.arm("on-ps", "exit 1\n")
+        failed = self.helper("probe")
+        self.assertEqual((failed.returncode, failed.stdout), (253, b""))
+        self.inventory_calls("ps")
 
     def test_both_prices_use_one_inventory(self):
         self.running("first", 2, 48)
