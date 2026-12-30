@@ -181,7 +181,7 @@ class SeatBar(Sandbox):
         mark = dict(pid=owner["pid"], since=NOW - 75, until=NOW + 20)
         with patch.object(host, "frozen_cgroup", return_value=None):
             self.assertTask(state, (0, "moving"), "fixing", NOW - 300)
-            self.assertTask(dict(state, gate_turn=mark), (0, "waiting"), "waiting for tests", NOW - 75)
+            self.assertTask(dict(state, gate_turn=mark), (0, "waiting"), "waiting for test capacity", NOW - 75)
             merge = dict(state="running", step="merge", transient_wait=dict(mark, reason="retry"), **owner)
             self.assertTask(merge, (2, "waiting"), "waiting to retry", NOW - 75)
             poll = dict(mark, reason="retry", since=NOW - 1, until=NOW - 1 + turns.SWAP_POLL)
@@ -195,6 +195,24 @@ class SeatBar(Sandbox):
             self.assertTask(dict(state, frozen_since=NOW - 15), (0, "waiting"), "frozen", NOW - 15)
             self.assertTask(dict(state, launch_pending=True, launch_owner=owner),
                             (0, "waiting"), "waiting to start")
+
+    def test_an_extra_piece_keeps_its_rank_but_dates_its_own_wait(self):
+        directory = self.going("acme", "fix-api", step="done-when", **record.process_owner())
+        rank = NOW - 525
+        self.assertEqual(gate.mark_gate_wait(directory, self.repo, rank), rank)
+        state = record.read_state(directory)
+        turn = state["gate_turn"]
+        self.assertEqual(turn["since"], rank)
+        self.assertTask(state, (0, "waiting"), "waiting for test capacity", NOW, NOW + 70)
+        self.assertEqual(status._activity(directory, state, NOW + 70),
+                         ("waiting", "waiting for a heavy suite turn 1m"))
+        for bad in (None, [], True, float("nan"), 10 ** 400, rank - 1, NOW + 1):
+            turn["wait_since"] = bad
+            self.assertTask(state, (0, "waiting"), "waiting for test capacity")
+        gate.mark_gate_wait(directory, None)
+        self.assertNotIn("gate_turn", record.read_state(directory))
+        gate.mark_gate_wait(directory, self.repo)
+        self.assertNotIn("wait_since", record.read_state(directory)["gate_turn"])
 
     def test_only_the_current_wait_dates_the_task(self):
         self.seat("fix-api")
@@ -232,9 +250,9 @@ class SeatBar(Sandbox):
                 self.assertEqual((task, task.since, task.age), ((2, "moving"), NOW - 90, None))
         with patch.object(terminal, "format_age", side_effect=RuntimeError):
             self.assertEqual(menu.run_state_word(dict(state="running", step_at=NOW, step="merge")), "working")
-        with patch.object(terminal, "format_age", side_effect=record.StopRequested), \
-                self.assertRaises(record.StopRequested):
-            menu.task_projection(dict(state="queued", queued_at=NOW), NOW)
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with patch.object(terminal, "format_age", side_effect=stop), self.assertRaises(stop):
+                menu.task_projection(dict(state="queued", queued_at=NOW), NOW)
         with patch.object(activity, "current", side_effect=OSError):
             self.assertTask(dict(state, deployed=None), (2, "waiting"), "waiting for health", NOW - 400)
             self.assertTask(dict(state, deployed_passed=True),

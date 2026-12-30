@@ -522,7 +522,7 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
                 return None
             return "unknown", "activity unavailable"
         word = "waiting" if activity == "waiting" else "working"
-        if activity == "waiting" and reason == "waiting for tests":
+        if activity == "waiting" and reason == gate.GATE_WAIT:
             reason = gate.gate_turn_note(state) or reason
     except (run_record.StopRequested, gitcall.Stopped):
         raise
