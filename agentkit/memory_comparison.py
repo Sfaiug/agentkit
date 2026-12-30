@@ -59,8 +59,10 @@ def observe(decision):
                      slot_started_at=holder.state["slot_started_at"] if projection else None,
                      remaining_mb=holder.remaining_mb, measured_mb=holder.measured_mb, projection=projection,
                      **(dict(cutoff_ns=holder.cutoff_ns) if projection and "pending" not in projection
-                        and getattr(holder, "launch_peak", ...) is not ...
-                        and type(holder.cutoff_ns) is int and holder.cutoff_ns >= 0 else {}))
+                        and type(holder.cutoff_ns) is int and holder.cutoff_ns >= 0 else {}),
+                     **(dict(credit_mb=holder.measured_mb) if projection and projection.get("startup_mb") is not None
+                        and getattr(holder, "launch_peak", ...) is ...
+                        and record.finite_number(holder.measured_mb) and holder.measured_mb > 0 else {}))
                 for holder, projection in zip(holders, details["starters"], strict=True)]
     if "growth_mb" in details:
         startup_mb = None
@@ -103,7 +105,8 @@ def _index_samples(launch_readings, by_key):
     """Precompute per-launch times, readings and suffix maxima once so each poll only bisects."""
     indexed = {}
     for key, readings in launch_readings.items():
-        n = len(readings)
+        if not (n := len(readings)):
+            continue
         launch_peak = by_key[key]["peak_mb"]
         times, values, later = [0] * n, [None] * n, [None] * n
         seen, best, peak, has_conflict = set(), None, 0, False
@@ -115,12 +118,10 @@ def _index_samples(launch_readings, by_key):
             else:
                 seen.add(mb)
                 peak = max(peak, mb)
-                if best is None or mb >= best[1]:
-                    best = times[i], mb
+                best = (times[i], mb) if best is None or mb >= best[1] else best
             # A later conflict cannot exceed a reading that already equals the completed launch peak.
             later[i] = best if best and (not has_conflict or best[1] == launch_peak) else None
-        if n:
-            indexed[key] = times, values, later, seen if peak == launch_peak else None
+        indexed[key] = times, values, later, seen if peak == launch_peak else None
     return indexed
 
 
@@ -157,12 +158,11 @@ def _fallback(launch, remaining, peak_at_poll, cutoff_ns=None, indexed=None):
                    **detail, peak_mb=peak, growth_mb=growth)
 
 
-def _after_poll(launch, estimate, peak_at_poll, cutoff_ns=None, indexed=None):
-    measured = _since_poll(launch, peak_at_poll, cutoff_ns, indexed)
-    if not measured:
+def _after_poll(launch, estimate, peak_at_poll, cutoff_ns=None, indexed=None, credit=None):
+    if not (measured := _since_poll(launch, peak_at_poll, cutoff_ns, indexed)):
         return None
     observed, detail = measured
-    reserved = max(0, estimate - (peak_at_poll or 0)) if launch["first"] else estimate
+    reserved = max(0, estimate - ((peak_at_poll if credit is None else credit) or 0)) if launch["first"] else estimate
     if score := _shortfall(reserved, observed):
         return dict(**detail, **score)
 
@@ -291,12 +291,15 @@ def _starter(item, launches, pending_grants, by_key, launch_readings, row, lower
     if projection.keys() & {"startup_mb", "growth_mb"} != {price}:
         return None
     estimate = projection[price]
-    if "peak_at_poll_mb" in projection or "cutoff_ns" in item:
+    if "peak_at_poll_mb" in projection or "cutoff_ns" in item or "credit_mb" in item:
         if not record.finite_number(item.get("slot_started_at")):
             return None
         peak_at_poll = projection.get("peak_at_poll_mb")
         cutoff_ns = item["cutoff_ns"] if "cutoff_ns" in item else None
         if "cutoff_ns" in item and (type(cutoff_ns) is not int or cutoff_ns < launch["observed_ns"]):
+            return None
+        credit = item["credit_mb"] if "credit_mb" in item else None
+        if "credit_mb" in item and not (launch["first"] and estimate is not None and peak_at_poll is None and record.finite_number(credit) and credit >= 0):
             return None
         indexed = launch_readings.get(launch_key) if cutoff_ns is not None else None
         if estimate is None:
@@ -305,7 +308,7 @@ def _starter(item, launches, pending_grants, by_key, launch_readings, row, lower
         if score is None or (peak_at_poll is not None and not (
                 record.finite_number(peak_at_poll) and 0 < peak_at_poll <= launch["peak_mb"])):
             return None
-        after = _after_poll(launch, estimate, peak_at_poll, cutoff_ns, indexed)
+        after = _after_poll(launch, estimate, peak_at_poll, cutoff_ns, indexed, credit)
         return dict(score, after_poll=after) if after is not None else score
     return _score(launch, estimate)
 
@@ -427,8 +430,7 @@ def _starters(row, items, launches, pending_grants, by_key, launch_readings, win
     if items is not None:
         at = row["at"]
         lower, upper = launch_memory._ns(at - window), launch_memory._ns(at)
-        return [_starter(item, launches, pending_grants, by_key, launch_readings, row, lower, upper)
-                for item in items]
+        return [_starter(item, launches, pending_grants, by_key, launch_readings, row, lower, upper) for item in items]
 
 
 def _compare(rows, details, launches, pending_grants, by_key, launch_readings, window):
@@ -500,8 +502,7 @@ def evaluate(since):
             startups, pending_grants = _grant_matches(db, keys, first_by_slot)
             # Never filter out an earlier conflicting link for the same grant_id before grouping.
             retries = launch_memory.completed_retries(db, float("-inf"), by_key)
-            launch_readings = _index_samples(
-                launch_samples.completed(db, _sample_keys(rows, details, by_key)), by_key)
+            launch_readings = _index_samples(launch_samples.completed(db, _sample_keys(rows, details, by_key)), by_key)
     except (OSError, sqlite3.Error):
         return []
     _compare(rows, details, {"startup": startups, "growth": retries},

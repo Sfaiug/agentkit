@@ -752,9 +752,7 @@ class CapacityProjectGrowth(Sandbox):
         self.strip_cutoffs(*self.rows())
         before_old, missing_old, sampled_old = memory_comparison.evaluate(NOW)
         self.assertEqual((before_old["starters"], sampled_old["starters"], missing_old["starters"]), (
-            [dict(run_id="peer", boot="acme", role="executor", launched_ns=first.stamp[1], observed_ns=first.observed_ns,
-                  kind="fallback", first=True, basis="since_poll", peak_at_poll_mb=500, peak_mb=500, growth_mb=420,
-                  estimate_mb=0, observed_mb=0, shortfall_mb=0)],
+            [dict(run_id="peer", boot="acme", role="executor", launched_ns=first.stamp[1], observed_ns=first.observed_ns, kind="fallback", first=True, basis="since_poll", peak_at_poll_mb=500, peak_mb=500, growth_mb=420, estimate_mb=0, observed_mb=0, shortfall_mb=0)],
             [None] * len(bad) + [dict(base, basis="since_poll", peak_at_poll_mb=180, observed_mb=520, shortfall_mb=520)],
             [dict(base, basis="launch_growth", peak_at_poll_mb=None, observed_mb=590, shortfall_mb=590)]))
 
@@ -852,7 +850,8 @@ class CapacityProjectGrowth(Sandbox):
                 after_sample.prices, after_sample.state, after_sample.peak, [explicit], at=after_sample.at)[1],
                 (201.25, 1))
             memory_comparison.observe(after_sample._replace(starters=[explicit]))
-        self.assertNotIn("cutoff_ns", json.loads(self.rows()[-1]["starters"])[0])
+        saved_explicit, = json.loads(self.rows()[-1]["starters"])
+        self.assertEqual((saved_explicit["cutoff_ns"], saved_explicit["credit_mb"]), (starter.cutoff_ns, 80))
 
         # 4) Damaged numeric TEXT isolates per launch; a malformed second row makes its launch ambiguous.
         self.add_starting_worker("damaged", "executor", 1, 500, first.stamp[1] + 1, 8)
@@ -984,7 +983,7 @@ class CapacityProjectGrowth(Sandbox):
                dict(item, projection=dict(projection, peak_at_poll_mb=True)),
                dict(item, projection=dict(projection, peak_at_poll_mb="180")),
                dict(item, cutoff_ns="bad"), dict(item, cutoff_ns=True),
-               dict(item, cutoff_ns=reviewer.observed_ns - 1),
+               dict(item, cutoff_ns=reviewer.observed_ns - 1), dict(item, credit_mb=10),
                no_slot, dict(item, slot_started_at=item["slot_started_at"] + 1)]
         self._sql("UPDATE memory_comparisons SET starters=? WHERE rowid=5",
                   (json.dumps([old, missing, peak_only, *bad, item]),))
@@ -1026,7 +1025,6 @@ class CapacityProjectGrowth(Sandbox):
         for a, kw in pending:
             history._write(*a, **kw)
         read_peaks = history.peaks_so_far
-
         def mid_sample(*a, **kw):
             with patch.object(launch_memory, "_current", first):
                 sample(300)
@@ -1035,10 +1033,16 @@ class CapacityProjectGrowth(Sandbox):
             poll(465)
         for mb in (120, 250, 200):
             sample(mb, also_poll=True)
-        # Reproduced reviewer dip: 443, 120, 121, 445 MiB; middle decisions reserve 171.875 in 465 MiB.
+        # Reproduced reviewer dip: 443, 120 (via 6-arg replay), 121, 445 MiB; middle decisions reserve 171.875.
         reviewer = launch("reviewer", 135, NOW - 6)
-        for mb in (443, 120, 121):
-            sample(mb, also_poll=True)
+        sample(443, also_poll=True)
+        sample(120)
+        saved_dip = []
+        with patch.object(gate, "observe_admission", saved_dip.append):
+            poll(465)
+        with patch.object(launch_memory, "_current", None):
+            memory_comparison.observe(saved_dip[0]._replace(starters=[gate.StartingHolder(*saved_dip[0].starters[0][:6])]))
+        sample(121, also_poll=True)
         with patch.object(memory_forecast, "forecast", return_value=(281.25, 0)):
             poll(465)
         sample(445, also_poll=True)
@@ -1063,12 +1067,10 @@ class CapacityProjectGrowth(Sandbox):
         history.finish_run("peer", final_state="pass")
         rows = self.rows()
         for row in (*rows[6:9], rows[10]):
-            self.assertEqual((row["admitted"], row["trial_admitted"], row["trial_peak_mb"], row["trial_starting_mb"]),
-                             (0, 1, 281.25, 171.875))
+            self.assertEqual((row["admitted"], row["trial_admitted"], row["trial_peak_mb"], row["trial_starting_mb"]), (0, 1, 281.25, 171.875))
         self.assertEqual((rows[9]["trial_admitted"], rows[9]["trial_starting_mb"]), (1, 0))
         real_connect, queries = history._connect, []
-        with patch.object(history, "_connect", side_effect=lambda *a, **kw: (
-                db := real_connect(*a, **kw), db.set_trace_callback(queries.append), db)[0]):
+        with patch.object(history, "_connect", side_effect=lambda *a, **kw: (db := real_connect(*a, **kw), db.set_trace_callback(queries.append), db)[0]):
             evaluated = memory_comparison.evaluate(NOW)
         self.assertEqual((len(queries), sum("launch_samples" in q for q in queries)), (6, 1))
         (f120a, _), (f300, _), (f120b, _), (f250, _), (f200, _) = self.launch_readings("peer", first.observed_ns)
@@ -1089,27 +1091,23 @@ class CapacityProjectGrowth(Sandbox):
             [dict(first_score, after_poll=since(300, 120, f120b, 250, f250, 0, 130, 130))],
             [dict(first_score, after_poll=since(300, 250, f250, 200, f200, 0, 0, 0))], [first_score],
             [dict(review_score, after_poll=since(443, 443, r443, 445, r445, 171.875, 2, 0))],
-            [dict(review_score, after_poll=since(443, 120, r120, 445, r445, 171.875, 325, 153.125))],
+            [dict(review_score, after_poll=since(None, 120, r120, 445, r445, 171.875, 325, 153.125))],
             [dict(review_score, after_poll=since(443, 121, r121, 445, r445, 171.875, 324, 152.125))],
             [dict(review_score, estimate_mb=0, shortfall_mb=310, after_poll=since(443, 121, r121, 445, r445, 0, 324, 324))],
             [review_score], [dict(fb_base, **since(443, 120, b120, 350, b350, 10, 230, 220))], [None],
             [conflict_score], [None]])
-
-        # Exact cutoff boundary, pre/post cutoffs, old peak-only records, and missing peak samples.
-        dip_item, fb_item = json.loads(rows[7]["starters"])[0], json.loads(rows[11]["starters"])[0]
+        # Exact cutoff boundary, pre/post cutoffs, old peak-only records, and missing gate highs.
+        dip_item, fb_item = json.loads(rows[8]["starters"])[0], json.loads(rows[11]["starters"])[0]
         self._sql("UPDATE memory_comparisons SET starters=? WHERE rowid=?", (json.dumps([
-            dict(dip_item, cutoff_ns=r120), dict(dip_item, cutoff_ns=reviewer.observed_ns),
-            dict(dip_item, cutoff_ns=r445)]), rows[7]["rowid"]))
-        self.assertEqual(memory_comparison.evaluate(NOW)[7]["starters"], [
-            dict(review_score, after_poll=since(443, 120, r120, 445, r445, 171.875, 325, 153.125)), review_score, review_score])
-        for row, item in ((rows[7], dip_item), (rows[11], fb_item)):
-            self._sql("UPDATE memory_comparisons SET starters=? WHERE rowid=?", (json.dumps([
-                {k: v for k, v in item.items() if k != "cutoff_ns"}, item]), row["rowid"]))
+            dict(dip_item, cutoff_ns=r121), dict(dip_item, cutoff_ns=reviewer.observed_ns), dict(dip_item, cutoff_ns=r445)]), rows[8]["rowid"]))
+        self.assertEqual(memory_comparison.evaluate(NOW)[8]["starters"], [
+            dict(review_score, after_poll=since(443, 121, r121, 445, r445, 171.875, 324, 152.125)), review_score, review_score])
+        for row, item in ((rows[8], dip_item), (rows[11], fb_item)):
+            self._sql("UPDATE memory_comparisons SET starters=? WHERE rowid=?", (json.dumps([{k: v for k, v in item.items() if k != "cutoff_ns"}, item]), row["rowid"]))
         self._sql("DELETE FROM launch_samples WHERE run_id='peer' AND mb=443")
         checked = memory_comparison.evaluate(NOW)
-        self.assertEqual((checked[7]["starters"], checked[11]["starters"]), (
-            [dict(review_score, after_poll=dict(basis="since_poll", peak_at_poll_mb=443, estimate_mb=171.875,
-                                                observed_mb=2, shortfall_mb=0)), review_score],
+        self.assertEqual((checked[8]["starters"], checked[11]["starters"]), (
+            [dict(review_score, after_poll=dict(basis="since_poll", peak_at_poll_mb=443, estimate_mb=171.875, observed_mb=2, shortfall_mb=0)), review_score],
             [dict(fb_base, basis="since_poll", peak_at_poll_mb=443, estimate_mb=10, observed_mb=0, shortfall_mb=0), None]))
 
     def retry_caller(self):
