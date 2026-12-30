@@ -15,7 +15,6 @@ from collections import Counter, namedtuple
 import fcntl
 import hashlib
 import io
-import locale
 import os
 import re
 import secrets
@@ -25,7 +24,7 @@ import tarfile
 import tempfile
 import time
 
-from . import config, gitcall, machines, orch, turns, verification_delta
+from . import config, gitcall, machines, orch, turns, verification_delta, worker
 
 LOST = 255            # ssh's own failure
 LACKS = 3             # mac.sh's `prepare`: the copy there lacks history the parcel left out
@@ -497,21 +496,17 @@ def piece(away, shard, command):
                    command)
 
 
-def _names(text):
-    return list(dict.fromkeys(line for line in text.splitlines() if line.strip()))
-
-
 def failed(away, shard, named="failed"):
     """The tests the ended piece of `shard` named as failed there (`AK_FAILED`), or with `named`
     "flaky" as failed, then passed (`AK_FLAKY`), "ran" as run (`AK_RAN`), or "not-there" as not
     there (`AK_NOT_THERE`), from the file piece.sh gives it, never from what it printed, each as
     written (`worker.names`); None where the helper does not answer."""
     try:
-        reply = _remote(away.alias, "failed", away.key, _vm(away, shard), named, text=True,
-                        errors="replace", timeout=30)
+        reply = _remote(away.alias, "failed", away.key, _vm(away, shard), named,
+                        encoding="utf-8", errors="surrogateescape", timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return None if reply.returncode else _names(reply.stdout)
+    return None if reply.returncode else worker.parse_names(reply.stdout)
 
 
 def reports(away, shard):
@@ -539,8 +534,7 @@ def report_names(away, shard, keys):
         return {key: failed(away, shard, "not-there" if key == "absent" else key)
                 for key in keys}
     files = dict(zip(("ran", "failed", "flaky", "absent"), raw))
-    encoding = locale.getpreferredencoding(False)    # as subprocess text mode does in failed
-    return {key: _names(files[key].decode(encoding, errors="replace")) for key in keys}
+    return {key: worker.parse_names(files[key]) for key in keys}
 
 
 def finish(away, *, limits=None):

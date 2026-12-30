@@ -82,6 +82,15 @@ class MacFailureRerunsItsFiles(unittest.TestCase):
         self.assertIn("--- AK_SHARD=2/6 ---\n[exit 0]\npiece 2/6", text)
         self.assertNotIn("listed", text)
 
+    def test_a_helper_piece_with_only_malformed_failed_bytes_runs_whole_here(self):
+        (self.fake / "failed").write_bytes(b"test_\xff.py\n")
+        code, text, _ = gate.run_suite(SUITE, 30, cwd=self.repo,
+                                       activity=self.root / "live.log", output=io.BytesIO(),
+                                       log=lambda _line: None, stderr=subprocess.STDOUT)
+        self.assertEqual(code, 0, text)
+        self.assertIn("--- AK_SHARD=2/6 ---\n[exit 0]\npiece 2/6", text)
+        self.assertNotIn("listed", text)
+
     def test_an_interrupted_piece_on_the_helper_runs_whole_here(self):
         for stop in ("143", "124"):
             with self.subTest(stop=stop):

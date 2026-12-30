@@ -1146,7 +1146,7 @@ def chosen_tests(lp, named, head):
         if ok is not False:
             break
         failed = list(dict.fromkeys(t for dec in reds for t in dec.get("failed", ())))
-        if not failed:
+        if not failed or not all(suite_times.runner_path(t) for t in failed):
             break
         if base is None:
             state = getattr(lp, "state", None)

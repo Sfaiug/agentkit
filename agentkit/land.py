@@ -986,7 +986,7 @@ def _flaked(turn, directory, state, scratch, tree, log_path, log, flaky, failed,
             repairs += [{"file": _file(name), **entry["repair"]}] if "repair" in entry else []
         seen = [sight for sight in seen if now - sight["at"] < FLAKY]
         repairs = [repair for repair in repairs if now - repair["at"] < FLAKY]
-        logs, reds = {test: [] for test in flaky}, []     # each test seen, its red's log first
+        logs, reds = {test: [] for test in flaky if suite_times.runner_path(test)}, []     # each test seen, its red's log first
         for red in (red for red in kept.get("red", ()) if now - red["at"] < FLAKY):
             ran = passed.get(red["command"], ()) if red["tree"] == tree else ()
             logs.update((test, [red["log"]]) for test in red["tests"] if ran is None or test in ran)

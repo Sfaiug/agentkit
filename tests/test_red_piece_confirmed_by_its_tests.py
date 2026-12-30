@@ -394,6 +394,63 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 worker.boxed(["true"], 10, env=dict(os.environ), cwd=self.root, activity=activity, ran=ran)
             self.assertEqual(gate.unfinished(ran, activity, []), hung)
 
+    def test_selected_reports_require_exact_utf8_and_do_not_retry_bad_bytes(self):
+        literal, accent = "test_\ufffd.py", "cas\xe9.py"
+        bad = b"test_\xff.py\ntest_\xfe.py\n"
+        log = self.run_dir / "utf8.log"
+        for present in (False, True):
+            seen = []
+            def finish(_cmd, _limit, *, env, **_kw):
+                Path(env["AK_RAN"]).write_bytes(
+                    bad + (literal.encode() + b"\n" if present else b"") + accent.encode() + b"\n")
+                return 0, "", False
+            with patch.object(worker, "limited", side_effect=finish), log.open("wb") as out:
+                code, _, killed = gate.run_suite(
+                    "sh suite.sh", 10, cwd=self.root, activity=log, output=out,
+                    run_dir=self.run_dir, only=[literal, accent], chosen=[literal, accent],
+                    shard="1/1", seen=seen)
+            self.assertFalse(killed)
+            self.assertEqual((code == 0, literal in seen, accent in seen), (present, present, True))
+        # Malformed bytes in failed/flaky/absent neither blame literal U+FFFD nor crash UTF-8 logs.
+        seen, failures, flaky, absent = [], [], [], []
+        def finish_bad(_cmd, _limit, *, env, **_kw):
+            Path(env["AK_RAN"]).write_bytes(bad + literal.encode() + b"\n")
+            for key in ("AK_FAILED", "AK_FLAKY", "AK_NOT_THERE"):
+                Path(env[key]).write_bytes(bad)
+            return 0, "", False
+        with patch.object(worker, "limited", side_effect=finish_bad), log.open("wb") as out:
+            code, _, killed = gate.run_suite(
+                "sh suite.sh", 10, cwd=self.root, activity=log, output=out,
+                run_dir=self.run_dir, only=[literal], chosen=[literal],
+                shard="1/1", seen=seen, failures=failures, flaky=flaky, absent=absent)
+        self.assertEqual((code, killed), (1, False))
+        for group in (failures, flaky, absent):
+            self.assertNotIn(literal, group)
+        # Genuine UTF-8 absence still passes what the tree holds; malformed bytes do not.
+        for raw_absent, expected in ((bad, []), (literal.encode() + b"\n", [literal])):
+            absent = []
+            def finish_absent(_cmd, _limit, *, env, **_kw):
+                Path(env["AK_NOT_THERE"]).write_bytes(raw_absent)
+                return 2, "", False
+            with patch.object(worker, "limited", side_effect=finish_absent), log.open("wb") as out:
+                gate.run_suite(
+                    "sh suite.sh", 10, cwd=self.root, activity=log, output=out,
+                    run_dir=self.run_dir, only=[literal], shard="1/1", absent=absent)
+            self.assertEqual(absent, expected)
+        # A failing sharded piece with only undecodable bytes in AK_FAILED retries whole.
+        calls, real = [], worker.boxed
+        def spy(cmd, limit, *, env, only=None, **kw):
+            calls.append((env["AK_SHARD"], only))
+            return real(cmd, limit, env=env, only=only, **kw)
+        script = ('if [ "$AK_SHARD" = "1/2" ] && [ ! -e once ]; then '
+                  'touch once; printf "test_\\377.py\\n" >"$AK_FAILED"; exit 1; fi')
+        with patch.object(worker, "boxed", side_effect=spy):
+            code, _, killed = gate.run_suite(
+                script, 15, cwd=self.root, activity=log, output=BytesIO(), run_dir=self.run_dir)
+        self.assertEqual((code, killed), (0, False))
+        self.assertEqual(sorted(calls[:2]), [("1/2", None), ("2/2", None)])
+        self.assertEqual(calls[2:], [("1/2", None)])
+
     def test_a_link_named_as_failed_is_not_followed_out_of_the_box(self):
         secret, failed, activity = self.root / "acme-token", [], self.root / "check.log"
         secret.write_text("acme-secret\n")

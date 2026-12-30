@@ -4005,13 +4005,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             test for test in ran if test in failed]
         if both:
             output.write(f"[named as run (AK_RAN) and as failed (AK_FAILED): {' '.join(both)}]\n"
-                         .encode())
+                         .encode("utf-8", "surrogateescape"))
             code = 1
         clash = replayed is not None and [test for test in gone if any(
             _in_tests(name, [test]) for name in replayed + ran)]
         if clash:
             output.write(f"[named as not there (AK_NOT_THERE) though run (AK_RAN): "
-                         f"{' '.join(clash)}]\n".encode())
+                         f"{' '.join(clash)}]\n".encode("utf-8", "surrogateescape"))
             code = code or 1
             if clashed is not None:
                 clashed.extend(clash)
@@ -4020,7 +4020,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             test, lost)] + _shown_run(only, replayed + ran, failed)
         if live and not code:
             output.write(f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(live))}]\n"
-                         .encode())
+                         .encode("utf-8", "surrogateescape"))
             code = 1
         if only is not None:
             if requested is not None:
@@ -4070,7 +4070,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                               quiet=measured.quiet if measured else None, failed=failed,
                               flaky=flaky, used=used, **prepare, **kwargs)
         observed("", result[0], result[2])
-        confirmed["1/1"] = failed if result[0] > 0 else []
+        confirmed["1/1"] = ([t for t in failed if suite_times.runner_path(t)]
+                            if result[0] > 0 else [])
         if named is not None and result[0] > 0:
             named.extend(failed)
         if measured and not result[2] and result[0] != SUITE_BUSY:
@@ -4338,10 +4339,17 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         observed(shard, code, killed)
                     if there and code and ran_to_end(code) and not killed:
                         tests[:] = helper.failed(there, shard) or []
+                    # Unrepresentable bytes cannot be retried via AK_ONLY or confirmed as a name.
+                    bad_failed = [t for t in tests if not suite_times.runner_path(t)]
+                    if bad_failed:
+                        doubtful = True
+                        if code:
+                            tests[:] = [t for t in tests if suite_times.runner_path(t)]
                     # A test its own runner saw fail, then pass, may be any piece's: no plain end.
                     if reported:
                         doubtful = True
-                    unclear = (killed or not ran_to_end(code) or bool(code) != bool(tests)
+                    unclear = (killed or not ran_to_end(code) or bool(bad_failed)
+                               or bool(code) != bool(tests)
                                or only and (not set(tests) <= set(ran) <= set(only)
                                             or not code and set(ran) != set(only)))
                     if unclear and (killed or not there or code not in (*helper.GONE, helper.FULL)):
@@ -5560,7 +5568,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # part of it ran; no failure an interruption cut short makes a test flaky
                     live = _shown_run(only, seen, failures)
                     handed = only + [test for test in live
-                                     if test not in only and _in_tests(test, only)]
+                                     if test not in only and _in_tests(test, only)
+                                     and suite_times.runner_path(test)]
                     replayed, first = seen + live, []
                     continue
                 if missing:
@@ -5574,7 +5583,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
-                again = chosen and not killed and [test for test in first if _in_tests(test, handed)]
+                again = chosen and not killed and [
+                    test for test in first
+                    if _in_tests(test, handed) and suite_times.runner_path(test)]
                 if again:
                     # a test it named as run and not as failed passed: not so one it never reached
                     narrow = again + [item for item in handed
