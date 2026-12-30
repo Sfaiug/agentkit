@@ -984,19 +984,20 @@ def _anonymous_output(parent):
 
 
 def _source_matches(path, expected, parent, fd):
-    if not safe(path) or fingerprint(path) != expected:
-        return False
     try:
-        return (_stat_fingerprint(os.stat(path.name, dir_fd=parent, follow_symlinks=False)) == expected
+        if any(stat.S_ISLNK(ancestor.lstat().st_mode) for ancestor in reversed(path.parents)):
+            return False
+        return (fingerprint(path) == expected
+                and _stat_fingerprint(os.stat(path.name, dir_fd=parent, follow_symlinks=False)) == expected
                 and _stat_fingerprint(os.fstat(fd)) == expected)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
 
 
 def _archive_matches(name, parent, before, published):
     try:
         info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except OSError:
+    except FileNotFoundError:
         return False
     return ((info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_size, info.st_mtime_ns) == before
             and _stat_fingerprint(info) == published and info.st_nlink == 1)

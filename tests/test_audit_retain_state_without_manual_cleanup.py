@@ -1132,6 +1132,24 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
                 dest.unlink()
             self.assertEqual((list(work.iterdir()), fds()), ([log], before_fds))
 
+        # Metadata I/O errors after data or parent sync propagate while keeping the source.
+        real_stat, real_fstat = os.stat, os.fstat
+        for stage in ("data", "parent"):
+            phase = [None]
+            def mark_sync(fd, _phase=phase):
+                real_fsync(fd)
+                _phase[0] = "parent" if stat.S_ISDIR(real_fstat(fd).st_mode) else "data"
+            def fail_stat(name, *args, _stage=stage, _phase=phase, **kwargs):
+                if _phase[0] == _stage and kwargs.get("dir_fd") is not None:
+                    raise OSError(errno.EIO, "metadata I/O error")
+                return real_stat(name, *args, **kwargs)
+            with patch.object(retention.os, "fsync", side_effect=mark_sync), \
+                    patch.object(retention.os, "stat", side_effect=fail_stat), \
+                    self.assertRaises(OSError) as err:
+                retention.compress(log, ident)
+            self.assertEqual((err.exception.errno, log.read_bytes(), fds()), (errno.EIO, data, before_fds))
+            dest.unlink(missing_ok=True)
+
         # Retry succeeds, publishing that exact unlinked inode with preserved gzip format/mode.
         seen_ino = []
         def record_inode(fd):
@@ -1171,8 +1189,10 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
         # Hosts without os.O_TMPFILE use the existing .part path cleanly.
         log, dest = work / "no-flag.txt", work / "no-flag.txt.gz"
         log.write_bytes(data)
-        with patch.object(os, "O_TMPFILE", create=True):
-            del os.O_TMPFILE
+        with ExitStack() as stack:
+            if hasattr(os, "O_TMPFILE"):
+                stack.enter_context(patch.object(os, "O_TMPFILE", create=True))
+                del os.O_TMPFILE
             self.assertTrue(retention.compress(log, retention.fingerprint(log)))
         self.assertFalse(log.exists())
         self.assertEqual(gzip.decompress(dest.read_bytes()), data)
