@@ -441,6 +441,15 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             if _revision(cwd, commit, env)[0] != revision:
                 return None, "checkout changed during suite helper setup"
             sent, known, prepared_any = LOST, [] if warm else _known(alias, repo), False
+
+            def stale():
+                try:
+                    return _revision(cwd, commit, env)[0] != revision
+                except gitcall.Stopped:
+                    if prepared_any:
+                        finish(away)
+                    raise
+
             if turn:
                 holds = [piece_cpus]
             else:
@@ -456,8 +465,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                         heads = _parcel(cwd, away.default, known, {**recipe, **handed}, parcel,
                                         turn, commit=commit, warm=warm)
                         # Confirm the parcel and live checkout still match the outset recipe and names.
-                        if (len(heads) != 1 + bool(away.default) or heads[0] != target
-                                or _revision(cwd, commit, env)[0] != revision):
+                        if len(heads) != 1 + bool(away.default) or heads[0] != target or stale():
                             if prepared_any:
                                 finish(away)
                             return None, "checkout changed during suite helper setup"
@@ -469,7 +477,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                     # The copy went since `known` answered: the whole history, once.
                     known = [] if known and sent == LACKS else None
             except (OSError, subprocess.SubprocessError):
-                if _revision(cwd, commit, env)[0] != revision:
+                if stale():
                     if prepared_any:
                         finish(away)
                     return None, "checkout changed during suite helper setup"
@@ -480,6 +488,10 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                 broke[alias, image] = until, times + 1
             elif sent == 0:
                 broke.pop((alias, image), None)
+                # A commit or branch switch while prepare ran makes the prepared tree stale.
+                if stale():
+                    finish(away)
+                    return None, "checkout changed during suite helper setup"
         if sent == 0 and not kept and alias in trees and alias in _takers(work):
             (retire or finish)(trees.pop(alias))
         if sent == 0 and alias in _takers(work):

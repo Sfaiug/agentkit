@@ -687,23 +687,35 @@ class SuiteHelper(unittest.TestCase):
             self.assertEqual(tar.extractfile("heads").read().decode().split()[0], first)
         helper.finish(away)
 
-        # Movement after a LACKS prepare declines and cleans up the helper key from attempt 1.
-        reset("main", first)
-        remote = helper._remote
+        # Movement during prepare (whether LACKS or exit 0, including turns) declines and finishes.
+        for label, code, move, turn_case in (
+                ("lacks then advance", helper.LACKS, lambda: git("checkout", "-q", "--detach", second), False),
+                ("prepare advances turn", 0, lambda: git("checkout", "-q", "--detach", second), True),
+                ("prepare switches branch", 0, lambda: git("checkout", "-q", "other"), False)):
+            with self.subTest(case=label):
+                reset("main", first)
+                remote = helper._remote
+                if turn_case:
+                    (config.HOME / config.CONFIG_NAME).write_text(
+                        '[machines."acme-mac"]\nwork = ["turns"]\n')
 
-        def lacks_then_move(alias, verb, *args, **kwargs):
-            reply = remote(alias, verb, *args, **kwargs)
-            if verb == "prepare":
-                reply.returncode = helper.LACKS
-                git("checkout", "-q", "--detach", second)
-            return reply
+                def prepare_then_move(alias, verb, *args, _code=code, _move=move, **kwargs):
+                    reply = remote(alias, verb, *args, **kwargs)
+                    if verb == "probe" and turn_case:
+                        reply.stdout += "turns 1\n"
+                    if verb == "prepare":
+                        reply.returncode = _code
+                        _move()
+                    return reply
 
-        with patch.object(helper, "_known", return_value=[first]), \
-                patch.object(helper, "_remote", side_effect=lacks_then_move):
-            away, why = helper.start(1, 512, self.repo, lambda _: None, "true")
-        self.assertIsNone(away)
-        self.assertTrue(why)
-        self.assertEqual(verbs(), ["probe", "prepare", "finish"])
+                with patch.object(helper, "_known", return_value=[first]), \
+                        patch.object(helper, "_remote", side_effect=prepare_then_move):
+                    away, why = helper.start(1, 512, self.repo, lambda _: None, "true",
+                                             turn=(lambda _tar: None) if turn_case else None)
+                self.assertIsNone(away)
+                self.assertTrue(why)
+                self.assertEqual(verbs(), ["probe", "prepare", "finish"])
+                (config.HOME / config.CONFIG_NAME).write_text('suite_helper = "acme-mac"\n')
 
     def test_start_preserves_non_utf8_refs_and_propagates_stops(self):
         git = lambda *a: gitcall.git(self.repo, *a, env=gitcall.STAMP)
