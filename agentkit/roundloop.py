@@ -3322,7 +3322,6 @@ def final_check(lp, upstream):
                 cmds_once, lp.wt, log_path, lp.artifacts, max(0, left), lp.log,
                 silence=lp.turn_limit, run_dir=lp.run_dir, heavy=True,
                 timings=timings)
-            clean = pinned_clean()
         else:
             ok_once, text_once = True, ""
         ok = ok_every and ok_once
@@ -3333,7 +3332,7 @@ def final_check(lp, upstream):
                 suite, timings)):
             ok = False
             text += "\n\n" + failure
-        if not clean:
+        if not clean or not pinned_clean():
             ok = False
             changed = ("Checkout changed during the final check; "
                        "these commands do not verify the pinned commit.")

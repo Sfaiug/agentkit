@@ -253,6 +253,10 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
              "touch ran_heavy && git show :work.txt | grep -x debug", False, False),
             ("skip-between", "git update-index --skip-worktree work.txt && rm work.txt",
              "touch ran_heavy && test ! -e work.txt", False, False),
+            ("ita-between", "touch generated.txt && git add -N generated.txt && rm generated.txt",
+             "git ls-files --error-unmatch generated.txt && touch ran_heavy", False, False),
+            ("stat-cache-between", "cp -p test.cfg work.txt",
+             "grep -qx test work.txt && touch ran_heavy", False, False),
             ("sparse-later", "git sparse-checkout set --no-cone '!*'",
              "touch ran_heavy && test ! -e work.txt", False, False),
             ("hidden-after", "grep -x work work.txt", hide, True, False),
@@ -270,6 +274,12 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                     run.git(wt, "commit", "-qm", "add omitted")
                     run.git(wt, "sparse-checkout", "set", "--cone", "sub")
                     self.assertFalse((wt / "omit/thing").exists())
+                if name == "stat-cache-between":
+                    run.git(wt, "config", "core.trustctime", "false")
+                    (wt / "test.cfg").write_text("test\n")
+                    for file in ("work.txt", "test.cfg"):
+                        os.utime(wt / file, (1600000000, 1600000000))
+                    run.git(wt, "update-index", "--refresh")
                 lp, run_dir, _ = make_loop(case_root, wt)
                 lp.every, lp.once = [light], [heavy]
                 with patch.object(gate, "run_done_when", REAL_DONE_WHEN), \
@@ -291,6 +301,22 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                     self.assertFalse((wt / "ran_heavy").exists())
                 if name in ("hidden-before", "dirty-reuse"):
                     self.assertFalse((wt / "ran_light").exists())
+
+        # An edit during suite retiming must also be rejected before accepting a pass.
+        retime_root = self.root / "edit-during-retiming"
+        _, _, wt = make_repos(retime_root)
+        lp, run_dir, _ = make_loop(retime_root, wt)
+        lp.every, lp.once = [], ["sh checks.sh"]
+
+        def edit_while_timing(*_args, **_kw):
+            (wt / "work.txt").write_text("pending\n")
+            return ""
+
+        with patch.object(roundloop.suite_times, "refusal", side_effect=edit_while_timing), \
+                patch.object(roundloop, "fix_final_check", return_value=False), \
+                patch.object(delivery, "restore_weight"):
+            self.assertFalse(roundloop.final_check(lp, "origin/main"))
+        self.assertEqual(record.read_state(run_dir)["final_check"]["outcome"], "failed")
 
     def test_final_check_allows_clean_sparse_separate_ignored_and_recovers(self):
         for kind in ("clean", "sparse", "linked", "separate-git-dir", "ignored"):

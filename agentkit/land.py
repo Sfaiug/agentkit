@@ -1568,20 +1568,32 @@ def _absent_sparse(wt, env):
 
 
 def _clean_checkout(wt, env=None, excused=(), prefix=""):
-    """Whether `wt`'s tracked files and index both match HEAD, including assume-unchanged edits
-    and newly missing skip-worktree paths; only `excused` paths may stay absent."""
-    diff = ("-c", "core.ignoreStat=false", "-c", "core.fsmonitor=false",
-            "diff", "--no-ext-diff", "--quiet", "--ignore-submodules=none")
-
-    def wanted(path):
-        return prefix + path not in excused or os.path.lexists(Path(wt, path))
-
+    """Whether `wt`'s tracked files and index both match HEAD, including intent-to-add
+    entries, assume-unchanged edits, stat-cache-hidden edits and newly missing skip-worktree
+    paths; only `excused` paths may stay absent."""
+    base = ("-c", "core.ignoreStat=false", "-c", "core.fsmonitor=false",
+            "-c", "core.trustctime=true", "-c", "core.checkStat=default")
     try:
-        submodules = []
-        if (gitcall.hidden_edits(wt, env or {}, wanted, submodules=submodules)
-                or gitcall.git_out(wt, *diff, "HEAD", "--", env=env)[0]
-                or gitcall.git_out(wt, *diff, "--cached", "HEAD", "--", env=env)[0]):
+        # Plumbing diff-index treats intent-to-add entries as visible in the index.
+        if gitcall.git_out(wt, *base, "diff-index", "--cached", "--quiet",
+                           "--ignore-submodules=none", "HEAD", "--", env=env)[0]:
             return False
+        submodules = []
+        absent = [path for _, _, path in gitcall.index_entries(wt, env or {}, submodules)
+                  if prefix + path in excused and not os.path.lexists(Path(wt, path))]
+        # Read HEAD into a fresh uncached index so cached stats and flags cannot hide edits.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_env = {**(env or {}), "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            gitcall.git(wt, "-c", "core.splitIndex=false", "-c", "index.sparse=false",
+                        "read-tree", "HEAD", env=tmp_env)
+            if absent:
+                gitcall.git(wt, "-c", "core.splitIndex=false", "-c", "index.sparse=false",
+                            "update-index", "--skip-worktree", "-z", "--stdin", env=tmp_env,
+                            decode=bytes, data=b"".join(os.fsencode(p) + b"\0" for p in absent))
+            gitcall.git_out(wt, *base, "update-index", "-q", "--refresh", env=tmp_env)
+            if gitcall.git_out(wt, *base, "diff-files", "--quiet", "--ignore-submodules=none",
+                               "--", env=tmp_env)[0]:
+                return False
         # Git's --ignore-submodules=none only overrides ignore settings one level down.
         for path in submodules:
             sub = Path(wt, path)
