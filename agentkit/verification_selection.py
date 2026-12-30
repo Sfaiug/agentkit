@@ -1,9 +1,10 @@
 """How the files a merged batch's chosen tests named overlap the files its own suite alerted on.
 
-`compare` sets the proposals `round_tests` kept beside each review against the independent alert
-of the `behind` decision that owed those merges a check. Everything is read on demand from what
-exists. Naming a file is a proposal: it says neither that a test ran, caught anything or made a
-merge safe, nor whose change broke it. A run without a proven proposal stays unknown, never a miss.
+`compare` checks the files proposed by `round_tests` against the independent `behind` alert.
+`compare_omissions` uses measured runs with a recorded trial to count the test seconds and
+alert files a shorter review would leave out. Both read existing evidence on demand.
+Naming a file cannot prove a test would catch a failure or whose change caused it.
+A run without a proven proposal stays unknown, never a miss.
 """
 
 from contextlib import closing
