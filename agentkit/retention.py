@@ -1,10 +1,12 @@
 """Conservative retention primitives. A name alone never proves temporary ownership."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import ctypes
 import errno
 import fcntl
 import gzip
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -248,7 +250,6 @@ def index_entries(path):
     Split/sparse indexes, submodules, symlinks and unfamiliar index versions are deliberately
     ineligible. Retention must understand every tracked file before removing a checkout.
     """
-    import hashlib
     import struct
     data = read_bytes(path)
     magic, version, count = struct.unpack_from("!4sII", data)
@@ -282,7 +283,6 @@ def index_entries(path):
 
 
 def git_hash(kind, data):
-    import hashlib
     return hashlib.sha1(kind + b" " + str(len(data)).encode() + b"\0" + data).digest()
 
 
@@ -1115,6 +1115,12 @@ def _compress_anonymous(path, expected, dest):
             return _finish_archive(path, expected, parent, fd, dest, out_fd, published)
 
 
+def _lease(fd, kind):
+    # SIGURG is ignored by default, so a lease break won't terminate GC with SIGIO.
+    fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)
+    fcntl.fcntl(fd, fcntl.F_SETLEASE, kind)
+
+
 def _finish_named_archive(path, expected, dest):
     # A named partial can be replaced or rewritten before we first inspect the published file.
     if not safe(dest):
@@ -1125,18 +1131,129 @@ def _finish_named_archive(path, expected, dest):
                 or published.st_nlink != 1):
             return False
         # A mapping can rewrite already compared bytes without changing timestamps.
-        # Lease both files until close and check for breaks around fsync. SIGURG is
-        # ignored by default, so a writer's request won't terminate GC with SIGIO.
+        # Lease both files until close and check for breaks around fsync.
         leases = fd, packed
         try:
             for file in leases:
-                fcntl.fcntl(file, fcntl.F_SETSIG, signal.SIGURG)
-                fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+                _lease(file, fcntl.F_RDLCK)
         except BlockingIOError:
             return False
         if not _same_contents(fd, packed):
             return False
         return _finish_archive(path, expected, parent, fd, dest, packed, published, leases=leases)
+
+
+@contextmanager
+def _close_writer(close):
+    # Gzip and buffered output can both retry a failed write on close.
+    try:
+        yield
+    except BaseException:
+        with suppress(OSError, MemoryError):
+            close()
+        raise
+    else:
+        close()
+
+
+class _PartWriter(io.FileIO):
+    # A fork inherits the lease and can even overwrite bytes without moving the
+    # offset. Record just the bytes accepted by the kernel, including short writes.
+    def __init__(self, fd):
+        super().__init__(fd, "wb", closefd=False)
+        self.digest = hashlib.sha256()
+        self.size = 0
+
+    def write(self, data):
+        count = super().write(data)
+        if count:
+            self.digest.update(memoryview(data)[:count])
+            self.size += count
+        return count
+
+    def reclaim(self, part, writer, info):
+        expected = _stat_fingerprint(info)
+        fd = writer.fileno()
+        if info.st_size != self.size or not _checked_part(part, fd, expected, True):
+            return
+        # A duplicate or mapping shares the original lease. Keep the inode pinned
+        # across opens, then require a fresh lease that excludes both during readback.
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+        with _open_part(part, "r+") as check:
+            writer.close()
+            fd = check.fileno()
+            if _stat_fingerprint(os.fstat(fd)) != expected:
+                return
+            _lease(fd, fcntl.F_WRLCK)
+            if (hashlib.file_digest(check, "sha256").digest() == self.digest.digest()
+                    and _checked_part(part, fd, expected, True)):
+                os.ftruncate(fd, 0)
+
+
+def _open_part(part, mode):
+    def opener(path, flags):
+        # Even legacy partials need validation before truncation.
+        if mode == "w":
+            flags &= ~(os.O_CREAT | os.O_TRUNC)
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666)
+    return io.FileIO(part, mode, opener=opener)
+
+
+def _checked_part(part, fd, expected, leased):
+    # Hard links do not break a lease. Check the name and link count last.
+    if leased and fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
+        return None
+    identity = fingerprint(part)
+    info = os.fstat(fd)
+    if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+            and (expected is None or identity == expected) and _stat_fingerprint(info) == identity):
+        return info
+
+
+def _write_named(source, name, part, previous):
+    try:
+        writer = _open_part(part, "x" if previous is None else "w")
+    except (FileExistsError, BlockingIOError):
+        return False
+    with _close_writer(writer.close):
+        fd = writer.fileno()
+        try:
+            _lease(fd, fcntl.F_WRLCK)
+            leased = True
+        except BlockingIOError:
+            return False
+        except OSError:
+            leased = False             # compression can still succeed without reclamation
+        info = _checked_part(part, fd, previous, leased)
+        if info is None or (previous is None and info.st_size):
+            return False
+        if info.st_size:
+            # Legacy partials can be rewritten before publication. Leave them to
+            # the existing archive validation, without claiming their bytes on failure.
+            os.ftruncate(fd, 0)
+            if leased:
+                fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                leased = False
+
+        before_sync = None
+        raw = _PartWriter(fd)
+        try:
+            output = io.BufferedWriter(raw)
+            with _close_writer(output.close):
+                packed = gzip.GzipFile(filename=name, mode="wb", fileobj=output, mtime=0)
+                with _close_writer(packed.close):
+                    shutil.copyfileobj(source, packed)
+                output.flush()
+            if leased:
+                before_sync = os.fstat(fd)
+            os.fsync(fd)
+        except OSError:
+            # Close both buffers before truncation so neither can put the bytes back.
+            if leased:
+                with suppress(OSError, MemoryError):
+                    raw.reclaim(part, writer, before_sync or os.fstat(fd))
+            raise
+        return True
 
 
 def compress(path, expected):
@@ -1148,19 +1265,18 @@ def compress(path, expected):
         return False
     if present(dest):
         return _finish_named_archive(path, expected, dest)
-    if not present(part):
+    previous = None
+    with suppress(FileNotFoundError):
+        previous = fingerprint(part)
+    if previous is None:
         done = _compress_anonymous(path, expected, dest)
         if done is not None:
             return done
-    # A prior interrupted compressor's .part is reusable only if it is an ordinary owned file.
-    if present(part) and not safe(part):
+    elif not safe(part):
         return False
     with reading(path) as fd, os.fdopen(os.dup(fd), "rb") as source:
-        with part.open("wb") as output:
-            with gzip.GzipFile(filename=path.name, mode="wb", fileobj=output, mtime=0) as packed:
-                shutil.copyfileobj(source, packed)
-            output.flush()
-            os.fsync(output.fileno())
+        if not _write_named(source, path.name, part, previous):
+            return False
         if fingerprint(path) != expected:
             part.unlink()
             return False
