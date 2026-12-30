@@ -330,21 +330,21 @@ def _rollout_series(root, thread):
     """Read each matching rollout version for `thread` once; unreadable files yield no counts."""
     from glob import escape, iglob
     found = []
-    for name in iglob(f"*/*/*/rollout-*-{escape(thread)}*.jsonl", root_dir=root):
-        path = root / name
-        try:
-            st = path.stat()
-        except OSError:
-            continue
-        if not stat.S_ISREG(st.st_mode):
-            continue
-        if not path.stem.endswith(f"-{thread}") and not (
-                f"-{thread}_" in path.name and proven(thread, path)):
-            continue
-        try:
+    try:
+        for name in iglob(f"*/*/*/rollout-*-{escape(thread)}*.jsonl", root_dir=root):
+            path = root / name
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if not path.stem.endswith(f"-{thread}") and not (
+                    f"-{thread}_" in path.name and proven(thread, path)):
+                continue
             found.extend(_rollout_counts(path, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size))
-        except OSError:
-            return ()
+    except OSError:
+        return ()
     return tuple(found)
 
 

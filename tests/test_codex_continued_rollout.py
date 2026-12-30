@@ -871,6 +871,47 @@ class RefusedTurn(Sandbox):
         self.assertEqual(len(scans), 1)
         self.assertEqual(codex.tokens(a), 880)
         self.assertEqual((add("perm", outs), row_total("perm")), (2860, 2860))
+        # 2b. Unreadable continuation header under strictly() still caches the miss in-call.
+        for archive in (False, True):
+            with self.subTest(strict_continuation_archive=archive):
+                run_id = f"strict-cont-{int(archive)}"
+                first, (a, b), last, roll = self.thread(run_id)
+                outs = [first, a, b, last]
+                self._stamp_reports(outs)
+                roll = roll.rename(roll.with_name(roll.stem + "_a.jsonl"))
+                meta = {"type": "session_meta", "payload": {"id": "t", "cwd": str(self.root)}}
+                roll.write_text(json.dumps(meta) + "\n" + roll.read_text())
+                if archive:
+                    for out in outs:
+                        stream = out / "events.jsonl"
+                        self.assertTrue(retention.compress(stream, retention.fingerprint(stream)))
+                history.start_run(run_id)
+                add(run_id, [first, b])
+                away = roll.rename(roll.with_suffix(".away"))
+                try:
+                    add(run_id, [last])
+                    roll.touch(mode=0)
+                    original = Path.open
+
+                    def replace_on_denied(path, *args, **kw):
+                        try:
+                            return original(path, *args, **kw)
+                        except PermissionError:
+                            if path == roll and away.exists():
+                                away.replace(roll)
+                            raise
+
+                    with harness.strictly(), patch.object(Path, "open", replace_on_denied):
+                        self.assertEqual((add(run_id, outs), row_total(run_id)), (2860, 2860))
+                    self.assertFalse(away.exists())
+                    self.assertEqual(codex.tokens(a), 880)
+                    self.assertEqual((add(run_id, outs), row_total(run_id)), (2860, 2860))
+                finally:
+                    if away.exists():
+                        away.unlink()
+                    if roll.exists():
+                        roll.chmod(0o600)
+                        roll.unlink()
         # 3. Unrelated threads are never scanned eagerly and another thread sees its own lookup.
         first, (a, b), last, roll = self.thread("iso")
         outs = [first, a, b, last]
