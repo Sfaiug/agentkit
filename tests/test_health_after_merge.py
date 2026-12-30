@@ -301,6 +301,22 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertTrue(record.read_state(newer)["deployed_passed"])
         self.launch.assert_not_called()
 
+    def test_an_unverified_newer_deployment_blocks_an_older_revert_and_failure_notice(self):
+        self.declare(None)
+        old = self.merged(self.declare("exit 1", "exit 0"))
+        newer = self.merged(self.declare("exit 0", "exit 0"), "run-b", age=500)
+        self.tick()
+        self.tick(NOW + 151)
+        self.assertTrue(record.read_state(newer)["deployed_passed"])
+        newer.rename(newer.with_name("run-b-restored"))
+        self.probes.reset_mock()
+        self.tick(NOW + 302)
+        self.tick(NOW + watch.AFTER_MERGE_WINDOW + 1)
+        self.launch.assert_not_called()
+        self.assertEqual(self.lines, [])
+        self.assertIn("output", record.read_state(old)["health"])
+        self.assertEqual({call.kwargs["checked"][0] for call in self.probes.call_args_list}, {old})
+
     def slow(self, answer):
         """Each probe takes 8 seconds and passes as `answer(sha, command)` says."""
         def probe(_repo, sha, command, **_kw):
@@ -492,18 +508,21 @@ class HealthAfterMerge(unittest.TestCase):
 
     def test_a_copied_record_cannot_supply_a_probe_or_receipt_for_another_attempt(self):
         failed = self.declare("exit 1")
-        earlier = self.merged(failed, age=700)
-        tied = self.merged(failed, "run-aa", age=300)
         sha = self.declare("exit 0")
-        passing = self.merged(sha, "run-b", age=300)
+        with patch.object(history, "finish_run"):
+            earlier = self.merged(failed, age=700)
+            passing = self.merged(sha, "run-b", age=300)
+        tied = self.merged(failed, "run-aa", age=300)
         with record.record(passing) as st:
             st["health"] = {"command": "exit 0"}
         for directory in (earlier, tied):
             (directory / "run.json").write_bytes((passing / "run.json").read_bytes())
         with patch.object(history, "time", watch.time):
-            watch.follow_live(earlier)
+            watch.follow_live(tied)
             self.probes.assert_not_called()
             self.tick()
+            watch.transitions.history_agree()
+            self.assertIsNone(history.get(earlier.name)["finished_at"])
             self.assertEqual(history.run_evidence([earlier.name, tied.name, passing.name], now=NOW)[0],
                              {passing.name: (sha, NOW)})
             later = self.merged(sha, "run-c", age=100)

@@ -11968,7 +11968,7 @@ def after_merge_checks(state, dry_run, log, now=None):
         if not st or not st.get("merged"):
             continue
         finished = _when(st.get("finished_at"))
-        if finished is None or not 0 <= now - finished or not history.delivery_attempt(run_dir, st):
+        if finished is None or not 0 <= now - finished:
             continue
         # Past the window, retain failed probes and passes that bound their episodes.
         # A declaration no probe ever ran is let go, the merge commit unasked.
@@ -12012,6 +12012,10 @@ def after_merge_checks(state, dry_run, log, now=None):
                         continue    # archived meanwhile: no probe polls it, and other repositories wait
 
         for finished, name, run_dir, st, pr_url in found:
+            if not history.delivery_attempt(run_dir, st):
+                # Its place in the release order still blocks an older revert or notice.
+                statuses.append((finished, name, run_dir, st, None, pr_url, "unknown", None, None))
+                continue
             settled = proven.get(name) == (st.get("merge_sha"), st.get("live_at"))
             if ((settled or not after_merge_window(st, now)) and st.get("live_at")
                     and st.get("live_notified") and "output" not in (st.get("health") or {})):

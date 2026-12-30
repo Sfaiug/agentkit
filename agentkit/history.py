@@ -728,7 +728,13 @@ def delivery_attempt(run_dir, state):
     claimed = state.get("run_id")
     if not claimed or claimed == run_dir.name:
         return True
+    if not isinstance(claimed, str) or claimed in (".", "..") or Path(claimed).name != claimed:
+        return False
     try:
+        # The named attempt may have lost its history write, even its start.
+        original = record.read_state(run_dir.with_name(claimed), strict=True)
+        if original and original.get("finished_at") == state["finished_at"]:
+            return False
         with contextlib.closing(_connect(readonly=True)) as db:
             matches = db.execute(
                 "SELECT run_id FROM runs WHERE run_id IN (?, ?) AND final_state='pass' AND finished_at=? "
@@ -2216,7 +2222,8 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
                 unchanged = record.state_absent(run_dir, lock=lock)
             else:
                 now = record.read_state(run_dir) or {}
-                unchanged = (now.get("state"), now.get("finished_at")) == saved
+                unchanged = ((now.get("run_id") or run_id) == run_id
+                             and (now.get("state"), now.get("finished_at")) == saved)
             if not unchanged or not connection.execute(
                     "SELECT 1 FROM runs WHERE run_id=? AND final_state='running'",
                     (run_id,)).fetchone():
