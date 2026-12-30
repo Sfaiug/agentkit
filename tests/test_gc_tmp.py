@@ -9,6 +9,7 @@ import errno
 import gc as cyclic_gc
 import io
 import json
+import mmap
 import os
 from pathlib import Path
 import runpy
@@ -376,6 +377,108 @@ class GcTmp(Sandbox):
             self.assertEqual((session / "output" / "new").read_text(), "resumed")
             self.assertFalse(any(f"gc: remove claude-session {session}:" in line for line in log))
         self.assertEqual(stat.S_IMODE((locked / "output").stat().st_mode), 0o555)
+
+    def test_current_session_keeps_output_moved_during_unlink(self):
+        outputs = [self.session_with_output(name) / "output" for name in ("plain", "locked")]
+        for output in outputs:
+            (output / "other").write_text("old")
+        outputs[1].chmod(0o555)
+        self.now += DAY + 3600
+        current = self.scratch("current")
+        readlink = os.readlink
+
+        def move(*args, **kwargs):
+            name = readlink(*args, **kwargs)
+            output = Path(name).parent
+            # Move after the kernel supplied the last file's old name, on
+            # the writable retry for the locked folder.
+            if output in outputs and os.access(output, os.W_OK) and len(list(output.iterdir())) == 1:
+                output.rename(current / output.parent.name)
+            return name
+
+        with patch.object(os, "readlink", move):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        for output in outputs:
+            saved = current / output.parent.name
+            self.assertEqual([path.read_text() for path in saved.iterdir()], ["old"])
+        self.assertEqual(stat.S_IMODE((current / "locked").stat().st_mode), 0o555)
+
+    def test_move_or_replacement_while_checking_the_open_entry(self):
+        moved, edited, emptied = map(self.session_with_output, ("moved", "edited", "emptied"))
+        report = moved / "output" / "previous"
+        file = edited / "output" / "previous"
+        folder = emptied / "output"
+        original, previous, emptying = report.stat(), file.stat(), folder.stat()
+        self.now += DAY + 3600
+        current = self.scratch("current")
+        saved, draft, fresh = current / "saved", current / "draft", current / "fresh"
+        draft.write_text("finished")
+        fresh.mkdir()
+        replacement = fresh.stat()
+        fstat = os.fstat
+
+        def publish(fd):
+            info = fstat(fd)
+            if os.path.samestat(info, original) and not saved.exists():
+                moved.symlink_to(moved.rename(saved))
+            if os.path.samestat(info, previous) and draft.exists():
+                draft.replace(file)
+            if os.path.samestat(info, emptying) and fresh.exists() and not any(folder.iterdir()):
+                fresh.replace(folder)
+            return info
+
+        with patch.object(os, "fstat", publish):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertEqual((saved / "output" / "previous").read_text(), "old")
+        self.assertEqual(file.read_text(), "finished")
+        self.assertTrue(os.path.samestat(folder.stat(), replacement))
+
+    def test_in_place_save_during_verification_survives_even_on_retry(self):
+        names = ("plain", "locked", "mapped", "mapped-locked")
+        reports = [self.session_with_output(name) / "output" / "previous" for name in names]
+        for path in reports[1::2]:
+            path.parent.chmod(0o555)
+        self.now += DAY + 3600
+        pending = {path.stat().st_ino: path for path in reports}
+        fstat = os.fstat
+
+        def finish(fd):
+            info = fstat(fd)
+            path = pending.get(info.st_ino)
+            if path and os.access(path.parent, os.W_OK):
+                pending.pop(info.st_ino)
+                if path in reports[:2]:
+                    path.write_text("new")
+                else:
+                    with path.open("r+b") as f, mmap.mmap(f.fileno(), 0) as writer:
+                        writer[:] = b"new"
+                        writer.flush()
+            return info
+
+        with patch.object(os, "fstat", finish):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        for path in reports:
+            self.assertEqual(path.read_text(), "new")
+        for path in reports[1::2]:
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o555)
+
+    def test_report_refreshed_after_the_last_stat_survives_even_on_retry(self):
+        reports = [self.session_with_output(name) / "output" / "previous" for name in ("plain", "locked")]
+        reports[1].parent.chmod(0o555)
+        self.now += DAY + 3600
+        lstat = os.lstat
+
+        def refresh(name, *, dir_fd=None):
+            info = lstat(name, dir_fd=dir_fd)
+            if name == "previous" and dir_fd is not None and os.access(".", os.W_OK, dir_fd=dir_fd):
+                os.utime(name, (self.now, self.now), dir_fd=dir_fd)
+            return info
+
+        with patch.object(os, "lstat", refresh):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        for path in reports:
+            self.assertEqual(int(path.stat().st_mtime), int(self.now))
+        self.assertEqual(stat.S_IMODE(reports[1].parent.stat().st_mode), 0o555)
 
     def test_only_removal_opens_read_only_session_folders_to_writing(self):
         gone = self.scratch()

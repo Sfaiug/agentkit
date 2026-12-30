@@ -93,6 +93,48 @@ class ASuiteAtItsCeiling(unittest.TestCase):
             self.assertEqual(sizes, [2, 1])
             self.assertEqual(alike_tests.scores(*args), {})     # the second batch failed
 
+    def test_nearest_limits_existing_and_new_batches_and_keeps_only_possible_matches(self):
+        helper = "tests/helper.py"
+        existing = [RECEIPT, LOGIN, CART, helper]
+        base = self.commit({CART: "def test_cart(): assert cart_total(items)\n"})
+        added = {NEW: "cart_total", "lines.py": "test_receipt", "both.py": "test_cart receipt_lines rounded_cents"}
+        head = self.commit(added)
+        read, kept = alike_tests._file_words, {}
+
+        def batch(wt, rev, paths, **kw):
+            found = read(wt, rev, paths, **kw)
+            if rev == base:
+                kept.update(found)
+            return found
+
+        with (patch.object(alike_tests, "_BATCH", 2), patch.object(alike_tests, "_file_words", batch),
+              patch.object(alike_tests, "_run", wraps=alike_tests._run) as git):
+            closest = list(alike_tests.nearest(self.repo, base, head, existing, list(added)))
+        # Without LOGIN in the corpus, test_cart outweighs the two shared words in both.py.
+        self.assertEqual(closest, [(NEW, [CART, helper]), ("lines.py", [RECEIPT]),
+                                   ("both.py", [helper, RECEIPT])])
+        sizes = [call.kwargs["data"].count(b"\0") for call in git.call_args_list if call.args[1] == "cat-file"]
+        self.assertEqual(max(sizes), 2)
+        self.assertEqual({p: (n, set(words)) for p, (n, words) in kept.items()}, {
+            LOGIN: (4, set()), CART: (5, {b"cart_total", b"test_cart"}),
+            RECEIPT: (6, {b"receipt_lines", b"rounded_cents", b"test_receipt"}),
+            helper: (6, {b"cart_total", b"receipt_lines", b"rounded_cents"})})
+
+    def test_nearest_discards_partial_results_when_either_read_fails(self):
+        added = [NEW, "lines.py"]
+        head = self.commit({NEW: "cart_total", "lines.py": "receipt_lines"})
+        read = alike_tests._file_words
+
+        def batch(wt, base, paths, **kw):
+            if base == failed and kw.get("subsequent"):
+                return None
+            return read(wt, base, paths, **kw)
+
+        with patch.object(alike_tests, "_BATCH", 1), patch.object(alike_tests, "_file_words", batch):
+            for failed in (head, self.base):
+                closest = alike_tests.nearest(self.repo, self.base, head, [CART, RECEIPT], added)
+                self.assertEqual(list(closest), [(NEW, []), ("lines.py", [])])
+
     def test_a_short_last_batch_also_reads_the_listed_blobs(self):
         self.commit({"shop.py": "cart_total(receipt_lines)\n"})
         names = [CART, LOGIN, "tests/helper.py", RECEIPT, "tests/gone.py"]

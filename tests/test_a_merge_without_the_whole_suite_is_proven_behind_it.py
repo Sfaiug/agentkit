@@ -22,12 +22,13 @@ import test_lander as fixture
 import test_lander_red_main as red_main
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import (activity, bar_tasks, behind, config, deliver, gate, gitcall, handback, history, host,
+from agentkit import (activity, bar_tasks, behind, config, deliver, gate, gitcall, handback, helper, history, host,
                       land, landing_history, menu, open_runs, orch, parsed, record, run, status, statusbar,
                       suite_times, terminal, turns, verification_result, watch, worker)
 
 START = land.start_line     # the fixture fakes it
 SUITE = red_main.SUITE
+SPLIT = NAMING.replace("2/*) tests=$(ls test_*.sh)", "1/*) tests=test_tax.sh;; 2/*) tests=test_other.sh")
 
 
 class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
@@ -315,6 +316,190 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             "v": 1, "labels": landing_history._digests(["test_tax.sh"]), "flaky": [],
             "attempts": [1, 3]}))
         self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a", "fix-b"]))
+
+    def test_a_busy_whole_command_that_named_a_failure_still_polls(self):
+        history.start_run("fix-api", started_at=1)
+        suite = 'if [ ! -f tried ]; then touch tried; echo test_queue.sh >> "$AK_FAILED"; exit 75; fi'
+        self.merge("fix-api", **{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        with patch.object(gate, "GATE_POLL", 0):
+            land.check_line(self.turn)
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(db.execute("SELECT exit FROM checks ORDER BY rowid").fetchall(),
+                             [(gate.SUITE_BUSY,), (0,)])
+        self.assertEqual((self.observed()[0], self.owed()), ("pass", []))
+
+    def overlapping_repair(self, *, other="true\n", fixed="true\n", owed=True, early=False, suite=SPLIT):
+        history.start_run("fix-a", started_at=1)
+        self.merge("fix-a", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        first = self.base
+        self.stack.enter_context(patch.object(gate, "GATE_POLL", 0.1))
+        self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=2))
+        walk = self.stack.enter_context(patch.object(land, "_blame_tip"))
+        land.check_line(self.turn)
+        [(repair, _)] = self.prepared
+        self.assertEqual(record.read_state(repair)["repair_tip"], first)
+        history.start_run("fix-b", started_at=1)
+        self.merge("fix-b", **{"test_other.sh": other})
+        second, check = self.base, self.gate_run
+
+        def finish(commit):
+            with record.record(repair) as saved:
+                saved.update(state="pass", merged=True, merge_sha=commit)
+            if owed:
+                behind.owe(self.turn, commit, repair.name)
+
+        if early:
+            fetch = land._fetch_target
+
+            def merged_before_fetch(*args, **kw):
+                finish(second)
+                return fetch(*args, **kw)
+
+            self.stack.enter_context(patch.object(land, "_fetch_target", merged_before_fetch))
+
+        def merging(*args, **kw):
+            if not kw["only"]:
+                self.advance(**{"test_tax.sh": fixed, "test_other.sh": "true\n"})
+                if not early:
+                    finish(run.git(self.repo, "rev-parse", "HEAD"))
+            return check(*args, **kw)
+
+        with patch.object(self, "gate_run", merging):
+            land.check_line(self.turn)
+        self.assertEqual([call.args[3] for call in walk.call_args_list], [first, second])
+        for tip in (first, second):
+            tree = run.git(self.repo, "rev-parse", f"{tip}^{{tree}}")
+            self.assertEqual(land.red_tests(self.turn, tree), ["test_tax.sh"])
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(db.execute("SELECT head_sha, outcome FROM landing_decisions "
+                                        "WHERE decision='behind' ORDER BY rowid").fetchall(),
+                             [(first, "fail"), (second, "fail")])
+        self.assertEqual(self.owed(), ["fix-a", "fix-b"] + ([repair.name] if owed else []))
+        self.assertEqual([m["run"] for m in behind.owed(self.turn) if "failed_at" in m], ["fix-a", "fix-b"])
+        self.assertIsNone(land.passed(self.turn, run.git(self.repo, "rev-parse", "HEAD^{tree}")))
+        return [(kw["only"], kw["checked"][3]) for _, _, kw in self.checks if kw["only"]]
+
+    def test_a_repair_merged_during_the_suite_must_pass_the_failure_on_the_new_tip(self):
+        suite = ('if [ -n "$AK_ONLY" ] && grep -qx test_other.sh "$AK_ONLY" && [ ! -f waited ]; '
+                 'then touch waited; exit 75; fi; ' + SPLIT)
+        with patch.object(gate, "busy_turn", wraps=gate.busy_turn) as busy:
+            probes = self.overlapping_repair(suite=suite, other="test -f once || { touch once; exit 1; }\n")
+        busy.assert_called_once()
+        self.assertEqual(self.observed()[2]["flaky"], landing_history._digests(["test_other.sh"]))
+        self.assertEqual(probes, [(["test_tax.sh"], run.git(self.repo, "rev-parse", "HEAD"))])
+        self.assertEqual(len(self.prepared), 1)
+
+    def helper_exit(self, code, ran=b"", failed=b""):
+        away = helper.Away("acme-helper", "key", "acme", "img", 1, 2, 820, 1, "", "", "")
+        with (patch.object(helper, "start", return_value=(away, "")), patch.object(helper, "finish"),
+              patch.object(helper, "reports", return_value=(ran, failed, b"", b"")),
+              patch.object(helper, "piece", return_value=["bash", "-c", f"exit {code}"]) as piece):
+            probes = self.overlapping_repair()
+        self.assertTrue(piece.called)
+        return len(probes), len(self.prepared)
+
+    def test_a_helper_with_no_room_leaves_the_repeat_conclusive(self):
+        self.assertEqual(self.helper_exit(helper.FULL), (1, 1))
+
+    def test_a_busy_helper_that_ran_a_test_keeps_the_repair(self):
+        self.assertEqual(self.helper_exit(gate.SUITE_BUSY, b"test_other.sh\n", b"test_other.sh\n"), (0, 2))
+
+    def test_a_merged_repair_that_still_fails_gets_another_repair(self):
+        probes = self.overlapping_repair(fixed="exit 1\n")
+        head = run.git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(probes, [(["test_tax.sh"], head)])
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(db.execute("SELECT exit, rerun FROM checks WHERE kind='tip' AND tree=?",
+                                        (head,)).fetchall(), [(1, 0)])
+        self.assertEqual(len(self.prepared), 2)
+
+    def test_even_an_empty_busy_exit_ends_the_recheck(self):
+        suite = ('if grep -qx true test_tax.sh && [ ! -f waited ]; then touch waited; exit 75; fi; ' + SPLIT)
+        with patch.object(gate, "busy_turn", wraps=gate.busy_turn) as busy:
+            probes = self.overlapping_repair(suite=suite)
+        busy.assert_not_called()
+        self.assertEqual((len(probes), len(self.prepared)), (1, 2))
+
+    def assert_repair_without_probe(self, **kw):
+        self.assertEqual((self.overlapping_repair(**kw), len(self.prepared)), ([], 2))
+
+    def test_a_repair_owed_before_the_whole_check_cannot_excuse_its_failure(self):
+        self.assert_repair_without_probe(early=True)
+
+    def test_a_failure_never_reached_by_the_retries_keeps_the_repair(self):
+        suite = NAMING.replace("code=1;", 'code=1; if [ -n "$AK_ONLY" ]; then break; fi;')
+        # Both tests fail together. Each retry stops after tax, leaving the other unresolved.
+        suite = suite.replace("$(ls test_*.sh)", '"test_tax.sh test_other.sh"')
+        self.assert_repair_without_probe(suite=suite, other="exit 1\n")
+
+    def test_a_retry_that_names_the_failure_without_running_it_keeps_the_repair(self):
+        suite = ('if [ -n "$AK_ONLY" ] && [ -f test_other.sh ] && [ ! -f tried ]; then '
+                 'touch tried; cat "$AK_ONLY" > "$AK_FAILED"; exit 1; fi; ' + NAMING)
+        self.assert_repair_without_probe(suite=suite)
+
+    def test_a_second_confirmed_piece_keeps_the_repair_without_a_probe(self):
+        self.assert_repair_without_probe(other="exit 1\n")
+
+    def test_a_repair_not_owed_on_this_line_does_not_trigger_a_probe(self):
+        self.assert_repair_without_probe(owed=False)
+
+    def test_only_the_newly_owed_merge_of_the_previous_reds_repair_counts(self):
+        names = ["test_tax.sh", "test_total.sh"]
+        repair = config.RUNS / "fix-tax"
+        repair.mkdir()
+        tip, commit = "a" * 40, "b" * 40
+        probe = {"command": NAMING, "sha": tip}
+        red = {"probe": probe, "run": repair.name, "tests": names}
+        saved = {"run_id": repair.name, "merged": True, "merge_sha": commit, "repair_tip": tip,
+                 "repair": {"command": NAMING, "target": "main"}}
+        behind.owe(self.turn, commit, repair.name)
+        at = behind.owed(self.turn)[0]["at"]
+
+        def matches(before=(), started=at, finished=at):
+            return land._repair_merge(self.turn, before, "origin/main", NAMING, names[::-1], started, finished)
+
+        land.note(self.turn, [], "fix-a", red={"old": red})
+        for change in ({"run_id": "another"}, {"merged": False}, {"merge_sha": None},
+                       {"merge_sha": "c" * 40}, {"repair_tip": "c" * 40}, {"waiting_on": {"line": "other"}},
+                       {"repair": {"command": NAMING, "target": "other"}},
+                       {"repair": {"command": "other", "target": "main"}}):
+            record.save_state(repair, saved | change)
+            self.assertFalse(matches(), change)
+        record.save_state(repair, saved)
+        self.assertEqual(matches(), commit)
+        self.assertIsNone(matches(started=at + 1))
+        self.assertIsNone(matches(finished=at - 1))
+        self.assertFalse(matches(behind.owed(self.turn)))
+        for change in ({"tests": names[:1]}, {"run": "another"}, {"probe": probe | {"command": "other"}}):
+            land.note(self.turn, [], "fix-a", red={"old": red | change})
+            self.assertFalse(matches(), change)
+        with patch.object(behind, "owed", side_effect=OSError):
+            self.assertFalse(matches())
+        for stop in (gitcall.Stopped, record.StopRequested):
+            with patch.object(behind, "owed", side_effect=stop):
+                self.assertRaises(stop, matches)
+
+    def test_only_a_complete_repeat_with_no_other_failures_can_recheck(self):
+        part = {"command": NAMING, "piece": "2/2", "tests": ["test_tax.sh"]}
+        red = {**part, "commit": self.base}
+        attempt = dict(row=1, marks=[1], outcome="fail", evidence=([part], [], [[0], [1, 1, 1]]))
+        reports = [("2/2", False, {"test_tax.sh"}), ("1/2", False, set()),
+                   ("2/2", True, {"test_tax.sh"}), ("2/2", True, {"test_tax.sh"})]
+
+        def recheck(attempts=reports, **change):
+            return land._one_confirmed_piece(SimpleNamespace(**(attempt | change)), self.base, NAMING, red, attempts)
+
+        self.assertTrue(recheck())
+        self.assertFalse(recheck([reports[0], ("1/2", True, set()), *reports[2:]]))
+        for last in (None, ("2/2", False, {"test_tax.sh"}), ("1/2", True, {"test_tax.sh"})):
+            self.assertFalse(recheck(attempts=reports[:-1] + [last]))
+        for change in ({"outcome": None}, {"row": None}, {"marks": [None]}, {"evidence": None},
+                       {"evidence": ([part], part["tests"], [[0], [1, 1, 1]])}):
+            self.assertFalse(recheck(**change), change)
+        for exits in ([[1, 1, 1]], [[0], [1, 1]], [[0], [1, 0, 1]], [[1], [1, 1, 1]],
+                      [[None], [1, 1, 1]], [[124, 0], [1, 1, 1]], [[0], [1, gate.OUT_OF_MEMORY, 1]],
+                      [[1, 1, 1], [1, 1, 1]]):
+            self.assertFalse(recheck(evidence=([part], [], exits)), exits)
 
     def test_a_tips_whole_check_keeps_only_what_its_own_run_showed(self):
         history.start_run("fix-a", started_at=1)
@@ -619,8 +804,8 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         clocks, lock, reads = {}, threading.Lock(), []
 
         @contextmanager
-        def timed_check(checked, command, requested_at, place=None, narrow=False, changes=False):
-            with real_check(checked, command, requested_at, place, narrow, changes) as ended:
+        def timed_check(checked, command, requested_at, place=None, narrow=False, **kw):
+            with real_check(checked, command, requested_at, place, narrow, **kw) as ended:
                 yield ended
             if ended.get("check"):
                 rowid, share = ended["check"][0], command.split()[0]

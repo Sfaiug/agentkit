@@ -733,6 +733,25 @@ class WorkerBox(unittest.TestCase):
                     "worker": hidden, "worker inside a box": nested,
                     "check": hidden, "check inside a box": nested})
 
+    def test_listing_devices_skips_the_contents_of_shm_and_pts(self):
+        probe = """import sys
+from pathlib import Path
+from agentkit import box
+
+listed = set()
+
+def observe(event, args):
+    if event == "os.scandir":
+        listed.add(Path(args[0]))
+
+sys.addaudithook(observe)
+list(box._devices())
+assert Path("/dev") in listed
+for path in (Path("/dev/shm"), Path("/dev/pts")):
+    assert path not in listed, path
+"""
+        subprocess.run([sys.executable, "-c", probe], cwd=REPO, check=True, timeout=10)
+
     def test_a_box_binds_only_the_devices_its_account_has_access_to(self):
         opens = os.access
 

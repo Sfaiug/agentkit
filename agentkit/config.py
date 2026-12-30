@@ -22,7 +22,7 @@ import tomllib
 from pathlib import Path
 from string import Template
 
-from . import host, look, parsed, role_choices
+from . import host, look, pair_clock, parsed, role_choices
 
 REPO = Path(__file__).resolve().parent.parent
 STARTED = time.time()   # when this process read its code: every entry imports this module first
@@ -277,6 +277,11 @@ def json_pages(text):
     return pages
 
 
+def child_env_from(env):
+    dropped = {RUN_DIR_ENV, "AK_RUN_SCOPE", ACCOUNT_ENV, *seat_env_names()}
+    return {k: v for k, v in env.items() if k not in dropped}
+
+
 def child_env():
     """The environment for anything a run spawns.
 
@@ -287,8 +292,7 @@ def child_env():
     children's -- see `seat_env_names`.  So does AGENTKIT_ACCOUNT: it names the login one
     adapter call is for, and a turn on one account starts nothing that should run on it unasked.
     """
-    dropped = {RUN_DIR_ENV, "AK_RUN_SCOPE", ACCOUNT_ENV, *seat_env_names()}
-    return {k: v for k, v in os.environ.items() if k not in dropped}
+    return child_env_from(os.environ)
 
 
 def owner_env():
@@ -2268,7 +2272,7 @@ def _session_json(path):
     (`look`), whoever walks or follows it, and a write in it shows by the next; where that read
     found no file, lstat asks again each time, as a rename may install one meanwhile.  A failed
     read is an Error caused by an OSError only where a retry may read the file."""
-    found = look.once(("session file", path), lambda: _session_read(path))
+    found = look.once(("session file", os.fspath(path)), lambda: _session_read(path))
     if not isinstance(found, OSError):
         return found
     clean = isinstance(found, FileNotFoundError)    # the read ran, and found no file there
@@ -2688,7 +2692,7 @@ def _mark_alias_change(path):
             _write_json(marker, os.urandom(16).hex(), prepare=False)
             after = _read_marker(marker)
             if kept and "stamp" in kept and kept["stamp"][1] == before and isinstance(after, bytes):
-                kept.setdefault("changed", set()).add(path)
+                kept.setdefault("changed", set()).add(os.fspath(path))
                 kept["stamp"] = kept["stamp"][0], after
                 return
     except OSError:
@@ -2935,6 +2939,17 @@ def seat_paused_at(record):
         return None
 
 
+def seat_played(record):
+    """The last Play on this record, if its stamp still belongs to the current mark."""
+    line = record.get("seat_played") if isinstance(record, dict) else None
+    if not isinstance(line, str) or seat_paused(record):
+        return None
+    stamp = pair_clock.read(line)
+    if stamp and stamp.wall == seat_paused_at(record) and stamp.since >= 0:
+        return stamp
+    return None
+
+
 def marks(name):
     """What the owner marked that seat, by the record its renames lead to now: one renamed since
     its name was resolved is still paused.  A record that cannot be read says nothing of a mark.
@@ -2956,14 +2971,32 @@ def set_seat_first(name, first):
 
 
 def set_seat_paused(name, paused):
-    return _mark_seat(name, "seat_paused", paused, at="seat_paused_at")
+    return _mark_seat(name, "seat_paused", paused, transition=_pause_changed)
 
 
-def _mark_seat(name, mark, on, *, at=None):
+def _pause_changed(record, paused):
+    record.pop("seat_played", None)
+    if not paused:
+        # Two Plays can share a wall time. Only the display needs their order within a boot.
+        from . import gitcall, record as run_record
+        try:
+            stamp = pair_clock.now()
+            if stamp.boot.strip() and 0 < stamp.wall < math.inf and 0 <= stamp.since < math.inf:
+                record["seat_played"] = stamp.line()
+                record["seat_paused_at"] = stamp.wall
+                return
+        except (run_record.StopRequested, gitcall.Stopped):
+            raise
+        except Exception:
+            pass
+    record["seat_paused_at"] = time.time()
+
+
+def _mark_seat(name, mark, on, *, transition=None):
     def change(record, cfg):
         want = bool(on)
-        if at and want != (record.get(mark) is True):
-            record[at] = time.time()
+        if transition and want != (record.get(mark) is True):
+            transition(record, want)
         if want:
             record[mark] = True
         else:
@@ -3020,12 +3053,26 @@ def _session_file(path, record, read=_session_json):
     return data if isinstance(data, dict) and ("renamed" not in data) == record else None
 
 
+def _all_session_files():
+    """((name, record) list, (name, pointer) list) for every readable session file, read once in a
+    pass (`look`)."""
+    def read():
+        records, pointers = [], []
+        for name, path in seat_files("session"):
+            try:
+                data = _session_json(path)
+            except Error:
+                continue
+            if isinstance(data, dict):
+                (pointers if "renamed" in data else records).append((name, data))
+        return records, pointers
+    return look.once("session files all", read)
+
+
 def _session_files(record):
     """(name, contents) for every session file that is a record (`record`) or a rename pointer,
     listed once in a pass (`look`)."""
-    return look.once(("session files", record), lambda: [
-        (name, data) for name, path in seat_files("session")
-        if (data := _session_file(path, record)) is not None])
+    return _all_session_files()[0 if record else 1]
 
 
 def session_records():
@@ -3069,8 +3116,18 @@ def session_aliases():
     they are as its first ask on this thread found them (`look`), so only read.
     """
     def follow():
+        records, pointers = _all_session_files()
+        # Only reuse the pass's snapshot inside look.one_look(); outside a pass, re-walk disk so a
+        # concurrent rename during the scan cannot leave a pointer resolving to its old target.
+        direct = ({name for name, _ in records
+                   if normalize_session(name) == name and name not in ("", ".", "..")}
+                  if look.passing() else ())
         found = {}
-        for name, _ in _session_files(record=False):
+        for name, data in pointers:
+            if (direct and normalize_session(name) == name and _rename_pointer(data)
+                    and (target := normalize_session(data["renamed"])) in direct):
+                found[name] = target
+                continue
             try:
                 found[name], _ = followed_session(name)
             except Error:
@@ -3103,8 +3160,9 @@ def aliases_of(name):
                                 for each, path in _seat_files("session", seen))
             found = {}
             if "stamp" in kept and stamp[1] == kept["stamp"][1]:
-                plain = {(p, ino) for _, p, ino, lnk in kept.get("entries", ()) if not lnk}
-                same = {p for _, p, ino, lnk in entries if not lnk and (p, ino) in plain} - kept.get("changed", set())
+                plain = {(os.fspath(p), ino) for _, p, ino, lnk in kept.get("entries", ()) if not lnk}
+                same = {os.fspath(p) for _, p, ino, lnk in entries
+                        if not lnk and (os.fspath(p), ino) in plain} - kept.get("changed", set())
                 found = {key: was for key, was in kept.get("found", {}).items() if key[1] in same}
             with look.aside(), look.one_look(found):
                 aliases = {each: destination(each) for each, path, _, linked in entries
@@ -4021,7 +4079,10 @@ def provider_harness(cfg, provider):
 
 def _ensure_dir(path):
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(path, 0o700)   # a dir someone else created stays 0700 too
+    # Skip chmod when already 0o700: an unconditional chmod bumps st_ctime_ns and invalidates
+    # parsed.py directory caches (STATE, RUNS) on every look pass.
+    if stat.S_IMODE(os.stat(path).st_mode) != 0o700:
+        os.chmod(path, 0o700)   # a dir someone else created stays 0700 too
 
 
 def ensure_dirs():

@@ -202,6 +202,58 @@ class RepoCleanup(unittest.TestCase):
             with self.assertRaises(OSError):
                 gitcall.declared(wt, "cleanup", strict=True)
 
+    def test_legacy_pr_cleanup_preserves_git_config_file_controls(self):
+        settings = self.root / "acme.config"
+        settings.write_text("[acme]\nprofile = isolated\n")
+        (self.root / ".gitconfig").write_text("[acme]\nprofile = default\n")
+        for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+            with self.subTest(key=key), patch.dict(
+                    os.environ, HOME=str(self.root), GIT_CONFIG_NOSYSTEM="0", **{key: str(settings)}):
+                wt, run_dir, state = self.make_run(
+                    f"legacy-{key.lower()}", f"---\ncleanup: git config --get acme.profile\n---\n{key}\n")
+                state["review_pr"] = "https://github.com/acme/widget/pull/7"
+                (run_dir / "run.json").write_text(json.dumps(state))
+                with patch.object(worktrees.worker, "kill_marked"):
+                    self.assertTrue(worktrees.stop_checkout(state, lambda _: None))
+                self.assertEqual((run_dir / "cleanup.log").read_text().splitlines()[1:], ["isolated"])
+
+    def test_new_pr_cleanup_uses_enclosing_caller_after_project_overlay(self):
+        (config.ENV / "acme.env").write_text("GIT_CONFIG_VALUE_1=project\n")
+        wt, run_dir, state = self.make_run(
+            "pr-overlay", "---\ncleanup: git config --get acme.profile\n---\n")
+        caller_env = dict(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_1="acme.profile",
+                          GIT_CONFIG_VALUE_1="caller-secret")
+        with patch.dict(os.environ, caller_env), gitcall.preserve_caller_controls() as caller:
+            state.update(review_pr="https://github.com/acme/widget/pull/7",
+                         **{gitcall.PR_GIT_FIELD: gitcall.controls_fingerprint(caller)})
+            (run_dir / "run.json").write_text(json.dumps(state))
+            gitcall.apply_pr_env(os.environ, caller, run._run_repo_env(self.repo))
+            self.assertEqual(os.environ.get("GIT_CONFIG_VALUE_0"), "project")
+            with patch.object(worktrees.worker, "kill_marked"):
+                self.assertTrue(worktrees.stop_checkout(state, lambda _: None))
+        self.assertEqual((run_dir / "cleanup.log").read_text().splitlines()[1:], ["project"])
+
+        # Mismatched caller still refuses removal on a project env I/O fault, then skips once readable.
+        wt2, run_dir2, state2 = self.make_run(
+            "pr-mismatch", "---\ncleanup: git config --get acme.profile\n---\nmismatch\n")
+        state2.update(review_pr="https://github.com/acme/widget/pull/7",
+                      **{gitcall.PR_GIT_FIELD: gitcall.controls_fingerprint(caller_env)})
+        (run_dir2 / "run.json").write_text(json.dumps(state2))
+        env_file = config.ENV / "acme.env"
+        env_file.unlink()
+        env_file.symlink_to(self.root / "unmounted" / "acme.env")
+        with patch.object(worktrees.worker, "kill_marked"):
+            self.assertIsNone(worktrees.stop_checkout(state2, lambda _: None))
+            self.assertTrue(wt2.exists())
+            self.assertFalse((run_dir2 / "cleanup.log").exists())
+            env_file.unlink()
+            env_file.write_text("GIT_CONFIG_VALUE_1=project\n")
+            self.assertTrue(worktrees.stop_checkout(state2, lambda _: None))
+        self.assertFalse(wt2.exists())
+        text = (run_dir2 / "cleanup.log").read_text()
+        self.assertIn("could not run:", text)
+        self.assertNotIn("caller-secret", text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

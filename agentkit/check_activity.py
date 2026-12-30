@@ -10,12 +10,13 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import partial
 import os
-from queue import SimpleQueue
+from queue import Empty, SimpleQueue
 import re
 import stat
+import threading
 import time
 
-from . import activity, behind, box, config, gitcall, handback, history, host, look, record
+from . import activity, behind, box, config, gitcall, handback, history, host, look, piece_activity, record
 
 on_child = ContextVar("on_child", default=None)
 SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
@@ -28,6 +29,10 @@ class Waiting:
 
     def __bool__(self):
         return False
+
+
+class Joining(Waiting):
+    """The model returned and the worker is waiting for the checks' results."""
 
 
 @contextmanager
@@ -63,8 +68,8 @@ def worker_state(run_dir):
 
 def _worker(state):
     birth = handback._birth(state)
-    if (not birth or state.get("state") != "running" or state.get("slot_waiting")
-            or state.get("launch_pending") or birth[0] <= 0 or birth[2] < 0):
+    if (not birth or state.get("state") != "running" or state.get("finished_at") is not None
+            or state.get("slot_waiting") or state.get("launch_pending") or birth[0] <= 0 or birth[2] < 0):
         return
     run_id, started, slot = state.get("run_id"), state.get("started_at"), state.get("slot_started_at")
     if (run_id is not None and not isinstance(run_id, str)
@@ -79,18 +84,77 @@ def _tick():
     return int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
 
 
+def _exited(pid, admission=False):
+    reaped = piece_activity.client_exited(pid)
+    if reaped:
+        return True
+    try:
+        status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return admission or reaped is not None
+    # The watchdog can reap the client during waitid.
+    return status or (reaped is not None and piece_activity.client_exited(pid))
+
+
+def _process(pid, birth, earliest=0):
+    child = host.proc_stat(pid)
+    if child and not child.exited and earliest <= child.start <= birth:
+        return child
+
+
+def _paused(pid, place, child):
+    # After remote admission the local PID is only the ssh client.
+    return not place and (child.state in ("T", "t") or host.frozen_cgroup(pid))
+
+
+def _overlap(live, since):
+    """Keep the start only on pieces that can carry it to the next handoff."""
+    groups = {}
+    for piece, (child, retry, _) in live.items():
+        groups.setdefault((child[2], retry), []).append(piece)
+    pending = set()
+    for pieces in groups.values():
+        if len(pieces) < 2:
+            continue
+        # Check liveness after all the touches. The first command could
+        # exit while we look for a later box's readiness.
+        started = {}
+        for piece in pieces:
+            child, _, scratch = live[piece]
+            with _optional():
+                started[piece] = _began(scratch, child[3])
+        active, building = {}, []
+        for piece, began in started.items():
+            previous = since.pop(piece, None)
+            (pid, birth, place, _), _, scratch = live[piece]
+            with _optional():
+                child = _process(pid, birth)
+                if not child or _paused(pid, place, child):
+                    continue
+                if began is None:
+                    building.append(scratch)
+                else:
+                    active[piece] = began if previous is None else previous
+        if active:
+            since.update(dict.fromkeys(active, min(active.values())))
+        # A pause or exit can precede finished(). Only share the interval
+        # once we see the commands running together, in either launch order.
+        if len(active) + len(building) > 1:
+            pending.update(building)
+    return pending
+
+
 class _Children:
     """A slow report must never hold up a pipe, a watchdog or another launch."""
 
     def __init__(self, admission=False):
         self.updates = SimpleQueue()
-        self.executed = set()
         self.admission = admission
         self.spawned = {}
 
     @_optional()
-    def bind(self, piece=None, place=None, *, retry=False, share=None):
-        return partial(self, piece=piece, place=place, retry=retry or share in self.executed)
+    def bind(self, piece=None, place=None, *, retry=False):
+        return partial(self, piece=piece, place=place, retry=retry)
 
     @_optional()
     def wait(self, piece):
@@ -102,18 +166,16 @@ class _Children:
             self.updates.put((piece, Waiting(activity.time.time())))
         return queued
 
+    def _exited(self, pid):
+        return _exited(pid, self.admission)
+
     @_optional()
     def __call__(self, pid, piece=None, place=None, retry=False):
-        # Leave /proc to the reader so the writer takes no launch descriptors.
-        tick = self.spawned.pop(piece, None)
-        if tick is None:
-            tick = _tick()
-        try:
-            exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-        except ChildProcessError:
-            exited = self.admission
-        if exited:
-            if self.admission:
+        # Leave birth checks off the launch thread.
+        waited = self.spawned.pop(piece, None)
+        tick = _tick() if waited is None else waited
+        if self._exited(pid):
+            if self.admission or waited is not None:
                 self.finished(piece)
             return
         child = pid, tick, place, activity.time.time()
@@ -124,27 +186,51 @@ class _Children:
         self.updates.put((piece, (child, retry, scratch)))
 
     @_optional()
-    def finished(self, piece, executed=None):
+    def finished(self, piece):
         self.spawned.pop(piece, None)
         self.updates.put((piece, None))
-        if executed is not None:
-            self.executed.add(executed)
 
-    def write(self, reports):
-        live, queued = {}, {}
-        shown_wait = False
-        while update := self.updates.get():
+    def _changes(self):
+        live, queued, since = {}, {}, {}
+        pending = set()
+        while True:
+            # Two supervisors can both touch and one disappear between notices.
+            try:
+                update = self.updates.get(timeout=.1 if pending else None)
+            except Empty:
+                with look.one_look():
+                    if not any(_touch(scratch) is not None for scratch in pending):
+                        continue
+                    pending = _overlap(live, since)
+                yield live, queued, since
+                continue
+            if update is None:
+                return
             piece, launch = update
             if isinstance(launch, Waiting):
                 if piece not in live:
                     queued.setdefault(piece, launch.since)
-            else:
-                live.pop(None, None)    # an unsplit command ends before any other starts
-                queued.pop(piece, None)
-                if launch is None:
-                    live.pop(piece, None)
-                else:
-                    live[piece] = launch
+                yield live, queued, since
+                continue
+            queued.pop(piece, None)
+            if launch is not None:
+                # An unsplit command never overlaps another command.
+                if piece is None or None in live:
+                    live.clear()
+                    since.clear()
+                since.pop(piece, None)
+                live[piece] = launch
+                pending = _overlap(live, since)
+            elif piece in live:
+                del live[piece]
+                since.pop(piece, None)
+                if pending:
+                    pending = _overlap(live, since)
+            yield live, queued, since
+
+    def write(self, reports):
+        shown_wait = False
+        for live, queued, since in self._changes():
             # Catch up with concurrent launches before encoding one snapshot.
             if not self.updates.empty():
                 continue
@@ -158,6 +244,8 @@ class _Children:
                 fields["retries"] = tuple(child[0] for child, retry in zip(children, retries) if retry)
                 if any(boxes):
                     fields["boxes"] = boxes
+                if since:
+                    fields["since"] = tuple(since.get(piece) for piece in live)
             shown_wait = bool(queued)
             if queued:
                 fields["waiting"] = min(queued.values())
@@ -211,14 +299,86 @@ def _same(saved, current):
     return saved == current and all(type(saved[k]) is type(v) for k, v in current.items())
 
 
-def prepare_worker(run_dir, snapshot):
-    def own(state):
-        attempt = _worker(state)
-        if (attempt and handback._birth(state) == handback._birth(record.process_owner())
-                and _same(_worker(worker_state(run_dir)), attempt)):
-            return attempt
+def _current_worker(run_dir):
+    state = worker_state(run_dir)
+    if state and handback._birth(state) == handback._birth(record.process_owner()):
+        return _worker(state)
 
-    return prepare([(run_dir, snapshot)], kind="worker", identify=own, admission=True)
+
+def _own_worker(run_dir, state):
+    attempt = _worker(state)
+    if attempt and _same(_current_worker(run_dir), attempt):
+        return attempt
+
+
+def prepare_worker(run_dir, snapshot):
+    return prepare([(run_dir, snapshot)], kind="worker",
+                   identify=partial(_own_worker, run_dir), admission=True)
+
+
+@contextmanager
+def joining(run_dir):
+    """A reviewer can regain its slot after speculative checks finish. Date the join in its own slot."""
+    opened = ExitStack()
+    try:
+        with _optional():
+            if attempt := _current_worker(run_dir):
+                opened.enter_context(activity.scope(run_dir, "worker", attempt=attempt, joining=True))
+        yield
+    finally:
+        _close(opened)
+
+
+@contextmanager
+def worker_box(run_dir, snapshot, retry, *, concurrent=False):
+    """Each local piece owns its scope before launch, outside the watchdog."""
+    opened = ExitStack()
+    try:
+        with _optional():
+            report = box.current_report.get()
+            if report and (attempt := _own_worker(run_dir, snapshot)):
+                opened.enter_context(activity.scope(
+                    run_dir, "worker", attempt=attempt, retry=retry, concurrent=concurrent,
+                    launcher=threading.get_native_id(), report=str(report)))
+        yield
+    finally:
+        _close(opened)
+
+
+@contextmanager
+def worker_command(run_dir, snapshot, place, *, wait=False, retry=False):
+    """Publish one remote worker command without a writer thread."""
+    opened = on_child = on_wait = None
+    try:
+        with _optional():
+            if attempt := _own_worker(run_dir, snapshot):
+                opened = ExitStack()
+                show = opened.enter_context(activity.progress(run_dir, "worker", attempt=attempt))
+                # Only a round waits for its pieces. A chosen test can overlap a model.
+                if wait:
+                    show(waiting=activity.time.time())
+                    show_child = show.bind("children", retry=retry)
+                else:
+                    def show_child(children):
+                        show(children=children)
+                spawned = None
+
+                @_optional()
+                def on_wait():
+                    nonlocal spawned
+                    spawned = _tick()
+
+                @_optional()
+                def on_child(pid):
+                    if wait and spawned is None:    # plain ssh launch, no admission protocol
+                        return
+                    tick = _tick() if spawned is None else spawned
+                    if not _exited(pid, admission=True):
+                        show_child(((pid, tick, place, activity.time.time()),))
+        yield on_child, on_wait
+    finally:
+        if opened is not None:
+            _close(opened)
 
 
 def _deliveries(left):
@@ -355,7 +515,7 @@ def _running(directory, kind, matches):
     reports = activity.current(directory)
     while reports:
         check, stale = _check(reports, kind, matches)
-        # A sibling may have started before the last executing child exited.
+        # A sibling may have started before the last command finished.
         if not stale or (current := activity.current(directory)) == reports:
             return check
         reports = current
@@ -368,39 +528,86 @@ def _ready(scratch):
     if not match:
         return
     run, folder = match.groups()
+    return _ready_time(config.RUNS / run, folder)
+
+
+def _ready_time(root, folder):
     flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
     with ExitStack() as opened:
-        parent = os.open(config.RUNS / run, flags)
+        parent = os.open(root, flags)
         opened.callback(os.close, parent)
         directory = os.open(folder, flags, dir_fd=parent)
         opened.callback(os.close, directory)
         info = os.stat(box.PROCESSES, dir_fd=directory, follow_symlinks=False)
-    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+    # The supervisor touches the file at readiness and fills it before exiting.
+    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_size:
         return info.st_mtime
 
 
-def _began(boxes, index, started):
-    if not isinstance(boxes, (list, tuple)) or index >= len(boxes):
-        return
-    scratch = boxes[index]
+def _touch(scratch):
+    return look.once(("box", scratch), lambda: _ready(scratch))
+
+
+def _began(scratch, started):
     if scratch is None:    # plain argv alongside a supervised piece
         return started
-    ready = look.once(("box", scratch), lambda: _ready(scratch))
+    return _start_time(_touch(scratch), started)
+
+
+def _start_time(ready, started):
     if ready is not None:
         # A coarse filesystem clock can precede launch, or disagree with the display clock.
         return ready if started <= ready <= activity.time.time() else started
 
 
+@_optional()
+def _local_child(work):
+    # A late read can find the launcher already running another piece. Only
+    # this box's bwrap carries the supervisor's unique scratch path.
+    info = work.identity
+    owner, thread = info["attempt"]["pid"], info["launcher"]
+    if type(thread) is not int or thread <= 0:
+        return
+    children = host.PROC / str(owner) / "task" / str(thread) / "children"
+    for pid in map(int, children.read_text().split()):
+        with _optional():
+            child = host.proc_stat(pid)
+            if not child or child.exited or child.ppid != owner:
+                continue
+            argv = (host.PROC / str(pid) / "cmdline").read_bytes().split(b"\0")
+            if argv[0] != b"bwrap":
+                continue
+            report = os.fsdecode(argv[argv.index(b"--") + 5])
+            if report != info["report"] or os.path.basename(report) != box.PROCESSES:
+                continue
+            root, folder = os.path.split(os.path.dirname(report))
+            if (ready := _ready_time(root, folder)) is not None:
+                return pid, child.start, None, _start_time(ready, work.started_at)
+
+
+def _at(values, index):
+    if isinstance(values, (list, tuple)) and index < len(values):
+        return values[index]
+
+
 def _check(reports, kind, matches):
-    suspended, waiting, stale = None, None, False
+    suspended, waiting, joining, stale = None, None, None, False
     for work in reports:
         info = work.identity
         if work.kind != kind or not matches(info.get("attempt")):
+            continue
+        if kind == "worker" and info.get("joining") is True:
+            joining = Joining(work.started_at)
             continue
         # A lander already running at upgrade still reports a single local child.
         local = info.get("child"), info.get("birth"), None, work.started_at
         children = info.get("children", (local,) if kind == "landing" else ())
         retries = info.get("retries")
+        if kind == "worker" and "launcher" in info:
+            if not (child := _local_child(work)):
+                stale = True
+                continue
+            children = (child,)
         if not isinstance(children, (list, tuple)):
             children = ()
         for index, item in enumerate(children):
@@ -413,20 +620,25 @@ def _check(reports, kind, matches):
                 continue
             with _optional():
                 if not place and "boxes" in info:
-                    started = _began(info["boxes"], index, started)
-                child = host.proc_stat(pid)
-                earliest = 0 if "children" in info else birth
-                if not child or child.exited or not earliest <= child.start <= birth:
+                    boxes = info["boxes"]
+                    if not isinstance(boxes, (list, tuple)) or index >= len(boxes):
+                        continue
+                    started = _began(boxes[index], started)
+                child = _process(pid, birth, 0 if "children" in info else birth)
+                if not child or started is None:
                     stale = True
                     continue
-                if started is None:
+                if _paused(pid, place, child):
+                    # A paused check says nothing about a reviewer working alongside it.
+                    if not info.get("concurrent"):
+                        suspended = SUSPENDED
                     continue
-                # After remote admission the local PID is only the ssh client.
-                if not place and (child.state in ("T", "t") or host.frozen_cgroup(pid)):
-                    suspended = SUSPENDED
-                    continue
+                since = _at(info.get("since"), index)
+                if record.finite_number(since) and 0 <= since <= started:
+                    started = since
                 reason = "isolating a failure" if info.get("isolating") else "running tests"
-                if isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries):
+                if (kind == "worker" and info.get("retry") or
+                        isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries)):
                     reason = "retrying tests"
                 return (f"{reason} on {history.machine_name(place)}", started), False
         since = info.get("waiting")
@@ -434,4 +646,6 @@ def _check(reports, kind, matches):
             waiting = Waiting(since)
     if waiting is not None:
         return waiting, stale
+    if joining is not None:
+        return joining, stale
     return suspended, stale

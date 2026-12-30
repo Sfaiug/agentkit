@@ -803,8 +803,10 @@ def _runs_cpu_groups(slice_dir, cpu_dir, cgroup_root):
     yield from _cpu_path(root, cpu_rel.parts)
 
 
-def _cpu_path(root, parts=None):
-    """Walk only as far as we can open without following links inside the root."""
+def _cpu_path(root, parts=None, *, target=None):
+    """Walk direct children, yielding each level or just the requested target if reached."""
+    if target is not None:
+        parts = target.relative_to(root).parts
     dir_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
     try:
         dir_fd = os.open(root, dir_flags)
@@ -812,16 +814,20 @@ def _cpu_path(root, parts=None):
         return
     group = root
     try:
-        for part in (None, *(parts or ())):
-            if part is not None:
-                try:
-                    next_fd = os.open(part, dir_flags | os.O_NOFOLLOW, dir_fd=dir_fd)
-                except OSError:
-                    break
-                os.close(dir_fd)
-                dir_fd = next_fd
+        if target is None:
+            yield root, dir_fd, parts is None
+        for part in parts or ():
+            try:
+                next_fd = os.open(part, dir_flags | os.O_NOFOLLOW, dir_fd=dir_fd)
+            except OSError:
+                return
+            os.close(dir_fd)
+            dir_fd = next_fd
+            if target is None:
                 group = group / part
-            yield group, dir_fd, parts is None
+                yield group, dir_fd, False
+        if target is not None:
+            yield target, dir_fd, False
     finally:
         os.close(dir_fd)
 
@@ -836,7 +842,10 @@ def _cpu_identity(group, fd=None):
 
 def _direct_group(path, root=None, identities=None):
     root = root or cgroup_path()
-    for group, fd, _ in _cpu_path(root, path.relative_to(root).parts):
+    # Each runnable count visits all peers. Only identity comparisons need ancestor paths.
+    walk = (_cpu_path(root, target=path) if identities is None
+            else _cpu_path(root, path.relative_to(root).parts))
+    for group, fd, _ in walk:
         if identities is not None:
             expected = identities.get(group)
             if expected is None or _cpu_identity(group, fd) != expected:

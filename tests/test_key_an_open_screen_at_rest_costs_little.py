@@ -21,6 +21,7 @@ Black-box: the program `AK_BIN` names runs in a person's terminal (tests/fixture
 import ctypes
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -34,27 +35,15 @@ from fixtures.akbin import Home
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 from fixtures.openscreen import (
-    BOUND, EVENT, GONE, IN_CLOSE_NOWRITE, IN_OPEN, MINUTE, PLAN, REST_RUNS, RUNS, SEATS, WEEK,
-    OpenScreen, ended, row)
+    BOUND, GONE, IN_CLOSE_NOWRITE, IN_OPEN, MINUTE, PLAN, REST_RUNS, RUNS, SEATS, WEEK,
+    OpenScreen, ScreenClock, ended, read_events, row)
 
-WINDOW = 10       # seconds: one menu.TICK, so consecutive settle windows see the same cadence
+IN_CLOSE_WRITE = 0x08
 EVERY = 3         # seconds between touches of one live seat's file, each triggering a screen read
 ENDINGS = 8       # unhanded-back merges per planned live seat (120 owed across SEATS[::2])
 RENAMED = SEATS[:20] + GONE[-10:]     # each led to by ten old names.  Every read follows them all:
                   # with ten for all ninety seats a clean screen cost 2.1 to 2.5 times the baseline
 WAITING = 15      # gone seats waiting in one landing line (off page 1: no breathing dots on page 1)
-
-
-def _read_events(queue):
-    try:
-        events = os.read(queue, 1 << 20)
-    except BlockingIOError:
-        return
-    at = 0
-    while at < len(events):
-        wd, mask, _, name = EVENT.unpack_from(events, at)
-        yield wd, mask, name
-        at += EVENT.size + name
 
 
 class AnOpenScreenAtRestCostsLittle(OpenScreen):
@@ -75,7 +64,8 @@ class AnOpenScreenAtRestCostsLittle(OpenScreen):
                 home.write(f".agentkit/state/plan-{name}.md", PLAN)
         for n in range(RUNS):
             cls._write_rest_run(n, SEATS[n % len(SEATS)])
-        cls.menu = Terminal(home, "--client", size=(100, 24))
+        cls.clock = ScreenClock(home)
+        cls.menu = Terminal(home, "--client", size=(100, 24), env=cls.clock.env)
         cls.menu.wait(row(SEATS[0]), bound=BOUND)
         cls.pid = cls.screen_pid()
         cls.steady()
@@ -92,16 +82,34 @@ class AnOpenScreenAtRestCostsLittle(OpenScreen):
 
     @classmethod
     def steady(cls):
-        """Once two TICK-sized windows of CPU are within a fifth of each other: done settling."""
-        deadline, last = time.monotonic() + BOUND, None
-        while True:
-            assert time.monotonic() < deadline, "the screen never settled"
-            start = cls.cpu()
-            time.sleep(WINDOW)
-            window = cls.cpu() - start
-            if last is not None and abs(window - last) * 5 <= max(window, last, 5):
-                return
-            last = window
+        """Wait for every seat's first record, then a look at them all with warm caches."""
+        state = cls.home.path / ".agentkit/state"
+        seats = SEATS + [name for name in GONE if (state / f"session-{name}.json").exists()]
+        deadline = time.monotonic() + BOUND
+        # A file changed in the last second is too young for parsed to keep.
+        mark = state / "runs-moved"
+        changed = mark if mark.exists() else cls.home.path / ".agentkit/runs"
+        while time.time_ns() - changed.stat().st_ctime_ns <= 10**9 or any(
+                not (state / f"seat-{name}.json").exists() for name in seats):
+            assert time.monotonic() < deadline, "the seats never settled"
+            time.sleep(0.05)
+        libc = ctypes.CDLL(None, use_errno=True)
+        queue = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            # Each look closes the seat's announcement lock once its word and bar are up.
+            pending = {libc.inotify_add_watch(queue, bytes(state / f"seat-{name}.announce"),
+                                              IN_CLOSE_WRITE) for name in seats}
+            assert -1 not in pending
+            # Only a full read moves newly cached runs into the resting set. Make it due
+            # before measuring. Both measured minutes run entirely at real speed.
+            cls.clock.advance(MINUTE)
+            cls.menu.keys("q")     # an unassigned key asks for a fresh look
+            while pending:
+                left = deadline - time.monotonic()
+                assert left > 0 and select.select([queue], [], [], left)[0], "no full look"
+                pending.difference_update(wd for wd, _, _ in read_events(queue))
+        finally:
+            os.close(queue)
 
     def still_minute(self, *, runs_dir=None, watch_files=()):
         """Watch one real minute while touching one live seat's file every EVERY seconds."""
@@ -118,10 +126,6 @@ class AnOpenScreenAtRestCostsLittle(OpenScreen):
             self.assertGreaterEqual(wd, 0, f"inotify watch failed for {path}")
             watches[wd] = Path(path).name
         touch_path = self.home.path / f".agentkit/state/seat-{SEATS[1]}.json"
-        deadline = time.monotonic() + BOUND
-        while not touch_path.exists():
-            self.assertLess(time.monotonic(), deadline, f"{touch_path} never appeared")
-            time.sleep(0.05)
         stop = threading.Event()
         writer = threading.Thread(target=lambda: [os.utime(touch_path)
                                                   for _ in iter(lambda: stop.wait(EVERY), True)],
@@ -132,7 +136,7 @@ class AnOpenScreenAtRestCostsLittle(OpenScreen):
             time.sleep(MINUTE)
             cpu1, read1 = self.cpu(), self.read()
             listed, opened = 0, set()
-            for wd, mask, name in _read_events(queue):
+            for wd, mask, name in read_events(queue):
                 if wd == runs_wd:
                     listed += bool(mask & IN_OPEN and not name)   # a name: child, not dir itself
                 elif mask & IN_OPEN and wd in watches:

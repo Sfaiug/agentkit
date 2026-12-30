@@ -4,6 +4,7 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -1307,6 +1308,172 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         with patch.object(history, "path", return_value=history.path().parent):
             land.check_line(self.turn)
         self.assertIn("land", self.wait(member))
+
+    def busy(self):
+        enter = self.stack.enter_context
+        enter(patch.dict(os.environ, AK_MAX_RUNS="1", GIT_COMMITTER_DATE="2000-01-01T00:00:00Z"))
+        now = enter(patch.object(land.time, "time", return_value=100))
+        enter(patch.object(gate, "green_seconds", return_value=600))
+        self.fits = enter(patch.object(gate, "fits_whole", return_value=False))
+        enter(patch.object(land, "_idle_mean", return_value=None))
+        scratch = enter(patch.object(land, "_scratch", wraps=land._scratch))
+
+        def ask():
+            before = scratch.call_count
+            land.check_line(self.turn)
+            now.return_value += 20
+            return scratch.call_count - before
+        return ask
+
+    def busy_pair(self):
+        first = self.member("first", **{"a.txt": "a"})
+        last = self.member("last", joined=2, **{"b.txt": "b"})
+        self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n", "test_api.sh": 'echo "PASS  test_api.sh (5.0s)"\n'})
+        ask = self.busy()
+        self.assertEqual((ask(), ask()), (2, 0))
+        return first, last, ask
+
+    def test_unchanged_hold_rechecks_without_scratch_and_releases_fresh(self):
+        (config.ENV / "acme.env").write_text("SECRET_TOKEN=s3cr3t\n")
+        first, last, ask = self.busy_pair()
+        self.assertEqual((ask(), self.fits.call_count), (0, 3))
+        self.assertEqual(self.rows("SELECT decision, started_at, finished_at FROM landing_decisions"), [("hold", 100, 140)])
+        self.assertEqual(self.rows("SELECT * FROM checks"), [])
+        kept = land.passes(self.turn)
+        hint = kept["held_stack"]
+        self.assertEqual(set(hint), {"digest", "trees"})
+        self.assertEqual({k: v["since"] for k, v in kept.pop("suite_hold")["members"].items()}, {"first": 100, "last": 100})
+        self.assertFalse(any(h in self.turn.with_suffix(".passes").read_text() for h in (NAMING, ONCE, "s3cr3t")))
+        land._keep_passes(self.turn, kept)
+        self.assertEqual(ask(), 0)
+        stale = run.git(self.repo, "rev-parse", "main^{tree}")
+        malformed = dict(hint, trees=["x" * len(stale), hint["trees"][1]])
+        self.assertIsNone(land._held_stack(malformed))
+        self.assertIsNone(land._held_stack(dict(hint, digest="x" * 64)))
+        for bad in ("bad", {"digest": "x", "trees": []}, malformed, dict(hint, trees=[stale, stale]),
+                    dict(hint, trees=[stale, hint["trees"][1]])):
+            land._keep_passes(self.turn, dict(land.passes(self.turn), held_stack=bad))
+            self.assertEqual(ask(), 2)
+        capped = gitcall.run_capped
+
+        def timeout(cmd, *args, **kw):
+            if "pack-objects" in cmd:
+                raise subprocess.TimeoutExpired(cmd, 1)
+            return capped(cmd, *args, **kw)
+
+        self.fits.return_value = True
+        with patch.object(gitcall, "run_capped", timeout):
+            self.assertGreaterEqual(ask(), 2)
+        self.assertTrue(self.rows("SELECT * FROM checks") and "held_stack" not in land.passes(self.turn)
+                        and "land" in self.wait(first) and "land" in self.wait(last))
+
+    def test_changed_inputs_and_a_cached_pass_rebuild_the_held_stack(self):
+        first, last, ask = self.busy_pair()
+        self.advance(**{"tip.txt": "next\n", "new.txt": "held\n"})
+        self.assertEqual((ask(), ask()), (2, 0))
+        extra = self.member("extra", joined=3, **{"third.txt": "three"})
+        self.assertEqual((ask(), ask()), (3, 0))
+        task = last / "task.md"
+        task.write_text(task.read_text().replace("  # once", " && test -f new.txt  # once"))
+        self.assertEqual((ask(), ask()), (3, 0))
+        run.git(self.repo, "branch", "-f", "ak/first", "main")
+        self.assertEqual((ask(), ask()), (3, 0))
+        self.repo.rename(backup := self.root / "repo-backup")
+        shutil.copytree(backup, self.repo)
+        self.assertEqual((ask(), ask()), (3, 0))
+        head = record.read_state(extra)["review"]["head_sha"]
+        run.git(self.repo, "branch", "-D", "ak/extra")
+        self.assertEqual((ask(), ask()), (3, 0))
+        (self.repo / ".git/objects" / head[:2] / head[2:]).unlink()
+        self.assertEqual(ask(), 2)
+        shutil.rmtree(extra)
+        self.base = run.git(self.repo, "rev-parse", "main")
+        redecl = self.member("redecl", joined=4, **{"AGENTS.md": f"---\ntests: {SUITE} && true\n---\n"})
+        self.assertEqual((ask(), ask(), "held_stack" in land.passes(self.turn)), (3, 3, False))
+        shutil.rmtree(redecl)
+        self.assertEqual((ask(), ask()), (2, 0))
+        trees = land.passes(self.turn)["held_stack"]["trees"]
+        land.note(self.turn, trees, first.name, checks=[ONCE, ONCE + " && test -f new.txt", NAMING], tested=trees[-1])
+        self.assertEqual((ask(), self.wait(first)["tested"], self.wait(last)["land"], self.checks), (2, trees[-1], trees[-1], []))
+
+    def test_a_held_stack_still_needs_every_replayed_object_and_the_same_merge_inputs(self):
+        for case in ("attributes", "settings", "global", "midpass", "linked", "driver", "hook",
+                     "parent", "blob", "truncated", "intermediate", "shallow", "loop"):
+            with self.subTest(case=case), ExitStack() as stack:
+                t = LandingObservations()
+                stack.callback(t.doCleanups)
+                t.setUp()
+                ask = t.busy()
+                if case == "loop":
+                    d = t.member("first")
+                    t.advance()
+                    run.git(t.repo, "worktree", "add", str(wt := t.root / "mwt"), "ak/first")
+                    with record.record(d) as state:
+                        state["worktree"] = str(wt)
+                    self.assertEqual((ask(), ask()), (1, 0))
+                    wt.rename(t.root / "prev")
+                    wt.symlink_to(wt.name)
+                    t.fits.return_value = True
+                    ask()
+                    self.assertIn("land", t.wait(d))
+                elif case in ("parent", "blob", "truncated", "intermediate", "shallow"):
+                    d = t.member("first", method="merge" if case == "shallow" else "squash", **{"code.py": "a\n" * 4096})
+                    run.git(t.repo, "checkout", "ak/first")
+                    (t.repo / "code.py").write_text("print(42)\n" * 4096)
+                    t.commit("review head")
+                    with record.record(d) as s:
+                        s["review"].update(run.commit_identity(t.repo), passed_head_sha=run.git(t.repo, "rev-parse", "HEAD"))
+                    t.advance()
+                    self.assertEqual((ask(), ask()), (1, 0))
+                    if case == "shallow":
+                        run.git(t.repo, "fetch", "--depth=1", "origin", "main")
+                    else:
+                        ref = {"parent": "^", "intermediate": "^:code.py"}.get(case, ":code.py")
+                        oid = run.git(t.repo, "rev-parse", "ak/first" + ref)
+                        obj = t.repo / ".git/objects" / oid[:2] / oid[2:]
+                        if case in ("truncated", "intermediate"):
+                            obj.chmod(0o600)
+                            obj.write_bytes(obj.read_bytes()[:obj.stat().st_size // 2])
+                        else:
+                            obj.unlink()
+                    ask()
+                    self.assertIn("fix", t.wait(d))
+                else:
+                    d = t.member("first", **{"base.txt": "member\n"})
+                    t.advance(**({} if case == "hook" else {"base.txt": "target\n"}))
+                    attrs = (t.repo / ".git/info/attributes") if case in ("midpass", "driver") else (t.root / "attributes")
+                    prefix = "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=core.attributesFile\nGIT_CONFIG_VALUE_0="
+                    path = {"settings": config.ENV / "acme.env", "global": t.root / "global",
+                            "linked": t.root / "linked.cfg", "driver": t.root / "m.sh"}.get(case, attrs)
+                    if case == "driver":
+                        attrs.write_text("base.txt merge=custom\n")
+                        path.write_text('git merge-file --union "$@"\n')
+                        run.git(t.repo, "config", "merge.custom.driver", f"sh {path} %A %O %B")
+                    elif case != "hook":
+                        attrs.write_text("base.txt merge=union\n")
+                        if case == "settings":
+                            path.write_text(prefix + str(attrs) + "\n")
+                        elif case in ("global", "linked"):
+                            path.write_text(f"[core]\n attributesFile = {attrs}\n")
+                            if case == "global":
+                                stack.enter_context(patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(path)))
+                            else:
+                                run.git(t.repo, "config", "includeIf.gitdir:**/worktrees/**.path", str(path))
+                        elif case == "attributes":
+                            run.git(t.repo, "config", "core.attributesFile", str(path))
+                    if case == "midpass":
+                        t.fits.side_effect = lambda *_: (attrs.unlink(), False)[1]
+                    ask()
+                    self.assertIn("suite_hold", land.passes(t.turn))
+                    if case == "midpass":
+                        self.assertNotIn("held_stack", land.passes(t.turn))
+                    elif case == "hook":
+                        (hook := t.repo / ".git/hooks/pre-rebase").write_text("#!/bin/sh\nexit 1\n")
+                        hook.chmod(0o755)
+                    else:
+                        path.write_text({"settings": prefix + os.devnull + "\n", "driver": 'git merge-file "$@"\n'}.get(case, ""))
+                    ask()
+                    self.assertTrue(t.wait(d).get("fix", {}).get("conflict"))
 
 
 if __name__ == "__main__":

@@ -30,13 +30,14 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import host, config, orch, run
 from agentkit import record as run_record
+from fixtures.sandbox import SHM
 
 SEAT = "speed-check"    # the seat the fabricated running runs were launched from
 
 
 class Sandbox(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5ad-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5ad-", dir=SHM)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
@@ -76,18 +77,16 @@ class Sandbox(unittest.TestCase):
         """A throwaway git repository with a bare origin, all local."""
         repo = self.root / name
         repo.mkdir()
-        self.git("init", "-q", cwd=repo)
+        self.git("init", "-q", "-b", "main", cwd=repo)
         (repo / "README.md").write_text("v5ad fixture\n")
         (repo / "AGENTS.md").write_text("---\ntests: none\nhealth: none\n---\n")
         self.git("add", "-A", cwd=repo)
         self.git("-c", "user.name=v5ad", "-c", "user.email=v5ad@example.invalid",
                  "commit", "-qm", "init", cwd=repo)
-        self.git("branch", "-M", "main", cwd=repo)
         bare = self.root / f"{name}-origin.git"
         self.git("init", "-q", "--bare", str(bare), cwd=self.root)
-        self.git("remote", "add", "origin", str(bare), cwd=repo)
+        self.git("remote", "add", "-m", "main", "origin", str(bare), cwd=repo)
         self.git("push", "-q", "origin", "main", cwd=repo)
-        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", cwd=repo)
         return repo
 
     def task_text(self, title, cmds, repo):
@@ -280,7 +279,7 @@ class Sandbox(unittest.TestCase):
     def test_v5ad_outside_a_checkout_starts_as_scratch(self):
         task = self.root / "noroot.md"
         task.write_text("---\nrounds: 1\n---\n# Task\n\n## Done when\n```bash\ntrue\n```\n")
-        with chdir(self.root), patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(REPO)}), \
+        with chdir(self.root), patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.root.parent)}), \
                 patch.object(run, "preset_models", return_value=(None, None)), \
                 patch.object(orch, "scope_oom_policy", return_value=False), \
                 patch.object(orch, "start_in_slice", return_value=99999999):

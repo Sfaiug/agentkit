@@ -64,8 +64,6 @@ _PICKUP_START = None    # the version this queued launch was judged on
 _CHECKOUT_CHECKED_ENV = "AK_CHECKOUT_CHECKED"   # run_dir whose pre-slot checkout check already ran
 _RESUME_CHECKED_ENV = "AK_RESUME_CHECKED"   # run_dir whose launcher made `resume_run`'s check of its task
 _CHECKOUT_ENV = (*gitcall.WORKTREE_ENV, "GIT_CONFIG")
-_GIT_CONTROLS = (*gitcall.CALLER_CONTROLS, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
-_GIT_INDEX = re.compile(r"GIT_CONFIG_(KEY|VALUE)_(0|[1-9][0-9]*)")
 
 
 @contextmanager
@@ -83,50 +81,17 @@ def _run_env():
                 os.environ.pop(key, None)
 
 
-def _run_repo_env(repo):
+def _run_repo_env(repo, *, exclude=_CHECKOUT_ENV):
     return {key: value for key, value in config.repo_env(repo).items()
-            if key not in _CHECKOUT_ENV}
-
-
-def _git_controls(env):
-    return {k: v for k, v in env.items() if k in _GIT_CONTROLS or _GIT_INDEX.fullmatch(k)}
-
-
-def _set_git_controls(env):
-    for key in _git_controls(os.environ).keys() - env.keys():
-        del os.environ[key]
-    os.environ.update(env)
+            if key not in exclude}
 
 
 def _pr_git(repo=None):
-    _apply_pr_env(_git_controls(_run_repo_env(repo)) if repo else {})
+    _apply_pr_env(gitcall.git_controls(_run_repo_env(repo)) if repo else {})
 
 
 def _apply_pr_env(project):
-    # Either half of a pair may come from the caller. Always start from the original
-    # indices: after closing a gap, VALUE_0 might have belonged to KEY_1.
-    env = _RUN_CONTEXT.pr_git | project
-    # Leave invalid counts for Git to diagnose.
-    match = re.fullmatch(r"\s*\+?0*([0-9]{1,10})", env.get("GIT_CONFIG_COUNT", ""), re.ASCII)
-    if match and (count := int(match[1])) <= 2147483647:
-        _compact_git_pairs(env, count)
-    _set_git_controls(env)
-
-
-def _compact_git_pairs(env, count):
-    # Visit the supplied entries, even for a sparse, very large count.
-    indexed = {"KEY": {}, "VALUE": {}}
-    for name in list(env):
-        if index := _GIT_INDEX.fullmatch(name):
-            value = env.pop(name)
-            if len(index[2]) <= 10 and (i := int(index[2])) < count:
-                indexed[index[1]][i] = value
-    keys, values = indexed["KEY"], indexed["VALUE"]
-    pairs = sorted(keys.keys() & values.keys())
-    env["GIT_CONFIG_COUNT"] = str(len(pairs))
-    for n, i in enumerate(pairs):
-        env[f"GIT_CONFIG_KEY_{n}"] = keys[i]
-        env[f"GIT_CONFIG_VALUE_{n}"] = values[i]
+    gitcall.apply_pr_env(os.environ, _RUN_CONTEXT.pr_git, project)
 
 
 def _pr_repo(state):
@@ -140,13 +105,14 @@ def _pr_env(fn):
     def wrapped(cfg, run_dir, url, opts, log):
         if hasattr(_RUN_CONTEXT, "pr_git"):
             return fn(cfg, run_dir, url, opts, log)
-        caller = _RUN_CONTEXT.pr_git = _git_controls(os.environ)
-        try:
-            _pr_git(_pr_repo(run_record.read_state(run_dir) or {}))
-            return fn(cfg, run_dir, url, opts, log)
-        finally:
-            del _RUN_CONTEXT.pr_git
-            _set_git_controls(caller)
+        with gitcall.preserve_caller_controls() as caller:
+            _RUN_CONTEXT.pr_git = caller
+            try:
+                _pr_git(_pr_repo(run_record.read_state(run_dir) or {}))
+                return fn(cfg, run_dir, url, opts, log)
+            finally:
+                del _RUN_CONTEXT.pr_git
+                gitcall.set_git_controls(os.environ, caller)
     return wrapped
 
 
@@ -355,6 +321,7 @@ def require_checkout(state):
 
 
 @_run_env()
+@gitcall.preserve_caller_controls()
 def loop(cfg, run_dir, task_path, opts, log, prior=None):
     receipt = run_record.read_state(run_dir) or {}
     fetched = False
@@ -2232,6 +2199,7 @@ def finish(state, run_dir, log, cfg=None):
     return 1 if state.get("merge_failed") else 0
 
 
+@gitcall.preserve_caller_controls()
 def cmd_merge(argv):
     """Finish a saved PASS: retry its delivery PR, or the delivery that never reached one.
 
@@ -2312,7 +2280,7 @@ def cmd_merge(argv):
                 raise Exhausted("saved delivery SHA has no matching done-when and review; "
                                 "resume the run to obtain review")
             if state.get("repo"):
-                os.environ.update(config.repo_env(Path(state["repo"])))
+                os.environ.update(_run_repo_env(Path(state["repo"]), exclude=gitcall.REDIRECTS))
             if info is None:
                 log(f"no delivery PR: {stopped_on}; delivering again from integration")
                 merge(lp)
@@ -2432,7 +2400,8 @@ def _valid_resume_receipt(state, *, reporting=True):
             or ((lp := state.get("launch_pending")) is not None and lp is not False)
             or not ok(("policy", "review", "waiting_on", "review_pending", "launch_opts", "final_check"), dict)
             or not ok(("title", "ak_checkout", "worktree", "repo", "review_pr", "branch", "base", "base_sha", "target", "findings", "findings_file",
-                       "blocked", "merge_note", "interruption_reason", "error", "executor", "reviewer", "verdict", "launched_session"), str)
+                       "blocked", "merge_note", "interruption_reason", "error", "executor", "reviewer", "verdict", "launched_session",
+                       gitcall.PR_GIT_FIELD), str)
             or any((v := state.get(k)) is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)) for k in ("followups", "followup_runs", "notes", "disputes"))
             or ((p := state.get("followup_plan")) is not None and not (isinstance(p, list) and all(isinstance(e, dict) and isinstance(e.get("outcome"), str) for e in p)))
             or ((r := state.get("landing_red_patches")) is not None and not isinstance(r, list))
@@ -3067,6 +3036,7 @@ def resume_run(argv, seen=None):
 
 
 @worktrees.removal_pass()
+@gitcall.preserve_caller_controls()
 def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
     """The loop plus every way it can end: one place decides the exit code and who is told."""
     try:
@@ -3838,6 +3808,9 @@ def review_pr_round(cfg, run_dir, url, opts, log):
         body, taskfile.done_when(body, run_dir / "task.md"))
     state.update(task_words=sized_words, task_points=sized_points,
                  task_checks=sized_checks)
+    if not prior.get("worktree"):
+        # Capture the checkout's caller Git controls once, before project overrides, without storing values.
+        state[gitcall.PR_GIT_FIELD] = gitcall.controls_fingerprint(_RUN_CONTEXT.pr_git)
     if is_own:
         # Kept through post failures and cleared only when this verdict is settled.
         state["own_pr_round_pending"] = rnd

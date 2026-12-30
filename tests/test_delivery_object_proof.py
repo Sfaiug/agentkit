@@ -79,6 +79,20 @@ class ObjectProof(Sandbox):
                 if alg == "sha256":
                     self.assertEqual(local_objects.proven(read, tip[:40], {tip[:40]: set()}), set())
 
+    def test_a_missing_parent_only_cuts_paths_through_it(self):
+        repo, tip, merged, side, main, base, other, blob = (
+            self.fx[k] for k in ("repo", "tip", "merged", "side", "main1", "base", "other", "blob"))
+        claims = {oid: {blob} for oid in (tip, main, side, base, other)}
+        for gone, expected in ((side, {tip, main, base}), (main, {tip, side, base}),
+                               (base, {tip, main, side}), (merged, {tip})):
+            with self.subTest(gone=gone):
+                path = repo / ".git/objects" / gone[:2] / gone[2:]
+                saved = path.rename(self.root / "missing")
+                try:
+                    self.assertEqual(prove(repo, tip, claims), expected)
+                finally:
+                    saved.rename(path)
+
     def test_corrupt_objects_missing_author_duplicate_tree_and_warnings_decline(self):
         repo, tip, side, other, blob = (self.fx[k] for k in ("repo", "tip", "side", "other", "blob"))
         self.assertEqual(prove(repo, tip, {side: {"a" * 40}}), set())
@@ -143,6 +157,8 @@ class ObjectProof(Sandbox):
                         subprocess, "Popen", lambda argv, *a, real=subprocess.Popen, **kw: (p := real(argv, *a, **kw), p.wait(timeout=10) if "rev-list" in argv else None)[0]):
                     self.assertEqual(prove(repo, tip, claims), set())
         for cond, out, err, rc in (
+            (walk, f"?{side}\n" + valid_walk, "", 0),
+            (walk, prefix + f"?{main1}\n?{main1}\n{side} {base}\n", "", 0),
             (walk, valid_walk[:-1], "", 0), (walk, valid_walk, "warning: old\n", 0), ("'--stdin' in sys.argv", "", "warning: recheck\n", 0),
             ("'pack-objects' in sys.argv", "", "", 0), ("'pack-objects' in sys.argv", "1" * 40 + "\n", "", 0), ("'pack-objects' in sys.argv", "", "bad\n", 129),
             ("'index-pack' in sys.argv", "", "warning: fsck\n", 0), ("'index-pack' in sys.argv", "unexpected\n", "", 0), ("'index-pack' in sys.argv", "", "bad\n", 129),

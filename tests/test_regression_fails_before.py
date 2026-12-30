@@ -1,6 +1,7 @@
 """A change's checks pass on HEAD, one fails on base, and HEAD is left clean."""
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
+from functools import partial
 import os
 from pathlib import Path
 import shlex
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -16,7 +18,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
 from agentkit import config, deliver, gate, gitcall, handback, prompts, roundloop, run, worker
-from agentkit import record
+from agentkit import activity, beside_review, history, host, menu, record, retry_slot, turns
 
 
 # true only on the old code: both replays are commits on base, the branch's files laid over
@@ -594,6 +596,60 @@ class RegressionFailsBefore(unittest.TestCase):
                 self.checked(lp)
         self.assert_restored(head)
         self.assertEqual(record.read_state(self.directory).get("base_proof"), "owed")
+
+    def test_a_running_base_check_spans_reviewer_backoff_and_approval(self):
+        self.fixed()
+        lp = self.loop(["touch ready; for i in {1..600}; do test -e release && exit 0; "
+                        "sleep .05; done; exit 1"])
+        lp.state.update(record.process_owner(), slot_started_at=time.time(), slot_waiting=False)
+        lp.save()
+        lp.validation = gitcall.commit_identity(lp.wt)
+        check, seen = beside_review.check, []
+
+        def observe():
+            state = record.read_state(self.directory)
+            task = menu.task_projection(state, run_dir=self.directory)
+            seen.append((task, task.reason, task.since))
+
+        def reviewer(*_a, **_kw):
+            nonlocal ready
+            deadline = time.monotonic() + 15
+            while not (ready := next(self.directory.glob("*/checkout/ready"), None)):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+            with patch.object(host, "frozen_cgroup", side_effect=lambda pid: pid != os.getpid()):
+                observe()
+            wait, _, _ = turns.mark_wait(self.directory, 60, during=retry_slot.backoff)
+            with wait:
+                observe()
+            with record.record(self.directory) as state:
+                state.pop("transient_wait")
+            return 0, "VERDICT: PASS", None, False
+
+        def join(finish):
+            observe()
+            ready.with_name("release").touch()
+            return finish()
+
+        @contextmanager
+        def observe_join(*args, **kwargs):
+            with check(*args, **kwargs) as start:
+                try:
+                    yield lambda: partial(join, start())
+                finally:
+                    if ready and ready.exists():
+                        ready.with_name("release").touch()
+
+        ready = None
+        with patch.object(beside_review, "check", observe_join), \
+                patch.object(run.turns, "call_retrying", side_effect=submitting(reviewer)):
+            self.assertEqual(roundloop.review(lp, "", True, ""), "PASS")
+        reviewing, backoff, joining = seen
+        self.assertEqual(reviewing[:2], ((1, "moving"), "reviewing"))
+        self.assertEqual(backoff[:2], ((1, "moving"), f"running tests on {history.machine_name()}"))
+        self.assertGreater(backoff[2], reviewing[2])
+        self.assertEqual(joining, backoff)
+        self.assertEqual(activity.current(self.directory), [])
 
     def test_only_the_main_thread_records_the_proof_after_the_reviewer_returns(self):
         self.fixed()

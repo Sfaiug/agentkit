@@ -14,6 +14,7 @@ COMMAND = "sh suite.sh --all"
 TEST = "tests/café.py::test_order[#2]"
 RUN = "fix-api-2"
 SEEN = (TEST, RUN, "fix-api", HEAD, MERGE, 10000)
+TOKEN = "52af" * 6
 
 
 class ChosenFlakes(Sandbox):
@@ -73,7 +74,75 @@ class ChosenFlakes(Sandbox):
                 self.assertEqual(self.read(), [])
                 self.db.rollback()
 
+    def test_report_during_a_split_waits_for_every_group_in_any_order(self):
+        identity = self.directory, 2, "chosen", HEAD
+        with self.db:
+            self.db.execute("DELETE FROM checks")
+            self.db.execute("DELETE FROM test_reds")
+        with patch.object(history.time, "time", return_value=9950) as clock:
+            with history.check((*identity, TOKEN + ":2/3"), COMMAND, 9950) as slow:
+                clock.return_value = 9990
+                with history.check((*identity, TOKEN + ":1/3"), COMMAND, 9990) as quick:
+                    quick["exit"] = 0
+                    clock.return_value = 10000
+                history.test_reds(identity, {}, [TEST])
+                self.assertEqual(self.read(), [])
+                clock.return_value = 10001
+                with history.check((*identity, TOKEN + ":3/3"), COMMAND, 10001, place="helper") as last:
+                    last["exit"] = 0
+                self.assertEqual(self.read(), [])
+                slow["exit"] = 0
+                clock.return_value = 10010
+        self.assertEqual(list(self.db.execute("SELECT rerun FROM checks ORDER BY rowid")), [(0,), (1,), (1,)])
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(self.read(db=db), [SEEN])
+        for changes in (dict(started_at=9951), dict(finished_at=10009)):
+            with patch.object(record, "saved", return_value=dict(self.state, **changes)):
+                self.assertEqual(self.read(), [])
+
+    def test_one_helper_group_or_one_fragment(self):
+        self.db.execute("UPDATE checks SET split_id=?", (TOKEN + ":1/1",))
+        self.assertEqual(self.read(), [SEEN])
+        with patch.object(record, "saved", side_effect=AssertionError("not a candidate")):
+            for split in ("", TOKEN.upper() + ":1/1", TOKEN + ":1/2", TOKEN + ":01/1",
+                          TOKEN + ":1/1\n", TOKEN + ":1/" + "9" * 5100, (TOKEN + ":1/1").encode()):
+                with self.subTest(split=split[:40]):
+                    self.db.execute("UPDATE checks SET split_id=?", (split,))
+                    self.assertEqual(self.read(), [])
+
+    def two_groups(self):
+        with self.db:
+            self.db.execute("UPDATE checks SET split_id=?", (TOKEN + ":1/2",))
+        with history.check((self.directory, 2, "chosen", HEAD, TOKEN + ":2/2"), COMMAND, 9995) as check:
+            check["exit"] = 0
+
+    def test_bad_sibling_or_second_attempt_disqualifies_the_whole_split(self):
+        self.two_groups()
+        self.assertEqual(self.read(), [SEEN])
+        bad = dict(split_id=[None, TOKEN + ":1/2", TOKEN + ":2/3", "a" * 24 + ":2/2", TOKEN + ":2/2\0"],
+                   command=["other", None], exit=[1, None], narrow=[1, None], rerun=[0, 2, None],
+                   started_at=[9949, 10001, None], finished_at=[9999, 10011, None])
+        with patch.object(record, "saved", side_effect=AssertionError("not a candidate")):
+            for field, values in bad.items():
+                for value in values:
+                    with self.subTest(field=field, value=value):
+                        self.db.execute(f"UPDATE checks SET {field}=? WHERE rowid=2", (value,))
+                        self.assertEqual(self.read(), [])
+                        self.db.rollback()
+            for change in ("UPDATE checks SET rerun=1-rerun", "UPDATE checks SET finished_at=10001",
+                           "INSERT INTO checks SELECT * FROM checks WHERE rowid=2"):
+                self.db.execute(change)
+                self.assertEqual(self.read(), [])
+                self.db.rollback()
+
+    def test_damaged_split_does_not_hide_another_run(self):
+        self.two_groups()
+        self.run_check("other", self.repo)
+        self.db.execute("UPDATE checks SET split_id=CAST(X'80' AS TEXT) WHERE rowid=2")
+        self.assertEqual(self.read(), [(TEST, "other", *SEEN[2:])])
+
     def test_deduplication_and_conflicts_are_per_test_and_attempt(self):
+        self.two_groups()
         self.db.execute("INSERT INTO test_reds SELECT * FROM test_reds")
         self.db.execute("INSERT INTO test_reds SELECT run_id, round, kind, tree, 'x#1', 1, 10010 FROM test_reds")
         self.db.execute("INSERT INTO test_reds SELECT run_id, round, kind, tree, test, 0, 9999 "
@@ -174,7 +243,8 @@ class ChosenFlakes(Sandbox):
         self.assertEqual(self.read(), [SEEN])
 
     def test_missing_columns_give_no_evidence_or_migration(self):
-        for table, field in (("checks", "narrow"), ("runs", "change"), ("test_reds", "round")):
+        for table, field in (("checks", "narrow"), ("checks", "split_id"), ("runs", "change"),
+                             ("test_reds", "round")):
             self.db.execute("BEGIN")
             self.db.execute(f"ALTER TABLE {table} RENAME COLUMN {field} TO legacy")
             self.assertEqual(self.read(), [])
