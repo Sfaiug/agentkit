@@ -299,6 +299,12 @@ class LandingLine(Sandbox):
             finally:
                 first.unlink()
                 moved.rename(first)
+            with patch.object(config, "RUNS", config.RUNS.parent / "runs" / ".." / "runs"):
+                seen.clear()
+                self.assertIn("in line to land on main", status.parked_line(state, first.name))
+                with patch.object(menu, "task_projection", side_effect=record_dir):
+                    status.parked_line(state, first.name)
+                self.assertEqual(seen, [config.RUNS / first.name])
             with patch.object(menu, "task_projection", side_effect=RuntimeError("down")):
                 self.assertEqual(status.status_state_word(state), "waiting")
                 self.assertEqual(status.parked_line(state, first.name),

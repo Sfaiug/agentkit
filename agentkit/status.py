@@ -378,10 +378,10 @@ def _safe_run_dir(candidate):
     try:
         path = Path(candidate)
         runs = config.RUNS.resolve()
-        if (not path.name or path.name.startswith(".") or ".." in path.parts
+        if (not path.name or path.name.startswith(".")
                 or path.parent not in (config.RUNS, runs) or path.is_symlink()):
             return None
-        if not path.resolve().is_relative_to(runs):
+        if path.resolve().parent != runs:
             return None
         if path.exists() and not path.is_dir():
             return None
