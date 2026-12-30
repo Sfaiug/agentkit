@@ -26,7 +26,7 @@ import weakref
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_capacity_reserve_before_slots import descriptors  # noqa: E402
-from agentkit import activity, config, host, menu, record, status, terminal, watch  # noqa: E402
+from agentkit import activity, config, gc, host, menu, record, status, terminal, watch  # noqa: E402
 
 SEAT = "acme-api"
 NOW = 1_800_000_000
@@ -322,7 +322,9 @@ class CrewAndSquares(Sandbox):
     def test_overlapping_scopes_and_a_writer_that_dies_without_cleanup(self):
         directory = self.ended("checks")
         with ExitStack() as parent:
-            parent.enter_context(activity.scope(directory, "test", piece="first"))
+            with patch.object(host, "proc_stat", return_value=None):
+                parent.enter_context(activity.scope(directory, "test", piece="first"))
+            self.assertTrue(gc.scratch_lives(directory))
             child = os.fork()
             if not child:
                 try:
@@ -334,7 +336,38 @@ class CrewAndSquares(Sandbox):
                     os._exit(1)
             self.assertEqual(os.waitpid(child, 0), (child, 0))
             self.assertEqual(activity.current(directory), [("test", 10000, {"piece": "first"})])
+            stale, = gc.left_scratch()
+            folder = Path(stale["path"])
+            folder.chmod(0o500)
+            gc.clear_scratch(folder)
+            self.assertFalse(folder.exists())
+            self.assertEqual(activity.current(directory), [("test", 10000, {"piece": "first"})])
         self.assertEqual(activity.current(directory), [])
+        self.assertFalse(any(activity.report_folder(p.name) for p in directory.iterdir()))
+
+    def test_interrupted_creation_and_failed_removal_leave_collectible_reports(self):
+        directory = self.ended("checks")
+        with activity.scope(directory, "health"):
+            before = set(directory.iterdir())
+            for interrupted in (True, False):
+                child = os.fork()
+                if not child:
+                    try:
+                        if interrupted:
+                            with patch.object(activity, "_lock", side_effect=lambda *_: os._exit(0)), \
+                                    activity.progress(directory, "landing"):
+                                os._exit(1)
+                        with patch.object(os, "rmdir", side_effect=PermissionError), \
+                                activity.progress(directory, "landing") as show:
+                            show(child=22)
+                        os._exit(0)
+                    finally:
+                        os._exit(1)
+                self.assertEqual(os.waitpid(child, 0), (child, 0))
+                stale, = gc.left_scratch()
+                gc.clear_scratch(Path(stale["path"]))
+                self.assertEqual(set(directory.iterdir()), before)
+                self.assertEqual([w.kind for w in activity.current(directory)], ["health"])
 
     def test_broken_activity_neither_blocks_nor_changes_the_command_or_a_stop(self):
         self.stack.enter_context(patch.object(watch.history, "_write", return_value=None))
@@ -351,6 +384,7 @@ class CrewAndSquares(Sandbox):
             with activity.scope(directory, "test", piece=1):
                 raise record.StopRequested
         folder = directory / ".activity"
+        folder.mkdir()
         os.mkfifo(folder / "pipe.json")
         with (folder / "partial.json").open("w") as file:
             fcntl.flock(file, fcntl.LOCK_EX)
@@ -388,7 +422,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
     fds_before = len(os.listdir("/proc/self/fd"))
     with activity.scope(link, "health", merge_sha="a" * 40):
         assert len(os.listdir("/proc/self/fd")) == fds_before
-        reports = list((d / ".activity").glob("*.json"))
+        reports = list(d.glob("*/*.json"))
         assert len(reports) == 1
         with reports[0].open("rb") as fh:
             fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)  # overlay drops flock on close
@@ -396,9 +430,9 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
         assert len(seen[0]) == 1 and seen[0] == seen[1]
         assert seen[0][0][0] == "health" and seen[0][0][2] == {"merge_sha": "a" * 40}
         # Copying a live report or naming a live PID without this exact mapping must not light up.
-        copy = d / ".activity" / "copy.json"
+        copy = reports[0].with_name("copy.json")
         copy.write_bytes(reports[0].read_bytes())
-        stale = d / ".activity" / "stale.json"
+        stale = reports[0].with_name("stale.json")
         stale.write_text(json.dumps(["health", 1, {}, os.getpid(), mmap.PAGESIZE]))
         assert fresh((d, link)) == seen
         copy.unlink()
@@ -408,14 +442,14 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
     # A store through a mapping truncated out from under the writer can raise SIGBUS.
     with activity.progress(d, "test") as show:
         show(child=22)
-        next((d / ".activity").glob("*.json")).write_bytes(b"")
+        next(d.glob("*/*.json")).write_bytes(b"")
         show(child=33)
         assert activity.current(d) == []
 
     # Failed cleanup leaves the file on disk; even a read-only mmap in the same process stays dark.
     with patch.object(activity.os, "unlink", side_effect=PermissionError):
         with activity.scope(link, "health", merge_sha="b" * 40):
-            leftover = next((d / ".activity").glob("*.json"))
+            leftover = next(d.glob("*/*.json"))
             assert len(fresh((d, link))[0]) == 1
     assert leftover.exists()
     assert fresh((d, link)) == [[], []]
@@ -495,13 +529,14 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                 self.assertEqual(sum(p.startswith(f"/proc/{os.getpid()}/map_files/") for p in reads), 2)
                 self.assertEqual(sum(p.startswith("/proc/self/fd/") for p in reads), 2)
                 # Replacing the file on disk invalidates the old mapping (kernel marks it deleted).
-                report = next((storage / ".activity").glob("*.json"))
+                report = next(storage.glob("*/*.json"))
                 raw = report.read_bytes()
                 report.unlink()
                 report.write_bytes(raw)
                 self.assertEqual(activity.current(storage), [])
                 self.assertEqual(activity.current(link), [])
             folder = storage / ".activity"
+            folder.mkdir()
             unreadable = folder / "unreadable.json"
             unreadable.write_text('["health",1,{},1,4096]')
             unreadable.chmod(0o000)
