@@ -123,6 +123,8 @@ class BarTasks(Sandbox):
         checked = partial(open, opener=guarded)
         with patch.object(os, "open", guarded), patch("io.open", checked), patch("builtins.open", checked):
             self.assertEqual([task.run for task in bar_tasks.read("acme")], ["builder"])
+            records = menu.run_records(cache=False, rest_may_lag=True)
+            self.assertEqual([directory.name for directory, _ in records], ["builder"])
 
     def test_resting_records_cannot_add_spurious_waits(self):
         config.session_path("acme").write_text("{}")

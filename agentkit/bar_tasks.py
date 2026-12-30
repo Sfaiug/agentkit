@@ -1,11 +1,9 @@
 """Task squares for an attached seat, read in a disposable fork of the looker."""
 
-import os
 from pathlib import Path
-import stat
 import time
 
-from . import config, gitcall, look, menu, open_runs, parsed, record, transitions
+from . import config, gitcall, look, menu, open_runs, record, transitions
 
 
 def _owner(state, resolved):
@@ -20,14 +18,6 @@ def _owner(state, resolved):
         resolved[transitions.launched_name(state)] = None
 
 
-def _regular(path):
-    # Checking before open leaves a race with a pipe replacing the record.
-    with open(path, opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as file:
-        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-            return None, None, False
-        return parsed.measure(file.fileno, lambda: record._parsed(file.read()))
-
-
 def _fresh(name, resolved):
     # The fork predates our turn to redraw. Only another seat's resting records
     # can be left alone. A normal Reader.read also drops runs on transient errors.
@@ -40,15 +30,7 @@ def _fresh(name, resolved):
         elif directory not in reader.open and (before := reader.found.get(directory)):
             if _owner(before[0], resolved) != name:
                 continue
-        try:
-            state = parsed.read(directory / "run.json", record._state, from_open=_regular)
-        except OSError as error:
-            if error.errno not in record.GONE:
-                raise
-            continue
-        except (ValueError, RecursionError):
-            continue
-        if state is not None:
+        if (state := record.read_state(directory, nonblocking=True, strict=True)) is not None:
             yield directory, state
 
 

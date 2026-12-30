@@ -171,11 +171,22 @@ def _parsed(text):
 GONE = errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP   # a run no retry reads: none, or a loop
 
 
-def read_state(run_dir, shared=False, strict=False):
+def _regular(path):
+    # Checking before open leaves a race with a pipe replacing the record.
+    with open(path, opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            return None, None, False
+        return parsed.measure(file.fileno, lambda: _parsed(file.read()))
+
+
+def read_state(run_dir, shared=False, strict=False, *, nonblocking=False):
     """The run's record, None for none or an unreadable one; `shared` is what it held when last
     parsed while it has not changed since (`parsed`), every reader's, so its caller only reads it.
+    With `nonblocking`, share only regular files so a pipe cannot stall the census.
     With `strict`, one that a retry may read raises."""
     try:
+        if nonblocking:
+            return parsed.read(os.path.join(run_dir, "run.json"), _state, from_open=_regular)
         if shared:
             return parsed.read(os.path.join(run_dir, "run.json"), _state, from_text=_parsed)
         return _state(run_dir / "run.json")
