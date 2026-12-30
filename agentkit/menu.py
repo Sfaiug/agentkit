@@ -1574,7 +1574,8 @@ def _slot_wait(state, now):
     if not dated and kind is None and reason:
         kind = _SLOT_CAUSES.get(reason.partition(" · ")[0])
         state = dict(state, slot_wait_kind=kind)
-    elif at and ahead is None:
+    elif at and ahead is None and not 0 < at < transitions.first_queued(state):
+        # Older gates could record a refusal without rewriting a queue that predates the waiter.
         return unknown
 
     cause = gate._wait_cause(state)
