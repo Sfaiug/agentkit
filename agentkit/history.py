@@ -2101,7 +2101,7 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
     def publish(connection):
         if saved is not None:
             if saved == (None, None):
-                unchanged = record.state_absent(run_dir)
+                unchanged = record.state_absent(run_dir, lock=lock)
             else:
                 now = record.read_state(run_dir) or {}
                 unchanged = (now.get("state"), now.get("finished_at")) == saved
@@ -2128,6 +2128,8 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
         connection.execute(
             "UPDATE runs SET total_seconds=CASE WHEN started_at IS NULL THEN total_seconds "
             "ELSE MAX(0, ?-started_at) END WHERE run_id=?", (finished_at, run_id))
+        if final_state == UNKNOWN:
+            return  # Keep the recorded totals just as when the whole directory is gone.
         # Only launches with a harness receipt participate: old recorded totals stay as written.
         for receipt in sorted(run_dir.glob("round-*/*/harness")):
             try:
@@ -2140,7 +2142,7 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
     # A writer can hold the lock before its record appears. Recheck after it lets go.
     with contextlib.suppress(OSError):
         with (record.recovery_lock(run_dir) if saved is not None and run_dir.is_dir()
-              else contextlib.nullcontext()):
+              else contextlib.nullcontext()) as lock:
             _write(publish, log)
 
 

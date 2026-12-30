@@ -55,7 +55,10 @@ class HistoryRowsAgreeWithRecords(unittest.TestCase):
         for run_id, fields in GOING.items():
             cls.record(run_id, **fields)
         (cls.runs / "empty").mkdir()
-        cls.evidence = cls.home.write(".agentkit/runs/rounds/round-1/executor/events.jsonl", "kept\n")
+        out = ".agentkit/runs/rounds/round-1/executor"
+        cls.home.write(f"{out}/harness", "claude")
+        cls.result = '{"type":"result","usage":{"input_tokens":18446744073709551615}}\n'
+        cls.evidence = cls.home.write(f"{out}/events.jsonl", cls.result)
         cls.record("later", repo=str(cls.home.path / "beta"), state="pass", verdict="PASS",
                    started_at=FINISHED, finished_at=FINISHED + 60, round_summaries=[{"round": 1}])
         with sqlite3.connect(cls.db) as db:
@@ -64,8 +67,8 @@ class HistoryRowsAgreeWithRecords(unittest.TestCase):
                 "INSERT INTO runs (run_id, repo, rounds_used, final_state, started_at, "
                 "executor_seconds, done_when_seconds, reviewer_seconds, merge_seconds) "
                 "VALUES (?, ?, ?, 'running', ?, 0, 0, 0, 0)",
-                [(run_id, "acme", ROUNDS, STARTED) for run_id in (*ENDED, *GOING, "gone", "empty")]
-                + [("rounds", "beta", ROUNDS, STARTED)])
+                [("rounds", "beta", ROUNDS, STARTED)]
+                + [(run_id, "acme", ROUNDS, STARTED) for run_id in (*ENDED, *GOING, "gone", "empty")])
             db.execute(
                 "INSERT INTO runs (run_id, repo, rounds_used, final_state, verdict, started_at, "
                 "finished_at, total_seconds) VALUES ('later', 'beta', 1, 'pass', 'PASS', ?, ?, 60)",
@@ -117,7 +120,7 @@ class HistoryRowsAgreeWithRecords(unittest.TestCase):
         self.assertEqual(set(self.runs.glob("*/")), self.run_dirs)
         for run_id in ("empty", "rounds"):
             self.assertFalse((self.runs / run_id / "run.json").exists())
-        self.assertEqual(self.evidence.read_text(), "kept\n")
+        self.assertEqual(self.evidence.read_text(), self.result)
         self.assertEqual({k: self.after_first["later"][k] for k in self.later}, self.later)
         # Including any unknown task's four rounds would raise its repo's median.
         self.assertIn("acme: last 20 tasks: median 1.5 rounds", self.status.out)

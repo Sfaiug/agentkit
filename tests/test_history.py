@@ -399,6 +399,25 @@ class HistoryTests(unittest.TestCase):
         row = history.get("r1")
         self.assertEqual((row["final_state"], row["finished_at"]), ("running", None))
 
+    def test_a_replaced_run_directory_needs_its_own_lock(self):
+        directory = self.home / "runs" / "r1"
+        directory.mkdir(parents=True)
+        history.start_run("r1")
+        write = history._write
+
+        def replace_before_write(*args, **kwargs):
+            directory.rename(self.home / "backup")
+            directory.mkdir()
+            (directory / record.RECOVERY_LOCK).touch()
+            return write(*args, **kwargs)
+
+        with patch.object(config, "RUNS", directory.parent):
+            with patch.object(history, "_write", replace_before_write):
+                transitions.history_agree()
+            self.assertEqual(history.running(), ["r1"])
+            transitions.history_agree()
+            self.assertEqual(history.get("r1")["final_state"], history.UNKNOWN)
+
     def test_an_unknown_ending_still_needs_an_absent_record_and_a_running_row(self):
         directory = self.home / "runs" / "r1"
         directory.mkdir(parents=True)
