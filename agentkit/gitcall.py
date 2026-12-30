@@ -87,6 +87,10 @@ class Stopped(config.Error):
     """
 
 
+class _FetchTimeout(Stopped):
+    """Only a timeout can leave an earlier ref lock as the fetch's last answer."""
+
+
 def tool_env():
     """What git and gh are given: this run's environment, with every prompt turned off and the
     seat's name dropped.
@@ -296,8 +300,10 @@ def git_out(repo, *args, timeout=None, env=None, before_retry=None):
     extra = {"before_retry": before_retry} if before_retry is not None else {}
     code, out, err = tool_run(["git", "-C", str(repo), *args], timeout=timeout, env=env, **extra)
     if stopped(code, err):
-        detail = diagnostic((out + err).strip(), env, fetch=args[:1] == ("fetch",))
-        raise Stopped(shown(f"git {' '.join(args)} stopped in {repo}: {detail}"))
+        fetching = args[:1] == ("fetch",)
+        detail = diagnostic((out + err).strip(), env, fetch=fetching)
+        problem = _FetchTimeout if fetching and code is None else Stopped
+        raise problem(shown(f"git {' '.join(args)} stopped in {repo}: {detail}"))
     return code, trimmed(args, out if code == 0 else out + err)
 
 
@@ -342,9 +348,9 @@ def fetch(repo, *args, check=False, env=None):
         try:
             code, out = git_out(repo, "fetch", *args, timeout=deadline - time.monotonic(),
                                 env=env)
-        except Stopped:
+        except _FetchTimeout:
             if time.monotonic() < deadline:
-                raise       # refused a prompt, which no retry answers
+                raise
             break           # the limit ran out mid-try: the lock it kept losing is the answer
     if check and code != 0:
         raise config.Error(f"git fetch {' '.join(args)} failed in {repo}: {fetch_diagnostic(out, env)}")
