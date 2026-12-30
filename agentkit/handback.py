@@ -1077,7 +1077,7 @@ def _apply_marks(state, marks):
             state[key] = value
 
 
-def mark_delivery(run_dir, state, *, merge_seat=None, **marks):
+def mark_delivery(run_dir, state, *, merge_seat=None, only_if=None, **marks):
     """Write what a run still owes somebody onto the record as it stands, and nothing else.
 
     Never the caller's whole snapshot: two processes can be holding one each, and a whole
@@ -1089,9 +1089,12 @@ def mark_delivery(run_dir, state, *, merge_seat=None, **marks):
     run still owes the inbox, is written the same way and for the same reason.  The caller's
     own copy is updated too, so what it does next reads what the record says.  False when the
     record had moved on and the marks were dropped.  A NOT LIVE notice sent to `merge_seat`
-    settles the merge only if that seat launched it, never restoring a lost record.
+    settles the merge only if that seat launched it, never restoring a lost record.  With
+    `only_if`, the write lands only when `only_if(current)` holds under the write lock.
     """
     def onto(current):
+        if only_if is not None and not only_if(current):
+            return None
         if merge_seat is not None:
             if not current or not current.get("merged") or any(
                     current.get(key) != state.get(key) for key in (
