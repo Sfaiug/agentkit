@@ -11462,6 +11462,8 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
     if not dry_run:
         if st.get("merge_sha") != sha:
             with run_record.record(run_dir) as current:
+                if current != st:
+                    return "unknown", None, None
                 current["merge_sha"] = sha
             st["merge_sha"] = sha
         # every tick: history swallows a write that failed, and the next tick repeats it
@@ -11476,6 +11478,8 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
         found = {key: value for key, value in found.items() if key not in st}
         if found and not dry_run:
             with run_record.record(run_dir) as current:
+                if current != st:
+                    return "unknown", None, None
                 current.update(found)
         st.update(found)
     health = st.get("health") or {}

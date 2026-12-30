@@ -538,6 +538,31 @@ class HealthAfterMerge(unittest.TestCase):
             for kind in ("health", "deployed"):
                 self.assertFalse(history.check_passed(directory, kind, sha))
 
+    def test_merge_lookups_leave_a_restored_run_untouched(self):
+        bad = self.declare("exit 1")
+        directory = self.merged(bad)
+        original = record.read_state(directory)
+        good = self.declare("exit 0")
+        misplaced = dict(original, run_id="run-b", pr=PR.replace("/pull/7", "/pull/8"), pid=2099)
+        original.update(pid=1987, health={"command": "exit 1"}, deployed=None)
+
+        for lookup, sha, result in (("gh_json", None, ({"mergeCommit": {"oid": good}}, "")),
+                                    ("merge_record", good, watch.merge_record(self.repo, good))):
+            with self.subTest(lookup=lookup):
+                record.save_state(directory, dict(misplaced, merge_sha=sha))
+
+                def restore(*_args, **_kw):
+                    record.save_state(directory, original)
+                    return result
+
+                with patch.object(watch, lookup, side_effect=restore):
+                    self.tick()
+                self.assertEqual(record.read_state(directory), original)
+                self.probes.assert_not_called()
+        self.tick(NOW + 1)
+        self.assertEqual(self.probes.call_args.args[1:3], (bad, "exit 1"))
+        self.assertIsNone(history.get(directory.name)["live_at"])
+
     def test_numeric_id_is_neither_a_matching_text_id_nor_a_missing_legacy_id(self):
         sha = self.declare("true")
         numeric = self.merged(sha, "0")
