@@ -1842,21 +1842,32 @@ class SelectionEvidence(Selection):
         from agentkit import verification_selection
 
         head = self._module_review()
-        self.times.update({"pane.test": 10, "limit.py": round_tests.LONGEST - 20})
+        self.times.update({"pane.test": 10, "recent.py": 10, "limit.py": round_tests.LONGEST - 20})
         self.times.update({f"part.py::case{i}": 1 for i in range(20)})
-        rows = self._solo_history((("pane.test", 2),))
-        self.enterContext(patch.object(history, "round_audit", return_value=({}, rows)))
-        chosen, saved = self._receipt(head)
-        self.assertEqual(saved["tests"][-1]["reason"], "solo_failure")
-        for panel in ("solo_matches", "coedit_matches", "module_matches"):
-            self.assertEqual(saved[panel], ["pane.test"])
         path = self.round_dir / f"selection-{head}.json"
-        for limit in (len(json.dumps(dict(saved, tests=saved["tests"][:-1]))) + 1,
-                      len(json.dumps(saved, separators=(",", ":"))) + 1):
+
+        def check(chosen, expected, limit=None):
+            if limit is None:
+                limit = len(json.dumps(expected, separators=(",", ":"))) + 1
             path.unlink()
             with patch.object(verification_selection, "RECEIPT", limit):
-                self.assertEqual(self._receipt(head), (chosen, saved))
+                self.assertEqual(self._receipt(head), (chosen, expected))
                 self.assertLessEqual(path.stat().st_size, limit)
+
+        for winner in ("pane.test", "recent.py"):
+            rows = self._solo_history(((winner, 2),))
+            with self.subTest(winner=winner), patch.object(history, "round_audit", return_value=({}, rows)):
+                chosen, saved = self._receipt(head)
+                self.assertEqual(saved["tests"][-1]["reason"], "solo_failure")
+                self.assertEqual(saved["solo_matches"], [winner])
+                for panel in ("coedit_matches", "module_matches"):
+                    self.assertEqual(saved[panel], ["pane.test"])
+                check(chosen, saved, len(json.dumps(dict(saved, tests=saved["tests"][:-1]))) + 1)
+                check(chosen, saved)
+                for panel in ("solo_matches", "module_matches"):
+                    del saved[panel]
+                    check(chosen, saved)
+                path.unlink()
 
     def test_solo_matches_respects_retry_and_drops_before_existing_evidence(self):
         from agentkit import verification_selection
