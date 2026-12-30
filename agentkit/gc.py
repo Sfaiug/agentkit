@@ -1084,15 +1084,22 @@ def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False, kno
     if cleared:
         # Our own deletions can dirty the checkout or take .git. Report what
         # remains without trying to distinguish it from a new save or deleting again.
+        # Keep confirmed .git absence across the scan and recheck only if inconclusive.
+        git_state = _git_present(tree) if had_git else True
         if retention.busy(tree, retention.process_paths()):
             worktrees.refuse(tree, run_dir)
-            if not (had_git and _git_present(tree) is False):
+            if git_state is None:
+                git_state = _git_present(tree)
+            if git_state is not False:
                 return None
             # Partial removal took .git, so a later manual pass would see a plain directory
             # and erase a draft written here. Preserve it in leftovers while still refusing it.
             refused = True
-        elif not stuck and not (had_git and _git_present(tree) is False):
-            return True
+        elif not stuck:
+            if git_state is None:
+                git_state = _git_present(tree)
+            if git_state is not False:
+                return True
     elif not stuck:
         return True
     elif not clear_tree(tree, report, run_dir=run_dir):
