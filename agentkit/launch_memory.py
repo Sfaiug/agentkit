@@ -76,21 +76,34 @@ def _key(run_id, boot, launched, observed):
     return dict(run_id=run_id, boot=boot, launched_ns=launched, observed_ns=observed)
 
 
-def current(db, state, launched, since, until):
-    """The first-worker flag and exact observation key for a sampled local launch, if unique."""
+def current(db, state, launched, since, until, inode=None, cutoff_ns=None):
+    """The unique local launch. Only later workers can be priced before a sample."""
     checked = _valid_launch(state, launched, since, until)
     if not checked:
         return None
     run_id, boot, slot, role = checked
 
-    # A retry can touch the stamp twice at the same nanosecond. The gate has no observed_ns.
+    # A newer marker can invalidate the only sample even when the stamp is identical.
+    marker, live = _marker(state, run_id, (inode, launched), cutoff_ns)
+    if marker is launch_marker.CONFLICT:
+        return None
+
+    # Include the marker's exact key even if its stored role or slot disagrees.
     rows = db.execute(
-        "SELECT observed_ns, first, baseline_mb, peak_mb FROM launch_memory "
-        "WHERE launched_ns=? AND run_id=? AND boot=? AND slot_started_at=? AND role=? LIMIT 2",
-        (launched, run_id, boot, slot, role)).fetchall()
-    if len(rows) == 1:
-        observed, first, baseline, peak = rows[0]
-        if type(observed) is int and observed >= 0 and first in (0, 1) and _measured(baseline, peak):
+        "SELECT observed_ns, first, baseline_mb, peak_mb, slot_started_at, role FROM launch_memory "
+        "WHERE launched_ns=? AND run_id=? AND boot=? AND ((slot_started_at=? AND role=?) OR observed_ns=?) LIMIT 2",
+        (launched, run_id, boot, slot, role, marker[1] if marker else None)).fetchall()
+    if len(rows) > 1:
+        return None
+    if not rows:
+        if live and not marker[0]:
+            return 0, _key(run_id, boot, launched, marker[1])
+        return None
+    observed, first, baseline, peak, saved_slot, saved_role = rows[0]
+    if (saved_slot == slot and saved_role == role
+            and type(observed) is int and observed >= 0 and (cutoff_ns is None or observed <= cutoff_ns)
+            and first in (0, 1) and _measured(baseline, peak)):
+        if marker is None or marker == (first, observed):
             return first, _key(run_id, boot, launched, observed)
 
 
@@ -99,32 +112,43 @@ def _current_stamp(owner):
     return owner.stamp((owner.run_dir / worker.LAUNCHED).lstat())
 
 
-def published(state, stamp, cutoff_ns, since, until):
-    """The first-worker flag and exact observation key from a live launch marker, if valid."""
-    if not (isinstance(stamp, tuple) and len(stamp) == 2
-            and type(stamp[0]) is int and stamp[0] >= 0
-            and type(cutoff_ns) is int and cutoff_ns >= 0):
-        return None
-    checked = _valid_launch(state, stamp[1], since, until)
-    if not checked:
-        return None
-    run_id, boot, _, _ = checked
+def _marker(state, run_id, stamp, cutoff_ns):
+    """Keep the identity read even if the marker stops being live during the recheck.
+    It can still contradict a sample, but can no longer stand in for one."""
     pid = state.get("pid")
-    if type(pid) is not int or pid <= 0:
-        return None
+    if not (type(pid) is int and pid > 0 and type(stamp[0]) is int and stamp[0] >= 0
+            and type(cutoff_ns) is int and cutoff_ns >= 0):
+        return None, False
+    found = None
     with suppress(Exception):
         owner = identity(run_id, pid, state)
-        if not owner or _current_stamp(owner) != stamp:
-            return None
-        found = launch_marker.read(owner, stamp)
-        if not found:
-            return None
-        first, observed = found
-        # Recheck after reading the marker so a replacement mid-read cannot vouch for the snapshot.
-        if (type(first) is int and first in (0, 1) and type(observed) is int and 0 <= observed <= cutoff_ns
-                and identity(run_id, pid, state) == owner and _current_stamp(owner) == stamp):
-            return first, _key(run_id, boot, stamp[1], observed)
-    return None
+        if not owner:
+            return None, False
+        live = _current_stamp(owner)
+        if live == stamp:
+            found = launch_marker.read(owner, stamp)
+            if found is None:
+                return None, False
+            matched = found is not launch_marker.CONFLICT
+            valid = matched and found[1] <= cutoff_ns and identity(run_id, pid, state) == owner
+            live = _current_stamp(owner)
+            if live == stamp and valid:
+                return found, True
+            # Only a matching digest ties the marker to the original stamp across a change.
+            if live and live[1] != stamp[1]:
+                return (found if matched else None), False
+        if live and live[1] == stamp[1]:
+            return launch_marker.CONFLICT, False
+    return found, False
+
+
+def published(state, stamp, cutoff_ns, since, until):
+    """The first-worker flag and exact observation key from a live launch marker, if valid."""
+    if isinstance(stamp, tuple) and len(stamp) == 2 and (checked := _valid_launch(state, stamp[1], since, until)):
+        run_id, boot, _, _ = checked
+        marker, live = _marker(state, run_id, stamp, cutoff_ns)
+        if live:
+            return marker[0], _key(run_id, boot, stamp[1], marker[1])
 
 
 _LAUNCH_RANGE = (

@@ -51,9 +51,10 @@ def _queue_start(value, at):
 
 def observe(decision):
     peak, starting, details = memory_forecast.project(
-        decision.prices, decision.state, decision.peak, decision.starters)
+        decision.prices, decision.state, decision.peak, decision.starters, at=decision.at)
     holders = memory_forecast.distinct_starters(decision.starters)
     starters = [dict(run_id=record.text(holder.state, "run_id"), role=record.text(holder.state, "step"),
+                     slot_started_at=holder.state["slot_started_at"] if projection else None,
                      remaining_mb=holder.remaining_mb, measured_mb=holder.measured_mb, projection=projection)
                 for holder, projection in zip(holders, details["starters"], strict=True)]
     if "growth_mb" in details:
@@ -147,6 +148,9 @@ def _starter(item, by_key, row, lower, upper):
         return None
     launch = by_key.get((run, boot, stamp, observed))
     if not launch or role != launch["role"] or row["at"] >= launch["finished_at"]:
+        return None
+    # The sample can arrive after the poll. Older comparisons did not save the slot.
+    if "slot_started_at" in item and item["slot_started_at"] != launch["slot_started_at"]:
         return None
     price = "startup_mb" if launch["first"] else "growth_mb"
     if projection.keys() & {"startup_mb", "growth_mb"} == {price}:

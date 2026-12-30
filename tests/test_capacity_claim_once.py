@@ -200,7 +200,7 @@ class ClaimOnce(Sandbox):
         os.utime(new_stamp, ns=(int(now - 30) * 10**9, int(now - 30) * 10**9 + 123_456_789))
         stale_stamp.touch()
         os.utime(stale_stamp, (now - 25, now - 25))
-        new_ns, self.peaks.return_value, seen = new_stamp.stat().st_mtime_ns, {"new": 256, "zero": 1200}, []
+        stamp, self.peaks.return_value, seen = new_stamp.stat(), {"new": 256, "zero": 1200}, []
 
         def record_decision(decision):
             with (config.RUNS / ".slots.lock").open("a") as fh:
@@ -218,15 +218,19 @@ class ClaimOnce(Sandbox):
         with patch.object(gate.time, "time", return_value=now), patch.object(gate, "observe_admission", record_decision):
             # 1) Refused -> replacement admits; captures PeakPrices, queue identity & all starters.
             live_readings = dict(SMALL)
-            self.assertFalse(poll(self.me, live_readings))
+            with patch.object(gate.time, "monotonic_ns", return_value=123):
+                self.assertFalse(poll(self.me, live_readings))
             d = seen[-1]
             self.assertEqual((len(seen), self.peak.call_count, self.peaks.call_count, isinstance(d.prices, history.PeakPrices)),
                              (1, 1, 1, True))
             self.assertEqual((d.run_id, d.at, d.queue_since, d.admitted, d.global_peak,
                               d.state["state"], d.state["slot_waiting"], d.peak, d.starting, d.free_mb, d.min_free_mb),
                              ("me", now, now, False, 1024, "queued", True, 1024, (1792, 2), 2048, 1024))
-            self.assertEqual({st["run_id"]: (ns, m, r) for st, ns, m, r in d.starters},
-                             {"new": (new_ns, 256, 768), "zero": (None, 1200, 0), "stale": (None, None, 1024)})
+            self.assertEqual({h.state["run_id"]: (h.launched_ns, h.inode, h.measured_mb, h.remaining_mb)
+                              for h in d.starters},
+                             {"new": (stamp.st_mtime_ns, stamp.st_ino, 256, 768),
+                              "zero": (None, None, 1200, 0), "stale": (None, None, None, 1024)})
+            self.assertEqual({h.cutoff_ns for h in d.starters}, {123})
             live_readings["free_mb"] = 1
             with ExitStack() as guards:
                 guards.enter_context(patch.dict(os.environ, {"AK_MIN_FREE_MB": "99999", "AK_MAX_LOAD": "0.1"}))
