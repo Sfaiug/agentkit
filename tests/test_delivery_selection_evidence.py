@@ -1174,6 +1174,120 @@ class SelectionEvidence(Selection):
                     dict(tool=(pair, pair.replace(b"fetch", b"list")))):
             self.assertIsNone(prepare(**bad))
 
+    def test_assignment_matches_observe_one_unchanged_pattern_reader_without_changing_selection(self):
+        from agentkit import delivery_latency, verification_selection
+
+        before = "sample = make_record(column=PATH)\n"
+        repl = before.replace("column=PATH", "column=ACTIVE or PATH")
+        peer = "files='*.t'\nkey='column'\nvalue='PATH'\n"
+        other = "files='*.t'\nkey='column'\nvalue='DATE'\n"
+        self._commit({"edit.t": before, "rule.t": peer, "other.t": other, "tie.t": peer,
+                      "edited.t": peer, "binary.t": peer + "\0", "plain.t": peer.replace("*.t", "else/*.*")}, "base")
+        self.base = self.head()
+        self._commit({"edit.t": repl, "edited.t": peer + "more=1\n"}, "change")
+        head = self.head()
+        cap = min(delivery_latency.TARGETS)
+        self.times = {"limit.py": round_tests.LONGEST, "edit.t": 0.2, "other.t": 4, "rule.t": cap,
+                      "binary.t": 2, "plain.t": 2}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        path, v = self.round_dir / f"selection-{head}.json", verification_patterns
+        with patch.object(v, "assignment_references", wraps=v.assignment_references) as probe:
+            chosen, saved = self._receipt(head)
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            probe.assert_called_once()
+        self.assertEqual((chosen, chosen.fill), (["edit.t", "limit.py"], set()))
+        self.assertEqual([item["reason"] for item in saved["tests"]], ["edited", "ranked"])
+        self.assertEqual((saved.pop("assignment_matches"), saved["shadow_omissions"]), (["rule.t"], []))
+        full_size = path.stat().st_size
+        # Non-sharded reviews do not run or record assignment_matches.
+        path.unlink()
+        with patch.object(v, "assignment_references") as probe:
+            self.assertNotIn("assignment_matches", self._receipt(head, line=LINE)[1])
+            probe.assert_not_called()
+        # Size pressure and non-stop failures drop only assignment_matches; stops propagate.
+        for guard in (patch.object(verification_selection, "RECEIPT", full_size - 1),
+                      patch.object(v, "MAX_CHANGE_BYTES", 1),
+                      patch.object(v, "assignment_references", side_effect=RuntimeError)):
+            path.unlink()
+            with guard:
+                self.assertEqual(self._receipt(head), (chosen, saved))
+        path.unlink()
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with patch.object(v, "assignment_references", side_effect=stop("stop")):
+                self.assertRaises(stop, self._receipt, head)
+            self.assertFalse(path.exists())
+        # Eligibility controls: cost, positive time, alias-only pricing, ties, selected/excused cases.
+        for prices in ({"rule.t": cap + 0.1}, {"rule.t": 0}, {"tie.t": cap + 5}, {"./tie.t": 1},
+                       {"limit.py": round_tests.LONGEST - 1, "rule.t::case": 0.2}):
+            with patch.dict(self.times, prices):
+                self.assertNotIn("assignment_matches", self._receipt(head)[1])
+                path.unlink()
+        with patch.dict(self.times, {"./rule.t": 2}):
+            del self.times["rule.t"]
+            self.assertNotIn("assignment_matches", self._receipt(head)[1])
+            path.unlink()
+        wait = dict(line="main", fixed=True, fix=dict(command=SHARDED, tests=["edit.t"], excused=["rule.t#1"]))
+        with patch.dict(self.times, {"alert.t": 5}):
+            self.assertNotIn("assignment_matches", self._receipt(head, waiting_on=wait)[1])
+        path.unlink()
+        # Hard-link alias, symlink replacement, and missing file on disk are excluded.
+        saved_rule = (self.wt / "rule.t").read_bytes()
+        for mutate in (lambda p: os.link(self.wt / "edit.t", p),
+                       lambda p: p.symlink_to("other.t"),
+                       lambda p: None):
+            (self.wt / "rule.t").unlink()
+            mutate(self.wt / "rule.t")
+            self.assertNotIn("assignment_matches", self._receipt(head)[1])
+            path.unlink()
+            if (self.wt / "rule.t").exists() or (self.wt / "rule.t").is_symlink():
+                (self.wt / "rule.t").unlink()
+            (self.wt / "rule.t").write_bytes(saved_rule)
+        # Reverted edit on a reader still leaves it edited in the reviewed head.
+        self._commit({"edited.t": peer}, "revert reader")
+        with patch.dict(self.times, {"edited.t": 2}):
+            del self.times["rule.t"]
+            self.assertNotIn("assignment_matches", self._receipt(head)[1])
+
+    def test_assignment_references_pair_literal_assignments_and_quoted_names(self):
+        v = verification_patterns
+        reader = "key='column'\nvalue=\"PATH\"\n"
+
+        def run(before_files, after_files, edited, readers=("rule.t",)):
+            self._commit(before_files, "before")
+            t0 = self.git(self.wt, "write-tree")
+            self._commit(after_files, "after")
+            t1 = self.git(self.wt, "write-tree")
+            return v.assignment_references(self.wt, t0, t1, list(edited), list(readers))
+
+        # Spaces/tabs, comments, multiple counts (2 -> 1), and non-overlapping matches.
+        for old, new in (("column  =\tPATH\n", "column = ACTIVE or PATH\n"),
+                         ("# column=PATH\n# column=PATH\n", "# column=PATH\n# column=ACTIVE\n"),
+                         ("column=PATH=EXTRA\n", "column=ACTIVE\n")):
+            self.assertEqual(run({"edit.t": old, "rule.t": reader}, {"edit.t": new}, ["edit.t"]), ["rule.t"])
+        # Non-matches: self-pair, lookbehind/lookahead boundaries, no fall, cross-file, cross-pair.
+        for old, new, body in (
+                ("column=column\n", "column=ACTIVE\n", "key='column'\n"),
+                ("obj.column=PATH\nx-column=PATH\ncolumn=PATH.sub\n", "obj.column=ACTIVE\n", reader),
+                ("column=PATH\n", "column=PATH\n# column=ACTIVE\n", reader),
+                ("column=PATH\n", "other=ACTIVE\n", reader),
+                ("column=PATH\nother=DATE\n", "column=ACTIVE\nother=TIME\n", "a='column'\nb='DATE'\n"),
+                ("column=PATH\n", "column=ACTIVE\n", "key='column'\nvalue=PATH\n")):
+            self.assertEqual(run({"edit.t": old, "rule.t": body}, {"edit.t": new}, ["edit.t"]), [])
+        self.assertEqual(run({"a.t": "column=PATH\n", "b.t": "x=1\n", "rule.t": reader},
+                             {"a.t": "x=1\n", "b.t": "column=ACTIVE\n"}, ["a.t", "b.t"]), [])
+        # Invalid inputs and bounds return None; stops escape.
+        for bound in ("MAX_CHANGE_BYTES", "MAX_COMBINATIONS"):
+            with patch.object(v, bound, 1):
+                self.assertIsNone(run({"edit.t": "column=PATH\n", "rule.t": reader},
+                                      {"edit.t": "column=ACTIVE\n"}, ["edit.t"]))
+        self.assertIsNone(v.assignment_references(self.wt, "bad", "bad", ["edit.t"], ["rule.t"]))
+        self.assertIsNone(v.assignment_references(self.wt, "1" * 40, "2" * 40, ["../bad"], ["rule.t"]))
+        self.assertEqual(v.assignment_references(self.wt, "1" * 40, "2" * 40, [], ["rule.t"]), [])
+        for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            with patch.object(local_objects, "reader", side_effect=stop):
+                self.assertRaises(type(stop), v.assignment_references,
+                                  self.wt, "1" * 40, "2" * 40, ["edit.t"], ["rule.t"])
+
     def test_shadow_keeps_source_words_directories_and_globs_from_the_base_in_the_scoring_pass(self):
         source = "shop-api/src/retail-invoice.data.types"
         strong = "amount discount sales tax price refund credit\n"

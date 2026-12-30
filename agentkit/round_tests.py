@@ -418,6 +418,7 @@ def _publish(context, at, repository_id, line, proposals, observe, shadow):
         panels = {field: found for field, found in observe().items() if found}
         arguments = panels.pop("argument_matches", None)
         timed_second = panels.pop("timed_second_matches", None)
+        assignments = panels.pop("assignment_matches", None)
         body = encode(payload | panels, compact=False)
         if not body and "solo_matches" in panels:
             added = not seen.isdisjoint(panels["solo_matches"])
@@ -445,7 +446,8 @@ def _publish(context, at, repository_id, line, proposals, observe, shadow):
         # Append trials in priority order, keeping only those that fit.
         omissions = _observed(shadow, items) if shadow else None
         for key, value in (("shadow_omissions", omissions), ("argument_matches", arguments),
-                           ("timed_second_matches", timed_second)):
+                           ("timed_second_matches", timed_second),
+                           ("assignment_matches", assignments)):
             if value is not None and (compact := _observed(encode, payload | panels | {key: value})):
                 panels[key], body = value, compact
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -963,6 +965,22 @@ def chosen(lp):
         if choice := _observed(timed_second_choice):
             add(choice, "timed_second_failure")
 
+        def assignments():
+            if not sharded or not edited or not (matches := patterns()["pattern_matches"]):
+                return
+            readers = list(dict.fromkeys(
+                path for name in matches
+                if isinstance(name, str) and len(name) <= 4096
+                and landing_history._label(path := verification_patterns._DOT.sub("", name))))
+            eligible = {path for path in readers
+                        if path in times and _whole_file(path) and _regular(lp.wt, path) and distinct(path)}
+            if not eligible:
+                return
+            before, after = trees()
+            if after and (found := verification_patterns.assignment_references(
+                    lp.wt, before, after, edited, readers)) and len(found) == 1 and found[0] in eligible:
+                return found
+
         def observe():
             found = solo()
             return {
@@ -976,7 +994,8 @@ def chosen(lp):
                 "solo_matches": [found[0]] if found else None,
                 "second_matches": second,
                 "timed_second_matches": [found[0]] if (found := timed_second_offer()) else None,
-                "argument_matches": [offer[0]] if (offer := argument_offer()) else None}
+                "argument_matches": [offer[0]] if (offer := argument_offer()) else None,
+                "assignment_matches": _observed(assignments)}
 
         def shadow(items):
             rows = [(i, item["name"], item["estimated_seconds"], score)
