@@ -2291,12 +2291,12 @@ def _start_reading(run_id, pid):
         from . import gate, worker
         owner = launch_memory.identity(run_id, pid)
         if owner and (launched := starting()):
-            mb = owner.measure()
+            mb, sampled_ns = owner.measure()
             if mb and starting() == launched:
                 reading = {owner.step: mb, "boot": owner.boot}
                 if launch and launch.matches(owner, launched):
-                    return reading, launch
-    return reading, None
+                    return reading, launch, sampled_ns
+    return reading, None, None
 
 
 _IO_DEVICE = re.compile(r"(?:0|[1-9][0-9]*):(?:0|[1-9][0-9]*)").fullmatch
@@ -2392,7 +2392,7 @@ def sample_rss(run_id, pid=None, *, log=None):
             mb = sum(host.resident_bytes(current) or 0 for current in _rss_pids(pid)) / (1024 * 1024)
     except (OSError, ValueError, TypeError):
         return None
-    reading, launch = _start_reading(run_id, pid)
+    reading, launch, sampled_ns = _start_reading(run_id, pid)
     values = {"mb": mb, "run_id": run_id, "boot": None, "executor": None, "reviewer": None, **reading}
     # Another boot's first reading replaces both maxima; no reading keeps them.
     starts = ", ".join(
@@ -2408,7 +2408,7 @@ def sample_rss(run_id, pid=None, *, log=None):
             # SQLITE_FULL on the optional write can roll back the whole transaction.
             connection.commit()
             with contextlib.suppress(Exception):
-                launch.keep(connection, reading[launch.identity.step], time.time() - READINGS_KEPT_FOR)
+                launch.keep(connection, reading[launch.identity.step], sampled_ns, time.time() - READINGS_KEPT_FOR)
 
     _write(keep, log)
     return mb

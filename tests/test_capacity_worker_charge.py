@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.clock import Clock  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
 from agentkit import (  # noqa: E402
-    config, gate, history, host, launch_marker, launch_memory, machine_turn, memory_forecast,
+    config, gate, history, host, launch_marker, launch_memory, launch_samples, machine_turn, memory_forecast,
     orch, record, turns, worker)
 
 RUN, PID, NOW = "fix-api", 4242, 10000     # NOW: the sandbox's fixed clock
@@ -633,6 +633,51 @@ class WorkerCharge(Sandbox):
             (RUN, self.boot, NOW - 100, (NOW - 10) * 10**9, "executor", 1, 80, 300, 220),
             (RUN, self.boot, NOW - 100, (NOW - 5) * 10**9, "executor", 0, 120, 310, 190)])
 
+    def test_launch_samples_retain_decreases(self):
+        self.ready("reviewer")
+        self.stamp.unlink()
+        self.start_worker(80, role="reviewer")
+        first = launch_memory.snapshot()
+        write = history._write
+
+        def delayed(*args, **kwargs):
+            clock.return_value += 1000
+            return write(*args, **kwargs)
+
+        expected = []
+        with patch.object(time, "monotonic_ns") as clock, patch.object(history, "_write", delayed):
+            for i, mb in enumerate((443, 120, 121, 445), 1):
+                clock.return_value = first.observed_ns + i
+                expected.append((clock.return_value, mb))
+                self.holds(mb)
+                self.assertEqual(self.sample(), (None, max(443, mb), self.boot))
+
+        self.start_worker(100, role="reviewer")
+        retry = launch_memory.snapshot()
+        self.assertEqual(first.stamp, retry.stamp)
+        self.holds(160)
+        with patch.object(time, "monotonic_ns", return_value=retry.observed_ns + 1):
+            self.assertEqual(self.sample(), (None, 445, self.boot))
+
+        db = self.enterContext(closing(sqlite3.connect(history.path())))
+        db.execute("CREATE TRIGGER full BEFORE INSERT ON launch_samples "
+                   "BEGIN SELECT RAISE(ROLLBACK, 'full'); END")
+        self.holds(480)
+        self.assertEqual(self.sample(), (None, 480, self.boot))
+        history.finish_run(RUN, final_state="pass", started_at=NOW - 200)
+
+        reader = self.enterContext(closing(history._connect(readonly=True)))
+        reader.execute("BEGIN")
+        _, keys = launch_memory.completed(reader, NOW - 100)
+        original = RUN, self.boot, first.stamp[1], first.observed_ns
+        later = RUN, self.boot, retry.stamp[1], retry.observed_ns
+        self.assertEqual({key: row["peak_mb"] for key, row in keys.items()}, {original: 445, later: 480})
+        db.execute("DROP TABLE launch_samples")
+        self.assertEqual(launch_samples.completed(reader, keys),
+                         {original: expected, later: [(retry.observed_ns + 1, 160)]})
+        reader.rollback()
+        self.assertEqual(launch_samples.completed(reader, keys), {})
+
     def test_worker_retry_keeps_growth_after_earning_its_slot_back(self):
         for ctx in (patch.dict(os.environ, AK_MAX_RUNS="1", AK_MIN_FREE_MB="0", AK_MAX_LOAD="0"),
                     patch.object(history, "recent_peak_rss_mb", return_value=100),
@@ -755,6 +800,8 @@ class WorkerCharge(Sandbox):
             self.assertEqual(self.sample(), (80, 200, self.boot))
         self.assertEqual(self.launches(), [
             (RUN, self.boot, NOW - 100, (NOW - 5) * 10**9, "reviewer", 0, 100, 200, 100)])
+        with closing(sqlite3.connect(history.path())) as db:
+            self.assertEqual(db.execute("SELECT mb FROM launch_samples").fetchall(), [(200,)])
 
     def test_only_completed_launches_match_their_run_and_slot(self):
         start = 1_800_000_000
