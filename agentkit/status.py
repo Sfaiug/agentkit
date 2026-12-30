@@ -275,12 +275,16 @@ def step_word(state):
     return f"{state['step']} {orch.span(time.time() - at)}"
 
 
-def _date(at):
+def _date(at, machine=False):
+    if machine:
+        # JSON has always filtered and sorted missing dates as zero and booleans as numbers.
+        at = at or 0
+        return at if isinstance(at, (int, float)) else None
     return at if run_record.finite_number(at) else None
 
 
-def _run_date(state):
-    return _date(state.get("finished_at") or state.get("started_at"))
+def _run_date(state, machine=False):
+    return _date(state.get("finished_at") or state.get("started_at"), machine)
 
 
 def actionable(state):
@@ -296,10 +300,10 @@ def actionable(state):
     return bool(transitions.unfinished(state) or recent_failure or pending_delivery)
 
 
-def status_key(pair):
+def status_key(pair, machine=False):
     state = pair[1]
     return (state.get("state") in run_record.ACTIVE, bool(actionable(state)),
-            _date(state.get("interrupted_at")) or _run_date(state) or 0)
+            _date(state.get("interrupted_at"), machine) or _run_date(state, machine) or 0)
 
 
 def result_paths(directory, state):
@@ -999,14 +1003,14 @@ def cmd_status(argv):
         live = kind in ("waiting", "error") and transitions.going(state)
         if (not wanted and not show_history and kind not in (*run_record.ACTIVE, "stalled", "unreadable")
                 and not actionable(state) and not live
-                and (ended := _run_date(state)) is not None and time.time() - ended > gc.GC_AGE
+                and (ended := _run_date(state, machine)) is not None and ended < time.time() - gc.GC_AGE
                 and (machine or kind == "stopped" or not behind.for_run(directory.name, state))):
             hidden += 1
             continue
         found.append((directory, state))
     if pending:
         found = [(d, s) for d, s in found if handback_waiting(s)]
-    found.sort(key=status_key, reverse=True)
+    found.sort(key=lambda pair: status_key(pair, machine), reverse=True)
     if machine:
         rows = []
         for directory, state in found:

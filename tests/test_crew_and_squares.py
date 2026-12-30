@@ -958,6 +958,20 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                 for name in broken:
                     self.assertEqual(ages[name], "<1m")
 
+    def test_status_json_keeps_its_window_and_recorded_dates(self):
+        self.stack.enter_context(patch("time.time", return_value=float(NOW)))
+        self.ended("absent", merged=True, finished_at=None)
+        self.ended("boolean", merged=True, started_at=NOW - 60, finished_at=True)
+        self.ended("neighbor", merged=True, started_at=NOW - 60, finished_at=NOW - 10.0)
+        for args in (["--json"], ["--history", "--json"]):
+            with self.subTest(args=args), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status(args), 0)
+                dates = [(row["run_id"], row["finished_at"]) for row in json.loads(out.getvalue())]
+                expected = [("neighbor", NOW - 10.0)]
+                if "--history" in args:
+                    expected.extend([("boolean", True), ("absent", None)])
+                self.assertEqual(dates, expected)
+
     def test_status_shows_outstanding_post_merge_suite_even_after_live_or_without_health(self):
         self.stack.enter_context(patch.object(watch, "start_live_probe"))
         self.stack.enter_context(patch.object(terminal, "content_width", return_value=120))
