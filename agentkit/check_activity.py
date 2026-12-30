@@ -245,7 +245,7 @@ def _since(hold, attempt, now):
 def hold(held, snapshots, left=None):
     """Keep the age of each uninterrupted wait, even when the batch grows."""
     now, ends = held.window
-    previous = held.start.get("suite_hold")
+    previous = held.start.pop("suite_hold", None)
     identify = _attempt if left is None else _deliveries(left)
     members = {}
     for directory, state in snapshots:
@@ -254,7 +254,7 @@ def hold(held, snapshots, left=None):
                 since = _since(previous, attempt, now) or now
                 members[directory.name] = {"attempt": attempt, "since": since}
     if members:
-        held.suite_hold = {"at": now, "ends": ends, "members": members}
+        held.start["suite_hold"] = held.suite_hold = {"at": now, "ends": ends, "members": members}
 
 
 @_optional()

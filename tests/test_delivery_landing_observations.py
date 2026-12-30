@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
@@ -149,20 +150,48 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             self.assertEqual(held(), {})
             self.assertEqual(self.checks, [])
 
-            # The batch splits. Only the first gets as far as the gate.
-            limit.return_value = 1
-            land.check_line(self.turn)
-            now.return_value += 65
-            limit.return_value = 2
-            fits.side_effect = (True, False)
+    def test_a_refusal_replaces_the_batch_while_the_first_check_queues(self):
+        members = [self.member(name, joined=i, **{name + ".txt": name})
+                   for i, name in enumerate(("first", "middle", "last"), 1)]
+        self.advance()
+        complete = land.as_completed
+
+        def held():
+            tasks = menu.own_tasks([(d, record.read_state(d)) for d in members])
+            return {t.run: t.since for t in tasks if t.reason == gate.GATE_WAIT}
+
+        def split():
+            refused = Event()
+
+            def waiting(jobs):
+                refused.set()
+                return complete(jobs)
 
             def queued(*_args, **_kw):
-                self.assertEqual(held(), {"last": 183})
+                self.assertNotIn("first", held())
+                self.assertTrue(refused.wait(10))
+                self.assertEqual(held(), {"middle": 100})
                 raise InterruptedError
 
-            with patch.object(gate, "list_turn", queued), self.assertRaises(InterruptedError):
+            with (patch.object(gate, "whole_checks_that_fit", return_value=3),
+                  patch.object(gate, "fits_whole", side_effect=(True, False)),
+                  patch.object(gate, "list_turn", queued), patch.object(land, "as_completed", waiting),
+                  self.assertRaises(InterruptedError)):
                 land.check_line(self.turn)
-            self.assertEqual(held(), {"last": 183})
+            self.assertEqual(held(), {"middle": 100})
+
+        with (patch.dict(os.environ, {"AK_MAX_RUNS": "1"}),
+              patch.object(land.time, "time", return_value=100) as now,
+              patch.object(gate, "green_seconds", return_value=600),
+              patch.object(land, "_idle_mean", return_value=None)):
+            split()
+            now.return_value = 183
+            with (patch.object(gate, "whole_checks_that_fit", return_value=1),
+                  patch.object(gate, "fits_whole", return_value=False)):
+                land.check_line(self.turn)
+            self.assertEqual(held(), {"first": 183, "middle": 100, "last": 183})
+            now.return_value = 248
+            split()
 
     def test_bad_pass_data_neither_holds_a_task_nor_needs_repair_on_display(self):
         first = self.member("first")

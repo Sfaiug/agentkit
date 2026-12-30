@@ -2618,6 +2618,9 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                     landing_history.hold(turn.name, member.name, tree, group)
                                     held.waited = short = True      # this pass ends
                                     check_activity.hold(held, snapshots)
+                                    if running:    # earlier checks can delay the pass's final write for hours
+                                        with check_activity._optional():
+                                            _keep_passes(turn, held.start)
                                     break
                                 _admitted(turn, held, snapshots)
                                 job = pool.submit(_check_tree, member, saved, scratch, tree,
