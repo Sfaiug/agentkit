@@ -156,6 +156,11 @@ class GcSweep(Sandbox):
         self.assertEqual(gzip.decompress((root / "events.jsonl.gz").read_bytes()), data)
 
     def test_automatic_compression_finishes_interrupted_small_logs(self):
+        damaged, _, _ = self.receipt("damaged", self.repo)
+        source, broken = damaged / "log.txt", damaged / "log.txt.gz"
+        packed = bytearray(gzip.compress(source.read_bytes(), mtime=0))
+        packed[10] |= 6  # Reserved DEFLATE block type after the gzip header.
+        broken.write_bytes(packed)
         directory, _, _ = self.receipt("interrupted", self.repo)
         log, archive = directory / "log.txt", directory / "log.txt.gz"
         archive.write_bytes(gzip.compress(log.read_bytes()))
@@ -176,6 +181,8 @@ class GcSweep(Sandbox):
         self.assertEqual(gzip.decompress((root / "stderr.log.gz").read_bytes()), b"")
         self.assertEqual(other.read_bytes(), b"new")
         self.assertEqual(gzip.decompress(mismatch.read_bytes()), b"old")
+        self.assertEqual(source.read_bytes(), b"log\n")
+        self.assertEqual(broken.read_bytes(), packed)
 
     def test_fragment_lookup_failure_keeps_nonempty_logs_eligible_once_per_device(self):
         logs = {self.receipt(name, self.repo)[0] / "log.txt" for name in ("first", "second")}
