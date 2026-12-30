@@ -250,13 +250,26 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
                          ("studio", "runner (acme-other)"))
         self.rec.write_text(json.dumps({west: _reading("acme-west"), runner: _reading("runner")}))
         self.assertEqual(machines.label(runner), "runner (removed)")
+        for bad_host in ("acme-" + chr(0xd800), "acme\nmini"):
+            self.rec.write_text(json.dumps({west: _reading("acme-west"), runner: _reading(bad_host)}))
+            self.assertEqual(machines.label(runner), "runner (removed)")
         self.rec.unlink()
         self.assertEqual(machines.label(runner), "runner (removed)")
+        # A removed alias matching a stand-in host cannot rename that stand-in peer for Machines.
+        self.cfg.write_text(f'[machines."{west}"]\n[machine_names]\noldhost = "Studio"\n')
+        self.rec.write_text(json.dumps({
+            west: _reading("build"), "runner.east": _reading("oldhost"),
+            "old-west": _reading("runner.west")}))
+        for shost in ("runner.east", "runner.west"):
+            (copies / shost).write_text(stamp)
+        self.assertEqual((machines.label(west), machines.label("old-west")),
+                         ("runner", "runner.west"))
         # Explicit names/taken/cfg/record/host callers keep their contract without reading stand-ins.
         with patch.object(standby, "copies", side_effect=AssertionError("unexpected copies read")):
             self.assertEqual((machines.label(BOX, [BOX], cfg={}, record={}),
-                              machines.label("acme-vm", host="acme-vm", cfg={}, record={})),
-                             ("acme-box", "acme-vm"))
+                              machines.label("acme-vm", host="acme-vm", cfg={}, record={}),
+                              machines.label(west, taken={"runner"}, host="acme-west", cfg={}, record={})),
+                             ("acme-box", "acme-vm", west))
 
     def test_label_fails_softly_reuses_within_look_pass_keeps_writes_live_and_propagates_stops(self):
         self.assertEqual(machines.rename(BOX, "Studio"), "")
@@ -282,16 +295,10 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
         # Within one look pass, config, record and stand-ins are read once; next pass reads fresh,
         # and writes under their lock never read stale cached data.
         reads = {"cfg": 0, "rec": 0, "copies": 0}
-        real_toml, real_rec, real_copies = config._read_toml, machines._record, standby.copies
-        with (patch.object(config, "_read_toml",
-                           side_effect=lambda *a, **kw: (reads.__setitem__("cfg", reads["cfg"] + 1),
-                                                         real_toml(*a, **kw))[1]),
-              patch.object(machines, "_record",
-                           side_effect=lambda: (reads.__setitem__("rec", reads["rec"] + 1),
-                                                real_rec())[1]),
-              patch.object(standby, "copies",
-                           side_effect=lambda: (reads.__setitem__("copies", reads["copies"] + 1),
-                                                real_copies())[1])):
+        count = lambda k, fn: lambda *a, **kw: (reads.__setitem__(k, reads[k] + 1), fn(*a, **kw))[1]
+        with (patch.object(config, "_read_toml", side_effect=count("cfg", config._read_toml)),
+              patch.object(machines, "_record", side_effect=count("rec", machines._record)),
+              patch.object(standby, "copies", side_effect=count("copies", standby.copies))):
             with look.one_look():
                 self.assertEqual((machines.label(BOX), machines.label(OTHER), machines.label("gone")),
                                  ("Studio", "acme-other", "gone"))

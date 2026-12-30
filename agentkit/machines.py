@@ -140,9 +140,16 @@ def _short(listed):
     return (host.partition(".")[0] if host[0].isalpha() else host) if host else listed
 
 
+def _usable_text(text):
+    return isinstance(text, str) and bool(text.strip()) and text.isprintable() and (
+        _soft(lambda: text.encode("utf-8"), (UnicodeEncodeError,), None) is not None)
+
+
 def _said_host(record, key):
-    said = (record.get(key, {}).get("said") or {}).get("name")
-    return said if isinstance(said, str) and said else None
+    was = record.get(key)
+    said = was.get("said") if isinstance(was, dict) else None
+    name = said.get("name") if isinstance(said, dict) else None
+    return name if _usable_text(name) else None
 
 
 def _soft(compute, errors, fallback):
@@ -190,9 +197,11 @@ def _standby_hosts():
 
 def _stand_in_labels(listed, cfg, record):
     """Labels of stand-ins that have their own rows in Machines, keyed by host name."""
-    matched = {h for m in listed if (h := _said_host(record, m))}
+    # Match Machines by passing only visible readings so a removed alias cannot rename a stand-in peer.
+    visible = {k: record[k] for k in (HERE, *listed) if k in record}
+    matched = {h for m in listed if (h := _said_host(visible, m))}
     apart = [shost for shost in _standby_hosts() if shost not in matched]
-    return {shost: label(shost, apart, cfg=cfg, record=record, host=shost) for shost in apart}
+    return {shost: label(shost, apart, cfg=cfg, record=visible, host=shost) for shost in apart}
 
 
 def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
@@ -201,7 +210,7 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
     if cfg is None:
         cfg = _label_cfg()
     table = ({k: v.strip() for k, v in cfg[NAMES].items()
-              if isinstance(k, str) and k and isinstance(v, str) and v.strip()}
+              if isinstance(k, str) and k and _usable_text(v)}
              if isinstance(cfg.get(NAMES), dict) else {})
     listed = _listed(cfg)
     explicit = names is not None
@@ -223,10 +232,10 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
 
     if name == HERE:
         return given(HERE, host) or HERE
-    if not explicit and host is not None and name not in listed:
-        return given(name, host) or _short(name)
 
-    if not explicit:
+    if not explicit and host is not None and name not in listed:
+        names = [name]
+    elif not explicit:
         standbys = _stand_in_labels(listed, cfg, rec)
         taken = (*taken, *standbys.values())
         names = [HERE, *listed]
@@ -338,9 +347,9 @@ def rename(name, to):
     """Set or clear `name`'s name in `[machine_names]` by probe host name; empty `to` removes it."""
     if not isinstance(name, str) or not name.strip():
         return "a machine must be named to rename it"
+    saved = None
     try:
         config.ensure_dirs()
-        saved = None
         with config._config_lock(), look.aside():
             cfg, record = config._load(check_defaults=False), _record()
             if not (host := _host_of(name, cfg, record)):
@@ -352,22 +361,23 @@ def rename(name, to):
                         cfg.pop(NAMES, None)
                     config.save(cfg)
                     saved = cfg
-            else:
-                from . import standby
-                stand_ins = _soft(lambda: [h for h, _, _ in standby.copies()], (config.Error, OSError), ())
-                if why := _check_name(host, to, cfg, record, stand_ins=stand_ins):
-                    return why
-                if (cleaned := to.strip()) != (names or {}).get(host):
-                    cfg.setdefault(NAMES, {})[host] = cleaned
-                    config.save(cfg)
-                    saved = cfg
-        if saved is not None:
-            look.keep(("machines config", os.fspath(config.HOME / config.CONFIG_NAME)), saved)
-        return ""
+                return ""
+            from . import standby
+            stand_ins = _soft(lambda: [h for h, _, _ in standby.copies()], (config.Error, OSError), ())
+            if why := _check_name(host, to, cfg, record, stand_ins=stand_ins):
+                return why
+            if (cleaned := to.strip()) != (names or {}).get(host):
+                cfg.setdefault(NAMES, {})[host] = cleaned
+                config.save(cfg)
+                saved = cfg
+            return ""
     except (gitcall.Stopped, run_record.StopRequested):
         raise
     except (config.Error, OSError) as exc:
         return str(exc)
+    finally:
+        if saved is not None:
+            look.keep(("machines config", os.fspath(config.HOME / config.CONFIG_NAME)), saved)
 
 
 def work(name, cfg=None):
