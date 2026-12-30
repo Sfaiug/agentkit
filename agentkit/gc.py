@@ -1024,6 +1024,19 @@ def ended_worktree_due(directory, state, now):
                 and not worktrees.resume_holds_tree(state, directory)))
 
 
+def throwaway_run_eligible(directory, state, now, age, paths):
+    """Whether `directory` holds a throwaway run eligible for whole removal."""
+    return (isinstance(state, dict)
+            and directory.parent == config.RUNS
+            and state.get("run_id") == directory.name
+            and retention.throwaway(state.get("repo"))
+            and retention.expired(state.get("finished_at") or state.get("started_at"), now, age)
+            and not state.get("pending_inbox") and not state.get("handback_pending")
+            and not retention.writer_active(state) and not retention.busy(directory, paths)
+            and retention.safe(directory)
+            and not record.writing(directory) and not scratch_lives(directory))
+
+
 def gc_candidates(now=None, *, automatic=False):
     """Incremental read-only planner shared by dry-run and collection."""
     now = time.time() if now is None else now
@@ -1037,17 +1050,11 @@ def gc_candidates(now=None, *, automatic=False):
         state = retention.read_json(directory / "run.json")
         if not state or state.get("run_id") != directory.name:
             continue
-        finished = state.get("finished_at")
         # A run of a throwaway repo under ~/.agentkit/tmp is the smoke suite's own: its
         # checkout is gone, it is on nobody's list and it names no project, so the whole
         # record goes once it is old enough -- that is how the menu stays free of them
         # without anybody tidying up by hand.
-        if (retention.throwaway(state.get("repo"))
-                and retention.expired(finished or state.get("started_at"), now, age)
-                and not state.get("pending_inbox") and not state.get("handback_pending")
-                and not retention.writer_active(state) and not retention.busy(directory, paths)
-                and not record.writing(directory) and not scratch_lives(directory)
-                and retention.safe(directory)):
+        if throwaway_run_eligible(directory, state, now, age, paths):
             yield {"action": "remove", "kind": "throwaway-run", "path": str(directory),
                    "run": str(directory), "throwaway": True,
                    "state_identity": retention.fingerprint(directory / "run.json")}
@@ -1632,13 +1639,18 @@ def gc(report, automatic=False):
                             if not delivery_held:
                                 continue
                             state = retention.read_json(directory / "run.json")
-                            if (retention.fingerprint(directory / "run.json") != item["state_identity"]
-                                    or retention.writer_active(state or {})
-                                    or retention.busy(directory, paths)
-                                    or scratch_lives(directory)):
+                            if retention.fingerprint(directory / "run.json") != item["state_identity"]:
                                 continue
+                            if item.get("throwaway"):
+                                # A write can land between reading the record and fingerprinting it.
+                                age = retention.PRESSURE_AGE if disk_pressure() else GC_AGE
+                                if not throwaway_run_eligible(directory, state, time.time(), age, paths):
+                                    continue
                             if item.get("whole"):
-                                if not state or uncertain_checkout(state):
+                                if (retention.writer_active(state or {})
+                                        or retention.busy(directory, paths)
+                                        or scratch_lives(directory)
+                                        or not state or uncertain_checkout(state)):
                                     continue
                                 if undated and item.get("entries") != run_entries(directory):
                                     continue

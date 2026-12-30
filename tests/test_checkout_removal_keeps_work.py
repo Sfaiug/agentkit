@@ -705,6 +705,127 @@ class CheckoutRemoval(unittest.TestCase):
                                          self._auto_gc() if automatic else gc.gc(lambda _: None))
                     self.assertIn("new handback notice", result.read_text())
 
+    def test_throwaway_removal_rechecks_eligibility_for_stale_plans(self):
+        now = time.time()
+        old = now - 8 * DAY
+        cases = (
+            ("fresh-finish", {"state": "fail", "finished_at": now}),
+            ("fresh-handback", {"state": "fail", "finished_at": now, "handback_pending": True}),
+            ("aged-handback", {"handback_pending": True}),
+            ("aged-inbox", {"pending_inbox": ["note"]}),
+        )
+        for name, updates in cases:
+            with self.subTest(name):
+                directory = config.RUNS / f"acme-{name}"
+                unchanged = config.RUNS / f"acme-{name}-unchanged"
+                for path in (directory, unchanged):
+                    path.mkdir()
+                    record.save_state(path, {
+                        "run_id": path.name, "repo": str(config.TMP / "smoke-repo"),
+                        "state": "error", "finished_at": old, "started_at": old, "pid": 99999999,
+                    })
+                real = gc.retention.fingerprint
+                published = False
+
+                def fingerprint(path):
+                    nonlocal published
+                    if path == directory / "run.json" and not published:
+                        published = True
+                        state = record.read_state(directory)
+                        state.update(updates)
+                        record.save_state(directory, state)
+                        (directory / "result.md").write_text(f"result for {name}")
+                    return real(path)
+
+                with patch.object(gc.retention, "fingerprint", fingerprint):
+                    plan = [item for item in gc.gc_plan()
+                            if item.get("run") in {str(directory), str(unchanged)}]
+                self.assertCountEqual([(item["kind"], item["run"]) for item in plan],
+                                      [("throwaway-run", str(directory)),
+                                       ("throwaway-run", str(unchanged))])
+                self.assertEqual([item["run"] for item in gc.gc_plan()
+                                  if item.get("run") in {str(directory), str(unchanged)}],
+                                 [str(unchanged)])
+                with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+                    removed = gc.gc(lambda _: None)
+                self.assertEqual(removed, [str(unchanged)])
+                self.assertFalse(unchanged.exists())
+                self.assertEqual((directory / "result.md").read_text(), f"result for {name}")
+                self.assertEqual(record.read_state(directory)["run_id"], directory.name)
+
+        # Disk pressure keeps its shorter throwaway age while still enforcing eligibility.
+        under_pressure = config.RUNS / "acme-pressure"
+        under_pressure.mkdir()
+        record.save_state(under_pressure, {
+            "run_id": under_pressure.name, "repo": str(config.TMP / "smoke-repo"),
+            "state": "error", "finished_at": now - 2 * DAY, "started_at": now - 2 * DAY,
+            "pid": 99999999,
+        })
+        with patch.object(gc, "disk_pressure", return_value=(99, 85)):
+            plan = [item for item in gc.gc_plan() if item.get("run") == str(under_pressure)]
+            self.assertEqual([item["kind"] for item in plan], ["throwaway-run"])
+            with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+                self.assertEqual(gc.gc(lambda _: None), [str(under_pressure)])
+        self.assertFalse(under_pressure.exists())
+
+        # A delivery writer racing under the recovery lock cannot commit a lost handback,
+        # and a held delivery lock defers throwaway removal.
+        for held_first in (False, True):
+            with self.subTest(held_first=held_first):
+                raced = config.RUNS / f"acme-delivery-{held_first}"
+                raced.mkdir()
+                state = {
+                    "run_id": raced.name, "repo": str(config.TMP / "smoke-repo"),
+                    "state": "fail", "finished_at": old, "started_at": old,
+                    "pid": 99999999, "launched_session": "acme",
+                }
+                record.save_state(raced, state)
+                result = raced / "result.md"
+                result.write_text("owed")
+                plan = [item for item in gc.gc_plan() if item.get("run") == str(raced)]
+                self.assertEqual([item["kind"] for item in plan], ["throwaway-run"])
+                if held_first:
+                    locked, release = threading.Event(), threading.Event()
+
+                    def hold_delivery():
+                        with gc.handback.delivery_lock(raced):
+                            gc.handback.mark_delivery(raced, state, handback_pending=True)
+                            locked.set()
+                            release.wait(5)
+
+                    with ThreadPoolExecutor(1) as pool:
+                        worker = pool.submit(hold_delivery)
+                        self.assertTrue(locked.wait(5))
+                        try:
+                            with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+                                self.assertEqual(gc.gc(lambda _: None), [])
+                        finally:
+                            release.set()
+                            worker.result(timeout=5)
+                    self.assertTrue(result.is_file())
+                    self.assertTrue(record.read_state(raced)["handback_pending"])
+                else:
+                    real = gc.retention.fingerprint
+                    committed = []
+
+                    def deliver():
+                        with gc.handback.delivery_lock(raced, wait=False) as held:
+                            return (bool(gc.handback.mark_delivery(raced, state, handback_pending=True))
+                                    if held else False)
+
+                    def snapshot(path):
+                        stamp = real(path)
+                        if path == raced / "run.json" and str(raced) in record.held_locks():
+                            committed.append(pool.submit(deliver).result(timeout=5))
+                        return stamp
+
+                    with ThreadPoolExecutor(1) as pool, \
+                            patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                            patch.object(gc.retention, "fingerprint", snapshot):
+                        self.assertEqual(gc.gc(lambda _: None), [str(raced)])
+                    self.assertEqual(committed, [False])
+                    self.assertFalse(raced.exists())
+
     def mixed_edit(self, wt):
         (wt / "tracked.txt").write_text("only in index\n")
         self.git(wt, "add", "tracked.txt")
