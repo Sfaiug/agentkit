@@ -170,6 +170,27 @@ class FetchRefRace(unittest.TestCase):
                 self.assertFalse(self.lp.state["merge_failed"])
         self.merges.assert_not_called()
 
+    def test_a_prompt_refused_on_the_last_retry_is_not_the_previous_ref_lock(self):
+        elapsed, attempts = [], []
+        clock = Clock(elapsed.append)
+        clock.monotonic = lambda: sum(elapsed)
+
+        def fetching(cmd, timeout, **_kw):
+            attempts.append(timeout)
+            if len(attempts) == 1:
+                elapsed.append(timeout - 1)
+                return subprocess.CompletedProcess(cmd, 1, "", LOCKED)
+            if len(attempts) == 2:
+                elapsed.append(timeout)
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            return subprocess.CompletedProcess(cmd, 128, "",
+                                               "fatal: could not read Username: terminal prompts disabled")
+
+        with patch.object(gitcall, "time", clock), patch.object(gitcall, "run_capped", fetching):
+            with self.assertRaises(gitcall.Stopped):
+                gitcall.fetch(self.root, "origin", check=True)
+        self.assertEqual(attempts, [gitcall.TOOL_CAP, 1, 1])
+
     def test_a_ref_lock_outlasting_the_git_limit_is_reported_not_retried_forever(self):
         # gitcall's clock moves only by its own pauses and what each fetch takes, never by host
         # load: the first fetch leaves half a second of the limit, the second is stopped at it,
