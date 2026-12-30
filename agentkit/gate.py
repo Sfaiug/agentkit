@@ -3460,6 +3460,15 @@ def _finish_suite(away, parcels):
                              if ended and ran_to_end(ended.get("exit")) and shard in costs)
 
 
+def _finish_one(away, attempt):
+    """Finish a single-piece tree and keep its 1/1 measurements on its one completed check."""
+    costs = helper.finish(away)
+    if attempt and costs and "1/1" in costs:
+        ended, code = attempt
+        if ended.get("split_id") and ran_to_end(code) and ended.get("exit") == code:
+            history.helper_costs([(ended, costs["1/1"])])
+
+
 def _first_turn(command):
     """Keep this command's first look for its split, even if it starts on a helper."""
     _GATE_HELD.seen = []
@@ -3677,12 +3686,8 @@ def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
         yield away and away.alias, why, run
     finally:
         if away:
-            costs = helper.finish(away)
             # Each selected group has its own tree. Only its one completed check owns 1/1.
-            if len(attempts) == 1 and costs and "1/1" in costs:
-                ended, code = attempts[0]
-                if ended.get("split_id") and ran_to_end(code) and ended.get("exit") == code:
-                    history.helper_costs([(ended, costs["1/1"])])
+            _finish_one(away, attempts[0] if len(attempts) == 1 else None)
 
 
 def busy_turn(run_dir, log_path, log, command=None, cwd=None):
@@ -6338,14 +6343,18 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
         if away:
             who = machines.label(away.alias)
             say(f"done-when on the suite helper {who}, as one piece")
+            completed = None
             try:
                 with check_activity.prepare_worker(run_dir, snapshot) as publish:
                     piece = "1/1"
                     child = publish and publish.bind(piece, away.alias)
                     queued = child and publish.wait(piece)
                     run_record.stop_check(run_dir)    # a stop marked while it prepared starts none
+                    # Fresh single-group split_id identifies this attempt while keeping repository_id NULL.
+                    there_checked = (None if checked is None else
+                                     (*checked[:4], f"{secrets.token_hex(12)}:1/1"))
                     with log_path.open("wb") as progress, history.check(
-                            checked, "\n".join(cmds), asked, away.alias) as ended:
+                            there_checked, "\n".join(cmds), asked, away.alias) as ended:
                         cmd = helper.piece(away, piece, there_command)
                         try:
                             code, _, killed = worker.limited(
@@ -6357,12 +6366,14 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
                             if publish:
                                 publish.finished(piece)
                         ended["exit"] = None if killed else code
+                        if not killed:
+                            completed = ended, code
             except OSError as exc:
                 # It never started (a list longer than one ssh argument may be): the shell's 126.
                 log_path.write_text(f"{exc}\n")
                 code, killed = 126, False
             finally:
-                helper.finish(away)
+                _finish_one(away, completed)
             run_record.stop_check(run_dir)
             if (requested := exported(cmds)) is not None:
                 suite_times.keep(cwd, log_path, requested)
