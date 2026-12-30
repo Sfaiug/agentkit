@@ -22,7 +22,7 @@ import tomllib
 from pathlib import Path
 from string import Template
 
-from . import host, look, parsed, role_choices
+from . import host, look, pair_clock, parsed, role_choices
 
 REPO = Path(__file__).resolve().parent.parent
 STARTED = time.time()   # when this process read its code: every entry imports this module first
@@ -2935,6 +2935,17 @@ def seat_paused_at(record):
         return None
 
 
+def seat_played(record):
+    """The last Play on this record, if its stamp still belongs to the current mark."""
+    line = record.get("seat_played") if isinstance(record, dict) else None
+    if not isinstance(line, str) or seat_paused(record):
+        return None
+    stamp = pair_clock.read(line)
+    if stamp and stamp.wall == seat_paused_at(record) and stamp.since >= 0:
+        return stamp
+    return None
+
+
 def marks(name):
     """What the owner marked that seat, by the record its renames lead to now: one renamed since
     its name was resolved is still paused.  A record that cannot be read says nothing of a mark.
@@ -2956,14 +2967,32 @@ def set_seat_first(name, first):
 
 
 def set_seat_paused(name, paused):
-    return _mark_seat(name, "seat_paused", paused, at="seat_paused_at")
+    return _mark_seat(name, "seat_paused", paused, transition=_pause_changed)
 
 
-def _mark_seat(name, mark, on, *, at=None):
+def _pause_changed(record, paused):
+    record.pop("seat_played", None)
+    if not paused:
+        # Two Plays can share a wall time. Only the display needs their order within a boot.
+        from . import gitcall, record as run_record
+        try:
+            stamp = pair_clock.now()
+            if stamp.boot.strip() and 0 < stamp.wall < math.inf and 0 <= stamp.since < math.inf:
+                record["seat_played"] = stamp.line()
+                record["seat_paused_at"] = stamp.wall
+                return
+        except (run_record.StopRequested, gitcall.Stopped):
+            raise
+        except Exception:
+            pass
+    record["seat_paused_at"] = time.time()
+
+
+def _mark_seat(name, mark, on, *, transition=None):
     def change(record, cfg):
         want = bool(on)
-        if at and want != (record.get(mark) is True):
-            record[at] = time.time()
+        if transition and want != (record.get(mark) is True):
+            transition(record, want)
         if want:
             record[mark] = True
         else:
