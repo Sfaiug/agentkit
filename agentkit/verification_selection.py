@@ -141,6 +141,14 @@ def _snapshot(steps=50_000):
         yield db
 
 
+class _Timed(list):
+    """Carry the reviewed tree's verified pair blobs alongside the matched runner-up."""
+
+    def __init__(self, names, blobs):
+        super().__init__(names)
+        self.blobs = blobs
+
+
 def timed_second(wt, repo, repository_id, command, since, at, current_run, current_change,
                  current_tree, leader, other, leader_price, allowance):
     """Offer `other` when the latest 19 distinct measured merges of these file versions fit `allowance`."""
@@ -218,7 +226,7 @@ def timed_second(wt, repo, repository_id, command, since, at, current_run, curre
         leader_max, other_max, count = max(leader_max, Fraction(str(a))), max(other_max, Fraction(str(b))), count + 1
         if count == PAIR_SAMPLES:
             break
-    return [other] if count == PAIR_SAMPLES and leader_max + other_max <= allowance else None
+    return _Timed([other], current_blobs) if count == PAIR_SAMPLES and leader_max + other_max <= allowance else None
 
 
 def _receipts(tip, measured):
@@ -323,16 +331,9 @@ def _measured(rows, tests, matches, written, merged):
             times[name] = seconds
     if None in times.values():
         return None
-    count = len(splits)
-    if count == 1 and rerun:
+    if len(splits) == 1 and rerun:
         return None
-    if None in splits:
-        return times if splits == {None} else None
-    token = next(iter(splits)).partition(":")[0]
-    if (re.fullmatch("[0-9a-f]{24}", token)
-            and splits == {f"{token}:{k}/{count}" for k in range(1, count + 1)}):
-        return times
-    return None
+    return times if history.complete_chosen_groups(splits) else None
 
 
 def _group_times(blob, remaining):

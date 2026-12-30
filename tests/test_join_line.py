@@ -107,10 +107,22 @@ class JoinLine(Sandbox):
         if pr:
             self.lp.state["pr"] = "https://github.com/acme/widget/pull/7"
         self.lp.write()
+        (config.ENV / f"{self.wt.name}.env").write_text(
+            "WIDGET_MODE=test\n" + "".join(f"{key}=other\n" for key in gitcall.REDIRECTS))
+        before = {key: os.environ.get(key) for key in gitcall.REDIRECTS}
+
+        def rights(lp):
+            # Another job's submission can already be running raw Git during this lookup.
+            self.assertEqual(os.environ["WIDGET_MODE"], "test")
+            self.assertEqual({key: os.environ.get(key) for key in gitcall.REDIRECTS}, before)
+            return self.rights.return_value
+
+        self.rights.side_effect = rights
         info = {"headRefOid": self.lp.state["delivery_sha"], "baseRefName": "main", "state": "OPEN"}
         with patch.object(run, "pr_view", return_value=info), \
                 patch.object(run, "finish", side_effect=AssertionError("ending")):
             self.assertEqual(run.cmd_merge([self.directory.name]), 0)
+        self.rights.assert_called_once()
         self.assertEqual(self.saved()["state"], "waiting")
         self.assertIsNone(self.saved()["pid"])
         self.assertEqual(self.saved()["review"], self.lp.state["review"])

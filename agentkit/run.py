@@ -83,9 +83,9 @@ def _run_env():
                 os.environ.pop(key, None)
 
 
-def _run_repo_env(repo):
+def _run_repo_env(repo, *, exclude=_CHECKOUT_ENV):
     return {key: value for key, value in config.repo_env(repo).items()
-            if key not in _CHECKOUT_ENV}
+            if key not in exclude}
 
 
 def _git_controls(env):
@@ -2312,7 +2312,7 @@ def cmd_merge(argv):
                 raise Exhausted("saved delivery SHA has no matching done-when and review; "
                                 "resume the run to obtain review")
             if state.get("repo"):
-                os.environ.update(config.repo_env(Path(state["repo"])))
+                os.environ.update(_run_repo_env(Path(state["repo"]), exclude=gitcall.REDIRECTS))
             if info is None:
                 log(f"no delivery PR: {stopped_on}; delivering again from integration")
                 merge(lp)

@@ -11067,9 +11067,32 @@ def _wake_probe_menus(scope):
         wake()
 
 
-def _owns_merge_history(run_dir, st):
-    # Legacy records lack an id. A conflicting id could mean the whole file was moved.
-    return st.get("run_id") in (None, "", run_dir.name)
+def _merge_origin(directory, st, probes):
+    # A restore can replace either directory at the same path during the PR lookup.
+    if st.get("run_id") not in (None, ""):
+        return None
+    if directory in probes:
+        return probes[directory]
+    repo = Path(st["repo"])
+    owner, checkout = directory.stat(), repo.stat()
+    live = st.get("live_at")
+
+    def same(current=None, updated=None):
+        nonlocal live
+        try:
+            if not (os.path.samestat(owner, directory.stat()) and os.path.samestat(checkout, repo.stat())):
+                return False
+        except OSError:
+            return False
+        if current is not None:
+            if live is not None and not run_record.same_timestamp(live, current.get("live_at")):
+                return False
+            # Keep the first pass, whether another follower recorded it or this one just did.
+            live = (updated or current).get("live_at")
+        return True
+
+    probes[directory] = same
+    return same
 
 
 def _probe_scope(checked, sha, attempt):
@@ -11120,48 +11143,51 @@ class _StaleProbe(Exception):
     pass
 
 
-def _legacy_probe_guard(directory, attempt):
-    live = attempt.get("live_at")
-    try:
-        owner = directory.stat()
-    except OSError:
-        raise _StaleProbe
-
+def _legacy_probe_guard(directory, attempt, origin):
     def guard():
-        nonlocal owner, live
+        nonlocal origin
         with suppress(OSError):
-            if owner is not None and os.path.samestat(owner, directory.stat()):
+            if origin and origin():
                 current = run_record.read_state(directory, nonblocking=True)
-                if (_same_delivery(attempt, current) and os.path.samestat(owner, directory.stat())
-                        and (live is None or run_record.same_timestamp(live, current.get("live_at")))):
-                    live = current.get("live_at")  # Another follower may have observed the first pass.
-                    return
-        owner = None  # The scope can unwind back to the original before history runs its guard.
+                if _same_delivery(attempt, current) and origin(current):
+                    return current
+        origin = None  # The scope can unwind back to the original before history runs its guard.
         raise _StaleProbe
 
     return guard
 
 
-def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT, *, attempt=None):
+def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT, *, attempt=None, origin=None):
     """A live probe bounded by `timeout` and its last output, without inherited pipes holding
     the tick, leaving a row in history with `checked` where its answer is new (`history.check`):
     no exit where it timed out. A superseded legacy attempt returns None."""
     try:
         receipt = checked
-        guard = None
+        guard = accept = None
         if checked:
             directory = Path(checked[0])
             # Direct commands have only the directory. Followers pass the attempt that asked,
             # even if a resume has already replaced it on disk.
             if attempt is None:
                 attempt = run_record.read_state(directory, nonblocking=True)
-            elif attempt.get("run_id") in (None, ""):
-                guard = _legacy_probe_guard(directory, attempt)
+            if attempt is not None and attempt.get("run_id") in (None, ""):
+                try:
+                    origin = origin or _merge_origin(directory, attempt, {})
+                except (KeyError, OSError, TypeError, ValueError):
+                    raise _StaleProbe
+                guard = _legacy_probe_guard(directory, attempt, origin)
                 guard()
-            if attempt is not None and not _owns_merge_history(directory, attempt):
+                # A conflict at either end disqualifies the receipt, never the probe.
+                matched = (len(checked) >= 4 and checked[3] == sha == run_record.merge_sha(attempt)
+                           and Path(repo) == Path(attempt["repo"])
+                           and history.merge_matches(directory.name, guard))
+
+                def accept(db):
+                    return matched and history.merge_matches(directory.name, guard, db)
+            elif attempt is not None and attempt.get("run_id") != directory.name:
                 receipt = None
-        with tempfile.TemporaryFile() as output, \
-                history.check(receipt, command, time.time(), changes=True, guard=guard) as ended:
+        with tempfile.TemporaryFile() as output, history.check(
+                receipt, command, time.time(), changes=True, guard=guard, accept=accept) as ended:
             with _probe_scope(checked, sha, attempt):
                 if guard:
                     guard()
@@ -11408,10 +11434,11 @@ def follow_live(run_dir, records=None):
                 # A merge precedes its ending; delivery must see that stable attempt.
                 time.sleep(0.1)
                 continue
-            sha = after_merge_sha(st.get("pr"), st, print)
+            probes = {"clock": (now, now)}
+            sha = _lookup_merge(run_dir, st, print, probes)
             if sha:
                 health = after_merge_health(run_dir, st, st.get("repo"), sha, st.get("pr"),
-                                            now, False, print, {"clock": (now, now)}, records)
+                                            now, False, print, probes, records)
                 if health and health[0] == "passed":
                     if handback.carries_live(st, records):
                         handback.announce(st, run_dir, print, records=records)
@@ -11474,7 +11501,7 @@ def _same_delivery(st, current, lookup=None):
             and run_record.merge_sha(current) in (sha, lookup or sha))
 
 
-def _record_merge(run_dir, st, apply, *, lookup=None):
+def _record_merge(run_dir, st, apply, *, lookup=None, origin=None):
     """A restore can replace even the directory holding the recovery lock. Decide and
     apply the result on the record the write lock covers, keeping concurrent marks."""
     updated = None
@@ -11483,12 +11510,20 @@ def _record_merge(run_dir, st, apply, *, lookup=None):
         nonlocal updated
         if not _same_delivery(st, current, lookup):
             return None
-        updated = current.copy()
-        apply(updated)
+        result = current.copy()
+        apply(result)
+        if origin and not origin(current, result):
+            return None
+        updated = result
         return updated if updated != current else None
 
-    with run_record.recovery_lock(run_dir):
-        run_record._write_state(run_dir, st, onto=onto)
+    try:
+        with run_record.recovery_lock(run_dir):
+            run_record._write_state(run_dir, st, onto=onto)
+    except (FileNotFoundError, NotADirectoryError):
+        if not origin:
+            raise
+        return False
     if updated is None:
         return False
     st.clear()
@@ -11496,7 +11531,16 @@ def _record_merge(run_dir, st, apply, *, lookup=None):
     return True
 
 
-def _record_merge_lookup(run_dir, st, sha, found=None):
+def _lookup_merge(run_dir, st, log, probes, verdict=None):
+    try:
+        if (origin := _merge_origin(run_dir, st, probes)) and not origin():
+            return None
+    except (KeyError, OSError, TypeError, ValueError):
+        return None
+    return after_merge_sha(st.get("pr"), st, log, verdict=verdict)
+
+
+def _record_merge_lookup(run_dir, st, sha, origin, found=None):
     # The follower may have confirmed this very commit or recorded a probe during
     # the last lookup in the window. Keep its results and fill only what it missed.
     def fill(current):
@@ -11506,7 +11550,7 @@ def _record_merge_lookup(run_dir, st, sha, found=None):
             if not current.get("live_at") or current["deployed"]:
                 current.setdefault("health", found["health"])
 
-    return _record_merge(run_dir, st, fill, lookup=sha)
+    return _record_merge(run_dir, st, fill, lookup=sha, origin=origin)
 
 
 def _probe_key(key, st, sha, kind):
@@ -11517,11 +11561,12 @@ def _probe_key(key, st, sha, kind):
 
 def after_merge_deployed(run_dir, st, key, sha, now, probes):
     """Stamp completion so slow probes leave the full startup grace. Return None if superseded."""
+    origin = _merge_origin(run_dir, st, probes)
     probe = _probe_key(key, st, sha, "deployed")
     if probe not in probes:
         started, epoch = probes.setdefault("clock", (time.time(), now))
         answer = health_command(st["repo"], sha, st["deployed"],
-                                checked=(run_dir, None, "deployed", sha), attempt=st)
+                                checked=(run_dir, None, "deployed", sha), attempt=st, origin=origin)
         if answer is None:
             return None
         probes[probe] = answer
@@ -11532,12 +11577,20 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
         if current["deployed_passed"] and not run_record.finite_number(current.get("deployed_at")):
             current["deployed_at"] = probes.get((*probe, "at"), now)
 
-    return probes[probe][0] if _record_merge(run_dir, st, stamp) else None
+    return probes[probe][0] if _record_merge(run_dir, st, stamp, origin=origin) else None
 
 
-def _update_merge_history(run_dir, st, log, **fields):
-    if _owns_merge_history(run_dir, st):
+def _update_merge_history(run_dir, st, origin, log, **fields):
+    if origin:
+        guard = _legacy_probe_guard(run_dir, st, origin)
+        accept = functools.partial(history.merge_matches, run_dir.name, guard)
+        try:
+            history.update_run(run_dir.name, log=log, accept=accept, **fields)
+        except _StaleProbe:
+            return False
+    elif st.get("run_id") == run_dir.name:
         history.update_run(run_dir.name, log=log, **fields)
+    return True
 
 
 def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes, records=None):
@@ -11547,10 +11600,12 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
     # A pass during the PR lookup can clear health before we learn the release needs monitoring.
     discover = not st.get("live_at") or st.get("deployed")
     if not dry_run:
-        if st.get("merge_sha") != sha and not _record_merge_lookup(run_dir, st, sha):
+        origin = _merge_origin(run_dir, st, probes)
+        if (origin or st.get("merge_sha") != sha) and not _record_merge_lookup(run_dir, st, sha, origin):
             return "unknown", None, None
         # every tick: history swallows a write that failed, and the next tick repeats it
-        _update_merge_history(run_dir, st, log, merge_sha=sha)
+        if not _update_merge_history(run_dir, st, origin, log, merge_sha=sha):
+            return "unknown", None, None
     inside = after_merge_window(st, now)
     if (discover and ("health" not in st or "deployed" not in st)
             and inside and st.get("repo")):
@@ -11560,7 +11615,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
         if dry_run:
             for name, value in found.items():
                 st.setdefault(name, value)
-        elif not _record_merge_lookup(run_dir, st, sha, found):
+        elif not _record_merge_lookup(run_dir, st, sha, origin, found):
             return "unknown", None, None
     health = st.get("health") or {}
     command = health.get("command")
@@ -11576,7 +11631,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 began = time.time()
                 started, epoch = probes.setdefault("clock", (began, now))
                 answer = health_command(st["repo"], sha, command,
-                                        checked=(run_dir, None, "health", sha), attempt=st)
+                                        checked=(run_dir, None, "health", sha), attempt=st, origin=origin)
                 if answer is None:
                     return "unknown", None, None
                 probes[probe] = answer
@@ -11593,7 +11648,8 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                     current["health_failures"] = (min(REVERT_FAILURES, current.get("health_failures", 0) + 1)
                                                   if not passed and current["deployed_passed"] else 0)
                 if passed or current.get("live_at") and not deployed:
-                    current.setdefault("live_at", probes.get((*probe, "at"), now))
+                    if "live_at" not in current or origin and current["live_at"] is None:
+                        current["live_at"] = probes.get((*probe, "at"), now)
                     if deployed:
                         current["health"] = {"command": command}
                     else:
@@ -11601,7 +11657,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 else:
                     current["health"] = {"command": command, "output": output}
 
-            if not _record_merge(run_dir, st, observe):
+            if not _record_merge(run_dir, st, observe, origin=origin):
                 return "unknown", None, None
             if not st.get("live_at") or deployed and not passed:
                 return "pending", None, None
@@ -11615,13 +11671,13 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 # The follower may have recorded a probe since this run was read: the record as it
                 # stands decides, and only while it is still this attempt's and merge's.
                 current = run_record.read_state(run_dir)
-                if not _same_delivery(st, current):
+                if not _same_delivery(st, current) or origin and not origin(current):
                     return "unknown", None, None
                 st.clear()
                 st.update(current)
                 if st.get("live_at") and st.get("health") == (
                         {"command": command} if st.get("deployed") else None):
-                    return live_passed(run_dir, st, now, log, records)  # what a pass leaves
+                    return live_passed(run_dir, st, now, log, records, origin)  # what a pass leaves
                 health = st.get("health") or {}
                 if health.get("command") != command or ("output" in health) != observed:
                     # Gone, another command's, a red gone without a pass, or a first red that the
@@ -11642,12 +11698,13 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
         if not st.get("live_notified"):
             log(f"would tell its launching seat: {handback.live_sentence(st, run_dir)}")
         return "passed", None, None
-    return live_passed(run_dir, st, now, log, records)
+    return live_passed(run_dir, st, now, log, records, origin)
 
 
-def live_passed(run_dir, st, now, log, records=None):
+def live_passed(run_dir, st, now, log, records, origin):
     """The tick and the detached follower deliver a pass under the same delivery lock."""
-    _update_merge_history(run_dir, st, log, live_at=st["live_at"])
+    if not _update_merge_history(run_dir, st, origin, log, live_at=st["live_at"]):
+        return "unknown", None, None
     # A prompt may have carried the notice since this tick read the run. The deciding,
     # typing and mark share its delivery lock, so either path tells it once.
     with handback.delivery_lock(run_dir):
@@ -12128,6 +12185,8 @@ def after_merge_checks(state, dry_run, log, now=None):
             parsed = after_merge_repo(pr_url)
             if not parsed:
                 continue
+            with suppress(KeyError, OSError, TypeError, ValueError):
+                _merge_origin(run_dir, st, probes)
             key = parsed[3]
             grouped.setdefault(key, []).append(
                 (finished, run_dir.name, run_dir, st, pr_url))
@@ -12181,7 +12240,7 @@ def after_merge_checks(state, dry_run, log, now=None):
                                  "passed", None, None))
                 continue
             verdict = []
-            sha = after_merge_sha(pr_url, st, log, verdict=verdict)
+            sha = _lookup_merge(run_dir, st, log, probes, verdict)
             if sha is None:
                 statuses.append((finished, name, run_dir, st, None, pr_url,
                                  verdict[0] if verdict else "unknown", None, None))

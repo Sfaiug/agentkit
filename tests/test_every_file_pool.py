@@ -224,6 +224,38 @@ class EveryFilePool(unittest.TestCase):
         self.assertNotIn("acme run 1", out)
         self.assertIn("test files: 1 passed, 1 failed,", out)
 
+    def test_a_screenful_of_output_does_not_hide_the_failing_case(self):
+        body = '''import unittest
+from pathlib import Path
+class Widget(unittest.TestCase):
+    def test_removing_row(self):
+        screen = "screen\\n" + "row\\n" * 30 + "last row"
+        if Path(__file__).stem == "test_error":
+            raise ValueError(screen)
+        seen = Path("seen")
+        if not seen.exists():
+            seen.touch()
+            self.fail(screen)
+unittest.main()
+'''
+        code, out = self.piece(test_widget=body, test_error=body)
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 flaky", out)
+        for heading in ("FAIL", "ERROR"):
+            self.assertEqual(out.count(f"      {heading}: test_removing_row"), 1, out)
+        self.assertEqual(out.count("      last row"), 2, out)
+
+    def test_last_lines_keep_only_a_missing_heading_from_the_last_case(self):
+        sep = unittest.TextTestResult.separator1
+        first, last = "FAIL: test_one", "ERROR: test_two"
+        tail = [str(n) for n in range(every_file.TAIL)]
+        for lines, expected in (([sep, first, sep, last, *tail], [last, *tail]),
+                                ([sep, first, sep, last, *tail[1:]], [last, *tail[1:]]),
+                                ([sep, last, first, *tail], [last, *tail]),
+                                ([sep, last, *tail, last], [last, *tail[1:], last]),
+                                ([first, *tail], tail)):
+            self.assertEqual(list(every_file.failure_lines("\n".join(lines))), expected)
+
     def test_the_re_run_starts_only_after_every_other_file_has_finished(self):
         slow = ('import pathlib, time\ntime.sleep(0.5)\n'
                 'pathlib.Path("finished").touch()\nprint("TESTS_RUN=1")\n')

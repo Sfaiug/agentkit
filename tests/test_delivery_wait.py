@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import (activity, config, deliver as delivery, gitcall, handback, host, menu, record, run,
-                      status, terminal, turns, watch)
+                      status, terminal, transitions, turns, watch)
 
 
 class DeliveryWait(unittest.TestCase):
@@ -287,7 +287,8 @@ class DeliveryWait(unittest.TestCase):
 
         with path.open("a") as holder:
             flock(holder, fcntl.LOCK_EX)
-            with patch.object(gitcall, "fetch", return_value=(0, "")), \
+            with patch.object(gitcall, "integration_checkout"), \
+                    patch.object(transitions, "origin_branch_sha", return_value=lp.base_sha), \
                     patch.object(delivery.fcntl, "flock", side_effect=observe_wait):
                 waiter = threading.Thread(target=land, daemon=True)
                 waiter.start()

@@ -211,13 +211,18 @@ def _credentials(env, cwd, agent=None):
 def _devices():
     """The host's device nodes a box binds: those whose mode gives the account read or write
     access. None is opened to find out, and no link or directory is copied."""
-    for device in sorted(Path("/dev").rglob("*")):
-        # The box gets a shm of its own; do not bind the host's transient files.
-        if device.is_relative_to("/dev/shm"):
-            continue
+    devices = []
+    for root, dirs, files in os.walk("/dev"):
+        if root == "/dev":
+            # The box has its own shared memory and terminals.
+            for names in (dirs, files):
+                names[:] = [name for name in names if name not in ("shm", "pts")]
+        devices.extend(Path(root, name) for name in files)
+    devices.sort()
+    for device in devices:
         # ptmx needs its devpts mount; binding one inode breaks terminal allocation.
         # Bubblewrap supplies that pair, whose terminals end with their descriptors.
-        if device == Path("/dev/ptmx") or device.is_relative_to("/dev/pts"):
+        if device == Path("/dev/ptmx"):
             continue
         if device.is_symlink() or not (device.is_char_device() or device.is_block_device()):
             continue

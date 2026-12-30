@@ -30,7 +30,7 @@ from . import (alike_tests, behind, check_activity, config, cores, gitcall, hand
                history, host, launch_memory, look, machines, orch, stuck)
 from . import machine_setup, memory_comparison, suite_times, terminal, transitions, turns
 from . import update
-from . import verification_admission
+from . import verification_admission, versions
 from . import waiter
 from . import watch
 from . import worker
@@ -1963,6 +1963,7 @@ class _Pieces:
         self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
         self.cond, self.hold = threading.Condition(), None
         self.red, self.early, self.stopped, self.held = None, None, False, False
+        self.pause_early, self.pausing = None, False
         self.green = False    # the named go passed and its whole replay can still compete
 
     def sendable(self, alias=None):
@@ -1970,10 +1971,12 @@ class _Pieces:
         return [index for index in self.waiting
                 if index != self.early and alias not in self.lost.get(index, ())]
 
-    def mine(self, there):
+    def mine(self, there, *, paused=True):
         if self.held:
             return []
         if not there:
+            if paused and self.pausing:
+                return []
             return sorted((index for index in self.waiting
                            if index == self.early or not (self.defer and self.there)),
                           key=lambda index: index != self.early)
@@ -1987,7 +1990,7 @@ class _Pieces:
             if not waiting:
                 return False
             places = [(there, set(mine)) for there in self.out.values()
-                      if (there or not self.defer) and (mine := self.mine(there))]
+                      if (there or not self.defer) and (mine := self.mine(there, paused=False))]
         try:
             first = preparations[alias] + times[alias]
             seconds = [times[history.machine_name(there)] for there, _ in places]
@@ -2025,6 +2028,10 @@ class _Pieces:
                         self.waiting.remove(mine[0])
                         if mine[0] != self.early:    # only first goes keep places waiting
                             self.out[mine[0]] = there
+                        elif (self.pause_early and not there and self.hold
+                              and self.out and self.waiting and self.pause_early()):
+                            # Pause new local originals while this retry overlaps running ones.
+                            self.pausing = True
                         full = not there and self.there > 0
                         self.cond.notify_all()    # the suite's wait for a turn here may end
                 return mine
@@ -2048,13 +2055,18 @@ class _Pieces:
     def spare(self):
         """Once no piece waits for a turn here none is left to take one: the host has those no
         piece runs on, but the one the suite keeps until it ends (`_GateHold.shed`)."""
-        if self.hold and not self.mine(None):
-            self.hold.shed()
+        if not self.hold:
+            return
+        with self.cond:
+            if not self.mine(None) and self.hold.shed() and self.waiting:
+                self.hold.uneven = True
 
     def done(self, index, back, turn, there, repeat=False):
         """`back`, the exit of a piece `there` gave back, ends that place there."""
         with self.cond:
             del self.out[index]
+            if self.pausing and not self.out:
+                self.pausing = False
             if repeat and self.red is None:
                 self.red = index
             if back:
@@ -2097,14 +2109,20 @@ class _Pieces:
 
     def hold_back(self, held):
         with self.cond:
-            self.held = held
+            self.held, self.pausing = held, False
             self.cond.notify_all()
+
+    def clear_pause(self):
+        with self.cond:
+            if self.pausing:
+                self.pausing = False
+                self.cond.notify_all()
 
     def stop(self):
         """Start none of those still waiting, nor one a machine gives back later (`done`);
         those started end as they would."""
         with self.cond:
-            self.waiting, self.stopped = [], True
+            self.waiting, self.stopped, self.pausing = [], True, False
             self.cond.notify_all()
 
 
@@ -2285,10 +2303,12 @@ class _GateHold:
         reruns.  The handles it owns close (`give_back`): left open, a suite that grew and shed
         filled the table a stop check reads its run in.  With none waiting it leaves the line, but
         while a piece's place is in `take`: a machine may give back the last before that looks."""
+        shed = False
         with self.lock:
             while len(self.idle) > wanted and len(self.slots) > 1:
                 slot = self.idle.pop()
                 self.slots.remove(slot)
+                shed = True
                 if self.give_back:
                     self.give_back([slot])
                 else:
@@ -2296,6 +2316,7 @@ class _GateHold:
             if not wanted and not self.waiting:
                 self.queue.close()
                 self.shown = False
+        return shed
 
     def alone(self):
         """One turn kept once a suite's pieces end, and no other taken until a suite starts
@@ -3768,7 +3789,8 @@ def split_suite_run(directory, state, command, seconds, path, log):
     The receipt lives with the green length, shared by every checkout of the repository."""
     if names_shard(command) or seconds <= 120:
         return
-    check = shlex.quote(str(config.REPO / "bin" / "ak")) + " pieces"
+    # The follow-up can outlive the version that scheduled it.
+    check = shlex.join([str(versions.installed_ak()), "pieces"])
     text = (f"The repository's `tests:` suite ran whole for {seconds:g} seconds:\n"
             f"```bash\n{command}\n```\n\n"
             "Make the `tests:` line run only its `AK_SHARD=k/N` share (1-based), and "
@@ -3828,7 +3850,7 @@ def tidy_suite_run(directory, state, command, cwd, path, log):
         files = [first, *alike]
         target = (state.get("target") or state["base"]).removeprefix("origin/")
         default = gitcall.default_base(cwd, log).removeprefix("origin/")
-        check = shlex.join([str(config.REPO / "bin" / "ak"), "cheaper",
+        check = shlex.join([str(versions.installed_ak()), "cheaper",
                             *(["--target", target] if target != default else []), *files])
         text = ("The test suite is at its ceiling, ten minutes of all this machine's processors. "
                 "These test files are alike, each with its last recorded seconds:\n\n"
@@ -4151,7 +4173,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
               clean_start=None, git_env=None, append_summary=True, retrying=False,
-              split_attempts=None, **kwargs):
+              split_attempts=None, snapshot=None, concurrent=False, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -4240,6 +4262,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     split = shard is None and names_shard(command)
     if publish and not split:
         kwargs["on_child"] = publish.bind(retry=retrying)
+    elif snapshot and not split:
+        prepare["reporting"] = functools.partial(
+            check_activity.worker_box, run_dir, snapshot, retrying, concurrent=concurrent)
     if shard is not None:
         label, share = go_label(shard, only, chosen), shard if only is None else "1/1"
         if log is not None:
@@ -4443,6 +4468,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             early = replay = retries = None
             failed_alone, passed_alone = Counter(), {}    # test -> log of its pass
             starts, helper_starts, first_shards = 0, 0, set()
+            executed = set()
             doubtful = False    # a go ended no plain way or named a flake, or a piece went whole again
 
             def over():
@@ -4465,6 +4491,24 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                or _attempt_unclear(code, killed, tests)[1])
                     note_attempt(shard, None, tests, unclear)
                 return reports
+
+            @contextmanager
+            def reporting(piece, shard, there):
+                place, retry = there and there.alias, shard in executed
+                callbacks = {}
+                with ExitStack() as opened:
+                    with check_activity._optional():
+                        if publish:
+                            callbacks["on_child"] = publish.bind(piece, place, retry=retry)
+                        elif snapshot and there:
+                            callbacks["on_child"], callbacks["on_wait"] = opened.enter_context(
+                                check_activity.worker_command(run_dir, snapshot, place, wait=True, retry=retry))
+                        elif snapshot:
+                            callbacks["reporting"] = functools.partial(
+                                check_activity.worker_box, run_dir, snapshot, retry)
+                    if snapshot and there and not publish:
+                        run_record.stop_check(run_dir)
+                    yield callbacks
 
             def attempt(shard, only=None, first=False, there=None, turn=None, why=None,
                         speculative=False):
@@ -4566,17 +4610,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     own[worker.RUN_MARKER] += f"/piece-{shard.replace('/', '-')}"
                 try:
                     kills = measure.oom("oom_kill")
-                    with history.check(checked, f"AK_SHARD={shard} {command}",
-                                       asked_at.get(shard, asked), there and there.alias,
-                                       narrow=only is not None) as ended:
+                    with reporting(piece, shard, there) as callbacks, history.check(
+                            checked, f"AK_SHARD={shard} {command}", asked_at.get(shard, asked),
+                            there and there.alias, narrow=only is not None) as ended:
                         here = {} if there else {"cpu": measure.cpu, "quiet": measure.quiet,
                                                  "times": times, "only": only, "failed": tests,
                                                  "ran": ran, "flaky": reported, "used": ended,
                                                  **prepare}
                         code, killed = None, False
-                        if publish:
-                            share = split_id, shard
-                            here["on_child"] = publish.bind(piece, there and there.alias, share=share)
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)
@@ -4584,15 +4625,18 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 left, cwd=str(cwd), activity=piece, output=stream,
                                 env=own, abort=abort,
                                 on_timeout=stopped, silence=silence if first else later or silence,
-                                **here, **kwargs)
+                                **here, **callbacks, **kwargs)
                         except (OSError, subprocess.SubprocessError):
                             if not speculative or only is None:
                                 raise
                         finally:
-                            if publish:
+                            with check_activity._optional():
                                 # A lost piece ran, even with first-go limits again. A refusal didn't.
                                 refused = code in (None, SUITE_BUSY) or there and code == helper.FULL
-                                publish.finished(piece, share if killed or not refused else None)
+                                if killed or not refused:
+                                    executed.add(shard)
+                                if publish:
+                                    publish.finished(piece)
                             if reported and flaky is not None and not speculative:
                                 flaky.extend(reported)
                             # Only FULL guarantees no box could replace a previous receipt.
@@ -4808,6 +4852,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 pieces_left.green = True
                         pieces_left.hold_back(settles())
                     finally:
+                        if tests is not None:
+                            pieces_left.clear_pause()
                         (pieces_left if tests else retries).give(turn)
                     if pieces_left.green:
                         fresh()
@@ -4971,6 +5017,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     with pieces_left.cond:
                         vms = min(there.count, len(pieces_left.sendable(there.alias)))
                         pieces_left.there += vms
+                        pieces_left.pause_early = None
+                        if pieces_left.pausing:
+                            pieces_left.pausing = False
+                            pieces_left.cond.notify_all()
                     futures.extend(pool.submit(place, there) for _ in range(vms))
 
                 if here:
@@ -5011,6 +5061,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             count += joining if home else 0
             results, where, pieces_left = [None] * count, [None] * count, _Pieces(
                 range(count), defer=not home)
+            pieces_left.pause_early = (
+                (lambda: not measure.short())
+                if blamed and not chosen and not only and not away else None)
             pull(hold or not away)    # the hold's turns decide how many run here at once
             # Those on the helper held none of this host's memory, nor needed its CPU.
             ran = [result for result, there in zip(results, where) if result and not there]
@@ -5563,7 +5616,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   clean_timings=None, excluded=None, fill=(), deciding=None,
                   before_replay=None, spare_replay=None, helper_free=None, night=False,
                   stop_after=None, seen=None, missing=None, failed=None, git_env=None,
-                  split_attempts=None, retry_commands=True):
+                  split_attempts=None, retry_commands=True, snapshot=...):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -5666,6 +5719,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     A check of kind `chosen` that is one command, clean on its first go (`_run_suite`'s
     `clean_start`), leaves in its `history.check` dict as `selected` the seconds of each of `only`.
     """
+    # A fallback still belongs to the slot that asked the helper.
+    if run_dir is None:
+        snapshot = None
+    elif snapshot is ...:
+        snapshot = check_activity.worker_state(run_dir)
+    concurrent = bool(snapshot and (chosen or checked and checked[2] == "base-proof"))
     if clean_timings is not None:
         clean_timings.clear()
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
@@ -5777,7 +5836,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # The summary loses raw filename bytes. Write it only after timing the log.
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest, append_summary=False,
-                        retrying=first_span is not None,
+                        retrying=first_span is not None, snapshot=snapshot,
+                        concurrent=concurrent,
                         silence=rest if first_span is not None else window or silence,
                         on_timeout=stopped, cwd=str(cwd), output=progress,
                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -6006,6 +6066,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
     AK_SHARD runs here, as a suite has its own way there (`run_suite`).  `checked` is as
     `run_done_when` takes it: the list on the helper leaves one row."""
     say, there, asked = log or (lambda line: None), "", time.time()
+    snapshot = check_activity.worker_state(run_dir)
     if cmds and not any(map(names_shard, cmds)):
         cost = suite_cost(gitcall.declared(cwd, "tests") or "", cwd, run_dir)[1:]
         from . import nightly
@@ -6016,7 +6077,6 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
         script = "\n".join(f"printf '%s\\n' {shlex.quote(f'--- $ {cmd} ---')} && "
                            f"bash -c {shlex.quote(line)} || exit" for cmd, line in zip(cmds, lines))
         there_command, files = pinned(script, suite_times.handed(cwd), only=only)
-        snapshot = check_activity.worker_state(run_dir)
         away, why = helper.start(*cost, cwd, lambda line: None, there_command, files=files)
         if away:
             who = machines.label(away.alias)
@@ -6063,7 +6123,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
                                       helper.failure(code))
         say(f"done-when runs here: {why}")
     ok, text = run_done_when(cmds, cwd, log_path, artifacts, limit, log, silence=silence,
-                             run_dir=run_dir, checked=checked)
+                             run_dir=run_dir, checked=checked, snapshot=snapshot)
     if there:
         text = f"{there}\n\n{text}"
         log_path.write_text(text)

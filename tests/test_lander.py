@@ -847,6 +847,134 @@ class Lander(LanderFixture, unittest.TestCase):
                 paused = menu.task_projection(state, now=200, run_dir=directory)
                 self.assertEqual((paused, paused.reason, paused.since), ((2, "waiting"), "tests suspended", None))
 
+    def published(self, directory, *children, since=None):
+        deadline = time.monotonic() + 10
+        while True:
+            reports = activity.current(directory)
+            for work in reports:
+                rows = work.identity.get("children", ())
+                if ([row[0] for row in rows] == [child.pid for child in children]
+                        and (since is None or work.identity.get("since") == [since] * len(rows))):
+                    return rows
+            self.assertLess(time.monotonic(), deadline, reports)
+            time.sleep(.01)
+
+    def test_overlapping_pieces_keep_the_age_of_their_own_work(self):
+        directory = self.member()
+        state = record.read_state(directory)
+
+        def start(at, **kw):
+            child = opened.enter_context(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
+            display.time.return_value = at
+            publish(child.pid, at, **kw)
+            return child
+
+        def finish(child, piece):
+            child.communicate()
+            publish.finished(piece)
+
+        def since(*children):
+            self.published(directory, *children)
+            return menu.task_projection(state, now=1000, run_dir=directory).since
+
+        with (ExitStack() as opened, patch.object(activity, "time") as display,
+              land.check_activity.prepare([(directory, state)]) as publish):
+            a, b = start(100), start(200)
+            rows = self.published(directory, a, b)
+            self.assertEqual([row[3] for row in rows], [100, 200])
+            finish(a, 100)
+            self.assertEqual(since(b), 100)
+            c, remote, retry = start(300), start(400, place="acme-helper"), start(500, retry=True)
+            self.published(directory, b, c, remote, retry)
+            finish(b, 200)
+            self.assertEqual(since(c, remote, retry), 100)
+            finish(c, 300)
+            self.assertEqual(since(remote, retry), 400)
+            finish(remote, 400)
+            self.assertEqual(since(retry), 500)
+            finish(retry, 500)
+            fresh = start(600)
+            self.assertEqual(since(fresh), 600)
+            fresh.communicate()    # a gap even before cleanup reports the exit
+            later = start(700)
+            self.assertEqual(since(fresh, later), 700)
+            unsplit = opened.enter_context(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
+            display.time.return_value = 800
+            publish(unsplit.pid)
+            self.assertEqual(since(unsplit), 800)
+
+    def test_a_box_hands_over_its_ready_time_before_its_scratch_disappears(self):
+        members = [self.member("first"), self.member("later", 2, more="yes")]
+        saved = [(d, record.read_state(d)) for d in members]
+        log = config.RUNS / "checker"
+        log.mkdir()
+
+        def launch(opened, piece, at):
+            out = opened.enter_context(record.scratch(log))
+            child = opened.enter_context(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
+            with box.command(["cat"], os.environ, out, cwd=self.repo):
+                display.time.return_value = at
+                publish(child.pid, piece)
+            return child, Path(out, box.PROCESSES)
+
+        def ready(report, at):
+            display.time.return_value = at
+            stamp = report.with_suffix(".ready")
+            stamp.touch()
+            os.utime(stamp, (at, at))
+            stamp.replace(report)
+
+        def starts():
+            return [task.since for task in menu.own_tasks(saved, now=500)]
+
+        def published(*children, since=None):
+            for directory in members:
+                self.published(directory, *children, since=since)
+
+        for scenario in ("overlap", "second ready first", "paused", "exited", "finished"):
+            with (self.subTest(scenario=scenario), patch.object(activity, "time") as display,
+                  land.check_activity.prepare(saved) as publish, ExitStack() as second, ExitStack() as first):
+                since = 130 if scenario == "overlap" else 240
+                expected = [since] * len(saved)
+                a, one = launch(first, "one", 100)
+                if scenario != "second ready first":
+                    ready(one, 130)
+                b, two = launch(second, "two", 200)
+                published(a, b)
+                held = patch.object(host, "frozen_cgroup", side_effect=lambda pid: pid == a.pid)
+                if scenario == "paused":
+                    second.enter_context(held)
+                if scenario in ("exited", "finished"):
+                    first.close()
+                if scenario == "finished":
+                    publish.finished("one")
+                    published(b)
+                overlap = scenario in ("overlap", "second ready first")
+                if not overlap:
+                    self.assertEqual(menu.own_tasks(saved), [(2, "waiting")] * 2)
+                ready(two, 240)
+                if overlap:
+                    if scenario == "second ready first":
+                        ready(one, 260)
+                    # Keep both running until the writer has witnessed the overlap.
+                    published(a, b, since=since)
+                    self.assertEqual(starts(), expected)
+                    second.enter_context(held)
+                self.assertEqual(starts(), expected)
+                if scenario == "finished":
+                    continue
+                first.close()
+                self.assertFalse(one.exists())
+                self.assertEqual(starts(), expected)
+                # A helper launch can update the report while the first box is being reaped.
+                remote = second.enter_context(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
+                publish(remote.pid, "remote", "acme-helper")
+                published(a, b, remote)
+                self.assertEqual(starts(), expected)
+                publish.finished("one")
+                published(b, remote)
+                self.assertEqual(starts(), expected)
+
     def test_a_silent_box_starts_for_every_member_at_the_supervisors_touch(self):
         members = [self.member("first"), self.member("later", 2, more="yes")]
         saved = [(d, record.read_state(d)) for d in members]
@@ -860,7 +988,7 @@ class Lander(LanderFixture, unittest.TestCase):
             display.time.return_value = 100
             with box.command(["true"], os.environ, out, cwd=self.repo) as (_, _, spawn):
                 with descriptors(0):
-                    publish(child.pid)
+                    publish(child.pid, "one")
                 self.assertFalse(spawn["began"]())
             self.assertIsNone(box.current_report.get())
             deadline = time.monotonic() + 10
@@ -884,6 +1012,18 @@ class Lander(LanderFixture, unittest.TestCase):
                 self.assertEqual(active, [(2, "moving")] * 2)
                 self.assertEqual([task.since for task in active], [began] * 2)
                 self.assertEqual(read.call_count, 2)
+            earlier = activity.current(members[0])
+            with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as helper:
+                publish(helper.pid, "two", "acme-helper")
+                self.published(members[0], child, helper)
+                report.write_text('{"returncode": 0, "processes": []}')
+                self.assertIsNone(child.poll())
+                # The helper started after the reader took its snapshot but before the result.
+                with patch.object(activity, "current", side_effect=[earlier, activity.current(members[0])]):
+                    self.assertEqual(menu.own_tasks(saved[:1])[0].reason, "running tests on acme-helper")
+            self.assertEqual(tasks(), [(2, "waiting")] * 2)
+            report.write_bytes(b"")
+            self.assertEqual(tasks(), [(2, "moving")] * 2)
             child.stdin.close()
             os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
             self.assertEqual(tasks(), [(2, "waiting")] * 2)
