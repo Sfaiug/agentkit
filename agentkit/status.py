@@ -431,7 +431,7 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
         if kind == "exhausted":
             if not summary:
                 reason = _provider_wait(state, providers, cfg, now) or reason
-            return "working", (reason or "exhausted") + duration
+            return "out of usage", (reason or "exhausted") + duration
         if kind == "queued":
             if state.get("slot_waiting") is not False:
                 slot = gate.slot_note(state)

@@ -4248,8 +4248,8 @@ def meter_lines(cfg, number, widths, layout, now, rows, ending):
 def run_state_word(state, now=None):
     """The listings' word for a run, read from terminal.STATE_STYLES.
 
-    Shares `task_projection` with the bar: an active worker and a run waiting out spent
-    model usage read `working`; a queued, waiting, stalled or paused run reads `waiting`
+    Shares `task_projection` with the bar: an active worker reads `working` and a run
+    waiting out spent model usage `out of usage`; a queued, stalled or paused run reads `waiting`
     (with `waiting_login` keeping its specific login sentence first); an interruption, a
     FAIL, an unscheduled error, a `blocked` and an `exhausted` run nothing resumes read
     `needs you`; a run that passed, one stopped on purpose, or a merge wait the tick no
@@ -4259,6 +4259,8 @@ def run_state_word(state, now=None):
         return staffing.waiting_word(state)
     projected = task_projection(state, now=now)
     if projected is not None:
+        if projected[1] == "spent":
+            return "out of usage"
         return "waiting" if projected[1] == "waiting" else "working"
     if transitions.needs_recovery(state) or state.get("state") in record.FAILED:
         return "needs you"

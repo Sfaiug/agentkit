@@ -335,13 +335,13 @@ class Listings(Sandbox):
         # hour, straight through the real reader: nobody needs to act on it
         sentence = staffing.waiting(state)
         self.assertTrue(sentence.startswith("waiting"), sentence)
-        # A run that resumes itself is still working on `ak run status`.
-        self.assertEqual(menu.run_state_word(state), "working")
+        # A scheduled resume keeps the task visible while its usage is spent.
+        self.assertEqual(menu.run_state_word(state), "out of usage")
         # ak run status reads the same word from the same table
         table = self.status([])
         row = next(line for line in table.splitlines()
                    if "Wait for a window" in line)
-        self.assertIn("● working", row)
+        self.assertIn("○ out of usage", row)
         self.assertNotIn(sentence, row)
         one = self.status([waiting_id])
         self.assertIn(sentence, one)
