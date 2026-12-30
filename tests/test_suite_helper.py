@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+import random
 import re
 import shlex
 import subprocess
@@ -1094,6 +1095,51 @@ class HelperMac(unittest.TestCase):
                 self.git("init", "--bare", "-q", str(mirror))
                 self.git("-C", str(mirror), "bundle", "unbundle", str(self.fake / "repo.bundle"))
                 self.assertEqual(self.git("-C", str(mirror), "show", f"{head}~2:file"), "first")
+
+    def test_an_incremental_sparse_clone_parcel_leaves_known_copied_blobs_out(self):
+        repo = ("-C", str(self.repo))
+        self.git(*repo, "config", "uploadpack.allowFilter", "true")
+        copied = random.Random(274).randbytes(64 * 1024)
+        for name, data in (("lib/file", copied), ("new/copy", copied), ("new/copy", b"edited")):
+            (self.repo / name).parent.mkdir(exist_ok=True)
+            (self.repo / name).write_bytes(data)
+            self.git(*repo, "add", ".")
+            self.git(*repo, "commit", "-qm", name)
+        base = self.git(*repo, "rev-parse", "HEAD~2")
+        head = self.git(*repo, "rev-parse", "HEAD")
+        known_blob = self.git(*repo, "rev-parse", f"{base}:lib/file")
+        for use_sparse in ("false", "true"):
+            with self.subTest(use_sparse=use_sparse):
+                clone = self.fake / f"sparse-{use_sparse}"
+                mirror = self.fake / f"mirror-{use_sparse}"
+                trace = self.fake / f"sparse-{use_sparse}.json"
+                self.git("clone", "-q", "--sparse", "--filter=blob:none",
+                         self.repo.as_uri(), str(clone))
+                self.git("-C", str(clone), "config", "pack.useSparse", use_sparse)
+                self.git("init", "--bare", "-q", str(mirror))
+                self.git("-C", str(mirror), "fetch", "-q", self.repo.as_uri(), base)
+                parcel = io.BytesIO()
+                with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+                    helper._parcel(clone, "main", [base], {}, parcel)
+                events = map(json.loads, trace.read_text().splitlines())
+                self.assertEqual(sum(e["event"] == "child_start" and "fetch" in e["argv"]
+                                     for e in events), 1)
+                self.assertEqual(self.parcel_tips(parcel, [head, head]),
+                                 [head, "HEAD", head, "refs/remotes/origin/main"])
+                bundle = self.fake / "repo.bundle"
+                self.assertLess(bundle.stat().st_size, len(copied))
+                self.assertNotIn(
+                    known_blob,
+                    self.git("-C", str(clone), "cat-file", "--batch-all-objects",
+                             "--batch-check=%(objectname)").split())
+                self.git("-C", str(mirror), "bundle", "unbundle", str(bundle))
+                self.assertEqual(self.git("-C", str(mirror), "rev-parse", f"{head}~1:new/copy"),
+                                 known_blob)
+                self.assertEqual(
+                    subprocess.run(["git", "-C", str(mirror), "cat-file", "blob",
+                                    f"{head}~1:new/copy"], capture_output=True, check=True).stdout,
+                    copied)
+                self.assertEqual(self.git("-C", str(mirror), "show", f"{head}:new/copy"), "edited")
 
     def test_a_cold_parcel_fails_if_git_cannot_pack_its_history(self):
         repo = ("-C", str(self.repo))

@@ -319,6 +319,10 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
         git = ["git", "-c", "attr.tree="]
         checkout = [*git, "-C", str(cwd), "--no-replace-objects"]
         if partial(checkout, child):
+            if have:
+                # Sparse walks skip unchanged subtrees in `have`, fetching and packing copied blobs.
+                git.extend(["-c", "pack.useSparse=false"])
+                checkout.extend(["-c", "pack.useSparse=false"])
             subprocess.run([*checkout, "pack-objects", "--revs", "--stdout",
                             "--window=0", "--compression=0", "-q"],
                            input="\n".join([*heads, "--not", *have, ""]).encode(),
