@@ -400,7 +400,10 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             for change in ("outcome=NULL", "outcome='pass'", "decision=NULL", "decision='behind'",
                            "decision='probe'", "started_at=0", "started_at=2", "started_at=1e999",
                            "started_at='?'", "finished_at=NULL", "finished_at=2", "finished_at=5",
-                           "outcome=CAST(zeroblob(1048576) AS TEXT)"):
+                           *(f"{col}=CAST(zeroblob(1048576) AS TEXT)" for col in
+                             ("run_id", "tree_sha", "head_sha", "members", "batch_size",
+                              "decision", "started_at", "finished_at", "outcome")),
+                           "members=zeroblob(1048576)"):
                 db.execute(f"UPDATE landing_decisions SET {change} WHERE rowid=3")
                 self.assertIsNone(query(db, "main", 4), change)
                 self.assertEqual(db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), limit)
@@ -454,6 +457,32 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                     db.execute("DROP INDEX ak_landing_non_probe")
                     db.execute("CREATE INDEX ak_landing_non_probe " + bad)
                     self.assertIsNone(query(db, wide, 4), bad)
+
+    def test_unanswered_window_revalidates_index_after_external_rebuild(self):
+        query = landing_history.unanswered_window
+        path = self.root / "rebuilt.db"
+        rows = [("narrow", "unanswered", 1, 2), ("check", "pass", 2, 3),
+                ("narrow", "unanswered", 3, 4), ("check", "pass", 4, 5)]
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute(landing_history.SCHEMA)
+            writer.execute(landing_history._WINDOW_INDEX)
+            writer.executemany("INSERT INTO landing_decisions(line, decision, outcome, started_at, finished_at) "
+                               "VALUES ('main',?,?,?,?)", rows)
+            writer.commit()
+            with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as reader:
+                self.assertEqual(query(reader, "main", 5), (1, 2, 3, 4))
+                writer.execute("DROP INDEX ak_landing_non_probe")
+                writer.execute("CREATE INDEX ak_landing_non_probe ON landing_decisions(line) "
+                               "WHERE decision IS NOT 'probe' COLLATE BINARY")
+                writer.commit()
+                reader.execute("BEGIN")
+                self.assertIsNone(query(reader, "main", 5))
+                reader.rollback()
+                writer.execute("DROP INDEX ak_landing_non_probe")
+                writer.execute(landing_history._WINDOW_INDEX)
+                writer.commit()
+                reader.execute("BEGIN")
+                self.assertEqual(query(reader, "main", 5), (1, 2, 3, 4))
 
     def test_index_failure_leaves_the_unanswered_decision_committed(self):
         first = self.member("first")

@@ -63,11 +63,19 @@ CREATE TABLE IF NOT EXISTS landing_decisions (
 """
 
 
-def _index_only(db, bounds, args):
+def _index_only(db, bounds, args, *extra):
     # IF NOT EXISTS checks only the name. With the right index SQLite can return
     # rowids directly. A Column instruction means it must filter or sort rows.
-    plan = db.execute("EXPLAIN SELECT rowid " + bounds, args)
-    return not any(op[1] in ("Column", b"Column") for op in plan)
+    # Step a real query to refresh any external schema change and tag EXPLAIN by
+    # schema version so Python's statement cache cannot serve a stale plan.
+    db.execute("SELECT 1 FROM landing_decisions WHERE 0").fetchall()
+    main_v = db.execute("PRAGMA main.schema_version").fetchone()[0]
+    temp_v = db.execute("PRAGMA temp.schema_version").fetchone()[0]
+    for query, params in ((bounds, args), *extra):
+        plan = db.execute(f"EXPLAIN /*{main_v}_{temp_v}*/ SELECT rowid " + query, params)
+        if any(op[1] in ("Column", b"Column") for op in plan):
+            return False
+    return True
 
 
 def _observe(db, row, stack, now):
@@ -248,16 +256,29 @@ def _window(cursor, line, until):
     args = line, batch_replay.LIMIT
     # Check the partial predicate without line=? too: equality lets SQLite lift
     # key checks onto the bound parameter and hide an unbounded index.
-    if not (_index_only(cursor, bounds, args)
-            and _index_only(cursor, f"{source}WHERE {_NON_PROBE}", ())):
+    if not _index_only(cursor, bounds, args, (f"{source}WHERE {_NON_PROBE}", ())):
         return None
+    cols = [col[1] if type(col[1]) is str else _text(col[1], "utf-8")
+            for col in cursor.execute("PRAGMA table_info(landing_decisions)").fetchall()]
+    if any(not name or "\0" in name for name in cols):
+        return None
+    lower = {name.lower(): idx for idx, name in enumerate(cols)}
+    needed = ("decision", "started_at", "finished_at", "outcome")
+    if not {"line", *needed} <= lower.keys():
+        return None
+    last = max(lower[name] for name in needed)
+    if last > 32:
+        return None
+    # Touch preceding columns in storage order so SQLITE_LIMIT_LENGTH rejects an
+    # oversized field before SQLite walks its overflow pages to reach the clocks.
+    guard = ", ".join('"' + name.replace('"', '""') + '" IS NULL' for name in cols[:last])
+    row_sql = (f"SELECT {guard}, {_CLOCKS}, decision=? COLLATE BINARY AND outcome=? COLLATE BINARY "
+               "FROM landing_decisions WHERE rowid=?")
     expected = (("check", "pass"), ("narrow", "unanswered")) * 2
     found, before = [], until
     # Fetch only ids up front. An oversized older record must leave a newer pair intact.
     for rowid, in cursor.execute("SELECT rowid " + bounds, args).fetchall():
-        started, finished, matches = cursor.execute(
-            f"SELECT {_CLOCKS}, decision=? COLLATE BINARY AND outcome=? COLLATE BINARY "
-            "FROM landing_decisions WHERE rowid=?", (*expected[len(found)], rowid)).fetchone()
+        started, finished, matches = cursor.execute(row_sql, (*expected[len(found)], rowid)).fetchone()[-3:]
         if not record.finite_number(started) or started <= 0:
             return None
         if started > until:
