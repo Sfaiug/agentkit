@@ -1449,6 +1449,32 @@ class CheckoutRemoval(unittest.TestCase):
                     shutil.rmtree(directory, ignore_errors=True)
                     self.git(self.repo, "branch", "-D", branch, check=False)
 
+    def test_missing_checkout_keeps_its_index_while_another_head_resolves_to_its_branch(self):
+        other = self.root / "other"
+        self.git(self.repo, "worktree", "add", "--detach", str(other))
+        for mode in ("chain", "spacing", "main"):
+            with self.subTest(mode=mode):
+                directory, wt, state = self.checkout(f"fix-{mode}")
+                ref = f"refs/heads/{state['branch']}"
+                admin = self.repo / ".git/worktrees" / wt.name
+                shutil.rmtree(wt)
+                sibling = self.repo if mode == "main" else other
+                if mode == "spacing":
+                    (admin.with_name(other.name) / "HEAD").write_text(f"ref:{ref}\n")
+                else:
+                    self.git(sibling, "symbolic-ref", "refs/heads/alias", ref)
+                    self.git(sibling, "symbolic-ref", "HEAD", "refs/heads/alias")
+                self.assertEqual(self.git(sibling, "symbolic-ref", "HEAD"), ref)
+                self.assertIsNone(worktrees.stop_checkout(
+                    state, lambda _: None, run_dir=directory, missing_only=True))
+                self.assertTrue((admin / "index").is_file())
+                self.assertTrue(self._branch_exists(state["branch"]))
+                self.git(sibling, "symbolic-ref", "HEAD", "refs/heads/main")
+                self.assertTrue(worktrees.stop_checkout(
+                    state, self.fail, run_dir=directory, missing_only=True))
+                self.assertFalse(admin.exists())
+                self.assertFalse(self._branch_exists(state["branch"]))
+
     def test_detached_sibling_holding_branch_operation_blocks_missing_checkout_cleanup(self):
         for op in ("rebase", "bisect"):
             with self.subTest(op=op):
