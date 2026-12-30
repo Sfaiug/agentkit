@@ -1600,6 +1600,209 @@ class SelectionEvidence(Selection):
                 self.assertRaises(type(exc), verification_service.integrated,
                                   self.repo, base, head, "acme/main", tree, seal)
 
+    def _solo_setup(self):
+        self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n", "app.inc": "run\n",
+                      "lint.test": "scan\n", "style.test": "fmt\n", "dir/sub.test": "sub\n",
+                      "alert.t": "check\n", "whole_edit.py": "old\n"}, "solo base")
+        self.base = self.head()
+        self._commit({"app.inc": "changed\n", "whole_edit.py": "new\n"}, "solo change")
+        self.times = {"whole_edit.py": 0.2, "lint.test": 30, "style.test": 2, "limit.py": 300}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        return self.head()
+
+    def _solo_history(self, counts=(("lint.test", 4), ("style.test", 2), ("limit.py", 2))):
+        rows, idx = [], 0
+        for name, n in counts:
+            for _ in range(n):
+                rows.append((f"r{idx}", f"{name}::c{idx}", frozenset({f"f{idx}"}), 1))
+                idx += 1
+        return rows
+
+    def test_solo_matches_observes_dominant_unrelated_file_within_share_budget(self):
+        head = self._solo_setup()
+        path = self.round_dir / f"selection-{head}.json"
+        # Selected case covers part.py while its qualifying runs stay in the denominator; a run
+        # shared across two files counts once in the denominator; ignored rows add nothing.
+        self.times.update({"part.py": 10, "part.py::c0": 1, "limit.py": 299, "zero.test": 0,
+                           "inf.test": float("inf"), "case_only.test::c": 1})
+        rows = [
+            ("r0", "lint.test::a", frozenset({"a", "b"}), 1),
+            ("r0", "lint.test::b", frozenset({"a", "b"}), 1),
+            ("r1", "lint.test::a", frozenset({"b", "c"}), 1),
+            ("r2", "lint.test::a", frozenset({"c", "a"}), 1),
+            ("r3", "lint.test::a", frozenset({"d"}), 1),
+            ("r4", "style.test", frozenset({"e"}), 1),
+            ("r5", "style.test", frozenset({"f"}), 1),
+            ("r6", "part.py::c9", frozenset({"g"}), 1),
+            ("r7", "limit.py::c1", frozenset({"h"}), 1),
+            ("r7", "part.py::c2", frozenset({"h"}), 1),
+            ("bad0", "lint.test", frozenset(), 1),
+            ("bad1", "style.test", frozenset({"x"}), 2),
+            ("bad2", "style.test", frozenset({"y"}), True),
+            ("bad3", "zero.test", frozenset({"z"}), 1),
+            ("bad4", "inf.test", frozenset({"z"}), 1),
+            ("bad5", "case_only.test::c", frozenset({"z"}), 1),
+            ("bad6", "missing.test", frozenset({"z"}), 1),
+        ]
+        with (patch.object(round_tests, "_ranked", return_value=["part.py::c0", "limit.py"]),
+              patch.object(history, "round_audit", return_value=({}, rows)) as audit):
+            chosen, data = self._receipt(head)
+            self.assertEqual(audit.call_count, 1)
+        self.assertEqual(chosen, ["whole_edit.py", "part.py::c0", "limit.py"])
+        self.assertEqual(data["solo_matches"], ["lint.test"])
+        # Exact rational bound: 3 / 100 * 60 == 1.8 even where binary float is 1.7999999999999998.
+        path.unlink()
+        hundred = ([("s0", "lint.test", frozenset({"a"}), 1), ("s1", "lint.test", frozenset({"b"}), 1),
+                    ("s2", "lint.test", frozenset({"c"}), 1)]
+                   + [(f"l{i}", "limit.py", frozenset({f"p{i}"}), 1) for i in range(97)])
+        for cost, want in ((1.8, ["lint.test"]), (1.801, [])):
+            self.times["lint.test"] = cost
+            with patch.object(history, "round_audit", return_value=({}, hundred)):
+                self.assertEqual(self._receipt(head)[1].get("solo_matches", []), want)
+            path.unlink()
+        # Minimum of two runs (1 vs 0 fails; 2 vs 0 succeeds) and empty intersection required.
+        self.times["lint.test"] = 10
+        for past, want in (
+                (self._solo_history((("lint.test", 1),)), []),
+                (self._solo_history((("lint.test", 2),)), ["lint.test"]),
+                ([("r0", "lint.test", frozenset({"a", "x"}), 1),
+                  ("r1", "lint.test", frozenset({"b", "x"}), 1)], [])):
+            with patch.object(history, "round_audit", return_value=({}, past)):
+                self.assertEqual(self._receipt(head)[1].get("solo_matches", []), want)
+            path.unlink()
+
+    def test_solo_matches_enforces_checkout_protections_with_no_fallback(self):
+        head = self._solo_setup()
+        path = self.round_dir / f"selection-{head}.json"
+        rows = self._solo_history()
+
+        def observed(*, red=(), waiting_on=None, past=rows):
+            lp = self.loop(head=head)
+            lp.state["waiting_on"] = waiting_on
+            with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+                  patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+                  patch.object(history, "round_audit", return_value=({}, past)),
+                  patch.object(land, "red_tests", return_value=red)):
+                round_tests.chosen(lp)
+            data = strict_json(path)
+            path.unlink()
+            return data.get("solo_matches", [])
+
+        self.assertEqual(observed(), ["lint.test"])
+        (self.wt / "c#").mkdir()
+        (self.wt / "c#/alias.test").symlink_to("../lint.test")
+        # Red, excused, alias and malformed waiting_on never fall back to style.test.
+        for case in ("lint.test::bad", "lint.test#blk", "./lint.test", "c#/alias.test#blk",
+                     "c#/alias.test:::format"):
+            self.assertEqual(observed(red=(case,)), [], case)
+            self.assertEqual(observed(waiting_on={"fix": {"excused": [case]}}), [], case)
+        # A relative path inside a selected case suffix does not suppress another file.
+        self.times.update({"part.py::examples/../lint.test": 1, "limit.py": 299})
+        self.assertEqual(observed(), ["lint.test"])
+        del self.times["part.py::examples/../lint.test"]
+        self.times["limit.py"] = 300
+        for bad_wait in ({"fix": "bad"}, {"fix": {"excused": "lint.test"}}, {"fix": {"excused": [1]}}):
+            self.assertEqual(observed(waiting_on=bad_wait), [], bad_wait)
+        # Selected normalized or symlink alias blocks lint.test without falling back.
+        for alias in ("./lint.test::case", "c#/alias.test"):
+            self.times["limit.py"] = 299
+            self.times[alias] = 1
+            self.assertEqual(observed(), [], alias)
+            del self.times[alias]
+            self.times["limit.py"] = 300
+        # Non-whole-file leaders and changed_files failure leave the panel empty.
+        for bad in ("./lint.test", "lint.test#1", "bad name"):
+            self.times[bad] = 5
+            self.assertEqual(observed(past=self._solo_history(((bad, 4), ("style.test", 2)))), [], bad)
+            del self.times[bad]
+        with patch.object(round_tests.alike_tests, "changed_files", return_value=None):
+            self.assertEqual(observed(), [])
+        # Symlink parent directory, missing file, and deleted-then-regenerated file are blocked.
+        sub_rows = self._solo_history((("dir/sub.test", 4), ("style.test", 2)))
+        self.times["dir/sub.test"] = 5
+        self.assertEqual(observed(past=sub_rows), ["dir/sub.test"])
+        (self.wt / "dir").rename(self.wt / "real_dir")
+        (self.wt / "dir").symlink_to("real_dir")
+        self.assertEqual(observed(past=sub_rows), [])
+        (self.wt / "dir").unlink()
+        (self.wt / "real_dir").rename(self.wt / "dir")
+        (self.wt / "lint.test").unlink()
+        self.assertEqual(observed(), [])
+        self.git(self.wt, "rm", "-q", "lint.test")
+        self._commit({}, "delete lint")
+        (self.wt / "lint.test").write_text("regenerated\n")
+        self.assertEqual(observed(), [])
+        # A changed symlink whose literal Git path contains :: still blocks its target.
+        self._commit({"lint.test": "scan\n"}, "restore lint")
+        head = self.head()
+        path = self.round_dir / f"selection-{head}.json"
+        for link_name in ("compat", "suite::lint"):
+            link = self.wt / link_name
+            link.symlink_to("lint.test")
+            self._commit({}, f"link {link_name}")
+            head = self.head()
+            path = self.round_dir / f"selection-{head}.json"
+            self.assertEqual(observed(), [], link_name)
+            self.git(self.wt, "rm", "-q", link_name)
+            self._commit({}, f"drop {link_name}")
+        # Reviewed deletions or edits stay protected on repair retries even after a later restore.
+        self.times.update({"alert.t": 1, "limit.py": 299})
+        for prep, first_solo in (
+                (lambda: (self.git(self.wt, "rm", "-q", "lint.test"), self._commit({}, "rm lint")), []),
+                (lambda: self._commit({"lint.test": "edited\n"}, "edit lint"), ["style.test"])):
+            prep()
+            reviewed = self.head()
+            with patch.object(history, "round_audit", return_value=({}, rows)):
+                first = self._receipt(reviewed)[1]
+                self._commit({"lint.test": "scan\n"}, "restore")
+                retry = self._receipt(reviewed, waiting_on={"fixed": True})[1]
+            self.assertEqual(first.get("solo_matches", []), first_solo)
+            self.assertNotIn("solo_matches", retry)
+            self.assertIn({"name": "alert.t", "reason": "repair_batch_alert", "estimated_seconds": 1.0},
+                          retry["tests"])
+        with patch.object(verification_coedit, "edits", return_value=None):
+            head = self.head()
+            path = self.round_dir / f"selection-{head}.json"
+            self.assertEqual(observed(), [])
+
+    def test_solo_matches_respects_retry_and_drops_before_existing_evidence(self):
+        from agentkit import verification_selection
+
+        self._commit({"lint.test": "scan\n", "style.test": "fmt\n"}, "solo files")
+        head = self._module_review()
+        self.times.update({"lint.test": 10, "style.test": 2, "limit.py": round_tests.LONGEST - 1, "alert.t": 1})
+        rows = self._solo_history()
+        path = self.round_dir / f"selection-{head}.json"
+        with (patch.object(history, "round_audit", return_value=({}, rows)),
+              patch.object(round_tests, "_solo_matches", wraps=round_tests._solo_matches) as spy):
+            chosen, saved = self._receipt(head)
+            self.assertEqual(saved["solo_matches"], ["lint.test"])
+            self.assertEqual(saved["module_matches"], ["pane.test"])
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            self.assertEqual(spy.call_count, 1)
+            # Refreshing for a new repair alert re-runs observations and keeps solo_matches.
+            got, updated = self._receipt(head, waiting_on={"fixed": True})
+            self.assertEqual((got, updated["solo_matches"], spy.call_count), (chosen, ["lint.test"], 2))
+            self.assertEqual(updated["tests"][2]["reason"], "repair_batch_alert")
+        # Drop solo_matches before crowding out module_matches or any other existing panel.
+        without_solo = {k: v for k, v in saved.items() if k != "solo_matches"}
+        pretty_limit = len(json.dumps(without_solo, sort_keys=True).encode()) + 1
+        path.unlink()
+        with (patch.object(history, "round_audit", return_value=({}, rows)),
+              patch.object(verification_selection, "RECEIPT", pretty_limit)):
+            self.assertEqual(self._receipt(head)[1], without_solo)
+        # Non-stop failures omit solo_matches cleanly; stop signals propagate.
+        path.unlink()
+        with (patch.object(history, "round_audit", return_value=({}, rows)),
+              patch.object(round_tests, "_solo_matches", side_effect=RuntimeError)):
+            self.assertEqual(self._receipt(head)[1], without_solo)
+        path.unlink()
+        for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            with (patch.object(history, "round_audit", return_value=({}, rows)),
+                  patch.object(round_tests, "_solo_matches", side_effect=stop)):
+                self.assertRaises(type(stop), self._receipt, head)
+            self.assertFalse(path.exists())
+
     def _trial(self):
         self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n"}, "target")
         base = self.head()
