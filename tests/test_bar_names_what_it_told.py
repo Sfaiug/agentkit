@@ -3,6 +3,7 @@ what the answer key cannot see from outside.  Runs tmux itself, on a server of i
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -10,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, look, menu, orch, record, statusbar, watch
+from agentkit import config, gitcall, look, menu, orch, record, statusbar, terminal, watch
 from agentkit.guard import commands
 
 SEATS = ("acme", "beta", "gamma")
@@ -113,9 +114,9 @@ class NamesWhatItTold(Sandbox):
         told = self.told()
         with patch.object(menu, "squares", side_effect=OSError):
             self.assertFalse(statusbar.told_tasks(told, []))
-        with patch.object(menu, "squares", side_effect=record.StopRequested), \
-                self.assertRaises(record.StopRequested):
-            statusbar.told_tasks(told, [])
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with patch.object(menu, "squares", side_effect=stop), self.assertRaises(stop):
+                statusbar.told_tasks(told, [])
 
     def test_each_seat_advances_the_stamp_even_in_one_clock_tick(self):
         stamp = self.marker.stat().st_mtime_ns
@@ -220,6 +221,154 @@ class NamesWhatItTold(Sandbox):
         watch.seat_write("beta", word="idle", reason="", word_since=None)
         self.look()
         self.assertEqual(self.option("acme", statusbar.NEED), "")
+
+    def test_hidden_sentence_identifies_each_write_and_precedes_task_text(self):
+        def parse(raw):
+            match = re.fullmatch(r"\+([0-9a-f]{16}):(\d+):(.*)", raw, re.DOTALL)
+            return (match[1], match[3]) if match and int(match[2]) == len(match[3]) else None
+
+        def draw(answer, tasks):
+            with patch.object(menu, "own_tasks", return_value=tasks):
+                statusbar.redress({"name": "acme"}, answer, mine=[])
+
+        self.assertNotIn(statusbar.SENTENCE, "".join(statusbar.FORMATS) + statusbar._left()
+                         + statusbar.bindings())
+        answer = {"word": "needs you", "reason": "Choose: a fix #42;"}
+        escaped = orch.tmux_text(answer["reason"])
+        self.calls.clear()
+        draw(answer, [])
+        first = self.option("acme", statusbar.SENTENCE)
+        self.assertEqual(parse(first)[1], escaped)
+        for cut in range(len(first)):
+            self.assertIsNone(parse(first[:cut]))
+        order = [cmd[3] for args in self.calls for cmd in commands(args)
+                 if cmd[:3] == ["set-option", "-t", "=acme:"]]
+        self.assertEqual((order[0], order[-1]), (statusbar.TOLD, statusbar.TOLD))
+        self.assertLess(order.index(statusbar.SENTENCE), min(order.index(k) for k in statusbar.WHYS))
+
+        self.calls.clear()
+        draw(answer, [])
+        self.assertEqual(self.written(), set())
+        self.assertEqual(self.option("acme", statusbar.SENTENCE), first)
+
+        task = menu.Task(2, "moving", "fix-api", "checking health", 9950, 10000)
+        self.refused = ("=acme:", statusbar.KEY)
+        draw(answer, [task])
+        partial = self.option("acme", statusbar.SENTENCE)
+        self.assertEqual(self.told(), "")
+        self.assertNotEqual(partial, first)
+        self.assertEqual(parse(partial)[1], escaped)
+        self.assertIn("checking health", self.option("acme", statusbar.DETAILS[0]))
+
+        draw(answer, [])
+        again = self.option("acme", statusbar.SENTENCE)
+        self.assertEqual(self.told(), "")
+        self.assertNotEqual(again, partial)
+        self.assertEqual(parse(again)[1], escaped)
+
+        self.refused = ("=acme:", statusbar.TOPS[1])
+        draw({"word": "needs you", "reason": "Other"}, [task])
+        self.assertEqual(self.told(), "")
+        self.assertEqual(self.option("acme", statusbar.SENTENCE), again)
+        self.assertNotIn("checking health", self.option("acme", statusbar.DETAILS[0]))
+
+        self.refused = None
+        draw(answer, [])
+        self.assertTrue(statusbar.told_tasks(self.told(), []))
+        done = self.option("acme", statusbar.SENTENCE)
+        self.assertNotIn(done, {first, partial, again})
+        self.assertEqual(parse(done)[1], escaped)
+
+        # Empty sentences, including a hidden question, still get a fresh write id.
+        draw({"word": "needs you", "question": "Pick?", "reason": "Pick?"}, [])
+        hidden = self.option("acme", statusbar.SENTENCE)
+        self.assertEqual(parse(hidden)[1], "")
+        self.assertEqual(self.option("acme", statusbar.WHY), "")
+        draw({"word": "needs you", "question": "Pick?", "reason": "Pick?"}, [task])
+        hidden_with_task = self.option("acme", statusbar.SENTENCE)
+        self.assertEqual(parse(hidden_with_task)[1], "")
+        self.assertNotEqual(hidden_with_task, hidden)
+        draw({"word": "needs you", "question": "Pick?", "reason": "Pick?", "in_turn": True}, [])
+        self.assertEqual(parse(self.option("acme", statusbar.SENTENCE))[1], "Pick?")
+
+        statusbar.dress("acme")
+        self.assertEqual(self.option("acme", statusbar.SENTENCE), "")
+
+    def test_shared_whys_and_seat_digest_match_a_task_only_refresh(self):
+        answer = {"word": "needs you", "reason": "Choose a fix #42"}
+        with patch.object(menu, "own_tasks", return_value=[]):
+            statusbar.redress({"name": "acme"}, answer, mine=[])
+        seat_digest = self.told().split(".", 1)[0]
+        sentence = self.option("acme", statusbar.SENTENCE)
+        _, size, saved = sentence.split(":", 2)
+        self.assertEqual(int(size), len(saved))
+
+        fresh = [menu.Task(2, "moving", "fix-api", "checking health", 50, 130), (1, "waiting")]
+        versions, drawn, _ = statusbar._whys({"tasks": fresh}, saved)
+        rendered = {key: statusbar._indent(version) for key, version in zip(statusbar.WHYS, versions)}
+        refreshed = statusbar._with_tasks(seat_digest, drawn)
+        self.assertTrue(statusbar.told_tasks(refreshed, fresh))
+        self.assertFalse(statusbar.told_tasks(refreshed, []))
+
+        with patch.object(menu, "own_tasks", return_value=fresh):
+            statusbar.redress({"name": "beta"}, answer, mine=[])
+        exact = lambda name, key: self.tmux(
+            "display-message", "-p", "-t", f"={name}:", f"|#{{{key}}}|")[1][1:-1]
+        self.assertEqual(rendered, {key: exact("beta", key) for key in statusbar.WHYS})
+
+        for key, value in (*rendered.items(), (statusbar.TOLD, refreshed)):
+            self.assertEqual(self.tmux("set-option", "-t", "=acme:", key, value)[0], 0)
+        self.calls.clear()
+        with patch.object(menu, "own_tasks", return_value=fresh):
+            statusbar.redress({"name": "acme"}, answer, mine=[])
+        self.assertEqual(self.written(), set())
+        self.assertEqual(self.option("acme", statusbar.SENTENCE), sentence)
+
+        with patch.object(menu, "own_tasks", return_value=fresh):
+            statusbar.redress({"name": "acme"}, {"word": "needs you", "reason": "Other"}, mine=[])
+        self.assertEqual(self.written(), {"=acme:"})
+        self.assertNotEqual(self.option("acme", statusbar.SENTENCE), sentence)
+
+    def test_a_transient_theme_read_error_leaves_no_stale_compact_square_colours(self):
+        terminal._keep(terminal.WHITE, "ffffff")
+        tasks = [menu.Task(0, "moving", "fix-api", "building"),
+                 *(menu.Task(0, "waiting", f"fix-{i}", "waiting for a slot") for i in range(6))]
+        kept = str(config.STATE / terminal.KEPT)
+        real_stat = os.stat
+
+        def draw():
+            with patch.object(menu, "own_tasks", return_value=tasks):
+                statusbar.redress({"name": "acme"}, {"word": "idle"}, mine=[])
+
+        hits = []
+        with patch("os.stat", side_effect=lambda p, *a, **kw: (
+                hits.append(p) if p == kept else None, real_stat(p, *a, **kw))[1]):
+            draw()
+        total = len(hits)
+        self.assertGreater(total, 0)
+
+        for miss in range(1, total + 1):
+            statusbar.dress("acme")
+            seen = 0
+
+            def failing(path, *args, **kw):
+                nonlocal seen
+                if path == kept:
+                    seen += 1
+                    if seen == miss:
+                        raise OSError("temporary read error")
+                return real_stat(path, *args, **kw)
+
+            with patch("os.stat", failing):
+                draw()
+            draw()
+            for width, most in ((40, 6), (30, 1)):
+                left = (self.option("acme", statusbar.LEFT)
+                        .replace("#{client_width}", str(width))
+                        .replace(statusbar._TELLS, "#{==:a,a}"))
+                rc, actual = self.tmux("display-message", "-p", "-t", "=acme:", left)
+                self.assertEqual(rc, 0)
+                self.assertEqual(actual, menu.squares(tasks, tmux=True, most=most), (miss, width))
 
 
 if __name__ == "__main__":

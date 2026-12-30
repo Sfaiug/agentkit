@@ -68,7 +68,7 @@ ASKING = "ak-stop"      # the key table of a client whose `stop` asks
 HIT = "@ak_hit"   # the session id who needs you leads to while the pointer is on it, or nothing
 TOLD, TOLD_END = "@ak_told", "@ak_told_end"   # a digest of its own options, of its right end
 _TELLS = "#{>=:#{version},3.4}"     # a tmux that tells which word of the bar a click is on
-_MENU, *_LONGER = map(str, seat_options.runs())
+_MENU, *_LONGER = seat_options.runs()
 # An older tmux would cut the key from the left, making `Ctrl-b m` read as just `m`.
 _KEY_CELLS = terminal.cells(HINT) + 1     # the blank at the edge
 _KEY_FITS = "#{e|<=:" + str(_KEY_CELLS) + ",#{client_width}}"
@@ -90,6 +90,7 @@ DETAILS = ("@ak_why_all", "@ak_why_two", "@ak_why_one", "@ak_why_short_wait", "@
 # Keep the names an older session already has when the new layout arrives before its text.
 COMPACT = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
 WHYS = (*DETAILS, *COMPACT)
+SENTENCE = "@ak_sentence"   # +write_id:length:text identifies a write and rejects truncation
 
 
 def _cut(option, room, prefix="0", otherwise=""):
@@ -188,13 +189,13 @@ def _left():
     client, a phone's included: the most squares that fit, then the reason -- whole where it fits,
     else cut where the three cells after the squares and one of its own fit, so its `…` never
     reads as a cut square, else not drawn; the fewest squares cut where not even they fit."""
-    key = "#{?" + _KEY_FITS + "," + str(_KEY_CELLS + 1) + "," + _MENU + "}"
-
-    def beside(buttons):
-        return "#{e|-:#{client_width},#{?" + _TELLS + "," + buttons + "," + key + "}}"
+    def beside(buttons, cut=0):
+        # Count the ellipsis here, saving another subtraction at each width in the tmux message.
+        key = "#{?" + _KEY_FITS + "," + str(_KEY_CELLS + 1 + cut) + "," + str(_MENU + cut) + "}"
+        return "#{e|-:#{client_width},#{?" + _TELLS + "," + str(buttons + cut) + "," + key + "}}"
 
     room = beside(_MENU)
-    short = "#{e|-:" + room + ",1}"     # a cut's, its `…` after it
+    short = beside(_MENU, cut=1)
 
     def whole(option, otherwise, space=room):
         return "#{?#{e|<=:#{w:" + option + "}," + space + "},#{" + option + "}," + otherwise + "}"
@@ -215,11 +216,11 @@ def _line_two():
     """The left part, then the longest run of whole buttons that fits beside it; on a client its
     `stop` asks, the question (`_question`)."""
     left = "#{e|-:#{client_width},#{w;E:" + LEFT + "}}"
-    cells = _MENU
-    for run in _LONGER:
+    cells = str(_MENU)
+    for run in map(str, _LONGER):
         cells = "#{?#{e|<=:" + run + "," + left + "}," + run + "," + cells + "}"
     buttons = ("#{?client_utf8,#{" + OPTIONS + "},#{" + seat_options.ARROWS + ":" + OPTIONS + "}}")
-    key = "#{?" + _KEY_FITS + ",#{" + KEY + "},#{=-" + _MENU + ":" + KEY + "}}"
+    key = "#{?" + _KEY_FITS + ",#{" + KEY + "},#{=-" + str(_MENU) + ":" + KEY + "}}"
     asked = "#{&&:#{==:#{client_key_table}," + ASKING + "},#{" + ASKS[0] + "}}"
     return ("#{?" + asked + "," + _question() + ",#[align=left]#{E:" + LEFT + "}#[align=right]"
             "#{?" + _TELLS + ",#{=-" + cells + ":" + buttons + "}," + key + "}}")
@@ -263,6 +264,10 @@ def chip(word, room=WORD):
     return f"#[fg=#{ink},bg=#{rgb}{bold}] {orch.tmux_text(said)} #[default]" + " " * (room - len(said))
 
 
+def _indent(why):
+    return f"  {why}" if why else ""
+
+
 def lines(name, word=None, last="", why="", room=WORD):
     """(line one, line two, its key, the window title): the seat's bar, as tmux text.
 
@@ -276,7 +281,7 @@ def lines(name, word=None, last="", why="", room=WORD):
         top += f"   {last}"
     title = f"{name} · {word}" if word else name
     # tmux reads a title as a time too, unlike the bar's options: its `%` doubles as well
-    return (top, f"  {why}" if why else "", _hint(HINT), orch.tmux_text(title).replace("%", "%%"))
+    return (top, _indent(why), _hint(HINT), orch.tmux_text(title).replace("%", "%%"))
 
 
 def asks(name, progress):
@@ -323,16 +328,17 @@ def _details(tasks):
 
 def _task_text(tasks):
     from . import menu
-    return menu.squares(tasks, tmux=True), list(_details(tasks))
+    with look.one_look():
+        return menu.squares(tasks, tmux=True), list(_details(tasks))
 
 
 def whys(info):
     return _whys(info)[0]
 
 
-def _whys(info):
-    """Line two, one version for each of `WHYS`, and the task text they share for `TOLD`.
-    Each as tmux text: every task's squares
+def _whys(info, reason=""):
+    """Line two, one version for each of `WHYS`, the task text they share for `TOLD`,
+    and the escaped seat sentence.  Each as tmux text: every task's squares
     (`menu.squares`) -- then, where it needs you, the reason no chat shows, or what an idle seat
     has yet to be told, alone where no task is in flight -- with task explanations after that,
     then without them, then those squares alone; the last two again with the squares
@@ -341,15 +347,17 @@ def _whys(info):
     is not repeated when it is the agent's last message or its card is up (owner, 23 Oct 2026:
     "if we dont need it, lets remove it"); once a turn runs past it (`in_turn`), the bar says it."""
     from . import menu
-    reason, tasks = "", info.get("tasks") or []
-    drawn = _task_text(tasks)
-    if (info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn"))
-            or info.get("word") == "idle" and info.get("sentence")):
-        reason = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
+    tasks = info.get("tasks") or []
+    # Read the kept theme once across every width so compact squares always match `drawn`.
+    with look.one_look():
+        drawn = _task_text(tasks)
+        if (info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn"))
+                or info.get("word") == "idle" and info.get("sentence")):
+            reason = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
         if not tasks:   # no squares to keep over it: cut, never dropped, on the narrowest client
-            return [reason] * len(WHYS), drawn
-    every, details = drawn
-    few, least = (menu.squares(tasks, tmux=True, most=most) for most in (6, 1))
+            return [reason] * len(WHYS), drawn, reason
+        every, details = drawn
+        few, least = (menu.squares(tasks, tmux=True, most=most) for most in (6, 1))
     # Each choice carries its own squares: even a redraw between two set-options on a
     # long write cannot put an old explanation beside new squares.
     compact = [version for squares in (every, few, least)
@@ -365,7 +373,7 @@ def _whys(info):
     shortest = sorted(order, key=lambda i: terminal.cells(details[i][1]))
     choices = (order, sorted(priority[:2]), priority[:1], waits_first(shortest)[:1], shortest[:1])
     versions = ["   ".join([compact[0], *(details[i][1] for i in pick)]) for pick in choices]
-    return versions + compact, drawn
+    return versions + compact, drawn, reason
 
 
 def sessions():
@@ -484,7 +492,7 @@ def told_tasks(told, tasks=(), *, drawn=None):
         return False
     try:
         return told == _with_tasks(match[1], _task_text(tasks) if drawn is None else drawn)
-    except record.StopRequested:
+    except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:  # noqa: BLE001 - a task we cannot draw proves nothing
         return False
@@ -530,11 +538,16 @@ def _own(own, listed, task_text):
             continue
         previous = told.get(target, "")
         options = [option for option in own if option[0] == target]
-        digest = _digest(options)
+        # A task refresh can keep the seat digest. SENTENCE and the drawn tasks determine WHYS.
+        digest = _digest([opt for opt in options if task_text is None or opt[1] not in WHYS])
         if task_text is not None:
             if previous.startswith(digest + ".") and told_tasks(previous, drawn=task_text):
                 continue
+            # Identify this write before any task text changes, even if TOLD never lands.
+            write = os.urandom(8).hex()
             digest = _with_tasks(digest, task_text)
+            options = [(t, key, f"+{write}:{len(value)}:{value}" if key == SENTENCE else value)
+                       for t, key, value in options]
         elif previous == digest:
             continue
         lists.append(((), [(target, TOLD, ""), *options, (target, TOLD, digest)]))
@@ -628,8 +641,8 @@ def redress(session, answer, records=None, mine=None):
                 "in_turn": answer.get("in_turn") or answer.get("aside"),
                 "tasks": (menu.seat_tasks(name, records) if mine is None
                           else menu.own_tasks(mine))}
-        versions, drawn = _whys(info)
-        _write(name, word, lasts, versions, progress=progress, task_text=drawn)
+        versions, drawn, reason = _whys(info)
+        _write(name, word, lasts, versions, progress=progress, task_text=drawn, reason=reason)
     except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:  # noqa: BLE001 - dressing a bar never breaks the draw or the tick beneath it
@@ -652,7 +665,8 @@ def _options(name, word):
     return OPTIONS, seat_options.on_bar({**config.marks(name), "word": word})
 
 
-def _write(name, word=None, lasts=None, versions=(), every=False, progress=(0, 0), task_text=None):
+def _write(name, word=None, lasts=None, versions=(), every=False, progress=(0, 0), task_text=None,
+           reason=""):
     """Set the bar on that seat's own session, never the server's or another seat's: a seat
     whose session is gone is not written (`_tell`), and one gone mid-draw fails its `set-option`
     quietly.  `={name}:` is that session alone: tmux reads a plain name as the start of any
@@ -666,14 +680,13 @@ def _write(name, word=None, lasts=None, versions=(), every=False, progress=(0, 0
     tops = [lines(name, word, last)[0] for last in lasts]
     cut = lines(name, word, lasts[-1], room=0)[0]
     _, _, key, title = lines(name, word, lasts[0])
-    whys_drawn = [lines(name, word, "", version)[1] for version in versions]
     # With line one's right end, in one call, where a call per option made a seat's start wait
     # seconds on a busy host.  The title last, so whoever sees it has the whole bar to read.
     # Each value whole: a name may end in the `;` tmux would take for the end of its command
     # (`orch.tmux_set`).
     _tell(None if every else name,
           [(f"={name}:", option, value)
-           for option, value in (*layout(), *zip(TOPS, tops), (CUT, cut), *zip(WHYS, whys_drawn),
-                                 (KEY, key), _options(name, word),
+           for option, value in (*layout(), *zip(TOPS, tops), (CUT, cut), (SENTENCE, reason),
+                                 *zip(WHYS, map(_indent, versions)), (KEY, key), _options(name, word),
                                  *zip(ASKS, asks(name, progress)), ("set-titles-string", title))],
           task_text=task_text)
