@@ -997,7 +997,7 @@ def old_run_tree(state, left):
     return None
 
 
-def drop_tree(state, tree, report, keep_branch=None, with_run=False):
+def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=None):
     """`drop_checkout` for gc: True when gone, None when cleanup may have replaced it.
 
     What a removal it was allowed to make could not take is `left_behind`'s to judge, and
@@ -1012,7 +1012,8 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False):
                and (tree.parent == config.WORK and with_run if state.get("scratch")
                     else worktrees.checkout_removable(state)))
     try:
-        if worktrees.drop_checkout(state, report, keep_branch=keep_branch, with_run=with_run) is None:
+        if worktrees.drop_checkout(state, report, keep_branch=keep_branch, with_run=with_run,
+                                   run_dir=run_dir) is None:
             return None
     except OSError:
         if not allowed or (left_behind(tree, report) and str(tree) not in leftovers()):
@@ -1602,7 +1603,7 @@ def gc(report, automatic=False):
                                 continue
                             if item["kind"] == "unmerged-worktree":
                                 state = retention.read_json(directory / "run.json") or {}
-                                done = drop_tree(state, path, report)
+                                done = drop_tree(state, path, report, run_dir=directory)
                                 if done and not retention.present(path):
                                     remote_branch_state = state
                             elif rechecked.get("empty"):
@@ -1693,7 +1694,8 @@ def gc(report, automatic=False):
                                 if not scope:
                                     continue
                                 if scope == "missing":
-                                    if worktrees.stop_checkout(state, report, missing_only=True) is None:
+                                    if worktrees.stop_checkout(
+                                            state, report, run_dir=directory, missing_only=True) is None:
                                         continue
                                 elif scope == "whole":
                                     # The record naming this checkout and branch is going.
@@ -1704,7 +1706,7 @@ def gc(report, automatic=False):
                                         worktrees.drop_local_branch(state.get("repo"), state.get("branch"),
                                                                     report)
                                     elif drop_tree(state, tree, report, keep_branch=False,
-                                                   with_run=True) is None:
+                                                   with_run=True, run_dir=directory) is None:
                                         continue
                                     if remote_tree is not None and not retention.present(remote_tree):
                                         remote_branch_state = state
@@ -1765,7 +1767,7 @@ def gc(report, automatic=False):
                                 continue
                             else:
                                 had_tree = retention.present(path)
-                                done = drop_tree(state, path, report)
+                                done = drop_tree(state, path, report, run_dir=directory)
                                 if done and had_tree and not retention.present(path):
                                     remote_branch_state = state
                     if done:
@@ -1908,7 +1910,7 @@ def sweep(report):
                 try:
                     if item["kind"] == "merged-worktree":
                         if worktrees.stop_checkout(
-                                ready, report,
+                                ready, report, run_dir=item["run"],
                                 only_if=lambda _cur, own: _sweep_ready(
                                     item, path, own_locks=own, allow_missing=True) is not None) is None:
                             continue

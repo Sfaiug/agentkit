@@ -1,6 +1,6 @@
 """A project's cleanup may leave a different checkout at the path being removed."""
 
-from contextlib import ExitStack, nullcontext, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 import io
 from itertools import count
 import json
@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -770,6 +771,225 @@ class CleanupExclusive(unittest.TestCase):
                     self.assertTrue(worktrees.drop_checkout(state, told.append))
                 self.assertFalse(wt.exists())
                 self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
+
+    def test_omitted_run_id_still_runs_cleanup_and_checks_locked_receipt(self):
+        for how in ("release", "settle", "stop"):
+            for resumed in (False, True):
+                with self.subTest(how=how, resumed=resumed):
+                    name = f"20261219-0900-no-id-{how}-{int(resumed)}"
+                    wt = config.WT / name if resumed else self.root / f"wt-{name}"
+                    run_dir = config.RUNS / name
+                    branch = f"ak/{name}"
+                    self.git("worktree", "add", "-q", str(wt), "-b", branch)
+                    run_dir.mkdir()
+                    state = {k: v for k, v in self.state.items() if k != "run_id"}
+                    state.update(worktree=str(wt), branch=branch, launched_session="acme")
+                    if how == "stop":
+                        state.update(state="running", merged=False, finished_at=None)
+                    receipt = run_dir / "run.json"
+                    receipt.write_text(json.dumps(state))
+                    marker = self.root / f"releases-{name}"
+                    next_state = self.root / f"resumed-{name}.json"
+                    next_state.write_text(json.dumps({**state, "state": "queued", "pid": None,
+                                                      "finished_at": None, "slot_waiting": True}))
+                    during = f'echo done >> "{marker}"\n'
+                    if resumed:
+                        during += f'cp "{next_state}" "{receipt}"\n'
+                    (self.root / "during").write_text(during)
+                    with (patch.object(worktrees.worker, "kill_marked"),
+                          patch.object(browser, "close_owned"),
+                          patch.object(stop, "stop_owned_runs"),
+                          patch.object(stop, "_stop_processes"),
+                          patch.object(handback, "redress_seat"),
+                          patch.object(handback, "record_result"),
+                          patch.object(stop.transitions, "history_finish")):
+                        if how == "release":
+                            stop.release_session("acme")
+                        elif how == "settle":
+                            worktrees.settle_run(state, run_dir, self.told.append)
+                        else:
+                            stop.end(run_dir, keep=False, why="stopped")
+                    self.assertEqual(marker.read_text().splitlines(), ["done"])
+                    self.assertEqual(wt.exists(), resumed)
+                    self.assertEqual(bool(self.git("branch", "--list", branch)), resumed)
+
+    def test_stale_removal_refuses_before_claiming_cleanup_when_successor_replaced_receipt(self):
+        for how in ("release", "settle", "stop"):
+            with self.subTest(how=how):
+                name = f"20261219-0900-stale-{how}"
+                wt, run_dir = config.WT / name, config.RUNS / name
+                branch = f"ak/{name}"
+                self.git("worktree", "add", "-q", str(wt), "-b", branch)
+                run_dir.mkdir()
+                state = {k: v for k, v in self.state.items() if k != "run_id"}
+                state.update(worktree=str(wt), branch=branch, launched_session="acme")
+                if how == "release":
+                    state.update(state="fail", verdict="FAIL", merged=False)
+                elif how == "stop":
+                    state.update(state="running", merged=False, finished_at=None)
+                (run_dir / "run.json").write_text(json.dumps(state))
+                lease = self.root / f"lease-{name}"
+                (self.root / "during").write_text(f'rm -f "{lease}"\n')
+
+                def replace_then(fn):
+                    def wrapped(old, *args, **kw):
+                        with record.recovery_lock(run_dir):
+                            (run_dir / "run.json").write_text(json.dumps({
+                                **old, "run_id": name, "state": "running", "finished_at": None,
+                                **record.process_owner(os.getppid())}))
+                            lease.touch()
+                        return fn(old, *args, **kw)
+                    return wrapped
+
+                with (patch.object(worktrees, "drop_checkout", replace_then(worktrees.drop_checkout)),
+                      patch.object(worktrees, "stop_checkout",
+                                   replace_then(worktrees.stop_checkout) if how == "stop"
+                                   else worktrees.stop_checkout),
+                      patch.object(worktrees.worker, "kill_marked"),
+                      patch.object(browser, "close_owned"),
+                      patch.object(stop, "stop_owned_runs"),
+                      patch.object(stop, "_stop_processes"),
+                      patch.object(handback, "redress_seat"),
+                      patch.object(handback, "record_result"),
+                      patch.object(stop.transitions, "history_finish")):
+                    if how == "release":
+                        stop.release_session("acme")
+                    elif how == "settle":
+                        worktrees.settle_run(state, run_dir, self.told.append)
+                    else:
+                        stop.end(run_dir, keep=False, why="stopped")
+                self.assertEqual(record.read_state(run_dir)["state"], "running")
+                self.assertTrue(wt.exists())
+                self.assertTrue(self.git("branch", "--list", branch))
+                self.assertFalse((run_dir / "cleanup.log").exists())
+                self.assertTrue(lease.exists())
+
+    def test_unestablished_ownership_refuses_while_abort_path_drops_unrecorded(self):
+        wt = self.root / "unowned"
+        branch = "ak/unowned"
+        self.git("worktree", "add", "-q", str(wt), "-b", branch)
+        (self.root / "during").write_text(f'echo done >> "{self.root / "unowned-cleaned"}"\n')
+        for state in (
+                {"repo": str(self.repo), "worktree": str(wt), "branch": branch,
+                 "state": "pass", "merged": True, "pid": 2147483647},
+                {"run_id": "missing-run", "repo": str(self.repo), "worktree": str(wt),
+                 "branch": branch, "state": "pass", "merged": True, "pid": 2147483647}):
+            for keep in (False, True):
+                with self.subTest(run_id=state.get("run_id"), keep=keep):
+                    told = []
+                    self.assertIsNone(worktrees.stop_checkout(state, told.append, keep_branch=keep))
+                    self.assertTrue(wt.exists())
+                    self.assertTrue(self.git("branch", "--list", branch))
+                    self.assertFalse((self.root / "unowned-cleaned").exists())
+        # The abort path drops a genuinely unrecorded checkout even if its run directory
+        # already holds a stopped receipt that never recorded the paths.
+        abort_wt, abort_run = config.WT / "aborted-launch", config.RUNS / "aborted-launch"
+        abort_branch = "ak/aborted-launch"
+        self.git("worktree", "add", "-q", str(abort_wt), "-b", abort_branch)
+        abort_run.mkdir()
+        (abort_run / "run.json").write_text(json.dumps({"run_id": "aborted-launch", "state": "stopped"}))
+        worktrees.drop_unrecorded_checkout(self.repo, abort_wt, abort_branch, self.told.append)
+        self.assertFalse(abort_wt.exists())
+        self.assertEqual(self.git("branch", "--list", abort_branch), "")
+        self.assertFalse((abort_run / "cleanup.log").exists())
+        self.assertFalse((self.root / "unowned-cleaned").exists())
+
+    def test_expired_interrupted_run_with_slot_waiting_still_collects(self):
+        then = time.time() - 35 * 86400
+        self.write(state="queued", merged=False, finished_at=None, resume_from="fail",
+                   slot_waiting=True, queued_at=then - 1800,
+                   deaths=[{"at": at, "pid": pid, "resumed_at": at}
+                           for at, pid in ((then - 1500, 99999997), (then - 800, 99999998))])
+        with (patch.object(time, "time", return_value=then),
+              patch.object(watch, "_run_working", return_value=False),
+              patch.object(handback, "memory_cap_reason", return_value=None),
+              patch.object(handback, "notify_recovery"),
+              patch.object(watch, "launch_resume")):
+            watch.resume_dead_loops(now=then)
+        cur = record.read_state(self.run_dir)
+        self.assertEqual((cur["state"], cur.get("slot_waiting")), ("interrupted", True))
+        (self.root / "during").write_text('touch "$HOME/released"\n')
+        with patch.object(worktrees.worker, "kill_marked"):
+            gc.gc(self.told.append)
+        self.assertFalse(self.wt.exists())
+        self.assertFalse(self.run_dir.exists())
+        self.assertEqual(self.branch(), "")
+        self.assertTrue((self.root / "released").exists())
+
+    def test_checkout_replaced_while_waiting_for_recovery_lock_skips_cleanup(self):
+        (self.root / "during").write_text('rm "$HOME/$(cat lease-id)"\n')
+        (self.wt / "lease-id").write_text("original")
+        (self.root / "original").touch()
+        moved, lock = self.root / "moved", record.recovery_lock
+
+        @contextmanager
+        def move_before_lock(directory, **kw):
+            if directory == self.run_dir and not moved.exists():
+                self.git("worktree", "move", self.wt, moved)
+                self.git("worktree", "add", "-q", "-b", "ak/other", self.wt)
+                (self.wt / "lease-id").write_text("replacement")
+                (self.root / "replacement").touch()
+            with lock(directory, **kw) as held:
+                yield held
+
+        with (patch.object(record, "recovery_lock", move_before_lock),
+              patch.object(worktrees.worker, "kill_marked"),
+              patch.object(browser, "close_owned")):
+            worktrees.settle_run(self.state, self.run_dir, self.told.append)
+        self.assertTrue((self.root / "original").exists())
+        self.assertTrue((self.root / "replacement").exists())
+        self.assertTrue(self.wt.exists())
+        self.assertFalse((self.run_dir / "cleanup.log").exists())
+
+    def test_unreadable_receipt_on_save_failure_refuses_cleanly(self):
+        self.state.update(state="stopped", merged=False)
+        self.state.pop("run_id")
+        self.write()
+        (self.wt / "draft").write_text("unsaved")
+        (Path(self.git("rev-parse", "--absolute-git-dir", at=self.wt)) / "index.lock").touch()
+        read, reads = record._state, []
+
+        def transient(path):
+            if path == self.run_dir / "run.json":
+                reads.append(path)
+                if len(reads) == 2:
+                    raise OSError(5, "Input/output error")
+            return read(path)
+
+        with (patch.object(record, "_state", transient),
+              worktrees.removal_pass() as refused,
+              patch.object(worktrees.worker, "kill_marked")):
+            result = worktrees.drop_checkout(
+                self.state, self.told.append, keep_branch=True, run_dir=self.run_dir)
+            self.assertIsNone(result)
+            self.assertIn(self.wt, refused)
+            self.assertIn(self.run_dir, refused)
+        self.assertEqual((self.wt / "draft").read_text(), "unsaved")
+
+    def test_fresh_cleanup_does_not_rescan_marked_processes_after_verification(self):
+        for deferred in (False, True):
+            with self.subTest(deferred=deferred):
+                name = f"20261219-0900-no-rescan-{int(deferred)}"
+                wt, run_dir = config.WT / name, config.RUNS / name
+                branch = f"ak/{name}"
+                self.git("worktree", "add", "-q", str(wt), "-b", branch)
+                run_dir.mkdir()
+                state = {**self.state, "run_id": name, "worktree": str(wt), "branch": branch}
+                (run_dir / "run.json").write_text(json.dumps(state))
+                (self.root / "during").write_text("echo released\n")
+                under_lock = []
+
+                def scan(_mark, **kw):
+                    if "exact" in kw and str(run_dir) in record.held_locks():
+                        under_lock.append(True)
+                    return []
+
+                with (patch.object(worktrees.worker, "marked_pids", scan),
+                      patch.object(browser, "close_owned")):
+                    with record.recovery_lock(run_dir) if deferred else nullcontext():
+                        worktrees.settle_run(state, run_dir, self.told.append)
+                self.assertEqual(under_lock, [])
+                self.assertFalse(wt.exists())
 
 
 if __name__ == "__main__":
