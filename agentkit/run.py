@@ -91,30 +91,7 @@ def _pr_git(repo=None):
 
 
 def _apply_pr_env(project):
-    # Either half of a pair may come from the caller. Always start from the original
-    # indices: after closing a gap, VALUE_0 might have belonged to KEY_1.
-    env = _RUN_CONTEXT.pr_git | project
-    # Leave invalid counts for Git to diagnose.
-    match = re.fullmatch(r"\s*\+?0*([0-9]{1,10})", env.get("GIT_CONFIG_COUNT", ""), re.ASCII)
-    if match and (count := int(match[1])) <= 2147483647:
-        _compact_git_pairs(env, count)
-    gitcall.set_git_controls(os.environ, env)
-
-
-def _compact_git_pairs(env, count):
-    # Visit the supplied entries, even for a sparse, very large count.
-    indexed = {"KEY": {}, "VALUE": {}}
-    for name in list(env):
-        if index := gitcall.GIT_INDEX.fullmatch(name):
-            value = env.pop(name)
-            if len(index[2]) <= 10 and (i := int(index[2])) < count:
-                indexed[index[1]][i] = value
-    keys, values = indexed["KEY"], indexed["VALUE"]
-    pairs = sorted(keys.keys() & values.keys())
-    env["GIT_CONFIG_COUNT"] = str(len(pairs))
-    for n, i in enumerate(pairs):
-        env[f"GIT_CONFIG_KEY_{n}"] = keys[i]
-        env[f"GIT_CONFIG_VALUE_{n}"] = values[i]
+    gitcall.apply_pr_env(os.environ, _RUN_CONTEXT.pr_git, project)
 
 
 def _pr_repo(state):
@@ -2423,7 +2400,8 @@ def _valid_resume_receipt(state, *, reporting=True):
             or ((lp := state.get("launch_pending")) is not None and lp is not False)
             or not ok(("policy", "review", "waiting_on", "review_pending", "launch_opts", "final_check"), dict)
             or not ok(("title", "ak_checkout", "worktree", "repo", "review_pr", "branch", "base", "base_sha", "target", "findings", "findings_file",
-                       "blocked", "merge_note", "interruption_reason", "error", "executor", "reviewer", "verdict", "launched_session"), str)
+                       "blocked", "merge_note", "interruption_reason", "error", "executor", "reviewer", "verdict", "launched_session",
+                       gitcall.PR_GIT_FIELD), str)
             or any((v := state.get(k)) is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)) for k in ("followups", "followup_runs", "notes", "disputes"))
             or ((p := state.get("followup_plan")) is not None and not (isinstance(p, list) and all(isinstance(e, dict) and isinstance(e.get("outcome"), str) for e in p)))
             or ((r := state.get("landing_red_patches")) is not None and not isinstance(r, list))
@@ -3830,6 +3808,9 @@ def review_pr_round(cfg, run_dir, url, opts, log):
         body, taskfile.done_when(body, run_dir / "task.md"))
     state.update(task_words=sized_words, task_points=sized_points,
                  task_checks=sized_checks)
+    if not prior.get("worktree"):
+        # Capture the checkout's caller Git controls once, before project overrides, without storing values.
+        state[gitcall.PR_GIT_FIELD] = gitcall.controls_fingerprint(_RUN_CONTEXT.pr_git)
     if is_own:
         # Kept through post failures and cleared only when this verdict is settled.
         state["own_pr_round_pending"] = rnd

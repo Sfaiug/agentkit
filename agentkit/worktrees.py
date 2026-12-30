@@ -417,8 +417,12 @@ def run_repo_cleanup(wt, run_dir, ended=lambda: None, check=None):
                 env.pop(key, None)
             env_error = None
             try:
-                env.update(run._run_repo_env(repo) if state.get("review_pr")
-                           else config.repo_env(repo))
+                caller = gitcall.match_pr_controls(state)
+                project = run._run_repo_env(repo) if state.get("review_pr") else config.repo_env(repo)
+                if caller is not None:
+                    gitcall.apply_pr_env(env, caller, project)
+                else:
+                    env.update(project)
             except config.Error as exc:
                 if isinstance(exc.__cause__, OSError):
                     raise exc.__cause__
