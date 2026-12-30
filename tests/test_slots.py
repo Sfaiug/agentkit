@@ -866,14 +866,22 @@ class Slots(unittest.TestCase):
                 self.assertRaises(record.StopRequested):
             gate.claim_slot(record.read_state(directory))
         self.assertEqual(display(), expected)
-        # An unreadable runs directory after Play before a peer restores the head falls back cleanly.
-        gate._save_queue(0, ["later"], poller="later")
-        with patch.object(gate, "slot_counts", side_effect=PermissionError("denied")):
-            self.assertEqual(gate.slot_note(record.read_state(directory)), "waiting for a slot")
+        # An ordinary confirmed poll renews the refusal without needing a head marker.
         fresh = record.read_state(directory)
         self._refused(fresh, since=9625)
+        self.assertNotIn("slot_wait_head", fresh)
         record.save_state(directory, fresh)
         self.assertEqual(display(), ("waiting for disk", f"{disk} · <1m", disk))
+        # An empty queue that dropped the paused waiter or an unreadable runs dir stays on a slot wait.
+        undated = dict(fresh)
+        for key in gate.SLOT_WAIT_CLOCK:
+            undated.pop(key, None)
+        gate._save_queue(1, [], let_in={"run_id": "later"})
+        with patch.object(config, "followed_session", side_effect=OSError):
+            self.assertEqual(gate.slot_note(undated), gate.slot_line(0))
+        gate._save_queue(0, ["later"], poller="later")
+        with patch.object(gate, "slot_counts", side_effect=PermissionError("denied")):
+            self.assertEqual(gate.slot_note(undated), "waiting for a slot")
 
     def test_returning_first_needs_its_own_saved_refusal_even_at_the_same_time(self):
         directory, state = self._put_queued("acme", 9000)
