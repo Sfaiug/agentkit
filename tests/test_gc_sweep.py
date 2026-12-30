@@ -1060,6 +1060,35 @@ class GcSweep(Sandbox):
         self.assertTrue((ancient_wt / "ours.txt").exists())
         self.assertNotIn(str(ancient_wt), out.replace(f"old-run {ancient}", ""))
 
+    def test_draft_saved_after_partial_checkout_removal_survives(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        stop = worktrees.stop_checkout
+        for collect, days in ((gc.sweep, 1), (gc.gc, 35)):
+            for error in (False, True):
+                with self.subTest(collect=collect.__name__, error=error):
+                    stamp = time.time() - days * DAY
+                    directory, wt, _ = self.receipt(f"partial-{days}-{error}", self.repo,
+                                                    started_at=stamp, finished_at=stamp)
+                    self.locked_tree(wt)
+                    messages = []
+
+                    def save(*args, **kw):
+                        result = stop(*args, **kw)
+                        self.assertIs(result, False)
+                        (wt / "draft").write_text("new")
+                        if error:
+                            raise OSError("checkout removal failed")
+                        return result
+
+                    with patch.object(worktrees, "stop_checkout", save):
+                        collect(messages.append)
+                    self.assertFalse((wt / "tracked").exists())
+                    self.assertEqual((wt / "draft").read_text(), "new")
+                    self.assertIn(str(wt), gc.leftovers())
+                    self.assertEqual(sum(m.startswith(f"gc: left {wt}:") for m in messages), 1)
+                    self.assertEqual(directory.exists(), collect is gc.sweep)
+
     def test_a_refused_removal_is_never_followed_by_one_by_hand(self):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
@@ -2789,8 +2818,10 @@ class GcSweep(Sandbox):
                                               return_value=[Path("/proc") / str(os.getpid())]))
         old = time.time() - 35 * DAY
         _, drawing_wt, drawing_branch = self.receipt("drawing", self.repo, started_at=old, finished_at=old)
-        _, partial_wt, _ = self.receipt("partial", self.other)
+        partial_wt = config.TMP / "smoke-partial"
+        self.git(self.other, "worktree", "add", "-q", str(partial_wt), "-b", "ak/partial")
         (partial_wt / "output").mkdir()
+        self.aged(partial_wt, 2 * DAY)
         partial_wt.chmod(0o555)
         self.addCleanup(lambda: partial_wt.exists() and partial_wt.chmod(0o755))
         opened = {}
@@ -2817,6 +2848,7 @@ class GcSweep(Sandbox):
             with (patch.object(gitcall, "tool_run", during_query),
                   patch.object(orch, "git_in", during_lookup)):
                 self.gc()
+            self.assertIn(partial_wt / "output" / "edit", opened)
             for path, handle in opened.items():
                 self.assertGreater(os.fstat(handle.fileno()).st_nlink, 0, path)
                 self.assertTrue(os.path.samefile(handle.name, handle.fileno()), path)
