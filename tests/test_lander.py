@@ -7,6 +7,7 @@ No model, delivery, live state or process cleanup is allowed.
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -132,14 +133,14 @@ class LanderFixture:
     def wait(self, directory):
         return record.read_state(directory)["waiting_on"]
 
-    def moving(self, read):
+    def moving(self, read, count=1):
         # The command starts without waiting for the display writer.
         deadline = time.monotonic() + 10
-        while True:
-            tasks = read()
-            if all(task == (2, "moving") for task in tasks) or time.monotonic() >= deadline:
-                return tasks
+        expected = [(2, "moving")] * count
+        while (tasks := read()) != expected and time.monotonic() < deadline:
             time.sleep(.01)
+        self.assertEqual(tasks, expected)
+        return tasks
 
     def assert_cleaned(self):
         self.assertEqual(list(config.WT.glob("land-*")), [])
@@ -721,9 +722,7 @@ class Lander(LanderFixture, unittest.TestCase):
             job = pool.submit(land.check_line, self.turn)
             try:
                 self.assertTrue(spawned.wait(15))
-                active = self.moving(tasks)
-                self.assertEqual(active, [(2, "moving")] * 2)
-                for task in active:
+                for task in self.moving(tasks, 2):
                     self.assertEqual(task.reason, f"running tests on {gate.history.machine_name()}")
                     self.assertEqual(task.age, "2m")
                 for d, state in saved:
@@ -774,41 +773,54 @@ class Lander(LanderFixture, unittest.TestCase):
 
     def test_a_failed_display_update_never_writes_a_clear(self):
         directory = self.member()
-        entered, release = threading.Event(), threading.Event()
+        returned, failed = threading.Event(), threading.Event()
         encoded = threading.Event()
 
         def fail(*_args):
-            entered.set()
-            release.wait(10)
+            if returned.wait(10):
+                failed.set()
             raise OSError
 
         def too_large(*_args, **_kw):
             encoded.set()
             raise MemoryError
 
-        with ExitStack() as done:
-            with land.check_activity.prepare([(directory, record.read_state(directory))]):
-                publish = land.check_activity.on_child.get()
-                writes = done.enter_context(patch.object(activity, "_copy", side_effect=fail))
-                with ThreadPoolExecutor(1) as pool:
-                    job = pool.submit(publish, os.getpid(), "1/1")
-                    try:
-                        self.assertTrue(entered.wait(10))
-                        job.result(timeout=5)
-                    finally:
-                        release.set()
-                done.enter_context(patch.object(activity, "_encode", too_large))
-                publish(os.getpid())
-                self.assertTrue(encoded.wait(10))
+        with land.check_activity.prepare([(directory, record.read_state(directory))]):
+            publish = land.check_activity.on_child.get()
+            with patch.object(activity, "_copy", side_effect=fail) as writes:
+                publish(os.getpid(), "1/1")
+                returned.set()
+                self.assertTrue(failed.wait(10))
+                with patch.object(activity, "_encode", too_large):
+                    publish(os.getpid())
+                    self.assertTrue(encoded.wait(10))
             writes.assert_called_once()
             self.assertTrue(any(writes.call_args.args[2]))
+
+    def test_a_pinned_lander_still_shows_its_local_command_after_an_update(self):
+        directory = self.member()
+        state = record.read_state(directory)
+        folder = directory / ".activity"
+        folder.mkdir()
+        with (folder / "old.progress.json").open("wb") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            info = dict(attempt=land.check_activity._attempt(state), child=os.getpid(),
+                        birth=host.proc_stat(os.getpid()).start)
+            data = json.dumps(["landing", 100, info]).encode().ljust(4064)
+            file.write(hashlib.sha256(data).digest() + data)
+            file.flush()
+            active = menu.task_projection(state, now=200, run_dir=directory)
+            self.assertEqual((active, active.since), ((2, "moving"), 100))
 
     def test_the_last_live_shard_shows_before_the_others_finish_cleanup(self):
         directory = self.member()
         saved = [(directory, record.read_state(directory))]
         live = set(range(1, 201))
+        caller, seen = threading.current_thread(), threading.Event()
 
         def child(pid):
+            if pid == 200 and threading.current_thread() != caller:
+                seen.set()
             if pid in live:
                 return host.ProcStat("S", 1, pid, 1)
 
@@ -818,6 +830,7 @@ class Lander(LanderFixture, unittest.TestCase):
             for pid in sorted(live):
                 display.time.return_value = pid
                 publish(pid, str(pid), f"helper-{pid}")
+            self.assertTrue(seen.wait(10))
             # No piece has returned its box yet. The evidence exceeds one page.
             live = {200}
             active, = self.moving(lambda: menu.own_tasks(saved, now=250))
@@ -896,7 +909,6 @@ class Lander(LanderFixture, unittest.TestCase):
             if shard == "4/4":
                 try:
                     active, = self.moving(lambda: [task()])
-                    self.assertEqual(active, (2, "moving"))
                     self.assertEqual(active.reason, f"running tests on {gate.history.machine_name()}")
                     self.assertEqual(active.since, 1000)
                 finally:
@@ -942,8 +954,7 @@ class Lander(LanderFixture, unittest.TestCase):
             display.time.return_value = started = 1000 + len(places)
 
             def observe():
-                active = self.moving(tasks)
-                self.assertEqual(active, [(2, "moving")] * 2)
+                active = self.moving(tasks, 2)
                 self.assertEqual([(t.reason, t.since) for t in active],
                                  [(f"running tests on {place}", started)] * 2)
                 places.append(place)

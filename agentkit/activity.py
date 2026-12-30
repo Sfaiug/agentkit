@@ -41,8 +41,7 @@ _PAYLOAD = _LIMIT - _DIGEST - len(_CLEAR)
 
 # One page past the largest report so a normal read-only mmap of a leftover report after
 # failed unlink never matches the scope's VMA range in /proc/<pid>/map_files.
-def _span(changing):
-    limit = _LIMIT if changing else _FIXED
+def _span(limit):
     return ((limit - 1) // mmap.PAGESIZE + 2) * mmap.PAGESIZE
 
 
@@ -51,7 +50,7 @@ def _lock(fd, held, changing):
     without spending a descriptor another command needs to launch. Python 3.11's mmap always
     duplicates the descriptor, so ask the kernel directly."""
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    libc, size = ctypes.CDLL(None), ctypes.c_size_t(_span(changing))
+    libc, size = ctypes.CDLL(None), ctypes.c_size_t(_span(_LIMIT if changing else _FIXED))
     libc.mmap.restype = ctypes.c_void_p
     prot, flags = (mmap.PROT_WRITE, mmap.MAP_SHARED) if changing else (0, mmap.MAP_PRIVATE)
     address = libc.mmap(None, size, prot, flags, fd, ctypes.c_long(0))
@@ -216,6 +215,22 @@ def _mapped(path, pid, address, span):
     return target == path
 
 
+def _snapshot(file, limit):
+    # A pinned checker can still be writing fixed-size, padded snapshots.
+    for _ in range(2):
+        size = (_FIXED - _DIGEST if limit == _FIXED
+                else int.from_bytes(file.read(len(_CLEAR)), "little"))
+        if 0 < size <= _PAYLOAD:
+            digest = file.read(_DIGEST)
+            data = file.read(size)
+            if len(data) == size and digest == hashlib.sha256(data).digest():
+                return data
+        # A concurrent replacement can straddle two reads. Discard any
+        # buffered bytes too, and never wait for an interrupted writer.
+        file.seek(0, os.SEEK_END)
+        file.seek(0)
+
+
 def _read(path):
     # Shared locks keep two readers of a stale file from mistaking one another for the writer.
     with config.open_regular(path, nofollow=True) as file:
@@ -224,24 +239,21 @@ def _read(path):
             locked = False
         except BlockingIOError:
             locked = True
-        changing = path.name.endswith(_PROGRESS)
-        if changing:
-            size = int.from_bytes(file.read(len(_CLEAR)), "little")
-            if not 0 < size <= _PAYLOAD:
+        limit = _FIXED
+        if path.name.endswith(_PROGRESS):
+            limit = os.fstat(file.fileno()).st_size
+            if limit not in (_FIXED, _LIMIT):
                 return
-            digest = file.read(_DIGEST)
-            data = file.read(size)
-            if len(data) != size or digest != hashlib.sha256(data).digest():
-                return
+            data = _snapshot(file, limit)
         else:
-            data = file.read(_FIXED + 1)
-            if not data or len(data) > _FIXED:
-                return
+            data = file.read(limit + 1)
+        if not data or len(data) > limit:
+            return
         resolved = None if locked else os.readlink(f"/proc/self/fd/{file.fileno()}")
     row = json.loads(data, parse_float=_finite, parse_constant=_finite, object_pairs_hook=waiter._strict)
     if not isinstance(row, list) or len(row) not in (3, 5):
         return
-    mapping = _mapping(row, _span(changing))
+    mapping = _mapping(row, _span(limit))
     if len(row) == 5 and mapping is None:
         return
     work = Work(*row[:3])

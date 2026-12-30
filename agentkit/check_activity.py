@@ -8,7 +8,9 @@ invalidates even a report we couldn't replace.
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+import os
 from queue import SimpleQueue
+import time
 
 from . import activity, gitcall, history, host, record
 
@@ -42,10 +44,9 @@ class _Children:
 
     @_optional()
     def __call__(self, pid, piece=None, place=None):
-        started = activity.time.time()
-        child = host.proc_stat(pid)
-        if child and not child.exited:
-            self.updates.put((piece, (pid, child.start, place, started)))
+        # Reject a PID born after this callback if /proc is read after reuse.
+        spawned = time.clock_gettime(time.CLOCK_BOOTTIME)
+        self.updates.put((piece, (pid, place, activity.time.time(), spawned)))
 
     @_optional()
     def finished(self, piece):
@@ -53,13 +54,18 @@ class _Children:
 
     def write(self, reports):
         live = {}
+        ticks = os.sysconf("SC_CLK_TCK")
         while update := self.updates.get():
-            piece, child = update
+            piece, launch = update
             live.pop(None, None)    # an unsplit command ends before any other starts
-            if child is None:
+            if launch is None:
                 live.pop(piece, None)
             else:
-                live[piece] = child
+                pid, place, started, spawned = launch
+                with _optional():
+                    child = host.proc_stat(pid)
+                    if child and not child.exited and child.start <= spawned * ticks:
+                        live[piece] = pid, child.start, place, started
             # Catch up with concurrent launches before encoding one snapshot.
             if not live or not self.updates.empty():
                 continue
@@ -120,7 +126,9 @@ def running(directory, state):
             continue
         if record.process_active(state):
             return
-        for pid, birth, place, started in info.get("children", ()):
+        # A lander already running at upgrade still reports a single local child.
+        local = info.get("child"), info.get("birth"), None, work.started_at
+        for pid, birth, place, started in info.get("children", (local,)):
             if (type(pid) is not int or pid <= 0 or type(birth) is not int
                     or place is not None and not isinstance(place, str)
                     or not record.finite_number(started) or started < 0):
