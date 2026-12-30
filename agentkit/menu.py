@@ -468,7 +468,7 @@ class Live:
             pass    # an adapter that cannot answer leaves the cache as it was; the row says why
         self._wake()
 
-    def look(self, found, records, only=None):
+    def look(self, found, records, only=None, carry=()):
         """Look at every seat again (or `only`, for seats that just opened), off the read, and
         wait for none of it.
 
@@ -483,30 +483,35 @@ class Live:
         if not self.done.is_set() and self.passing.acquire(blocking=False):
             self._focused = only is not None
             self.looker = threading.Thread(target=self._look,
-                                           args=(found, records, self.stamped, only),
+                                           args=(found, records, self.stamped, only, carry),
                                            daemon=True)
             self.looker.start()
             return True
         return False
 
-    def _look(self, found, records, stamped=None, only=None):
+    def _look(self, found, records, stamped=None, only=None, carry=()):
+        unvisited = set(carry) if only is None else set()
         try:
             with look.one_look():      # a pass of its own, off the read's thread (`rows`)
                 held = _RUN_RECORDS    # the read's, as `records` are: a look reads no runs itself
                 if held is not None and held.root[:3] == (config.RUNS, config.STATE, os.getpid()):
                     held.reader.lend()
-                if only is None:
+                if only is None and not unvisited:
                     v5o_groups(self.cfg, found, records, looked=self._looked, stamped=stamped)
                 else:
                     v5o_groups(self.cfg, found, records, looked=self._looked, stamped=stamped,
-                               only=only)
+                               only=only, unvisited=unvisited)
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             pass    # a seat that cannot be looked at keeps what its record says
+        else:
+            unvisited.clear()          # completed pass covered every carried opening
         finally:
             # Over before the next is decided, not when its thread ends: a seat listed while this
             # one was going gets its own pass here, on what the read listing it read (`away`).
             self.passing.release()
         with self.reading:
+            if unvisited:
+                self._met_closed |= unvisited & self.met
             self.meet()
         self.ask()
 
@@ -585,10 +590,14 @@ class Live:
         self.met &= listed            # one that went and came back is new
         self._met_closed = (self._met_closed & listed) | (closed & self.met)
         full = look or self._look_owed or bool(listed - self.met)
-        opened = frozenset() if full else frozenset(self._met_closed - closed)
+        opened = frozenset(self._met_closed - closed)
         if not full and not opened:
             return
-        started = self.look(found, records) if full else self.look(found, records, only=opened)
+        if full:
+            started = (self.look(found, records, carry=opened) if opened
+                       else self.look(found, records))
+        else:
+            started = self.look(found, records, only=opened)
         if not started:
             # Only a focused pass should avoid consuming an explicit refresh; an ordinary full pass
             # keeps coalescing concurrent explicit refreshes as before.
@@ -2328,7 +2337,7 @@ def _seat_closed(session):
 
 @look.one_look()
 def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=None,
-               looked=None, stamped=None, only=None):
+               looked=None, stamped=None, only=None, unvisited=None):
     """The projects and their seats, in the order their numbers go (`orch.numbered`).
 
     A project is a checkout under ~/code, or agentkit's own at ~/agentkit -- one of
@@ -2371,6 +2380,8 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
             name = session["name"]
             if only is not None and name not in only:
                 continue
+            if unvisited is not None:
+                unvisited.discard(name)
             gone = any(session.get(key) for key in orch.CLOSED) and not session.get("exited")
             stamp = stamped.get(name) if gone and stamped else None
             prev = looked.get(name) if gone else None
