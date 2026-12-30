@@ -1068,13 +1068,20 @@ def gc_candidates(now=None, *, automatic=False):
             except OSError:
                 continue
             if scope:
+                undated = not interrupted and run_timestamp(state) is None
+                try:
+                    entries = run_entries(directory) if undated else None
+                    identity = retention.fingerprint(directory / "run.json")
+                except OSError:
+                    continue
                 tree = old_run_tree(state, left) if scope == "whole" else None
                 pushed = pushed_branch(state) if tree is not None else None
                 yield {"action": "remove", "kind": "old-run", "path": str(directory),
                        "run": str(directory), "whole": True, "final": not interrupted,
                        "interrupted_at": interrupted,
-                       "undated": not interrupted and run_timestamp(state) is None,
-                       "state_identity": retention.fingerprint(directory / "run.json"),
+                       "undated": undated,
+                       "state_identity": identity,
+                       **({"entries": entries} if undated else {}),
                        **({"remote_branch": pushed[1],
                            "remote_tree": str(tree)} if pushed else {})}
                 continue
@@ -1617,11 +1624,8 @@ def gc(report, automatic=False):
                         undated = item.get("undated", False)
                         first_recovery = undated and not recovery.exists()
                         first_delivery = undated and not delivery.exists()
-                        mtime = None
-                        if undated:
-                            entries = run_entries(directory)
-                            if first_recovery or first_delivery:
-                                mtime = directory.stat().st_mtime
+                        mtime = (directory.lstat().st_mtime
+                                 if first_recovery or first_delivery else None)
                         with (record.recovery_lock(directory, create_only=first_recovery),
                               handback.delivery_lock(directory, wait=False,
                                                      create_only=first_delivery) as delivery_held):
@@ -1636,7 +1640,7 @@ def gc(report, automatic=False):
                             if item.get("whole"):
                                 if not state or uncertain_checkout(state):
                                     continue
-                                if undated and entries != run_entries(directory):
+                                if undated and item.get("entries") != run_entries(directory):
                                     continue
                                 # A resume can finish between reading the record and fingerprinting it.
                                 if not (run_aged_out(directory, state, time.time(), mtime)
@@ -1911,15 +1915,21 @@ def run_aged_out(directory, state, now, mtime=None):
     """Whether this run is final and its directory old enough to collect.
 
     The clock is the run's own, newest of when it started and when it finished.
-    A directory with neither falls back to its mtime, which is the only age a
-    record that never wrote one still has.
+    A directory with neither falls back to the newest mtime of the directory
+    and its non-lock entries, so an in-place write like a seat notice still
+    counts as recent activity.
     """
     if not worktrees.provably_final(state):
         return False
-    when = run_timestamp(state) or mtime
+    when = run_timestamp(state)
     if when is None:
         try:
-            when = directory.stat().st_mtime
+            stamps = [directory.lstat().st_mtime if mtime is None else mtime]
+            with retention.reading(directory, directory=True) as fd:
+                for name in os.listdir(fd):
+                    if name not in (record.RECOVERY_LOCK, record.DELIVERY_LOCK):
+                        stamps.append((directory / name).lstat().st_mtime)
+            when = max(stamps)
         except OSError:
             return False
     return when <= now - RUN_DIR_AGE
