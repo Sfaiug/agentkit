@@ -178,7 +178,7 @@ def estimate(plan):
                 elif take and (directory or parent_watch is None):
                     if key in watched:
                         raise OSError("duplicate entry")
-                    watch = add_watch(fd, _TREE_CHANGED)
+                    watch = add_watch(fd, _TREE_CHANGED if directory else _FILE_CHANGED)
                     if watch is not None:
                         watched.add(key)
                 if directory:
