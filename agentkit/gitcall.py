@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 from contextlib import ExitStack, contextmanager, suppress
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -73,6 +74,7 @@ LIST_CAP = 500                  # files a scratch run's reviewer is shown before
 FRONT = re.compile(r"^---\n(|.*?\n)---", re.S)  # `---\n---` is a fence holding nothing
 
 
+integration = ContextVar("integration", default=None)
 _RUN_CONTEXT = threading.local()  # job threads export their own depth and slot owner
 
 
@@ -105,7 +107,17 @@ def tool_env():
         # An inherited marker already comes through child_env; this is the loop's own
         # context, which the loop never exports.
         env[worker.RUN_MARKER] = worker.run_marker(run_id) + getattr(_RUN_CONTEXT, "process_suffix", "")
-    return env
+    return integration_env(env)
+
+
+def _call_env(env):
+    defaults = tool_env()
+    check_integration(defaults)
+    if env and (current := integration.get()) and env.get("GIT_DIR") == str(current[0] / ".git"):
+        # Even our own pins (e.g. commit_leftovers) would redirect Git inside hooks.
+        env = {k: v for k, v in env.items() if k not in (
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_NO_REPLACE_OBJECTS", "GIT_ALTERNATE_OBJECT_DIRECTORIES")}
+    return {k: v for k, v in {**defaults, **(env or {})}.items() if v is not None}
 
 
 # the git commands that merge file contents, and so read a merge driver (`merge_config`)
@@ -205,8 +217,7 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, 
     text = {} if decode else {"encoding": "utf-8", "errors": "replace"}
     for attempt in range(2):
         try:
-            call = {name: value for name, value in {**tool_env(), **(env or {})}.items()
-                    if value is not None}
+            call = _call_env(env)
             proc = run_capped(cmd, timeout=timeout, cwd=None if cwd is None else str(cwd),
                               stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
                               data=data, **text,
@@ -460,6 +471,16 @@ def project_env(repo):
 LOCAL_ENV = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
              "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_GRAFT_FILE",
              "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", *WORKTREE_ENV)
+REDIRECTS = set(LOCAL_ENV) - {"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
+
+
+def integration_env(env):
+    """Let Git discover the checkout from each command's cwd, including a hook's own git -C."""
+    if integration.get():
+        for key in REDIRECTS:
+            env.pop(key, None)
+        env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return env
 
 
 def tracked_file(cwd, path, ref="HEAD"):
@@ -1308,6 +1329,12 @@ def _selects(checkout, own, wt, env):
         return False
 
 
+def _refuse_enclosing(wt, own, env):
+    for up in Path(os.path.realpath(wt)).parents:
+        if os.path.lexists(up / ".git") and _selects(up, own, wt, env):
+            raise config.Error(f"{own} is the git directory of {up}, which encloses {wt}")
+
+
 def commit_leftovers(wt, log, artifacts, state):
     """Commit whatever the executor left uncommitted, so the reviewer sees a real diff.
 
@@ -1352,9 +1379,7 @@ def commit_leftovers(wt, log, artifacts, state):
                 _backlink(own, wt)
             except (OSError, ValueError) as exc:
                 raise config.Error(str(exc)) from exc
-        for up in Path(os.path.realpath(wt)).parents:
-            if os.path.lexists(up / ".git") and _selects(up, own, wt, alone):
-                raise config.Error(f"{own} is the git directory of {up}, which encloses {wt}")
+        _refuse_enclosing(wt, own, alone)
         if (Path(wt) / ".git").is_file():
             try:
                 top = _git_dir(wt, "--show-toplevel", env=alone)
@@ -1975,7 +2000,7 @@ def rules_bytes(repo, rev, env=None):
     try:
         read = subprocess.run(["git", "-C", str(repo), "cat-file", "--filters", f"{rev}:AGENTS.md"],
                               capture_output=True, stdin=subprocess.DEVNULL, timeout=local_cap(),
-                              env={**tool_env(), **(env or {})})
+                              env=_call_env(env))
     except subprocess.TimeoutExpired as exc:
         raise Stopped(f"git cat-file --filters {rev}:AGENTS.md was killed after {exc.timeout:g}s "
                       f"in {repo}") from exc
@@ -2046,7 +2071,7 @@ def run_child_env():
         # killed turn, every retry and every finished gate -- finds them however detached.
         env[worker.RUN_MARKER] = (worker.run_marker(state["run_id"])
                                   + getattr(_RUN_CONTEXT, "process_suffix", ""))
-    return env
+    return integration_env(env)
 
 
 def log_is_stdout(run_dir, stream="stdout"):
@@ -2147,11 +2172,13 @@ def git_bytes(repo, *args, env=None):
 
 
 def _git_stdout(repo, *args, env=None):
+    return _read_git(repo, args, _call_env(env))
+
+
+def _read_git(repo, args, env):
     try:
         proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                              stdin=subprocess.DEVNULL, timeout=local_cap(),
-                              env={name: value for name, value in {**tool_env(), **(env or {})}.items()
-                                   if value is not None})
+                              stdin=subprocess.DEVNULL, timeout=local_cap(), env=env)
     except subprocess.TimeoutExpired as exc:
         raise Stopped(shown(f"git {' '.join(args[:2])} ran past {exc.timeout:g}s in {repo}"))
     if proc.returncode:
@@ -2281,6 +2308,63 @@ def _registration(repo):
         except (OSError, ValueError):
             settings.append((b"[",))    # no setting parses so: refused, but only if Git reads it
     return layout, backlink, settings
+
+
+def _integration_identity(wt):
+    try:
+        (root, own, common, ids, (dot, head, shared)), backlink, settings = _registration(wt)
+        if (b"[",) in settings:
+            raise ValueError("unreadable Git settings")
+        shallow = None
+        if os.path.lexists(common / "shallow"):
+            shallow = _metadata_input(common / "shallow")
+    except (OSError, ValueError) as exc:
+        raise config.Error(f"cannot verify the Git checkout at {wt}: {exc}") from exc
+    # GIT_NO_REPLACE_OBJECTS does not disable legacy grafts.
+    if os.path.lexists(common / "info/grafts"):
+        raise config.Error(f"cannot run the final check with Git grafts in {common}")
+    # Directory timestamps change as we work. HEAD and settings must be stable during discovery.
+    dirs = tuple(key[:3] if isinstance(key, tuple) else key for key in ids)
+    return (root, own, common, dirs, dot, shared, backlink, shallow), head, settings
+
+
+def check_integration(env=None, *, hold_head=None):
+    """Check the registration before Git or a worker starts. Only a repair may move HEAD."""
+    if not (current := integration.get()):
+        return
+    wt, identity, expected = current
+    root, own, common, *_ = identity
+    layout, head, settings = _integration_identity(wt)
+    if layout != identity:
+        raise config.Error(f"Git checkout changed during the final check at {wt}")
+    env = env or tool_env()
+    args = ("rev-parse", "--path-format=absolute", "--absolute-git-dir", "--show-toplevel",
+            "--git-common-dir", "--verify", "HEAD")
+    # A symlink in core.worktree can move without any change to the configuration file.
+    found = _read_git(wt, args, env)
+    if (found.rsplit(b"\n", 2)[0] != os.fsencode(f"{own}\n{root}\n{common}")
+            or found != _read_git(wt, args, env)):
+        raise config.Error(f"Git found a different checkout at {wt}, check core.worktree")
+    if ((layout, head, settings) != _integration_identity(wt)
+            or (expected and (head, found) != expected)):
+        raise config.Error(f"Git checkout changed during the final check at {wt}")
+    if hold_head is not None:
+        integration.set((wt, identity, (head, found) if hold_head else None))
+
+
+@contextmanager
+def integration_checkout(wt):
+    """Require Git discovery to keep finding this registration, including in child commands."""
+    wt = Path(wt).absolute()
+    identity = _integration_identity(wt)[0]
+    token = integration.set((wt, identity, None))
+    try:
+        check_integration(hold_head=True)
+        _refuse_enclosing(wt, identity[1], {})
+        yield
+        check_integration()
+    finally:
+        integration.reset(token)
 
 
 def _registration_config(listing, own):

@@ -1719,7 +1719,8 @@ class HandBack(Sandbox):
             wt=str(self.root), run_dir=directory, artifacts=set(), done_when_limit=1,
             turn_limit=1, context="ctx", executor="opus", log=self.logs.append,
             save=lambda: None, write=lambda: None)
-        with patch.object(gitcall, "git", return_value="a" * 40), \
+        with patch.object(gitcall, "integration_checkout"), \
+                patch.object(gitcall, "git", return_value="a" * 40), \
                 patch.object(land, "_absent_sparse", return_value=()), \
                 patch.object(land, "_clean_checkout", return_value=True), \
                 patch.object(gitcall, "commit_identity",
@@ -1758,7 +1759,8 @@ class HandBack(Sandbox):
             wt=str(self.root), run_dir=directory, artifacts=set(), done_when_limit=1,
             turn_limit=1, context="ctx", executor="opus", log=self.logs.append,
             save=lambda: None, write=lambda: None)
-        with patch.object(gitcall, "git", return_value="a" * 40), \
+        with patch.object(gitcall, "integration_checkout"), \
+                patch.object(gitcall, "git", return_value="a" * 40), \
                 patch.object(land, "_absent_sparse", return_value=()), \
                 patch.object(land, "_clean_checkout", return_value=True), \
                 patch.object(gitcall, "commit_identity",
