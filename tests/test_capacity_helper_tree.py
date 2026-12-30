@@ -30,6 +30,7 @@ class ListTrees(unittest.TestCase):
         clock.monotonic = lambda: self.now
         self.stack.enter_context(patch.object(helper, "time", clock))
         self.holds = []
+        self.known, self.attempts = "", []
         remote = helper._remote
 
         def answer(alias, verb, *args, **kwargs):
@@ -38,7 +39,10 @@ class ListTrees(unittest.TestCase):
             reply = remote(alias, verb, *args, **kwargs)
             if verb == "probe" and alias in self.probes:
                 reply.stdout = self.probes[alias]
+            if verb == "known":
+                reply.stdout = self.known
             if verb == "prepare":
+                self.attempts.append(args[0])
                 self.holds.append(args[3:])
             if verb == "finish":
                 self.finished.append(args[0])
@@ -48,10 +52,10 @@ class ListTrees(unittest.TestCase):
             return reply
         self.stack.enter_context(patch.object(helper, "_remote", side_effect=answer))
 
-    def start(self, cpus, mem=500, command="true"):
+    def start(self, cpus, mem=500, command="true", **kw):
         (self.fake / "calls").unlink(missing_ok=True)
         away, why = helper.start(cpus, mem, self.repo, lambda _: None, command,
-                                 prepared=self.prepared, trees=self.trees)
+                                 prepared=self.prepared, trees=self.trees, **kw)
         calls = self.fake / "calls"
         return away, why, calls.read_text().split() if calls.exists() else []
 
@@ -141,6 +145,54 @@ class ListTrees(unittest.TestCase):
                 self.codes, self.during[verb] = {"keep": code}, lambda: self.configure(WITHDRAWN)
                 self.assertEqual(self.start(1), (None, "helper acme-mac takes no tests", calls))
                 self.assertEqual(self.trees, {"acme-mac": tree} if tree else {})
+
+    def test_eligibility_checked_before_sending_a_parcel(self):
+        first = self.start(1)[0]
+        self.known = subprocess.check_output([*self.git, "rev-parse", "HEAD"], text=True).strip()
+        parcel = helper._parcel
+
+        def pack(cwd, default, known, *args, **kw):
+            heads = parcel(cwd, default, known, *args, **kw)
+            self.during.pop("parcel" if known else "retry", lambda: None)()
+            return heads
+
+        for when, packs, calls in (("known", 0, []), ("parcel", 1, []),
+                                   ("prepare", 1, ["prepare", "finish"]),
+                                   ("retry", 2, ["prepare", "finish"])):
+            with self.subTest(when=when), patch.object(helper, "_parcel", side_effect=pack) as packed:
+                self.configure(TAKES)
+                self.attempts.clear()
+                self.finished.clear()
+                self.codes.update(keep=helper.BROKEN, prepare=helper.LACKS)
+                self.during[when] = lambda: self.configure(WITHDRAWN)
+                self.assertEqual(self.start(1), (None, "helper acme-mac takes no tests",
+                                                 ["probe", "keep", "known", *calls]))
+                self.assertEqual(packed.call_count, packs)
+                self.assertEqual(self.finished, self.attempts)
+                self.assertNotIn(first.key, self.finished)
+                self.assertEqual((self.trees, list(self.prepared)),
+                                 ({"acme-mac": first}, [first.key]))
+
+    def test_no_answer_to_known_leaves_nothing_to_finish(self):
+        self.codes["known"] = helper.LOST
+        self.assertEqual(self.start(1), (None, "helper acme-mac did not answer (asleep or away)",
+                                         ["probe", "known"]))
+
+    def test_one_place_can_go_to_the_next_machine_after_known(self):
+        self.configure(TWO)
+        self.probes["acme-box"] = "cpus 2\nload 0\nroom_mb 8192\n"
+        self.during["known"] = lambda: self.configure('[machines."acme-box"]\n')
+        away, why, calls = self.start(1, one=True)
+        self.assertEqual((away.alias, why, calls),
+                         ("acme-box", "", ["probe", "probe", "known", "known", "prepare"]))
+        self.assertEqual((self.trees, list(self.prepared)), ({"acme-box": away}, [away.key]))
+
+    def test_a_turn_withdrawn_while_packing_is_not_sent(self):
+        self.configure(WITHDRAWN)    # turns only
+        self.probes["acme-mac"] = "cpus 8\nload 0\nroom_mb 8192\nturns 1\n"
+        self.assertEqual(self.start(1, turn=lambda tar: self.configure(TAKES)),
+                         (None, "helper acme-mac takes no turns", ["probe", "known"]))
+        self.assertEqual((self.trees, self.prepared), ({}, {}))
 
     def test_a_kept_tree_keeps_the_branches_its_parcel_holds(self):
         subprocess.run([*self.git, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
