@@ -860,7 +860,8 @@ def process_active(state):
         return all(saved.get(key) == current[key] for key in ("boot", "ticks"))
     # Old records lack the fingerprint: check birth time and the actual run command. A
     # recycled PID starts after the old receipt, or belongs to a different kind of process.
-    if state.get("started_at") and current["started_at"] > state["started_at"] + 1:
+    started = state.get("started_at")
+    if finite_number(started) and started > 0 and current["started_at"] > started + 1:
         return False
     try:
         args = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
