@@ -16,20 +16,10 @@ from . import task as taskfile
 
 
 def parked_line(state, run_id=None, now=None, *, activity=None):
-    """The dim line under a parked run's status row: its state as such, and when.
+    """The dim note under a parked run's status row.
 
-    An error with a scheduled retry names its hour (`error · retry 14:32`, or
-    `retry due` once the hour has passed and the tick just has not fired yet); a
-    `waiting` run names its current landing activity, its place in the landing
-    line, or the merge it waits for;
-    an `exhausted` run off a dead reviewer names the reviewer it waits for.
-    A quota run already says its
-    window on the waiting line, and a stalled one its stall lines, so neither
-    says anything here. An admitted ending also names the conditions that let
-    the tick take it up. Anything parked with no scheduled resume says who it
-    waits for instead: `run <id> parked: <reason>`. An error already its seat's -- handed
-    back, printed at launch or acknowledged -- waits on nobody and its row reads `done`
-    (`status_state_word`), so its line says only how it ended: `error: <reason>`.
+    Reuse the row's activity so the note agrees with it throughout the draw.
+    Usage windows and stalls already have their own lines.
     """
     name = run_id or state.get("run_id") or "?"
     if transitions.landing_line(state):
