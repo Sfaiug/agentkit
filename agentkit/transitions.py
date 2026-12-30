@@ -1780,6 +1780,99 @@ def _origin_git(wt, env, *args):
         raise config.Error(f"cannot read origin config in {wt}") from None
 
 
+def _config_file_id(path, *, optional=False):
+    """Identity of a config file and every symlink hop to it, never a dir's ctime."""
+    parts = Path(path).absolute().parts
+    cur, pending = Path(parts[0]), list(parts[1:])
+    hops, count, info = [], 0, None
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur, info = cur.parent, None
+            continue
+        nxt = cur / part
+        try:
+            linfo = os.lstat(nxt)
+            raw = os.readlink(os.fsencode(nxt)) if stat.S_ISLNK(linfo.st_mode) else None
+        except OSError as exc:
+            if optional:
+                return tuple(hops), ("err", nxt, exc.errno)
+            raise
+        if raw is not None:
+            count += 1
+            if count > _SYMLINK_MAX:
+                if optional:
+                    return tuple(hops), "loop"
+                raise config.Error("symlink chain too deep in Git config")
+            hops.append((nxt, gitcall._stat_id(linfo), raw))
+            target = Path(os.fsdecode(raw))
+            if target.is_absolute():
+                cur, info = Path(target.parts[0]), None
+                pending = list(target.parts[1:]) + pending
+            else:
+                pending = list(target.parts) + pending
+            continue
+        if pending and not stat.S_ISDIR(linfo.st_mode):
+            if optional:
+                return tuple(hops), None
+            raise config.Error("non-directory component in Git config path")
+        cur, info = nxt, linfo
+    info = os.lstat(cur) if info is None else info
+    if stat.S_ISDIR(info.st_mode):
+        return tuple(hops), ("dir", cur, info.st_dev, info.st_ino)
+    return tuple(hops), ("file", cur, gitcall._stat_id(info))
+
+
+def _include_path(source, base, entry, get_prefix):
+    """Filesystem path named by an `include.path` or `includeIf.*.path` entry, or None."""
+    key, sep, raw = entry.partition(b"\n")
+    if not sep or not raw or not (
+        key == b"include.path" or (key.startswith(b"includeif.") and key.endswith(b".path"))
+    ):
+        return None
+    named = os.fsdecode(raw)
+    if named.startswith("%(prefix)/"):
+        inc = Path(get_prefix() + named.removeprefix("%(prefix)/"))
+    elif named.startswith("~"):
+        try:
+            inc = Path(named).expanduser()
+        except RuntimeError:
+            return None
+    else:
+        inc = Path(named)
+    if inc.is_absolute():
+        return inc
+    if source.startswith(b"file:"):
+        return (base / os.fsdecode(source.removeprefix(b"file:"))).parent / inc
+    return None
+
+
+def _read_git_pointer(base, path, file_id, wt, prefix=b"gitdir: "):
+    """Follow a Git pointer file (`.git` or `commondir`) without losing symlink hops."""
+    ptr_id = file_id(path, optional=True)
+    if not (isinstance(ptr_id[1], tuple) and ptr_id[1][0] == "file"):
+        return ptr_id, None, None
+    try:
+        _, _, data = _read_regular_ref(ptr_id[1][1])
+        target = gitcall.retention.git_pointer(base, data.partition(b"\0")[0], prefix)
+    except (OSError, ValueError, config.Error):
+        raise config.Error(f"cannot read Git directory in {wt}") from None
+    return ptr_id, target, file_id(target, optional=True)
+
+
+def _worktree_config_enabled(entries):
+    """Whether any listed `extensions.worktreeconfig` entry can enable `config.worktree`."""
+    for entry in entries[1::2]:
+        key, sep, value = entry.partition(b"\n")
+        if key == b"extensions.worktreeconfig" and (
+            not sep or value.strip().lower() not in (b"", b"0", b"false", b"no", b"off")
+        ):
+            return True
+    return False
+
+
 def _origin_settings(wt, env):
     # With only remote.origin.fetch, get-url prints "origin" and ls-remote can
     # read ./origin. That path is legitimate when the URL is explicitly "origin".
@@ -1793,21 +1886,63 @@ def _origin_settings(wt, env):
         raise config.Error(f"origin URL is empty in {wt}")
     # Git replaces files on write. Check their identities and change times so
     # an unset/add of the same URL or its include still invalidates the read.
+    base = Path(wt).absolute()
+
+    def file_id(path, *, optional=False):
+        try:
+            return _config_file_id(path, optional=optional)
+        except (OSError, ValueError):
+            raise config.Error(f"cannot read Git config file in {wt}") from None
+
+    prefix = None
+
+    def get_prefix():
+        nonlocal prefix
+        if prefix is None:
+            out = _origin_git(wt, env, "config", "--file", os.devnull, "--null",
+                              "--path", "--default", "%(prefix)/", "--get", "a.b")
+            if not out.endswith(b"\0"):
+                raise config.Error(f"cannot read origin config in {wt}")
+            prefix = os.fsdecode(out.removesuffix(b"\0"))
+        return prefix
+
     files = {}
     for source in set(entries[::2]):
         if source.startswith(b"file:"):
-            path = Path(wt) / os.fsdecode(source.removeprefix(b"file:"))
-            try:
-                files[path] = gitcall._stat_id(path.stat())
-            except OSError:
-                raise config.Error(f"cannot read Git config file in {wt}") from None
+            path = base / os.fsdecode(source.removeprefix(b"file:"))
+            files[path] = file_id(path)
+    for source, entry in zip(entries[::2], entries[1::2]):
+        if (inc := _include_path(source, base, entry, get_prefix)) is not None and inc not in files:
+            files[inc] = file_id(inc, optional=True)
     onbranch = (
         _onbranch_inputs(wt, env)
         if any((key := entry.partition(b"\n")[0]).startswith(b"includeif.onbranch:")
                and key.endswith(b".path") for entry in entries[1::2])
         else None
     )
-    return url, configured, files, onbranch
+    dot_id, gitdir_path, gitdir_id = _read_git_pointer(base, base / ".git", file_id, wt)
+    dir_id = gitdir_id if gitdir_path is not None else dot_id
+    cd_ptr = (
+        _read_git_pointer(dir_id[1][1], (gitdir_path or base / ".git") / "commondir", file_id, wt, b"")
+        if isinstance(dir_id[1], tuple) and dir_id[1][0] == "dir"
+        else None
+    )
+    worktree = None
+    if _worktree_config_enabled(entries):
+        if onbranch is not None:
+            own = onbranch[0]
+        else:
+            try:
+                own = gitcall.git_dir(wt, env=env)
+            except gitcall.Stopped:
+                raise gitcall.Stopped(f"git rev-parse stopped in {wt}") from None
+            except config.Error:
+                raise config.Error(f"cannot read Git directory in {wt}") from None
+        wt_cfg = own / "config.worktree"
+        if wt_cfg not in files:
+            files[wt_cfg] = file_id(wt_cfg, optional=True)
+        worktree = own
+    return url, configured, files, onbranch, (dot_id, gitdir_id, cd_ptr, worktree)
 
 
 def origin_branch_sha(wt, ref):

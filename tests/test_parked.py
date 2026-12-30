@@ -620,6 +620,15 @@ class Parked(unittest.TestCase):
                 with self.assertRaises(gitcall.Stopped) as err:
                     transitions.origin_branch_sha("/nowhere", "origin/main")
                 self.assertNotIn(secret, str(err.exception))
+            wt_cfg = (f"command line:\0remote.origin.url\nhttps://{secret}@example.invalid/repo.git\0"
+                      f"command line:\0extensions.worktreeconfig\ntrue\0").encode()
+            with patch.object(gitcall, "git", side_effect=lambda _wt, cmd, *_a, **_kw:
+                              wt_cfg if cmd == "config" else f"https://{secret}@example.invalid/repo.git\n".encode()):
+                for err_kind in (gitcall.Stopped, config.Error):
+                    with patch.object(gitcall, "git_dir", side_effect=err_kind(f"bad {secret}")):
+                        with self.assertRaises(err_kind) as err:
+                            transitions.origin_branch_sha("/nowhere", "origin/main")
+                        self.assertNotIn(secret, str(err.exception))
 
     def test_parked_dry_run_changes_nothing_on_disk(self):
         due = self.receipt("20260922-1300-due", error_retry_at=self.now - 1,
