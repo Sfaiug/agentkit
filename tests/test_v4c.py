@@ -19,7 +19,7 @@ from fixtures.sandbox import account_home, in_account_home
 from fixtures.hand_in import submitting, scripted
 from fixtures.landing import fork_turn
 from fixtures.tick import only_passes
-from agentkit import config, deliver, gitcall, notify, orch, run, turns, usage, watch
+from agentkit import config, deliver, gitcall, notify, orch, run, transitions, turns, usage, watch
 from agentkit import record as run_record
 
 URL = "https://github.com/me/repo/pull/7"
@@ -545,7 +545,7 @@ sys.exit(item.get("rc", 0))
                 run, "push", side_effect=AssertionError("push")), patch.object(run, "announce"), patch.object(
                 run, "git", return_value=SHA), patch.object(gitcall, "git", return_value=SHA), \
                 patch.object(gitcall, "commit_identity", return_value=dict(head_sha=SHA, tree_sha=SHA)), \
-                patch.object(gitcall, "fetch", return_value=(0, "")), \
+                patch.object(transitions, "origin_branch_sha", return_value=SHA), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(run.main(["merge", "passed"]), 1)
             lines = (d / "result.md").read_text().splitlines()

@@ -1843,8 +1843,7 @@ def land(lp, upstream, verify, deliver):
                     raise config.Error("delivery destination changed during verification")
 
             check_destination()
-            gitcall.fetch(wt, "origin", "--prune", check=True)
-            tip = gitcall.upstream_tip(wt, upstream)
+            tip = transitions.origin_branch_sha(wt, upstream)
             check_destination()
             if tip != lp.base_sha:
                 return roundloop.park_waiting(lp, f"{upstream} changed since verification",

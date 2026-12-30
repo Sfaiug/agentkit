@@ -20,7 +20,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
-from agentkit import config, gate, gitcall, run, worker
+from agentkit import config, gate, gitcall, run, transitions, worker
 from agentkit import record as run_record
 
 ACME = "/home/fixture/code/acme"        # a main checkout as the records name it; never opened
@@ -473,11 +473,9 @@ class GateLanders(unittest.TestCase):
             self.assertTrue(run_record.read_state(run_dir).get("landing"))
             return True
 
-        # `fetch` runs inside gitcall: its git_out is gitcall's own, beside run's
         with patch.object(gitcall, "integration_checkout"), \
                 patch.object(gitcall, "git", return_value="base0001"), \
-                patch.object(run, "git_out", return_value=(0, "")), \
-                patch.object(gitcall, "git_out", return_value=(0, "")):
+                patch.object(transitions, "origin_branch_sha", return_value=lp.base_sha):
             self.assertTrue(run.land(lp, "origin/main", verify, deliver))
         self.assertNotIn("landing", lp.state)
         self.assertNotIn("landing", run_record.read_state(run_dir))
