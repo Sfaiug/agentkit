@@ -892,8 +892,8 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             raise run_record.StopRequested("review ended")
 
     stop_check()
-    snapshot = check_activity.worker_state(lp.run_dir)
     budget = max(0.0, deadline - clock())
+    snapshot = check_activity.worker_state(lp.run_dir)
     times = suite_times.handed(lp.wt)
     cost_path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
     mem = max(gate.chosen_peaks(cost_path), default=mem)

@@ -1143,16 +1143,13 @@ class ElsewhereToo(Groups):
 
         # A slow failed show() never times out an already-finished SSH client or hides stopping a hung one.
         self.machine(1)
-        self.lp.quick = None
-        self.lp.done_when_limit = 0.4
+        self.lp.quick, self.lp.done_when_limit = None, 0.4
         done_file, pid_file = self.sync / "fast-done", self.sync / "hung-pid"
         self.piece.return_value = self._observed(f'printf "\\0%s\\n" "$tok"; echo "PASS  a (2s)" >&2; touch {done_file}')
         @contextmanager
         def slow_fast(*_a, **_kw):
             def show(**_fields):
-                self._until(done_file.exists)
-                time.sleep(0.6)
-                raise OSError("slow failed write")
+                self._until(done_file.exists); time.sleep(0.6); raise OSError("slow failed write")
             yield show
         with patch.object(activity, "progress", slow_fast), patch.object(roundloop, "CHOSEN_STOP_POLL", 0.05):
             self.assertTrue(self.run_chosen(["a"], cpus=1, fake=self.fail)[0], self.said)
@@ -1162,15 +1159,30 @@ class ElsewhereToo(Groups):
         def slow_hung(*_a, **_kw):
             def show(**_fields):
                 self._until(lambda: pid_file.exists() and pid_file.read_text().strip())
-                pid = int(pid_file.read_text().strip())
-                self._until(lambda: not host.alive(pid))
+                self._until(lambda: not host.alive(int(pid_file.read_text().strip())))
                 raise OSError("slow failed write")
             yield show
         with patch.object(activity, "progress", slow_hung), patch.object(roundloop, "CHOSEN_STOP_POLL", 0.05):
             self.assertEqual(self.run_chosen(["a"], cpus=1, fake=lambda *a, **kw: (True, "local")), (True, "local"))
         self.assertTrue(any("stopped at its limit" in s for s in self.said), self.said)
 
+        # A slow failed snapshot read never spends the remaining budget (with or without a helper).
+        read = record.read_state
+        for places in (1, 0):
+            self.machine(places)
+            self.lp.done_when_limit = 2
+            self.piece.return_value = self._observed('printf "\\0%s\\n" "$tok"; echo "PASS  a (2s)" >&2')
+            clock = SimpleNamespace(now=0.0, monotonic=lambda: clock.now, time=time.time)
+            def slow_read(*a, **kw):
+                if kw.get("nonblocking"):
+                    clock.now = 3.0
+                    raise OSError("slow failed snapshot")
+                return read(*a, **kw)
+            with patch.object(record, "read_state", slow_read), patch.object(roundloop, "time", clock):
+                self.assertTrue(self.run_chosen(["a"], cpus=1, fake=lambda *a, **kw: (a[4] == 2, f"{a[4]}"))[0])
+
         # A stop marked during display setup prevents launching the helper command.
+        self.machine(1)
         real_progress = activity.progress
         def stop_during_setup(*a, **kw):
             record.save_state(self.run_dir, {**state, "state": "stopped"})
