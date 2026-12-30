@@ -17,6 +17,7 @@ import copy
 import fcntl
 from fractions import Fraction
 import functools
+import hashlib
 import json
 import math
 import os
@@ -172,7 +173,8 @@ def _pass(turn):
         took = kept.get("took") or []
         held = SimpleNamespace(moved=None, fruitless=0 if kept.get("moved") else kept.get(
             "fruitless", 0) + bool(kept.get("started") and not record.process_active(kept)),
-            waited=False, idle=host.IdleReading.of(kept.get("idle")), suite_hold=None)
+            waited=False, idle=host.IdleReading.of(kept.get("idle")), suite_hold=None,
+            prior_hold=kept.get("held_stack"), held_stack=None)
         counted = {"fruitless": held.fruitless} if held.fruitless else {}
         started = time.time()
         held.start = {"took": took, **counted, "started": started, **record.process_owner()}
@@ -193,19 +195,20 @@ def _pass(turn):
                                 **({"fruitless": fruitless} if fruitless else {}),
                                 **({"yielded": held.start["yielded"]} if "yielded" in held.start else {}),
                                 **({"suite_hold": held.suite_hold} if held.suite_hold else {}),
+                                **({"held_stack": held.held_stack} if held.held_stack else {}),
                                 **({"idle": held.idle._asdict()} if held.waited and held.idle
                                    else {})})
 
 
 def passes(turn):
     """The line's passes (`_pass`): `took`, the seconds of its last passes that checked
-    something, `fruitless` while the last of those moved nobody, `idle` where the last held a
+    something, `fruitless` while the last of those moved nobody, `idle` and `held_stack` where the last held a
     suite off, `suite_hold` for display only, `yielded` for the members that let an overdue tip
     go first and still wait, and while one runs its `started`, process and, once it wrote a
     verdict, `moved`."""
     try:
         data = json.loads(turn.with_suffix(".passes").read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -218,10 +221,11 @@ def _keep_passes(turn, data):
         fresh.write_text(json.dumps(data))
         fresh.replace(path)
 
-    if "suite_hold" in data:
+    if "suite_hold" in data or "held_stack" in data:
         with check_activity._optional():
             return write()
-        del data["suite_hold"]
+        data.pop("held_stack", None)
+        data.pop("suite_hold", None)
     write()
 
 
@@ -2244,6 +2248,113 @@ def _idle_mean(held):
     return held.mean
 
 
+def _held_stack(raw):
+    if (isinstance(raw, dict) and raw.keys() == {"digest", "trees"}
+            and isinstance(raw["digest"], str) and re.fullmatch("[0-9a-f]{64}", raw["digest"])
+            and isinstance(raw["trees"], list) and raw["trees"] and all(map(landing_history._oid, raw["trees"]))):
+        return raw
+
+
+@check_activity._optional()
+def _hold_inputs(turn, repo, members):
+    """The mutable inputs to scratch integration. Check both sides of the build."""
+    if line(turn) != members or any(s.get("review_pr") or s.get("repair") or s.get("first")
+                                   or Path(s["repo"]) != repo for _, s in members):
+        return
+    env = {k: v for k, v in os.environ.items() if k.startswith("GIT_")}
+    if any(env.get(k) for k in ("GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE")):
+        return
+    layouts = {p: gitcall._integration_identity(Path(p), False)
+               for p in sorted({s.get("worktree") or str(repo) for _, s in members} | {str(repo)})}
+    common = layouts[str(repo)][0][2]
+    if any(layout[0][2] != common for layout in layouts.values()):
+        return
+    cfg = gitcall.git(repo, "config", "--list", "--null", decode=bytes)
+    settings = {k.lower(): os.fsdecode(v) for k, _, v in (item.partition(b"\n") for item in cfg.split(b"\0"))}
+    if any(k.startswith((b"includeif.", b"include.", b"filter.")) or k == b"extensions.worktreeconfig"
+           or k.startswith(b"merge.") and k.endswith(b".driver") for k in settings):
+        return
+    hooks = Path(settings.get(b"core.hookspath", common / "hooks"))
+    if not hooks.is_absolute() or hooks != Path(os.devnull) and hooks.exists() and any(
+            not path.name.endswith(".sample") for path in hooks.iterdir()):
+        return
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    attributes = Path(settings.get(b"core.attributesfile", xdg / "git/attributes"))
+    if not attributes.is_absolute():
+        return
+    files = []
+    for path in (common / "info/attributes", Path("/etc/gitattributes"), attributes):
+        if path != Path(os.devnull):
+            with suppress(FileNotFoundError):
+                files.append((path, gitcall._metadata_input(path)))
+    refs = gitcall.git(repo, "--no-lazy-fetch", "for-each-ref", "--format=%(refname) %(symref) %(objectname)",
+                       "--", "refs/replace", *(f"refs/heads/{s['branch']}" for _, s in members))
+    if "refs/replace/" not in refs:
+        return hashlib.sha256(repr((layouts, cfg, files, refs, sorted(env.items()))).encode()).hexdigest()
+
+
+@check_activity._optional()
+def _hold_plan(repo, tip, target_tree, members, trees, inputs, prior=None):
+    """Only plain stacks with the target's unchanged rules. No verdict comes from these trees."""
+    suite = gitcall.declared_at(repo, tip, "tests")
+    own = [tuple(once_commands(d, s, repo, tip)) for d, s in members]
+    raw = [_code(), tip, target_tree, inputs, [(str(d), s) for d, s in members], suite, own, trees]
+    digest = hashlib.sha256(json.dumps(raw, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    if not suite or len(trees) != len(members) or prior and digest != prior["digest"]:
+        return
+    git = functools.partial(gitcall.git, repo, "--no-lazy-fetch")
+    heads = {s["review"]["head_sha"] for _, s in members}
+    commits = heads | {s[k] for _, s in members for k in ("base_sha", "repair_tip") if s.get(k)}
+    if not all(map(landing_history._oid, commits)):
+        return
+    for head in heads:
+        commits.update(git("merge-base", "--all", tip, head).splitlines())
+    agents = git("ls-tree", target_tree, "--", "AGENTS.md")
+    if not agents.startswith(("100644 blob ", "100755 blob ")) or any(
+            git("ls-tree", tree, "--", "AGENTS.md") != agents for tree in trees):
+        return
+    objects = functools.partial(git, "rev-list", "--objects", "--no-object-names", "--missing=error")
+    replay = objects(*(f"{tip}..{head}" for head in heads))
+    contents = objects(*(f"{ref}^{{tree}}" for ref in commits | set(trees) | {tip}))
+    # Enumeration alone can read the header of a truncated blob. Force Git to read
+    # the contents, including blobs only an intermediate rebase step needs.
+    packed = gitcall.run_capped(
+        ["git", "-C", str(repo), "--no-lazy-fetch", "pack-objects", "--stdout", "-q", "--threads=1",
+         "--compression=0", "--window=0", "--depth=0", "--no-reuse-object"],
+        gitcall.local_cap(), data=f"{contents}\n{replay}".encode(), stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL, env=gitcall.call_env())
+    if packed.returncode:
+        return
+    return {"digest": digest, "trees": trees}, suite, own
+
+
+def _batch_commands(own, suite):
+    owed = dict.fromkeys(cmd for checks in own for cmd in checks)
+    return tuple(cmd for cmd in owed if cmd != suite) + ((suite,) if suite else ())
+
+
+def _recheck_hold(turn, members, repo, tip, target_tree, log, ready, held, inputs):
+    from . import gate
+    prior = _held_stack(held.prior_hold)
+    if not prior or not (plan := _hold_plan(repo, tip, target_tree, members, prior["trees"], inputs, prior)):
+        return False
+    hint, suite, own = plan
+    trees = hint["trees"]
+    limit = gate.whole_checks_that_fit(suite)
+    if limit < 1 or len(members) > 1 and len(set(zip(trees, own))) <= limit:
+        return False
+    if any(set(trees).intersection(_answering(turn, kind)) for kind in ("trees", "red_stacks")):
+        return False
+    stacks = [(m, s, repo, t) for (m, s), t in zip(members, trees)]
+    checks = own[0] if len(own) == 1 else _batch_commands(own, suite)
+    if ready({}) != len(members) or not _waits_for_company(turn, held, stacks, checks, suite, log):
+        return False
+    landing_history.hold(turn.name, members[-1][0].name, trees[-1], ([m.name for m, _ in members], len(members)))
+    held.waited, held.held_stack = True, hint
+    check_activity.hold(held, members)
+    return True
+
+
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
                    tip_green=None, over=None, tip_first=False):
     from . import gate, run
@@ -2254,6 +2365,11 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             return {}
     directory, state = members[0]
     upstream = _upstream(state)
+    inputs = None
+    if not (prefix or over or tip_first or tip_green or held.fruitless or os.environ.get("AK_MAX_RUNS") == "0"):
+        inputs = _hold_inputs(turn, repo, members)
+        if inputs and _recheck_hold(turn, members, repo, tip, target_tree, log, ready, held, inputs):
+            return {}
     pending, verdicts = list(members), {}
     heads = {}      # each PR's head on GitHub, read once a pass
     tip_green = set(tip_green or ())   # the pieces the target's tip passed on this pass, the
@@ -2357,8 +2473,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 # A covered member still owes its own once-commands, on the tested tree.  What
                 # two of them owe runs there once: a `tests:` line a change ahead rewrote is
                 # every later stack's own too.
-                owed = dict.fromkeys(cmd for stack in stacks[:index + 1] for cmd in stack[4])
-                return tuple(cmd for cmd in owed if cmd != suite) + ((suite,) if suite else ())
+                return _batch_commands((stack[4] for stack in stacks[:index + 1]), suite)
 
             positions = {stack[3]: index for index, stack in enumerate(stacks)}
             # Coverage can be reused only when this line can still deliver its tested tip.
@@ -2729,6 +2844,14 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                     landing_history.hold(turn.name, member.name, tree, group)
                                     held.waited = short = True      # this pass ends
                                     check_activity.hold(held, snapshots)
+                                    if (inputs and not (verdicts or running or answers or carried or rebuild)
+                                            and snapshots == members and index == len(members) - 1
+                                            and inputs == _hold_inputs(turn, repo, members)
+                                            and (plan := _hold_plan(repo, tip, target_tree, members,
+                                                                    [s[3] for s in stacks], inputs))
+                                            and plan[1:] == (suite, [s[4] for s in stacks])
+                                            and all(gitcall.declared(s[2], "tests") == suite for s in stacks)):
+                                        held.held_stack = plan[0]
                                     if running:    # earlier checks can delay the pass's final write for hours
                                         with check_activity._optional():
                                             _keep_passes(turn, held.start)

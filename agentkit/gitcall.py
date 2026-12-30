@@ -172,7 +172,8 @@ def run_capped(cmd, timeout, *, data=None, **popen):
     """subprocess.run's captured call, except that one stopped -- past `timeout`, or interrupted
     -- gets SIGTERM, and SIGKILL only after TOOL_GRACE.  Both go through the Popen holding the
     child, so neither reaches its pid once it is reaped."""
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen) as proc:
+    popen.setdefault("stdout", subprocess.PIPE)
+    with subprocess.Popen(cmd, stderr=subprocess.PIPE, **popen) as proc:
         try:
             out, err = proc.communicate(input=data, timeout=timeout)
         except BaseException:
