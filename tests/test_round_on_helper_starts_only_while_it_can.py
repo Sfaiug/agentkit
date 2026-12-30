@@ -4,14 +4,17 @@ faked, in a temporary directory."""
 
 import errno
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import gate, helper
+from agentkit import activity, check_activity, gate, helper, host, piece_activity
 from agentkit import record as run_record
 
 AWAY = helper.Away("acme-mac", "key", "repo", "image", 1, 2, 1024, 1, "main", "", "")
@@ -39,6 +42,109 @@ class RoundOnHelper(unittest.TestCase):
     def round(self):
         return gate.run_round(["true"], self.root, self.root / "donewhen.log", set(), 60,
                               self.said.append, 60, self.run_dir)
+
+    def worker(self, pid=None, slot=10):
+        state = dict(run_id=self.run_dir.name, state="running", slot_started_at=slot,
+                     **run_record.process_owner(pid))
+        (self.run_dir / "run.json").write_text(json.dumps(state))
+        return check_activity.worker_state(self.run_dir)
+
+    def evidence(self, state, ready):
+        deadline = time.monotonic() + 10
+        while True:
+            seen = check_activity.running_worker(self.run_dir, state)
+            if ready(seen):
+                return seen
+            if time.monotonic() >= deadline:
+                self.fail(f"last worker evidence: {seen!r}")
+            time.sleep(.01)
+
+    def test_only_the_worker_that_still_owns_the_snapshot_can_publish(self):
+        original = self.worker()
+        with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as replacement:
+            current = self.worker(replacement.pid)
+            for snapshot in (current, original):
+                with check_activity.prepare_worker(self.run_dir, snapshot) as report:
+                    self.assertIsNone(report)
+        self.worker(slot=20)
+        with check_activity.prepare_worker(self.run_dir, original) as report:
+            self.assertIsNone(report)
+
+    def test_neither_wait_nor_execution_follows_a_new_worker_or_slot(self):
+        state = self.worker()
+        frozen = dict(state, frozen_since=20)
+        with (subprocess.Popen(["cat"], stdin=subprocess.PIPE) as replacement,
+              subprocess.Popen(["cat"], stdin=subprocess.PIPE) as command,
+              check_activity.prepare_worker(self.run_dir, state) as report):
+            report.wait("1/1")()
+            wait = self.evidence(state, lambda seen: isinstance(seen, check_activity.Waiting))
+            self.assertFalse(wait)
+            self.assertGreater(wait.since, 0)
+            later = self.worker(slot=30)
+            other = self.worker(replacement.pid)
+            for current in (later, other):
+                self.assertIsNone(check_activity.running_worker(self.run_dir, current))
+
+            report.bind("1/1", "acme-mac")(command.pid)
+            with patch.object(host, "frozen_cgroup", return_value="/held"):
+                reason, _ = self.evidence(frozen, bool)
+                self.assertEqual(reason, "running tests on acme-mac")
+            for current in (later, other, dict(state, state="stopped"), dict(state, slot_waiting=True),
+                            dict(state, launch_pending=True), dict(state, run_id="other")):
+                self.assertIsNone(check_activity.running_worker(self.run_dir, current))
+            command.stdin.close()
+            command.wait()
+            self.assertIsNone(check_activity.running_worker(self.run_dir, state))
+
+    def test_refusal_clears_the_wait_before_local_fallback(self):
+        state = self.worker()
+        with check_activity.prepare_worker(self.run_dir, state) as report:
+            report.wait("1/1")()
+            self.evidence(state, lambda seen: isinstance(seen, check_activity.Waiting))
+            report.finished("1/1")
+            self.evidence(state, lambda seen: seen is None)
+            with (subprocess.Popen(["cat"], stdin=subprocess.PIPE) as local,
+                  patch.object(host, "frozen_cgroup", return_value="/held")):
+                report.bind("1/1")(local.pid)
+                self.evidence(state, lambda seen: seen is check_activity.SUSPENDED)
+
+    def test_buffered_admission_after_exit_ends_the_wait_without_reporting_a_child(self):
+        state = self.worker()
+        cmd = piece_activity.Command(["bash", "-c", r"printf '\0admit\n'; echo result >&2"], None, "")
+        for reaped in (False, True):
+            with (self.subTest(reaped=reaped), check_activity.prepare_worker(self.run_dir, state) as report,
+                  subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client):
+                report.wait("1/1")()
+                self.evidence(state, lambda seen: isinstance(seen, check_activity.Waiting))
+                if reaped:
+                    client.wait()
+                else:
+                    os.waitid(os.P_PID, client.pid, os.WEXITED | os.WNOWAIT)
+                log = cmd.log(client, b"\0admit\n", report.bind("1/1", "acme-mac"))
+                self.assertEqual(next(log), b"result\n")
+                self.evidence(state, lambda seen: seen is None)
+                self.assertEqual(activity.current(self.run_dir), [])
+
+    def test_another_child_born_during_the_wait_cannot_inherit_admission(self):
+        state = self.worker()
+        with (check_activity.prepare_worker(self.run_dir, state) as report,
+              subprocess.Popen(["cat"], stdin=subprocess.PIPE) as replacement):
+            born = host.proc_stat(replacement.pid).start
+            with patch.object(check_activity, "_tick", return_value=born - 1):
+                report.wait("1/1")()
+            self.evidence(state, lambda seen: isinstance(seen, check_activity.Waiting))
+            report.bind("1/1", "acme-mac")(replacement.pid)
+            self.evidence(state, lambda seen: seen is None)
+
+    def test_display_failures_leave_the_command_and_stops_alone(self):
+        state = self.worker()
+        with (patch.object(activity, "progress", side_effect=OSError),
+              check_activity.prepare_worker(self.run_dir, state) as report):
+            self.assertIsNone(report)
+        with (self.assertRaises(run_record.StopRequested),
+              patch.object(activity, "progress", side_effect=run_record.StopRequested),
+              check_activity.prepare_worker(self.run_dir, state)):
+            self.fail("stop swallowed")
 
     def test_a_round_stopped_while_its_piece_prepared_starts_nothing_there(self):
         (self.run_dir / "run.json").write_text(json.dumps({"state": "stopped"}))
