@@ -2852,8 +2852,7 @@ def conflict_added_only(wt, path):
     try:
         with tempfile.TemporaryDirectory(prefix="ak-conflict-") as work:
             stages = [Path(work) / str(n) for n in (1, 2, 3)]
-            call = dict(cwd=wt, timeout=gitcall.local_cap(),
-                        stderr=subprocess.DEVNULL)
+            call = dict(cwd=wt, timeout=gitcall.local_cap(), stderr=subprocess.DEVNULL)
             for n, stage in enumerate(stages, 1):
                 with stage.open("wb") as output:
                     if subprocess.run(["git", "show", f":{n}:{path}"], stdout=output, env=gitcall.call_env(),
@@ -3033,12 +3032,17 @@ def _integrate(lp, upstream, tip):
 
     def keep_review(identity):
         patch = patch_id(lp.wt, tip)
-        gitcall.check_integration()
+        before = lp.state.copy()
         lp.state["review"] = {**saved, **identity, "passed_head_sha": passed_review_head(lp.state),
                               "rebased_from": old_head, "patch_id": patch}
         lp.state["verdict"] = saved_verdict
         lp.state.pop("review_pending", None)
-        lp.save()
+        try:
+            lp.write(validate=gitcall.check_integration)
+        except BaseException:
+            lp.state.clear()
+            lp.state.update(before)
+            raise
         lp.checked_every_sha = identity["head_sha"]
 
     # Persist invalidation before git rewrites HEAD: interruption must not leave a saved PASS.

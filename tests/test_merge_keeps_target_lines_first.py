@@ -159,10 +159,14 @@ class ExactTargetLanding(unittest.TestCase):
 
     def test_separate_storage_must_name_this_root_and_can_borrow_objects(self):
         tip, storage = self.advance(fresh="present"), self.root / "storage"
-        wt = self.lp.wt = self.wt.rename(self.root / os.fsdecode(b"acme\n\xff "))
+        wt = self.wt.rename(self.root / os.fsdecode(b"acme\n\xff "))
         run.git(wt, "init", "--separate-git-dir", str(storage))
+        self.wt.mkdir()
         with patch.dict(os.environ, GIT_ALTERNATE_OBJECT_DIRECTORIES=str(self.owner / ".git/objects")):
             self.assertRaises(config.Error, roundloop.integrate, self.lp, "origin/main", tip=tip)
+            (self.wt / ".git").write_bytes((wt / ".git").read_bytes())
+            self.assertRaises(config.Error, roundloop.integrate, self.lp, "origin/main", tip=tip)
+            self.lp.wt = wt
             self.assertEqual(run.git(wt, "rev-parse", "HEAD"), self.lp.state["delivery_sha"])
             run.git(wt, "config", "core.worktree", os.path.relpath(wt, storage))
             self.assertTrue(roundloop.integrate(self.lp, "origin/main", tip=tip))
@@ -230,19 +234,16 @@ class ExactTargetLanding(unittest.TestCase):
         self.advance(**{"work.txt": "conflict"})
         wt, head = self.wt, self.lp.state["delivery_sha"]
 
-        def abort(*args):
-            subprocess.check_call(["git", "-C", wt, "rebase", "--abort"])
-
         def log(line):
             if "conflict round" in line:
-                abort()
+                subprocess.check_call(["git", "-C", wt, "rebase", "--abort"])
 
         with patch.object(self.lp, "log", log), patch.object(roundloop, "execute") as fixer:
             self.assertRaises(config.Error, roundloop.integrate, self.lp, "origin/main")
             fixer.assert_not_called()
 
         def interrupted(*args):
-            abort()
+            subprocess.check_call(["git", "-C", wt, "rebase", "--abort"])
             self.assertEqual(subprocess.call(["git", "-C", wt, "rebase", "origin/main"]), 1)
             raise run.Killed("interrupted")
 

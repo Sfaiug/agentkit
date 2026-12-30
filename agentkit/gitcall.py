@@ -111,9 +111,9 @@ def tool_env():
     return integration_env(env)
 
 
-def call_env(env=None):
+def call_env(env=None, *, hold_head=None):
     defaults = tool_env()
-    check_integration(defaults)
+    check_integration(defaults, hold_head=hold_head)
     if env and (current := integration.get()) and env.get("GIT_DIR") == str(current.wt / ".git"):
         # Even our own pins (e.g. commit_leftovers) would redirect Git inside hooks.
         env = {k: v for k, v in env.items() if k not in (
@@ -218,11 +218,8 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, 
     text = {} if decode else {"encoding": "utf-8", "errors": "replace"}
     for attempt in range(2):
         try:
-            call = call_env(env)
-            if merges:
-                checkout = integration.get()
-                call = merge_config(cmd[:start], cwd, call, timeout)
-            with _merging(cmd[:start], args, call, checkout) if merges else nullcontext():
+            call = call_env(env, hold_head=True if merges else None)
+            with _merge_env(cmd[:start], args, cwd, call, timeout) if merges else nullcontext(call) as call:
                 proc = run_capped(cmd, timeout=timeout, cwd=None if cwd is None else str(cwd),
                                   stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
                                   data=data, env=call, **text)
@@ -2395,6 +2392,9 @@ def check_integration(env=None, *, hold_head=None, finished=False):
     if writing and own == common and own != root / ".git":
         if _read_git(own, ("rev-parse", "--show-toplevel"), env) != os.fsencode(root) + b"\n":
             raise config.Error(f"{own} is not registered to {wt}")
+    if stop != current.stop and not (finished and not stop):
+        if not stop or stop[:2] != current.starting[:2]:
+            raise config.Error(f"unexpected or changed Git operation at {wt}")
     if stop and stop[0] == "rebase":
         if branch != b"HEAD":
             raise config.Error(changed)
@@ -2408,8 +2408,6 @@ def check_integration(env=None, *, hold_head=None, finished=False):
             args = ("rev-parse", os.fsdecode(ref), "--symbolic-full-name", os.fsdecode(ref))
             if _read_git(wt, args, env) != old + b"\n" + ref + b"\n":
                 raise config.Error(changed)
-    if stop != current.stop and not (finished and not stop) and not (stop and stop[:2] == current.starting[:2]):
-        raise config.Error(f"unexpected or changed Git operation at {wt}")
     if (before != _integration_identity(wt, writing)
             or (current.branch and branch != current.branch)
             or (current.expected and (head, found) != current.expected)):
@@ -2421,20 +2419,22 @@ def check_integration(env=None, *, hold_head=None, finished=False):
 
 
 @contextmanager
-def _merging(git, args, env, current):
+def _merge_env(git, args, cwd, env, timeout):
     # Attributes lookup can itself run Git. Hold the old HEAD right up to launch.
+    current = integration.get()
+    env = merge_config(git, cwd, env, timeout)
     if integration.get() != current:
         raise config.Error("Git checkout changed during attributes lookup")
     if (not current or not current.writing or args[0] == "merge-tree"
             or git[:2] != ["git", "-C"] or Path(git[2]).absolute() != current.wt):
         check_integration()
-        yield
+        yield env
         return
     oid = check_integration(env, hold_head=False)
     if not current.stop and not args[-1].startswith("-"):
         integration.set(integration.get()._replace(starting=(args[0], os.fsencode(args[-1]), oid)))
     try:
-        yield
+        yield env
     finally:
         # Even a timeout can leave a real conflict. Pin it before recovery can run.
         check_integration(hold_head=True, finished=True)
