@@ -2019,7 +2019,7 @@ class Folds:
     """
 
     def __init__(self):
-        self.kept = None, {}, {}, {}   # the runs at rest, their index, it `_tagged`, runs by name
+        self.kept = None, {}, {}, {}, frozenset()   # rest, index, `_tagged`, runs by name, NaN keys
         self.last = None, None         # a read's `open_runs.Reader.split` and its answers
 
     def of(self, records, now):
@@ -2035,25 +2035,39 @@ class Folds:
         kept = self.kept
         if kept[0] is not rest:
             tagged = _tagged(rest)
-            kept = self.kept = rest, {key: [entry for _, entry in entries]
-                                      for key, entries in tagged.items()}, tagged, _named(rest)
-        _, index, tagged, named = kept
+            nan_keys = frozenset(key for key, entries in tagged.items() if _has_nan(entries))
+            kept = self.kept = (rest, {key: [entry for _, entry in entries]
+                                       for key, entries in tagged.items()},
+                                tagged, _named(rest), nan_keys)
+        _, index, tagged, named, nan_keys = kept
         index = dict(index)
         for key, entries in _tagged(moving).items():
-            index[key] = [entry for _, entry in heapq.merge(tagged.get(key, ()), entries,
-                                                            key=_newest)]
-        lists = {}
-        for name, runs in named.items():
-            try:
-                lists.setdefault(config.resolve_session(name), []).append(runs)
-            except config.Error:
-                continue        # left out, as `runs_by_seat` leaves it
-        for seat, runs in transitions.runs_by_seat(moving).items():
-            lists.setdefault(seat, []).append(runs)
+            base = tagged.get(key, ())
+            if key in nan_keys or _has_nan(entries):
+                # NaN breaks total ordering, so replay `supersession_index`'s sort in name order.
+                merged = [entry for _, entry in sorted((*base, *entries), key=lambda item: item[0])]
+                merged.sort(key=lambda entry: entry[0], reverse=True)
+                index[key] = merged
+            else:
+                index[key] = [entry for _, entry in heapq.merge(base, entries, key=_newest)]
+        lists, resolved = {}, {}
+        for source in (named, _named(moving)):
+            for name, runs in source.items():
+                if name not in resolved:
+                    try:
+                        resolved[name] = config.resolve_session(name)
+                    except config.Error:
+                        resolved[name] = None
+                if (seat := resolved[name]) is not None:
+                    lists.setdefault(seat, []).append(runs)
         # a run at rest is never active, so only the others can be silent (`silent_for_run`)
         answers = index, {seat: _in_order(*runs) for seat, runs in lists.items()}, _silent(moving, now)
         self.last = split, answers
         return answers
+
+
+def _has_nan(entries):
+    return any(isinstance(entry[0], float) and math.isnan(entry[0]) for _, entry in entries)
 
 
 def _tagged(runs):
@@ -2064,7 +2078,7 @@ def _tagged(runs):
         for key, (entry,) in transitions.supersession_index((run,)).items():
             tagged.setdefault(key, []).append((run[0].name, entry))
     for entries in tagged.values():
-        entries.sort(key=_newest)
+        entries.sort(key=lambda item: item[1][0], reverse=True)
     return tagged
 
 

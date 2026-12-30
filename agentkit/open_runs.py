@@ -1,7 +1,8 @@
 """Which runs a read must look at, so that a run long over costs an open screen next to nothing.
 
-A run is open when it has no readable record, its state is not in `record.ENDED`, or its record
-was written within the hour or too freshly for `parsed` to keep; otherwise it is at rest.  A read
+A run is open when it has no readable record, its state is not in `record.ENDED`, its record
+was written within the hour or too freshly for `parsed` to keep, or it can still show a scheduled
+error retry or live health check; otherwise it is at rest.  A read
 looks at the open runs, resolving the paths only of a record that changed, and at the run
 directories as one list of strings.  A full read looks at every run again, its paths resolved again
 and itself classified again, so a run at rest that moved, or a symlink that did, shows by then.
@@ -14,7 +15,7 @@ from pathlib import Path
 import threading
 import time
 
-from . import config, look, parsed, record
+from . import config, look, parsed, record, transitions
 
 # The owner's call on 2 Nov 2026, to bring an idle screen near 0.05 cores: the screen re-reads only
 # the runs that can change, and a row may show a run at rest stale until the next full read.
@@ -97,11 +98,32 @@ def _listed(full, listing=None):
         return []
 
 
+def _valid_text(value):
+    return isinstance(value, str) and bool(value.strip()) and "\0" not in value
+
+
 def _open(directory, state):
-    if state is None or state.get("state") not in record.ENDED:
+    if state is None or (word := state.get("state")) not in record.ENDED:
         return True
     written = parsed.written(directory / "run.json", record._state, state)
-    return written is None or time.time_ns() - written < WRITTEN
+    if written is None or time.time_ns() - written < WRITTEN:
+        return True
+    try:
+        if (word == "error" and record.finite_number(state.get("error_retry_at"))
+                and transitions.going(state)):
+            return True
+        health = state.get("health")
+        if (word != "stopped" and state.get("merged") and not state.get("live_at")
+                and isinstance(health, dict) and _valid_text(health.get("command"))
+                and _valid_text(state.get("repo"))
+                and record.finite_number(state.get("finished_at"))):
+            from . import watch
+            return watch.awaiting_live(state)
+    except record.StopRequested:
+        raise
+    except Exception:
+        return False
+    return False
 
 
 class Reader:
