@@ -20,7 +20,7 @@ from contextlib import closing, contextmanager, suppress
 from decimal import Decimal
 from fractions import Fraction
 import hashlib
-from itertools import chain, zip_longest
+from itertools import chain, count, zip_longest
 import json
 import math
 import re
@@ -63,16 +63,18 @@ CREATE TABLE IF NOT EXISTS landing_decisions (
 """
 
 
+_EXPLAIN = count()
+
+
 def _index_only(db, bounds, args, *extra):
     # IF NOT EXISTS checks only the name. With the right index SQLite can return
     # rowids directly. A Column instruction means it must filter or sort rows.
-    # Step a real query to refresh any external schema change and tag EXPLAIN by
-    # schema version so Python's statement cache cannot serve a stale plan.
+    # Refresh any external schema change and give EXPLAIN a fresh SQL string so
+    # Python's statement cache cannot serve a plan from an older index.
     db.execute("SELECT 1 FROM landing_decisions WHERE 0").fetchall()
-    main_v = db.execute("PRAGMA main.schema_version").fetchone()[0]
-    temp_v = db.execute("PRAGMA temp.schema_version").fetchone()[0]
+    tag = next(_EXPLAIN)
     for query, params in ((bounds, args), *extra):
-        plan = db.execute(f"EXPLAIN /*{main_v}_{temp_v}*/ SELECT rowid " + query, params)
+        plan = db.execute(f"EXPLAIN /*{tag}*/ SELECT rowid " + query, params)
         if any(op[1] in ("Column", b"Column") for op in plan):
             return False
     return True
@@ -239,12 +241,15 @@ def unanswered_window(db, line, until):
             return None
         # Older SQLite has no octet_length(). Bound even values loaded for comparison.
         limit = db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
+        text_factory = db.text_factory
         try:
             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, min(limit, _PAYLOAD_BYTES))
+            db.text_factory = bytes
             with closing(db.cursor()) as cursor:
                 cursor.row_factory = None
                 return _window(cursor, line, until)
         finally:
+            db.text_factory = text_factory
             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, limit)
     except (OverflowError, UnicodeEncodeError, sqlite3.Error):
         return None
