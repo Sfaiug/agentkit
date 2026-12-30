@@ -30,6 +30,37 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
 
 class ReadsEachRecordOnce(unittest.TestCase):
+    def status(self, home, run_id, *args):
+        opens = home.write("opens.log", "")
+        done = home.run(sys.executable, "-c", AUDIT, AK, "run", "status", run_id, *args,
+                        env={"AGENTKIT_SESSION": SEAT, "RUN_OPENS": str(opens)})
+        self.assertEqual(done.code, 0, done.err)
+        self.assertIn(run_id, done.out)
+        return done.out, {Path(line).parent.name for line in opens.read_text().splitlines()}
+
+    def test_one_active_run_needs_no_supersession_search(self):
+        with Home() as home:
+            target, other = "20261203-0900-api", "20261204-0900-api"
+            now = time.time()
+            home.write(f".agentkit/runs/{other}/run.json", {
+                "run_id": other, "title": "fix api", "launched_session": OTHER,
+                "state": "pass", "verdict": "PASS", "merged": True, "finished_at": now})
+            for kind in ("queued", "running", "pass", "stopped"):
+                with self.subTest(kind=kind):
+                    home.write(f".agentkit/runs/{target}/run.json", {
+                        "run_id": target, "title": "fix api", "launched_session": SEAT,
+                        "state": kind, "started_at": now - DAY, **owner(os.getpid())})
+                    _, opened = self.status(home, target)
+                    self.assertEqual(opened, {target})
+
+            # Reaping can turn the same running record into an interruption before display.
+            home.write(f".agentkit/runs/{target}/run.json", {
+                "run_id": target, "title": "fix api", "launched_session": SEAT,
+                "state": "running", "started_at": now - DAY, "pid": 0})
+            out, opened = self.status(home, target)
+            self.assertIn(other, opened)
+            self.assertIn("✓ done", next(line for line in out.splitlines() if line.startswith(target)))
+
     def test_one_merged_run_needs_no_supersession_search(self):
         with Home() as home:
             failed, merged = "20261203-0900-api", "20261204-0900-api"
@@ -41,21 +72,13 @@ class ReadsEachRecordOnce(unittest.TestCase):
                 "run_id": merged, "title": "fix api", "launched_session": OTHER,
                 "state": "pass", "verdict": "PASS", "merged": True, "finished_at": now})
 
-            def status(run_id, *args):
-                opens = home.write("opens.log", "")
-                done = home.run(sys.executable, "-c", AUDIT, AK, "run", "status", run_id, *args,
-                                env={"AGENTKIT_SESSION": SEAT, "RUN_OPENS": str(opens)})
-                self.assertEqual(done.code, 0, done.err)
-                self.assertIn(run_id, done.out)
-                return done.out, {Path(line).parent.name for line in opens.read_text().splitlines()}
-
             for view in ((), ("--plain",), ("--why",), ("--json",)):
                 with self.subTest(view=view):
-                    _, opened = status(merged, *view)
+                    _, opened = self.status(home, merged, *view)
                     self.assertEqual(opened, {merged})
 
             # The first look at a failure reads done only because another seat replaced it.
-            out, opened = status(failed)
+            out, opened = self.status(home, failed)
             self.assertIn(merged, opened)
             self.assertIn("✓ done", next(line for line in out.splitlines() if line.startswith(failed)))
 

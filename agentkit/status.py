@@ -845,11 +845,14 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
     return word, "" if note == word else note
 
 
+# A later run cannot change the status word for these states.
+_NO_SUPERSESSION = (*run_record.ACTIVE, "pass", "stopped")
+
+
 def _unsettled_attention(state, index=None):
     """Whether a run outside active or self-resuming work still waits for an owner decision."""
     kind = state.get("state")
-    if (kind in (*run_record.ACTIVE, "pass", "stopped")
-            or _parked_activity(state) or _provider_wait_activity(state)):
+    if kind in _NO_SUPERSESSION or _parked_activity(state) or _provider_wait_activity(state):
         return False
     if transitions.settled(state, index):
         return False
@@ -1378,7 +1381,7 @@ def cmd_status(argv):
         state = _reap(directory, state) if state else {"run_id": directory.name, "state": "unreadable"}
         if wanted and not machine:
             # A resume can change the record before _reap. A merged run has no replacement.
-            if not state.get("merged"):
+            if not state.get("merged") and state.get("state") not in _NO_SUPERSESSION:
                 index = superseding()
             if looked:
                 # the look that just acknowledged an ending still shows it as it found it
