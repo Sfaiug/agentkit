@@ -315,7 +315,7 @@ def diagnostic(out, env=None, *, fetch=False):
     """Git can echo inline settings in pieces. Hide the whole diagnostic only when
     reporting a failure, since ref lock and missing pull ref retries need the original."""
     pr = hasattr(_RUN_CONTEXT, "pr_git")
-    if not (pr or fetch):
+    if not (pr or fetch or integration.get()):
         return out
     for name, value in {**tool_env(), **(env or {})}.items():
         if not value:
@@ -332,7 +332,7 @@ def diagnostic(out, env=None, *, fetch=False):
     return out
 
 
-def fetch(repo, *args, check=False, env=None):
+def fetch(repo, *args, check=False, env=None, before_retry=None):
     """`git fetch` as `git_out` answers it; `check` raises on a failure as `git` does.
 
     Every run's worktree shares one repository's refs, so two runs fetching at once race for
@@ -343,11 +343,16 @@ def fetch(repo, *args, check=False, env=None):
     not write fails the fetch at once as before.
     """
     deadline = time.monotonic() + TOOL_CAP
-    code, out = git_out(repo, "fetch", *args, env=env)
+    extra = {"before_retry": before_retry} if before_retry is not None else {}
+    code, out = git_out(repo, "fetch", *args, env=env, **extra)
     while code != 0 and time.monotonic() < deadline and ref_held(out):
+        if before_retry is not None:
+            before_retry()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            code, out = git_out(repo, "fetch", *args, timeout=deadline - time.monotonic(),
-                                env=env)
+            code, out = git_out(repo, "fetch", *args, timeout=remaining, env=env, **extra)
         except _FetchTimeout:
             if time.monotonic() < deadline:
                 raise
@@ -2476,6 +2481,20 @@ def _integration_identity(wt, writing):
     # Directory timestamps change as we work. HEAD and settings must be stable during discovery.
     dirs = tuple(key[:3] if isinstance(key, tuple) else key for key in ids)
     return (root, own, common, dirs, dot, shared, backlink, shallow), head, settings, stop
+
+
+def check_target_objects(wt, tip):
+    """A shallow server can return success with only part of the target history."""
+    env = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    if (git(wt, "cat-file", "-t", tip, env=env) != "commit"
+            or git(wt, "cat-file", "-t", f"{tip}^{{tree}}", env=env) != "tree"):
+        raise config.Error(f"cannot confirm target commit and tree at {tip}")
+    # Git treats shallow boundaries as roots. Only history already in HEAD may stop there.
+    shallow = integration.get().identity[-1]
+    roots = git(wt, "-c", "core.commitGraph=false", "rev-list",
+                "--max-parents=0" if shallow else "--quiet", tip, "--not", "HEAD", "--", env=env)
+    if shallow and set(roots.encode().split()).intersection(shallow[2].split()):
+        raise config.Error(f"incomplete shallow history for {tip}")
 
 
 def check_integration(env=None, *, hold_head=None):

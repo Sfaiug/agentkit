@@ -219,7 +219,7 @@ class ExactTargetLanding(unittest.TestCase):
         self.assertIn("<<<<<<<", (wt / "work.txt").read_text())
 
     def test_conflict_must_still_be_ours_at_fixer_and_abort(self):
-        self.advance(**{"work.txt": "conflict"})
+        tip = self.advance(**{"work.txt": "conflict"})
         wt, head = self.wt, self.lp.state["delivery_sha"]
 
         def log(line):
@@ -232,7 +232,7 @@ class ExactTargetLanding(unittest.TestCase):
 
         def interrupted(*args):
             subprocess.check_call(["git", "-C", wt, "rebase", "--abort"])
-            self.assertEqual(subprocess.call(["git", "-C", wt, "rebase", "origin/main"]), 1)
+            self.assertEqual(subprocess.call(["git", "-C", wt, "rebase", tip]), 1)
             raise run.Killed("interrupted")
 
         with patch.object(roundloop, "execute", interrupted):
@@ -336,6 +336,62 @@ class ExactTargetLanding(unittest.TestCase):
         tip = self.advance(fresh="present")
         self.assertEqual(self._land_after_rewrite(tip, tip), (True, [True]))
         self.assertEqual((self.wt / "fresh").read_text(), "present")
+
+    def test_direct_integration_borrows_no_ref_in_a_dev_only_checkout(self):
+        wt, owner, base = self.wt, self.owner, self.lp.base_sha
+        run.git(owner, "push", "origin", "main:dev")
+        run.git(wt, "config", "remote.origin.fetch", "+refs/heads/dev:refs/remotes/origin/dev")
+        run.git(wt, "fetch", "origin")
+        run.git(wt, "branch", "other", base)
+        run.git(wt, "symbolic-ref", "refs/remotes/origin/main", "refs/heads/other")
+        run.git(wt, "tag", "origin/main", base)
+        run.git(wt, "config", "fetch.prune", "true")
+        run.git(wt, "config", "fetch.pruneTags", "true")
+
+        def shared():
+            return ((wt / ".git/FETCH_HEAD").read_bytes(),
+                    run.git(wt, "for-each-ref", "--format=%(refname) %(symref) %(objectname)",
+                            "refs/remotes", "refs/tags", "refs/heads/other"))
+
+        before = shared()
+        tip = self.advance(fresh="present")
+        run.git(owner, "push", "origin", "main:dev", "main:refs/tags/server")
+        self.assertTrue(roundloop.integrate(self.lp, "origin/main"))
+        self.assertEqual((self.lp.base_sha, self.lp.state["target_sha"], run.git(wt, "rev-parse", "HEAD^")),
+                         (tip, tip, tip))
+        self.assertEqual(shared(), before)
+
+    def test_failed_fetch_rechecks_the_exact_branch_for_deletion(self):
+        origin, fetch = self.root / "origin.git", gitcall.fetch
+        run.git(origin, "branch", "release")
+        run.git(origin, "tag", "release")
+
+        def delete(*args, **kwargs):
+            run.git(origin, "branch", "-D", "release")
+            run.git(origin, "branch", "release/next")
+            run.git(origin, "branch", "other/refs/heads/release")
+            result = fetch(*args, **kwargs)
+            self.assertNotEqual(result[0], 0)
+            return result
+
+        with patch.object(gitcall, "fetch", delete):
+            self.assertFalse(roundloop.integrate(self.lp, "origin/release"))
+        self.assertTrue(self.lp.state["merge_failed"])
+        self.assertEqual(self.lp.state["merge_note"], "origin/release does not exist on origin; nothing to merge into")
+
+    def test_a_shallow_answer_needs_the_local_parents_even_with_a_commit_graph(self):
+        self.advance()
+        tip = self.advance(fresh="present")
+        proxy = self.root / "proxy.git"
+        run.git(self.root, "clone", "--bare", "--depth=1", (self.root / "origin.git").as_uri(), str(proxy))
+        run.git(self.wt, "remote", "set-url", "origin", str(proxy))
+        self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
+        self.assertTrue(self.lp.state["merge_failed"])
+        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.lp.state["delivery_sha"])
+        self.assertNotIn("target_sha", self.lp.state)
+        with patch.dict(os.environ, GIT_ALTERNATE_OBJECT_DIRECTORIES=str(self.owner / ".git/objects")):
+            self.assertTrue(roundloop.integrate(self.lp, "origin/main"))
+            self.assertEqual(self.lp.base_sha, tip)
 
     def test_direct_land_checks_main_without_fetching_in_a_dev_only_checkout(self):
         base = self.lp.base_sha
@@ -569,6 +625,7 @@ class ExactTargetLanding(unittest.TestCase):
                          ([(str(self.wt), str(self.wt))], tip, False))
         # Overlapping deliveries keep GIT_NO_REPLACE_OBJECTS continuously set and restore caller env on last exit.
         other_wt = self.root / "second"
+        run.git(self.wt, "fetch", "origin")
         run.git(self.wt, "worktree", "add", "--detach", str(other_wt), "HEAD")
         other_lp = fixture.make_loop(self.root / "second-run", other_wt)[0]
         run.git(self.wt, "replace", "HEAD", "HEAD^")

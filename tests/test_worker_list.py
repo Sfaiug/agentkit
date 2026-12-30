@@ -749,8 +749,7 @@ class WorkerList(unittest.TestCase):
         with patch.object(staffing, "collect_usage", return_value=self.providers()), \
                 patch.object(worker, "turn", side_effect=fake_turn), \
                 patch.object(roundloop, "released_gate_turn", nullcontext), \
-                patch.object(roundloop, "verify_work", side_effect=verified), \
-                patch.object(gitcall, "fetch", return_value=(0, "")):
+                patch.object(roundloop, "verify_work", side_effect=verified):
             self.assertEqual(roundloop.review(lp, "Build.", True, ""), "PASS")
             (lp.wt / "api.py").write_text("value = 2\n")
             git("commit", "-qam", "landing fix")
@@ -761,10 +760,10 @@ class WorkerList(unittest.TestCase):
             with self.assertRaises(turns.Killed):
                 roundloop.review(lp, "Landing fix.", True, "", record=False)
             self.assertIn("+value = 2", seen[1])
-            git("checkout", "-qb", "target", base)
+            git("remote", "add", "origin", ".")
+            git("checkout", "-qb", "main", base)
             (lp.wt / "api.py").write_text("value = 9\n")
             git("commit", "-qam", "advance target")
-            git("update-ref", "refs/remotes/origin/main", "HEAD")
             git("checkout", "-q", "feature")
             self.assertTrue(roundloop.integrate(lp, "origin/main"))
 
@@ -844,8 +843,7 @@ class WorkerList(unittest.TestCase):
                         patch.object(worker, "turn", side_effect=fake_turn), \
                         patch.object(roundloop, "released_gate_turn", nullcontext), \
                         patch.object(roundloop, "verify_work", side_effect=verified), \
-                        patch.object(roundloop, "fix_after_failed_review", return_value=False), \
-                        patch.object(gitcall, "fetch", return_value=(0, "")):
+                        patch.object(roundloop, "fix_after_failed_review", return_value=False):
                     self.assertEqual(roundloop.review(lp, "Build.", True, ""), "PASS")
                     (lp.wt / "api.py").write_text("value = 2\n")
                     if conflict:
@@ -856,13 +854,13 @@ class WorkerList(unittest.TestCase):
                     with self.assertRaises(turns.Killed):
                         roundloop.review(lp, "Landing fix.", True, "", record=False)
 
-                    git("checkout", "-qb", "target", base)
+                    git("remote", "add", "origin", ".")
+                    git("checkout", "-qb", "main", base)
                     if conflict:
                         (lp.wt / "config.txt").write_text("target change\n")
                         git("commit", "-qam", "advance target with a conflict")
                     else:
                         git("commit", "-q", "--allow-empty", "-m", "advance target")
-                    git("update-ref", "refs/remotes/origin/main", "HEAD")
                     git("checkout", "-q", "feature")
                     resumed = roundloop.Loop(lp.cfg, lp.run_dir, record.read_state(lp.run_dir), {},
                                              self.logs.append, lp.wt, lp.body, [], lp.context)

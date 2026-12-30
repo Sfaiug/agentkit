@@ -3004,8 +3004,8 @@ def resolve_conflicts(lp, upstream, out, how, tip=None, *, recheck=True):
     return True
 
 
-def fetch_origin(lp, *args):
-    rc, out = gitcall.fetch(lp.wt, "origin", *args)
+def fetch_origin(lp):
+    rc, out = gitcall.fetch(lp.wt, "origin")
     if rc != 0:
         return note(lp, f"git fetch origin failed: {gitcall.fetch_diagnostic(out)[-400:]}", failed=True)
     return True
@@ -3035,14 +3035,13 @@ def _integrate(lp, upstream, tip):
     # Delivery may already have fetched the exact commit that conflicted. A narrow
     # clone's ordinary fetch need never update the tracking branch to that commit.
     if tip is None:
-        # --prune: a merged PR's branch, deleted on origin, otherwise leaves its tracking ref
-        # behind, and push's lease holds a later run that reuses the name to that dead head
-        if not fetch_origin(lp, "--prune"):
-            return False
-        tip = gitcall.upstream_tip(lp.wt, upstream, check=False)
-        if not tip:
-            return note(lp, f"{upstream} does not exist on origin; nothing to merge into",
-                        failed=True)
+        try:
+            tip = transitions.origin_branch_sha(lp.wt, upstream, fetch=True)
+            gitcall.check_target_objects(lp.wt, tip)
+        except gitcall.Stopped:
+            raise
+        except config.Error as exc:
+            return note(lp, str(exc), failed=True)
     else:
         tip = gitcall.git(lp.wt, "rev-parse", f"{tip}^{{commit}}")
     lp.integration_tip = tip
