@@ -205,14 +205,81 @@ def look(seat, answered, event, said, records=None):
                     records=records)
 
 
+class _Bars:
+    """Attached seats' task bars, reconciled in at most one disposable fork.
+    Only a fresh tmux listing confirming every bar (`statusbar.reconcile_tasks`) confirms a
+    sample, so a failed write or a hook that ran between wakes cannot strand line two."""
+
+    checking = sample = None
+
+    def close(self):
+        checking, self.checking = self.checking, None
+        if checking is not None:
+            checking.close()
+
+    def stir(self, listener):
+        import signal
+        import socket
+        from . import bar_tasks, config, menu, statusbar, update
+        if self.checking is not None:
+            try:
+                matched = self.checking.recv(1)
+            except OSError:
+                return
+            if not matched:
+                self.sample = None
+            self.close()
+        if (not update.publishes() or (held := menu._RUN_RECORDS) is None
+                or (tasks := bar_tasks.by_seat(held.reader.split[2])) is None):
+            self.sample = None
+            return
+        # A writer can show an entire short probe between two otherwise identical samples.
+        try:
+            stamp = (config.STATE / "statusbar.lock").stat().st_mtime_ns
+        except FileNotFoundError:
+            stamp = None
+        except OSError:
+            self.sample = None
+            return
+        sample = stamp, {name: [(*task, getattr(task, "reason", None), getattr(task, "age", None))
+                                for task in own]
+                         for name, own in tasks.items() if own}
+        if sample == self.sample:
+            return
+        checking, reply = socket.socketpair()
+        try:
+            checking.setblocking(False)
+            pid = os.fork()
+        except BaseException:
+            self.sample = None
+            try:
+                checking.close()
+            finally:
+                reply.close()
+            raise
+        if pid == 0:
+            try:
+                listener.close()
+                checking.close()
+                signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+                if statusbar.reconcile_tasks(tasks, bar_tasks.read):
+                    reply.sendall(b"y")
+            except BaseException:
+                os._exit(1)
+            os._exit(0)
+        self.checking, self.sample = checking, sample
+        reply.close()
+
+
 def serve(listener, ino, reader=None, server=None):
     """Serve until the reader or its original server goes, or where `reader` is 0, alone, its
     checkout, the install changes or the socket is no longer ours. A refused event goes cold."""
     import select
     import signal
     import time
-    # turn_end too, what each fork judges with, imported once here
-    from . import config, host, menu, notify, record, turn_end, update, warm  # noqa: F401
+    # turn_end, bar_tasks and statusbar too, what forks judge and reconcile with, imported once
+    from . import (bar_tasks, config, gitcall, host, menu, notify, record,  # noqa: F401
+                   statusbar, turn_end, update, warm)
     reader = os.getppid() if reader is None else reader
 
     def gone():
@@ -242,9 +309,10 @@ def serve(listener, ino, reader=None, server=None):
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each look reaped as it ends
     watch = select.poll()
     watch.register(listener, select.POLLIN)
+    bars, due = _Bars(), time.monotonic() + menu.STIR
     while True:
         warm._resident()       # a look forked from swapped memory reads it back first
-        ready = watch.poll(int(menu.STIR * 1000))
+        ready = watch.poll(max(0, int((due - time.monotonic()) * 1000)))
         try:
             if gone() or update.outdated() or os.stat(sock).st_ino != ino:
                 leave()
@@ -263,8 +331,18 @@ def serve(listener, ino, reader=None, server=None):
                 continue
             if os.fork() == 0:
                 listener.close()
+                bars.close()
                 _take(conn, records)
             conn.close()
+        if not ready or time.monotonic() >= due:
+            due = time.monotonic() + menu.STIR
+            try:
+                bars.stir(listener)
+            except (record.StopRequested, gitcall.Stopped):
+                bars.close()
+                raise
+            except Exception:
+                bars.sample = None     # a failed stat or fork is no confirmation
 
 
 def _take(conn, records):

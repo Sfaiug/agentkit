@@ -66,9 +66,7 @@ class Warm(WarmAudit, unittest.TestCase):
         self.hooks = Hooks(home)
         self.seat = Seat(home, NAME)
         self.reads = home.root / "reads"
-        home.fake("python3", f"#!/bin/sh\ncase $1 in */agentkit/looker.py|*/agentkit/warm.py) "
-                             f"exec {shlex.quote(sys.executable)} -c {shlex.quote(AUDIT)} \"$@\";; "
-                             f"esac\nexec {shlex.quote(sys.executable)} \"$@\"\n")
+        self.audit()
         self.state, self.runs = home.path / ".agentkit/state", home.path / ".agentkit/runs"
         ended, written = time.time() - 7200, []
         for number in range(40):            # many runs of another seat, ended hours ago
@@ -81,6 +79,16 @@ class Warm(WarmAudit, unittest.TestCase):
         # filesystem's clock can give two writes in one tick the same times.  As a run long over.
         while time.time_ns() - max(run.stat().st_ctime_ns for run in written) <= 1e9:
             time.sleep(0.05)
+
+    def audit(self, server=""):
+        audit = AUDIT if not server else AUDIT.replace("del sys.argv[0]", f"""
+if sys.argv[1].endswith("warm.py"):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(sys.argv[1])))
+    exec({server!r})
+del sys.argv[0]""")
+        self.home.fake("python3", f"#!/bin/sh\ncase $1 in */agentkit/looker.py|*/agentkit/warm.py) "
+                                  f"exec {shlex.quote(sys.executable)} -c {shlex.quote(audit)} \"$@\";; "
+                                  f"esac\nexec {shlex.quote(sys.executable)} \"$@\"\n")
 
     def prompt(self):
         """The owner's prompt, as the seat's harness tells its hook, once the hook and all it
@@ -131,6 +139,8 @@ class Warm(WarmAudit, unittest.TestCase):
             "state": "running", "step": "reviewer", "started_at": time.time()})
 
     def test_a_run_s_step_is_shown_on_the_bar_by_the_looker_too(self):
+        # Keep the publish fast-path independent of periodic task-bar wakes.
+        self.audit("from agentkit import menu; menu.STIR = 3600")
         looker = self.warm()
         self.step()
         # a run is on the version it was launched with, and the looker up is the live install's
