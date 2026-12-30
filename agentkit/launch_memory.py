@@ -13,7 +13,7 @@ import stat
 import time
 from typing import NamedTuple
 
-from . import config, host, record
+from . import config, host, launch_marker, record
 
 
 NS_PER_SECOND = 1_000_000_000
@@ -237,6 +237,7 @@ def clear_launch():
     """Only the process and scope continue across a slot release, even if its timestamp repeats."""
     global _current, _grant
     _current = _grant = None
+    launch_marker.clear()
 
 
 def granted(decision, rowid, queued_at):
@@ -370,3 +371,4 @@ def launch(run_dir, role):
                 key = owner.run_dir.name, owner.boot, owner.slot_started_at, owner.scope()
                 retry = grant[1] if grant and grant[0] == key else None
                 _current = Observation(owner, launched, mb, first, retry)
+                launch_marker.publish(_current)

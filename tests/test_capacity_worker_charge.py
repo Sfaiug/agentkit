@@ -1,11 +1,13 @@
 """Worker startup peaks by role and growth from each local launch's own baseline."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, nullcontext
+from contextlib import closing, nullcontext, suppress
+import errno
 import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import time
 import unittest
@@ -15,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.clock import Clock  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
 from agentkit import (  # noqa: E402
-    config, gate, history, host, launch_memory, machine_turn, orch, record, turns, worker)
+    config, gate, history, host, launch_marker, launch_memory, machine_turn, orch, record, turns, worker)
 
 RUN, PID, NOW = "fix-api", 4242, 10000     # NOW: the sandbox's fixed clock
 MIB = 1 << 20
@@ -40,6 +42,7 @@ class WorkerCharge(Sandbox):
         self.run_dir = config.RUNS / RUN
         self.run_dir.mkdir()
         self.stamp = self.run_dir / worker.LAUNCHED
+        self.addCleanup(launch_memory.clear_launch)
         history.start_run(RUN)
         self.ready()
 
@@ -211,6 +214,166 @@ class WorkerCharge(Sandbox):
             call("reviewer")
         self.assertIsNone(launch_memory.snapshot())
         connect.assert_not_called()
+
+    def test_launch_marker_exists_only_for_the_current_local_attempt(self):
+        prefix = f"/memfd:{launch_marker.PREFIX}:"
+        real_pid = int(os.readlink("/proc/self"))
+        repo = str(Path(__file__).resolve().parents[1])
+
+        def markers(pid="self"):
+            found = []
+            for entry in os.scandir(f"/proc/{pid}/fd"):
+                with suppress(OSError):
+                    target = os.readlink(entry.path)
+                    if target.startswith(prefix):
+                        found.append((int(entry.name), target))
+            return found
+
+        def open_fds():
+            return len(os.listdir("/proc/self/fd"))
+
+        scan_src = (
+            "def scan(p):\n"
+            " r=[]\n"
+            " for e in os.scandir(f'/proc/{p}/fd'):\n"
+            "  try:\n"
+            "   t=os.readlink(e.path)\n"
+            "   if t.startswith(pfx): r.append(t)\n"
+            "  except OSError: pass\n"
+            " return r\n"
+        )
+
+        def from_other_process():
+            code = f"import json,os,sys\npfx=sys.argv[2]\n{scan_src}print(json.dumps([scan(sys.argv[1]),scan('self')]))"
+            return json.loads(subprocess.check_output([sys.executable, "-c", code, str(real_pid), prefix], text=True))
+
+        launch_memory.clear_launch()
+        base_fds = open_fds()
+        self.assertEqual(markers(), [])
+
+        with patch.object(sqlite3, "connect", side_effect=AssertionError):
+            self.stamp.unlink()
+            self.start_worker(80, age=10)
+            first = launch_memory.snapshot()
+            expected = launch_marker.label(first)
+            target = f"/memfd:{expected} (deleted)"
+            found = markers()
+            self.assertEqual([t for _, t in found], [target])
+            self.assertFalse(os.get_inheritable(found[0][0]))
+            self.assertTrue(expected.startswith(f"{launch_marker.PREFIX}:{first.observed_ns}:1:"))
+            for hidden in (str(self.run_dir), str(self.scope), RUN, self.boot):
+                self.assertNotIn(hidden, expected)
+            self.assertEqual({p.name for p in self.run_dir.iterdir()}, {"run.json", worker.LAUNCHED})
+            self.assertEqual(from_other_process(), [[target], []])
+
+            owner, stamp = first.identity, first.stamp
+            base_digest = launch_marker.digest(owner, stamp)
+            self.assertEqual(launch_marker.digest(
+                owner._replace(slot_started_at=float(owner.slot_started_at), step_at=float(owner.step_at)),
+                stamp), base_digest)
+            for alt_owner, alt_stamp in (
+                    (owner._replace(run_dir=config.RUNS / "other"), stamp),
+                    (owner._replace(pid=owner.pid + 1), stamp), (owner._replace(ticks=owner.ticks + 1), stamp),
+                    (owner._replace(boot="boot-z"), stamp), (owner._replace(step="reviewer"), stamp),
+                    (owner._replace(slot_started_at=owner.slot_started_at + 1), stamp),
+                    (owner._replace(step_at=owner.step_at + 1), stamp),
+                    (owner._replace(unit=owner.unit.with_name("other.scope")), stamp),
+                    (owner._replace(unit_inode=owner.unit_inode + 1), stamp),
+                    (owner, (stamp[0] + 1, stamp[1])), (owner, (stamp[0], stamp[1] + 1))):
+                self.assertNotEqual(launch_marker.digest(alt_owner, alt_stamp), base_digest)
+
+            held, seen_mid = host.held_mb, []
+            with patch.object(host, "held_mb", lambda u, *, swap: (seen_mid.append(markers()), held(u, swap=swap))[1]):
+                self.start_worker(120, age=10)
+            self.assertEqual(seen_mid, [[]])
+            second = launch_memory.snapshot()
+            self.assertEqual((second.stamp, second.first, first.first), (first.stamp, False, True))
+            self.assertEqual([t for _, t in markers()], [f"/memfd:{launch_marker.label(second)} (deleted)"])
+            self.assertNotEqual(launch_marker.label(second), expected)
+            self.assertEqual(open_fds(), base_fds + 1)
+
+            self.stamp.write_bytes(b"keep-stamp\n")
+            stamp_ino = self.stamp.lstat().st_ino
+            self.start_worker(130, age=8)
+            nonempty = launch_memory.snapshot()
+            self.assertEqual([t for _, t in markers()], [f"/memfd:{launch_marker.label(nonempty)} (deleted)"])
+            self.assertEqual((self.stamp.read_bytes(), self.stamp.lstat().st_ino), (b"keep-stamp\n", stamp_ino))
+            self.assertEqual({p.name for p in self.run_dir.iterdir()}, {"run.json", worker.LAUNCHED})
+            if hasattr(os, "listxattr"):
+                with suppress(OSError):
+                    self.assertEqual(os.listxattr(self.stamp), [])
+
+            self.stamp.chmod(0o200)
+            try:
+                self.start_worker(135, age=7)
+                self.assertEqual((len(markers()), self.stamp.lstat().st_ino, self.stamp.lstat().st_mode & 0o777),
+                                 (1, stamp_ino, 0o200))
+            finally:
+                self.stamp.chmod(0o600)
+
+            linked_target = self.run_dir / "keep.txt"
+            linked_target.write_bytes(b"target\n")
+            self.stamp.unlink()
+            self.stamp.symlink_to(linked_target)
+            self.start_worker(140, age=6)
+            self.assertEqual((markers(), self.stamp.is_symlink(), linked_target.read_bytes()), ([], True, b"target\n"))
+            self.stamp.unlink()
+            linked_target.unlink()
+
+            self.start_worker(145, age=6)
+            self.start_worker(145, age=6, role=None)    # remote retry retires the old marker
+            self.assertEqual((markers(), launch_memory.snapshot()), ([], None))
+
+            self.start_worker(150, age=5)
+            with patch.object(host, "held_mb", side_effect=RuntimeError):
+                self.start_worker(150, age=5)           # failed retry retires the old marker
+            self.assertEqual(markers(), [])
+
+            self.start_worker(155, age=4)
+            self.stamp.unlink()
+            self.stamp.symlink_to(self.run_dir / "missing" / "stamp")
+            with self.assertRaises(OSError):
+                self.start_worker(155, age=4)           # failed touch retires the old marker
+            self.assertEqual(markers(), [])
+            self.stamp.unlink()
+
+            self.start_worker(160, age=4)
+            self.assertEqual(len(markers()), 1)
+            launch_memory.clear_launch()
+            self.assertEqual((markers(), from_other_process(), open_fds()), ([], [[], []], base_fds))
+
+        fork_code = (
+            "import json,os,sys\nfrom pathlib import Path\nsys.path.insert(0,sys.argv[1])\n"
+            f"from agentkit import launch_marker,launch_memory\npfx=sys.argv[2]\n{scan_src}"
+            "o=launch_memory.Identity(Path('/r/fix-api'),os.getpid(),'b',7,'executor',1.0,2.0,Path('/u/a.scope'),9)\n"
+            "obs=launch_memory.Observation(o,(3,4),100.0,True,None,55)\n"
+            "n=launch_marker.publish(obs)\n"
+            "r,w=os.pipe()\npid=os.fork()\n"
+            "if pid==0:\n os.close(r);out=[scan('self'),launch_marker.publish(obs),scan('self')];"
+            "os.write(w,json.dumps(out).encode());os.close(w);os._exit(0)\n"
+            "os.close(w);c=json.loads(os.read(r,4096).decode());os.close(r);os.waitpid(pid,0)\n"
+            "print(json.dumps([n,scan('self'),c]))"
+        )
+        fork_out = json.loads(subprocess.check_output([sys.executable, "-c", fork_code, repo, prefix], text=True))
+        self.assertEqual((fork_out[1], fork_out[2]), ([f"/memfd:{fork_out[0]} (deleted)"], [[], None, []]))
+
+        self.start_worker(90, age=3)
+        self.assertEqual(len(markers()), 1)
+        for ctx, age, peak in (
+                (patch.object(os, "memfd_create", side_effect=OSError(errno.ENOSYS, "no memfd")), 2, 260),
+                (patch.object(launch_marker.sys, "platform", "darwin"), 1, 280),
+                (patch.object(launch_marker, "publish", side_effect=RuntimeError), 0, 290)):
+            with ctx:
+                self.start_worker(100, age=age)
+            self.assertEqual(markers(), [])
+            self.holds(peak)
+            self.assertEqual(self.sample(), (peak, None, self.boot))
+        self.assertEqual(self.launches(), [
+            (RUN, self.boot, NOW - 100, (NOW - 2) * 10**9, "executor", 0, 100, 260, 160),
+            (RUN, self.boot, NOW - 100, (NOW - 1) * 10**9, "executor", 0, 100, 280, 180),
+            (RUN, self.boot, NOW - 100, NOW * 10**9, "executor", 0, 100, 290, 190)])
+        launch_memory.clear_launch()
+        self.assertEqual(markers(), [])
 
     def start_worker(self, mb, age=10, role="executor"):
         touch, at = Path.touch, time.time() - age
