@@ -2243,14 +2243,14 @@ def _waits_for_company(turn, held, stacks, checks, suite, log, since=None):
 
 def _idle_mean(held):
     """The processors the host had idle on average since the line's kept reading (`held.idle`),
-    a Fraction, or None: the host unread, no reading kept, or one of another start of the host
-    (its boot clock or idle ticks above now's) or under IDLE_SPAN old.  The host is read once a pass, and
+    a Fraction, or None if either reading is missing, their tick rates differ, the boot clock
+    or idle counter moved backwards, or less than IDLE_SPAN elapsed.  The host is read once a pass, and
     `held.idle` left as what the pass keeps should it wait: the kept reading where that is under
     IDLE_SPAN old or the host unread, else now's."""
     from . import host
     if "mean" not in vars(held):
         now, kept, held.mean = host.idle_reading(), held.idle, None
-        if now and kept and kept.boot_ns <= now.boot_ns and (
+        if now and kept and kept.clk_tck == now.clk_tck and kept.boot_ns <= now.boot_ns and (
                 kept.cpu_idle_ticks <= now.cpu_idle_ticks):
             if now.boot_ns - kept.boot_ns < IDLE_SPAN * 10**9:
                 return None
