@@ -155,8 +155,8 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
             return 999
 
         def observe():
-            self.assertEqual([menu.task_projection(s, run_dir=d) for d, s in saved],
-                             [(2, "waiting"), (2, "moving"), (2, "moving")])
+            self.assertEqual(self.moving(lambda: menu.own_tasks(saved[1:])), [(2, "moving")] * 2)
+            self.assertEqual(menu.own_tasks(saved[:1]), [(2, "waiting")])
             self.assertEqual(menu.task_projection(record.read_state(twin), run_dir=twin),
                              (2, "waiting"))
 

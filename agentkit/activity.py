@@ -27,17 +27,23 @@ class Work(NamedTuple):
 
 _PREFIX = "tmp-activity-"
 REPORT = re.compile(_PREFIX + r"([1-9][0-9]{0,6})-([0-9]{1,20})-[0-9a-f]{16}")
-_LIMIT = 4096
-# One page past the largest report so a normal read-only mmap of a leftover report after
-# failed unlink never matches the scope's VMA range in /proc/<pid>/map_files.
-_SPAN = ((_LIMIT - 1) // mmap.PAGESIZE + 2) * mmap.PAGESIZE
+_FIXED = 4096
+_LIMIT = 1 << 20    # a progress report can hold a whole pool's concurrent commands
 _MAX_PID = 1 << 22    # Linux PID_MAX_LIMIT
 # Iterating shared details can raise RuntimeError if a dictionary changes size.
 _ERRORS = (OSError, ValueError, TypeError, RuntimeError, OverflowError, AttributeError, MemoryError,
            ctypes.ArgumentError)
-_CLEAR = bytes(_LIMIT)
+_CLEAR = bytes(4)
 _PROGRESS = ".progress.json"
 _DIGEST = hashlib.sha256().digest_size
+_PAYLOAD = _LIMIT - _DIGEST - len(_CLEAR)
+
+
+# One page past the largest report so a normal read-only mmap of a leftover report after
+# failed unlink never matches the scope's VMA range in /proc/<pid>/map_files.
+def _span(changing):
+    limit = _LIMIT if changing else _FIXED
+    return ((limit - 1) // mmap.PAGESIZE + 2) * mmap.PAGESIZE
 
 
 def _lock(fd, held, changing):
@@ -45,7 +51,7 @@ def _lock(fd, held, changing):
     without spending a descriptor another command needs to launch. Python 3.11's mmap always
     duplicates the descriptor, so ask the kernel directly."""
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    libc, size = ctypes.CDLL(None), ctypes.c_size_t(_SPAN)
+    libc, size = ctypes.CDLL(None), ctypes.c_size_t(_span(changing))
     libc.mmap.restype = ctypes.c_void_p
     prot, flags = (mmap.PROT_WRITE, mmap.MAP_SHARED) if changing else (0, mmap.MAP_PRIVATE)
     address = libc.mmap(None, size, prot, flags, fd, ctypes.c_long(0))
@@ -83,7 +89,7 @@ def _copy(write, address, data):
 
 
 def _encode(row, *, changing=False):
-    limit = _LIMIT - _DIGEST if changing else _LIMIT
+    limit = _PAYLOAD if changing else _FIXED
     # Stopping early leaves the encoder's circular reference table holding the
     # entire input until GC. The byte and recursion limits already reject cycles.
     data = bytearray()
@@ -92,10 +98,9 @@ def _encode(row, *, changing=False):
             raise ValueError("activity too large")
         data.extend(chunk.encode("ascii"))
     if changing:
-        # A read racing a copy can mix two otherwise valid reports. Check the entire
-        # snapshot, including padding, without making the writer wait on readers.
-        data = data.ljust(limit)
-        data = hashlib.sha256(data).digest() + data
+        # Reserve the space once but only copy the current snapshot. Its digest
+        # rejects a read racing a replacement, even one of a different length.
+        data = len(data).to_bytes(len(_CLEAR), "little") + hashlib.sha256(data).digest() + data
     return data
 
 
@@ -189,23 +194,23 @@ def _finite(text):
     return value
 
 
-def _mapping(row):
+def _mapping(row, span):
     if len(row) != 5:
         return None
     pid, address = row[3], row[4]
     if (type(pid) is int and 0 < pid <= _MAX_PID and type(address) is int
-            and 0 < address <= (1 << 64) - _SPAN and address % mmap.PAGESIZE == 0):
-        return pid, address
+            and 0 < address <= (1 << 64) - span and address % mmap.PAGESIZE == 0):
+        return pid, address, span
     return None
 
 
-def _mapped(path, pid, address):
+def _mapped(path, pid, address, span):
     """On overlayfs the mapping holds the backing file, so flock drops when the descriptor
     closes. Confirm the writer's exact span still maps this file without scanning processes."""
     if not path or not path.endswith(".json"):
         return False
     try:
-        target = os.readlink(f"/proc/{pid}/map_files/{address:x}-{address + _SPAN:x}")
+        target = os.readlink(f"/proc/{pid}/map_files/{address:x}-{address + span:x}")
     except OSError:
         return False
     return target == path
@@ -219,18 +224,24 @@ def _read(path):
             locked = False
         except BlockingIOError:
             locked = True
-        data = file.read(_LIMIT + 1)
-        if not data or len(data) > _LIMIT:
-            return
+        changing = path.name.endswith(_PROGRESS)
+        if changing:
+            size = int.from_bytes(file.read(len(_CLEAR)), "little")
+            if not 0 < size <= _PAYLOAD:
+                return
+            digest = file.read(_DIGEST)
+            data = file.read(size)
+            if len(data) != size or digest != hashlib.sha256(data).digest():
+                return
+        else:
+            data = file.read(_FIXED + 1)
+            if not data or len(data) > _FIXED:
+                return
         resolved = None if locked else os.readlink(f"/proc/self/fd/{file.fileno()}")
-    if path.name.endswith(_PROGRESS):
-        if len(data) != _LIMIT or data[:_DIGEST] != hashlib.sha256(data[_DIGEST:]).digest():
-            return
-        data = data[_DIGEST:]
     row = json.loads(data, parse_float=_finite, parse_constant=_finite, object_pairs_hook=waiter._strict)
     if not isinstance(row, list) or len(row) not in (3, 5):
         return
-    mapping = _mapping(row)
+    mapping = _mapping(row, _span(changing))
     if len(row) == 5 and mapping is None:
         return
     work = Work(*row[:3])

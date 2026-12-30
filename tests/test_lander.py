@@ -132,6 +132,15 @@ class LanderFixture:
     def wait(self, directory):
         return record.read_state(directory)["waiting_on"]
 
+    def moving(self, read):
+        # The command starts without waiting for the display writer.
+        deadline = time.monotonic() + 10
+        while True:
+            tasks = read()
+            if all(task == (2, "moving") for task in tasks) or time.monotonic() >= deadline:
+                return tasks
+            time.sleep(.01)
+
     def assert_cleaned(self):
         self.assertEqual(list(config.WT.glob("land-*")), [])
         self.assertEqual(run.git(self.repo, "worktree", "list", "--porcelain").count("worktree "), 1)
@@ -712,7 +721,7 @@ class Lander(LanderFixture, unittest.TestCase):
             job = pool.submit(land.check_line, self.turn)
             try:
                 self.assertTrue(spawned.wait(15))
-                active = tasks()
+                active = self.moving(tasks)
                 self.assertEqual(active, [(2, "moving")] * 2)
                 for task in active:
                     self.assertEqual(task.reason, f"running tests on {gate.history.machine_name()}")
@@ -765,14 +774,56 @@ class Lander(LanderFixture, unittest.TestCase):
 
     def test_a_failed_display_update_never_writes_a_clear(self):
         directory = self.member()
-        with land.check_activity.prepare([(directory, record.read_state(directory))]):
-            publish = land.check_activity.on_child.get()
-            with patch.object(activity, "_copy", side_effect=OSError) as writes:
+        entered, release = threading.Event(), threading.Event()
+        encoded = threading.Event()
+
+        def fail(*_args):
+            entered.set()
+            release.wait(10)
+            raise OSError
+
+        def too_large(*_args, **_kw):
+            encoded.set()
+            raise MemoryError
+
+        with ExitStack() as done:
+            with land.check_activity.prepare([(directory, record.read_state(directory))]):
+                publish = land.check_activity.on_child.get()
+                writes = done.enter_context(patch.object(activity, "_copy", side_effect=fail))
+                with ThreadPoolExecutor(1) as pool:
+                    job = pool.submit(publish, os.getpid(), "1/1")
+                    try:
+                        self.assertTrue(entered.wait(10))
+                        job.result(timeout=5)
+                    finally:
+                        release.set()
+                done.enter_context(patch.object(activity, "_encode", too_large))
                 publish(os.getpid())
-                with patch.object(activity, "_encode", side_effect=MemoryError):
-                    publish(os.getpid())
+                self.assertTrue(encoded.wait(10))
             writes.assert_called_once()
             self.assertTrue(any(writes.call_args.args[2]))
+
+    def test_the_last_live_shard_shows_before_the_others_finish_cleanup(self):
+        directory = self.member()
+        saved = [(directory, record.read_state(directory))]
+        live = set(range(1, 201))
+
+        def child(pid):
+            if pid in live:
+                return host.ProcStat("S", 1, pid, 1)
+
+        with (patch.object(host, "proc_stat", child), patch.object(activity, "time") as display,
+              land.check_activity.prepare(saved)):
+            publish = land.check_activity.on_child.get()
+            for pid in sorted(live):
+                display.time.return_value = pid
+                publish(pid, str(pid), f"helper-{pid}")
+            # No piece has returned its box yet. The evidence exceeds one page.
+            live = {200}
+            active, = self.moving(lambda: menu.own_tasks(saved, now=250))
+            self.assertEqual((active.reason, active.since), ("running tests on helper-200", 200))
+            live.clear()
+            self.assertEqual(menu.own_tasks(saved), [(2, "waiting")])
 
     def test_display_failures_leave_the_verdict_and_stops_alone(self):
         members = [self.member("first"), self.member("later", 2, more="yes")]
@@ -783,6 +834,17 @@ class Lander(LanderFixture, unittest.TestCase):
         with patch.object(activity, "progress", side_effect=record.StopRequested):
             with self.assertRaises(record.StopRequested):
                 land.check_line(self.turn)
+        stopped = threading.Event()
+
+        def stop(**_kw):
+            stopped.set()
+            raise record.StopRequested
+
+        with patch.object(activity, "progress") as progress, self.assertRaises(record.StopRequested):
+            progress.return_value.__enter__.return_value = stop
+            with land.check_activity.prepare([(d, record.read_state(d)) for d in members]):
+                land.check_activity.on_child.get()(os.getpid(), "1/1")
+                self.assertTrue(stopped.wait(10))
         first, second = MagicMock(), MagicMock()
         first.__exit__.side_effect = MemoryError
         second.__exit__.side_effect = record.StopRequested
@@ -833,7 +895,7 @@ class Lander(LanderFixture, unittest.TestCase):
             result = launch(*args, on_spawn=on_spawn, **kw)
             if shard == "4/4":
                 try:
-                    active = task()
+                    active, = self.moving(lambda: [task()])
                     self.assertEqual(active, (2, "moving"))
                     self.assertEqual(active.reason, f"running tests on {gate.history.machine_name()}")
                     self.assertEqual(active.since, 1000)
@@ -880,7 +942,7 @@ class Lander(LanderFixture, unittest.TestCase):
             display.time.return_value = started = 1000 + len(places)
 
             def observe():
-                active = tasks()
+                active = self.moving(tasks)
                 self.assertEqual(active, [(2, "moving")] * 2)
                 self.assertEqual([(t.reason, t.since) for t in active],
                                  [(f"running tests on {place}", started)] * 2)

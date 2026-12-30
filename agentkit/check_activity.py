@@ -5,10 +5,10 @@ ticks suffice within a live mapping (it cannot survive a reboot), and exit
 invalidates even a report we couldn't replace.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from itertools import islice
-import threading
+from queue import SimpleQueue
 
 from . import activity, gitcall, history, host, record
 
@@ -35,55 +35,48 @@ def _attempt(state):
 
 
 class _Children:
-    # Keep a bounded set of witnesses in the prepared page even on a large host.
-    # As they finish, others take their place. Readers can skip an exit immediately.
-    _WINDOW = 8
+    """A slow report must never hold up a pipe, a watchdog or another launch."""
 
-    def __init__(self, reports):
-        self.reports = reports
-        self.live = {}
-        self.lock = threading.Lock()
-        self.pending = None
+    def __init__(self):
+        self.updates = SimpleQueue()
 
     @_optional()
     def __call__(self, pid, piece=None, place=None):
         started = activity.time.time()
         child = host.proc_stat(pid)
         if child and not child.exited:
-            entry = pid, child.start, place, started
-            if piece is None:
-                self._show((entry,))
-            else:
-                self._update(piece, entry)
+            self.updates.put((piece, (pid, child.start, place, started)))
 
     @_optional()
     def finished(self, piece):
-        self._update(piece, None)
+        self.updates.put((piece, None))
 
-    def _show(self, children):
-        for show in self.reports:
-            with _optional():
-                show(children=children)
+    def write(self, reports):
+        live = {}
+        while update := self.updates.get():
+            piece, child = update
+            live.pop(None, None)    # an unsplit command ends before any other starts
+            if child is None:
+                live.pop(piece, None)
+            else:
+                live[piece] = child
+            # Catch up with concurrent launches before encoding one snapshot.
+            if not live or not self.updates.empty():
+                continue
+            children = tuple(live.values())
+            for show in reports:
+                with _optional():
+                    show(children=children)
 
-    def _update(self, piece, child):
-        # A sibling never waits for display I/O. The writer picks up any
-        # intervening spawns so an older snapshot cannot overwrite a newer one.
-        with self.lock:
-            if child:
-                self.live[piece] = child
-            elif self.live.pop(piece, None) is None or len(self.live) < self._WINDOW:
-                return
-            writing = self.pending is not None
-            self.pending = children = tuple(islice(self.live.values(), self._WINDOW))
-            if writing:
-                return
-        while True:
-            self._show(children)
-            with self.lock:
-                if self.pending is children:
-                    self.pending = None
-                    return
-                children = self.pending
+    @contextmanager
+    def reporting(self, reports):
+        with ThreadPoolExecutor(1) as pool:
+            try:
+                writer = pool.submit(self.write, reports)
+                yield self
+            finally:
+                self.updates.put(None)
+            writer.result()    # a stop must reach the checker, even at shutdown
 
 
 @_optional()
@@ -105,7 +98,8 @@ def prepare(members):
                     progress = activity.progress(directory, "landing", clear_on_error=False,
                                                  attempt=_attempt(state))
                     reports.append(report.enter_context(progress))
-            token = on_child.set(_Children(reports) if reports else None)
+            children = opened.enter_context(_Children().reporting(reports)) if reports else None
+            token = on_child.set(children)
         yield
     finally:
         if token is not None:
