@@ -592,17 +592,22 @@ def slot_note(state):
     saved_pause = kind == "paused" or reason == slot_line(None)
     if kind == "setup":
         return reason if reason and not saved_pause else "waiting for setup"
-    paused = _paused_out(state)
-    if paused:
-        return slot_line(None)
-    _, _, queue, *_ = slot_queue()
-    run_id = state.get("run_id")
-    if run_id in queue:
-        if queue[0] != run_id or saved_pause or reason.startswith(_SLOT_POSITION):
-            return slot_line(queue.index(run_id))
-    elif saved_pause:
-        reason = slot_line(None) if paused is None else ""
-    return reason or slot_line(slot_counts(state)[1])
+    try:
+        with update._raise_on_git_timeout():
+            paused = _paused_out(state)
+            if paused:
+                return slot_line(None)
+            _, _, queue, *_ = slot_queue()
+            run_id = state.get("run_id")
+            if run_id in queue:
+                if queue[0] != run_id or saved_pause or reason.startswith(_SLOT_POSITION):
+                    return slot_line(queue.index(run_id))
+            elif saved_pause:
+                reason = slot_line(None) if paused is None else ""
+            return reason or slot_line(slot_counts(state)[1])
+    except subprocess.TimeoutExpired:
+        # Reading ~/agentkit timed out during priority ranking; omit the count rather than invent one.
+        return "waiting for a slot"
 
 
 def _in_swap(memory):
