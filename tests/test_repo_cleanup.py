@@ -233,13 +233,20 @@ class RepoCleanup(unittest.TestCase):
                 self.assertTrue(worktrees.stop_checkout(state, lambda _: None))
         self.assertEqual((run_dir / "cleanup.log").read_text().splitlines()[1:], ["project"])
 
-        # Mismatched caller skips without copying values and still removes the checkout.
+        # Mismatched caller still refuses removal on a project env I/O fault, then skips once readable.
         wt2, run_dir2, state2 = self.make_run(
             "pr-mismatch", "---\ncleanup: git config --get acme.profile\n---\nmismatch\n")
         state2.update(review_pr="https://github.com/acme/widget/pull/7",
                       **{gitcall.PR_GIT_FIELD: gitcall.controls_fingerprint(caller_env)})
         (run_dir2 / "run.json").write_text(json.dumps(state2))
+        env_file = config.ENV / "acme.env"
+        env_file.unlink()
+        env_file.symlink_to(self.root / "unmounted" / "acme.env")
         with patch.object(worktrees.worker, "kill_marked"):
+            self.assertIsNone(worktrees.stop_checkout(state2, lambda _: None))
+            self.assertTrue(wt2.exists())
+            self.assertFalse((run_dir2 / "cleanup.log").exists())
+            env_file.unlink()
             self.assertTrue(worktrees.stop_checkout(state2, lambda _: None))
         self.assertFalse(wt2.exists())
         text = (run_dir2 / "cleanup.log").read_text()
