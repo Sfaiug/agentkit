@@ -481,12 +481,21 @@ class RefusedTurn(Sandbox):
                 self.assertEqual(codex.tokens(last), 880)
                 self.assertEqual(list(codex.later_turns(retries[0])), [last])
                 self.assertNotIn(stream, [p for p, _, _ in codex.token_counts(first.parent.parent, archived=True)])
-        # Valid report without native rollout still leaves the archived retry unknown.
+        # Valid report without native rollout or with unreadable rollout leaves archived retry unknown.
         first, retries, last, rollout = self.thread("no-rollout")
         self._stamp_reports([first, *retries, last])
         for out in retries:
             stream = out / "events.jsonl"
             self.assertTrue(retention.compress(stream, retention.fingerprint(stream)))
+        rollout.chmod(0)
+        self.addCleanup(lambda: rollout.exists() and rollout.chmod(0o600))
+        codex._rolled.cache_clear()
+        self.assertEqual([codex.tokens(p) for p in (first, *retries, last)], [1100, None, None, 1760])
+        self.assertEqual([codex.turn_usage(p) for p in retries], [None, None])
+        self.assertEqual(list(codex.later_turns(retries[1])), [])
+        self.assertEqual(list(codex.token_counts(first.parent.parent, archived=True)), [
+            (first / "events.jsonl", 1100, 1100), (last / "events.jsonl", 2860, 1760)])
+        rollout.chmod(0o600)
         rollout.unlink()
         codex._rolled.cache_clear()
         self.assertEqual([codex.tokens(p) for p in (first, *retries, last)], [1100, None, None, 1760])
@@ -533,6 +542,19 @@ class RefusedTurn(Sandbox):
         # Rollout arrives later; cached misses were never recorded for future archived retries.
         away.rename(rollout)
         self.assertEqual([codex.tokens(p) for p in (*retries, last)], [880, 220, 660])
+        # Uncounted archived retry stops later_turns at target instead of poisoning a future retry.
+        future = self.turn("acme/round-4/executor", T + 1900)
+        entry = json.loads(rollout.read_text().splitlines()[-1])
+        entry["timestamp"] = datetime.fromtimestamp(T + 1890, timezone.utc).isoformat()
+        entry["payload"]["info"]["total_token_usage"]["input_tokens"] += 840
+        with rollout.open("a") as fh:
+            fh.write(json.dumps(entry) + "\n")
+        codex._rolled.cache_clear()
+        away = rollout.rename(rollout.with_suffix(".away"))
+        self.assertEqual(list(codex.later_turns(retries[1])), [])
+        away.rename(rollout)
+        self.assertEqual(codex.tokens(future), 400)
+        codex._rolled.cache_clear()
         # Plain file (and dangling symlink) always wins over an archived retry sibling.
         (retries[1] / "events.jsonl").write_text("")
         self.assertIsNone(codex.tokens(retries[1]))
@@ -546,7 +568,8 @@ class RefusedTurn(Sandbox):
         # Plain-only token_counts ignores archived retries even when plain turns surround them.
         (retries[1] / "events.jsonl").unlink()
         self.assertEqual(list(codex.token_counts(first.parent.parent)), [
-            (first / "events.jsonl", 1100, 1100), (last / "events.jsonl", 2860, 1760)])
+            (first / "events.jsonl", 1100, 1100), (last / "events.jsonl", 2860, 1760),
+            (future / "events.jsonl", 3700, 840)])
 
 
 if __name__ == "__main__":

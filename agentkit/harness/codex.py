@@ -124,6 +124,8 @@ def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
         if turn and turn.total is not None:
             yield turn, latest.get(thread)
             latest[thread] = turn
+        elif path == target:
+            return
         if stop and path == target:
             return
 
@@ -241,12 +243,14 @@ def _thread_usage(events, *, archived=True, retry=None):
             if turn:
                 return turn
             retry = (thread, ended) if thread and ended is not None else None
-        if retry and (counts := _rolled(events, retry[1], retry[0])):
-            return _Turn(events, sum(counts), counts, False)
-        return None
-    with contextlib.suppress(OSError):
-        if (thread := _thread_of(events)) and (ended := history.turn_end(events.parent)) is not None:
-            if counts := _rolled(events, ended, thread):
+    else:
+        retry = None
+        with contextlib.suppress(OSError):
+            if (thread := _thread_of(events)) and (ended := history.turn_end(events.parent)) is not None:
+                retry = thread, ended
+    if retry:
+        with contextlib.suppress(OSError):
+            if counts := _rolled(events, retry[1], retry[0]):
                 return _Turn(events, sum(counts), counts, False)
 
 
