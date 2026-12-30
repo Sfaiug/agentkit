@@ -99,7 +99,7 @@ def _idx_oids(path, expected, width):
 def _walk(repo, env, tip, targets, width):
     remaining, child, emitted, unseen = set(targets), {}, set(), set()
     deadline = time.monotonic() + gitcall.local_cap()
-    args = ("git", "-c", "core.commitGraph=false", "rev-list", "--parents", tip, "--")
+    args = ("git", "-c", "core.commitGraph=false", "rev-list", "--parents", "--missing=print", tip, "--")
     # Stream lines so recent ancestors stop rev-list before buffering all history,
     # keeping stderr in scratch so it can never fill a pipe and block stdout.
     with tempfile.TemporaryFile(dir=repo) as errfile:
@@ -120,6 +120,14 @@ def _walk(repo, env, tip, targets, width):
                     break
                 *parts, pending = (pending + chunk).split(b"\n")
                 for raw in parts:
+                    # A missing parent ends that path. Only an explicit report can
+                    # account for it at EOF, and it never counts as a visited commit.
+                    if raw.startswith(b"?"):
+                        missing = raw[1:].decode("ascii")
+                        if missing not in unseen:
+                            return None
+                        unseen.remove(missing)
+                        continue
                     tokens = raw.decode("ascii").split(" ")
                     if not tokens or not all(_oid(t, width) for t in tokens):
                         return None
