@@ -1318,6 +1318,82 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                 transitions.origin_branch_sha(wt, "origin/main")
         self.assertEqual(transitions.origin_branch_sha(wt, "origin/main"), old)
 
+    def test_non_file_origin_change_while_finishing_last_config_read_invalidates_tip(self):
+        origin, owner, wt = make_repos(self.root)
+        mirror = self.root / "mirror.git"
+        run.git(self.root, "clone", "--bare", str(origin), str(mirror))
+        old = transitions.origin_branch_sha(wt, "origin/main")
+        run.git(owner, "commit", "--allow-empty", "-m", "advance main")
+        run.git(owner, "push", "origin", "main")
+        self.assertNotEqual(transitions.origin_branch_sha(wt, "origin/main"), old)
+
+        def check(repo, mutate):
+            real = gitcall.run_capped
+            calls = []
+
+            def hook(cmd, *args, **kwargs):
+                if cmd[3:] == ["var", "GIT_CONFIG_SYSTEM"]:
+                    calls.append(1)
+                    if len(calls) == 2:
+                        mutate()
+                return real(cmd, *args, **kwargs)
+
+            with patch.object(gitcall, "run_capped", hook):
+                with self.assertRaises(config.Error):
+                    transitions.origin_branch_sha(repo, "origin/main")
+            self.assertGreaterEqual(len(calls), 2)
+            self.assertEqual(transitions.origin_branch_sha(repo, "origin/main"), old)
+
+        # onbranch HEAD switch (files and reftable ref storage) during git var GIT_CONFIG_SYSTEM.
+        m_cfg = self.root / "mirror.cfg"
+        run.git(wt, "config", "--file", str(m_cfg), f"url.{mirror}.insteadOf", str(origin))
+        run.git(wt, "config", "includeIf.onbranch:alt.path", str(m_cfg))
+        run.git(wt, "branch", "alt")
+        check(wt, lambda: run.git(wt, "symbolic-ref", "HEAD", "refs/heads/alt"))
+
+        rt = self.root / "reftable-wt"
+        run.git(self.root, "init", "--ref-format=reftable", "-b", "main", str(rt))
+        run.git(rt, "commit", "--allow-empty", "-m", "rt", env=gitcall.STAMP)
+        run.git(rt, "branch", "alt")
+        run.git(rt, "remote", "add", "origin", str(origin))
+        run.git(rt, "config", "includeIf.onbranch:alt.path", str(m_cfg))
+        check(rt, lambda: run.git(rt, "symbolic-ref", "HEAD", "refs/heads/alt"))
+
+        # Linked worktree .git and commondir swaps during git var GIT_CONFIG_SYSTEM and git_dir.
+        other = self.root / "other"
+        run.git(self.root, "clone", str(mirror), str(other))
+        l1, l2, l3, d2 = (self.root / n for n in ("l1", "l2", "l3", "d2"))
+        run.git(wt, "config", "--unset-all", "includeIf.onbranch:alt.path")
+        for target, branch in ((l1, "t1"), (l2, "t2"), (l3, "t3")):
+            run.git(wt, "worktree", "add", "-b", branch, str(target))
+        run.git(other, "worktree", "add", "-b", "d2", str(d2))
+        decoy_dotgit = (d2 / ".git").read_bytes()
+
+        def swap(path, data):
+            tmp = path.parent / f".{path.name}.new"
+            tmp.write_bytes(data)
+            tmp.replace(path)
+
+        check(l1, lambda: swap(l1 / ".git", decoy_dotgit))
+        own2 = gitcall.git_dir(l2)
+        check(l2, lambda: swap(own2 / "commondir", f"{other / '.git'}\n".encode()))
+        run.git(wt, "config", "extensions.worktreeConfig", "true")
+        real_git_dir = gitcall.git_dir
+        gd_calls = []
+
+        def swap_after_git_dir(*args, **kwargs):
+            result = real_git_dir(*args, **kwargs)
+            gd_calls.append(1)
+            if len(gd_calls) == 2:
+                swap(l3 / ".git", decoy_dotgit)
+            return result
+
+        with patch.object(gitcall, "git_dir", swap_after_git_dir):
+            with self.assertRaises(config.Error):
+                transitions.origin_branch_sha(l3, "origin/main")
+        self.assertGreaterEqual(len(gd_calls), 2)
+        self.assertEqual(transitions.origin_branch_sha(l3, "origin/main"), old)
+
     def test_upstream_sha_reads_exact_origin_advertisement_in_narrow_clone(self):
         origin, owner, _ = make_repos(self.root)
         run.git(owner, "push", "origin", "HEAD:refs/heads/dev")

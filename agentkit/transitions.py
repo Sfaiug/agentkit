@@ -1730,6 +1730,13 @@ def _files_head_chain(own, common):
     raise config.Error("HEAD symbolic ref chain is too deep")
 
 
+def _reftable_tables(stores):
+    """Bounded identity snapshot of each reftable stack's directory and `tables.list`."""
+    return tuple((s, _resolve_dir(s / "reftable", s / "reftable"),
+                  _read_regular_ref(s / "reftable" / "tables.list"))
+                 for s in stores)
+
+
 def _reftable_head_state(wt, env, own, common):
     """Bounded snapshot of the reftable stacks and HEAD chain that feed `onbranch`."""
     ref, seen, chain, stores = "HEAD", set(), [], {own}
@@ -1747,10 +1754,23 @@ def _reftable_head_state(wt, env, own, common):
         ref = target
     else:
         raise config.Error("HEAD symbolic ref chain is too deep")
-    tables = tuple((s, _resolve_dir(s / "reftable", s / "reftable"),
-                    _read_regular_ref(s / "reftable" / "tables.list"))
-                   for s in sorted(stores))
-    return terminal, (_path_pointer(own / "HEAD"), tuple(chain), tables)
+    return terminal, (_path_pointer(own / "HEAD"), tuple(chain), _reftable_tables(sorted(stores)))
+
+
+def _onbranch_changed(wt, onbranch):
+    """Whether any filesystem input sampled by `_onbranch_inputs` changed."""
+    own, common, fmt, resolved, dot_ptr, common_ptr, head = onbranch
+    try:
+        if (_path_pointer(Path(wt) / ".git") != dot_ptr
+                or _path_pointer(own / "commondir", optional=True) != common_ptr):
+            return True
+        if fmt == "files":
+            return _files_head_chain(own, common) != (resolved, head)
+        head_ptr, _, tables = head
+        return (_path_pointer(own / "HEAD") != head_ptr
+                or _reftable_tables(s for s, _, _ in tables) != tables)
+    except (OSError, config.Error):
+        return True
 
 
 def _onbranch_inputs(wt, env):
@@ -1868,10 +1888,12 @@ def _read_git_pointer(base, path, file_id, wt, prefix=b"gitdir: "):
     if not (isinstance(ptr_id[1], tuple) and ptr_id[1][0] == "file"):
         return ptr_id, None, None
     try:
-        _, _, data = _read_regular_ref(ptr_id[1][1])
+        linfo_id, _, data = _read_regular_ref(ptr_id[1][1])
         target = gitcall.retention.git_pointer(base, data.partition(b"\0")[0], prefix)
     except (OSError, ValueError, config.Error):
         raise config.Error(f"cannot read Git directory in {wt}") from None
+    if linfo_id != ptr_id[1][2]:
+        raise config.Error("origin changed")
     return ptr_id, target, file_id(target, optional=True)
 
 
@@ -2011,19 +2033,24 @@ def _origin_settings(wt, env, *, for_push):
                     and k.endswith(b".path") for e in entries[1::2]) else None)
     except OSError:
         raise config.Error(f"cannot read ref storage in {wt}") from None
-    dot_id, gitdir_path, gitdir_id = _read_git_pointer(base, base / ".git", file_id, wt)
-    dir_id = gitdir_id if gitdir_path is not None else dot_id
-    cd_ptr = (
-        _read_git_pointer(dir_id[1][1], (gitdir_path or base / ".git") / "commondir", file_id, wt, b"")
-        if isinstance(dir_id[1], tuple) and dir_id[1][0] == "dir"
-        else None
-    )
-    common_path = (
-        cd_ptr[1] if cd_ptr is not None and cd_ptr[1] is not None
-        else (gitdir_path or base / ".git")
-        if isinstance(dir_id[1], tuple) and dir_id[1][0] == "dir"
-        else None
-    )
+
+    def git_pointers():
+        dot_id, gitdir_path, gitdir_id = _read_git_pointer(base, base / ".git", file_id, wt)
+        dir_id = gitdir_id if gitdir_path is not None else dot_id
+        cd_ptr = (
+            _read_git_pointer(dir_id[1][1], (gitdir_path or base / ".git") / "commondir", file_id, wt, b"")
+            if isinstance(dir_id[1], tuple) and dir_id[1][0] == "dir"
+            else None
+        )
+        common_path = (
+            cd_ptr[1] if cd_ptr is not None and cd_ptr[1] is not None
+            else (gitdir_path or base / ".git")
+            if isinstance(dir_id[1], tuple) and dir_id[1][0] == "dir"
+            else None
+        )
+        return (dot_id, gitdir_id, cd_ptr), common_path
+
+    pointers, common_path = git_pointers()
     for path in _top_level_configs(wt, base, env, common_path):
         if path not in files:
             files[path] = file_id(path, optional=True)
@@ -2042,10 +2069,12 @@ def _origin_settings(wt, env, *, for_push):
         if wt_cfg not in files:
             files[wt_cfg] = file_id(wt_cfg, optional=True)
         worktree = own
-    # Finding the remaining paths can run Git after we sampled the active config.
-    if any(file_id(path, optional=True) != before for path, before in files.items()):
+    # Finding the remaining paths can run Git after we sampled the active config and layout.
+    if (any(file_id(path, optional=True) != before for path, before in files.items())
+            or git_pointers()[0] != pointers
+            or (onbranch is not None and _onbranch_changed(wt, onbranch))):
         raise config.Error("origin changed")
-    return url, destination, configured, files, onbranch, (dot_id, gitdir_id, cd_ptr, worktree)
+    return url, destination, configured, files, onbranch, (*pointers, worktree)
 
 
 def _push_source(env, url):
