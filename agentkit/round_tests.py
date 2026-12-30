@@ -6,7 +6,8 @@ one covering its peers' module calls or one quoting a new module, in that order.
 time must fit both LONGEST and the shortest positive time of the edits compared. If none
 qualifies, up to two files that repeatedly failed alone can run within their share of the median deadline.
 Finally, an edited test accepting a replacement argument can bring in one unchanged reader of the old one,
-and a runner-up too expensive on its current price can follow when 19 matching merges fit that pair's share.
+a runner-up too expensive on its current price can follow when 19 matching merges fit that pair's share,
+and an edited test replacing an assignment value can bring in the sole unchanged pattern reader quoting it.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -965,24 +966,67 @@ def chosen(lp):
         if choice := _observed(timed_second_choice):
             add(choice, "timed_second_failure")
 
-        def assignments():
-            if not sharded or not (matches := patterns()["pattern_matches"]):
+        def assignment_match():
+            if not sharded:
+                return
+            cap, taken_paths = min(delivery_latency.TARGETS), set(map(path_of, (*tests, *held)))
+            if not any(0 < cost <= cap and name not in taken_paths and _whole_file(name)
+                       for name, cost in times.items()):
+                return
+            if not (reviewed := reviewed_edits()) or not (changed_tests := timed_edits(reviewed.content)):
+                return
+            if (not verification_patterns._has_assignment_change(lp.wt, *trees(), changed_tests)
+                    or not (matches := patterns()["pattern_matches"])):
                 return
             readers = list(dict.fromkeys(
                 path for name in matches
                 if isinstance(name, str) and len(name) <= 4096
                 and landing_history._label(path := verification_patterns._DOT.sub("", name))))
             eligible = {path for path in readers
-                        if path in times and _whole_file(path) and _regular(lp.wt, path) and distinct(path)}
-            if not eligible or not (reviewed := reviewed_edits()):
-                return
-            changed_tests = timed_edits(reviewed.content)
-            peers = [path for path in readers if path not in reviewed.in_place and path not in reviewed.unavailable]
-            if not changed_tests or eligible.isdisjoint(peers):
+                        if path in times and 0 < times[path] <= cap
+                        and path not in taken_paths and _whole_file(path)}
+            peers = [path for path in readers
+                     if path not in reviewed.in_place and path not in reviewed.unavailable]
+            if not eligible or eligible.isdisjoint(peers):
                 return
             found = verification_patterns.assignment_references(lp.wt, *trees(), changed_tests, peers)
             if found and len(found) == 1 and found[0] in eligible:
                 return found
+
+        assignment_result = None
+
+        def assignment_choice():
+            nonlocal assignment_result
+            assignment_result = ()
+            if not (found := assignment_match()):
+                return
+            winner, body = found[0], getattr(found, "body", None)
+            assignment_result = (winner,)
+            if not isinstance(body, bytes):
+                return
+            # Reject local replacements that altered the target tree or origins/rename inputs to patterns().
+            target_tree = trees()[0] if commit == lp.base_sha else _observed(verification_history.root, lp.wt, commit)
+            diff = _observed(verification_patterns._origins_diff, lp.wt, *trees())
+            if target_tree != tree or diff is None or suite_times._parse_origins(diff) != origins:
+                return
+            # Measure solo_matches before final validation and before this addition counts as covered.
+            if observing:
+                solo()
+            blob = _blob_id(verification_patterns._empty_tree(trees()[1]).name, body)
+            if stats := _observed(file_stats, (winner, blob)):
+                ok = bool(_observed(distinct, winner, stats[winner]))
+                assignment_result = [winner] if ok else ()
+                if ok and _observed(head_matches):
+                    return winner
+
+        if select_reader and (choice := _observed(assignment_choice)):
+            add(choice, "assignment_reader")
+
+        def assignments():
+            if isinstance(assignment_result, list):
+                return assignment_result
+            found = assignment_match() if assignment_result is None else assignment_result
+            return [found[0]] if found and _regular(lp.wt, found[0]) and distinct(found[0]) else None
 
         def observe():
             found = solo()

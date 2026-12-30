@@ -37,6 +37,13 @@ class CounterGains(unittest.TestCase):
         with patch.object(host.time, "monotonic_ns", side_effect=[0] * 4 + [WINDOW_NS] * 4):
             return host._cpu_usage(None, self.root, self.root, self.runs, False, during=lambda: write(1))
 
+    def test_rounding_cannot_hide_why_the_gate_waited(self):
+        for used, waited in ((0.01, 0.02), (0.03, 0.1), (1.281729, 1.281730)):
+            self.assertEqual(gate._starved_reason(dict(building_cpu_used=used, building_cpu_waited=waited)),
+                             ("waiting for the runs' CPU · runs spent more time waiting than running", "cpu"))
+        self.assertEqual(gate._starved_reason(dict(building_cpu_used=1, building_cpu_waited=3)),
+                         ("waiting for the runs' CPU · 3 cores waiting, 1 running", "cpu"))
+
     def test_equal_gains_and_one_more_microsecond_waiting(self):
         # 90310.9 + 37983.1 and 64147 + 64147 both total 128294 microseconds.
         first = ("0.0", "90310.9")

@@ -276,14 +276,38 @@ class SeatBar(Sandbox):
                 statusbar.redress(seat, {"word": "working"}, mine=[("acme", state)])
 
     def test_legacy_refusal_survives_a_queue_older_than_the_waiter(self):
+        self.seat("fix-api")
         memory = "waiting for memory · 1 G free, needs 3 G"
+        steady = "waiting for steady readings · 8 G free, load 0"
         state = dict(state="queued", run_id="acme", slot_waiting=True, slot_wait_kind="memory",
                      slot_wait_reason=memory, queued_at=NOW - 100)
+        named = dict(state, launched_session="fix-api")
+        sentence = dict(named, slot_wait_reason=steady)
+        del sentence["slot_wait_kind"]
         with self.no_census():
-            for queue in ([], ["peer"]):
-                with patch("time.time", return_value=NOW - 400):
-                    gate._save_queue(0, queue)
-                self.assertSlot(state, "waiting for memory", memory)
+            for queue in (None, [], ["peer"]):
+                if queue is not None:
+                    with patch("time.time", return_value=NOW - 400):
+                        gate._save_queue(0, queue)
+                for receipt, label, note in ((state, "waiting for memory", memory),
+                                             (named, "waiting for memory", memory),
+                                             (sentence, "waiting for steady readings", steady)):
+                    self.assertSlot(receipt, label, note)
+                    self.assertEqual(gate.slot_note(receipt), note)
+                for reader, error in (("followed_session", OSError), ("seat_paused_at", AttributeError)):
+                    with patch.object(config, reader, side_effect=error):
+                        self.assertSlot(named, "waiting for a slot", "waiting for a slot")
+                        self.assertEqual(gate.slot_note(named), "waiting for a slot")
+                        self.assertEqual(gate.slot_note(dict(named, first=True)), memory)
+            config.set_seat_paused("fix-api", True)
+            self.assertSlot(named, "paused", gate.slot_line(None))
+            self.assertEqual(gate.slot_note(named), gate.slot_line(None))
+            with patch.object(config, "followed_session", side_effect=OSError):
+                self.assertSlot(named, "waiting for a slot", "waiting for a slot")
+                self.assertEqual(gate.slot_note(named), "waiting for a slot")
+            config.set_seat_paused("fix-api", False)
+            self.assertSlot(sentence, "waiting for a slot", "waiting for a slot")
+            self.assertEqual(gate.slot_note(sentence), "waiting for a slot")
             gate._save_queue(0, ["peer"])
             self.assertSlot(state, "waiting for a slot", "waiting for a slot")
 
@@ -324,6 +348,34 @@ class SeatBar(Sandbox):
             returning.update(slot_wait_kind="count", slot_wait_reason=gate.slot_line(2),
                              slot_wait_since=NOW, slot_wait_at=NOW)
             self.assertSlot(returning, "waiting for a slot", gate.slot_line(1) + " · <1m", NOW)
+
+    def test_a_peers_priority_batch_cannot_exempt_a_pre_play_refusal(self):
+        self.seat("fix-api")
+        state = dict(state="queued", run_id="acme", launched_session="fix-api", slot_waiting=True,
+                     queued_at=NOW - 500)
+        with patch.dict(os.environ, {"AK_MAX_RUNS": "1"}), patch("time.time", return_value=NOW - 130), \
+                patch("agentkit.gc.disk_short", return_value=(2048, 5120)):
+            self.assertFalse(gate.claim_slot(state))
+        disk = state["slot_wait_reason"]
+        config.set_seat_paused("fix-api", True)
+        config.set_seat_paused("fix-api", False)
+        priority = (False, True, True, "fix-api", "")
+        gate._save_queue(0, ["acme", "later"], poller="later", turns={priority: (0, ["acme"])})
+        legacy = dict(state)
+        legacy.pop("slot_wait_play")
+        with self.no_census():
+            for receipt in (state, legacy):
+                with patch.object(gate, "_slot_sessions", wraps=gate._slot_sessions) as read:
+                    self.assertSlot(receipt, "waiting for a slot", gate.slot_line(0))
+                    self.assertEqual(gate.slot_note(receipt), gate.slot_line(0))
+                    self.assertEqual(read.call_count, 3)
+            with patch.object(config, "followed_session", side_effect=OSError):
+                self.assertSlot(state, "waiting for disk", disk + " · 2m", NOW - 130)
+                self.assertEqual(gate.slot_note(state), disk)
+            for stop in (record.StopRequested, gitcall.Stopped):
+                for project in (menu.task_projection, gate.slot_note):
+                    with patch.object(config, "seat_played", side_effect=stop), self.assertRaises(stop):
+                        project(state)
 
     def test_play_needs_a_fresh_refusal_after_a_peer_restores_first_place(self):
         self.seat("fix-api")

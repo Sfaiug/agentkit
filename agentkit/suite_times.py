@@ -320,10 +320,7 @@ def refusal(cwd, base, command, timings):
     return "\n\n".join(failures)
 
 
-def origins(cwd, base):
-    """{each file the change adds or edits: its path on `base`, None for one it adds}."""
-    diff = gitcall.git_bytes(cwd, "diff", "--find-renames", "--name-status", "-z",
-                             f"{base}...HEAD", "--", env=gitcall.base_env(cwd))
+def _parse_origins(diff):
     fields, found = iter(diff.split("\0")), {}
     for status in fields:
         if not status:
@@ -334,6 +331,12 @@ def origins(cwd, base):
         if status != "D":
             found[new] = None if status == "A" else old
     return found
+
+
+def origins(cwd, base):
+    """{each file the change adds or edits: its path on `base`, None for one it adds}."""
+    return _parse_origins(gitcall.git_bytes(cwd, "diff", "--find-renames", "--name-status", "-z",
+                                            f"{base}...HEAD", "--", env=gitcall.base_env(cwd)))
 
 
 def runner_path(name):

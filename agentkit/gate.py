@@ -241,7 +241,7 @@ def _play_stamp(read, *args, observed=None):
         pass
 
 
-def _slot_records(waiting):
+def _slot_sessions(waiting):
     # A rename may flatten the next alias while we read the first. Check the endpoints
     # afresh even if every launch name originally pointed to itself.
     current = {name: name for state in waiting if (name := transitions.launched_name(state))}
@@ -267,13 +267,15 @@ def _slot_records(waiting):
     return current, first, paused, records
 
 
-def _slot_sessions(waiting, *, edge_for=None):
-    current, first, paused, records = _slot_records(waiting)
-    if edge_for is None:
-        return current, first, paused
-    seat = current.get(edge_for)
-    edge = _seat_paused_at(records[seat]) if records.get(seat) is not None else None
-    return current, first, paused, edge
+def _seat_edge(seat, paused, records):
+    mark = paused.get(seat)
+    observed = _play_stamp(_slot_stamp)
+    if mark is None:
+        return None, None, None, observed
+    record = records[seat]
+    played = None if mark else _play_stamp(config.seat_played, record, observed=observed)
+    edge = played.wall if played else _seat_paused_at(record)
+    return mark, edge, played, observed
 
 
 # Memory is what admission guards, and the CPU only once the runs building stand still for it
@@ -407,7 +409,7 @@ def _paused_out(state, sessions=None, paused=None):
     if transitions.slot_started(state):
         return False
     if sessions is None or paused is None:
-        sessions, _, paused = _slot_sessions([state])
+        sessions, _, paused, _ = _slot_sessions([state])
     return paused.get(sessions.get(name)) and bool(slot_order(state)[0])
 
 
@@ -421,15 +423,11 @@ def _slot_census(state, *, green=False, saved_turns=None):
             waiting.append(other)
     own = transitions.launched_name(state)
     edge_for = own if own and not transitions.slot_started(state) else ""
-    sessions, first, paused, records = _slot_records(waiting)
+    sessions, first, paused, records = _slot_sessions(waiting)
     seat = sessions.get(own)
-    own_paused = paused.get(seat) if edge_for else None
-    observed = _play_stamp(_slot_stamp) if edge_for else None
-    paused_at = played = None
-    if own_paused is not None:
-        if not own_paused:
-            played = _play_stamp(config.seat_played, records[seat], observed=observed)
-        paused_at = played.wall if played else _seat_paused_at(records[seat])
+    own_paused = paused_at = played = observed = None
+    if edge_for:
+        own_paused, paused_at, played, observed = _seat_edge(seat, paused, records)
     exempt = None
     if (capture := _active_capture()) is not None and capture.get("census") is state:
         capture["seat_first"] = seat in first
@@ -719,39 +717,103 @@ def slot_line(ahead):
     return f"{_SLOT_POSITION}{ahead} ahead"
 
 
-def _slot_position(state, started, queue, turns):
-    """Saved position and exemption from Pause, without ranking this run or its peers."""
+def _slot_seat(state, name):
+    """A failed seat lookup leaves the saved queue position intact."""
+    try:
+        sessions, _, paused, records = _slot_sessions([state])
+        return _seat_edge(sessions.get(name), paused, records)
+    except (run_record.StopRequested, gitcall.Stopped):
+        raise
+    except Exception:
+        return None, None, None, None
+
+
+_SlotDisplay = namedtuple("_SlotDisplay", "ahead exempt paused edge resumed saved previous",
+                          defaults=(False, None, None, False, False, None))
+
+
+def _earlier_play(state, queued):
+    # A launcher can hand this entry to another process, and a confirmed
+    # poll clears the head marker. Neither changes which Play it observed.
+    play = state.get("slot_wait_play")
+    if (isinstance(play, dict) and type(play.get("priority")) is bool and play.get("queued") == queued
+            and isinstance(play.get("owner"), list) and play["owner"][:2] == _play_owner(state)[:2]
+            and _valid_refusal_interval(play.get("since"), play.get("at"), play.get("at"))):
+        return play
+    return {}
+
+
+def _slot_display(state, started, queue, turns):
+    """Project this refusal from one queue and seat reading, without ranking peers."""
     run_id = run_record.text(state, "run_id")
     try:
         ahead = queue.index(run_id)
     except ValueError:
         ahead = None
+    name = transitions.launched_name(state)
+    if not name:
+        return _SlotDisplay(ahead)
+
+    queued = transitions.first_queued(state)
+    since, last = state.get("slot_wait_since"), state.get("slot_wait_at")
+    dated = _valid_refusal_interval(since, last, last)
+    saved = _previous_play(state, queued, _play_owner(state)) if dated else {}
+    previous = _earlier_play(state, queued) if ahead == 0 and dated and not saved else {}
     wait = state.get("waiting_on")
-    if started or _explicit_priority(state, wait if isinstance(wait, dict) else {}):
-        return ahead, True
-    # The saved batch includes priority from a held install. Recomputing it can run Git.
-    return ahead, ahead is not None and any(
+    exempt = started or _explicit_priority(state, wait if isinstance(wait, dict) else {}) or saved.get("priority")
+    # A peer's batch can tell us who bypasses Pause now, not who bypassed a Play
+    # during a dated wait. Only this worker's receipt can establish that.
+    priority = not saved and ahead is not None and any(
         key[0] is False and all(type(bit) is bool for bit in key[:3]) and run_id in pending
         for key, (_, pending) in turns.items())
+    if exempt or (priority and (not dated or state.get("slot_wait_kind") == "paused")):
+        return _SlotDisplay(ahead, exempt=True, paused=False, saved=bool(saved), previous=previous)
+
+    mark, edge, played, observed = _slot_seat(state, name)
+    resumed = False
+    if mark is False:
+        if dated:
+            evidence = previous or saved
+            through, last_edge, priority_at = _play_evidence(evidence, observed)
+            resumed = _new_play(played, through, edge, last_edge, evidence.get("since", since), priority_at)
+        elif not any(key in state for key in SLOT_WAIT_CLOCK):
+            resumed = run_record.finite_number(edge) and edge > queued
+    return _SlotDisplay(ahead, priority, False if priority else mark, edge, resumed, bool(saved), previous)
 
 
-def _slot_seat(state, name):
-    """(paused mark, pause edge) for `name`, or (None, None) when seat lookup fails."""
-    try:
-        sessions, _, marks, paused_at = _slot_sessions([state], edge_for=name)
-        return marks.get(sessions.get(name)), paused_at
-    except (run_record.StopRequested, gitcall.Stopped):
-        raise
-    except Exception:
-        return None, None
+def _display_head(state, view, at, head_since, marker, now):
+    """Whether the head's refusal still applies, and the start it can prove."""
+    since, last = state.get("slot_wait_since"), state.get("slot_wait_at")
+    confirmed = _head_confirmed(state, marker)
+    previous = view.previous or {}
+    if (view.saved or not _valid_refusal_interval(since, last, last)
+            or (confirmed and not (previous or view.edge))
+            or (previous.get("at") == last and previous.get("since") == since)):
+        return confirmed and not view.resumed, since
 
-
-def _undated_played(state, mark, paused_at):
-    """Whether a readable Play newer than the original queue entry invalidates an undated wait."""
-    return (mark is False
-            and not any(key in state for key in SLOT_WAIT_CLOCK)
-            and run_record.finite_number(paused_at)
-            and paused_at > transitions.first_queued(state))
+    # An older worker can advance the sample while leaving the preceding
+    # worker's Play and turn in place. A peer can advance the snapshot but
+    # the wall clock catching up alone cannot confirm a later sample.
+    if not (run_record.finite_number(at) and 0 < head_since <= last <= at and last <= now
+            and transitions.first_queued(state) <= since):
+        return False, None
+    if previous and (previous["at"] >= last or (since != previous["since"] and since <= previous["at"])):
+        return False, None
+    if not confirmed:
+        turn = state.get("slot_wait_turn")
+        if not (isinstance(turn, list) and len(turn) == 2):
+            return False, None
+        start = previous.get("since", turn[1])
+        if not _head_confirmed(dict(state, slot_wait_since=start), marker) or start >= since:
+            return False, None
+        # With only the old turn, a different start is certain on its first sample.
+        if not previous and since != last:
+            since = None
+    if view.resumed and not previous.get("at", 0) < view.edge < last:
+        return False, None
+    if since is not None and (head_since > since or (view.resumed and since <= view.edge)):
+        since = None
+    return True, since
 
 
 def slot_note(state):
@@ -765,42 +827,37 @@ def slot_note(state):
     try:
         with update._raise_on_git_timeout():
             try:
-                (at, _, queue, _, _, turns, _), _, unconfirmed = _queue_snapshot(strict=True)
+                (at, _, queue, _, _, turns, _), head_since, unconfirmed = _queue_snapshot(strict=True)
             except (run_record.StopRequested, gitcall.Stopped):
                 raise
             except Exception:
                 at, queue, turns, unconfirmed = None, [], {}, None
-            ahead, exempt = _slot_position(state, transitions.slot_started(state), queue, turns)
-            name = transitions.launched_name(state)
-            exempt = exempt and bool(name)
-            mark = paused_at = None
-            if exempt:
-                paused = False
-            elif name:
-                mark, paused_at = _slot_seat(state, name)
-                paused = mark and bool(slot_order(state)[0])
-            else:
-                paused = None
-            if paused:
+            view = _slot_display(state, transitions.slot_started(state), queue, turns)
+            ahead = view.ahead
+            if view.paused:
                 return slot_line(None)
-            played = _undated_played(state, mark, paused_at)
             if ahead is not None:
                 if (ahead or not reason or saved_pause or reason.startswith(_SLOT_POSITION)
-                        or not _head_confirmed(state, unconfirmed) or played):
+                        or not _display_head(state, view, at, head_since, unconfirmed, time.time())[0]):
                     return slot_line(ahead)
                 return reason
             if saved_pause:
-                reason = slot_line(None) if paused is None else ""
+                reason = slot_line(None) if view.paused is None else ""
+            elif view.saved or view.resumed:
+                return "waiting for a slot"
             elif (reason and state.get("slot_waiting") is not False
                   and not reason.startswith(_SLOT_POSITION)):
                 if at is None:
                     return "waiting for a slot"
-                if played or (at and at >= transitions.first_queued(state)
-                              and (queue or (name and not exempt))):
+                can_pause = bool(transitions.launched_name(state)) and not view.exempt
+                if at and at >= transitions.first_queued(state) and (queue or can_pause):
                     reason = ""
+                elif can_pause and view.edge is None:
+                    # Without a readable seat and pause edge, a missing or older queue cannot confirm the refusal.
+                    return "waiting for a slot"
             if reason:
                 return reason
-            if at is None or exempt:
+            if at is None or view.exempt:
                 return "waiting for a slot"
             return slot_line(slot_counts(state, saved_turns=turns)[1])
     except (run_record.StopRequested, gitcall.Stopped):
@@ -848,8 +905,12 @@ def _starved_reason(readings):
     used = host._reading(readings, "building_cpu_used")
     waited = host._reading(readings, "building_cpu_waited")
     if used is not None and waited is not None and waited > used:
-        return (f"waiting for the runs' CPU · {round(waited, 1):g} cores waiting, "
-                f"{round(used, 1):g} running", "cpu")
+        waiting, running = f"{round(waited, 1):g}", f"{round(used, 1):g}"
+        if waiting == running or (used and running == "0"):
+            detail = "runs spent more time waiting than running"
+        else:
+            detail = f"{waiting} cores waiting, {running} running"
+        return f"waiting for the runs' CPU · {detail}", "cpu"
     return None, None
 
 
@@ -1149,6 +1210,10 @@ def _valid_refusal_interval(since, last, now):
             and run_record.finite_number(now) and 0 < since <= last and since <= now)
 
 
+def _play_owner(state):
+    return [state.get("run_id"), transitions.launched_name(state), state.get("pid"), state.get("process_identity")]
+
+
 def _previous_play(state, queued, owner):
     # A previous launch or an older worker may have left these fields in place
     # while dating a different refusal. A peer's queue poll can't confirm them.
@@ -1159,6 +1224,14 @@ def _previous_play(state, queued, owner):
             and play.get("head") == state.get("slot_wait_head") and play.get("owner") == owner):
         return play
     return {}
+
+
+def _play_evidence(saved, observed):
+    through = _play_stamp(pair_clock.read, saved["through"], observed=observed) if saved.get("through") else None
+    last_edge = saved.get("edge")
+    if not run_record.finite_number(last_edge) or last_edge < 0:
+        last_edge = None
+    return through, last_edge, transitions._first_time(saved.get("priority_at")) or None
 
 
 def _legacy_priority_at(previous, run_id, since, last):
@@ -1189,16 +1262,11 @@ def _record_refusal(state, prior, ahead, now=None, *, marker=False):
     prev_cause, prev_queued, previous, (paused_at, paused, priority, played, observed) = prior
     prev_since, prev_at = state.get("slot_wait_since"), state.get("slot_wait_at")
     cause = _wait_cause(state)
-    owner = [state.get("run_id"), transitions.launched_name(state),
-             state.get("pid"), state.get("process_identity")]
+    owner = _play_owner(state)
     waiting = (state.get("state") in (None, "queued") and state.get("slot_waiting") is not False
                and _valid_refusal_interval(prev_since, prev_at, prev_at))
     saved = _previous_play(state, prev_queued, owner) if waiting and priority is not None else {}
-    through = _play_stamp(pair_clock.read, saved["through"], observed=observed) if saved.get("through") else None
-    last_edge = saved.get("edge")
-    if not run_record.finite_number(last_edge) or last_edge < 0:
-        last_edge = None
-    priority_at = transitions._first_time(saved.get("priority_at")) or None
+    through, last_edge, priority_at = _play_evidence(saved, observed)
     resumed = (waiting and priority is not None and prev_cause and prev_cause[0] == "paused"
                and prev_at == prev_queued)
     if waiting and priority is False and (saved or not resumed):

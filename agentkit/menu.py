@@ -1529,13 +1529,8 @@ def _slot_wait(state, now):
     except Exception:
         at, queue, turns = None, [], {}
 
-    ahead, exempt = gate._slot_position(state, started, queue, turns)
-    name = transitions.launched_name(state)
-    can_pause = name and not exempt
-    if can_pause:
-        mark, paused_at = gate._slot_seat(state, name)
-    else:
-        mark, paused_at = (False if name else None), None
+    view = gate._slot_display(state, started, queue, turns)
+    ahead, mark, paused_at = view.ahead, view.paused, view.edge
 
     if mark:
         # Only the gate's own paused poll resets queued_at to the time of the refusal,
@@ -1550,11 +1545,15 @@ def _slot_wait(state, now):
     unknown = slot, None, position
     if saved_pause:
         return paused if mark is None and ahead is None else unknown
-    if at is None or (ahead == 0 and not gate._head_confirmed(state, unconfirmed)):
+    if at is None or (ahead != 0 and view.resumed):
         return unknown
+    if ahead == 0:
+        confirmed, since = gate._display_head(state, view, at, head_since, unconfirmed, now)
+        if not confirmed:
+            return unknown
     if ahead:
         if kind == "count" and re.fullmatch(r"waiting for a slot · [1-9][0-9]* ahead", reason):
-            return slot, since if valid else None, position
+            return slot, since if valid or (valid_start and view.saved) else None, position
         return unknown
 
     if dated:
@@ -1564,11 +1563,12 @@ def _slot_wait(state, now):
         if "slot_wait_turn" not in state:
             if not valid or not 0 < head_since <= last:
                 return unknown
-            if head_since > since:
+            if since is not None and head_since > since:
                 since = None
-    elif can_pause and (((at or mark is False) and (ahead is None or not reason))
-                        or gate._undated_played(state, mark, paused_at)):
-        return unknown
+    elif transitions.launched_name(state) and not view.exempt:
+        # A readable seat with no pause history cannot have interrupted this old refusal.
+        if not reason or (ahead is None and not (paused_at == 0 and 0 <= at < transitions.first_queued(state))):
+            return unknown
 
     # The oldest receipts kept only a sentence, even for an unlisted run.
     if not dated and kind is None and reason:

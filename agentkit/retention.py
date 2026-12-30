@@ -69,15 +69,26 @@ def read_flags(directory=False):
 
 
 @contextmanager
+def _closing(close):
+    # Secondary close errors (e.g. EIO on a descriptor or retried flushes) must not mask a primary failure.
+    try:
+        yield
+    except BaseException:
+        with suppress(OSError, MemoryError):
+            close()
+        raise
+    else:
+        close()
+
+
+@contextmanager
 def reading(path, directory=False):
     flags = read_flags(directory)
     if not safe(path):
         raise OSError(f"cannot read without changing metadata: {path}")
     fd = os.open(path, flags)
-    try:
+    with _closing(lambda: os.close(fd)):
         yield fd
-    finally:
-        os.close(fd)
 
 
 def _maybe_dir(entry):
@@ -105,7 +116,7 @@ def children(path, *, directories=False):
 
 
 def read_bytes(path):
-    with reading(path) as fd, os.fdopen(os.dup(fd), "rb") as fh:
+    with reading(path) as fd, os.fdopen(fd, "rb", closefd=False) as fh:
         return fh.read()
 
 
@@ -1010,10 +1021,8 @@ def _anonymous_output(parent):
             yield None
             return
         raise
-    try:
+    with _closing(lambda: os.close(fd)):
         yield fd
-    finally:
-        os.close(fd)
 
 
 def _source_matches(path, expected, parent, fd):
@@ -1044,7 +1053,7 @@ def _quiet_watches(*targets):
     if queue < 0:
         yield None
         return
-    try:
+    with _closing(lambda: os.close(queue)):
         watches = [libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(),
                                           ctypes.c_uint32(0x80000000 | events))
                    for fd, events in targets]
@@ -1053,8 +1062,6 @@ def _quiet_watches(*targets):
             return
         # Test each watch itself so a full event queue cannot mask a removed oneshot watch.
         yield lambda: all(libc.inotify_rm_watch(queue, watch) == 0 for watch in watches)
-    finally:
-        os.close(queue)
 
 
 def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, leases=()):
@@ -1100,8 +1107,10 @@ def _compress_anonymous(path, expected, dest):
         if out_fd is None:
             return None
         with reading(path) as fd, os.fdopen(fd, "rb", closefd=False) as source:
-            with os.fdopen(out_fd, "wb", closefd=False) as output:
-                with gzip.GzipFile(filename=path.name, mode="wb", fileobj=output, mtime=0) as packed:
+            output = os.fdopen(out_fd, "wb", closefd=False)
+            with _closing(output.close):
+                packed = gzip.GzipFile(filename=path.name, mode="wb", fileobj=output, mtime=0)
+                with _closing(packed.close):
                     shutil.copyfileobj(source, packed)
                 output.flush()
             os.fsync(out_fd)
@@ -1141,19 +1150,6 @@ def _finish_named_archive(path, expected, dest):
         if not _same_contents(fd, packed):
             return False
         return _finish_archive(path, expected, parent, fd, dest, packed, published, leases=leases)
-
-
-@contextmanager
-def _close_writer(close):
-    # Gzip and buffered output can both retry a failed write on close.
-    try:
-        yield
-    except BaseException:
-        with suppress(OSError, MemoryError):
-            close()
-        raise
-    else:
-        close()
 
 
 class _PartWriter(io.FileIO):
@@ -1215,7 +1211,7 @@ def _write_named(source, name, part, previous):
         writer = _open_part(part, "x" if previous is None else "w")
     except (FileExistsError, BlockingIOError):
         return False
-    with _close_writer(writer.close):
+    with _closing(writer.close):
         fd = writer.fileno()
         try:
             _lease(fd, fcntl.F_WRLCK)
@@ -1236,9 +1232,9 @@ def _write_named(source, name, part, previous):
         raw = _PartWriter(fd)
         try:
             output = io.BufferedWriter(raw)
-            with _close_writer(output.close):
+            with _closing(output.close):
                 packed = gzip.GzipFile(filename=name, mode="wb", fileobj=output, mtime=0)
-                with _close_writer(packed.close):
+                with _closing(packed.close):
                     shutil.copyfileobj(source, packed)
                 output.flush()
             if leased:
@@ -1279,7 +1275,7 @@ def compress(path, expected):
         except BlockingIOError:
             return False
         fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
-        with os.fdopen(os.dup(fd), "rb") as source:
+        with os.fdopen(fd, "rb", closefd=False) as source:
             if not _write_named(source, path.name, part, previous):
                 return False
             if fingerprint(path) != expected:
