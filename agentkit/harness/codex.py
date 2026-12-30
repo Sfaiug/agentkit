@@ -83,7 +83,7 @@ class _Turn(NamedTuple):
 
 def token_counts(run_dir, *, archived=False):
     """The history recount compares plain prefixes. Only worker replay includes archives."""
-    for turn, earlier in _thread_turns(run_dir, archived=archived):
+    for turn, earlier, _ in _thread_turns(run_dir, archived=archived):
         yield turn.path, turn.total, max(0, turn.total - (earlier.total if earlier else 0))
 
 
@@ -114,7 +114,7 @@ def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
     def group(path):
         return header(path)[0]
 
-    latest = {}
+    latest, missed = {}, {}
     for path in history.event_paths(run_dir, archive_group=group if archived else None):
         thread, turn, ended = header(path)
         if not thread or (want is not None and thread != want):
@@ -122,10 +122,12 @@ def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
         retry = (thread, ended) if ended is not None else None
         turn = turn or _thread_usage(path, archived=archived, retry=retry)
         if turn and turn.total is not None:
-            yield turn, latest.get(thread)
+            yield turn, latest.get(thread), tuple(missed.pop(thread, ()))
             latest[thread] = turn
         elif path == target:
             return
+        elif turn is None:
+            missed.setdefault(thread, []).append(path.parent)
         if stop and path == target:
             return
 
@@ -180,7 +182,7 @@ def tokens(out):
     """Codex reports the thread's running total; only its increase belongs to this turn."""
     from .. import history
     events = Path(out) / "events.jsonl"
-    for turn, earlier in _thread_turns(events.parent.parent.parent, target=events, stop=True):
+    for turn, earlier, _ in _thread_turns(events.parent.parent.parent, target=events, stop=True):
         if turn.path == events:
             return max(0, turn.total - (earlier.total if earlier else 0))
     if events.is_file() and not _thread_of(events):
@@ -196,7 +198,7 @@ def later_turns(out):
         return
     if not last.is_file() and _archived_turn(last)[2] is None:
         return
-    for turn, earlier in _thread_turns(last.parent.parent.parent, target=last):
+    for turn, earlier, _ in _thread_turns(last.parent.parent.parent, target=last):
         if earlier and earlier.path == last:
             last = turn.path
             yield last.parent
@@ -212,20 +214,32 @@ def turn_usage(out):
     Each count is its growth over the same thread's latest earlier turn `token_counts` reads,
     whatever model ran that one, as the turn's sum is.
     """
+    return _turn_usage(out)
+
+
+def replay_turn_usage(out, recorded):
+    """`turn_usage`, subtracting shares already recorded for intervening retries without a rollout."""
+    return _turn_usage(out, recorded)
+
+
+def _turn_usage(out, recorded=None):
     from . import launched_model
     out = Path(out)
     events = out / "events.jsonl"
-    for turn, earlier in _thread_turns(out.parent.parent, target=events, stop=True):
+    missed = ()
+    for turn, earlier, missed in _thread_turns(out.parent.parent, target=events, stop=True):
         if turn.path == events:
             break
     else:
-        earlier = None
+        earlier, missed = None, ()
         turn = _thread_usage(events)
     if not turn:
         return None
     counts = turn.counts
     if earlier:
         counts = tuple(max(0, now - was) for now, was in zip(counts, earlier.counts))
+    if recorded is not None and turn.completed and missed:
+        counts = tuple(max(0, now - was) for now, was in zip(counts, recorded(missed)))
     return None, False, {launched_model(out): counts}
 
 

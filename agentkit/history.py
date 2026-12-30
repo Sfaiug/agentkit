@@ -1521,8 +1521,25 @@ def _in_a_later_one(connection, plugin, run_id, out, counted):
             continue
         kept, = connection.execute(_RUN_TOKENS + " AND turn=?", (run_id, turn)).fetchone()
         # A counted turn predating per-model rows also predates rollout recovery.
-        return kept is None or kept > plugin.tokens(later)
+        # A later retry may have kept only its own share while the completed turn absorbed ours.
+        if kept is None or (tokens := plugin.tokens(later)) is not None and kept > tokens:
+            return True
     return False
+
+
+def _recorded_usage(connection, run_id, turns):
+    """Per-type tokens already kept in this run for any of `turns`."""
+    wanted = {str(Path(one).resolve()) for one in turns}
+    if not wanted:
+        return (0, 0, 0, 0)
+    total = [0, 0, 0, 0]
+    for turn, *numbers in connection.execute(
+            "SELECT turn, input, cache_write, cache_read, output "
+            f"FROM {_RUN_USAGE} WHERE run_id=?", (run_id,)):
+        if turn in wanted:
+            for kind, number in enumerate(numbers):
+                total[kind] += number or 0
+    return tuple(total)
 
 
 def _turn_usage(connection, plugin, run_id, out):
@@ -1534,7 +1551,8 @@ def _turn_usage(connection, plugin, run_id, out):
     coming home later changes.  Turns are counted in whatever order their collectors find them,
     so the session's later totals kept already, which may have taken its share, are counted again.
     """
-    reported = plugin.turn_usage(out)
+    reported = plugin.replay_turn_usage(
+        out, lambda turns: _recorded_usage(connection, run_id, turns))
     if reported is None:
         return []
     session, own, counts = reported
