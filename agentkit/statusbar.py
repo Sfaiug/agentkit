@@ -390,12 +390,12 @@ def _listing(fields, socket):
                             if out.endswith(end) else out.splitlines())
 
 
-def sessions():
+def sessions(*, whole=False):
     """(session id, name, mark, `TOLD`, `TOLD_END`) of every session this HOME started on ak's
     own server; None where none of its is up: the socket is the user's, and a scratch HOME's `ak`
     wrote its empty records over real bars.  The fields are split at `:`, which tmux keeps out of
     every session's name, the HOME, which may hold one, last; read as a UTF-8 client it is the
-    HOME itself, under any locale."""
+    HOME itself, under any locale.  A server-wide change needs the whole server to be ours."""
     fields = ("session_id", "session_name", orch.MARK, TOLD, TOLD_END, "HOME")
     listed = _listing(":".join(f"#{{{field}}}" for field in fields), orch.socket_name())
     if listed is None:
@@ -403,7 +403,7 @@ def sessions():
     rows = [line.split(":", 5) for line in listed]
     home = os.path.realpath(os.path.expanduser("~"))
     ours = [row for row in rows if not row[5:] or not row[5] or os.path.realpath(row[5]) == home]
-    if rows and not ours:
+    if (whole and len(ours) != len(rows)) or (rows and not ours):
         return None
     return [row[:5] for row in ours if len(row) >= 5]
 
@@ -415,11 +415,12 @@ def seats(listed=None):
     watcher an orchestrator started, or a session whose agent has left.  A session under a name
     no seat can have (`orch.session_name`) is none either, so every name drawn is the plain
     ASCII a seat's is, whose cells `others` counts as tmux draws them.  A pass asks who is a seat
-    once, as `orch.seated` may ask tmux for every pane, and never shares a word (`_tell`)."""
+    once per set of sessions, as `orch.seated` may ask tmux for every pane, and never shares a word."""
     from . import watch   # here, not at the top: the watch announces seats, which write this bar
     listed = (sessions() or []) if listed is None else listed
-    held = look.once("seated, for the bars", lambda: orch.seated(
-        orch.socket_name(), {name: (sid, mark) for sid, name, mark, *_ in listed}))
+    found = {name: (sid, mark) for sid, name, mark, *_ in listed}
+    held = look.once(("seated, for the bars", tuple(found.items())),
+                     lambda: orch.seated(orch.socket_name(), found))
     return [(sid, name, watch.seat_read(name).get("word")) for sid, name, *_ in listed
             if sid.startswith("$") and name in held and orch.session_name(name) == name]
 
@@ -457,8 +458,7 @@ def retell(session, news=False):
     (`_light`).  Only a stop propagates."""
     try:
         if orch.on_own_server(session):
-            if _tell() and news:
-                _light(session["name"])
+            _tell(news=session["name"] if news else None)
     except record.StopRequested:
         raise
     except Exception:  # noqa: BLE001 - another seat's bar never breaks this seat's announcing
@@ -471,7 +471,8 @@ def _light(name):
     server-wide.  One tmux call sets it and queues the three changes on tmux's own clock
     (`run-shell -d`, tmux 3.2 and later), so no bar is written for it; a tmux that refuses the
     call, an older one, runs none of it."""
-    if not update.publishes():
+    # With no other bar to light, the timers would only keep a flag for a later session.
+    if not update.publishes() or not any(n != name for _, n, *_ in sessions(whole=True) or ()):
         return
     # Accepted, as a bar reads the name each time it is drawn: a seat opened again under the
     # name is that name's bar and stays unlit; a seat renamed while the flag is set no longer
@@ -586,18 +587,17 @@ def _ends(listed, only):
     where the words as they stand now would say other than `listed` shows it told."""
     # a seat tmux did not list has no bar to write: no other session is asked what it is
     found = seats(listed) if only in (None, *(name for _, name, *_ in listed)) else []
-    told = {name: end for _, name, _, _, end in listed}
+    told = {sid: end for sid, _, _, _, end in listed}
     lists = []
-    for _, name, _ in found:
+    for target, name, _ in found:
         if only in (None, name):
             end = others(found, name)
             digest = _digest(end)
-            if digest != told.get(name):
+            if digest != told.get(target):
                 # One command list, which tmux runs whole before it reads another click: no
                 # click lands between what a bar draws and the lookup that finds its seat.
                 # Where they are told one by one the lookup is emptied first, so a click finds
                 # no seat until what it is for is drawn.  The digest around them, as `_own` says.
-                target = f"={name}:"   # that session alone, as `_write` says
                 lists.append(([(target, HIT, "")],
                               [(target, TOLD_END, ""),
                                *((target, option, text) for option, text in end.items()),
@@ -614,13 +614,13 @@ def _own(own, listed, task_text):
 
     The digest is emptied first and set last, since tmux stops a list at the command that fails:
     one stopped part way leaves no digest that a later write could match."""
-    told = {f"={name}:": mine for _, name, _, mine, _ in listed or ()}
+    told = {f"={name}:": (sid, mine) for sid, name, _, mine, _ in listed or ()}
     lists = []
-    for target in dict.fromkeys(option[0] for option in own):
-        if listed != [] and target not in told:
+    for seat in dict.fromkeys(option[0] for option in own):
+        if listed != [] and seat not in told:
             continue
-        previous = told.get(target, "")
-        options = [option for option in own if option[0] == target]
+        target, previous = told.get(seat, (seat, ""))
+        options = [(target, key, value) for name, key, value in own if name == seat]
         # A task refresh can keep the seat digest. SENTENCE and the drawn tasks determine WHYS.
         digest = _digest([opt for opt in options if task_text is None or opt[1] not in WHYS])
         if task_text is not None:
@@ -636,15 +636,15 @@ def _own(own, listed, task_text):
     return lists
 
 
-def _tell(only=None, own=(), task_text=None):
+def _tell(only=None, own=(), task_text=None, news=None):
     """Write line one's right end on that seat's bar, or on every seat's, then the caller's
     `own` options, each (target, option, text), and bind its click: one tmux call however many
     seats there are, where a call per seat made every start and every changed word wait on each
     open seat.
 
-    What the listing shows already told is left out, before the lock: with nothing left there is
-    no write.  A pass lists once (`look.once`) and anyone else for each write: a listing older
-    than a write can only cost a write not needed, or leave a bar wrong until the next look.
+    A pass shares a first look to skip unchanged bars without taking the lock. Only a listing
+    under the lock can authorize a write: a session may have been renamed or its id reused
+    by a new server while we waited.
 
     One lock across every bar's reading and writing: the seat words are read under it and
     written before it is let go, so whoever writes last has read last, and an older reading
@@ -655,18 +655,26 @@ def _tell(only=None, own=(), task_text=None):
     does not keep what was said before because what is said now is longer than a message.  Code
     other than the live install's as it is now tells nothing (`update.publishes`).
     """
-    listed = look.once("listed, for the bars", sessions)
-    mine = _own(own, listed, task_text)
-    if not mine and not _ends(listed or [], only):
-        return listed is not None
+    if look.passing():
+        listed = look.once("listed, for the bars", sessions)
+        if not (_own(own, listed, task_text) or _ends(listed or [], only)
+                or any(name == news for _, name, *_ in listed or ())):
+            return
+    mine = []
     with _writing(mine) as live:
         if not live:
-            return False
+            return
+        listed = sessions()
+        look.keep("listed, for the bars", listed)
+        if listed is None:
+            return
+        mine.extend(_own(own, listed, task_text))
         # a seat gone since it was listed fails its own list and no other's (`orch.tmux_lists`)
-        told = [*_ends(listed or [], only), *mine]
+        told = [*_ends(listed, only), *mine]
         if told:
             orch.tmux_options(told, [CLICK], socket=orch.socket_name())
-    return True
+        if any(name == news for _, name, *_ in listed):
+            _light(news)
 
 
 @contextmanager
@@ -716,7 +724,7 @@ def redress(session, answer, records=None, mine=None):
             return
         name = session["name"]
         if look.passing():
-            # A pass lists the server once (`_tell`), so skip formatting bars for seats not on it.
+            # Share the first listing with `_tell` to skip formatting bars for seats not on it.
             listed = look.once("listed, for the bars", sessions)
             if listed is None or (listed and not any(n == name for _, n, *_ in listed)):
                 return
