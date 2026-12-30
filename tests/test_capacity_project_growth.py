@@ -526,14 +526,13 @@ class CapacityProjectGrowth(Sandbox):
         self._sql("UPDATE launch_memory SET slot_started_at=slot_started_at+1 WHERE run_id='peer'")
         self.assertEqual([r["starters"] for r in memory_comparison.evaluate(NOW)[1:]], [[None]] * 3)
 
-    def test_retry_grant_uses_its_own_increment(self):
-        self.seed_launch_history()
+    def retry_caller(self):
         directory = config.RUNS / "caller"
         directory.mkdir()
         (directory / "log.txt").touch()
         scope, held = self.local_unit("caller")
         owner = dict(pid=os.getpid(), process_identity=BIRTH)
-        tight, roomy = self.unit_readings(400), self.unit_readings(4096)
+        roomy = self.unit_readings(4096)
 
         def advance(delay):
             history.time.time.return_value += delay
@@ -569,6 +568,13 @@ class CapacityProjectGrowth(Sandbox):
         def backoff(*readings):
             with patch.object(host, "host_readings", side_effect=readings):
                 turns.transient_wait(directory / "round-1" / "reviewer", 60)
+
+        return directory, held, advance, launch, backoff
+
+    def test_retry_grant_uses_its_own_increment(self):
+        self.seed_launch_history()
+        directory, held, advance, launch, backoff = self.retry_caller()
+        tight, roomy = self.unit_readings(400), self.unit_readings(4096)
 
         launch(80, 200)
         with patch.object(host, "process_cgroup", return_value=None):
@@ -639,6 +645,55 @@ class CapacityProjectGrowth(Sandbox):
                   "grant_id, queue_since FROM retry_launches WHERE observed_ns=?",
                   (other.observed_ns, retry.observed_ns))
         self.assertIsNone(memory_comparison.evaluate(NOW)[2]["growth"])
+
+    def test_retry_fallback_scores_measured_growth(self):
+        self.seed_launch_history(500, 180, 20)
+        # Keep only 3 prior increases where 4 are needed, so a retry falls back to live peak_mb.
+        self._sql("DELETE FROM launch_memory WHERE first=0 AND run_id='hist-01'")
+        directory, _, _, launch, _ = self.retry_caller()
+        launch(80, 200)
+        self.add_starting_worker("peer", "executor", True, 180, (NOW - 10) * 10**9)
+
+        def reprice(*_args, **_kw):
+            if len(self.rows()) == 1:
+                return self.unit_readings(650)
+            for _ in range(2):
+                self.add_history(600, SMALL_REPO, finished=NOW)
+            return self.unit_readings(4096)
+
+        with patch.object(host, "host_readings", side_effect=reprice):
+            turns.transient_wait(directory / "round-1" / "reviewer", 60)
+        retry = launch(135, 835)
+        history.finish_run("caller", final_state="pass")
+
+        _, held, grant = memory_comparison.evaluate(NOW)
+        self.assertEqual((held["admitted"], held["trial_admitted"]), (0, 1))
+        for poll, price, delayed in ((held, 500, True), (grant, 600, False)):
+            self.assertIsNone(poll["startup"])
+            self.assertEqual((poll["startup_mb"], poll["peak_mb"], poll["trial_peak_mb"]), (None, price, price))
+            self.assertEqual(poll["growth"], dict(
+                run_id="caller", boot="acme", role="reviewer", kind="growth",
+                launched_ns=retry.stamp[1], observed_ns=retry.observed_ns, fallback=True,
+                estimate_mb=price, observed_mb=700, shortfall_mb=700 - price,
+                delayed=delayed, grant_at=NOW + 90))
+
+        for change in ("peak_mb=499", "peak_mb=0, trial_peak_mb=0",
+                       "peak_mb=500, trial_peak_mb=500, startup_mb=500"):
+            self._sql(f"UPDATE memory_comparisons SET {change} WHERE admitted=0")
+            poll = memory_comparison.evaluate(NOW)[1]
+            self.assertIsNone(poll["growth"])
+            self.assertIsNone(poll["startup"])
+        learned_zero = json.dumps({"incoming": {"kind": "growth", "growth_mb": 0}, "starters": []})
+        self._sql("UPDATE memory_comparisons SET peak_mb=500, trial_peak_mb=0, startup_mb=NULL, starters=? "
+                  "WHERE admitted=0", (learned_zero,))
+        _, held, grant = memory_comparison.evaluate(NOW)
+        self.assertEqual((held["growth"]["fallback"], held["growth"]["estimate_mb"],
+                          held["growth"]["shortfall_mb"]), (False, 0, 700))
+        self.assertEqual((grant["growth"]["fallback"], grant["growth"]["estimate_mb"]), (True, 600))
+        self._sql("DELETE FROM retry_launches")
+        for poll in memory_comparison.evaluate(NOW)[1:]:
+            self.assertIsNone(poll["growth"])
+            self.assertIsNone(poll["startup"])
 
     def test_trial_reports_a_delayed_fallback_shortfall(self):
         self.seed_launch_history()

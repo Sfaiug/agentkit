@@ -97,9 +97,9 @@ def _episode(row):
 
 
 def _incoming(row, kind, estimate, grants, launches):
-    fallback = kind == "startup" and estimate is None
+    fallback = estimate is None
     price = row["trial_peak_mb"]
-    if price != (row["peak_mb"] if fallback else estimate):
+    if price != (row["peak_mb"] if fallback else estimate) or fallback and price == 0:
         return None
     if row["admitted"] == 1:
         grant = row
