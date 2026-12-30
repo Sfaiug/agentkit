@@ -115,6 +115,7 @@ class WaitHistory(unittest.TestCase):
                 (run, "git", {"side_effect": git}), (gitcall, "git", {"side_effect": git}),
                 (run, "git_out", {"side_effect": git_out}), (gitcall, "git_out", {"side_effect": git_out}),
                 (gitcall, "no_auto_gc", {}),
+                (land, "refresh_target", {"return_value": ("1" * 40, "target-tree")}),
                 (run, "fetch", {}), (gitcall, "fetch", {}), (delivery, "require_review_pass", {}),
                 (delivery, "remote_tip", {"return_value": (0, "1" * 40, "")}),
                 (roundloop, "integrate", {"return_value": True}),

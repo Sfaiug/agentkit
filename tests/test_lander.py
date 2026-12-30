@@ -233,6 +233,45 @@ class Lander(LanderFixture, unittest.TestCase):
         self.wake.assert_called_once()
         self.assert_cleaned()
 
+    def test_a_narrow_checkout_refreshes_the_target_and_reads_its_own_tree(self):
+        run.git(self.repo, "push", "origin", "main:refs/heads/dev")
+        mapping = "+refs/heads/dev:refs/remotes/origin/dev"
+        run.git(self.repo, "config", "remote.origin.fetch", mapping)
+        self.advance()
+        tip = run.git(self.repo, "rev-parse", "HEAD")
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        run.git(self.repo, "replace", tip, self.base)
+        state = {"repo": str(self.repo), "target": "main"}
+        tracking = "refs/remotes/origin/main"
+        for merged in (False, True):
+            run.git(self.repo, "update-ref", tracking, self.base)
+            self.assertEqual(land._fetch_target(state, merged=merged)[2:], (tip, tree))
+            self.assertEqual(run.git(self.repo, "show-ref", "--verify", "--hash", tracking), tip)
+            self.assertEqual(run.git(self.repo, "config", "remote.origin.fetch"), mapping)
+
+    def test_a_renamed_target_prunes_the_old_ref_without_updating_a_local_branch(self):
+        run.git(self.repo, "branch", "dev")
+        run.git(self.repo, "push", "origin", "main:refs/heads/release")
+        run.git(self.remote, "update-ref", "-d", "refs/heads/release")
+        self.advance()
+        run.git(self.repo, "push", str(self.remote), "main:refs/heads/dev", "main:refs/heads/release/api")
+        run.git(self.repo, "config", "remote.origin.fetch", "+refs/heads/dev:refs/heads/dev")
+        state = {"repo": str(self.repo), "target": "release/api"}
+        tip = run.git(self.repo, "rev-parse", "HEAD")
+        for merged in (True, False):
+            self.assertEqual(land._fetch_target(state, merged=merged)[2], tip)
+            self.assertEqual(run.git(self.repo, "rev-parse", "refs/heads/dev"), self.base)
+            self.assertEqual(run.git(self.repo, "rev-parse", "refs/remotes/origin/release/api"), tip)
+
+    def test_a_successful_fetch_must_leave_the_advertised_commit_on_a_direct_ref(self):
+        state = {"repo": str(self.repo), "target": "main"}
+        self.advance()
+        with patch.object(run, "fetch", return_value=(0, "")), self.assertRaises(config.Error):
+            land._fetch_target(state)
+        run.git(self.repo, "symbolic-ref", "refs/remotes/origin/main", "refs/heads/main")
+        with self.assertRaises(config.Error):
+            land._fetch_target(state)
+
     def test_checks_get_project_settings_but_no_checkout_from_the_project_or_caller(self):
         directory = self.member(once='test "$ACME_LANDING" = from-env')
         other = self.root / "other"
@@ -424,8 +463,9 @@ class Lander(LanderFixture, unittest.TestCase):
     def test_a_failed_target_read_after_an_isolated_red_checks_nothing_more(self):
         away = self.root / "away.git"
         (_, red, tail), held = self.isolate(3, lambda *_: self.remote.rename(away))
-        with self.assertRaisesRegex(config.Error, "git fetch"):
+        with self.assertRaisesRegex(config.Error, "cannot read a commit for origin/main"):
             land.check_line(self.turn)
+        self.assertEqual(self.fetch.call_count, 1)
         self.assertEqual(len(held), 3)
         self.assertIn("fix", self.wait(red))
         self.assertEqual(set(self.wait(tail)), {"line", "joined"})
