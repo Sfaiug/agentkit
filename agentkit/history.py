@@ -2975,25 +2975,45 @@ def peaks_so_far(run_ids):
         return {}
 
 
-def event_paths(run_dir):
-    """Kept worker event files in reporting order."""
+def event_paths(run_dir, *, archived=False):
+    """Logical worker event paths in reporting order."""
     paths = []
-    for path in Path(run_dir).glob("round-*/*/events.jsonl"):
+    for out in Path(run_dir).glob("round-*/*"):
+        path = out / "events.jsonl"
         try:
             # Rounds are numeric; file times order retries and handovers within a round.
-            order = (int(path.parent.parent.name.removeprefix("round-")),
-                     path.stat().st_mtime_ns, str(path))
-            paths.append((order, path))
+            number = int(out.parent.name.removeprefix("round-"))
+            try:
+                at = path.stat().st_mtime_ns
+            except FileNotFoundError:
+                if not archived or not (out / "events.jsonl.gz").is_file():
+                    continue
+                at = _archived_order(out)
+            paths.append(((number, at, str(path)), path))
         except (OSError, ValueError):
             continue
     return [path for _, path in sorted(paths)]
 
 
-def event_tokens(path):
+def _archived_order(out):
+    # Compression stamps both the archive and its directory. The box report survives
+    # from exit, or failing that the harness receipt from launch.
+    from . import box
+    with contextlib.suppress(OSError):
+        report = (out / box.PROCESSES).stat()
+        if report.st_size:
+            return report.st_mtime_ns
+    with contextlib.suppress(OSError):
+        return (out / "harness").stat().st_mtime_ns
+    return 0
+
+
+def event_tokens(path, *, observe=None):
     """Prefer the harness's final usage over the messages it already includes.
 
     Without it each message counts once, at its last usage: a stream may carry one message as
-    an event per content block, each repeating that message's id and usage.
+    an event per content block, each repeating that message's id and usage. Discard anything
+    `observe` saw if the count is None: an archive can fail validation at the very end.
     """
     from .harness import zero_is_placeholder
 
@@ -3053,6 +3073,8 @@ def event_tokens(path):
                     event = json.loads(line)
                 except (ValueError, TypeError, RecursionError):
                     continue
+                if observe is not None and isinstance(event, dict):
+                    observe(event)
                 for value, cumulative, message_id in usages(event):
                     if value == 0 and zero_is_placeholder(event):
                         continue

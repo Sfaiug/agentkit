@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+import gzip
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from test_seat_error_record import completed
-from agentkit import box, config, done_check, harness, history
+from agentkit import box, config, done_check, harness, history, retention
 from agentkit.harness import codex
 
 KEYS = ("input_tokens", "cached_input_tokens", "output_tokens")
@@ -213,6 +214,49 @@ class RefusedTurn(Sandbox):
             self.assertEqual(history.get(run)["executor_tokens"], before)
             history.add_turn_tokens(run, "executor", (first, *refused, later), harness="codex")
             self.assertEqual(history.get(run)["executor_tokens"], 2860)
+
+    def test_compression_preserves_growth_across_retries_and_numeric_rounds(self):
+        first = self.turn("acme/round-2/executor", T, (1000, 400, 100))
+        retry = self.turn("acme/round-2/executor-retry1", T + 200, (2600, 900, 260))
+        later = self.turn("acme/round-10/executor", T - 100, (3000, 1000, 300))
+        for out, at in ((first, T + 1), (retry, T + 201)):
+            report = out / box.PROCESSES
+            report.write_text("{}")
+            os.utime(report, (at, at))
+        turns = first, retry, later
+
+        def check():
+            self.assertEqual([codex.tokens(out) for out in turns], [1100, 1760, 440])
+            self.assertEqual([codex.turn_usage(out)[2] for out in turns], [
+                {"astra": (600, 0, 400, 100)}, {"astra": (1100, 0, 500, 160)},
+                {"astra": (300, 0, 100, 40)}])
+
+        check()
+        for out, at in ((retry, T + 400), (first, T + 500), (later, T + 300)):
+            path = out / "events.jsonl"
+            self.assertTrue(retention.compress(path, retention.fingerprint(path)))
+            os.utime(out / "events.jsonl.gz", (at, at))
+            check()
+        history.start_run("acme")
+        history.add_turn_tokens("acme", "executor", turns, harness="codex")
+        self.assertEqual(history.get("acme")["executor_tokens"], 3300)
+        self.assertFalse(any((out / "events.jsonl").exists() for out in turns))
+
+    def test_plain_file_wins_and_a_broken_archive_contributes_no_prefix(self):
+        first = self.turn("acme/round-1/executor", T, (1000, 400, 100))
+        second = self.turn("acme/round-2/executor", T + 200, (2600, 900, 260))
+        path = first / "events.jsonl"
+        archive = first / "events.jsonl.gz"
+        archive.write_bytes(gzip.compress((second / "events.jsonl").read_bytes()))
+        self.assertEqual(list(codex.token_counts(self.root / "acme")), [
+            (path, 1100, 1100), (second / "events.jsonl", 2860, 1760)])
+        packed = gzip.compress(path.read_bytes() + b'{}\n' * 5000)
+        path.unlink()
+        archive.write_bytes(packed[:-1])
+        self.assertIsNone(codex.tokens(first))
+        self.assertIsNone(codex.turn_usage(first))
+        self.assertEqual(codex.tokens(second), 2860)
+        self.assertEqual(codex.turn_usage(second)[2], {"astra": (1700, 0, 900, 260)})
 
 
 if __name__ == "__main__":
