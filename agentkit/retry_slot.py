@@ -40,7 +40,7 @@ def released(receipt, check):
             if release:
                 launch_memory.clear_launch()
                 state.update(state="queued", slot_waiting=False, slot_wait_reason="model retry backoff")
-                for key in ("queued_at", "slot_waited", "slot_wait_kind"):
+                for key in ("queued_at", "slot_waited", "slot_wait_kind", *gate.SLOT_WAIT_CLOCK):
                     state.pop(key, None)
     except (record.Unreadable, FileNotFoundError) as exc:    # no receipt, or no folder to lock it in
         raise record.StopRequested(f"{run_dir.name}: lost the retry receipt") from exc
@@ -57,7 +57,8 @@ def released(receipt, check):
                 return
             check(state, "queued")
             state.update(slot_waiting=True, queued_at=time.time())
-            state.pop("slot_wait_reason", None)
+            for key in ("slot_wait_reason", *gate.SLOT_WAIT_CLOCK):
+                state.pop(key, None)
         gate.wait_for_slot(run_dir, validate=lambda state: check(state, "queued", True))
         with gate.slot_lock(run_dir), record.record(run_dir) as state:
             check(state, "running")
