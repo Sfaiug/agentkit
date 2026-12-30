@@ -2094,6 +2094,14 @@ class HelperMac(unittest.TestCase):
             '"run "*) i=0; while [ ! -e "$FAKE/seen" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\n'
             '  printf "mac\\000out\\n"; printf "err\\n" >&2; exit 7\n  '))
 
+        def lock(fh, timeout=5):
+            deadline = time.monotonic() + timeout
+            while True:
+                try: fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB); return
+                except BlockingIOError:
+                    self.assertLess(time.monotonic(), deadline, "vms.lock still held")
+                    time.sleep(0.02)
+
         for memory, code in ((999999, helper.FULL), (512, 7)):
             events, log = [], io.BytesIO()
             (self.fake / "seen").unlink(missing_ok=True)
@@ -2101,7 +2109,7 @@ class HelperMac(unittest.TestCase):
                 events.append((pid, os.getpgid(pid))); (self.fake / "seen").touch()
                 raise OSError("display unavailable")
             with (self.root / "vms.lock").open("a") as hold, ThreadPoolExecutor(1) as pool:
-                fcntl.flock(hold, fcntl.LOCK_EX)
+                lock(hold)
                 job = pool.submit(worker.limited, self._piece(memory), 30, output=log, stderr=subprocess.STDOUT,
                                   on_child=admitted, on_spawn=lambda: events.append("spawn"))
                 try:
@@ -2122,18 +2130,17 @@ class HelperMac(unittest.TestCase):
 
         # Wait for mac.sh's background lock holder to exit before temp cleanup, then check ordinary paths.
         with (self.root / "vms.lock").open("a") as hold:
-            fcntl.flock(hold, fcntl.LOCK_EX)
-        (self.fake / "ssh").write_text('#!/bin/bash\neval "set -- $2"; printf "%s" "$7"\n')
-        for cmd, want, kw in (
-                (["bash", "-c", "printf ok"], ["child", "spawn"], {"stderr": subprocess.STDOUT}),
-                (self._piece(), ["child", "spawn"], {"stderr": subprocess.DEVNULL}),
-                (self._piece(), ["spawn"], {"stderr": subprocess.STDOUT})):
+            lock(hold)
+        (self.fake / "ssh").write_text(
+            '#!/bin/bash\neval "set -- $2"; printf "%s\\000out\\n" "$7"; printf "err\\n" >&2\n')
+        for cmd, want, kw, want_log in (
+                (["bash", "-c", "printf ok"], ["child", "spawn"], {"stderr": subprocess.STDOUT}, b"ok"),
+                (self._piece(), ["child", "spawn"], {"stderr": subprocess.DEVNULL}, NEW.encode() + b"\x00out\n"),
+                (self._piece(), ["spawn"], {"stderr": subprocess.STDOUT}, NEW.encode() + b"\x00out\nerr\n")):
             order, log = [], io.BytesIO()
             cb = (lambda _: order.append("child")) if "child" in want else None
             worker.limited(cmd, 15, output=log, on_child=cb, on_spawn=lambda: order.append("spawn"), **kw)
-            self.assertEqual(order, want)
-            if cb is None:
-                self.assertEqual(log.getvalue(), NEW.encode())
+            self.assertEqual((order, log.getvalue()), (want, want_log))
 
     def test_worker_limited_fallback_stops_failed_transport_and_no_retry(self):
         cmd = self._piece()
@@ -2165,18 +2172,27 @@ class HelperMac(unittest.TestCase):
 
         # Post-fork ENOMEM on Popen's exec-status read propagates without retrying the launched child.
         (self.fake / "calls").unlink(missing_ok=True)
-        real_read, post_fork = os.read, []
+        real_read, post_fork, children, forked_pids = os.read, [], [], []
+        class Track(subprocess.Popen):
+            def __init__(self, *a, **kw):
+                try: super().__init__(*a, **kw)
+                except BaseException:
+                    if getattr(self, "pid", None): forked_pids.append(self.pid)
+                    raise
+                children.append(self)
         def errpipe_enomem(fd, n):
             if n == 50000 and not post_fork:
                 post_fork.append(fd); raise OSError(errno.ENOMEM, "exec status read")
             return real_read(fd, n)
-        with patch.object(os, "read", errpipe_enomem), self.assertRaises(OSError) as err:
+        with patch.object(subprocess, "Popen", Track), patch.object(os, "read", errpipe_enomem), \
+                self.assertRaises(OSError) as err:
             worker.limited(cmd, 10, output=io.BytesIO(), stderr=subprocess.STDOUT, on_child=lambda _: None)
-        self.assertEqual(err.exception.errno, errno.ENOMEM)
+        self.assertEqual((err.exception.errno, len(forked_pids)), (errno.ENOMEM, 1))
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            try: os.waitpid(-1, 0)
-            except ChildProcessError: break
+        try:
+            while os.waitpid(forked_pids[0], os.WNOHANG)[0] == 0:
+                self.assertLess(time.monotonic(), deadline); time.sleep(0.01)
+        except ChildProcessError: pass
         self.assertEqual((self.fake / "calls").read_text(), "run\n")
 
         # Non-pipe launch errors never fall back or retry; failed transport preserves diagnostics.
@@ -2184,7 +2200,6 @@ class HelperMac(unittest.TestCase):
                 self.assertRaises(FileNotFoundError):
             worker.limited(cmd, 10, output=io.BytesIO(), stderr=subprocess.STDOUT, on_child=lambda _: None)
         self.assertEqual(popen.call_count, 1)
-
         err_log = self.fake / "transport.log"
         bad_ssh = [sys.executable, "-c",
                    f"import os, pathlib, time; p = pathlib.Path({str(err_log)!r}); d = time.monotonic() + 5\n"
@@ -2197,7 +2212,6 @@ class HelperMac(unittest.TestCase):
             result = worker.limited(cmd, 10, output=out, stderr=subprocess.STDOUT, on_child=events.append)
         self.assertEqual((result, events, err_log.read_bytes()),
                          ((255, "", False), [], b"bannerssh: fail\n" + notice[:6]))
-
         # Stops before launch propagate without fallback; post-launch errors/stops never retry and reap child + pipes.
         for target in ((cmd, "observed"), (select, "poll")):
             for error in (record.StopRequested, gitcall.Stopped):
@@ -2205,10 +2219,7 @@ class HelperMac(unittest.TestCase):
                     worker.limited(cmd, 10, output=io.BytesIO(), stderr=subprocess.STDOUT, on_child=lambda _: None)
 
         sleep_ssh = [sys.executable, "-c", f"import os, time; os.write(1, {notice!r}); time.sleep(30)"]
-        children, real_poll = [], select.poll
-        class Track(subprocess.Popen):
-            def __init__(self, *a, **kw):
-                super().__init__(*a, **kw); children.append(self)
+        real_poll = select.poll
         def bad_reg(action):
             class BadPoll:
                 def __init__(self): self._p = real_poll()
