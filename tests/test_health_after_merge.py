@@ -514,6 +514,30 @@ class HealthAfterMerge(unittest.TestCase):
             self.assertEqual((row["merge_sha"], row["live_at"]), (None, None))
         self.assertEqual(history.run_evidence([original.name, other.name], now=NOW + 2)[0], {})
 
+    def test_misplaced_fork_at_same_sha_cannot_supply_a_lost_check(self):
+        sha = self.declare("test -f up", deployed="true")
+        original = self.merged(sha)
+        (self.repo / "up").touch()
+        with patch.object(history, "time", watch.time):
+            with patch.object(history, "_changed", return_value=None):
+                self.tick()
+            self.assertEqual(history.get(original.name)["live_at"], NOW)
+            (self.repo / "up").unlink()
+            fork = self.root / "fork"
+            self.git("clone", "-q", str(self.repo), str(fork))
+            (fork / "up").touch()
+            other = self.merged(sha, "run-b")
+            with record.record(other) as st:
+                st.update(repo=str(fork), pr="https://github.com/acme/fork/pull/8")
+            (other / "run.json").replace(original / "run.json")
+            self.tick(NOW + 90)
+        state = record.read_state(original)
+        self.assertEqual((state["live_at"], state["deployed_at"]), (NOW + 90, NOW + 90))
+        self.assertEqual(history.run_evidence([original.name, other.name], now=NOW + 91)[0], {})
+        for directory in (original, other):
+            for kind in ("health", "deployed"):
+                self.assertFalse(history.check_passed(directory, kind, sha))
+
     def test_numeric_id_is_neither_a_matching_text_id_nor_a_missing_legacy_id(self):
         sha = self.declare("true")
         numeric = self.merged(sha, "0")
