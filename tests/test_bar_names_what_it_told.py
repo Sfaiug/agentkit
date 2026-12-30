@@ -2,13 +2,14 @@
 what the answer key cannot see from outside.  Runs tmux itself, on a server of its own.
 """
 
+import fcntl
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, gitcall, look, menu, orch, record, statusbar, terminal, watch
@@ -69,6 +70,188 @@ class NamesWhatItTold(Sandbox):
 
     def told(self):
         return next(row[3] for row in statusbar.sessions() if row[1] == "acme")
+
+    def test_only_tasks_change_and_normal_redress_agrees_at_every_width(self):
+        def untouched():
+            skip = (*statusbar.WHYS, statusbar.TOLD, statusbar.SENTENCE)
+            lines = self.tmux("show-options", "-t", "=acme:")[1].splitlines()
+            return [line for line in lines if line.split()[0] not in skip]
+
+        text = """Choose: 'a', "$HOME", #{session_name} } #[red] %1 %% \\;"""
+        answer = dict(word="needs you", question=True, in_turn=True, reason=text)
+        statusbar.redress(dict(name="acme"), answer, mine=[])
+        before, first = untouched(), self.option("acme", statusbar.SENTENCE)
+        tasks = [menu.Task(1, "moving", "fix-api", text * 400)] * 8
+        wanted = {"acme": tasks}
+        with look.one_look():
+            self.assertFalse(statusbar.reconcile_tasks({"acme": [(0, "waiting")]}, wanted.get))
+            self.assertEqual(untouched(), before)
+            after = self.option("acme", statusbar.SENTENCE)
+            self.assertNotEqual(after, first)
+            self.assertEqual(after.split(":", 1)[1], first.split(":", 1)[1])
+            self.assertIn(orch.tmux_text(text * 400), self.option("acme", statusbar.DETAILS[0]))
+            expected = statusbar.whys(dict(word="needs you", sentence=text, tasks=tasks))
+            self.assertEqual([self.option("acme", k) for k in statusbar.WHYS], expected)
+            self.calls.clear()
+            self.assertTrue(statusbar.reconcile_tasks(wanted, self.fail))
+            self.assertEqual([c[0] for c in self.calls], ["list-sessions"])
+        with patch.object(menu, "own_tasks", return_value=tasks):
+            statusbar.redress(dict(name="acme"), answer, mine=[])
+        self.assertFalse(self.written())
+        with patch.object(terminal, "colour", return_value="abcdef"):
+            self.assertFalse(statusbar.reconcile_tasks(wanted, wanted.get))
+            self.assertIn("#abcdef", self.option("acme", statusbar.WHY))
+        self.assertFalse(statusbar.reconcile_tasks({}, lambda name: []))
+        self.assertEqual(self.option("acme", statusbar.WHY), orch.tmux_text(text))
+        self.assertTrue(statusbar.reconcile_tasks({}, self.fail))
+
+    def test_a_failed_read_leaves_its_bar_unconfirmed_and_the_next_one_can_draw(self):
+        self.start_seat("scratch")   # a launch mark alone is no bar
+        self.assertEqual(self.tmux("new-session", "-d", "-s", "plain", "sleep 600")[0], 0)
+        tasks = [menu.Task(2, "moving", "fix-api", "checking health")]
+        for name in SEATS:
+            statusbar.redress(dict(name=name), dict(word="working"), mine=[])
+        read = Mock(side_effect=[OSError, None, tasks])
+        wanted = dict.fromkeys((*SEATS, "scratch", "plain"), tasks)
+        self.calls.clear()
+        with patch.object(orch, "processes", return_value=None), \
+                config.notify_path("acme").with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertFalse(statusbar.reconcile_tasks(wanted, read))
+        self.assertEqual(read.call_args_list, [call(name) for name in SEATS])
+        self.assertEqual([args[0] for args in self.calls], ["list-sessions", "source-file"])
+        self.assertTrue(statusbar.told_tasks(self.option("gamma", statusbar.TOLD), tasks))
+        self.assertEqual(self.option("plain", statusbar.TOLD), "")
+        with patch.object(statusbar.update, "publishes", return_value=False):
+            self.assertFalse(statusbar.reconcile_tasks(wanted, wanted.get))
+        for name in ("acme", "beta"):
+            self.assertTrue(statusbar.told_tasks(self.option(name, statusbar.TOLD), []))
+        with patch.object(orch, "tmux_out", return_value=(1, "")):
+            self.assertFalse(statusbar.reconcile_tasks({}, read))
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with self.assertRaises(stop):
+                statusbar.reconcile_tasks(wanted, Mock(side_effect=stop))
+
+    def test_a_partial_refresh_keeps_visible_widths_clean_and_can_be_repaired(self):
+        config.save_session(self.cfg, "acme", "fable", ["fable"])
+        question, seat = "Choose the release target before deployment?", {"name": "acme"}
+        watch.seat_write("acme", word="needs you", reason=question, word_since=None)
+        statusbar.redress(seat, {"word": "needs you", "reason": question}, mine=[])
+        before, first = self.marker.stat().st_mtime_ns, self.option("acme", statusbar.SENTENCE)
+        wanted = {"acme": [menu.Task(2, "moving", "fix-api", "checking deployment")]}
+
+        def interrupted(name):
+            with patch.object(statusbar, "WHYS", (*statusbar.WHYS[:-1], "invalid-option")):
+                self.assertFalse(statusbar.reconcile_tasks(wanted, wanted.get))
+            return []
+
+        interrupted("acme")
+        partial = self.option("acme", statusbar.SENTENCE)
+        self.assertNotEqual(partial, first)
+        self.assertEqual(partial.split(":", 1)[1], first.split(":", 1)[1])
+        self.assertEqual(self.told(), "")
+        self.assertGreater(self.marker.stat().st_mtime_ns, before)
+        # Even a button press restoring a non-empty TOLD sees no temporary stamp in any width.
+        seen, left = [], self.option("acme", statusbar.LEFT).replace("#{client_width}", "100")
+
+        def during(name):
+            seen.append(self.tmux("display-message", "-p", "-t", "=acme:", left)[1])
+            return []
+
+        with patch.object(orch, "find", return_value=seat), \
+                patch.object(menu, "seat_records", side_effect=during), \
+                patch.object(watch, "announce_state"):
+            statusbar.press("acme", "pause")
+        self.assertEqual(len(seen), 1)
+        self.assertIn(question, seen[0])
+
+        interrupted("acme")
+        self.assertFalse(statusbar.reconcile_tasks({}, interrupted))
+        self.assertIn("checking deployment", self.option("acme", statusbar.DETAILS[0]))
+        self.assertEqual(self.told(), "")
+        self.marker.unlink()
+        with patch.object(watch, "seat_read", side_effect=OSError):
+            self.assertFalse(statusbar.reconcile_tasks({}, lambda _: []))
+        self.assertTrue(statusbar.told_tasks(self.told(), []))
+        interrupted("acme")
+        self.assertFalse(statusbar.reconcile_tasks(
+            {}, lambda _: (setattr(self, "refused", ("=beta:", statusbar.TOPS[1])),
+                           statusbar._write("beta", "working"), [])[2]))
+        self.assertIn("working", self.option("beta", statusbar.TOP))
+        self.assertTrue(statusbar.told_tasks(self.told(), []))
+        self.assertEqual(self.option("acme", statusbar.DETAILS[0]), question)
+
+    def test_an_interrupted_sentence_cannot_replace_the_whole_question(self):
+        answer = dict(word="needs you", reason="Review this. " * 1500 + "Merge now?")
+        statusbar.redress(dict(name="acme"), answer, mine=[])
+        self.refused = ("-a", "-t")
+        statusbar.redress(dict(name="acme"), answer, mine=[("fix-api", {"state": "running"})])
+        self.assertEqual(self.told(), "")
+        self.assertFalse(statusbar.reconcile_tasks({}, lambda name: []))
+        self.assertEqual(self.option("acme", statusbar.WHY), answer["reason"])
+
+    def test_a_rename_newer_bar_or_changed_home_during_read_cancels_the_write(self):
+        for name in SEATS:
+            statusbar.redress(dict(name=name), dict(word="working"), mine=[])
+        wanted = dict.fromkeys(SEATS, [menu.Task(0, "moving", "fix-api", "building")])
+
+        def read(name):
+            if name == "acme":
+                self.tmux("rename-session", "-t", "=acme:", "moved")
+                self.start_seat(name)
+            elif name == "beta":
+                statusbar.redress(dict(name=name), dict(word="idle", reason="Ready"), mine=[])
+                statusbar.redress(dict(name=name), dict(word="working"), mine=[])
+            else:
+                self.tmux("set-environment", "-t", "=gamma:", "HOME", str(self.root) + " ")
+            return wanted[name]
+
+        self.assertFalse(statusbar.reconcile_tasks(wanted, read))
+        self.assertFalse(self.told())
+        self.assertEqual(self.option("beta", statusbar.WHY), "")
+        for name in ("moved", "beta", "gamma"):
+            self.assertTrue(statusbar.told_tasks(self.option(name, statusbar.TOLD), []))
+        # A later task-only refresh restoring identical text invalidates a delayed read too.
+        self.assertFalse(statusbar.reconcile_tasks(
+            {"beta": wanted["beta"]}, lambda name: (
+                statusbar.reconcile_tasks({"beta": wanted["beta"]}, lambda _: wanted["beta"]),
+                statusbar.reconcile_tasks({"beta": []}, lambda _: []),
+                wanted["beta"])[2]))
+        self.assertTrue(statusbar.told_tasks(self.option("beta", statusbar.TOLD), []))
+        self.tmux("set-environment", "-t", "=beta:", "HOME", str(self.root) + ":")
+        self.assertTrue(statusbar.reconcile_tasks(wanted, self.fail))
+
+    def test_the_last_home_keeps_its_colon_and_trailing_space_and_can_move_during_read(self):
+        alias = self.root / "current: "
+        alias.symlink_to(self.root)
+        self.assertEqual(self.tmux("set-environment", "-t", "=gamma:", "HOME", str(alias))[0], 0)
+        statusbar.redress(dict(name="gamma"), dict(word="working"), mine=[])
+        wanted = {"gamma": [menu.Task(0, "moving", "fix-api")]}
+        with patch.dict(os.environ, HOME=str(alias).rstrip()):
+            self.assertIsNone(statusbar.sessions())
+            self.assertTrue(statusbar.reconcile_tasks(wanted, self.fail))
+        with patch.dict(os.environ, HOME=str(alias)):
+            self.assertFalse(statusbar.reconcile_tasks(wanted, wanted.get))
+            self.assertTrue(statusbar.reconcile_tasks(wanted, self.fail))
+        self.assertFalse(statusbar.reconcile_tasks(
+            {}, lambda _: (alias.unlink(), alias.symlink_to(config.STATE), [])[2]))
+        self.assertTrue(statusbar.told_tasks(self.option("gamma", statusbar.TOLD), wanted["gamma"]))
+
+    @patch.object(os, "urandom", lambda n: bytes(n))
+    def test_a_restarted_server_can_reuse_the_same_id_name_and_digest(self):
+        statusbar.redress(dict(name="acme"), dict(word="working"), mine=[])
+        original, restarted = self.told(), []
+        wanted = {"acme": [menu.Task(0, "moving", "fix-api")]}
+
+        def read(name):
+            self.tmux("kill-server")
+            self.start_seat(name)
+            statusbar.redress(dict(name=name), dict(word="working"), mine=[])
+            restarted.append(self.told())
+            return wanted[name]
+
+        self.assertFalse(statusbar.reconcile_tasks(wanted, read))
+        self.assertEqual((restarted, self.told()), ([original], original))
 
     def test_tasks_match_the_drawn_squares_and_labels_in_order(self):
         task = menu.Task(2, "moving", "fix-api", "checking health", 50, 130)
@@ -198,6 +381,13 @@ class NamesWhatItTold(Sandbox):
         self.assertIn(menu.squares(tasks, tmux=True), self.option("acme", statusbar.WHY))
         self.assertEqual(self.told(), "")
         self.assertGreater(self.marker.stat().st_mtime_ns, before)
+
+        # The second interrupted redress leaves even the squares as they were.
+        for _ in range(2):
+            self.assertFalse(statusbar.reconcile_tasks(
+                {"acme": tasks}, lambda n: (statusbar.redress({"name": n}, {"word": "working"},
+                                                              records=[]), tasks)[1]))
+            self.assertEqual((self.option("acme", statusbar.WHY), self.told()), ("", ""))
         self.refused = None
         statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
         self.assertEqual(self.option("acme", statusbar.WHY), "")
