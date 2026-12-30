@@ -1622,9 +1622,9 @@ class GcSweep(Sandbox):
         ledger = config.STATE / "gc-leftovers.json"
         remove, read_bytes, lstat = retention.remove, retention.read_bytes, os.lstat
 
-        # Transient read/stat errors recover and preserve both drafts; persistent read errors
-        # keep the unreadable ledger intact instead of overwriting prior entries as empty.
-        for failure in ("read", "persistent-read", "lstat", "git-lstat"):
+        # Transient or post-removal ledger read/stat errors preserve both prior and new drafts
+        # (whether the writer stays open or closes before the activity check).
+        for failure in ("read", "chmod-open", "chmod-closed", "lstat", "git-lstat"):
             with self.subTest(failure=failure):
                 previous = config.WT / f"previous-{failure}"
                 self.locked_tree(previous)
@@ -1639,14 +1639,19 @@ class GcSweep(Sandbox):
                 def save(path, **kw):
                     remove(path, **kw)
                     if path == wt and wt.exists() and not writers:
-                        stream = open_files.enter_context((wt / "tracked").open("w"))
-                        stream.write("second draft")
-                        stream.flush()
-                        writers.append(stream)
+                        if failure == "chmod-closed":
+                            (wt / "tracked").write_text("second draft")
+                            writers.append(wt / "tracked")
+                        else:
+                            stream = open_files.enter_context((wt / "tracked").open("w"))
+                            stream.write("second draft")
+                            stream.flush()
+                            writers.append(stream)
+                        if failure.startswith("chmod-"):
+                            ledger.chmod(0o000)
 
                 def failing_read(path):
-                    if path == ledger and writers and (
-                            failure == "persistent-read" or not errors):
+                    if path == ledger and writers and not errors:
                         errors.append(path)
                         raise OSError(errno.EIO, "temporary read error")
                     return read_bytes(path)
@@ -1661,20 +1666,22 @@ class GcSweep(Sandbox):
                 with ExitStack() as open_files:
                     with (patch.object(retention, "remove", save),
                           patch.object(retention, "read_bytes",
-                                       failing_read if "read" in failure else read_bytes),
+                                       failing_read if failure == "read" else read_bytes),
                           patch.object(os, "lstat",
                                        failing_lstat if "lstat" in failure else lstat)):
                         gc.gc(lambda _: None)
                     self.assertEqual(len(writers), 1)
-                    self.assertTrue(errors)
+                    if not failure.startswith("chmod-"):
+                        self.assertEqual(len(errors), 1)
                     self.assertFalse((wt / ".git").exists())
+                if ledger.exists():
+                    ledger.chmod(0o600)
                 self.assertIn(str(previous), gc.leftovers())
-                self.assertEqual(str(wt) in gc.leftovers(), failure != "persistent-read")
+                self.assertIn(str(wt), gc.leftovers())
                 with patch.object(time, "time", return_value=time.time() + 3 * DAY):
                     gc.gc(lambda _: None)
                 self.assertEqual(prev_draft.read_text(), "previous work")
-                if failure != "persistent-read":
-                    self.assertEqual((wt / "tracked").read_text(), "second draft")
+                self.assertEqual((wt / "tracked").read_text(), "second draft")
 
         # Losing search permission on a read-only checkout makes .git lookup inconclusive;
         # keep the pass refusal without permanently adding the registered checkout to leftovers.
