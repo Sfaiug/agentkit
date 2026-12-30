@@ -60,9 +60,9 @@ class CapacityMeasuredPeaks(unittest.TestCase):
             opened.append(Path(run_dir).name)
             return real_read_state(run_dir, *args, **kwargs)
 
-        def track_suite(run_id, repo):
+        def track_suite(run_id, repo, *args, **kwargs):
             suite_checked.append(run_id)
-            return real_suite_run(run_id, repo)
+            return real_suite_run(run_id, repo, *args, **kwargs)
 
         def track_writing(*args, **kwargs):
             writer_locks.append("_writing")
@@ -148,6 +148,28 @@ class CapacityMeasuredPeaks(unittest.TestCase):
                 self.assertEqual(set(opened), expected_opened)
                 self.assertEqual(len(suite_checked), len(expected_suite))
                 self.assertEqual(set(suite_checked), expected_suite)
+
+    def test_checkout_prices_resolve_the_runs_folder_once_per_sample(self):
+        from test_capacity_select_paths import count_paths
+        with patch.object(config, "RUNS"):
+            del config.RUNS   # follow HOME as on an installed copy
+            root = config.RUNS
+            root.mkdir()
+            for i in range(12):
+                self.add_run(f"r{i}", peak=i + 1, receipt_repo="/work/acme")
+            self.add_run("suite", peak=1000, receipt_repo="/work/.agentkit/tmp/acme")
+            prices = history.PeakPrices()
+            with count_paths() as made:
+                self.assertEqual(history.recent_peak_rss_mb(prices), 6.5)
+            self.assertEqual(len(prices.runs), 12)
+            self.assertIn("/work/acme", prices)
+            self.assertLessEqual(made.count(root), 1)
+            with count_paths() as made:
+                self.assertEqual(history.recent_peak_rss_mb(), 6.5)
+            self.assertLessEqual(made.count(root), 1)
+        self.write_receipt("suite", "/work/acme")
+        self.assertEqual(history.recent_peak_rss_mb(prices), 7)
+        self.assertEqual(set(prices.runs), {"suite"})
 
     def test_admission_skips_old_rows_as_the_archive_grows(self):
         self.add_run("edge", finished=WINDOW_START)

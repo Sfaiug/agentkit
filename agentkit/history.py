@@ -613,7 +613,7 @@ def sandbox(repo):
         parent.name == "tmp" and parent.parent.name == home for parent in path.parents)
 
 
-def suite_run(run_id, repo, saved=None):
+def suite_run(run_id, repo, saved=None, *, runs=None):
     """Whether a row is a suite's run, which this agentkit never records and an older one did.
 
     Only the repository's name reaches the database, so a suite repository under `.agentkit/tmp`
@@ -622,10 +622,12 @@ def suite_run(run_id, repo, saved=None):
     """
     if sandbox(repo):
         return True
+    if runs is None:
+        runs = config.RUNS
     # Ordinary IDs name one child. Avoid building a Path for each peak under the slot lock.
     # Older compound spellings still need Path's normalisation to match the saved record.
     name = str(run_id)
-    directory = os.path.join(config.RUNS, name) if name and name != "." and os.sep not in name else config.RUNS / name
+    directory = os.path.join(runs, name) if name and name != "." and os.sep not in name else runs / name
     checkout = record.saved_repo(directory)
     if sandbox(checkout):
         return True
@@ -3100,10 +3102,9 @@ def recent_peak_rss_mb(by_repo=None):
         with _LOCK:
             connection = _connect(readonly=True)
             try:
-                if saved is not None:
-                    # Capture each non-sandbox run's saved repo during the single REAL_WORK pass.
-                    connection.create_function(
-                        "suite_run", 2, lambda run_id, repo: suite_run(run_id, repo, saved))
+                # RUNS follows HOME. Resolve it once for this sample while holding the slot lock.
+                connection.create_function(
+                    "suite_run", 2, functools.partial(suite_run, saved=saved, runs=config.RUNS))
                 # Date order favors the range index even with statistics from a tiny archive.
                 # A reader before migration can still get the same prices without the index.
                 rows = connection.execute(
