@@ -128,6 +128,7 @@ class GcSweep(Sandbox):
         self.assertTrue(clean.is_dir())
         self.assertEqual((dirty / "stray.txt").read_text(), "left behind\n")
 
+    @patch.dict(os.environ, {"LC_ALL": "C.UTF-8"})
     def test_automatic_preview_counts_unrecorded_worktrees_during_selection(self):
         old = self.aged(self.seat(self.repo, "old"), 2 * DAY)
         self.seat(self.repo, "recent")
@@ -160,10 +161,13 @@ class GcSweep(Sandbox):
         (config.RUNS / "writing").mkdir()
         (config.RUNS / "writing" / "run.tmp").touch()
         config._write_json(config.STATE / "gc-leftovers.json", {str(config.WT / "refused"): time.time()})
-        with patch.object(retention, "process_paths", return_value={str(config.WT / "busy")}), \
-                patch.object(gc, "last_used", side_effect=AssertionError("Git on an empty folder")):
-            self.assertEqual(self.gc("--automatic", "--dry-run").splitlines(), [
-                "gc: worktrees kept without a run record · 1 recent",
+        with (patch.object(retention, "process_paths", return_value={str(config.WT / "busy")}),
+              patch.object(gc, "last_used", side_effect=AssertionError("Git on an empty folder")),
+              io.TextIOWrapper(io.BytesIO(), "ascii") as out, redirect_stdout(out)):
+            self.assertEqual(gc.cmd_gc(["--automatic", "--dry-run"]), 0)
+            out.seek(0)
+            self.assertEqual(out.read().splitlines(), [
+                "gc: worktrees kept without a run record, 1 recent",
                 "gc: no eligible artifacts"])
 
     def test_automatic_preview_does_not_count_a_selected_checkout_if_its_record_vanishes(self):

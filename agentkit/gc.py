@@ -22,7 +22,7 @@ import time
 
 from . import (activity, command_help, config, deliver, file_blocks, gitcall, handback, host, job as jobs,
                land, look, macbridge, notify, orch, owner, proc_snapshot, readings, record,
-               retention, run, stop, transitions, turns, watch, worktrees)
+               retention, run, stop, terminal, transitions, turns, watch, worktrees)
 from .harness import (conversation_stores, end_conversation, idle_conversations,
                       load as harness_plugin, recorded_conversations)
 
@@ -2354,7 +2354,7 @@ def cmd_gc(argv):
             counts = Counter(kept.values())
             groups = [f"{counts[why]} {why}" for why in ("recent", "may hold work", "unrecognized")
                       if counts[why]]
-            print("gc: worktrees kept without a run record", *groups, sep=" · ")
+            print("gc: worktrees kept without a run record", *groups, sep=terminal.separator())
         if not plan:
             print("gc: no eligible artifacts")
         elif automatic:
