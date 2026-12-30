@@ -561,12 +561,18 @@ class SuiteHelper(unittest.TestCase):
                 self.assertFalse((self.fake / "calls").exists())
 
     def test_git_trace_diagnostics_do_not_pollute_start_or_git_out(self):
+        base = gitcall.git(self.repo, "rev-parse", "refs/remotes/origin/main")
+        gitcall.git(self.repo, "commit", "-qm", "next", "--allow-empty", env=gitcall.STAMP)
         oid = gitcall.git(self.repo, "rev-parse", "HEAD")
+        # Ambiguous short refnames must not hide refs/remotes/origin/HEAD or HEAD's branch.
+        gitcall.git(self.repo, "branch", "origin/HEAD")
+        gitcall.git(self.repo, "branch", "origin/main")
+        gitcall.git(self.repo, "tag", "main")
         trace = {"GIT_TRACE": "1", "GIT_TRACE2": "1", "GIT_TRACE_PERFORMANCE": "1"}
         with patch.dict(os.environ, trace):
             self.assertEqual(gitcall.git_out(self.repo, "rev-parse", "HEAD"), (0, oid))
-            self.assertEqual(gitcall.git_out(self.repo, "symbolic-ref", "-q", "--short", "HEAD"),
-                             (0, "main"))
+            self.assertEqual(gitcall.git_out(self.repo, "symbolic-ref", "-q", "HEAD"),
+                             (0, "refs/heads/main"))
             code, err = gitcall.git_out(self.repo, "rev-parse", "--verify", "missing^{commit}")
             self.assertNotEqual(code, 0)
             self.assertIn("missing^{commit}", err)
@@ -577,7 +583,21 @@ class SuiteHelper(unittest.TestCase):
                     self.assertIsNotNone(away, why)
                     self.assertEqual((away.branch, away.default, why),
                                      ("" if warm else "main", "main", ""))
+                    with tarfile.open(self.fake / "parcel.tar") as parcel:
+                        self.assertEqual(parcel.extractfile("heads").read().decode().split(),
+                                         [oid, base])
                     helper.finish(away)
+            # A prefix-matching ref under origin/HEAD/ is not origin/HEAD itself.
+            gitcall.git(self.repo, "update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD")
+            gitcall.git(self.repo, "update-ref", "refs/remotes/origin/HEAD/sub", base)
+            away, why = helper.start(1, 512, self.repo, lambda _: None, "true", one=True)
+            self.assertIsNotNone(away, why)
+            self.assertEqual((away.branch, away.default), ("main", ""))
+            with tarfile.open(self.fake / "parcel.tar") as parcel:
+                self.assertEqual(parcel.extractfile("heads").read().decode().split(), [oid])
+            helper.finish(away)
+            self.assertIsNone(helper.start(1, 512, self.repo, lambda _: None, "true", one=True,
+                                           commit=oid, warm=True)[0])
 
 
 class HelperMac(unittest.TestCase):

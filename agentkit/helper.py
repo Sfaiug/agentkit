@@ -310,21 +310,29 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         return None, f"the suite helper cannot build suite_image: {exc}"
     if not image:
         return None, "no recipe for the suite helper"
-    code, branch = (1, "") if commit else gitcall.git_out(
-        cwd, "symbolic-ref", "-q", "--short", "HEAD", env=env)
-    named, default = gitcall.git_out(cwd, "rev-parse", "--abbrev-ref", "origin/HEAD", env=env)
+    code, branch = (1, "") if commit else gitcall.git_out(cwd, "symbolic-ref", "-q", "HEAD", env=env)
+    # Full refname: short `origin/HEAD` prints empty stdout with exit 0 if a local branch shares it.
+    named, origin = gitcall.git_out(
+        cwd, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)",
+        "refs/remotes/origin/HEAD", env=env)
+    if named:
+        return None, "cannot read origin's default branch"
+    ref, symref, kind = (origin.split("\0")
+                         if "\n" not in origin and origin.count("\0") == 2 else ("", "", ""))
+    default = (symref.removeprefix("refs/remotes/origin/")
+               if ref == "refs/remotes/origin/HEAD" and kind == "commit"
+               and symref.startswith("refs/remotes/origin/") else "")
     programs = {program for names in orch.agent_programs().values() for program in names
                 if config.harness_binary(program)}
     wide = 2 ** 64 - 1    # the shard, CPUs and MiB, unknown before the probe, at their widest
     fresh = Away("", secrets.token_hex(6), repo, image, wide, wide, wide, wide,
-                 "" if code else branch,
-                 "" if named else default.removeprefix("origin/"), " ".join(sorted(programs)),
-                 (files or {}).get("AK_ONLY"))
+                 branch.removeprefix("refs/heads/")
+                 if not code and branch.startswith("refs/heads/") else "",
+                 default, " ".join(sorted(programs)), (files or {}).get("AK_ONLY"))
     # Only exact commits: a name could move, and a tag's own ID is none the helper looks for.
-    if warm and (gitcall.git_out(cwd, "rev-parse", f"{commit}^{{commit}}", env=env) != (0, commit)
-                 or gitcall.git_out(cwd, "for-each-ref", "--format=%(symref) %(objecttype)",
-                                    "refs/remotes/origin/HEAD", env=env)
-                 != (0, f"refs/remotes/origin/{fresh.default} commit")):
+    if warm and (not commit or not fresh.default
+                 or gitcall.git_out(cwd, "rev-parse", "--verify", "--end-of-options",
+                                    f"{commit}^{{commit}}", env=env) != (0, commit)):
         return None, "a warm probe needs a full commit ID and origin's default branch"
 
     def too_long(tree):
