@@ -18,9 +18,11 @@ import json
 import math
 import os
 import select
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -340,6 +342,170 @@ class CrewAndSquares(Sandbox):
                 show(child=22)
                 self.assertEqual(activity.current(directory), [])
                 raise record.StopRequested
+
+    def test_cleanup_spares_a_directory_swapped_in_at_open_even_with_a_link_to_the_report(self):
+        real_open = os.open
+
+        def swap(name, flags, *args, **kw):
+            if name == folder and flags & os.O_DIRECTORY:
+                folder.rename(directory / "old")
+                incoming.rename(folder)
+            return real_open(name, flags, *args, **kw)
+
+        for publish in (activity.scope, activity.progress):
+            directory = self.ended(publish.__name__)
+            incoming = directory / "incoming"
+            incoming.mkdir()
+            incoming.chmod(0o755)
+            folder = None
+            with patch.object(os, "open", swap), publish(directory, "test") as show:
+                folder, = directory.glob("tmp-activity-*")
+                report, = folder.iterdir()
+                if show:
+                    show(child=22)
+                    (incoming / report.name).hardlink_to(report)
+                else:
+                    (incoming / report.name).write_text("unrelated")
+                expected = (incoming / report.name).stat()
+            self.assertTrue(os.path.samestat(report.stat(), expected))
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
+
+    def test_cleanup_removes_only_the_published_name_and_rechecks_before_rmdir(self):
+        directory = self.ended("checks")
+        chmod = os.chmod
+        with patch.object(os, "chmod", side_effect=AssertionError), activity.scope(directory, "test"):
+            folder, = directory.glob("tmp-activity-*")
+            for name in ("report", "report.progress.json"):
+                (folder / name).write_text("other")
+            chmod(folder, 0o2700)
+        self.assertEqual(sorted(os.listdir(folder)), ["report", "report.progress.json"])
+
+        directory = self.ended("moved")
+        unlink = os.unlink
+
+        def move_after_unlink(*args, **kw):
+            # The mapping still pins the original inodes at unlink.
+            self.assertEqual(activity.current(directory), [("test", 10000, {})])
+            unlink(*args, **kw)
+            folder.rename(directory / "old")
+            folder.mkdir()
+
+        with patch.object(os, "unlink", move_after_unlink), activity.scope(directory, "test"):
+            folder, = directory.glob("tmp-activity-*")
+        self.assertEqual(os.listdir(directory / "old"), [])
+        self.assertTrue(folder.is_dir())
+
+    def test_fork_during_unlink_leaves_the_childs_mapping_alone(self):
+        directory = self.ended("checks")
+        child, unlink = None, os.unlink
+        held = ExitStack()
+
+        def fork(name, **kw):
+            nonlocal child
+            child = os.fork()
+            if not child:
+                held.enter_context(activity.scope(directory, "child"))
+                return
+            unlink(name, **kw)
+
+        try:
+            with patch.object(os, "unlink", fork), activity.scope(directory, "parent"):
+                self.assertTrue(activity.current(directory))
+            if child == 0:
+                self.assertIn("child", [w.kind for w in activity.current(directory)])
+                held.close()
+                os._exit(0)
+        finally:
+            if child == 0:
+                os._exit(1)
+        self.assertEqual(os.waitpid(child, 0), (child, 0))
+
+    def test_exit_waits_for_a_failed_clear_to_retire_the_previous_wait(self):
+        directory = self.ended("checks")
+        opening, proceed = threading.Event(), threading.Event()
+        real_open = os.open
+
+        def slow_open(*args, **kw):
+            opening.set()
+            proceed.wait(0.1)
+            return real_open(*args, **kw)
+
+        with activity.progress(directory, "worker") as show:
+            show(waiting=123)
+            with patch.object(activity, "_copy", side_effect=OSError), patch.object(os, "open", slow_open):
+                thread = threading.Thread(target=show)
+                thread.start()
+                self.assertTrue(opening.wait(10))
+                show()
+        try:
+            self.assertEqual(activity.current(directory), [])
+        finally:
+            proceed.set()
+            thread.join()
+
+    def test_shutdown_inside_a_failed_clear_leaves_cleanup_to_the_clearing_thread(self):
+        directory = self.ended("checks")
+        unlink = os.unlink
+
+        def shutdown(*args, **kw):
+            signal.alarm(5)
+            try:
+                reports.close()
+            finally:
+                signal.alarm(0)
+            self.assertEqual(activity.current(directory), [("worker", 10000, {"waiting": 123})])
+            unlink(*args, **kw)
+
+        old = signal.signal(signal.SIGALRM, lambda *_: self.fail("shutdown waited on itself"))
+        self.addCleanup(signal.signal, signal.SIGALRM, old)
+        with ExitStack() as reports:
+            show = reports.enter_context(activity.progress(directory, "worker"))
+            show(waiting=123)
+            with patch.object(activity, "_copy", side_effect=OSError), patch.object(os, "unlink", shutdown):
+                show()
+        self.assertFalse(any(directory.glob("tmp-activity-*")))
+
+    def test_failed_clear_retires_once_even_when_unlink_stops(self):
+        directory = self.ended("checks")
+        close = os.close
+
+        def close_error(fd):
+            close(fd)
+            raise OSError
+
+        def stop(*args, **kw):
+            with patch.object(activity, "_copy", side_effect=AssertionError):
+                show(child=33)
+            raise record.StopRequested
+
+        with activity.progress(directory, "test") as show:
+            show(child=22)
+            report, = directory.glob("*/*.progress.json")
+            with (patch.object(activity, "_copy", side_effect=OSError),
+                  patch.object(os, "unlink", stop), patch.object(os, "close", close_error),
+                  self.assertRaises(record.StopRequested)):
+                show()
+            self.assertEqual(activity.current(directory), [])
+            report.unlink()
+            report.write_text("unrelated")
+        self.assertEqual(report.read_text(), "unrelated")
+
+    def test_truncated_progress_replaced_before_exit(self):
+        directory = self.ended("checks")
+        with activity.progress(directory, "test", clear_on_error=False) as show:
+            show(child=22)
+            report, = directory.glob("*/*.progress.json")
+            raw = report.read_bytes()
+            with report.open("wb") as restore:
+                show()
+                restore.write(raw)
+            show(child=44)
+            self.assertEqual(activity.current(directory), [])
+            report.unlink()
+            report.parent.rmdir()
+            report.parent.mkdir()
+            report.write_text("unrelated")
+        self.assertEqual(report.read_text(), "unrelated")
 
     def test_overlapping_scopes_and_a_writer_that_dies_without_cleanup(self):
         directory = self.ended("checks")
@@ -664,6 +830,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                 report.write_bytes(raw)
                 self.assertEqual(activity.current(storage), [])
                 self.assertEqual(activity.current(link), [])
+            self.assertEqual(report.read_bytes(), raw)
             folder = storage / ".activity"
             folder.mkdir()
             unreadable = folder / "unreadable.json"
