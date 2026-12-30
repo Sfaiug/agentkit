@@ -1549,6 +1549,93 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
             self.assertEqual(list(work.iterdir()), [dest])
             self.assertEqual(gzip.decompress(dest.read_bytes()), data)
 
+    def test_archive_unwind_close_errors_do_not_mask_primary_failure(self):
+        work = self.root / "unwind-close"
+        work.mkdir()
+        data = os.urandom(65536)
+        fds = lambda: set(os.listdir("/proc/self/fd"))
+        before_fds, real_close, real_fsync = fds(), os.close, os.fsync
+
+        def fail_close(fd):
+            real_close(fd)
+            raise OSError(errno.EIO, "close failed")
+
+        # Named compressor: source close error during unwind must not mask output fsync ENOSPC.
+        log, part = work / "named.log", work / "named.log.gz.part"
+        log.write_bytes(data)
+        ident = retention.fingerprint(log)
+        error = OSError(errno.ENOSPC, "output full")
+        with patch.object(retention, "_supports_anonymous", return_value=False), \
+                patch.object(os, "close", fail_close), \
+                patch.object(os, "fsync", side_effect=error), \
+                self.assertRaises(OSError) as caught:
+            retention.compress(log, ident)
+        self.assertIs(caught.exception, error)
+        self.assertIsNone(caught.exception.__context__)
+        self.assertEqual((log.read_bytes(), part.stat().st_size, fds()), (data, 0, before_fds))
+
+        # Normal exit still reports a close failure from reading().
+        with patch.object(os, "close", fail_close), self.assertRaises(OSError) as caught:
+            with retention.reading(log):
+                pass
+        self.assertEqual((caught.exception.errno, fds()), (errno.EIO, before_fds))
+
+        # Replay: parent fsync ENOSPC survives close failures on inotify and all reading() fds.
+        rlog, rdest = work / "replay.log", work / "replay.log.gz"
+        rlog.write_bytes(data)
+        rdest.write_bytes(gzip.compress(data))
+        with patch.object(os, "close", fail_close), \
+                patch.object(os, "fsync", side_effect=error), \
+                self.assertRaises(OSError) as caught:
+            retention.compress(rlog, retention.fingerprint(rlog))
+        self.assertIs(caught.exception, error)
+        self.assertEqual((rlog.read_bytes(), fds()), (data, before_fds))
+
+        # Anonymous compressor: output/parent fsync and write errors survive unwinding close failures.
+        if self._can_anonymous_archive(work):
+            alog, adest = work / "anon.log", work / "anon.log.gz"
+            alog.write_bytes(data)
+            aident = retention.fingerprint(alog)
+
+            def fail_dir_fsync(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise error
+                return real_fsync(fd)
+
+            for stage, sync in (("data-sync", error), ("parent-sync", fail_dir_fsync)):
+                with self.subTest(stage=stage):
+                    with patch.object(os, "close", fail_close), \
+                            patch.object(os, "fsync", side_effect=sync), \
+                            self.assertRaises(OSError) as caught:
+                        retention.compress(alog, aident)
+                    self.assertIs(caught.exception, error)
+                    self.assertEqual((alog.read_bytes(), fds()), (data, before_fds))
+                    adest.unlink(missing_ok=True)
+
+            # Secondary writer close error in anonymous path must not mask the primary write error.
+            real_fdopen = os.fdopen
+
+            def failing_anon_writer(fd, mode="r", *args, **kwargs):
+                stream = real_fdopen(fd, mode, *args, **kwargs)
+                if "w" not in mode:
+                    return stream
+                class BadClose:
+                    def write(self, buf): raise error
+                    def flush(self): stream.flush()
+                    def close(self):
+                        try:
+                            raise OSError(errno.EIO, "secondary close")
+                        finally:
+                            stream.close()
+                return BadClose()
+
+            with patch.object(retention.os, "fdopen", side_effect=failing_anon_writer), \
+                    patch.object(os, "close", fail_close), \
+                    self.assertRaises(OSError) as caught:
+                retention.compress(alog, aident)
+            self.assertIs(caught.exception, error)
+            self.assertEqual((alog.read_bytes(), fds()), (data, before_fds))
+
     def test_named_archive_defers_reclamation_on_uncertain_ownership(self):
         data = os.urandom(16384)
         for stage in ("writer", "shared", "linked", "replaced", "modified", "memory", "cleanup"):
