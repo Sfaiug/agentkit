@@ -274,7 +274,7 @@ class LandingLine(Sandbox):
         record.save_state(first, fixing)
         with patch("time.time", return_value=now), \
                 patch.object(terminal, "content_width", return_value=120):
-            self.assertEqual(status.parked_line(fixing, first.name), "waiting for a fix")
+            self.assertEqual(status.parked_line(fixing, first.name), "waiting for a fix <1m")
             for args in ([], ["--why"], ["--plain"]):
                 with redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(status.cmd_status(args), 0)
