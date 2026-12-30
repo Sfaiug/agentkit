@@ -1486,16 +1486,35 @@ class CheckoutRemoval(unittest.TestCase):
     def test_unfinished_sibling_becoming_competing_during_index_check_blocks_cleanup(self):
         when = time.time() - 35 * DAY
         tool = gitcall.tool_run
-        for change in ("backlink", "branch", "index"):
+        for _ in range(2):
+            self.git(self.repo, "commit", "-qm", "change", "--allow-empty")
+        for change in ("backlink", "branch", "index", "bisect", "rebase", "alias"):
             with self.subTest(change=change), patch.object(gc, "gc_due", return_value=True):
                 directory, wt, state = self.checkout(
                     f"race-{change}", started_at=when, finished_at=when,
                     pid=99999999, launched_session=None)
                 branch = state["branch"]
                 admin = self.repo / ".git/worktrees" / wt.name
-                dead = self._unfinished_sibling(admin)
+                other = self.root / f"other-{change}"
+                backup = self.root / f"backup-{change}"
+                dead = None
                 try:
                     shutil.rmtree(wt)
+                    if change in ("bisect", "rebase", "alias"):
+                        self.git(self.repo, "worktree", "add", "--force", "-q", str(other), branch)
+                        sibling = admin.with_name(other.name)
+                        if change == "bisect":
+                            self.git(other, "bisect", "start", "HEAD", "HEAD~2")
+                        elif change == "rebase":
+                            self.git(other, "rebase", "--exec", "false", "HEAD~", check=False)
+                        else:
+                            self.git(other, "symbolic-ref", "refs/heads/alias",
+                                     f"refs/heads/{branch}")
+                            self.git(other, "symbolic-ref", "HEAD", "refs/heads/alias")
+                        sibling.rename(backup)
+                        dead = self._unfinished_sibling(admin, name=other.name)
+                    else:
+                        dead = self._unfinished_sibling(admin)
                     compared = []
 
                     def during(cmd, **kw):
@@ -1507,8 +1526,12 @@ class CheckoutRemoval(unittest.TestCase):
                                 (dead / "gitdir").write_bytes((admin / "gitdir").read_bytes())
                             elif change == "branch":
                                 (dead / "HEAD").write_text(f"ref: refs/heads/{branch}\n")
-                            else:
+                            elif change == "index":
                                 (dead / "index").write_bytes((admin / "index").read_bytes())
+                            else:
+                                (dead / "index.lock").unlink()
+                                (dead / "locked").unlink()
+                                shutil.copytree(backup, dead, dirs_exist_ok=True)
                         return result
 
                     with patch.object(gitcall, "tool_run", during):
@@ -1519,9 +1542,13 @@ class CheckoutRemoval(unittest.TestCase):
                     self.assertTrue((admin / "index").is_file())
                     self.assertTrue(self._branch_exists(branch))
                 finally:
-                    shutil.rmtree(dead, ignore_errors=True)
+                    shutil.rmtree(other, ignore_errors=True)
+                    shutil.rmtree(backup, ignore_errors=True)
+                    if dead is not None:
+                        shutil.rmtree(dead, ignore_errors=True)
                     shutil.rmtree(admin, ignore_errors=True)
                     shutil.rmtree(directory, ignore_errors=True)
+                    self.git(self.repo, "symbolic-ref", "-d", "refs/heads/alias", check=False)
                     self.git(self.repo, "branch", "-D", branch, check=False)
 
 

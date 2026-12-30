@@ -1206,7 +1206,7 @@ def _unfinished_detached_sibling(admin, tree, raw_head):
     return all(retention.safe(path) and stat.S_ISREG(path.lstat().st_mode) for path in files)
 
 
-def _run_registration(common, tree, ref):
+def _run_registration(common, tree, ref, skipped=None):
     # Git's listing skips unreadable entries. A second backlink, or a branch
     # registered at another path, makes the missing checkout ambiguous.
     folder = common / "worktrees"
@@ -1220,6 +1220,10 @@ def _run_registration(common, tree, ref):
             if raw_gitdir == b"":
                 raw_head = retention.read_bytes(admin / "HEAD")
                 if _unfinished_detached_sibling(admin, tree, raw_head):
+                    if skipped is not None:
+                        skipped[admin] = (retention.fingerprint(admin),
+                                          retention.fingerprint(admin / "gitdir"),
+                                          retention.fingerprint(admin / "HEAD"))
                     continue
                 raise ValueError(f"invalid backlink in {admin}")
             matches = _points_to(admin, tree, raw_gitdir)
@@ -1241,14 +1245,17 @@ def retire_missing_checkout(repo, tree, branch):
         raise ValueError(f"unsafe repository at {repo}")
     ref = f"refs/heads/{branch}"
     tip = retention.git_ref(common, ref)
+    skipped = {}
+    admin = _run_registration(common, tree, ref, skipped)
 
     def verify(*, expected=None, commit=tip):
+        current_skipped = {}
         if (commit != tip or gitcall._registration(repo) != registration
-                or _run_registration(common, tree, ref) != expected
+                or _run_registration(common, tree, ref, current_skipped) != expected
+                or current_skipped != skipped
                 or retention.git_ref(common, ref) != tip or _present_state(tree) is not False):
             raise ValueError("repository, branch or checkout changed")
 
-    admin = _run_registration(common, tree, ref)
     if admin is not None:
         with ExitStack() as held:
             target = _pin_registration(admin, held)
