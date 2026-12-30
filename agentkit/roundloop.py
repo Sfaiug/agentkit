@@ -1344,7 +1344,7 @@ def patch_id(wt, base_sha, head="HEAD"):
             return None
         proc = subprocess.run(["git", "-C", str(wt), "patch-id", "--stable"],
                               input=diff, capture_output=True, encoding="utf-8",
-                              errors="replace", timeout=gitcall.local_cap(), env=gitcall.tool_env())
+                              errors="replace", timeout=gitcall.local_cap(), env=gitcall.call_env())
         if proc.returncode != 0:
             return None
         out = (proc.stdout or "").strip()
@@ -1453,7 +1453,8 @@ def abort_integration(lp, how):
     so recovery must keep that pending review at the current round. The invalidated
     verdict stays invalidated.
     """
-    gitcall.git_out(lp.wt, how, "--abort")
+    if gitcall.in_progress(lp.wt, how):
+        gitcall.git_out(lp.wt, how, "--abort")
     if (lp.state.get("review_pending") or {}).get("record") is not False:
         lp.state.pop("review_pending", None)
     lp.write()
@@ -1473,7 +1474,7 @@ def abort_stopped_integration(lp, how):
     A no-op abort (nothing in progress is already the clean tree) still reports back on head.
     """
     try:
-        rc, out = gitcall.git_out(lp.wt, how, "--abort")
+        rc, out = gitcall.git_out(lp.wt, how, "--abort") if gitcall.in_progress(lp.wt, how) else (0, "")
     except gitcall.Stopped as exc:
         lp.log(f"WARN could not abort the stopped {how} of {lp.state['branch']}: {exc}")
         return
@@ -2585,8 +2586,9 @@ def landing_fixer(lp, text, name):
         output = Path(failure["log"]).read_text(errors="replace")
         text += (f"\n\n## The final check failed. Fix the root cause as well.\n```\n"
                  f"{prompts.failing_blocks(output, lp.run_dir)}\n```")
-    summary = execute(lp, "fixer", text + prompts.excused(failure or {})
-                      + round_tests.repair_observations(lp), name)
+    text += prompts.excused(failure or {}) + round_tests.repair_observations(lp)
+    with gitcall.moving_head():
+        summary = execute(lp, "fixer", text, name)
     pin_checkout(lp)
     if failure:
         # Save the actual fixer with its summary before a check or review can stop.
@@ -2831,7 +2833,8 @@ def fix_after_failed_review(lp, upstream, how):
         lp.state["error"] = None
         hand_to_writer(lp)
         lp.log(f"--- round {lp.rnd}/{lp.rounds}: fixer {lp.executor} (findings after {what})")
-        summary = execute(lp, "fixer", fix, "executor")
+        with gitcall.moving_head():
+            summary = execute(lp, "fixer", fix, "executor")
         pin_checkout(lp)
         ok, dw_log = verify_work(lp)
         lp.log(f"done-when after the fix: {'all passed' if ok else 'FAILED'}")
@@ -2846,11 +2849,10 @@ def conflict_added_only(wt, path):
     try:
         with tempfile.TemporaryDirectory(prefix="ak-conflict-") as work:
             stages = [Path(work) / str(n) for n in (1, 2, 3)]
-            call = dict(cwd=wt, env=gitcall.tool_env(), timeout=gitcall.local_cap(),
-                        stderr=subprocess.DEVNULL)
+            call = dict(cwd=wt, timeout=gitcall.local_cap(), stderr=subprocess.DEVNULL)
             for n, stage in enumerate(stages, 1):
                 with stage.open("wb") as output:
-                    if subprocess.run(["git", "show", f":{n}:{path}"], stdout=output,
+                    if subprocess.run(["git", "show", f":{n}:{path}"], stdout=output, env=gitcall.call_env(),
                                       **call).returncode:
                         return 0
             # A source line resembling a marker must never stand in for git's separator.
@@ -2863,7 +2865,7 @@ def conflict_added_only(wt, path):
                 code = subprocess.run(["git", "merge-file", "-p", "--diff3",
                                        f"--marker-size={size}", "-L", "ours", "-L", "base",
                                        "-L", "theirs", str(stages[1]), str(stages[0]),
-                                       str(stages[2])], stdout=output, **call).returncode
+                                       str(stages[2])], stdout=output, env=gitcall.call_env(), **call).returncode
             bases = re.findall(re.escape(b"|" * size + b" base") + rb"\r?\n(.*?)"
                                + re.escape(b"=" * size) + rb"\r?\n", merged.read_bytes(), re.S)
             return int(0 < code < 128 and bool(bases) and not any(bases))
@@ -2921,6 +2923,8 @@ def resolve_conflicts(lp, upstream, out, how, tip=None, *, recheck=True):
             record(files)
             lp.log(f"--- merge: conflict round {attempt}/{CONFLICT_ROUNDS}: "
                    f"fixer {lp.executor} ({how} conflict)")
+            if not gitcall.in_progress(lp.wt, how):
+                raise config.Error(f"no {how} in progress at {lp.wt}")
             try:
                 summary = landing_fixer(lp, text, f"{how}-fixer")
             except (turns.Dead, turns.Blocked, turns.Exhausted, turns.Killed, worker.LoginExpired) as exc:
@@ -2988,6 +2992,11 @@ def integrate(lp, upstream, *, tip=None):
     A stopped fetch, merge or rebase propagates after aborting integration, so the
     run stays retryable rather than spending a conflict round on a tool failure.
     """
+    with gitcall.integration_checkout(lp.wt, writing=True):
+        return _integrate(lp, upstream, tip)
+
+
+def _integrate(lp, upstream, tip):
     from . import deliver
     # Delivery may already have fetched the exact commit that conflicted. A narrow
     # clone's ordinary fetch need never update the tracking branch to that commit.
@@ -3017,6 +3026,22 @@ def integrate(lp, upstream, *, tip=None):
         was_pass = False
     old_head = pre_identity["head_sha"] if pre_identity else None
     landing_review = (lp.state.get("review_pending") or {}).get("record") is False
+
+    def keep_review(identity):
+        patch = patch_id(lp.wt, tip)
+        before = lp.state.copy()
+        lp.state["review"] = {**saved, **identity, "passed_head_sha": passed_review_head(lp.state),
+                              "rebased_from": old_head, "patch_id": patch}
+        lp.state["verdict"] = saved_verdict
+        lp.state.pop("review_pending", None)
+        try:
+            lp.write(validate=gitcall.check_integration)
+        except BaseException:
+            lp.state.clear()
+            lp.state.update(before)
+            raise
+        lp.checked_every_sha = identity["head_sha"]
+
     # Persist invalidation before git rewrites HEAD: interruption must not leave a saved PASS.
     if not integrated(lp.wt, tip):
         if landing_review:
@@ -3038,6 +3063,8 @@ def integrate(lp, upstream, *, tip=None):
         abort_stopped_integration(lp, how)
         raise
     if rc != 0:
+        if not gitcall.in_progress(lp.wt, how):
+            raise config.Error(f"git {how} failed in {lp.wt}: {gitcall.diagnostic(out)[-400:]}")
         deliver.restore_weight(lp)
         with released_gate_turn():
             resolved = resolve_conflicts(lp, upstream, out, how, tip)
@@ -3048,9 +3075,12 @@ def integrate(lp, upstream, *, tip=None):
     else:
         old_base = lp.state.get("base_sha")
         # A re-review after a red target keeps the line's approval only across clean rebases.
+        landed = gitcall.git(lp.wt, "rev-parse", "HEAD")
         if old_head and old_head == lp.state.get("line_head"):
-            lp.state["line_head"] = gitcall.git(lp.wt, "rev-parse", "HEAD")
+            lp.state["line_head"] = landed
         set_base(lp, tip)
+        if lp.state.get("review_pr") and pinned_head(lp.state) != landed:
+            landing_review = True
         if current_review(lp) and not landing_review:
             lp.log("--- merge: unchanged commit; reusing done-when and review evidence")
         else:
@@ -3071,15 +3101,7 @@ def integrate(lp, upstream, *, tip=None):
                 new_identity = gitcall.commit_identity(lp.wt)
                 lp.log(f"--- merge: clean {how} of {upstream}; target moved outside "
                        "this branch's files, reusing done-when and review evidence")
-                lp.state["review"] = {**saved, "head_sha": new_identity["head_sha"],
-                                      "tree_sha": new_identity["tree_sha"],
-                                      "passed_head_sha": passed_review_head(lp.state),
-                                      "rebased_from": old_head,
-                                      "patch_id": patch_id(lp.wt, tip)}
-                lp.state["verdict"] = saved_verdict
-                lp.state.pop("review_pending", None)
-                lp.save()
-                lp.checked_every_sha = new_identity["head_sha"]
+                keep_review(new_identity)
             elif (landing_review or (was_pass and saved is not None and pre_identity is not None
                     and saved.get("head_sha") == pre_identity.get("head_sha")
                     and saved.get("tree_sha") == pre_identity.get("tree_sha"))):
@@ -3124,17 +3146,9 @@ def integrate(lp, upstream, *, tip=None):
                         else:
                             lp.log(f"--- merge: clean {how} of {upstream}; "
                                    "done-when passed again, review kept")
-                            lp.state["review"] = {**saved, "head_sha": new_identity["head_sha"],
-                                                  "tree_sha": new_identity["tree_sha"],
-                                                  "passed_head_sha": passed_review_head(lp.state),
-                                                  "rebased_from": old_head,
-                                                  "patch_id": patch_id(lp.wt, tip)}
-                            lp.state["verdict"] = saved_verdict
                             prompts.record_flakes(lp.state, dw_log)
-                            lp.state.pop("review_pending", None)
-                            lp.save()
+                            keep_review(new_identity)
                             lp.rnd = old_rnd
-                            lp.checked_every_sha = new_identity["head_sha"]
                     else:
                         # The target moved under work that already passed: fix the
                         # gate before reviewing it, without spending task rounds.

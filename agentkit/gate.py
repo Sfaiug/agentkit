@@ -204,7 +204,9 @@ def slot_order(state):
 def _seat_paused_at(record):
     """Display-only pause edge; an unavailable reader leaves it unknown without disturbing admission."""
     try:
-        return config.seat_paused_at(record)
+        edge = config.seat_paused_at(record)
+        # Zero is a readable seat with no edge yet. None means we couldn't tell.
+        return 0 if edge is None and "seat_paused_at" not in record else edge
     except (run_record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
@@ -223,6 +225,8 @@ def _slot_sessions(waiting, *, edge_for=None):
                     current_name, record = config.followed_session(name)
                     resolved[name] = current_name
                     records[current_name] = record
+                except gitcall.Stopped:
+                    raise
                 except (config.Error, OSError):
                     resolved[name] = None
         updated = {old: resolved[name] or old for old, name in current.items()}
@@ -235,7 +239,7 @@ def _slot_sessions(waiting, *, edge_for=None):
     if edge_for is None:
         return current, first, paused
     seat = current.get(edge_for)
-    edge = _seat_paused_at(records[seat]) if paused.get(seat) and records.get(seat) is not None else None
+    edge = _seat_paused_at(records[seat]) if records.get(seat) is not None else None
     return current, first, paused, edge
 
 
@@ -386,7 +390,8 @@ def _slot_census(state, *, green=False):
     edge_for = own if own and not transitions.slot_started(state) else ""
     sessions, first, paused, paused_at = _slot_sessions(waiting, edge_for=edge_for)
     seat = sessions.get(own)
-    _REFUSAL.paused_at = paused_at
+    own_paused = paused.get(seat) if edge_for else None
+    exempt = None
     if (capture := _active_capture()) is not None and capture.get("census") is state:
         capture["seat_first"] = seat in first
     # The owner, 17 Dec 2026, on what a pause leaves going: "let them finish their work, btu then
@@ -402,6 +407,10 @@ def _slot_census(state, *, green=False):
         order = slot_order(other)
         priority, run_id = order[:3], order[-1]
         name = sessions.get(transitions.launched_name(other), "")
+        if edge_for and other is state:
+            # A paused claimant only got here by exemption. A held install can
+            # lose its place between that check, this ranking and the host gates.
+            exempt = own_paused is True or not order[0]
         # A seatless run has its own turn even if a seat shares its run id.
         seat = (*priority, name, "" if name else run_id)
         batches.setdefault(seat, []).append(order[3:])
@@ -427,6 +436,7 @@ def _slot_census(state, *, green=False):
     queue = [order[-1] for order in orders]
     own = state.get("run_id") or ""
     ahead = queue.index(own) if own in queue else None
+    _REFUSAL.seat = paused_at, own_paused, exempt
     # Green deliveries can pass every waiter in their own class.
     if green and orders[ahead][0] == orders[0][0]:
         ahead = 0
@@ -989,7 +999,7 @@ def claim_slot(state, readings=None, launch=False):
     return admitted
 
 
-SLOT_WAIT_CLOCK = ("slot_wait_since", "slot_wait_at", "slot_wait_head", "slot_wait_turn")
+SLOT_WAIT_CLOCK = ("slot_wait_since", "slot_wait_at", "slot_wait_head", "slot_wait_turn", "slot_wait_play")
 
 
 def _wait_cause(state):
@@ -1026,10 +1036,24 @@ def _valid_refusal_interval(since, last, now):
             and run_record.finite_number(now) and 0 < since <= last and since <= now)
 
 
-def _record_refusal(state, prior, ahead, now=None, *, paused_at=None, marker=False):
+def _previous_play(state, queued):
+    # A previous launch or an older worker may have left these fields in place
+    # while dating a different refusal. A peer's queue poll can't confirm them.
+    play = state.get("slot_wait_play")
+    if (isinstance(play, dict) and type(play.get("priority")) is bool
+            and play.get("since") == state.get("slot_wait_since")
+            and play.get("at") == state.get("slot_wait_at") and play.get("queued") == queued
+            and play.get("head") == state.get("slot_wait_head")):
+        edge = play.get("edge")
+        return (edge if run_record.finite_number(edge) and edge >= 0 else None,
+                transitions._first_time(play.get("priority_at")) or None)
+    return None, None
+
+
+def _record_refusal(state, prior, ahead, now=None, *, marker=False):
     """Date this refusal and the start of its uninterrupted cause."""
     now = time.time() if now is None else now
-    prev_cause, prev_queued, previous = prior
+    prev_cause, prev_queued, previous, (paused_at, paused, priority) = prior
     prev_since, prev_at = state.get("slot_wait_since"), state.get("slot_wait_at")
     cause = _wait_cause(state)
     keep = (
@@ -1045,6 +1069,7 @@ def _record_refusal(state, prior, ahead, now=None, *, paused_at=None, marker=Fal
                 and transitions._first_time(state.get("started_at")) <= prev_since)
     elif keep and (ahead != 0 or "slot_wait_turn" not in state):
         keep = prev_at <= now and not prev_since < prev_queued <= now
+    last_edge, priority_at = _previous_play(state, prev_queued) if keep else (None, None)
     state["slot_wait_since"] = prev_since if keep else now
     state["slot_wait_at"] = now
     if ahead == 0:
@@ -1058,6 +1083,14 @@ def _record_refusal(state, prior, ahead, now=None, *, paused_at=None, marker=Fal
         state["slot_wait_head"] = marker
     else:
         state.pop("slot_wait_head", None)
+    if priority is None:
+        state.pop("slot_wait_play", None)
+    else:
+        # An edge is an observation, even if a clock step puts it after this poll.
+        state["slot_wait_play"] = dict(
+            edge=last_edge if paused_at is None else paused_at, paused=paused,
+            priority=priority, priority_at=now if priority else priority_at,
+            since=state["slot_wait_since"], at=now, queued=prev_queued, head=state.get("slot_wait_head"))
     return False
 
 
@@ -1081,12 +1114,12 @@ def _claim_slot(state, readings=None, launch=False):
         state.pop("slot_wait_reason", None)
     if capture is not None:
         capture["census"] = state
-    _REFUSAL.paused_at = None
+    _REFUSAL.seat = None, None, None
     try:
         holders, ahead, queue, turns = _slot_census(state, green=green)
-        paused_at = _REFUSAL.paused_at
+        seat = _REFUSAL.seat
     finally:
-        _REFUSAL.paused_at = None
+        _REFUSAL.seat = None
         capture and capture.pop("census", None)
     running = len(holders)
     # The host gates judge a stall on this poll's queue. A green going straight in never
@@ -1099,7 +1132,7 @@ def _claim_slot(state, readings=None, launch=False):
         at, since, previous, marker = _save_queue(
             running, queue, turns=turns, poller=state.get("run_id"),
             refusal=state if refusal else None)
-        prior = prev_cause, prev_queued, previous
+        prior = prev_cause, prev_queued, previous, seat
     if setup:
         return _record_refusal(state, prior, ahead)
     is_first = not slot_order(state)[0]
@@ -1108,7 +1141,7 @@ def _claim_slot(state, readings=None, launch=False):
         state["queued_at"] = now    # it queues on play, and waits for a slot from then on
         state.pop("slot_waited", None)
         state["slot_wait_reason"], state["slot_wait_kind"] = slot_line(ahead), "paused"
-        return _record_refusal(state, prior, ahead, now=now, paused_at=paused_at)
+        return _record_refusal(state, prior, ahead, now=now)
     if state.get("slot_wait_kind") == "paused":
         state.pop("slot_wait_kind", None)
     # A green delivery only merges a tree its line already checked: it spends no headroom a

@@ -6,7 +6,9 @@ conflicts still stops in progress for the conflict handling.  Offline: throwaway
 """
 
 from contextlib import ExitStack
+import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -124,6 +126,134 @@ class ExactTargetLanding(unittest.TestCase):
         run.git(self.owner, "commit", "--allow-empty", "-m", "advance")
         run.git(self.owner, "push", "origin", "main")
         return run.git(self.owner, "rev-parse", "HEAD")
+
+    def test_leftovers_need_a_review_even_when_pinning_a_pr(self):
+        for name in ("resume", "pr"):
+            lp, _, _ = fixture.make_loop(self.root, self.wt)
+            if name == "pr":
+                lp.state.update(review_pr=fixture.URL, head_sha=lp.state["delivery_sha"])
+            else:
+                lp.state.update(verdict=None, review=None)
+            self.advance()
+            (self.wt / name).write_text("leftover")
+            self.assertTrue(roundloop.integrate(lp, "origin/main"))
+            self.assertEqual(run.git(self.wt, "show", f"HEAD:{name}"), "leftover")
+            self.assertTrue(roundloop.current_review(lp))
+            self.assertNotIn("rebased_from", lp.state["review"])
+
+    def test_separate_storage_must_name_this_root_and_can_borrow_objects(self):
+        tip, storage = self.advance(fresh="present"), self.root / "storage"
+        wt = self.wt.rename(self.root / os.fsdecode(b"acme\n\xff "))
+        run.git(wt, "init", "--separate-git-dir", str(storage))
+        self.wt.mkdir()
+        with patch.dict(os.environ, GIT_ALTERNATE_OBJECT_DIRECTORIES=str(self.owner / ".git/objects")):
+            self.assertRaises(config.Error, roundloop.integrate, self.lp, "origin/main", tip=tip)
+            (self.wt / ".git").write_bytes((wt / ".git").read_bytes())
+            self.assertRaises(config.Error, roundloop.integrate, self.lp, "origin/main", tip=tip)
+            self.lp.wt = wt
+            self.assertEqual(run.git(wt, "rev-parse", "HEAD"), self.lp.state["delivery_sha"])
+            run.git(wt, "config", "core.worktree", os.path.relpath(wt, storage))
+            self.assertTrue(roundloop.integrate(self.lp, "origin/main", tip=tip))
+        self.assertEqual(run.git(wt, "rev-parse", "HEAD^"), tip)
+        self.assertEqual((wt / "fresh").read_text(), "present")
+
+    def test_hooks_discover_their_own_roots_and_pins_cannot_mask_a_stale_root(self):
+        tip, wt = self.advance(fresh="present"), self.wt
+        (wt / "src").mkdir()
+        top, old = self.root / "top", self.lp.state["delivery_sha"]
+        read = gitcall._read_git
+
+        def redirect(*args):
+            paths = read(*args)
+            subprocess.check_call(["git", "-C", wt, "config", "core.worktree", self.owner])
+            return paths
+
+        for method, hook, pin in (("squash", "pre-rebase", "."), ("merge", "pre-merge-commit", str(wt))):
+            lp, _, _ = fixture.make_loop(self.root, wt)
+            lp.state["merge_method"] = method
+            path = wt / ".git/hooks" / hook
+            path.write_text("#!/bin/sh\ngit -C src rev-parse --show-toplevel >../top && "
+                            f"git -C ../owner tag {hook}\n")
+            path.chmod(0o755)
+            with patch.dict(os.environ, GIT_WORK_TREE=pin):
+                with patch.object(gitcall, "_read_git", redirect):
+                    self.assertRaises(config.Error, roundloop.integrate, lp, "origin/main")
+                self.assertRaises(config.Error, roundloop.integrate, lp, "origin/main")
+                self.assertFalse(top.exists())
+                self.assertEqual(run.git(wt, "rev-parse", "HEAD"), old)
+                run.git(wt, "config", "--unset", "core.worktree")
+                self.assertTrue(roundloop.integrate(lp, "origin/main"))
+                self.assertEqual(os.environ["GIT_WORK_TREE"], pin)
+            self.assertEqual(top.read_bytes(), os.fsencode(wt) + b"\n")
+            self.assertEqual(run.git(self.owner, "tag", "-l", hook), hook)
+            self.assertEqual(run.git(wt, "tag"), "")
+            self.assertEqual(run.git(self.owner, "rev-parse", "HEAD"), tip)
+            self.assertEqual(run.git(wt, "rev-parse", "HEAD^" if method == "squash" else "HEAD^2"), tip)
+            self.assertEqual((wt / "fresh").read_text(), "present")
+            top.unlink()
+            run.git(wt, "reset", "--hard", old)
+
+    def test_never_take_over_another_operation(self):
+        wt, old = self.wt, self.lp.state["delivery_sha"]
+        tip = self.advance(**{"work.txt": "conflict"})
+        run.git(wt, "fetch", "origin")
+
+        def start_merge(git, cwd, env, timeout):
+            self.assertEqual(subprocess.call(["git", "-C", wt, "merge", "--no-commit", tip], env=env), 1)
+            return env
+
+        with patch.object(roundloop, "execute") as fixer:
+            self.assertEqual(run.git_out(wt, "rebase", tip)[0], 1)
+            self.assertRaises(config.Error, roundloop.integrate, self.lp, "origin/main")
+            self.assertTrue(gitcall.in_progress(wt, "rebase"))
+            run.git(wt, "rebase", "--abort")
+            with patch.object(gitcall, "merge_config", start_merge):
+                self.assertRaises(config.Error, roundloop.integrate, self.lp, "origin/main")
+            fixer.assert_not_called()
+        self.assertTrue(gitcall.in_progress(wt, "merge"))
+        self.assertEqual(run.git(wt, "rev-parse", "HEAD"), old)
+        self.assertIn("<<<<<<<", (wt / "work.txt").read_text())
+
+    def test_conflict_must_still_be_ours_at_fixer_and_abort(self):
+        self.advance(**{"work.txt": "conflict"})
+        wt, head = self.wt, self.lp.state["delivery_sha"]
+
+        def log(line):
+            if "conflict round" in line:
+                subprocess.check_call(["git", "-C", wt, "rebase", "--abort"])
+
+        with patch.object(self.lp, "log", log), patch.object(roundloop, "execute") as fixer:
+            self.assertRaises(config.Error, roundloop.integrate, self.lp, "origin/main")
+            fixer.assert_not_called()
+
+        def interrupted(*args):
+            subprocess.check_call(["git", "-C", wt, "rebase", "--abort"])
+            self.assertEqual(subprocess.call(["git", "-C", wt, "rebase", "origin/main"]), 1)
+            raise run.Killed("interrupted")
+
+        with patch.object(roundloop, "execute", interrupted):
+            self.assertRaises(config.Error, roundloop.integrate, self.lp, "origin/main")
+        self.assertTrue(gitcall.in_progress(wt, "rebase"))
+        self.assertIn("<<<<<<<", (wt / "work.txt").read_text())
+        self.assertEqual(run.git(wt, "rev-parse", "ak/test"), head)
+
+    def test_resolved_branch_cannot_change_while_keeping_review(self):
+        self.lp.state["merge_method"] = "merge"
+        self.advance(fresh="present")
+        wt = self.wt
+
+        def switch(line):
+            if "review kept" in line:
+                run.git(wt, "branch", "other")
+                run.git(wt, "symbolic-ref", "refs/heads/alias", "refs/heads/other")
+
+        run.git(wt, "symbolic-ref", "refs/heads/alias", "refs/heads/ak/test")
+        run.git(wt, "symbolic-ref", "HEAD", "refs/heads/alias")
+        with patch.object(self.lp, "log", switch):
+            self.assertRaises(config.Error, roundloop.integrate, self.lp, "origin/main")
+        self.assertEqual(run.git(wt, "symbolic-ref", "HEAD"), "refs/heads/other")
+        self.assertIsNone(self.lp.state["review"])
+        self.assertIsNone(fixture.record.read_state(self.lp.run_dir)["verdict"])
 
     def test_exact_tracking_ref_governs_final_check_integrate_and_land(self):
         older = self.lp.base_sha
