@@ -1216,6 +1216,27 @@ class HistoryTests(unittest.TestCase):
             rows = db.execute("SELECT model, input, output FROM turn_usage ORDER BY model").fetchall()
         self.assertEqual(rows, [("anvil", 0, 0), ("chisel", 13, 17)])
 
+    def test_a_new_turn_visits_only_its_runs_history(self):
+        def measure(run_id, more):
+            with closing(history._connect()) as db, db:
+                db.executemany("INSERT INTO turn_usage (run_id) VALUES (?)",
+                               ((f"other-{n}",) for n in more))
+            out = self.home / run_id
+            out.mkdir()
+            (out / "harness").write_text("claude")
+            (out / "events.jsonl").write_text(json.dumps({
+                "type": "result", "session_id": run_id, "usage": {"input_tokens": 37}}))
+            history.start_run(run_id)
+            steps = []
+            with closing(history._connect()) as db, db:
+                db.set_progress_handler(lambda: steps.append(1), 10)
+                history._add_turn_tokens(db, run_id, "executor", [out], "claude")
+            self.assertEqual(history.get(run_id)["executor_tokens"], 37)
+            return len(steps)
+
+        small = measure("fix-api", range(500))
+        self.assertLess(measure("fix-web", range(500, 10000)), 4 * small)
+
     def test_an_earlier_turn_counted_late_trims_only_its_models_counts_from_the_later_turn(self):
         def turn(name, began, own, models):
             out = self.home / "runs" / "fix-api" / "round-1" / name

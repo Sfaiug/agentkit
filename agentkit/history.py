@@ -371,7 +371,7 @@ _SCHEMA_TABLES = frozenset((
 ))
 _AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat_turn_models"}
 _SCHEMA_INDEXES = frozenset((
-    "finished_runs_by_repo", "checks_run_id", "checks_repository_id",
+    "finished_runs_by_repo", "checks_run_id", "checks_repository_id", "turn_usage_run_id",
     "checks_split_times", "checks_split_runs", "sharded_runs", "suite_keys_by_repo",
 ))
 
@@ -425,6 +425,7 @@ def _connect(*, readonly=False):
     connection.execute("CREATE INDEX IF NOT EXISTS suite_keys_by_repo "
                        "ON runs(repo, suite_repository_id) WHERE suite_repository_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
+    connection.execute("CREATE INDEX IF NOT EXISTS turn_usage_run_id ON turn_usage(run_id)")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
                        "WHERE repository_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_split_times "
