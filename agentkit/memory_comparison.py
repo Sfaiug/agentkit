@@ -7,7 +7,6 @@ from collections import defaultdict, deque
 from contextlib import closing
 from itertools import groupby
 import json
-from operator import itemgetter
 import sqlite3
 import time
 
@@ -168,7 +167,52 @@ def _incoming(row, kind, estimate, grants, launches):
             return dict(score, fallback=estimate is None, delayed=not row["admitted"], grant_at=grant["at"])
 
 
-def _starter(item, by_key, row, lower, upper):
+_PENDING_KEYS = frozenset(("run_id", "boot", "pending", "grant_id", "grant_at",
+                           "queue_since", "kind", "estimate_mb", "fallback"))
+_GRANT_BATCH = 200
+
+
+def _pending_spec(item, projection, row, run, boot):
+    if projection.keys() != _PENDING_KEYS or projection["pending"] is not True:
+        return None
+    slot, grant_at, at = item.get("slot_started_at"), projection["grant_at"], row["at"]
+    grant_id, queued = projection["grant_id"], projection["queue_since"]
+    kind, fallback, estimate = projection["kind"], projection["fallback"], projection["estimate_mb"]
+    if not (record.finite_number(slot) and 0 < slot <= at
+            and record.finite_number(grant_at) and 0 < grant_at <= slot and grant_at < at
+            and type(grant_id) is int and grant_id > 0 and type(fallback) is bool
+            and kind in ("startup", "growth")
+            and (queued is None or _queue_start(queued, grant_at) is not None)
+            and record.finite_number(estimate)
+            and (estimate > 0 or estimate == 0 and kind == "growth" and not fallback)):
+        return None
+    try:
+        run.encode(), boot.encode()
+    except UnicodeEncodeError:
+        return None
+    return kind, slot, grant_id, queued, estimate, fallback, grant_at
+
+
+def _pending(item, projection, row, run, boot, launches, pending_grants):
+    if not (spec := _pending_spec(item, projection, row, run, boot)):
+        return None
+    kind, slot, grant_id, queued, estimate, fallback, grant_at = spec
+    slot_grants, id_grants = pending_grants
+    expected = (slot_grants.get((run, boot, slot)) if kind == "startup"
+                else id_grants.get((grant_id, run, boot, slot)))
+    if expected != projection:
+        return None
+    key = (run, boot, slot) if kind == "startup" else (run, boot, slot, grant_id, queued)
+    launch = launches[kind].get(key)
+    # A worker already launched before this poll cannot prove a pending reservation.
+    if (not launch or launch["launched_ns"] < launch_memory._ns(row["at"], round_up=True)
+            or row["at"] > launch["finished_at"]):
+        return None
+    if score := _score(launch, estimate):
+        return dict(score, pending=True, fallback=fallback, grant_at=grant_at)
+
+
+def _starter(item, launches, pending_grants, by_key, row, lower, upper):
     if not isinstance(item, dict) or "projection" not in item:
         return None
     run, role = record.text(item, "run_id"), record.text(item, "role")
@@ -189,6 +233,8 @@ def _starter(item, by_key, row, lower, upper):
     boot = row["boot"]
     if not boot or boot != projection.get("boot"):
         return None
+    if "pending" in projection:
+        return _pending(item, projection, row, run, boot, launches, pending_grants)
     stamp, observed = projection.get("launched_ns"), projection.get("observed_ns")
     if type(stamp) is not int or type(observed) is not int or not lower < stamp <= upper:
         return None
@@ -247,6 +293,18 @@ def _detail(row):
     return "growth", growth, starters
 
 
+def _grant_projection(row, run, boot, slot):
+    at, queued = row["at"], row["queue_since"]
+    if not (record.finite_number(at) and 0 < at <= slot):
+        return None
+    if queued is not None and _queue_start(queued, at) is None:
+        return None
+    kind, estimate, _ = _detail(row)
+    if kind and (price := _price(row, kind, estimate)) is not None:
+        return dict(run_id=run, boot=boot, pending=True, grant_id=row["rowid"], grant_at=at,
+                    queue_since=queued, kind=kind, estimate_mb=price, fallback=estimate is None)
+
+
 def pending(db, state, until):
     """Keep the original reservation before a slot has any launch evidence."""
     run, boot, slot = record.text(state, "run_id"), record.process_boot(state), state.get("slot_started_at")
@@ -263,41 +321,69 @@ def pending(db, state, until):
     if len(rows) != 1:
         return None
     row, = rows
-    at, queued = row["at"], row["queue_since"]
-    if not (record.finite_number(at) and 0 < at <= slot and at < until):
-        return None
     # The current grant may have missed the write, leaving just the previous episode.
     entered = state.get("queued_at")
-    if queued != entered or entered is not None and _queue_start(entered, at) is None:
+    if (row["queue_since"] != entered or type(entered) is bool
+            or not (record.finite_number(row["at"]) and row["at"] < until)):
         return None
-    kind, estimate, _ = _detail(row)
-    if kind and (price := _price(row, kind, estimate)) is not None:
-        return dict(run_id=run, boot=boot, pending=True, grant_id=row["rowid"], grant_at=at,
-                    queue_since=queued, kind=kind, estimate_mb=price, fallback=estimate is None)
+    return _grant_projection(row, run, boot, slot)
 
 
-def _starters(row, items, by_key, window):
+def _pending_keys(rows, details):
+    # A pending poll can arrive after evaluate(since) even when its grant predates since.
+    for row, (_, _, items) in zip(rows, details):
+        boot = row["boot"]
+        if not (boot and items):
+            continue
+        for item in items:
+            if (isinstance(item, dict) and isinstance(proj := item.get("projection"), dict)
+                    and "pending" in proj
+                    and (run := record.text(item, "run_id")) and run == proj.get("run_id")
+                    and boot == proj.get("boot")
+                    and _pending_spec(item, proj, row, run, boot)):
+                yield run, boot, item["slot_started_at"]
+
+
+def _pending_grants(db, keys):
+    slot_grants, id_grants = {}, {}
+    key_list = list(keys)
+    for i in range(0, len(key_list), _GRANT_BATCH):
+        chunk = key_list[i:i + _GRANT_BATCH]
+        marks = ", ".join("(?, ?, ?)" for _ in chunk)
+        rows = db.execute(
+            "SELECT rowid, run_id, at, queue_since, incoming_boot, slot_boot AS boot, "
+            "slot_started_at, peak_mb, trial_peak_mb, startup_mb, starters "
+            "FROM memory_comparisons WHERE admitted=1 "
+            f"AND (run_id, slot_boot, slot_started_at) IN (VALUES {marks})",
+            [value for key in chunk for value in key])
+        for row in rows:
+            slot_key = row["run_id"], row["boot"], row["slot_started_at"]
+            proj = _grant_projection(row, *slot_key)
+            # Any second grant at the same slot makes a pending startup ambiguous.
+            slot_grants[slot_key] = None if slot_key in slot_grants else proj
+            if proj is not None:
+                id_grants[row["rowid"], *slot_key] = proj
+    return slot_grants, id_grants
+
+
+def _starters(row, items, launches, pending_grants, by_key, window):
     if items is not None:
         at = row["at"]
         lower, upper = launch_memory._ns(at - window), launch_memory._ns(at)
-        return [_starter(item, by_key, row, lower, upper) for item in items]
+        return [_starter(item, launches, pending_grants, by_key, row, lower, upper) for item in items]
 
 
-def _compare(rows, launches, by_key, window):
+def _compare(rows, details, launches, pending_grants, by_key, window):
     grants = {}
     samples = defaultdict(lambda: (deque(), deque()))
     # Work backwards. Polls at the same instant are never evidence for one another.
-    for at, group in groupby(reversed(rows), itemgetter("at")):
+    for at, group in groupby(zip(reversed(rows), reversed(details)), lambda pair: pair[0]["at"]):
         polls = list(group)
-        kinds = []
-        for row in polls:
-            row["boot"] = _boot(row)
-            kind, estimate, items = _detail(row)
-            kinds.append(kind)
+        for row, (kind, estimate, items) in polls:
             row["startup"] = row["growth"] = None
             if kind:
                 row[kind] = _incoming(row, kind, estimate, grants, launches[kind])
-            row["starters"] = _starters(row, items, by_key, window)
+            row["starters"] = _starters(row, items, launches, pending_grants, by_key, window)
             times, lows = samples[row["boot"]]
             while times and times[0] > at + window:
                 times.popleft()
@@ -306,7 +392,7 @@ def _compare(rows, launches, by_key, window):
             row["sample_count"] = len(times)
             row["min_headroom_mb"] = lows[0][1] if lows else None
 
-        for row, kind in zip(polls, kinds):
+        for row, (kind, _, _) in polls:
             if row["admitted"] == 1 and (key := _episode(row)):
                 grants[key] = None if key in grants or kind is None else (kind, row)
             boot = row["boot"]
@@ -346,11 +432,20 @@ def evaluate(since):
             rows = [dict(row) for row in polls]
             if not rows:
                 return []
-            first_by_slot, by_key = launch_memory.completed(db, since - gate.STARTING)
-            retries = launch_memory.completed_retries(db, since, by_key)
+            details = []
+            for row in rows:
+                row["boot"] = _boot(row)
+                details.append(_detail(row))
+            keys = set(_pending_keys(rows, details))
+            slots = [slot for _, _, slot in keys]
+            pending_grants = _pending_grants(db, keys)
+            first_by_slot, by_key = launch_memory.completed(db, min([since - gate.STARTING, *slots]))
+            # Never filter out an earlier conflicting link for the same grant_id before grouping.
+            retries = launch_memory.completed_retries(db, float("-inf"), by_key)
     except (OSError, sqlite3.Error):
         return []
-    _compare(rows, {"startup": first_by_slot, "growth": retries}, by_key, gate.STARTING)
+    _compare(rows, details, {"startup": first_by_slot, "growth": retries},
+             pending_grants, by_key, gate.STARTING)
     for row in rows:
         del row["rowid"]
     return rows
