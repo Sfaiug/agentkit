@@ -128,6 +128,16 @@ class SeatBar(Sandbox):
             state.update(step_at=NOW - 20)
             self.assertTask(state, (1, "moving"), "reviewing", NOW - 20)
 
+    def test_a_suspended_worker_keeps_its_stage_but_cannot_show_a_review_in_progress(self):
+        state = dict(state="running", step="reviewer", step_at=NOW - 90, **record.process_owner())
+        state["process_identity"]["started_at"] = NOW - 180
+        stat = host.proc_stat(state["pid"])
+        with patch.object(host, "frozen_cgroup", return_value=None):
+            for stopped in ("T", "t"):
+                with patch.object(host, "proc_stat", return_value=stat._replace(state=stopped)):
+                    self.assertTask(state, (1, "waiting"), "worker suspended")
+            self.assertTask(state, (1, "moving"), "reviewing", NOW - 90)
+
     def test_the_current_workers_reason_wins_over_history(self):
         owner = record.process_owner()
         owner["process_identity"]["started_at"] = NOW - 600
