@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import gitcall, local_objects, verification_delta
+from agentkit import gitcall, local_objects, record, suite_maintenance, verification_delta, verification_patterns
 from agentkit.suite_maintenance import _blobs, expensive
 
 
@@ -221,6 +221,122 @@ class CostlyFiles(Sandbox):
         for repo in empty:
             for source, tree in empty.items():
                 self.assertEqual(expensive(repo, tree, present), [] if source == repo else None)
+
+    def _observe(self, repo, tree, times, shared=None, pieces=3):
+        shared = shared or {}
+        total = sum(times.values()) + sum(cost for _, cost in shared.values())
+        report = times, shared, total, pieces
+        with patch.object(suite_maintenance.gitcall, "declared_at", return_value="check-all"), \
+                patch.object(suite_maintenance.gitcall, "repository_ids",
+                             return_value=("123456789abc", "0123456789ab")):
+            return suite_maintenance.observation(repo, tree, {"check-all": report})["files"]
+
+    def test_observation_retains_the_costliest_identical_pair_on_the_original_tree(self):
+        for name, data in (("a/[t].js", "equal"), ("a/t.js", "equal"), (":foo?.sh", "equal"),
+                           ("second", "other"), ("third", "other"), ("zz", "z"),
+                           ("part::item", "z"), ("case#x", "z"), (" caf\xe9\u00a01 ", "z")):
+            (self.repo / os.fsdecode(name.encode())).write_text(data)
+        (self.repo / ":foo?.sh").chmod(0o755)
+        self.git("add", "-A")
+        tree = self.git("write-tree")
+        a, b = ":foo?.sh", "a/[t].js"
+        equal, Z = self.git("rev-parse", f"{tree}:{a}"), self.git("rev-parse", f"{tree}:z")
+        slow, other = self.git("rev-parse", f"{tree}:B"), self.git("rev-parse", f"{tree}:third")
+        (self.repo / "later").write_text("z")
+        (self.repo / b).write_text("no longer equal")
+        self.git("add", "-A")
+        self.git("replace", tree, self.git("write-tree"))
+        with patch.dict(os.environ, GIT_GLOB_PATHSPECS="1", GIT_NOGLOB_PATHSPECS="1",
+                        GIT_ICASE_PATHSPECS="1", GIT_LITERAL_PATHSPECS="1"):
+            price = {"B": 120, "a": 12, "link": 11, "z": 10, "later": 10, " caf\xe9\u00a01 ": 9.5,
+                     "case#x": 9, "part::item": 9, "second": 7, a: 6, b: 5, "third": 4, "zz": 0}
+            # Standalone expensive() stays limited to its original budget.
+            self.assertEqual(expensive(self.repo, tree, (price, {}, sum(price.values()), 3)),
+                             [("B", slow, 120)])
+            self.assertEqual(self._observe(self.repo, tree, price),
+                             [("B", slow, 120), (a, equal, 6), (b, equal, 5)])
+            price["third"] = 6
+            self.assertEqual(self._observe(self.repo, tree, price),
+                             [("B", slow, 120), ("second", other, 7), ("third", other, 6)])
+            price[b] = 6
+            self.assertEqual(self._observe(self.repo, tree, price),
+                             [("B", slow, 120), (a, equal, 6), (b, equal, 6)])
+            # Straddling budget, shared-label exclusion, and bounded split inventory.
+            self.assertEqual(self._observe(self.repo, tree, {"z": 75, "B": 14, "zz": 3, "second": 0},
+                                           {"third": (2, 7)}), [("z", Z, 75), ("zz", Z, 3)])
+            self.assertEqual(self._observe(self.repo, tree, {"z": 75, "B": 14, "second": 0},
+                                           {"zz": (2, 7)}), [("z", Z, 75)])
+            with patch.object(verification_patterns, "MAX_TESTS", 2):
+                self.assertEqual(self._observe(self.repo, tree, {"z": 75, "B": 14, "zz": 3}),
+                                 [("z", Z, 75)])
+            dotgit = gitcall.git(self.repo, "mktree", data=f"100644 blob {slow}\tB\n100644 blob {Z}\t.GiT\n100644 blob {Z}\tz\n")
+            self.assertEqual(self._observe(self.repo, dotgit, {"B": 100, ".GiT": 10, "z": 5}),
+                             [("B", slow, 100)])
+
+    def test_observation_splits_oversized_duplicate_listings_handles_formats_and_stops(self):
+        (self.repo / "copy").write_text("z")
+        other = self.repo / "a/other"
+        other.mkdir()
+        (other / "file").write_text("z")
+        self.git("add", "-A")
+        tree = self.git("write-tree")
+        Z, B = self.git("rev-parse", f"{tree}:z"), self.git("rev-parse", f"{tree}:B")
+        price = {"B": 500, "z": 4, "copy": 9, **{f"absent{n}": 1 for n in range(25)}}
+        real, error = subprocess.run, errno.E2BIG
+
+        def capped(args, **kw):
+            if "--" in args and len(args) - args.index("--") > 10:
+                raise OSError(error, "extra listing refused")
+            return real(args, **kw)
+
+        with patch.object(subprocess, "run", capped):
+            self.assertEqual(self._observe(self.repo, tree, price),
+                             [("B", B, 500), ("copy", Z, 9), ("z", Z, 4)])
+            error = errno.EIO
+            self.assertEqual(self._observe(self.repo, tree, price), [("B", B, 500)])
+
+        for exc in (record.StopRequested, gitcall.Stopped):
+            def stopping(args, _exc=exc, **kw):
+                if "ls-tree" in args:
+                    raise _exc("stop")
+                return real(args, **kw)
+            with self.subTest(exc=exc), patch.object(subprocess, "run", stopping), self.assertRaises(exc):
+                self._observe(self.repo, tree, price)
+
+        for failure in (subprocess.TimeoutExpired("git", 1), OSError(errno.E2BIG, "single name")):
+            def failing(args, _failure=failure, **kw):
+                if "ls-tree" in args:
+                    raise _failure
+                return real(args, **kw)
+            with self.subTest(failure=failure), patch.object(subprocess, "run", failing):
+                self.assertEqual(self._observe(self.repo, tree, price), [("B", B, 500)])
+
+        # Missing subtree preserves slow shortlist when requested, and does not block unrelated pairs.
+        oid = self.git("rev-parse", f"{tree}:a/other")
+        (self.repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+        self.assertEqual(self._observe(self.repo, tree, {"B": 500, "a": 10, "a/other": 9, "copy": 8, "z": 4}),
+                         [("B", B, 500), ("copy", Z, 8), ("z", Z, 4)])
+        self.assertEqual(self._observe(self.repo, tree, {"B": 500, "a/other/file": 10, "copy": 8, "z": 4}),
+                         [("B", B, 500)])
+
+        # Both SHA-1 and SHA-256 trees (and empty trees) work, plus a real oversized argv.
+        for algorithm in ("sha1", "sha256"):
+            repo = self.root / f"dup-{algorithm}"
+            self.git("init", "-q", f"--object-format={algorithm}", str(repo))
+            empty = gitcall.git(repo, "write-tree")
+            self.assertEqual(self._observe(repo, empty, {"a": 2, "b": 1}), [])
+            for name, text in (("big", "big"), ("x", "same"), ("y", "same")):
+                (repo / name).write_text(text)
+            gitcall.git(repo, "add", ".")
+            t = gitcall.git(repo, "write-tree")
+            big_oid, same_oid = (gitcall.git(repo, "rev-parse", f"{t}:{n}") for n in ("big", "x"))
+            self.assertEqual(self._observe(repo, t.upper(), {"big": 100, "x": 3, "y": 2}),
+                             [("big", big_oid, 100), ("x", same_oid, 3), ("y", same_oid, 2)])
+
+        prefix = "d/" * 490
+        huge = {"B": 50000, **{f"{prefix}absent{n:04d}": 2 for n in range(2500)}, "copy": 1.5, "z": 1.0}
+        self.assertEqual(self._observe(self.repo, tree, huge),
+                         [("B", B, 50000), ("copy", Z, 1.5), ("z", Z, 1.0)])
 
     def test_a_raw_report_of_two_trees_prices_the_files_a_change_touches(self):
         def report(before, after):
