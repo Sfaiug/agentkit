@@ -37,7 +37,7 @@ SEAT = "speed-check"    # the seat the fabricated running runs were launched fro
 
 class Sandbox(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5ad-", dir=SHM or REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5ad-", dir=SHM)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
