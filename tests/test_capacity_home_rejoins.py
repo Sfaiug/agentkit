@@ -32,7 +32,8 @@ class HomeRejoins(unittest.TestCase):
         self.stack.enter_context(patch.object(gitcall, "repository_ids",
                                               return_value=gitcall.repository_ids(self.repo)))
         self.stack.enter_context(patch.object(helper, "_recipe", cache(helper._recipe)))
-        self.stack.enter_context(patch.object(helper, "_parcel"))
+        head = gitcall.git(self.repo, "rev-parse", "HEAD")
+        self.stack.enter_context(patch.object(helper, "_parcel", return_value=[head, head]))
         os.environ["AK_MAX_RUNS"] = ""
         os.environ.pop("AK_MIN_FREE_MB", None)
         self.stack.enter_context(patch.object(gate, "_acquire_gate_turn", ACQUIRE))
