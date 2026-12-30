@@ -1377,6 +1377,11 @@ def add_turn_tokens(run_id, role, paths, *, harness=None, log=None):
     _write(lambda connection: _add_turn_tokens(connection, run_id, role, paths, harness), log)
 
 
+# Statistics from a single run can otherwise put a table scan under the writer lock.
+_RUN_USAGE = "turn_usage INDEXED BY turn_usage_run_id"
+_RUN_TOKENS = f"SELECT SUM(input + cache_write + cache_read + output) FROM {_RUN_USAGE} WHERE run_id=?"
+
+
 def _add_turn_tokens(connection, run_id, role, paths, harness):
     from .harness import load as harness_plugin
     column = "executor_tokens" if role == "executor" else "reviewer_tokens" \
@@ -1391,12 +1396,11 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
     values = []
 
     def held():
-        return connection.execute("SELECT COALESCE(SUM(input + cache_write + cache_read + output), 0) "
-                                  "FROM turn_usage WHERE run_id=?", (run_id,)).fetchone()[0]
+        return connection.execute(_RUN_TOKENS, (run_id,)).fetchone()[0] or 0
     for out in paths:
         out = Path(out)
         turn = str(out.resolve())
-        if turn not in counted and not _in_a_later_one(connection, plugin, out, counted):
+        if turn not in counted and not _in_a_later_one(connection, plugin, run_id, out, counted):
             before = held()
             usages = _turn_usage(connection, plugin, run_id, out)
             # its own counts first: a harness's total holds a resumed session's earlier turns
@@ -1422,14 +1426,12 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
         (int(sum(values)), json.dumps(sorted(counted)), run_id))
 
 
-def _in_a_later_one(connection, plugin, out, counted):
+def _in_a_later_one(connection, plugin, run_id, out, counted):
     """A later turn kept before rollout counts were available may include this one's share."""
     for later in plugin.later_turns(out):
         if (turn := str(later.resolve())) not in counted:
             continue
-        kept, = connection.execute(
-            "SELECT SUM(input + cache_write + cache_read + output) FROM turn_usage WHERE turn=?",
-            (turn,)).fetchone()
+        kept, = connection.execute(_RUN_TOKENS + " AND turn=?", (run_id, turn)).fetchone()
         # A counted turn predating per-model rows also predates rollout recovery.
         return kept is None or kept > plugin.tokens(later)
     return False
@@ -1452,8 +1454,8 @@ def _turn_usage(connection, plugin, run_id, out):
     if session is not None and began is not None:
         kept = {}
         for when, turn, model, *numbers in connection.execute(
-                "SELECT began, turn, model, input, cache_write, cache_read, output FROM turn_usage "
-                "WHERE run_id=? AND began IS NOT NULL", (run_id,)):
+                "SELECT began, turn, model, input, cache_write, cache_read, output "
+                f"FROM {_RUN_USAGE} WHERE run_id=? AND began IS NOT NULL", (run_id,)):
             kept.setdefault((when, turn), {})[model] = tuple(numbers)
         this = began, str(out.resolve())
         turns = {this: (own, counts)}
@@ -1462,9 +1464,9 @@ def _turn_usage(connection, plugin, run_id, out):
                 turns[one] = found[1], found[2] if found[1] else rows
         counts = _grown(turns, this)
         connection.executemany(
-            "UPDATE turn_usage SET input=?, cache_write=?, cache_read=?, output=? "
-            "WHERE turn=? AND model IS ?",
-            [(*numbers, later[1], model) for later in turns if later > this and turns[later][0]
+            f"UPDATE {_RUN_USAGE} SET input=?, cache_write=?, cache_read=?, output=? "
+            "WHERE run_id=? AND turn=? AND model IS ?",
+            [(*numbers, run_id, later[1], model) for later in turns if later > this and turns[later][0]
              for model, numbers in _grown(turns, later).items()])
     try:
         account = (out / "account").read_text()
