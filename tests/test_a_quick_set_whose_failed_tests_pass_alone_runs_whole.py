@@ -348,6 +348,23 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         self.assertFalse(ok, text)
         self.assertEqual(handed, [["file.py"], ["file.py::case_\ufffd", "file.py"]])
         self.assertEqual(flaky, [])
+        # When that retry passes, only the real failed case (never the fallback file) is flaky.
+        pass_body = body.replace('echo file.py::other >>"$AK_RAN"',
+                                 'printf "file.py::case_\\357\\277\\275\\n" >>"$AK_RAN"')
+        (self.root / "seen").unlink()
+        ok, text, flaky, handed = self.run_quick(pass_body, only=("file.py",))
+        self.assertTrue(ok, text)
+        self.assertEqual(handed, [["file.py"], ["file.py::case_\ufffd", "file.py"]])
+        self.assertEqual(flaky, ["file.py::case_\ufffd"])
+        self.assertEqual(self.red_rows(), [("file.py::case_\ufffd", 1)])
+        # Valid file + case failure does not schedule a third whole retry when nothing was left out.
+        warm_body = (
+            'printf "file.py\\nfile.py::test_order\\n" >"$AK_RAN"\n'
+            'if [ -f warm ]; then unlink warm; exit 0; fi\n'
+            'touch warm\ncp "$AK_RAN" "$AK_FAILED"\nexit 1\n')
+        ok, text, flaky, handed = self.run_quick(warm_body, only=("file.py",))
+        self.assertTrue(ok, text)
+        self.assertEqual(handed, [["file.py"], ["file.py"]])
 
 
 if __name__ == "__main__":

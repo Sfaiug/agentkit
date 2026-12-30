@@ -5416,7 +5416,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             rest = silence - (window or 0)
             how = "failed"
             handed = only
-            whole = alone = flaked = None
+            whole = alone = flaked = narrow_failed = None
             recorded = set()    # flaky tests already written for this command, so a later write
                                 # never duplicates one reported again on the whole go
             lacked, seen, missing, failures = (
@@ -5459,7 +5459,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     break
                 # a suite split into pieces leaves a row for each piece (`run_suite`)
                 chosen_go = [test for test in handed
-                             if whole is None or test not in again] if chosen else None
+                             if whole is None or test not in narrow_failed] if chosen else None
                 with log_path.open("ab") as progress, history.check(
                         None if split(cmd) else checked, cmd, asked,
                         narrow=whole is not None) as ended:
@@ -5583,16 +5583,24 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
-                again = chosen and not killed and list(dict.fromkeys(
-                    item for test in first if _in_tests(test, handed)
-                    for item in ([test] if suite_times.runner_path(test)
-                                 else [h for h in handed if _in_tests(test, [h])])))
-                if again:
+                failed_in_handed = chosen and not killed and [
+                    test for test in first if _in_tests(test, handed)]
+                if failed_in_handed:
+                    retry = list(dict.fromkeys(
+                        item for test in failed_in_handed
+                        for item in ([test] if suite_times.runner_path(test)
+                                     else [h for h in handed if _in_tests(test, [h])])))
                     # a test it named as run and not as failed passed: not so one it never reached
-                    narrow = again + [item for item in handed
-                                      if item not in seen and item not in again]
-                    if set(narrow) != set(handed):
-                        whole, handed = handed, narrow
+                    narrow = retry + [item for item in handed
+                                      if item not in seen and item not in retry]
+                    if set(handed) - set(narrow):
+                        whole, handed, narrow_failed = handed, narrow, retry
+                    elif (set(narrow) != set(handed)
+                          and any(not suite_times.runner_path(t) for t in failed_in_handed)):
+                        handed = narrow
+                    again = [test for test in failed_in_handed if suite_times.runner_path(test)]
+                else:
+                    again = []
                 # A whole retry can clear an interruption without proving any named test failed.
                 if killed or not ran_to_end(code):
                     first = []
@@ -5635,7 +5643,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             chunks.append(f"$ {cmd}\n[{'killed at the limit' if killed else f'exit {code}'}]\n"
                           f"{out}".rstrip())
             if flaked is None and first_span is not None and code == 0 and flake:
-                flaked = record_flake((offset, end), first)
+                flaked = record_flake((offset, end),
+                                      [t for t in first if suite_times.runner_path(t)])
             if flaked is not None:
                 chunks.append(flaked)
             fresh = [test for test in dict.fromkeys(flakes) if test not in recorded] if flakes is not None else ()
