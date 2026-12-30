@@ -941,6 +941,56 @@ class CleanupExclusive(unittest.TestCase):
         self.assertTrue(self.wt.exists())
         self.assertFalse((self.run_dir / "cleanup.log").exists())
 
+    def test_unreadable_receipt_on_save_failure_refuses_cleanly(self):
+        self.state.update(state="stopped", merged=False)
+        self.state.pop("run_id")
+        self.write()
+        (self.wt / "draft").write_text("unsaved")
+        (Path(self.git("rev-parse", "--absolute-git-dir", at=self.wt)) / "index.lock").touch()
+        read, reads = record._state, []
+
+        def transient(path):
+            if path == self.run_dir / "run.json":
+                reads.append(path)
+                if len(reads) == 2:
+                    raise OSError(5, "Input/output error")
+            return read(path)
+
+        with (patch.object(record, "_state", transient),
+              worktrees.removal_pass() as refused,
+              patch.object(worktrees.worker, "kill_marked")):
+            result = worktrees.drop_checkout(
+                self.state, self.told.append, keep_branch=True, run_dir=self.run_dir)
+            self.assertIsNone(result)
+            self.assertIn(self.wt, refused)
+            self.assertIn(self.run_dir, refused)
+        self.assertEqual((self.wt / "draft").read_text(), "unsaved")
+
+    def test_fresh_cleanup_does_not_rescan_marked_processes_after_verification(self):
+        for deferred in (False, True):
+            with self.subTest(deferred=deferred):
+                name = f"20261219-0900-no-rescan-{int(deferred)}"
+                wt, run_dir = config.WT / name, config.RUNS / name
+                branch = f"ak/{name}"
+                self.git("worktree", "add", "-q", str(wt), "-b", branch)
+                run_dir.mkdir()
+                state = {**self.state, "run_id": name, "worktree": str(wt), "branch": branch}
+                (run_dir / "run.json").write_text(json.dumps(state))
+                (self.root / "during").write_text("echo released\n")
+                under_lock = []
+
+                def scan(_mark, **kw):
+                    if "exact" in kw and str(run_dir) in record.held_locks():
+                        under_lock.append(True)
+                    return []
+
+                with (patch.object(worktrees.worker, "marked_pids", scan),
+                      patch.object(browser, "close_owned")):
+                    with record.recovery_lock(run_dir) if deferred else nullcontext():
+                        worktrees.settle_run(state, run_dir, self.told.append)
+                self.assertEqual(under_lock, [])
+                self.assertFalse(wt.exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

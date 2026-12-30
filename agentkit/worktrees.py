@@ -536,6 +536,8 @@ def _owner(state, wt, run_dir):
 
 
 def _check_preservation(state, current, wt, *, need_branch=True):
+    if not isinstance(current, dict):
+        raise ValueError("its run changed or cannot be verified")
     keys = ("worktree", "branch", "repo") if need_branch else ("worktree", "repo")
     # A parked interrupted run may still carry `slot_waiting` or `launch_pending` from the
     # dead attempt gc is retiring; any other removal or a new launch changing them stays out.
@@ -546,7 +548,7 @@ def _check_preservation(state, current, wt, *, need_branch=True):
             and current.get("launch_started_at") == state.get("launch_started_at")
             and current.get("launch_owner") == state.get("launch_owner"))
         for key in ("launch_pending", "slot_waiting"))
-    if not (current and _same_ending(state, current)
+    if not (_same_ending(state, current)
             and current.get("state") in (*run_record.ENDED, *run_record.GOING, "interrupted")
             and current["state"] not in run_record.ACTIVE and pid_gone(current)
             and flags_ok
@@ -849,7 +851,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
             if keep_branch is None:
                 return _refuse(state, wt, log, "its run was kept or moved on during cleanup", run_dir)
             if not keep_branch:
-                if (run_dir / "cleanup.log").exists():
+                if not cleaned and (run_dir / "cleanup.log").exists():
                     worker.kill_marked(_line_mark(wt))
                 removed = _take_checkout(current, wt, log, keep_branch, missing_only,
                                          own_locks=own_locks, only_if=only_if, run_dir=run_dir)
@@ -857,7 +859,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
                     state["branch_removed"] = current["branch_removed"]
                 return removed
         _check_preservation(state, current, wt, need_branch=keep_branch)
-        if not keep_branch and (run_dir / "cleanup.log").exists():
+        if not keep_branch and not cleaned and (run_dir / "cleanup.log").exists():
             worker.kill_marked(_line_mark(wt))
         if keep_branch and cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
             return False
