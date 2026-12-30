@@ -730,8 +730,11 @@ def _redress_wait(run_dir):
             from . import handback
             state = run_record.read_state(run_dir) or {}
             session = run_record.text(state, "launched_session")
+            pid = os.getpid()
+            stat = host.proc_stat(pid)
             if (session and state.get("run_id") == run_dir.name and state.get("state") in run_record.ACTIVE
-                    and state.get("pid") == os.getpid() and run_record.process_active(state)):
+                    and stat is not None and not stat.exited
+                    and handback._birth(state) == (pid, host.boot_id(), stat.start)):
                 handback.redress_seat(session)
         except run_record.StopRequested:
             raise

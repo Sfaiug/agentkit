@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import (activity, config, deliver as delivery, gitcall, handback, menu, record, run,
+from agentkit import (activity, config, deliver as delivery, gitcall, handback, host, menu, record, run,
                       status, terminal, turns, watch)
 
 
@@ -169,21 +169,27 @@ class DeliveryWait(unittest.TestCase):
     def test_resume_follows_a_seat_rename_but_never_a_replaced_process(self):
         lp = self.lp
         clock, moves = self.watch_bar()
+        birth = lp.state["process_identity"]
 
         def change_owner(seconds):
             with record.record(lp.run_dir) as state:
-                if state["launched_session"] == "acme":
-                    state["launched_session"] = "build"
-                else:
-                    state.update(pid=os.getpid() + 1, launched_session="other")
+                state.update(launched_session="build", **replacement)
             clock.return_value += seconds
 
-        with patch.object(time, "sleep", change_owner):
+        # Without /proc/stat the boot ID and per-process start ticks still identify the worker.
+        with patch.object(host, "process_identity", return_value=None), \
+                patch.object(time, "sleep", change_owner):
+            replacement = {}
             delivery._wait_out(lp, 60)
-            delivery._wait_out(lp, 60)
-        self.assertEqual(moves, [("acme", "waiting", "GitHub retry", ()),
-                                 ("build", "moving", "merging", ()),
-                                 ("build", "waiting", "GitHub retry", ())])
+            self.assertEqual(moves, [("acme", "waiting", "GitHub retry", ()),
+                                     ("build", "moving", "merging", ())])
+            for replacement in (dict(pid=os.getpid() + 1), dict(process_identity=None),
+                                dict(process_identity=dict(birth, ticks=birth["ticks"] - 1)),
+                                dict(process_identity=dict(birth, boot="previous"))):
+                lp.write()
+                moves.clear()
+                delivery._wait_out(lp, 60)
+                self.assertEqual(moves, [("acme", "waiting", "GitHub retry", ())], replacement)
 
     def test_slow_or_broken_bar_cannot_delay_a_retry_or_hide_a_stop(self):
         lp = self.lp
