@@ -39,6 +39,8 @@ def _keep(row):
             db.execute("BEGIN IMMEDIATE")
             db.execute(_SCHEMA)
             db.execute("CREATE INDEX IF NOT EXISTS memory_comparisons_at ON memory_comparisons(at)")
+            db.execute("CREATE INDEX IF NOT EXISTS memory_grants "
+                       "ON memory_comparisons(run_id, slot_boot, slot_started_at) WHERE admitted=1")
             saved = db.execute(f"INSERT INTO memory_comparisons VALUES ({marks})", row)
             db.execute("DELETE FROM memory_comparisons WHERE at < ?", (since,))
             return saved.lastrowid if saved.rowcount else None
@@ -133,10 +135,17 @@ def _episode(row):
         return run, boot, queued_at
 
 
-def _incoming(row, kind, estimate, grants, launches):
-    fallback = estimate is None
+def _price(row, kind, estimate):
     price = row["trial_peak_mb"]
-    if price != (row["peak_mb"] if fallback else estimate) or fallback and price == 0:
+    if not record.finite_number(price) or price != (row["peak_mb"] if estimate is None else estimate):
+        return None
+    if price > 0 or price == 0 and kind == "growth" and estimate is not None:
+        return price
+
+
+def _incoming(row, kind, estimate, grants, launches):
+    price = _price(row, kind, estimate)
+    if price is None:
         return None
     if row["admitted"] == 1:
         grant = row
@@ -156,7 +165,7 @@ def _incoming(row, kind, estimate, grants, launches):
             key += grant["rowid"], grant["queue_since"]
         launch = launches.get(key)
         if launch and (score := _score(launch, price)):
-            return dict(score, fallback=fallback, delayed=not row["admitted"], grant_at=grant["at"])
+            return dict(score, fallback=estimate is None, delayed=not row["admitted"], grant_at=grant["at"])
 
 
 def _starter(item, by_key, row, lower, upper):
@@ -236,6 +245,33 @@ def _detail(row):
     if row["startup_mb"] is not None or row["incoming_boot"] != row["boot"]:
         return None, None, starters
     return "growth", growth, starters
+
+
+def pending(db, state, until):
+    """Keep the original reservation before a slot has any launch evidence."""
+    run, boot, slot = record.text(state, "run_id"), record.process_boot(state), state.get("slot_started_at")
+    if not (run and boot and record.finite_number(slot) and 0 < slot <= until):
+        return None
+    # A clock correction can repeat a slot. Even a damaged second grant makes the match ambiguous.
+    cursor = db.execute("SELECT rowid, at, queue_since, incoming_boot, slot_boot AS boot, "
+                        "peak_mb, trial_peak_mb, startup_mb, starters "
+                        "FROM memory_comparisons INDEXED BY memory_grants "
+                        "WHERE admitted=1 AND run_id=? AND slot_boot=? AND slot_started_at=? LIMIT 2",
+                        (run, boot, slot))
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.fetchall()
+    if len(rows) != 1:
+        return None
+    row, = rows
+    at, queued = row["at"], row["queue_since"]
+    if not (record.finite_number(at) and 0 < at <= slot and at < until):
+        return None
+    if queued is not None and _queue_start(queued, at) is None:
+        return None
+    kind, estimate, _ = _detail(row)
+    if kind and (price := _price(row, kind, estimate)) is not None:
+        return dict(run_id=run, boot=boot, pending=True, grant_id=row["rowid"], grant_at=at,
+                    queue_since=queued, kind=kind, estimate_mb=price, fallback=estimate is None)
 
 
 def _starters(row, items, by_key, window):

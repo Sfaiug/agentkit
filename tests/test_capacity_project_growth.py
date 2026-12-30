@@ -244,7 +244,7 @@ class CapacityProjectGrowth(Sandbox):
     def rows(self):
         with closing(sqlite3.connect(history.path())) as db:
             db.row_factory = sqlite3.Row
-            return list(db.execute("SELECT * FROM memory_comparisons ORDER BY rowid"))
+            return list(db.execute("SELECT rowid, * FROM memory_comparisons ORDER BY rowid"))
 
     def test_forecast_comparison_leaves_real_admission_unchanged(self):
         self.enterContext(patch.object(gate, "SLOT_POLL", 30))
@@ -305,6 +305,65 @@ class CapacityProjectGrowth(Sandbox):
         with patch.object(memory_forecast, "project", side_effect=RuntimeError):
             self.assertFalse(self.probe(SMALL_REPO, self.unit_readings(1300))[0])
         self.assertEqual(len(self.rows()), 3)
+
+    def test_trial_keeps_grant_price_until_launch(self):
+        self.seed_launch_history(500, 180)
+        directory = config.RUNS / "peer"
+        directory.mkdir()
+
+        def owner():
+            history.time.time.return_value += .0625
+            return dict(pid=10, process_identity=BIRTH)
+
+        for i, (startup, price, room, live, trial) in enumerate((
+                (180, 281.25, 650, False, True), (900, 900, 1500, True, False))):
+            self._sql("UPDATE launch_memory SET peak_mb=? WHERE first=1", (startup,))
+            history.time.time.return_value = at = NOW + i + .125
+            review = dict(run_id="peer", queued_at=at - 1, review_pr="acme/fixture#1", trial_repo=SMALL_REPO)
+            with patch.object(record, "process_owner", side_effect=owner):
+                ok, peer = self.probe(None, self.unit_readings(room), extra=review)
+            self.assertTrue(ok)
+            slot = peer["slot_started_at"]
+            del peer["trial_repo"]
+            record.save_state(directory, peer)
+            history.time.time.return_value += .12
+            self.assertEqual(self.probe(SMALL_REPO, self.unit_readings(room))[0], live)
+            grant, poll = self.rows()[-2:]
+            self.assertEqual((grant["trial_peak_mb"], poll["trial_peak_mb"]), (price, price))
+            self.assertEqual((poll["starting_mb"], poll["starting_count"], poll["admitted"]), (500, 1, live))
+            self.assertEqual((poll["trial_starting_mb"], poll["trial_starting_count"], poll["trial_admitted"]),
+                             (price, 1, trial))
+            self.assertEqual(json.loads(poll["starters"]), [
+                dict(run_id="peer", role=None, slot_started_at=slot, remaining_mb=500, measured_mb=None,
+                     projection=dict(run_id="peer", boot="acme", pending=True, grant_id=grant["rowid"],
+                                     grant_at=at, queue_since=at - 1, kind="startup", estimate_mb=price,
+                                     fallback=False))])
+
+        def fallback():
+            self.assertTrue(self.probe(SMALL_REPO, self.unit_readings(1500))[0])
+            row = self.rows()[-1]
+            self.assertEqual((row["trial_starting_mb"], row["trial_starting_count"], row["trial_admitted"]),
+                             (500, 1, 1))
+            self.assertIsNone(json.loads(row["starters"])[0]["projection"])
+
+        # A current stamp needs its own marker or sample, even with a matching grant.
+        stamp = directory / worker.LAUNCHED
+        stamp.touch()
+        os.utime(stamp, (slot, slot))
+        fallback()
+        stamp.unlink()
+        grant_id = grant["rowid"]
+        self._sql("INSERT INTO memory_comparisons SELECT * FROM memory_comparisons WHERE rowid=?", (grant_id,))
+        self._sql("UPDATE memory_comparisons SET starters='{' WHERE rowid=?", (grant_id,))
+        fallback()    # a damaged duplicate still conflicts
+        self._sql("DELETE FROM memory_comparisons WHERE run_id='peer' AND rowid>?", (grant_id,))
+        fallback()    # the damaged grant alone
+        self._sql("UPDATE memory_comparisons SET starters='[]', trial_peak_mb=800 WHERE rowid=?", (grant_id,))
+        fallback()
+        self._sql("UPDATE memory_comparisons SET trial_peak_mb=900, slot_boot='other' WHERE rowid=?", (grant_id,))
+        fallback()
+        self._sql("DELETE FROM memory_comparisons WHERE rowid=?", (grant_id,))
+        fallback()    # only a previous slot of this run remains
 
     def test_trial_matches_a_grant_after_priority_work_goes_first(self):
         self.seed_launch_history()
@@ -922,6 +981,26 @@ class CapacityProjectGrowth(Sandbox):
                 turns.transient_wait(directory / "round-1" / "reviewer", 60)
 
         return directory, held, advance, launch, backoff
+
+    def test_pending_retry_keeps_growth_despite_a_previous_high(self):
+        self.seed_launch_history()
+        _, _, advance, launch, backoff = self.retry_caller()
+        for growth in (15, 0, None):
+            launch(80, 200)
+            with patch.object(memory_forecast, "forecast", return_value=(337, growth)):
+                backoff(self.unit_readings(4096))
+            advance(.125)
+            self.assertFalse(self.probe(SMALL_REPO, self.unit_readings(400), extra=dict(run_id="peer"))[0])
+            grant, poll = self.rows()[-2:]
+            price = 512 if growth is None else growth
+            self.assertEqual((poll["starting_mb"], poll["starting_count"]), (312, 1))
+            self.assertEqual((poll["trial_starting_mb"], poll["trial_starting_count"], poll["trial_admitted"]),
+                             (price, price > 0, price + 337 <= 400))
+            item, = json.loads(poll["starters"])
+            self.assertEqual(item["slot_started_at"], grant["slot_started_at"])
+            self.assertEqual(item["projection"], dict(
+                run_id="caller", boot="acme", pending=True, grant_id=grant["rowid"], grant_at=grant["at"],
+                queue_since=grant["queue_since"], kind="growth", estimate_mb=price, fallback=growth is None))
 
     def test_retry_grant_uses_its_own_increment(self):
         self.seed_launch_history()

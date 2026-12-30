@@ -34,21 +34,25 @@ def forecast(lifetime_mb, k, starts, growth):
     return estimate(starts), estimate(growth, allow_zero=True)
 
 
-def _launches(prices, starters, at):
+def _evidence(prices, starters, at):
+    from . import memory_comparison
+    launches, pending = [], {}
     if not starters or prices.until is None:
-        return
+        return launches, pending
     # History may have been read after the poll we will score.
     until = prices.until if at is None else min(at, prices.until)
     with suppress(OSError, sqlite3.Error), closing(history._connect(readonly=True)) as db:
         for i, (holder, stamp, measured, _, *evidence) in enumerate(starters):
-            if stamp is None:
-                continue
             inode = evidence[0] if evidence else None
             cutoff_ns = evidence[1] if len(evidence) > 1 else None
             snapshot = evidence[2] if len(evidence) > 2 else ...
             if snapshot is ... and measured is not None and (not record.finite_number(measured) or measured < 0):
                 continue
             with suppress(sqlite3.Error, UnicodeError, OverflowError):
+                if stamp is None:
+                    if grant := memory_comparison.pending(db, holder, until):
+                        pending[i] = grant
+                    continue
                 launch = launch_memory.current(db, holder, stamp, prices.since, until, inode, cutoff_ns)
                 if launch:
                     first, key = launch
@@ -56,7 +60,8 @@ def _launches(prices, starters, at):
                         credit, snapshot = measured, None
                     else:
                         credit = launch_memory.matched_peak(snapshot, holder, first, key)
-                    yield i, history._checkout_path(holder.get("repo")), credit, first, key, snapshot
+                    launches.append((i, history._checkout_path(holder.get("repo")), credit, first, key, snapshot))
+    return launches, pending
 
 
 def distinct_starters(starters):
@@ -77,11 +82,11 @@ def _incoming_checkout(state):
 
 
 def project(prices, state, peak, starters, *, at=None):
-    """Trial incoming peak and remaining reservations, with details for identified launches."""
+    """Trial incoming peak and remaining reservations, with details for identified launches and grants."""
     starters = distinct_starters(starters)
     incoming = _incoming_checkout(state)
     continuing = launch_memory.continuing(state)
-    launches = list(_launches(prices, starters, at))
+    launches, pending = _evidence(prices, starters, at)
     wanted = {repo for _, repo, *_ in launches if repo}
     if incoming:
         wanted.add(incoming)
@@ -91,6 +96,10 @@ def project(prices, state, peak, starters, *, at=None):
     price = predictions.get(incoming, (None, None))[1 if continuing else 0]
     remaining = [live for _, _, _, live, *_ in starters]
     details = [None] * len(starters)
+    for i, grant in pending.items():
+        # A run high before launch can belong to a previous process or slot.
+        remaining[i] = grant["estimate_mb"]
+        details[i] = grant
     for i, repo, credit, first, key, snapshot in launches:
         start, growth = predictions.get(repo, (None, None))
         poll_peak = credit if snapshot is not None else None
