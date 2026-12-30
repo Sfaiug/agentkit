@@ -184,6 +184,40 @@ class GcRepoTmp(Sandbox):
         self.assertTrue(saved.samefile(data))
         self.assertEqual(estimate, ((data.parent / "inner").stat().st_blocks * 512, True))
 
+    def test_preview_watches_direct_files_through_shared_name_checks(self):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        log = base / "log"
+        log.write_bytes(b"x" * 16384)
+        self.touch(log)
+        tree = base / "tree"
+        tree.mkdir()
+        good = tree / "good"
+        good.write_bytes(b"g" * 4096)
+        self.touch(good)
+        self.touch(tree)
+        self.now += 3 * DAY
+        plan = self.planned()
+        self.assertEqual(set(plan), {str(log), str(tree)})
+        os.link(good, tree / "second")
+        saved = self.root / "saved"
+        lookup = os.lstat
+        calls = 0
+
+        def save(name, **kwargs):
+            nonlocal calls
+            if name == "second":
+                calls += 1
+                if calls == 3:
+                    os.link(log, saved)
+            return lookup(name, **kwargs)
+
+        with patch.object(os, "lstat", save):
+            estimate = file_blocks.estimate([plan[str(log)], plan[str(tree)]])
+        self.assertTrue(saved.samefile(log))
+        self.assertEqual(estimate, (good.stat().st_blocks * 512, True))
+
     def test_preview_rejects_a_file_moved_to_a_direct_input_after_a_marker(self):
         base = self.var_tmp / "ak-acme"
         base.mkdir()
