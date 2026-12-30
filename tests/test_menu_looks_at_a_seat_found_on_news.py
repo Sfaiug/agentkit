@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, notify, orch, record, warm, watch
+from agentkit import config, look, menu, notify, orch, record, warm, watch
 
 SEAT = "fix-api"
 
@@ -186,7 +186,13 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         live = menu.Live(self.cfg)
         self.addCleanup(live.close)
         live.last = [[], None]
+
+        def exact(name):
+            return next((seat for seat in found if seat["name"] == name
+                         and (seat.get("exited") or not any(seat.get(k) for k in orch.CLOSED))), None)
+
         for patched in (patch.object(orch, "listing", side_effect=lambda **_kw: list(found)),
+                        patch.object(orch, "own_seat", side_effect=exact),
                         patch.object(orch, "tmux_out", return_value=(0, "")),
                         *(patch.object(menu, name, side_effect=fake)
                           for name, fake in patches.items())):
@@ -549,6 +555,57 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         state = dict(run_id=directory.name, title="Fix the API", launched_session=SEAT,
                      state="running", started_at=9900, **record.process_owner())
         record.save_state(directory, {**state, **changes})
+
+    def test_an_exited_pane_announces_work_before_an_older_pass_finishes(self):
+        found = [self.seat(SEAT, exited=True, restart="starts fresh")]
+        live = self.menu(found)
+        waiting, release = threading.Event(), threading.Event()
+        announcing = watch.announcing
+
+        def delayed(name):
+            if threading.current_thread() is live.looker:
+                look.keep("watch state", {"gh_out": {"at": 9900}})
+                waiting.set()
+                release.wait(30)
+            return announcing(name)
+
+        with patch.object(watch, "announcing", delayed), \
+                patch.object(watch.statusbar, "redress", wraps=watch.statusbar.redress) as bar:
+            live.read(look=True)
+            try:
+                self.assertTrue(waiting.wait(30))
+                found[0] = self.seat(SEAT)
+                self.save_run()
+                menu.seat_row_state(self.cfg, found[0])
+                working = ("working", "1 running · Fix the API")
+                self.assertEqual(self.said(SEAT), working)
+            finally:
+                release.set()
+                live.looker.join(30)
+        self.assertFalse(live.looker.is_alive())
+        self.assertEqual(self.said(SEAT), working)
+        self.assertEqual(bar.call_count, 2)
+        self.assertFalse(bar.call_args.args[0]["exited"])
+
+    def test_an_uncertain_pane_keeps_its_question_and_an_owner_stop_drops_old_work(self):
+        old = self.seat(SEAT, exited=True)
+        self.menu([])
+        question = "session closed: try again?"
+        notify.record(SEAT, "needs", question)
+        menu.seat_row_state(self.cfg, self.seat(SEAT))
+        with patch.object(watch.statusbar, "redress") as bar:
+            menu.v5o_groups(self.cfg, [old], [], looked={})
+            bar.assert_not_called()
+        self.assertEqual(self.said(SEAT), ("needs you", question))
+
+        self.save_run()
+        stale = menu.run_records()
+        self.save_run(state="pass", merged=True, finished_at=9990)
+        orch.mark_owner_closed(SEAT)
+        with patch.object(orch, "own_seat", side_effect=AssertionError("owner stop probed")):
+            menu.v5o_groups(self.cfg, [old], stale, looked={})
+        self.assertEqual(self.said(SEAT)[0], "idle")
+        self.assertIn(watch.OWNER_CLOSED_REASON, self.said(SEAT)[1])
 
     def test_warm_subscription_leaves_the_first_pass_to_the_watcher(self):
         seats = [self.seat(SEAT)]

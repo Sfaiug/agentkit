@@ -2432,9 +2432,12 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
                 next_looked[name] = prev
                 continue
             try:
-                seat_row_state(cfg, session, look=True, records=records,
-                               mine=mine.get(name, []), now=at, number=number,
-                               index=index, silent=silent_map)
+                if session.get("exited") and orch.on_own_server(session):
+                    # The pane can restart while this pass waits. Only its number still belongs to it.
+                    seat_row_state(cfg, session, number=number, recheck=True)
+                else:
+                    seat_row_state(cfg, session, records=records, mine=mine.get(name, []),
+                                   now=at, number=number, index=index, silent=silent_map)
             except (config.Error, OSError, ValueError, TypeError, KeyError):
                 if only is None:
                     raise

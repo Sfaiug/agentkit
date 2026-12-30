@@ -530,6 +530,34 @@ class Phone(Sandbox):
     def has_seat(self, name):
         return run_tmux(self.env, "has-session", "-t", f"={name}").returncode == 0
 
+    def retain(self, name):
+        # The pane must stay dead. Its reopen job can outlive the server and write during cleanup.
+        with patch.object(orch, "hook_options", return_value={**orch.hook_options(), "pane-died": ""}):
+            orch.start(name, self.home, ["sh", "-c", "exit 0"])
+        deadline = time.monotonic() + HANG
+        while run_tmux(self.env, "display-message", "-p", "-t", f"={name}:",
+                       "#{pane_dead}").stdout.strip() != "1":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+
+    def exited(self, *names):
+        for name in names:
+            config.save_session(self.cfg, name, "astra", ["opus"],
+                                {"cwd": str(self.home), "created": time.time()})
+            self.retain(name)
+        rows = {s["name"]: s for s in orch.listing(reconcile=False)}
+        self.assertTrue(all(rows[name]["exited"] for name in names))
+        return [rows[name] for name in names]
+
+    def option(self, name, option):
+        result = run_tmux(self.env, "show-options", "-v", "-t", f"={name}:", option)
+        result.check_returncode()
+        return result.stdout.strip()
+
+    def published(self, name, word):
+        self.assertEqual(watch.seat_read(name)["word"], word)
+        self.assertEqual(self.option(name, "set-titles-string"), f"{name} · {word}")
+
     def fits(self, screen, width, height):
         self.assertLessEqual(len(screen), height)
         for line in screen:
@@ -871,6 +899,77 @@ class Phone(Sandbox):
     def test_a_hundred_and_twenty_columns_by_thirty_rows(self):
         self.walk(120, 30)
 
+    def test_a_delayed_look_shares_the_listing_after_respawn_and_replacement(self):
+        names = ["acme", "acme-api", "acme-docs", "acme-site"]
+        old = self.exited(*names)
+        run_tmux(self.env, "new-session", "-d", "-s", "shell", "sleep 600").check_returncode()
+        with look.one_look():
+            look.once("listed, for the bars", statusbar.sessions)
+            with look.aside():
+                for name in names:
+                    if name == "acme":
+                        run_tmux(self.env, "respawn-pane", "-t", "=acme:", "sleep 600").check_returncode()
+                        notify.record(name, "needs", ASKED)
+                    else:
+                        run_tmux(self.env, "kill-session", "-t", f"={name}").check_returncode()
+                        self.seat(name)
+                    menu.seat_row_state(self.cfg, orch.own_seat(name))
+                    self.published(name, "needs you")
+            with patch.object(statusbar, "sessions", wraps=statusbar.sessions) as listing, \
+                    patch.object(orch, "live_panes", wraps=orch.live_panes) as panes:
+                menu.v5o_groups(self.cfg, old, [], looked={})
+            for name in names:
+                self.published(name, "needs you")
+                self.assertEqual(watch.seat_read(name)["reason"], ASKED)
+            listing.assert_called_once()
+            panes.assert_called_once()
+
+    def test_a_task_write_during_the_look_expires_the_shared_bar_listing(self):
+        idle, working = "acme-idle", "acme-work"
+        old = self.exited(idle, working)
+        now = time.time()
+
+        def job(run_id, **changes):
+            directory = config.RUNS / run_id
+            directory.mkdir(exist_ok=True)
+            state = dict(run_id=run_id, title=run_id, launched_session=working,
+                         state="running", started_at=now, **run_record.process_owner())
+            run_record.save_state(directory, {**state, **changes})
+
+        def check_tasks():
+            tasks = menu.seat_tasks(working)
+            counts.append(len(tasks))
+            self.assertTrue(statusbar.told_tasks(self.option(working, statusbar.TOLD), tasks))
+            self.assertEqual(self.option(working, statusbar.WHY), menu.squares(tasks, tmux=True))
+
+        def during_look(session, **kw):
+            if session["name"] == working:
+                job("second")
+                statusbar.reconcile_tasks({working: menu.seat_tasks(working)}, menu.seat_tasks)
+                check_tasks()
+                job("second", state="pass", merged=True, finished_at=now)
+            return capture(session, **kw)
+
+        capture, looked, counts = watch.look_at, {}, []
+        job("first")
+        with patch.object(time, "time", return_value=now):
+            menu.v5o_groups(self.cfg, old, [], looked=looked)
+            self.published(idle, "idle")
+            self.published(working, "working")
+            with patch.object(statusbar, "sessions", wraps=statusbar.sessions) as listing:
+                menu.v5o_groups(self.cfg, old, [], looked=looked)
+            listing.assert_called_once()
+            check_tasks()
+
+            run_tmux(self.env, "respawn-pane", "-t", f"={working}:", "sleep 600").check_returncode()
+            menu.seat_row_state(self.cfg, orch.own_seat(working))
+            with patch.object(watch, "look_at", during_look):
+                menu.v5o_groups(self.cfg, old, [], looked=looked)
+            self.published(working, "working")
+            self.assertEqual(watch.seat_read(working)["reason"], "1 running · first")
+            check_tasks()
+            self.assertEqual(counts, [1, 2, 1])
+
     def test_stale_record_only_row_cannot_close_an_open_seat(self):
         config.save_session(self.cfg, LONG_NAME, "astra", ["opus"],
                             {"cwd": str(self.home), "created": time.time()})
@@ -947,14 +1046,7 @@ class Phone(Sandbox):
         config.save_session(self.cfg, "dead-seat", "astra", ["opus"],
                             {"cwd": str(self.home), "created": time.time()})
         dead_old = next(s for s in orch.listing(reconcile=False) if s["name"] == "dead-seat")
-        # This pane must stay dead. Its reopen job can outlive the server and write during cleanup.
-        with patch.object(orch, "hook_options", return_value={**orch.hook_options(), "pane-died": ""}):
-            orch.start("dead-seat", self.home, ["sh", "-c", "exit 0"])
-        deadline = time.monotonic() + HANG
-        while run_tmux(self.env, "display-message", "-p", "-t", "=dead-seat:",
-                       "#{pane_dead}").stdout.strip() != "1":
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(0.05)
+        self.retain("dead-seat")
         dead_row = orch.own_seat("dead-seat")
         self.assertIsNotNone(dead_row)
         self.assertTrue(dead_row["exited"])
@@ -1156,10 +1248,7 @@ class Phone(Sandbox):
             # and not live by open_seat.
             config.save_session(self.cfg, "retained-dead", "astra", ["opus"],
                                 {"cwd": str(self.home), "created": time.time()})
-            with patch.object(orch, "hook_options", return_value={**orch.hook_options(), "pane-died": ""}):
-                orch.start("retained-dead", self.home, ["sh", "-c", "exit 0"])
-            wait_for(lambda: run_tmux(self.env, "display-message", "-p", "-t", "=retained-dead:",
-                                      "#{pane_dead}").stdout.strip() == "1")
+            self.retain("retained-dead")
             calls.clear()
             dead = orch.own_seat("retained-dead")
             self.assertTrue(dead and dead["name"] == "retained-dead" and dead["exited"])

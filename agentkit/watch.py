@@ -3970,8 +3970,7 @@ def _open_record_seat(session):
 
 
 def _outside_stale_look():
-    # A record-only row that turned out to be live can arrive inside a look whose cached
-    # session file, harness or statusbar listing predates the reopened seat.
+    # The pass's session file, harness and watch state may predate the reopened seat.
     return look.aside()
 
 
@@ -4000,9 +3999,17 @@ def announce_state(session, cfg=None, look=False, **facts):
     looked = facts.pop("looked", False)
     dismissed = facts.pop("dismissed", None)
     held = facts.pop("held", False)
-    with ExitStack() as stack:
-        stack.enter_context(announcing(name))
-        if (live_row := _open_record_seat(session)) is not None:
+    recheck = facts.pop("recheck", False)
+    with announcing(name), ExitStack() as stack:
+        if recheck:
+            stack.enter_context(_outside_stale_look())
+            if not seat_closed_by_owner(name):
+                current = orch.own_seat(name)
+                if current is None:
+                    return    # no evidence to replace a published word or bar
+                if not current["exited"]:
+                    session = current
+        elif (live_row := _open_record_seat(session)) is not None:
             session = live_row
             stack.enter_context(_outside_stale_look())
         if read:
@@ -4033,6 +4040,9 @@ def announce_state(session, cfg=None, look=False, **facts):
                 and not session.get("legacy") and not any(session.get(key) for key in orch.CLOSED)
                 and (ids := _lone_queue(facts["live"]))):
             notify.observe_displayed(name, ids)
+        if recheck:
+            stack.close()    # share the bars in the outer pass, still under announcing
+            statusbar.refresh_listing()
         statusbar.redress(session, answer, records=facts.get("records"), mine=facts.get("mine"))
         if previous.get("word") != answer["word"]:
             statusbar.retell(session, news=answer["word"] == "needs you")
