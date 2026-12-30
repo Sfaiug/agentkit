@@ -1673,6 +1673,49 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
                 self.assertEqual(part.read_bytes(), chunk)
                 self.assertEqual(log.read_bytes(), b"original")
 
+    def test_named_archive_refuses_without_leases(self):
+        data, real_fcntl = os.urandom(65536), fcntl.fcntl
+        for scope in ("all", "write"):
+            def no_lease(fd, op, *args, _scope=scope):
+                if op == fcntl.F_SETLEASE and (_scope == "all" or args == (fcntl.F_WRLCK,)):
+                    raise OSError(errno.EOPNOTSUPP, "no leases")
+                return real_fcntl(fd, op, *args)
+
+            for chunk in (b"other writer", b""):
+                with self.subTest(scope=scope, size=len(chunk)):
+                    work = self.root / f"nolease-{scope}-{len(chunk)}"
+                    work.mkdir()
+                    log, part, dest = (work / ("log" + s) for s in ("", ".gz.part", ".gz"))
+                    log.write_bytes(data)
+                    with (part.open("w+b", buffering=0) as writer,
+                          patch.object(retention, "_supports_anonymous", return_value=False),
+                          patch.object(fcntl, "fcntl", no_lease),
+                          patch.object(os, "fsync", side_effect=OSError(errno.ENOSPC, "full"))):
+                        writer.write(chunk)
+                        with self.assertRaises(OSError) as caught:
+                            retention.compress(log, retention.fingerprint(log))
+                        self.assertEqual(caught.exception.errno, errno.EOPNOTSUPP)
+                        writer.seek(0)
+                        self.assertEqual(writer.read(), chunk)
+                    self.assertFalse(dest.exists())
+                    self.assertEqual(log.read_bytes(), data)
+
+        # Without leases, the fresh named fallback declines before creating .gz.part.
+        work = self.root / "nolease-fresh"
+        work.mkdir()
+        log, part, dest = (work / ("log" + s) for s in ("", ".gz.part", ".gz"))
+        log.write_bytes(data)
+        def no_any_lease(fd, op, *args):
+            if op == fcntl.F_SETLEASE:
+                raise OSError(errno.EOPNOTSUPP, "no leases")
+            return real_fcntl(fd, op, *args)
+        with (patch.object(retention, "_supports_anonymous", return_value=False),
+              patch.object(fcntl, "fcntl", no_any_lease),
+              self.assertRaises(OSError) as caught):
+            retention.compress(log, retention.fingerprint(log))
+        self.assertEqual(caught.exception.errno, errno.EOPNOTSUPP)
+        self.assertEqual((list(work.iterdir()), log.read_bytes()), ([log], data))
+
     def test_archive_fallback_when_anonymous_unsupported_and_for_legacy_part(self):
         work = self.root / "fallback-archive"
         work.mkdir()

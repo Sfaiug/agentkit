@@ -1174,7 +1174,7 @@ class _PartWriter(io.FileIO):
     def reclaim(self, part, writer, info):
         expected = _stat_fingerprint(info)
         fd = writer.fileno()
-        if info.st_size != self.size or not _checked_part(part, fd, expected, True):
+        if info.st_size != self.size or not _checked_part(part, fd, expected):
             return
         # A duplicate or mapping shares the original lease. Keep the inode pinned
         # across opens, then require a fresh lease that excludes both during readback.
@@ -1186,7 +1186,7 @@ class _PartWriter(io.FileIO):
                 return
             _lease(fd, fcntl.F_WRLCK)
             if (hashlib.file_digest(check, "sha256").digest() == self.digest.digest()
-                    and _checked_part(part, fd, expected, True)):
+                    and _checked_part(part, fd, expected)):
                 os.ftruncate(fd, 0)
 
 
@@ -1199,9 +1199,9 @@ def _open_part(part, mode):
     return io.FileIO(part, mode, opener=opener)
 
 
-def _checked_part(part, fd, expected, leased):
+def _checked_part(part, fd, expected):
     # Hard links do not break a lease. Check the name and link count last.
-    if leased and fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
+    if fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
         return None
     identity = fingerprint(part)
     info = os.fstat(fd)
@@ -1219,21 +1219,18 @@ def _write_named(source, name, part, previous):
         fd = writer.fileno()
         try:
             _lease(fd, fcntl.F_WRLCK)
-            leased = True
         except BlockingIOError:
             return False
-        except OSError:
-            leased = False             # compression can still succeed without reclamation
-        info = _checked_part(part, fd, previous, leased)
+        info = _checked_part(part, fd, previous)
         if info is None or (previous is None and info.st_size):
             return False
+        leased = True
         if info.st_size:
             # Legacy partials can be rewritten before publication. Leave them to
             # the existing archive validation, without claiming their bytes on failure.
             os.ftruncate(fd, 0)
-            if leased:
-                fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
-                leased = False
+            fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+            leased = False
 
         before_sync = None
         raw = _PartWriter(fd)
@@ -1274,14 +1271,22 @@ def compress(path, expected):
             return done
     elif not safe(part):
         return False
-    with reading(path) as fd, os.fdopen(os.dup(fd), "rb") as source:
-        if not _write_named(source, path.name, part, previous):
+    with reading(path) as fd:
+        # Named compression requires leases both to guard .part and to finish publication.
+        # Probe on the source before creating a fresh .part on a filesystem without them.
+        try:
+            _lease(fd, fcntl.F_RDLCK)
+        except BlockingIOError:
             return False
-        if fingerprint(path) != expected:
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+        with os.fdopen(os.dup(fd), "rb") as source:
+            if not _write_named(source, path.name, part, previous):
+                return False
+            if fingerprint(path) != expected:
+                part.unlink()
+                return False
+            os.link(part, dest)         # publish only if nobody created an archive meanwhile
             part.unlink()
-            return False
-        os.link(part, dest)             # publish only if nobody created an archive meanwhile
-        part.unlink()
     return _finish_named_archive(path, expected, dest)
 
 
