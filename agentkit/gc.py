@@ -1002,8 +1002,12 @@ def old_run_tree(state, left):
     return None
 
 
+def _checkout_idle(state, own_locks):
+    return not retention.busy(Path(state["worktree"]), retention.process_paths(own_locks=own_locks))
+
+
 def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=None):
-    """`drop_checkout` for gc: True when gone, None when cleanup may have replaced it.
+    """`drop_checkout` for gc: True when gone, None on refusal.
 
     What a removal it was allowed to make could not take is `left_behind`'s to judge, and
     an error it met stands unless the tree is now recorded there.  A refusal -- a loop still
@@ -1018,7 +1022,7 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=Non
                     else worktrees.checkout_removable(state)))
     try:
         if worktrees.drop_checkout(state, report, keep_branch=keep_branch, with_run=with_run,
-                                   run_dir=run_dir) is None:
+                                   run_dir=run_dir, only_if=_checkout_idle) is None:
             return None
     except OSError:
         if not allowed or (left_behind(tree, report) and str(tree) not in leftovers()):
