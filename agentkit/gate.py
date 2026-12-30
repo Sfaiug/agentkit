@@ -4067,7 +4067,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
-              clean_start=None, git_env=None, append_summary=True, retrying=False, **kwargs):
+              clean_start=None, git_env=None, append_summary=True, retrying=False,
+              split_attempts=None, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -4363,6 +4364,23 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 return run_record.stop_check(run_dir) or cancel.is_set() or (
                     time.monotonic() >= deadline)
 
+            def note_attempt(shard, only, tests, unclear):
+                with writing:
+                    split_attempts.append(None if unclear else (shard, bool(only), set(tests)))
+
+            def note_helper(there, shard, code, killed, tests):
+                if killed or code in helper.GONE or over():
+                    note_attempt(shard, None, tests, True)
+                    return
+                # The reports must agree with the failures used for retries, including
+                # a zero exit where the gate never asked for failures.
+                reports = helper.report_names(there, shard, ("ran", "failed", "flaky", "absent"))
+                if code != SUITE_BUSY or any(names != [] for names in reports.values()):
+                    unclear = (None in reports.values() or set(reports["failed"]) != set(tests)
+                               or _attempt_unclear(code, killed, tests)[1])
+                    note_attempt(shard, None, tests, unclear)
+                return reports
+
             def attempt(shard, only=None, first=False, there=None, turn=None, why=None,
                         speculative=False):
                 """The piece of `shard`, or with `only` just those of its tests, as one share,
@@ -4445,6 +4463,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     if cancel.is_set():
                         aborted.add(piece)
                     cancel.set()
+                    if split_attempts is not None and not there:
+                        note_attempt(shard, only, (), True)
                     return worker.TIMEOUT, piece, True, [], []
                 if log is not None:
                     reason = home_reasons.get(shard) or why or (home_reason if first else
@@ -4453,7 +4473,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         log(f"AK_SHARD={label} on {machines.label(there.alias)}" if there else
                             f"AK_SHARD={label} runs here: {reason}")
                 stream, tests, ran = Output(), [], []
-                reported = [] if only or flaky is not None else None
+                track_flakes = bool(only) or flaky is not None
+                reported = [] if track_flakes or split_attempts is not None else None
                 own = {**env, "AK_SHARD": shard if only is None else "1/1"}
                 if own.get(worker.RUN_MARKER):
                     # A stop ends this piece's own processes, never a sibling's that runs on.
@@ -4512,6 +4533,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     # check row but leave the ordinary replay due, without stopping them.
                     if speculative and only is None and (stops == ["silence"]
                             or not killed and measure.starved(code, kills)):
+                        if split_attempts is not None:
+                            note_attempt(shard, only, tests, True)
                         return None
                     if not speculative and stops == ["silence"]:
                         tests[:] = unfinished(only or ran, piece, tests)
@@ -4524,10 +4547,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     if there and code and ran_to_end(code) and not killed:
                         tests[:] = helper.failed(there, shard) or []
                     bad_failed, unclear = _attempt_unclear(code, killed, tests, only, ran)
+                    if split_attempts is not None and not there and (
+                            killed or code != SUITE_BUSY or ran or tests or reported):
+                        note_attempt(shard, only, tests, unclear)
                     if bad_failed:
                         doubtful = True
                     # A test its own runner saw fail, then pass, may be any piece's: no plain end.
-                    if reported:
+                    if track_flakes and reported:
                         doubtful = True
                     if unclear and (killed or not there or code not in (*helper.GONE, helper.FULL)):
                         doubtful = True
@@ -4748,8 +4774,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             with pieces_left.cond:
                                 if (stale := trees.get(there.alias)) and stale.key == there.key:
                                     retired.append(trees.pop(there.alias))
+                        reports = None
+                        if there and split_attempts is not None and back != helper.FULL:
+                            reports = note_helper(there, shard, code, killed, tests)
                         if there and not back and flaky is not None:
-                            reported = helper.failed(there, shard, "flaky")
+                            reported = reports["flaky"] if reports else helper.failed(there, shard, "flaky")
                             if reported != []:    # unread, it may have named some
                                 doubtful = True
                             flaky.extend(reported or [])
@@ -5447,7 +5476,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   took=None, absent=None, known=(), blamed=False, chosen=False,
                   clean_timings=None, excluded=None, fill=(), deciding=None,
                   before_replay=None, spare_replay=None, helper_free=None, night=False,
-                  stop_after=None, seen=None, missing=None, failed=None, git_env=None):
+                  stop_after=None, seen=None, missing=None, failed=None, git_env=None,
+                  split_attempts=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -5490,7 +5520,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     for each sharded command's pieces, by command then share (`run_suite`); `shard` runs
     every command as that one piece alone, a command like any other, its re-run included,
     and with `only` just those of its tests.  `confirmed`, a dict, gets by command what
-    `run_suite` confirms: the tests a red piece named that failed again alone, and `flaky`, a
+    `run_suite` confirms: the tests a red piece named that failed again alone. `split_attempts`
+    gets each split attempt's original share, whether it ran selected tests and its set of
+    failed names, or None for an unclear attempt. Empty refusals leave no entry. `flaky`, a
     list, the tests it found failing, then passing, those a command run whole named failed
     before its re-run passed among them.  `checked`, a check's `(run directory, round, kind,
     tree)`, has each run of a command, or of a piece of one, leave its row in history
@@ -5672,7 +5704,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         failures=failures, replayed=[] if night else replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
-                        helper_free=helper_free, clean_start=clean_start,
+                        helper_free=helper_free, clean_start=clean_start, split_attempts=split_attempts,
                         **({"git_env": git_env} if git_env is not None else {}))
                     helper_free = None
                     ended["exit"] = None if killed else code

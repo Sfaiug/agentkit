@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.clock import Clock
 from fixtures.sandbox import account_home
 from agentkit import config, gate, gitcall, helper, history, host, land, landing_history, orch, prompts, roundloop, worker
 from agentkit import record
@@ -293,7 +294,7 @@ class SuitePieces(unittest.TestCase):
                     self.assertEqual(text.count("--- AK_SHARD="), count * (2 - bool(turn)))
 
     def local_split(self, repeat=1, *, first=1, known=(), names=True, last=False, asks=None,
-                    blamed=False):
+                    blamed=False, split_attempts=None):
         # Two turns, no more available. The second stays occupied until we see what
         # took the first one's place, even on a gate that just starts piece three.
         sibling, release = threading.Event(), threading.Event()
@@ -349,7 +350,7 @@ class SuitePieces(unittest.TestCase):
             code, text, killed = gate.run_suite(
                 SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log",
                 output=BytesIO(), raw=self.raw, pieces=self.pieces, confirmed=self.confirmed,
-                flaky=self.flaky, known=known, blamed=blamed,
+                flaky=self.flaky, known=known, blamed=blamed, split_attempts=split_attempts,
                 on_timeout=lambda why, pid: self.fail(f"discarded stop reported: {why} {pid}"))
         self.assertFalse(killed, text)
         # Only the early repeat takes a turn among the named retries.
@@ -733,7 +734,9 @@ class SuitePieces(unittest.TestCase):
         for repeat, exits in ((-15, [-15]), (143, [143]), (126, [126]), ("wrong", [0]),
                               (launch, [None]), ("silence", [None]), (gate.SUITE_BUSY, [])):
             with self.subTest(repeat=repeat), patch.object(gate, "busy_turn", return_value=0) as busy:
-                code, text = self.local_split(repeat)
+                attempts = []
+                code, text = self.local_split(repeat, split_attempts=attempts)
+                self.assertEqual(attempts.count(None), 1, attempts)
                 self.assertEqual(busy.call_count, int(repeat == gate.SUITE_BUSY))
                 self.assertEqual(self.calls[2], "alone")
                 self.assertEqual(self.calls[-2:], ["alone", "1/4"])
@@ -945,6 +948,38 @@ class SuitePieces(unittest.TestCase):
         self.assertNotIn("FAIL: timing", prompts.first_failure(text))
         self.assertIn("flaky:", text)
 
+    def test_a_failed_retry_can_stop_at_its_first_failure_but_must_have_run_it(self):
+        for ran in ("first", "second"):
+            command = (
+                'if [ -n "$AK_ONLY" ]; then '
+                '  if [ ! -f waited ]; then touch waited; exit 75; fi; '
+                f'  echo {ran} > "$AK_RAN"; echo first > "$AK_FAILED"; exit 1; '
+                'elif [ "$AK_SHARD" = 2/2 ]; then '
+                '  printf "first\\nsecond\\n" > "$AK_RAN"; cp "$AK_RAN" "$AK_FAILED"; exit 1; fi')
+            attempts = []
+            (self.root / "waited").unlink(missing_ok=True)
+            with self.subTest(ran=ran), patch.object(gate, "busy_turn", return_value=0) as busy:
+                ok, text = self.check([command], split_attempts=attempts)
+                self.assertFalse(ok, text)
+                busy.assert_called_once()
+                retry = ("2/2", True, {"first"}) if ran == "first" else None
+                self.assertCountEqual(attempts, [("1/2", False, set()),
+                                                 ("2/2", False, {"first", "second"}), retry, retry])
+
+    def test_the_ceiling_between_narrow_retries_leaves_the_piece_unresolved(self):
+        command = ('[ "$AK_SHARD" = 2/2 ] && exit 0; '
+                   'echo a > "$AK_RAN"; echo a > "$AK_FAILED"; '
+                   '[ -n "$AK_ONLY" ] && touch retried; exit 1')
+        clock = Clock(time.sleep)
+        clock.monotonic = lambda: 61 if (self.root / "retried").exists() else 0
+        attempts, pieces = [], {}
+        with patch.object(gate, "time", clock):
+            ok, text = self.check([command], limit=60, pieces=pieces, split_attempts=attempts)
+        self.assertFalse(ok, text)
+        self.assertEqual(pieces[command], {"1/2": None, "2/2": 0})
+        self.assertCountEqual(attempts, [("1/2", False, {"a"}), ("2/2", False, set()),
+                                         ("1/2", True, {"a"}), None])
+
     def test_a_busy_retry_repeats_only_its_piece_without_spending_another_retry(self):
         calls = Counter()
         def limited(cmd, limit, env, output, **_kw):
@@ -964,8 +999,10 @@ class SuitePieces(unittest.TestCase):
     def test_a_silent_piece_cannot_borrow_its_siblings_output(self):
         command = ('if test "$AK_SHARD" = 1/2; then sleep 3; '
                    'else for i in $(seq 50); do echo active; sleep 0.02; done; fi')
-        ok, text = self.check([command, "echo after"], silence=0.15)
+        attempts = []
+        ok, text = self.check([command, "echo after"], silence=0.15, split_attempts=attempts)
         self.assertFalse(ok)
+        self.assertIn(None, attempts)
         self.assertIn("stopped after 0.0025 min of silence", text)
         self.assertIn("--- AK_SHARD=1/2 ---\n[killed at the limit]", text)
         self.assertNotIn("$ echo after", text)
