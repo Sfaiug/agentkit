@@ -893,10 +893,10 @@ def continue_line(state, run_dir=None):
     """The way on from a FAIL at its round budget, an integration FAIL below it,
     a judged FAIL after the rebase with rounds left, a recorded post-rebase rejection
     pending recovery, a reviewer that never answered, or a run parked `stalled`."""
-    if state.get("state") == "stalled" and state.get("run_id"):
-        return f"continue: ak run resume {state['run_id']}"
-    if not state.get("run_id"):
+    if not state.get("run_id") or recorded_rescope(state):
         return ""
+    if state.get("state") == "stalled":
+        return f"continue: ak run resume {state['run_id']}"
     # Only the no-verdict stop names its resume here: a quota-dry stop inside
     # review leaves the same `review_pending` behind, but its row already says which
     # window it waits for and the tick resumes it by itself.
@@ -904,16 +904,19 @@ def continue_line(state, run_dir=None):
             and "gave no verdict twice" in (state.get("error") or "")):
         return f"continue: ak run resume {state['run_id']}"
     if failed_at_budget(state):
-        # up to the change's budget across its runs and no further: past it, or with its last
-        # round at its `rescope_findings` (`rescoped`), the task is split or redesigned instead
+        # A run can have spent more than its allocation. Other runs can only reduce the limit.
+        spent = len(state["round_summaries"])
+        limit = run_record.kept_policy(state).get("review_rounds")
+        if limit is not None and spent >= limit:
+            return ""
         cap = lineage_cap(state, run_dir or config.RUNS / state["run_id"])
-        if state["rounds"] >= cap or rescoped(state):
+        if spent >= cap or rescoped(state):
             return ""
         try:
             rounds = str(cap)
         except ValueError:
             # --rounds takes only decimal digits. If the cap needs hex, offer one more round.
-            rounds = str(len(state["round_summaries"]) + 1)
+            rounds = str(spent + 1)
         return f"continue: ak run resume {state['run_id']} --rounds {rounds}"
     if failed_in_integration(state, run_dir):
         return f"continue: ak run resume {state['run_id']}"
@@ -2258,8 +2261,10 @@ def change_spent(state):
     if state.get("review_pr") and not state.get("own_pr"):
         return False
     try:
-        return change_budget(state, config.RUNS / (state.get("run_id") or "-"), 1,
-                             rounds_spent(state, reserved=False))[1] is not None
+        own = rounds_spent(state, reserved=False)
+        if 0 < run_record.kept_policy(state).get("review_rounds", 0) <= own:
+            return True
+        return change_budget(state, config.RUNS / (state.get("run_id") or "-"), 1, own)[1] is not None
     except config.Error:
         return False
 
@@ -2324,6 +2329,15 @@ def _rescope(state, count):
         return None
     return (f"The review left {count} blocking finding{'s' * (count != 1)}, at or past "
             f"rescope_findings = {number}: rescope the task.")
+
+
+def recorded_rescope(state):
+    """A failed run's saved stop settles the next step even on a partial receipt."""
+    if state.get("state") != "fail":
+        return None
+    rows = state.get("round_summaries")
+    last = rows[-1] if isinstance(rows, list) and rows else None
+    return last.get("rescope") if isinstance(last, dict) else None
 
 
 def rescoped(state):
