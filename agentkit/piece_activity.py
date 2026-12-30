@@ -20,6 +20,7 @@ Wire contract on the dedicated opt-in stdout channel:
 """
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 import errno
 import io
 import os
@@ -27,6 +28,7 @@ import secrets
 import select
 import shlex
 import subprocess
+import sys
 import threading
 
 from . import gitcall, record
@@ -154,7 +156,11 @@ class Command(list):
                         yield before
                     if on_child is not None:
                         with _optional():
-                            on_child(proc.pid)
+                            token = _admitting.set(proc)
+                            try:
+                                on_child(proc.pid)
+                            finally:
+                                _admitting.reset(token)
                     chunk = after
                 elif chunk:
                     # Forward banner text immediately; only withhold an outstanding frame.
@@ -177,6 +183,47 @@ def piece(remote, image, tail):
 
 _POPEN = subprocess.Popen
 _FORKED = threading.local()
+_admitting = ContextVar("piece_activity_admitting", default=None)
+_WAIT_CODES = (
+    _POPEN._wait.__code__,
+    _POPEN._internal_poll.__code__,
+    _POPEN._try_wait.__code__,
+)
+_HANDLE_CODE = _POPEN._handle_exitstatus.__code__
+
+
+def _finishing(proc):
+    """True when another thread already reaped `proc` and has not yet set `returncode`."""
+    lock = getattr(proc, "_waitpid_lock", None)
+    if lock is None or not lock.locked():
+        return False
+    for frame in sys._current_frames().values():
+        while frame is not None:
+            code = frame.f_code
+            if code is _HANDLE_CODE or code in _WAIT_CODES:
+                loc = frame.f_locals
+                if loc.get("self") is proc and (
+                        code is _HANDLE_CODE or loc.get("pid") == proc.pid
+                        or getattr(loc.get("e"), "errno", None) == errno.ECHILD):
+                    return True
+            frame = frame.f_back
+    return False
+
+
+def client_exited(pid):
+    """Whether the client announcing admission for `pid` has already been reaped.
+
+    Returns None outside an admission callback for `pid`, True once `Popen` has reaped
+    (or is finishing reaping) that exact client, and False while it still owns `pid`.
+    """
+    proc = _admitting.get()
+    if proc is None or getattr(proc, "pid", None) != pid:
+        return None
+    # Re-check returncode after inspecting frames so a reap finishing concurrently
+    # cannot release _waitpid_lock between the two checks.
+    return (getattr(proc, "returncode", None) is not None
+            or _finishing(proc)
+            or getattr(proc, "returncode", None) is not None)
 
 
 class _TrackFork:

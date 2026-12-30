@@ -15,7 +15,7 @@ import re
 import stat
 import time
 
-from . import activity, behind, box, config, gitcall, handback, history, host, look, record
+from . import activity, behind, box, config, gitcall, handback, history, host, look, piece_activity, record
 
 on_child = ContextVar("on_child", default=None)
 SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
@@ -105,15 +105,20 @@ class _Children:
     @_optional()
     def __call__(self, pid, piece=None, place=None, retry=False):
         # Leave /proc to the reader so the writer takes no launch descriptors.
-        tick = self.spawned.pop(piece, None)
-        if tick is None:
-            tick = _tick()
-        try:
-            exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-        except ChildProcessError:
-            exited = self.admission
+        waited = self.spawned.pop(piece, None)
+        tick = _tick() if waited is None else waited
+        admitted = piece_activity.client_exited(pid)
+        if admitted:
+            exited = True
+        else:
+            try:
+                exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            except ChildProcessError:
+                exited = self.admission or admitted is False
+            if not exited and admitted is False:
+                exited = piece_activity.client_exited(pid)
         if exited:
-            if self.admission:
+            if self.admission or waited is not None:
                 self.finished(piece)
             return
         child = pid, tick, place, activity.time.time()

@@ -5,6 +5,7 @@ faked, in a temporary directory."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import activity, check_activity, gate, helper, host, menu, piece_activity
+from agentkit import activity, check_activity, gate, helper, host, menu, piece_activity, worker
 from agentkit import record as run_record
 
 AWAY = helper.Away("acme-mac", "key", "repo", "image", 1, 2, 1024, 1, "main", "", "")
@@ -279,6 +280,161 @@ class RoundOnHelper(unittest.TestCase):
         launch.assert_not_called()
         self.finish.assert_called_once_with(AWAY)
         self.assertEqual(self.here, [])
+
+    def test_reaped_helper_admission_never_lights_a_parked_task_or_keeps_a_wait(self):
+        parked = dict(run_id="acme", state="waiting", review=dict(verdict="PASS"),
+                      waiting_on=dict(line="main", joined=1))
+        tail = r'; printf "\0%s\n" "${slot#admit=}"; echo result >&2; exec sleep 15'
+        for chosen in (False, True):
+            with self.subTest(chosen=chosen):
+                cmd = piece_activity.Command(["bash", "-c", "slot=image" + tail], "slot=", tail)
+                seen, raw_pids = [], []
+
+                def delayed(proc, notice, on_child):
+                    deadline = time.monotonic() + 10
+                    while proc.returncode is None and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertIsNotNone(proc.returncode)
+                    with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as sibling:
+                        stat, wait = host.proc_stat, os.waitid
+                        remap = lambda pid: sibling.pid if pid == proc.pid else pid
+                        with (patch.object(host, "proc_stat", lambda pid, *a, **kw: stat(remap(pid), *a, **kw)),
+                              patch.object(os, "waitid", lambda kind, pid, flags: wait(kind, remap(pid), flags))):
+                            yield from piece_activity.Command.log(cmd, proc, notice, on_child)
+                            self.assertIsNone(piece_activity.client_exited(proc.pid))
+                            for _ in range(30):
+                                if ev := check_activity.running(self.run_dir, parked):
+                                    seen.append(ev)
+                                    break
+                                time.sleep(.005)
+
+                cmd.log = delayed
+                log_path = self.root / f"chosen-{chosen}.log"
+                with check_activity.prepare([(self.run_dir, parked)]) as report:
+                    def wrapped(pid):
+                        raw_pids.append(pid)
+                        report.bind("1/1", "acme-mac")(pid)
+
+                    if chosen:
+                        with log_path.open("ab", buffering=0) as fh:
+                            out = piece_activity.chosen_output(fh)
+                            result = worker.limited(cmd, 0.2, output=out, stderr=subprocess.STDOUT,
+                                                    on_child=wrapped)
+                        logged = log_path.read_bytes()
+                    else:
+                        out = io.BytesIO()
+                        result = worker.limited(cmd, 0.2, output=out, stderr=subprocess.STDOUT,
+                                                on_child=wrapped)
+                        logged = out.getvalue()
+                    self.assertEqual((result, logged, seen, len(raw_pids)),
+                                     ((worker.TIMEOUT, "", True), b"result\n", [], 1))
+                    # No leftover context: a real live launch right after is shown.
+                    with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as live:
+                        report.bind("1/1", "acme-mac")(live.pid)
+                        deadline = time.monotonic() + 5
+                        while not (shown := check_activity.running(self.run_dir, parked)):
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(.01)
+                        self.assertEqual(shown[0], "running tests on acme-mac")
+
+    def test_mid_reap_admission_rejects_reused_pid_while_blocked_live_wait_stays_visible(self):
+        parked = dict(run_id="acme", state="waiting", review=dict(verdict="PASS"),
+                      waiting_on=dict(line="main", joined=1))
+        state = self.worker()
+        notice = b"\0abcdef0123456789\n"
+        # Mid-reap with PID remapped to a live sibling, including a worker queue wait and a live
+        # descendant still holding stdout open (so pipe hangup alone cannot decide).
+        for mode in ("landing-wait", "landing-poll", "worker-wait"):
+            with self.subTest(mode=mode):
+                cmd = piece_activity.Command(
+                    ["bash", "-c", r"printf '\0abcdef0123456789\nresult\n'; sleep 15 2>&- &"], None, "")
+                ctx = (check_activity.prepare_worker(self.run_dir, state) if mode == "worker-wait"
+                       else check_activity.prepare([(self.run_dir, parked)]))
+                with (ctx as report, ThreadPoolExecutor(1) as pool,
+                      subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       start_new_session=True) as client):
+                    if mode == "worker-wait":
+                        report.wait("1/1")()
+                        self.evidence(state, lambda seen: isinstance(seen, check_activity.Waiting))
+                    reaped, resume = threading.Event(), threading.Event()
+                    handle = client._handle_exitstatus
+
+                    def pause(status):
+                        reaped.set()
+                        resume.wait(5)
+                        handle(status)
+
+                    client._handle_exitstatus = pause
+                    waiter = pool.submit(client.poll if mode == "landing-poll" else client.wait,
+                                         *(() if mode == "landing-poll" else (5,)))
+                    try:
+                        deadline = time.monotonic() + 5
+                        while not reaped.is_set() and mode == "landing-poll":
+                            if waiter.done():
+                                waiter = pool.submit(client.poll)
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(.005)
+                        self.assertTrue(reaped.wait(5))
+                        self.assertIsNone(client.returncode)
+                        with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as sibling:
+                            stat, wait = host.proc_stat, os.waitid
+                            remap = lambda pid: sibling.pid if pid == client.pid else pid
+                            with (patch.object(host, "proc_stat", lambda pid, *a, **kw: stat(remap(pid), *a, **kw)),
+                                  patch.object(os, "waitid", lambda kind, pid, flags: wait(kind, remap(pid), flags))):
+                                log = cmd.log(client, notice, report.bind("1/1", "acme-mac"))
+                                self.assertEqual(next(log), b"result\n")
+                                resume.set()
+                                self.assertEqual(waiter.result(timeout=5), 0)
+                                if mode == "worker-wait":
+                                    self.evidence(state, lambda seen: seen is None)
+                                else:
+                                    for _ in range(30):
+                                        self.assertIsNone(check_activity.running(self.run_dir, parked))
+                                        time.sleep(.005)
+                                self.assertEqual(activity.current(self.run_dir), [])
+                    finally:
+                        resume.set()
+                        worker.kill_group(client)
+
+        # Genuinely live helper with another thread blocked in wait() stays visible even with
+        # one captured stream that the helper already closed after emitting admission.
+        cmd = piece_activity.Command(
+            ["bash", "-c", r"printf '\0abcdef0123456789\n'; exec >&-; read -r line"], None, "")
+        with (check_activity.prepare([(self.run_dir, parked)]) as report, ThreadPoolExecutor(1) as pool,
+              subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL) as client):
+            log = cmd.log(client, notice, report.bind("1/1", "acme-mac"))
+            waiter = pool.submit(client.wait)
+            try:
+                deadline = time.monotonic() + 5
+                while not client._waitpid_lock.locked():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.002)
+                self.assertEqual(b"".join(log), b"")
+                deadline = time.monotonic() + 5
+                while not (shown := check_activity.running(self.run_dir, parked)):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.005)
+                self.assertEqual(shown[0], "running tests on acme-mac")
+                self.assertFalse(waiter.done())
+            finally:
+                client.stdin.write(b"done\n")
+                client.stdin.close()
+                self.assertEqual(waiter.result(timeout=5), 0)
+        self.assertIsNone(piece_activity.client_exited(client.pid))
+        self.assertFalse(client._waitpid_lock.locked())
+        # An interrupted callback never leaks admission context or locks the client.
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as interrupted:
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    list(cmd.log(interrupted, notice, lambda _pid: (_ for _ in ()).throw(KeyboardInterrupt)))
+                self.assertIsNone(piece_activity.client_exited(interrupted.pid))
+                self.assertFalse(interrupted._waitpid_lock.locked())
+            finally:
+                interrupted.stdin.write(b"done\n")
+                interrupted.stdin.close()
+                interrupted.wait(timeout=5)
 
     def test_a_piece_that_cannot_start_there_runs_its_commands_here(self):
         too_long = OSError(errno.E2BIG, "Argument list too long")
