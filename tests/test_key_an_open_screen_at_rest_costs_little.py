@@ -36,7 +36,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 from fixtures.openscreen import (
     BOUND, GONE, IN_CLOSE_NOWRITE, IN_OPEN, MINUTE, PLAN, REST_RUNS, RUNS, SEATS, WEEK,
-    OpenScreen, ended, read_events, row)
+    OpenScreen, ScreenClock, ended, read_events, row)
 
 IN_CLOSE_WRITE = 0x08
 EVERY = 3         # seconds between touches of one live seat's file, each triggering a screen read
@@ -64,7 +64,8 @@ class AnOpenScreenAtRestCostsLittle(OpenScreen):
                 home.write(f".agentkit/state/plan-{name}.md", PLAN)
         for n in range(RUNS):
             cls._write_rest_run(n, SEATS[n % len(SEATS)])
-        cls.menu = Terminal(home, "--client", size=(100, 24))
+        cls.clock = ScreenClock(home)
+        cls.menu = Terminal(home, "--client", size=(100, 24), env=cls.clock.env)
         cls.menu.wait(row(SEATS[0]), bound=BOUND)
         cls.pid = cls.screen_pid()
         cls.steady()
@@ -86,9 +87,10 @@ class AnOpenScreenAtRestCostsLittle(OpenScreen):
         seats = SEATS + [name for name in GONE if (state / f"session-{name}.json").exists()]
         deadline = time.monotonic() + BOUND
         # A file changed in the last second is too young for parsed to keep.
-        while any(not (state / f"seat-{name}.json").exists() for name in seats) or any(
-                time.time_ns() - path.stat().st_ctime_ns <= 10**9
-                for path in state.glob("notify-*.json")):
+        mark = state / "runs-moved"
+        changed = mark if mark.exists() else cls.home.path / ".agentkit/runs"
+        while time.time_ns() - changed.stat().st_ctime_ns <= 10**9 or any(
+                not (state / f"seat-{name}.json").exists() for name in seats):
             assert time.monotonic() < deadline, "the seats never settled"
             time.sleep(0.05)
         libc = ctypes.CDLL(None, use_errno=True)
@@ -98,6 +100,9 @@ class AnOpenScreenAtRestCostsLittle(OpenScreen):
             pending = {libc.inotify_add_watch(queue, bytes(state / f"seat-{name}.announce"),
                                               IN_CLOSE_WRITE) for name in seats}
             assert -1 not in pending
+            # Only a full read moves newly cached runs into the resting set. Make it due
+            # before measuring. Both measured minutes run entirely at real speed.
+            cls.clock.advance(MINUTE)
             cls.menu.keys("q")     # an unassigned key asks for a fresh look
             while pending:
                 left = deadline - time.monotonic()

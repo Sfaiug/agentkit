@@ -59,6 +59,22 @@ def row(name, word=""):
     return lambda screen: re.search(rf"^[› ] +\d+ +{re.escape(name)} .*{word}", screen, re.M)
 
 
+class ScreenClock:
+    """Jump ahead between reads. Real elapsed time still counts for slow ps and timeouts."""
+    CLOCK = """import os, time
+real = time.monotonic
+time.monotonic = lambda: real() + os.stat({clock!r}).st_size
+"""
+
+    def __init__(self, home):
+        self.path = home.write("clock", "")
+        hook = home.write("hook/sitecustomize.py", self.CLOCK.format(clock=str(self.path)))
+        self.env = {"PYTHONPATH": str(hook.parent)}
+
+    def advance(self, seconds):
+        os.truncate(self.path, self.path.stat().st_size + seconds)
+
+
 def read_events(queue):
     """Watch, mask and name length for each pending inotify event."""
     try:

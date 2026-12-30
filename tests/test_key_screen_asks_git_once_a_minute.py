@@ -21,7 +21,7 @@ from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, SYSTEM, Home, owner
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
-from fixtures.openscreen import BOUND, IN_CLOSE_NOWRITE, IN_OPEN, MINUTE, read_events, row
+from fixtures.openscreen import BOUND, IN_CLOSE_NOWRITE, IN_OPEN, MINUTE, ScreenClock, read_events, row
 
 GIT = shutil.which("git", path=os.pathsep.join(SYSTEM))
 PS = shutil.which("ps", path=os.pathsep.join(SYSTEM))
@@ -29,12 +29,6 @@ TABLE = "-A -ww -o pid= -o ppid= -o args="
 QUIET = 2 * 3600
 STEP = 5
 WATCHED = 150
-
-# Add the jumps to elapsed time so a costly ps still takes its real 0.3 s, and timeouts work.
-CLOCK = """import os, time
-real = time.monotonic
-time.monotonic = lambda: real() + os.stat({clock!r}).st_size
-"""
 
 
 def under(screen, heading, name):
@@ -70,10 +64,9 @@ class ScreenReads(unittest.TestCase):
             "state": "running", "verdict": None, "merged": False, "step": "executor",
             "repo": str(cls.acme), "started_at": time.time() - QUIET, "finished_at": None,
             **owner(os.getpid())}, ago=QUIET)
-        clock = home.write("clock", "")
-        hook = home.write("hook/sitecustomize.py", CLOCK.format(clock=str(clock)))
+        clock = ScreenClock(home)
         start = time.monotonic()
-        cls.menu = Terminal(home, "--client", env={"PYTHONPATH": str(hook.parent)})
+        cls.menu = Terminal(home, "--client", env=clock.env)
         cls.menu.wait(lambda s: row("acme", "● working")(s) and row("fix-api")(s), bound=BOUND)
 
         libc = ctypes.CDLL(None, use_errno=True)
@@ -82,7 +75,7 @@ class ScreenReads(unittest.TestCase):
         assert libc.inotify_add_watch(queue, bytes(left), IN_OPEN | IN_CLOSE_NOWRITE) >= 0
         cls.screens = []
         for elapsed in range(STEP, WATCHED + 1, STEP):
-            os.truncate(clock, elapsed)
+            clock.advance(STEP)
             cls.screens.append(cls.read(elapsed // STEP % 2 == 0))
         cls.walks = sum(bool(mask & IN_OPEN and not name) for _, mask, name in read_events(queue))
         cls.asks = home.log("git").read_text().splitlines().count(str(cls.acme.parent / "fix-api"))
