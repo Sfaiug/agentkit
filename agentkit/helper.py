@@ -27,7 +27,7 @@ import time
 from . import config, gitcall, machines, orch, piece_activity, turns, verification_delta, worker
 
 LOST = 255            # ssh's own failure
-LACKS = 3             # mac.sh's `prepare`: the copy there lacks history the parcel left out
+LACKS = 3             # mac.sh's `prepare`: the helper lacks an image or history we counted on
 SHORT = 254           # piece.sh: the kernel killed a process of the piece for memory
 BATTERY, FULL, BROKEN = 251, 252, 253   # mac.sh: off power or lid closed, no room, could not run
 GONE = (LOST, SHORT, BATTERY, BROKEN)   # a piece's exit when the helper lost it
@@ -369,7 +369,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     A running suite asks `useful(alias)` after probing, just before sending its tree.
     `prepared`, a list's, gets the seconds to send and prepare it, by the key all its pieces
     share, and by (alias, image) what broke there: until when no suite of the list is prepared
-    there again, and how many times in a row it broke.
+    there again, and how many times in a row it broke. Selected groups also remember which
+    helpers prepared this revision, to try their own files there without sending history.
     `trees`, {alias: Away}, are those a list's commands of one checkout and `files` share: the
     tree one prepared on a machine serves the next there, each asking for room anew, unless it
     holds another's `AK_ONLY`, which every piece of a tree reads; the list finishes them, those
@@ -380,7 +381,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     declines rather than build an image or send any history."""
     if warm and (not one or turn or trees is not None or set(files or ()) - {"AK_ONLY"}):
         return None, "a warm probe is one fresh piece with no file but AK_ONLY"
-    work, trees = "turns" if turn else "tests", {} if trees is None else trees
+    work = "turns" if turn else "tests"
     broke = {} if prepared is None or turn or warm else prepared
     try:
         aliases = _takers(work)
@@ -409,6 +410,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     # Only exact commits: a name could move, and a tag's own ID is none the helper looks for.
     if warm and (not commit or not fresh.default or target != commit):
         return None, "a warm probe needs a full commit ID and origin's default branch"
+    selected = (prepared is not None and trees is None and one and not turn and not warm
+                and default and fresh.only is not None)
+    trees = {} if trees is None else trees
 
     def too_long(tree):
         """Why `tree`'s pieces cannot go, or ""."""
@@ -438,6 +442,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         fit = rooms[alias][0]
         # A machine whose role went is sent nothing more, nor granted what it answers after.
         sent, kept, prepared_any = None, trees.get(alias), False
+        hint = (alias, repo, image, revision) if selected else None
         # One that cannot take this command, or would hand it another's tests, is replaced afresh.
         if kept and (longs[kept] or kept.only != fresh.only):
             kept = None
@@ -469,6 +474,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
 
             def stale():
                 try:
+                    if selected and useful and not useful(alias):
+                        return "group no longer waiting"
                     return ("" if _revision(cwd, commit, env)[0] == revision
                             else "checkout changed during suite helper setup")
                 except OSError:
@@ -477,10 +484,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                     cleanup()
                     raise
 
-            if why := stale():
-                return None, why
-            known = [] if warm else _known(alias, repo, checkout=env)
-            sent = LOST
+            reuse = hint is not None and hint in prepared
+            known = [] if warm or reuse else None
             if turn:
                 holds = [piece_cpus]
             else:
@@ -491,13 +496,23 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                     cpus, kind = away.cpus, "quote"
                 holds = [cpus, kind, away.memory_mb]
             try:
-                while known is not None:
+                while True:
                     sent = None
+                    if why := stale():
+                        cleanup()
+                        return None, why
+                    if known is None:
+                        if alias not in _takers(work):
+                            break
+                        known = _known(alias, repo, checkout=env)
+                        if known is None:
+                            sent = LOST
+                            break
                     if alias not in _takers(work):
                         break
                     with tempfile.TemporaryFile() as parcel:
                         heads = _parcel(cwd, away.default, known, {**recipe, **handed}, parcel,
-                                        turn, commit=commit, warm=warm, env=env)
+                                        turn, commit=commit, warm=warm or reuse, env=env)
                         # Confirm the parcel and live checkout still match the outset recipe and names.
                         if len(heads) != 1 + bool(away.default) or heads[0] != target:
                             cleanup()
@@ -509,11 +524,16 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                         if alias not in _takers(work):
                             break
                         prepared_any = True
+                        price = (away.cpus, "reuse", away.memory_mb) if reuse else holds
                         # a new recipe's build fetches packages, a first suite sends the whole history
-                        sent = _remote(alias, "prepare", away.key, image, repo, *holds,
+                        sent = _remote(alias, "prepare", away.key, image, repo, *price,
                                        checkout=env, stdin=parcel, timeout=1800).returncode
-                    # The copy went since `known` answered: the whole history, once.
-                    known = [] if known and sent == LACKS else None
+                    # A missed hint goes to discovery. A copy lost since discovery gets
+                    # the whole history once. A warm probe never sends history.
+                    if sent != LACKS or not (reuse or known):
+                        break
+                    known = None if reuse else []
+                    reuse = False
             except (OSError, subprocess.SubprocessError):
                 if why := stale():
                     cleanup()
@@ -537,6 +557,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         if sent == 0 and alias in _takers(work):
             if prepared is not None and not kept:
                 prepared[away.key] = elapsed
+                if hint is not None and not reuse:
+                    prepared[hint] = True
             trees[alias] = away
             log(f"suite on {machines.label(alias)}: {fit[0]} pieces, {fit[1]} CPUs and {fit[2]} MiB each")
             return away, ""
