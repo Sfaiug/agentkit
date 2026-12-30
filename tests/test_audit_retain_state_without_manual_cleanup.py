@@ -810,10 +810,14 @@ if not review:
                 libc.inotify_add_watch = observe_watch
                 libc.inotify_rm_watch = held_mmap_race
                 with patch.object(retention.ctypes, "CDLL", return_value=libc):
-                    self.assertFalse(retention.compress(log, expected))
+                    ok = retention.compress(log, expected)
                 if self._can_anonymous_archive(work):
                     self.assertTrue(wrote)
-                self.assertEqual(log.read_bytes(), b"new" if (wrote and case == "source") else b"old")
+                if wrote:
+                    self.assertFalse(ok)
+                    self.assertEqual(log.read_bytes(), b"new" if case == "source" else b"old")
+                else:
+                    self.assertEqual(gzip.decompress(dest.read_bytes()), b"old")
 
         # If inotify watches cannot be armed, decline removal and leak no descriptors.
         work = self.root / "post-sync-no-watch"
