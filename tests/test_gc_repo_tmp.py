@@ -128,7 +128,8 @@ class GcRepoTmp(Sandbox):
         self.now += 3 * DAY
         plan = self.planned()
         self.assertEqual(set(plan), {str(first), str(second)})
-        return data, second, [plan[str(first)], plan[str(second)]]
+        stable = sum((entry / "inner").stat().st_blocks for entry in (first, second)) * 512
+        return data, second, [plan[str(first)], plan[str(second)]], stable
 
     def test_preview_excludes_a_direct_file_truncated_while_listing_the_next_entry(self):
         log = self.tmp / "log"
@@ -175,8 +176,23 @@ class GcRepoTmp(Sandbox):
         small = peak(0, 128)
         self.assertLessEqual(peak(128, 2048), 3 * small)
 
+    def test_preview_reserves_watches_for_other_applications(self):
+        tree = self.tmp / "tree"
+        tree.mkdir()
+        for i in range(128):
+            (tree / str(i)).write_bytes(b"x")
+        plan = [dict(kind="tmp-entry", action="remove", path=str(tree))]
+        size = sum(p.stat().st_blocks * 512 for p in tree.iterdir())
+        with patch.object(Path, "read_text", return_value="256"):
+            partial, incomplete = file_blocks.estimate(plan)
+        self.assertTrue(incomplete)
+        self.assertGreater(partial, 0)
+        self.assertLess(partial, size)
+        with patch.object(Path, "read_text", return_value="8192"):
+            self.assertEqual(file_blocks.estimate(plan), (size, False))
+
     def test_preview_excludes_a_link_saved_outside_both_entries(self):
-        data, second, plan = self.preview_entries()
+        data, second, plan, stable = self.preview_entries()
         scan = os.scandir
 
         def publish(fd):
@@ -184,13 +200,36 @@ class GcRepoTmp(Sandbox):
                 os.link(data, self.root / "saved")
             return scan(fd)
 
-        stable = sum((entry / "inner").stat().st_blocks for entry in (data.parent, second))
         with patch.object(os, "scandir", publish):
-            self.assertEqual(file_blocks.estimate(plan), (stable * 512, True))
+            self.assertEqual(file_blocks.estimate(plan), (stable, True))
         self.assertEqual(data.stat().st_nlink, 2)
 
-    def test_preview_checks_single_links_after_shared_names(self):
-        data, second, plan = self.preview_entries()
+    def test_preview_watches_listed_files_through_the_last_lookup(self):
+        data, second, plan, stable = self.preview_entries()
+        good = second / "good"
+        (second / "inner").rename(good)
+        saved = self.root / "saved"
+        opening = os.open
+
+        def change(name, flags, **kwargs):
+            nonlocal hits
+            if name == good.name:
+                hits += 1
+                if hits == 2:
+                    action()
+            return opening(name, flags, **kwargs)
+
+        for action in (lambda: os.link(data, saved), lambda: data.write_bytes(b""),
+                       lambda: data.rename(saved)):
+            hits = 0
+            data.write_bytes(b"x" * 16384)
+            with patch.object(os, "open", change):
+                self.assertEqual(file_blocks.estimate(plan), (stable, True))
+            self.assertEqual(hits, 2)
+            saved.unlink(missing_ok=True)
+
+    def test_preview_watches_listed_files_through_shared_name_checks(self):
+        data, second, plan, _ = self.preview_entries()
         copy = second / "copy"
         os.link(second / "inner", copy)
         saved = self.root / "saved"
@@ -269,7 +308,7 @@ class GcRepoTmp(Sandbox):
         self.assertEqual(estimate, (0, True))
 
     def test_preview_remembers_a_single_link_even_if_its_name_disappears(self):
-        data, second, plan = self.preview_entries()
+        data, second, plan, stable = self.preview_entries()
         original = data.stat()
         copy = second / "copy"
         lookup = os.fstat
@@ -285,10 +324,10 @@ class GcRepoTmp(Sandbox):
         with patch.object(os, "fstat", move):
             estimate = file_blocks.estimate(plan)
         self.assertTrue(os.path.samestat(original, copy.stat()))
-        self.assertEqual(estimate, ((second / "inner").stat().st_blocks * 512, True))
+        self.assertEqual(estimate, (stable, True))
 
     def test_preview_rejects_a_shared_file_moved_before_opening_its_first_name(self):
-        data, second, plan = self.preview_entries()
+        data, second, plan, stable = self.preview_entries()
         backup = self.root / "backup"
         os.link(data, backup)
         original = data.stat()
@@ -305,7 +344,7 @@ class GcRepoTmp(Sandbox):
         with patch.object(os, "open", move):
             estimate = file_blocks.estimate(plan)
         self.assertTrue(os.path.samestat(original, copy.stat()))
-        self.assertEqual(estimate, ((second / "inner").stat().st_blocks * 512, True))
+        self.assertEqual(estimate, (stable, True))
 
     def test_preview_requires_stable_parents_through_final_single_link_checks(self):
         first, last = self.tmp / "first", self.tmp / "last"
@@ -440,7 +479,7 @@ class GcRepoTmp(Sandbox):
         self.assertTrue(good.samefile(alias) and good.stat().st_nlink == 2)
         self.assertEqual(estimate, (good_size, True))
 
-    def test_preview_excludes_a_single_link_behind_a_search_only_parent(self):
+    def test_preview_excludes_a_single_link_when_the_file_or_a_parent_cannot_be_watched(self):
         private = self.tmp / "queue"
         tree = private / "job" / "run"
         tree.mkdir(parents=True)
@@ -459,6 +498,11 @@ class GcRepoTmp(Sandbox):
 
         for path in (tree, output):
             self.assertEqual(inspect(path), (size + output.stat().st_blocks * 512, False))
+            output.chmod(0)
+            try:
+                self.assertEqual(inspect(path), (size, True))
+            finally:
+                output.chmod(0o600)
             for modes in ((0o311, 0o311), (0o700, 0o311), (0o311, 0o700)):
                 private.chmod(modes[0])
                 tree.parent.chmod(modes[1])

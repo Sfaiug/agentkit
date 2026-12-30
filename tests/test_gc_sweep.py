@@ -376,15 +376,19 @@ class GcSweep(Sandbox):
         self.assertEqual(parent.lstat().st_atime, 1000)
 
     def test_a_file_moving_between_planned_directories_cannot_count_twice(self):
+        tracked = self.repo / "tracked"
+        stable = sum(p.stat().st_blocks * 512 for tree in (self.repo, self.other)
+                     for p in tree.rglob("*") if p.is_file() and p != tracked)
         scan = os.scandir
 
         def moving(fd):
             if os.path.samestat(os.fstat(fd), self.other.stat()):
-                (self.repo / "tracked").rename(self.other / "data")
+                tracked.rename(self.other / "data")
             return scan(fd)
 
         with patch.object(os, "scandir", moving):
-            self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(self.repo, self.other))
+            line = self.estimate(self.repo, self.other)
+        self.assertIn(f"incomplete estimate of {stable} bytes of file data", line)
 
     def test_a_single_link_file_that_gains_links_drops_only_its_own_blocks(self):
         a, b, c = self.root / "first", self.root / "second", self.root / "third"
