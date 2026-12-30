@@ -1179,13 +1179,31 @@ def _retire_worktree_registration(tree, target, verify=None):
 
 def _unfinished_detached_sibling(admin, tree, raw_head):
     # An interrupted `git worktree add` can leave a detached entry with a zero-byte
-    # gitdir and no index; only a different admin directory can be unrelated here.
+    # gitdir and no index; only a different admin directory with no operation state
+    # can be unrelated here, since Git skips empty-gitdir entries on branch deletion.
     target = tree.name
-    return (bool(target) and retention.safe(admin)
-            and re.fullmatch(rf"{re.escape(target)}[0-9]*", admin.name) is None
-            and _present_state(admin / "index") is False
-            and _present_state(admin / "HEAD.lock") is False
-            and re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?\r?\n?", raw_head) is not None)
+    if (not target or not retention.safe(admin)
+            or re.fullmatch(rf"{re.escape(target)}[0-9]*", admin.name) is not None
+            or re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?\r?\n?", raw_head) is None):
+        return False
+    allowed_files = {"HEAD", "gitdir", "commondir", "locked", "index.lock"}
+    with retention.reading(admin, directory=True) as fd:
+        names = set(os.listdir(fd))
+    if not names <= (allowed_files | {"logs", "refs"}):
+        return False
+    files = [admin / name for name in names & (allowed_files - {"HEAD", "gitdir"})]
+    if "refs" in names:
+        with retention.reading(admin / "refs", directory=True) as fd:
+            if os.listdir(fd):
+                return False
+    if "logs" in names:
+        with retention.reading(admin / "logs", directory=True) as fd:
+            log_names = set(os.listdir(fd))
+        if not log_names <= {"HEAD"}:
+            return False
+        if "HEAD" in log_names:
+            files.append(admin / "logs" / "HEAD")
+    return all(retention.safe(path) and stat.S_ISREG(path.lstat().st_mode) for path in files)
 
 
 def _run_registration(common, tree, ref):

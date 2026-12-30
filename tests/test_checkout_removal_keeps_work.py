@@ -1377,7 +1377,8 @@ class CheckoutRemoval(unittest.TestCase):
     def test_missing_checkout_cleans_up_beside_an_unfinished_detached_sibling(self):
         when = time.time() - 35 * DAY
         modes = ("gone", "clean", "staged", "branch", "other-branch", "duplicate",
-                 "nonempty-invalid", "with-index", "head-lock", "same-name", "suffixed-name")
+                 "nonempty-invalid", "with-index", "head-lock", "refs-nonempty",
+                 "logs-extra", "same-name", "suffixed-name")
         if os.geteuid() != 0:
             modes = (*modes, "unreadable")
         for mode in modes:
@@ -1412,6 +1413,10 @@ class CheckoutRemoval(unittest.TestCase):
                         (dead / "index").write_bytes((admin / "index").read_bytes())
                     elif mode == "head-lock":
                         (dead / "HEAD.lock").write_bytes(b"")
+                    elif mode == "refs-nonempty":
+                        (dead / "refs" / "bisect").mkdir()
+                    elif mode == "logs-extra":
+                        (dead / "logs" / "refs").mkdir()
                     before = self._sibling_snapshot(dead)
                     if mode == "unreadable":
                         (dead / "gitdir").chmod(0o000)
@@ -1441,6 +1446,40 @@ class CheckoutRemoval(unittest.TestCase):
                     if dead is not None:
                         shutil.rmtree(dead, ignore_errors=True)
                     shutil.rmtree(admin, ignore_errors=True)
+                    shutil.rmtree(directory, ignore_errors=True)
+                    self.git(self.repo, "branch", "-D", branch, check=False)
+
+    def test_detached_sibling_holding_branch_operation_blocks_missing_checkout_cleanup(self):
+        for op in ("rebase", "bisect"):
+            with self.subTest(op=op):
+                directory, wt, state = self.checkout(f"op-{op}")
+                branch = state["branch"]
+                other = self.root / f"other-{op}"
+                sibling = self.repo / ".git/worktrees" / other.name
+                try:
+                    self.git(self.repo, "worktree", "remove", str(wt))
+                    self.git(self.repo, "worktree", "add", "-q", str(other), branch)
+                    for _ in range(2):
+                        self.git(other, "commit", "-qm", "change", "--allow-empty")
+                    if op == "rebase":
+                        self.git(other, "rebase", "--exec", "false", "HEAD~", check=False)
+                        self.assertEqual((sibling / "rebase-merge/head-name").read_text().strip(),
+                                         f"refs/heads/{branch}")
+                    else:
+                        self.git(other, "bisect", "start", "HEAD", "HEAD~2")
+                        self.assertEqual((sibling / "BISECT_START").read_text().strip(), branch)
+                    (sibling / "index").unlink()
+                    (sibling / "gitdir").write_bytes(b"")
+                    self.assertIsNone(worktrees.stop_checkout(
+                        state, lambda _: None, run_dir=directory, missing_only=True))
+                    self.assertTrue(self._branch_exists(branch))
+                    self.git(other, "read-tree", "HEAD")
+                    resume = self.git(other, op, "--continue" if op == "rebase" else "reset",
+                                      check=False)
+                    self.assertEqual(resume.returncode, 0, resume.stderr)
+                finally:
+                    shutil.rmtree(other, ignore_errors=True)
+                    shutil.rmtree(sibling, ignore_errors=True)
                     shutil.rmtree(directory, ignore_errors=True)
                     self.git(self.repo, "branch", "-D", branch, check=False)
 
