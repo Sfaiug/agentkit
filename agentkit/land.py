@@ -499,8 +499,21 @@ def _clear_left():
                             env=env)
 
 
+def _isolation(directory, state, covered):
+    members = [(directory, state)] if covered is None else covered
+    return check_activity.prepare(members, isolating=True)
+
+
 def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, log, green,
-               tests=None, over=(), behind=False, cut=False):
+               tests=None, over=(), behind=False, cut=False, covered=None):
+    # The same comparison can continue on a newer target or walk back to the first red.
+    with _isolation(directory, state, covered):
+        return _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
+                            log, green, tests, over, behind, cut)
+
+
+def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, log, green,
+                 tests, over, behind, cut):
     """Run the red `piece` of `suite` ("" for the suite whole) on `scratch`, the target's tip
     alone, for the member in `directory`: True when it passes there, so the red is the
     member's own, the piece then in `green`, what the tip passed on this pass.  Where
@@ -1784,7 +1797,8 @@ def _landing_checks(directory, state, scratch, tip):
     return tuple(once)
 
 
-def _check_tests(directory, state, scratch, tree, command, piece, tests, log, over=(), batch=None):
+def _check_tests(directory, state, scratch, tree, command, piece, tests, log, over=(), batch=None,
+                 covered=None):
     """The stack's answer from just `tests` of `command`'s `piece`, or {} if inconclusive.  A
     pass, each test named as run or as not there, one a later member adds
     (`gate.passes_what_it_holds`), moves the narrowing deeper and answers for nothing else; a
@@ -1798,7 +1812,8 @@ def _check_tests(directory, state, scratch, tree, command, piece, tests, log, ov
     identity = gitcall.commit_identity(scratch, env=gitcall.reset_env(scratch))
     log_path = directory / f"lander-{tree}-tests.log"
     absent, exits = [], []
-    with landing_history.check(directory, state, identity, "narrow", batch) as attempt:
+    with (_isolation(directory, state, covered),
+          landing_history.check(directory, state, identity, "narrow", batch) as attempt):
         ok, text, red = _check(directory, state, scratch, [command], log_path, log, suite=command,
                                shard=piece or None, only=tests, absent=absent, exits=exits, over=over,
                                attempt=attempt)
@@ -1818,7 +1833,8 @@ def _check_tests(directory, state, scratch, tree, command, piece, tests, log, ov
         return {"fix": {"line": prompts.first_failure(text), "log": str(log_path), **red}}
 
 
-def _probe(directory, state, scratch, tree, command, tests, cost, here=False, batch=None):
+def _probe(directory, state, scratch, tree, command, tests, cost, here=False, batch=None,
+           covered=None):
     """Whether just `tests` of `command` pass on the stack `scratch` holds, run once as a suite
     helper's piece of `cost` (CPUs, MiB) runs them (`gate.pinned`), on a helper or `here` in a
     box as the single step runs them: True where each was named as run (`AK_RAN`) or as not
@@ -1830,18 +1846,19 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
     It takes no turn and keeps no flaky sighting: a red only a probe shows is no evidence
     (`_check_tests` decides)."""
     from . import gate, history, run
-    asked, head = time.time(), run.git(scratch, "rev-parse", "HEAD", env=gitcall.reset_env(scratch))
-    times = suite_times.handed(scratch)
-    log_path = directory / f"lander-{tree}-probe.log"
-    silence = 60 * state.get("silence_minutes", record.SILENCE_MINUTES)
-    stops = []
-    with ExitStack() as done:
+    with _isolation(directory, state, covered) as publish, ExitStack() as done:
+        asked, head = time.time(), run.git(scratch, "rev-parse", "HEAD", env=gitcall.reset_env(scratch))
+        times = suite_times.handed(scratch)
+        log_path = directory / f"lander-{tree}-probe.log"
+        silence = 60 * state.get("silence_minutes", record.SILENCE_MINUTES)
+        stops = []
         alias, _, piece = done.enter_context(
             gate.selected_piece(scratch, command, tests, times, cost, here=here))
         if here:
             done.callback(_put_back, scratch, head)
         elif not alias:
             return None
+        on_child = publish.bind(place=alias) if publish else None
         identity = {"head_sha": head, "tree_sha": tree}
         attempt = done.enter_context(landing_history.check(directory, state, identity, "probe", batch))
         with log_path.open("wb") as output, history.check(
@@ -1853,7 +1870,7 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
                    "on_timeout": lambda why, _pid: stops.append(why),
                    "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL}
             limit = 3600 * state.get("ceiling_hours", record.CEILING_HOURS)
-            code, killed, named = piece(limit, ended, **how)
+            code, killed, named = piece(limit, ended, on_child=on_child, **how)
             ended["exit"] = None if killed else code
         if stops == ["silence"] and gate.unfinished(tests, log_path, named["failed"]):
             return False
@@ -1888,7 +1905,7 @@ def _round(stacks, floor, high, command, tests, log, batch):
     picked = [floor + (n + 1) * (high - floor) // (count + 1) for n in range(count)]
     with ThreadPoolExecutor(max_workers=max(1, count)) as pool:
         probes = {index: pool.submit(_probe, *stacks[index][:4], command, tests, cost, not away,
-                                     batch(index)[0])
+                                     *batch(index))
                   for index in picked}
     answers = {index: probe.result() for index, probe in probes.items()}
     if answers:
@@ -1910,7 +1927,7 @@ class _Obsolete(Exception):
 
 
 def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
-                target_tree=None, checked_target=None, covered=None):
+                target_tree=None, checked_target=None, covered=None, isolating=False):
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
     (`red_part`), {} where it ran out of memory again, or None where an unmerged run in it was
     stopped before its red pieces went whole again: they had hours to go for a tree nobody will
@@ -1938,7 +1955,7 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
                 raise _Obsolete from exc
 
     members = covered or [(directory, state)]
-    with suppress(_Obsolete), check_activity.prepare(members), landing_history.check(
+    with suppress(_Obsolete), check_activity.prepare(members, isolating=isolating), landing_history.check(
             directory, state, identity, "check", batch, collect=clean_timings is not None,
             shadow=shadow, scratch=scratch) as attempt:
         ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
@@ -2379,7 +2396,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         _put_back(scratch, tip)
                         if not _probe_tip(turn, member, saved, scratch, tip, upstream,
                                           target_tree, suite, piece, log, tip_green, tests,
-                                          excused, cut=fix.get("interrupted")):
+                                          excused, cut=fix.get("interrupted"), covered=batch(index)[1]):
                             target_red = True
                             return
                     if "fix" in answer:
@@ -2416,7 +2433,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         _took_turn(turn, held, (s[0] for s in stacks), part["tests"], stacks[top][5])
                         answer_tree(top, None, pool.submit(
                             _check_tests, *stacks[top][:4], part["command"], part["piece"],
-                            part["tests"], log, stacks[top][5], batch(top)[0]),
+                            part["tests"], log, stacks[top][5], *batch(top)),
                             (part["command"], tuple(part["tests"])))
                         if tuple(stacks[top][3:]) in answers:
                             batched = True
@@ -2514,7 +2531,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                             if runs:
                                 job = pool.submit(_check_tests, member, saved, scratch, tree,
                                                   runs, failing["fix"]["piece"], tests, log,
-                                                  excused, group)
+                                                  excused, group, snapshots)
                                 running[job] = index, None, narrowing
                             else:
                                 if (batched and red_index is not None and index < red_index
@@ -2542,7 +2559,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                     break
                                 job = pool.submit(_check_tree, member, saved, scratch, tree,
                                                   checks, log, suite, excused, group, target_tree,
-                                                  (repo, upstream, tip), covered=snapshots)
+                                                  (repo, upstream, tip), covered=snapshots,
+                                                  isolating=red_index is not None)
                                 running[job] = index, checks, None
                             _took_turn(turn, held, (s[0] for s in stacks[:index + 1]),
                                        tests if runs else None, excused)

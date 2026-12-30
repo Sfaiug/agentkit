@@ -278,6 +278,12 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
     def test_a_test_its_piece_names_not_there_passes(self):
         self.assertIs(self.probe(GONE + "exit 1"), True)
 
+    def test_a_probe_survives_a_failed_display_binding_and_honours_a_stop(self):
+        command = 'echo test_new.sh > "$AK_RAN"'
+        with patch.object(land.check_activity, "partial", side_effect=[MemoryError, record.StopRequested]):
+            self.assertIs(self.probe(command), True)
+            self.assertRaises(record.StopRequested, self.probe, command)
+
     def test_only_an_ended_failure_of_a_requested_test_neither_run_nor_absent_hints(self):
         failed = 'echo test_new.sh >> "$AK_FAILED"; '
         self.assertEqual(self.probe(failed + "exit 2"), "hint")

@@ -958,6 +958,12 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assert_cleaned()
 
     def test_a_helper_piece_replayed_here_shows_each_machine_to_the_same_members(self):
+        self.helper_replays(1, helper.LOST, "retrying tests")
+
+    def test_a_busy_or_full_helper_leaves_the_first_execution_to_this_host(self):
+        self.helper_replays(gate.SUITE_BUSY, helper.FULL, "running tests")
+
+    def helper_replays(self, first, second, local_reason):
         suite = ': "$AK_SHARD"'
         members = [self.member("first", once=suite), self.member("later", 2, once=suite, more="yes")]
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
@@ -974,15 +980,17 @@ class Lander(LanderFixture, unittest.TestCase):
 
             def observe():
                 active = self.moving(tasks, 2)
+                reason = "running tests" if remote else local_reason
                 self.assertEqual([(t.reason, t.since) for t in active],
-                                 [(f"running tests on {place}", started)] * 2)
+                                 [(f"{reason} on {place}", started)] * 2)
                 places.append(place)
 
             # The pipe holds the child until communicate closes it after on_spawn.
             self.assertEqual(tasks(), [(2, "waiting")] * 2)
             launch(["cat"], limit, stdin=subprocess.PIPE, on_child=on_child, on_spawn=observe)
             self.assertEqual(tasks(), [(2, "waiting")] * 2)
-            return int(remote and env["AK_SHARD"] == "1/2"), "", False
+            code = first if env["AK_SHARD"] == "1/2" else second
+            return code if remote else 0, "", False
 
         with (patch.object(activity, "time") as display,
               patch.object(worker, "limited", run),
@@ -990,7 +998,7 @@ class Lander(LanderFixture, unittest.TestCase):
               patch.object(helper, "finish"), patch.object(helper, "piece", return_value=["remote"]),
               patch.object(helper, "failed", return_value=[])):
             land.check_line(self.turn)
-        self.assertEqual(places, [away.alias, away.alias, gate.history.machine_name()])
+        self.assertEqual(places, [away.alias] * 2 + [gate.history.machine_name()] * 2)
         self.assertTrue(all("land" in self.wait(d) for d in members))
 
     def test_a_checked_member_claimed_before_the_verdict_ends_the_pass(self):
