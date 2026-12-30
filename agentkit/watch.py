@@ -11021,6 +11021,7 @@ LIVE_INTERVAL = 15  # seconds after a probe ends, so slow probes never overlap; 
 REVERT_GRACE = 5 * 60  # a release coming up gets at least five minutes after deployment
 REVERT_FAILURES = 3
 DISCOVERY_SECONDS = 5  # a tick starts no question about a late deployment after these
+_PROBE_KINDS = ("health", "deployed")
 REVERT_SCHEMA = "Live health fails; no revert: a schema change cannot be undone by a code revert."
 # The spaces str.strip strips beyond ASCII, in UTF-8: those of three bytes, and all of them.
 WIDE_SPACE_3 = rb"\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80"
@@ -11031,6 +11032,31 @@ WIDE_SPACE = rb"\xc2[\x85\xa0]|" + WIDE_SPACE_3
 UP_TO_LAST_BREAK = re.compile(rb"(?s).*(?:[\n\r\v\f\x1c-\x1e]|\xc2\x85|\xe2\x80[\xa8\xa9])")
 UP_TO_LAST_TEXT = re.compile(rb"(?s).*(?<!(?=%b).)(?<!(?=%b)..)(?!%b)[^\t-\r\x1c-\x20]"
                              % (WIDE_SPACE, WIDE_SPACE_3, WIDE_SPACE))
+
+
+@contextmanager
+def _wake_probe_menus(scope):
+    # The run record stays put. Wake readers only after the activity appears or disappears.
+    def wake():
+        try:
+            marker = config.runs_moved_path()
+            # A fast command can start and finish in the same filesystem clock tick.
+            stamp = time.time_ns()
+            try:
+                os.utime(marker, ns=(stamp, stamp))
+            except FileNotFoundError:
+                marker.touch()
+        except run_record.StopRequested:
+            raise
+        except Exception:
+            pass
+
+    try:
+        with scope:
+            wake()
+            yield
+    finally:
+        wake()
 
 
 def _probe_scope(checked, sha, attempt):
@@ -11048,7 +11074,17 @@ def _probe_scope(checked, sha, attempt):
         if (attempt := run_record.read_state(directory)) is None:
             return nullcontext()
     identity = {key: attempt.get(key) for key in ("pid", "finished_at", "interrupted_at")}
-    return activity.scope(directory, checked[2], merge_sha=sha, **identity)
+    scope = activity.scope(directory, checked[2], merge_sha=sha, **identity)
+    try:
+        if (checked[2] in _PROBE_KINDS and sha and attempt.get("merge_sha") == sha
+                and attempt.get("state") != "stopped" and awaiting_live(attempt)
+                and transitions.launched_session(attempt)):
+            return _wake_probe_menus(scope)
+    except run_record.StopRequested:
+        raise
+    except Exception:
+        pass  # A broken seat must not prevent the probe.
+    return scope
 
 
 def verifying(run_dir, state):
@@ -11056,7 +11092,7 @@ def verifying(run_dir, state):
     if not (sha := state.get("merge_sha")):
         return None
     for work in activity.current(run_dir):
-        if work.kind not in ("health", "deployed"):
+        if work.kind not in _PROBE_KINDS:
             continue
         if same_merge(work.identity, state):
             return work
