@@ -352,21 +352,26 @@ class AfterMerge(unittest.TestCase):
             **record.read_state(undone_dir),
             "undone": {"by": "rev-1", "title": "Revert broken change", "commit": sha,
                        "target": "main", "typed": None, "notified": None}})
-        deployed_dir = self.merged("run-b-deployed", "c" * 40, age=watch.AFTER_MERGE_WINDOW + 60)
+        deployed_sha = "c" * 40
+        deployed_dir = self.merged("run-b-deployed", deployed_sha, age=watch.AFTER_MERGE_WINDOW + 60)
         record.save_state(deployed_dir, {
             **record.read_state(deployed_dir),
             "live_at": NOW - watch.AFTER_MERGE_WINDOW - 30,
             "live_notified": NOW - watch.AFTER_MERGE_WINDOW - 30,
-            "deployed": "exit 0"})
+            "deployed": "exit 0",
+            "health_failures": watch.REVERT_FAILURES,
+            "detail": {"steps": ["kept"]}})
         self.rows = [self.live(SEAT)]
-        seen_census = []
+        seen_census, deployed_calls = [], []
 
         def probe(directory, st, key, merge_sha, pr_url, now, dry_run, log, probes, records=None):
             seen_census.append(dict(records)[undone_dir]["undone"]["notified"])
             return ("passed", None, None)
 
         def fake_deployed(directory, st, key, merge_sha, now, probes):
+            deployed_calls.append(directory.name)
             st["deployed_at"] = now
+            st["detail"]["steps"].append("mutated")
             return True
 
         with patch.dict(parsed._KEPT, clear=True), patch.object(parsed, "FRESH", 0), \
@@ -375,10 +380,74 @@ class AfterMerge(unittest.TestCase):
             self.follow()
             deployed_cached = record.read_state(deployed_dir, shared=True)
             undone_after = record.read_state(undone_dir, shared=True)
+            key = watch.after_merge_repo(PR)[3]
+            status = (deployed_cached["finished_at"], "run-b-deployed", deployed_dir,
+                      deployed_cached, deployed_sha, PR, "failed", None, None)
+            self.assertIsNone(watch.after_merge_revert(
+                [status], {(key, deployed_sha, "deployed"): (True, "")},
+                key, NOW, False, self.logs.append))
+            watch.discover_deployments({key: [status]}, {}, NOW, self.logs.append)
 
         self.assertEqual(seen_census, [NOW])
+        self.assertEqual(deployed_calls, ["run-b-deployed"] * 3)
         self.assertEqual(undone_after["undone"]["notified"], NOW)
         self.assertNotIn("deployed_at", deployed_cached)
+        self.assertEqual(deployed_cached["detail"]["steps"], ["kept"])
+
+    def test_a_deep_readable_receipt_does_not_hide_the_next_merge(self):
+        def deep_leaf(value):
+            depth, inner = 0, None
+            while isinstance(value, list):
+                depth, inner, value = depth + 1, value, value[0]
+            return depth, inner, value
+
+        for depth in (550, 680):
+            with self.subTest(depth=depth):
+                first_dir = config.RUNS / f"run-a-deep-{depth}"
+                second_dir = config.RUNS / f"run-b-next-{depth}"
+                first_dir.mkdir()
+                base = {"run_id": first_dir.name, "title": f"Merge {first_dir.name}",
+                        "state": "pass", "verdict": "PASS", "merged": True, "pr": PR,
+                        "target": "origin/main", "base": "origin/main",
+                        "launched_session": SEAT, "merge_sha": "a" * 40,
+                        "started_at": NOW - 1260, "finished_at": NOW - 1200}
+                raw = (json.dumps(base)[:-1]
+                       + ', "deep": ' + "[" * depth + "1" + "]" * depth + "}")
+                (first_dir / "run.json").write_text(raw)
+                self.merged(second_dir.name, "b" * 40, age=600)
+
+                seen = []
+
+                def probe(directory, st, *_args, **_kw):
+                    seen.append(directory.name)
+                    if directory == first_dir:
+                        levels, inner, leaf = deep_leaf(st["deep"])
+                        self.assertEqual((levels, leaf), (depth, 1))
+                        inner.append(2)
+                    return ("passed", None, None)
+
+                with patch.dict(parsed._KEPT, clear=True), patch.object(parsed, "FRESH", 0), \
+                        patch.object(watch, "after_merge_health", probe):
+                    watch.after_merge_checks({}, True, self.logs.append, now=NOW)
+                    self.assertEqual(seen[-2:], [first_dir.name, second_dir.name])
+                    cached = record.read_state(first_dir, shared=True)
+                    levels, inner, leaf = deep_leaf(cached["deep"])
+                    self.assertEqual((levels, inner, leaf), (depth, [1], 1))
+
+                    # Already parsed in the shared cache: still follows both without reparsing.
+                    seen.clear()
+                    with parses() as opened:
+                        watch.after_merge_checks({}, True, self.logs.append, now=NOW)
+                    self.assertEqual(seen[-2:], [first_dir.name, second_dir.name])
+                    self.assertNotIn(first_dir.name, opened)
+                    self.assertNotIn(second_dir.name, opened)
+                    levels, inner, leaf = deep_leaf(cached["deep"])
+                    self.assertEqual((levels, inner, leaf), (depth, [1], 1))
+
+                (first_dir / "run.json").unlink()
+                (second_dir / "run.json").unlink()
+                first_dir.rmdir()
+                second_dir.rmdir()
 
 
 if __name__ == "__main__":

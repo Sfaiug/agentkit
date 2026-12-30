@@ -29,7 +29,6 @@ tick is running right now and how big the log it writes has grown.
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, suppress
 import base64
 import codecs
-import copy
 import fcntl
 import functools
 import hashlib
@@ -11786,6 +11785,21 @@ def broke_after_merge(run_id, log):
     history.update_run(run_id, broke_after_merge="health", log=log)
 
 
+def _detach_record(state):
+    """Copy a record's JSON containers iteratively so shared reads stay read-only at any depth."""
+    root = dict(state)
+    stack = [root]
+    while stack:
+        box = stack.pop()
+        for key, value in box.items() if isinstance(box, dict) else enumerate(box):
+            if isinstance(value, (dict, list)):
+                clone = dict(value) if isinstance(value, dict) else list(value)
+                box[key] = clone
+                if clone:
+                    stack.append(clone)
+    return root
+
+
 def after_merge_revert(statuses, probes, key, now, dry_run, log):
     """Only the newest merge whose deployment passes now may undo a broken live release, and
     none at or past a merge of unknown health: its record may not be its own, nor its
@@ -11802,7 +11816,7 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
             return None
         if not sha or not st.get("deployed"):
             continue
-        st = copy.deepcopy(st)
+        st = _detach_record(st)
         release = statuses[i] = (finished, name, directory, st, sha, pr_url, verdict, check, url)
         deployed = after_merge_deployed(directory, st, key, sha, now, probes)
         if deployed is None:
@@ -11870,7 +11884,7 @@ def discover_deployments(projects, probes, now, log):
             if time.monotonic() >= until:
                 return
             try:
-                if after_merge_deployed(directory, copy.deepcopy(st), key, sha, now, probes):
+                if after_merge_deployed(directory, _detach_record(st), key, sha, now, probes):
                     break
             except PASS_ERRORS as exc:
                 log(f"WARN run {directory.name}'s deployment could not be asked: {exc}")
@@ -11916,8 +11930,7 @@ def _tell_undone(run_dir, st, dry_run, log, now):
         if seat:
             handback.mark_delivery(run_dir, current, undone={**mark, "notified": now, "typed": None})
             log(f"told the {seat} seat: {line}")
-        st.clear()
-        st.update(current)
+        return current
 
 
 def after_merge_checks(state, dry_run, log, now=None):
@@ -11960,17 +11973,6 @@ def after_merge_checks(state, dry_run, log, now=None):
     # Every run's, one read for every merged run's question about its seat (`handback.rides`):
     # one read each was 5167 files read 200 times a tick (30 Oct 2026).
     records = []
-    mutable = set()
-
-    def _working(index):
-        # Shared records are read-only; copy before mutating while keeping `records` in step.
-        run_dir, st = records[index]
-        if index not in mutable:
-            st = copy.deepcopy(st)
-            records[index] = (run_dir, st)
-            mutable.add(index)
-        return st
-
     with run_record.share_strings():
         for run_dir in directories:
             st = run_record.read_state(run_dir, shared=True)
@@ -11978,10 +11980,11 @@ def after_merge_checks(state, dry_run, log, now=None):
             records.append((run_dir, st or {}))
             if st and isinstance(st.get("undone"), dict):
                 try:
-                    _tell_undone(run_dir, _working(index), dry_run, log, now)
+                    if (updated := _tell_undone(run_dir, st, dry_run, log, now)) is not None:
+                        st = updated
+                        records[index] = (run_dir, st)
                 except PASS_ERRORS as exc:
                     log(f"WARN run {run_dir.name}'s revert notice could not be delivered: {exc}")
-                st = records[index][1]
             if not st or not st.get("merged"):
                 continue
             finished = _when(st.get("finished_at"))
@@ -12035,7 +12038,8 @@ def after_merge_checks(state, dry_run, log, now=None):
                 statuses.append((finished, name, run_dir, st, None, pr_url,
                                  verdict[0] if verdict else "unknown", None, None))
                 continue
-            st = _working(index)
+            st = _detach_record(st)
+            records[index] = (run_dir, st)
             try:
                 health = after_merge_health(run_dir, st, key, sha, pr_url, now,
                                             dry_run, log, probes, records)
