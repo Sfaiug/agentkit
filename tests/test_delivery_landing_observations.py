@@ -13,10 +13,10 @@ from unittest.mock import Mock, patch
 
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import (behind, config, delivery_latency, gitcall, history, landing_history, machines, menu,
-                      owner, status, suite_times, verification, verification_delta, verification_history,
-                      verification_patterns, verification_repair, verification_result, verification_trial,
-                      verification_worker)
+from agentkit import behind, menu, status
+from agentkit import (config, delivery_latency, gitcall, history, landing_history, machines, owner,
+                      suite_times, verification, verification_delta, verification_history, verification_patterns,
+                      verification_repair, verification_result, verification_trial, verification_worker)
 
 PIECES = (" FROM checks c LEFT JOIN landing_decisions d "
           "ON c.run_id=d.run_id AND c.tree=d.head_sha AND c.rowid>d.after_check "
@@ -160,21 +160,28 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             tasks = menu.own_tasks([(d, record.read_state(d)) for d in members])
             return {t.run: t.since for t in tasks if t.reason == gate.GATE_WAIT}
 
-        def split():
-            refused = Event()
+        def split(remaining):
+            admitted, refused = Event(), Event()
+
+            def fits():
+                yield True
+                self.assertTrue(admitted.wait(10))
+                yield False
 
             def waiting(jobs):
                 refused.set()
                 return complete(jobs)
 
             def queued(*_args, **_kw):
-                self.assertNotIn("first", held())
+                before = held()
+                admitted.set()
+                self.assertEqual(before, remaining)
                 self.assertTrue(refused.wait(10))
                 self.assertEqual(held(), {"middle": 100})
                 raise InterruptedError
 
             with (patch.object(gate, "whole_checks_that_fit", return_value=3),
-                  patch.object(gate, "fits_whole", side_effect=(True, False)),
+                  patch.object(gate, "fits_whole", side_effect=fits()),
                   patch.object(gate, "list_turn", queued), patch.object(land, "as_completed", waiting),
                   self.assertRaises(InterruptedError)):
                 land.check_line(self.turn)
@@ -184,14 +191,14 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
               patch.object(land.time, "time", return_value=100) as now,
               patch.object(gate, "green_seconds", return_value=600),
               patch.object(land, "_idle_mean", return_value=None)):
-            split()
+            split({})
             now.return_value = 183
             with (patch.object(gate, "whole_checks_that_fit", return_value=1),
                   patch.object(gate, "fits_whole", return_value=False)):
                 land.check_line(self.turn)
             self.assertEqual(held(), {"first": 183, "middle": 100, "last": 183})
             now.return_value = 248
-            split()
+            split({"middle": 100, "last": 183})
 
     def test_bad_pass_data_neither_holds_a_task_nor_needs_repair_on_display(self):
         first = self.member("first")
