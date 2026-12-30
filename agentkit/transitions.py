@@ -1767,23 +1767,20 @@ def _onbranch_inputs(wt, env):
     if code != 0:
         raise config.Error(f"cannot read ref storage in {wt}")
     fmt = out.strip()
-    try:
-        if fmt == "--show-ref-format":
-            if (own / "reftable").exists() or (common / "reftable").exists():
-                raise config.Error(f"unsupported ref storage in {wt}")
-            fmt = "files"
-        elif fmt not in ("files", "reftable"):
+    if fmt == "--show-ref-format":
+        if (own / "reftable").exists() or (common / "reftable").exists():
             raise config.Error(f"unsupported ref storage in {wt}")
-        # Verify Git itself resolves HEAD cleanly so corrupt or truncated loose refs fail safely.
-        resolved = _symbolic_ref(wt, env, "HEAD")
-        terminal, head = (_files_head_chain(own, common) if fmt == "files"
-                          else _reftable_head_state(wt, env, own, common))
-        pointers = (_path_pointer(Path(wt) / ".git"), _path_pointer(own / "commondir", optional=True))
-    except OSError:
-        raise config.Error(f"cannot read ref storage in {wt}") from None
+        fmt = "files"
+    elif fmt not in ("files", "reftable"):
+        raise config.Error(f"unsupported ref storage in {wt}")
+    # Verify Git itself resolves HEAD cleanly so corrupt or truncated loose refs fail safely.
+    resolved = _symbolic_ref(wt, env, "HEAD")
+    terminal, head = (_files_head_chain(own, common) if fmt == "files"
+                      else _reftable_head_state(wt, env, own, common))
     if terminal != resolved:
         raise config.Error(f"HEAD changed while reading in {wt}")
-    return (own, common, fmt, resolved, *pointers, head)
+    return (own, common, fmt, resolved, _path_pointer(Path(wt) / ".git"),
+            _path_pointer(own / "commondir", optional=True), head)
 
 
 def _origin_git(wt, env, *args):
@@ -2009,12 +2006,11 @@ def _origin_settings(wt, env, *, for_push):
     for source, entry in zip(entries[::2], entries[1::2]):
         if (inc := _include_path(source, base, entry, get_prefix)) is not None and inc not in files:
             files[inc] = file_id(inc, optional=True)
-    onbranch = (
-        _onbranch_inputs(wt, env)
-        if any((key := entry.partition(b"\n")[0]).startswith(b"includeif.onbranch:")
-               and key.endswith(b".path") for entry in entries[1::2])
-        else None
-    )
+    try:
+        onbranch = (_onbranch_inputs(wt, env) if any((k := e.partition(b"\n")[0]).startswith(b"includeif.onbranch:")
+                    and k.endswith(b".path") for e in entries[1::2]) else None)
+    except OSError:
+        raise config.Error(f"cannot read ref storage in {wt}") from None
     dot_id, gitdir_path, gitdir_id = _read_git_pointer(base, base / ".git", file_id, wt)
     dir_id = gitdir_id if gitdir_path is not None else dot_id
     cd_ptr = (
@@ -2065,11 +2061,15 @@ def _push_source(env, url):
                     f"GIT_CONFIG_VALUE_{n + 1}": source}
 
 
-def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
-    """Read origin's exact branch tip, optionally fetching its objects without publishing a ref.
+def _packed_terminal(before, after):
+    b, a = before[4], after[4]
+    return (b is not None and a is not None and before[:4] == after[:4] and before[5] == after[5]
+            and b[:6] == a[:6] and b[2] == "files" and b[6][:-1] == a[6][:-1]
+            and b[6][-1][:2] == (b[3], "file") and a[6][-1][:2] == (a[3], "absent"))
 
-    A push lease reads the push destination and accepts absence.
-    """
+
+def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
+    """Read origin's exact branch tip, optionally fetching its objects without publishing a ref."""
     from . import deliver  # here, not at the top: deliver imports transitions
     if not isinstance(wt, (str, os.PathLike)) or not str(wt):
         raise config.Error("missing checkout")
@@ -2079,16 +2079,17 @@ def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
     if not deliver._head_ref(branch):
         raise config.Error(f"invalid origin ref: {ref!r}")
 
-    env = gitcall.base_env(wt)
+    env, head, repacked = gitcall.base_env(wt), f"refs/heads/{branch}", False
     origin = _origin_settings(wt, env, for_push=for_push)
     url, destination = origin[:2]
     source, read_env = ("origin", env) if url == destination else _push_source(env, destination)
 
     def same_origin():
-        if _origin_settings(wt, env, for_push=for_push) != origin:
+        nonlocal repacked
+        current = _origin_settings(wt, env, for_push=for_push)
+        if current != origin:
+            repacked = not fetch and not repacked and _packed_terminal(origin, current)
             raise config.Error("origin changed")
-
-    head = f"refs/heads/{branch}"
 
     def advertised():
         try:
@@ -2096,16 +2097,21 @@ def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
         except gitcall.Stopped:
             raise gitcall.Stopped(f"git ls-remote stopped in {wt}") from None
         same_origin()
-        if rc == 0 and sha is None:
+        if rc == 0 and sha is None and (for_push or fetch):
             if for_push:
                 return ""
-            if fetch:
-                raise config.Error(f"{ref} does not exist on origin; nothing to merge into")
+            raise config.Error(f"{ref} does not exist on origin; nothing to merge into")
         if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):
             raise config.Error(f"cannot read a commit for {ref} from origin")
         return sha
 
-    tip = advertised()
+    try:
+        tip = advertised()
+    except config.Error:
+        if not repacked:
+            raise
+        origin = _origin_settings(wt, env, for_push=for_push)
+        tip = advertised()
     if not fetch:
         return tip
 
@@ -2117,8 +2123,7 @@ def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
     # A tracking ref can be another worktree's alias, even if it was direct a moment ago.
     try:
         rc, out = gitcall.fetch(wt, "origin", "--no-write-fetch-head", "--no-tags", "--no-prune",
-                                "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", head,
-                                env=env, before_retry=confirm)
+                                "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", head, env=env, before_retry=confirm)
     except gitcall.Stopped:
         raise gitcall.Stopped(f"git fetch stopped in {wt}") from None
     confirm()   # Even a failed fetch may mean the branch disappeared.

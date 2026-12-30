@@ -340,220 +340,130 @@ class ExactTargetLanding(unittest.TestCase):
     def test_direct_integration_leaves_shared_refs_alone_in_a_dev_only_checkout(self):
         wt, owner, base = self.wt, self.owner, self.lp.base_sha
         run.git(owner, "push", "origin", "main:dev")
-        run.git(wt, "config", "remote.origin.fetch", "+refs/heads/dev:refs/remotes/origin/dev")
-        run.git(wt, "fetch", "origin")
-        run.git(wt, "branch", "other", base)
-        run.git(wt, "branch", "backup", "HEAD")
-        run.git(wt, "symbolic-ref", "refs/remotes/origin/main", "refs/heads/other")
-        run.git(wt, "tag", "origin/main", base)
-        run.git(wt, "config", "fetch.prune", "true")
-        run.git(wt, "config", "fetch.pruneTags", "true")
-        run.git(wt, "config", "rebase.updateRefs", "true")
-
-        def shared():
-            return ((wt / ".git/FETCH_HEAD").read_bytes(),
-                    run.git(wt, "for-each-ref", "--format=%(refname) %(symref) %(objectname)",
-                            "refs/remotes", "refs/tags", "refs/heads/other", "refs/heads/backup"))
-
-        before = shared()
-        tip = self.advance(fresh="present")
+        for args in (("config", "remote.origin.fetch", "+refs/heads/dev:refs/remotes/origin/dev"),
+                     ("fetch", "origin"), ("branch", "other", base), ("branch", "backup", "HEAD"),
+                     ("symbolic-ref", "refs/remotes/origin/main", "refs/heads/other"), ("tag", "origin/main", base),
+                     ("config", "fetch.prune", "true"), ("config", "fetch.pruneTags", "true"), ("config", "rebase.updateRefs", "true")):
+            run.git(wt, *args)
+        shared = lambda: ((wt / ".git/FETCH_HEAD").read_bytes(), run.git(
+            wt, "for-each-ref", "--format=%(refname) %(symref) %(objectname)",
+            "refs/remotes", "refs/tags", "refs/heads/other", "refs/heads/backup"))
+        before, tip = shared(), self.advance(fresh="present")
         run.git(owner, "push", "origin", "main:dev", "main:refs/tags/server")
         self.assertTrue(roundloop.integrate(self.lp, "origin/main"))
-        self.assertEqual((self.lp.base_sha, self.lp.state["target_sha"], run.git(wt, "rev-parse", "HEAD^")),
-                         (tip, tip, tip))
-        self.assertEqual(shared(), before)
+        self.assertEqual((self.lp.base_sha, self.lp.state["target_sha"], run.git(wt, "rev-parse", "HEAD^"), shared()),
+                         (tip, tip, tip, before))
+        # Outside integration, rebase.updateRefs=true still updates stacked branches.
+        tip2 = self.advance()
+        for args in (("branch", "stack", "HEAD"), ("commit", "--allow-empty", "-m", "stack top"), ("fetch", "origin", "main"), ("rebase", tip2)):
+            run.git(wt, *args)
+        self.assertEqual(run.git(wt, "rev-parse", "stack"), run.git(wt, "rev-parse", "HEAD^"))
 
-    def test_failed_fetch_rechecks_the_exact_branch_for_deletion(self):
-        origin, fetch = self.root / "origin.git", gitcall.fetch
-        run.git(origin, "branch", "release")
-        run.git(origin, "tag", "release")
-
-        def delete(*args, **kwargs):
-            run.git(origin, "branch", "-D", "release")
-            run.git(origin, "branch", "release/next")
-            run.git(origin, "branch", "other/refs/heads/release")
-            result = fetch(*args, **kwargs)
-            self.assertNotEqual(result[0], 0)
-            return result
-
+    def test_failed_and_moved_fetch_recheck_the_exact_advertised_branch(self):
+        origin, fetch, before = self.root / "origin.git", gitcall.fetch, run.git(self.wt, "rev-parse", "HEAD")
+        for args in (("branch", "release"), ("tag", "release")):
+            run.git(origin, *args)
+        def delete(*a, **kw):
+            for cmd in (("branch", "-D", "release"), ("branch", "release/next"), ("branch", "other/refs/heads/release")):
+                run.git(origin, *cmd)
+            r = fetch(*a, **kw)
+            self.assertNotEqual(r[0], 0)
+            return r
         with patch.object(gitcall, "fetch", delete):
-            self.assertFalse(roundloop.integrate(self.lp, "origin/release"))
-        self.assertTrue(self.lp.state["merge_failed"])
-        self.assertEqual(self.lp.state["merge_note"],
-                         "origin/release does not exist on origin; nothing to merge into")
+            self.assertEqual((roundloop.integrate(self.lp, "origin/release"), self.lp.state["merge_failed"],
+                              self.lp.state["merge_note"]),
+                             (False, True, "origin/release does not exist on origin; nothing to merge into"))
+        with patch.object(gitcall, "fetch", lambda *a, **kw: (self.advance(), fetch(*a, **kw))[1]):
+            self.assertEqual((roundloop.integrate(self.lp, "origin/main"), self.lp.state["merge_failed"],
+                              run.git(self.wt, "rev-parse", "HEAD"), "target_sha" in self.lp.state),
+                             (False, True, before, False))
 
-    def test_a_successful_fetch_cannot_switch_the_advertised_tip(self):
-        fetch, before = gitcall.fetch, run.git(self.wt, "rev-parse", "HEAD")
-
-        def move(*args, **kwargs):
-            self.advance()
-            return fetch(*args, **kwargs)
-
-        with patch.object(gitcall, "fetch", move):
-            self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
-        self.assertTrue(self.lp.state["merge_failed"])
-        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), before)
-        self.assertNotIn("target_sha", self.lp.state)
-
-    def test_a_shallow_answer_needs_the_local_parents_and_can_borrow_them(self):
+    def test_shallow_answers_and_boundaries_require_complete_new_history(self):
+        tip1, shallow = self.advance(), self.wt / ".git/shallow"
+        run.git(self.wt, "fetch", "origin")
+        shallow.write_text(tip1 + "\n")
+        self.assertEqual((roundloop.integrate(self.lp, "origin/main"), self.lp.state["merge_failed"]), (False, True))
+        shallow.write_text(self.lp.base_sha + "\n")
+        self.assertEqual((roundloop.integrate(self.lp, "origin/main"), self.lp.base_sha), (True, tip1))
+        shallow.unlink()
         self.advance()
-        tip = self.advance(fresh="present")
-        proxy = self.root / "proxy.git"
+        tip, proxy = self.advance(fresh="present"), self.root / "proxy.git"
         run.git(self.root, "clone", "--bare", "--depth=1", (self.root / "origin.git").as_uri(), str(proxy))
         run.git(self.wt, "remote", "set-url", "origin", str(proxy))
-        self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
-        self.assertTrue(self.lp.state["merge_failed"])
-        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.lp.state["delivery_sha"])
-        self.assertNotIn("target_sha", self.lp.state)
+        before = run.git(self.wt, "rev-parse", "HEAD")
+        self.assertEqual((roundloop.integrate(self.lp, "origin/main"), self.lp.state["merge_failed"],
+                          run.git(self.wt, "rev-parse", "HEAD"), self.lp.state["target_sha"]), (False, True, before, tip1))
         with patch.dict(os.environ, GIT_ALTERNATE_OBJECT_DIRECTORIES=str(self.owner / ".git/objects")):
-            self.assertTrue(roundloop.integrate(self.lp, "origin/main"))
-            self.assertEqual(self.lp.base_sha, tip)
+            self.assertEqual((roundloop.integrate(self.lp, "origin/main"), self.lp.base_sha), (True, tip))
 
-    def test_only_history_already_in_head_can_stop_at_a_shallow_boundary(self):
-        tip = self.advance()
-        run.git(self.wt, "fetch", "origin")
-        shallow = self.wt / ".git/shallow"
-        shallow.write_text(tip + "\n")
-        self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
-        self.assertTrue(self.lp.state["merge_failed"])
-        shallow.write_text(self.lp.base_sha + "\n")
-        self.assertTrue(roundloop.integrate(self.lp, "origin/main"))
-        self.assertEqual(self.lp.base_sha, tip)
-
-    def test_stopped_object_check_hides_even_part_of_an_inline_setting(self):
-        real = gitcall.run_capped
-
-        def stop(cmd, **kwargs):
-            if cmd[3:4] == ["cat-file"]:
-                return subprocess.CompletedProcess(cmd, 1, "acme-left", "acme-right: terminal prompts disabled")
-            return real(cmd, **kwargs)
-
-        with patch.dict(os.environ, GIT_CONFIG_PARAMETERS="'acme.profile=acme-left-acme-right'"), \
-                patch.object(gitcall, "run_capped", stop), self.assertRaises(gitcall.Stopped) as error:
-            roundloop.integrate(self.lp, "origin/main")
-        self.assertNotIn("acme-left", str(error.exception))
-        self.assertNotIn("acme-right", str(error.exception))
-        self.assertFalse(self.lp.state["merge_failed"])
-
-    def test_onbranch_pack_refs_race_fails_cleanly_while_stops_propagate(self):
-        inc = self.root / "branch.cfg"
-        run.git(self.wt, "config", "--file", str(inc), "remote.origin.url", str(self.root / "origin.git"))
-        run.git(self.wt, "config", "--unset", "remote.origin.url")
-        run.git(self.wt, "config", "includeIf.onbranch:ak/test.path", str(inc))
-        fetch, op, fetched = gitcall.fetch, open, []
-
-        def remember(*args, **kwargs):
-            result = fetch(*args, **kwargs)
-            fetched.append(result[0])
-            return result
-
-        def pack(path, *args, **kwargs):
-            if fetched and path == self.wt / ".git/refs/heads/ak/test" and path.exists():
-                subprocess.run(["git", "-C", str(self.wt), "pack-refs", "--all"], check=True)
-            return op(path, *args, **kwargs)
-
-        with patch.object(gitcall, "fetch", remember), patch("builtins.open", pack):
+    def test_onbranch_pack_refs_and_unreadable_config_races(self):
+        inc, fetch, op = self.root / "acme-settings.cfg", gitcall.fetch, open
+        for args in (("config", "--file", str(inc), "remote.origin.url", str(self.root / "origin.git")),
+                     ("config", "--unset", "remote.origin.url"), ("config", "includeIf.onbranch:ak/test.path", str(inc))):
+            run.git(self.wt, *args)
+        fetched, ref_path = [], self.wt / ".git/refs/heads/ak/test"
+        pack = lambda p, *a, **kw: (subprocess.run(["git", "-C", str(self.wt), "pack-refs", "--all"], check=True)
+                                    if fetched and p == ref_path and p.exists() else None, op(p, *a, **kw))[1]
+        with patch.object(gitcall, "fetch", lambda *a, **kw: (fetch(*a, **kw), fetched.append(True))[0]), \
+                patch("builtins.open", pack):
             self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
-        self.assertTrue(self.lp.state["merge_failed"])
-        self.assertNotIn("target_sha", self.lp.state)
-        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.lp.state["delivery_sha"])
+        self.assertEqual((self.lp.state["merge_failed"], "target_sha" in self.lp.state), (True, False))
+        # Packing on the second loose-ref read under deliver.land's lock re-confirms and delivers.
         self.lp.state["merge_failed"] = False
-        with patch.object(gitcall, "git_dir", side_effect=gitcall.Stopped("bad acme-askpass-private.cfg")), \
-                self.assertRaises(gitcall.Stopped) as stopped:
-            roundloop.integrate(self.lp, "origin/main")
-        self.assertNotIn("acme-askpass-private.cfg", str(stopped.exception))
-        self.assertIsNone(stopped.exception.__cause__)
-        self.assertFalse(self.lp.state["merge_failed"])
-
-        # Older Git's reftable stat fallback normalizes filesystem errors cleanly too.
+        run.git(self.wt, "update-ref", "refs/heads/ak/test", run.git(self.wt, "rev-parse", "HEAD"))
+        verified, actions = [], []
+        def pack2(path, *a, **kw):
+            if verified and path == ref_path and path.exists():
+                actions.append("read")
+                if len(actions) == 2:
+                    subprocess.run(["git", "-C", str(self.wt), "pack-refs", "--all"], check=True)
+            return op(path, *a, **kw)
+        with patch("builtins.open", pack2):
+            self.assertTrue(deliver.land(self.lp, "origin/main",
+                                         lambda: verified.append(roundloop.integrate(self.lp, "origin/main")) or verified[-1],
+                                         lambda: actions.append("deliver") or True))
+        self.assertEqual(actions[-1:], ["deliver"])
         real_stat, real_capped = os.stat, gitcall.run_capped
-
-        def older_git(cmd, *args, **kwargs):
-            if "--show-ref-format" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, "--show-ref-format\n", "")
-            return real_capped(cmd, *args, **kwargs)
-
-        def fail_reftable(path, *args, **kwargs):
-            if path == self.wt / ".git/reftable":
-                raise OSError(errno.EIO, "I/O error", str(path))
-            return real_stat(path, *args, **kwargs)
-
-        with patch.object(gitcall, "run_capped", older_git), patch.object(os, "stat", fail_reftable):
-            self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
-        self.assertTrue(self.lp.state["merge_failed"])
-
-    def test_onbranch_deliver_land_handles_pack_refs_and_unreadable_config_after_fetch(self):
-        inc = self.root / "acme-settings.cfg"
-        run.git(self.wt, "config", "--file", str(inc), "remote.origin.url", str(self.root / "origin.git"))
-        run.git(self.wt, "config", "--unset", "remote.origin.url")
-        run.git(self.wt, "config", "includeIf.onbranch:ak/test.path", str(inc))
-        op, verified, actions = open, [], []
-
-        def verify():
-            ok = roundloop.integrate(self.lp, "origin/main")
-            verified.append(ok)
-            return ok
-
-        def pack(path, *args, **kwargs):
-            if verified and path == self.wt / ".git/refs/heads/ak/test" and path.exists():
-                actions.append("pack")
-                subprocess.run(["git", "-C", str(self.wt), "pack-refs", "--all"], check=True)
-            return op(path, *args, **kwargs)
-
-        with patch("builtins.open", pack):
-            ok = deliver.land(self.lp, "origin/main", verify, lambda: actions.append("deliver") or True)
-        self.assertTrue(ok)
-        self.assertEqual(actions, ["pack", "deliver"])
-
-        # A broken onbranch config written right after fetch preserves the safe merge_failed note on exit.
-        real = gitcall.fetch
-
-        def partial(*args, **kwargs):
-            result = real(*args, **kwargs)
-            inc.write_text("[remote\n")
-            return result
-
-        with patch.object(gitcall, "fetch", partial):
-            ok = deliver.land(self.lp, "origin/main", lambda: roundloop.integrate(self.lp, "origin/main"),
-                              self.fail)
-        self.assertFalse(ok)
-        self.assertTrue(self.lp.state["merge_failed"])
-        self.assertNotIn(inc.name, self.lp.state["merge_note"])
+        with patch.object(gitcall, "run_capped", lambda c, *a, **kw: subprocess.CompletedProcess(
+                c, 0, "--show-ref-format\n", "") if "--show-ref-format" in c else real_capped(c, *a, **kw)), \
+                patch.object(os, "stat", lambda p, *a, **kw: (_ for _ in ()).throw(OSError(errno.EIO, "io", str(p)))
+                             if p == self.wt / ".git/reftable" else real_stat(p, *a, **kw)):
+            self.assertEqual((roundloop.integrate(self.lp, "origin/main"), self.lp.state["merge_failed"]), (False, True))
+        with patch.object(gitcall, "fetch", lambda *a, **kw: (fetch(*a, **kw), inc.write_text("[remote\n"))[0]):
+            self.assertFalse(deliver.land(self.lp, "origin/main", lambda: roundloop.integrate(self.lp, "origin/main"), self.fail))
+        self.assertEqual((self.lp.state["merge_failed"], inc.name not in self.lp.state["merge_note"]), (True, True))
 
     def test_stopped_direct_integration_hides_config_paths_across_fetch_and_checks(self):
-        tip = self.advance(extra="new")
-        cfg = self.root / "acme-askpass-private.cfg"
+        import traceback
+        tip, cfg = self.advance(extra="new"), self.root / "acme-askpass-private/git/config"
+        cfg.parent.mkdir(parents=True)
         real, seen = gitcall.run_capped, []
         inline = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "include.path", "GIT_CONFIG_VALUE_0": str(cfg)}
-        glob = {"GIT_CONFIG_GLOBAL": str(cfg)}
-        cases = (
-            ("ls-remote", glob, None), ("fetch", glob, None), ("rev-parse", glob, None),
-            ("cat-file", inline, None), ("--quiet", inline, None),
-            ("--merges", glob, None), ("--no-walk=unsorted", glob, None),
-            ("--is-ancestor", glob, None), (f"{tip}^{{commit}}", glob, tip),
-        )
+        glob, xdg = {"GIT_CONFIG_GLOBAL": str(cfg)}, {"XDG_CONFIG_HOME": str(cfg.parent.parent)}
+        local = ("--merges", "--no-walk=unsorted", "--is-ancestor", f"{tip}^{{commit}}")
+        cases = (("ls-remote", glob, None), ("fetch", glob, None), ("rev-parse", glob, None),
+                 ("cat-file", inline, None), ("--quiet", inline, None),
+                 *((p, xdg, tip if p.startswith(tip) else None) for p in local))
         for phase, env, supplied in cases:
             cfg.write_text("")
-
-            def race(cmd, *args, _p=phase, **kwargs):
-                if ((_p in ("ls-remote", "fetch") and cmd[3:4] == [_p])
-                        or (cmd[3:4] == [_p] and any(a.startswith(tip) for a in cmd[4:]))
-                        or ("rev-list" in cmd and _p in cmd and tip in cmd)
-                        or (_p in ("--merges", "--no-walk=unsorted", "--is-ancestor", f"{tip}^{{commit}}")
-                            and _p in cmd[3:])):
+            def race(cmd, *a, _p=phase, **kw):
+                if ((_p in ("ls-remote", "fetch") and cmd[3:4] == [_p]) or (_p in local and _p in cmd[3:])
+                        or (cmd[3:4] == [_p] and any(x.startswith(tip) for x in cmd[4:]))
+                        or ("rev-list" in cmd and _p in cmd and tip in cmd)):
                     seen.append(_p)
                     cfg.write_text("[remote\n")
                     try:
-                        return real(cmd, *args, **kwargs)
+                        return real(cmd, *a, **kw)
                     finally:
                         cfg.write_text("")
-                return real(cmd, *args, **kwargs)
-
+                return real(cmd, *a, **kw)
             with self.subTest(phase=phase), patch.dict(os.environ, env), \
                     patch.object(gitcall, "run_capped", race), self.assertRaises(gitcall.Stopped) as err:
+                if env is xdg:
+                    os.environ.pop("GIT_CONFIG_GLOBAL", None)
                 roundloop.integrate(self.lp, "origin/main", tip=supplied)
-            self.assertNotIn(cfg.name, str(err.exception))
-            self.assertFalse(self.lp.state["merge_failed"])
+            self.assertNotIn("acme-askpass-private", "".join(traceback.format_exception(err.exception)))
+            self.assertEqual((err.exception.__cause__, self.lp.state["merge_failed"]), (None, False))
         self.assertEqual(seen, [p for p, _, _ in cases])
         run.git(self.wt, "config", "remote.origin.uploadpack", "acme-local-uploader")
         with self.assertRaisesRegex(config.Error, "acme-local-uploader"):

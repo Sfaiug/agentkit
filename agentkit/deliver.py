@@ -1827,44 +1827,37 @@ def land(lp, upstream, verify, deliver):
         if not lp.wt or Path(lp.wt).absolute() != wt:
             raise config.Error(f"Git checkout changed during verification at {wt}")
 
-    recorded = False
-    try:
-        with _delivery_env(), gitcall.integration_checkout(wt), landing_weight(lp), landing_mark(lp):
-            destination = turn_path(lp, upstream)
-            gitcall.check_integration(hold_head=False)
-            if not verify():
-                recorded = bool(lp.state.get("merge_failed"))
-                return False
-            check_checkout()
-            gitcall.check_integration(hold_head=True)
-            if turn_path(lp, upstream) != destination:
-                raise config.Error("delivery destination changed during verification")
-            if lp.state.get("step") != "merge":
-                _merge_step(lp)
-            with merge_lock(lp, upstream) as locked:
-                def check_destination():
-                    check_checkout()
-                    gitcall.check_integration()
-                    held = _HELD_LOCK.get()
-                    if (locked != destination or turn_path(lp, upstream) != locked
-                            or (held and (held[0] != locked or not _same_lock_file(held[1], locked)))):
-                        raise config.Error("delivery destination changed during verification")
-
-                check_destination()
-                tip = transitions.origin_branch_sha(wt, upstream)
-                check_destination()
-                if tip != lp.base_sha:
-                    return roundloop.park_waiting(lp, f"{upstream} changed since verification",
-                                        upstream, lp.base_sha)
-                # Delivery itself may reintegrate (e.g. a BEHIND retry) while keeping the checkout root.
-                gitcall.check_integration(hold_head=False)
-                return deliver()
-    except gitcall.Stopped:
-        raise
-    except config.Error:
-        if recorded:
+    failed = False
+    with _delivery_env(), gitcall.integration_checkout(wt, failed=lambda: failed), landing_weight(lp), landing_mark(lp):
+        destination = turn_path(lp, upstream)
+        gitcall.check_integration(hold_head=False)
+        if not verify():
+            failed = bool(lp.state.get("merge_failed"))
             return False
-        raise
+        check_checkout()
+        gitcall.check_integration(hold_head=True)
+        if turn_path(lp, upstream) != destination:
+            raise config.Error("delivery destination changed during verification")
+        if lp.state.get("step") != "merge":
+            _merge_step(lp)
+        with merge_lock(lp, upstream) as locked:
+            def check_destination():
+                check_checkout()
+                gitcall.check_integration()
+                held = _HELD_LOCK.get()
+                if (locked != destination or turn_path(lp, upstream) != locked
+                        or (held and (held[0] != locked or not _same_lock_file(held[1], locked)))):
+                    raise config.Error("delivery destination changed during verification")
+
+            check_destination()
+            tip = transitions.origin_branch_sha(wt, upstream)
+            check_destination()
+            if tip != lp.base_sha:
+                return roundloop.park_waiting(lp, f"{upstream} changed since verification",
+                                    upstream, lp.base_sha)
+            # Delivery itself may reintegrate (e.g. a BEHIND retry) while keeping the checkout root.
+            gitcall.check_integration(hold_head=False)
+            return deliver()
 
 
 # A green delivery further back in its line looks again after this many seconds for each member
