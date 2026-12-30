@@ -452,6 +452,51 @@ class CapacityProjectGrowth(Sandbox):
             spy_granted.assert_not_called()
         self.assertEqual(len(self.rows()), 2)
 
+    def test_trial_survives_checkout_writer_burst(self):
+        self.seed_launch_history(500, 180)
+        room = self.unit_readings(650)
+
+        def probe(busy_for=.486, **extra):
+            sleeps = []
+            with ExitStack() as writer:
+                writer.enter_context(waiter.writing(history.path()))
+
+                def sleep(delay):
+                    sleeps.append(delay)
+                    history.time.time.return_value += delay
+                    if sum(sleeps) >= busy_for:
+                        writer.close()
+
+                with patch.object(memory_comparison, "time", Clock(sleep)):
+                    result = self.probe(SMALL_REPO, room, extra=extra)
+            self.assertEqual(sleeps[:5], [.001, .002, .004, .008, .016])
+            self.assertLessEqual(max(sleeps), .032)
+            self.assertLessEqual(sum(sleeps), 2)
+            self.assertGreaterEqual(sum(sleeps), min(busy_for, 2 - .032))
+            return result
+
+        with patch.object(launch_memory, "granted", wraps=launch_memory.granted) as granted:
+            ok, peer = probe(run_id="peer", queued_at=NOW - 1, process_identity=BIRTH)
+            self.assertTrue(ok)
+            directory = config.RUNS / "peer"
+            directory.mkdir()
+            record.save_state(directory, peer)
+            poll_at = history.time.time()
+            self.assertFalse(probe()[0])
+            self.assertFalse(probe(busy_for=3)[0])
+
+        granted.assert_called_once()
+        grant, poll = self.rows()
+        self.assertEqual((grant["at"], grant["trial_peak_mb"], grant["admitted"], grant["trial_admitted"]),
+                         (NOW, 281.25, 1, 1))
+        self.assertEqual(poll["at"], poll_at)
+        self.assertEqual((poll["starting_mb"], poll["trial_starting_mb"], poll["admitted"], poll["trial_admitted"]),
+                         (500, 281.25, 0, 1))
+        starter, = json.loads(poll["starters"])
+        projection = starter["projection"]
+        self.assertEqual((projection["pending"], projection["grant_id"], projection["grant_at"],
+                          projection["estimate_mb"]), (True, grant["rowid"], NOW, 281.25))
+
     def test_trial_keeps_grant_price_until_launch(self):
         self.seed_launch_history(500, 180)
         directory = config.RUNS / "peer"

@@ -27,8 +27,10 @@ CREATE TABLE IF NOT EXISTS memory_comparisons (
 """
 
 
-# Bounded nonblocking retries cover brief history.db writers (~1-3 ms) without stalling a launch.
-_WRITE_BACKOFF = (0.001, 0.002, 0.004, 0.008, 0.016, 0.032)
+# A burst of 13 checkout writers took up to 486 ms. Fit as many full 32 ms retries
+# as waiter.connect's two seconds allow. A blocking flock could strand the launch
+# behind a stopped writer.
+_WRITE_BACKOFF = (0.001, 0.002, 0.004, 0.008, 0.016) + (0.032,) * 61
 
 
 def _sqlite_busy(exc):
