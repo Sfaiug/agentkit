@@ -51,6 +51,7 @@ STARTING = 6 * SLOT_POLL    # seconds past launching a worker that a run counts 
 
 
 GATE_POLL = 15      # seconds between a waiting gate's tries for a turn; each rewrites its log line
+GATE_WAIT = "waiting for test capacity"
 # Seconds after which a piece that has a turn asks for no free core at its next look.  The turn's
 # cores were counted as it was taken (`_more`); a look since counts whatever anyone on the host has
 # ready, and in the night of 26 December 2026 found no core free 160 times of 173: 11 turns were
@@ -1511,36 +1512,38 @@ def clear_landing_wait(run_dir):
 def mark_gate_wait(run_dir, of, since=None):
     """Put `waiting for a heavy suite turn` on the record, or take it off (`of` None).
 
-    `of` is the repository the waiter checks, kept on the mark from the
-    per-repository turns; the note and the rank are host-wide and ignore it.  With
-    this process's pid and the wait's start, so a
-    freed turn goes to the round check that has waited longest.  A landing run's mark
-    says so, and its wait's file ranks it (`landing_wait`); the start of its first
-    landing wait lives beside the record, where
-    whole-record saves cannot wipe it (see `_first_landing_wait`): that start is
-    what this returns for a lander, the wait's own start otherwise, and None when
-    it recorded none.  A suite whose pieces wait for more turns passes the `since` it
-    was admitted at, so it keeps its place.
+    `of` names the repository, though turns are host-wide. Return the rank, or None
+    when no wait was recorded. A lander ranks by its first wait (`landing_wait`).
+    A suite asking for more turns keeps its admission rank in `since`, so only
+    the display uses `wait_since` when the current wait began later.
     """
-    since = since or time.time()
+    if not since:
+        since = now = time.time()
+    else:
+        try:
+            now = time.time()
+        except (run_record.StopRequested, gitcall.Stopped):
+            raise
+        except Exception:
+            now = None    # Losing the display clock must not cost a piece its rank.
     try:
         with run_record.record(run_dir) as state:
-            if state and state.get("state") == "running":
-                if of:
-                    if state.get("landing"):
-                        first = _first_landing_wait(run_dir)
-                        if first is None:
-                            first = since
-                            _seed_landing_wait(run_dir, since)
-                        state["gate_turn"] = {"pid": os.getpid(), "of": str(of),
-                                              "since": since, "by_seat": True, "landing": True}
-                        return first
-                    state["gate_turn"] = {"pid": os.getpid(), "of": str(of), "since": since,
-                                          "by_seat": True}
-                else:
-                    state.pop("gate_turn", None)
-                    since = None
-                return since
+            if not state or state.get("state") != "running":
+                return None
+            if not of:
+                state.pop("gate_turn", None)
+                return None
+            turn = state["gate_turn"] = {"pid": os.getpid(), "of": str(of), "since": since,
+                                         "by_seat": True}
+            if now is None or (run_record.finite_number(since) and since < now):
+                turn["wait_since"] = now
+            if state.get("landing"):
+                turn["landing"] = True
+                first = _first_landing_wait(run_dir)
+                if first is not None:
+                    return first
+                _seed_landing_wait(run_dir, since)
+            return since
     except OSError:
         pass            # an unmarked record costs a status line, never the turn
     return None

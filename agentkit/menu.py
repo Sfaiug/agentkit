@@ -1515,7 +1515,12 @@ def _worker_wait(state, now):
         # Ask about the wait first: if the delivery owner dies between reads, the
         # loss of its wait must not look like a return to work.
         if gate.gate_turn_note(state):
-            return "waiting for tests", state["gate_turn"].get("since")
+            turn = state["gate_turn"]
+            rank = turn.get("since")
+            start = turn.get("wait_since", rank)
+            if record.finite_number(start) and record.finite_number(rank) and start < rank:
+                start = None
+            return gate.GATE_WAIT, start
         until = watch.loop_wait(state)
         if until == math.inf and state.get("delivery_wait"):
             return "waiting to merge", None
@@ -1653,7 +1658,7 @@ class Task(tuple):
         task.since = since if record.finite_number(since) and 0 < since <= now else None
         try:
             task.age = terminal.format_age(now - since) if task.since is not None else None
-        except record.StopRequested:
+        except (record.StopRequested, gitcall.Stopped):
             raise
         except Exception:
             task.age = None  # The listing still needs the activity even if the age cannot be drawn.

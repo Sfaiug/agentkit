@@ -421,7 +421,7 @@ class DeliveryWait(unittest.TestCase):
                 block = self._run_block(args)
                 text = " ".join([block[0], *self._status_notes(block)])
                 self.assertEqual(text.count("waiting for a heavy suite turn 2m"), 1, text)
-                self.assertNotIn("waiting for tests", text)
+                self.assertNotIn("waiting for test capacity", text)
                 self.assertNotIn("11m", text)
             self.lp.state["gate_turn"] = {"pid": pid, "since": 400}
             self.lp.write()
