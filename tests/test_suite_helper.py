@@ -599,6 +599,190 @@ class SuiteHelper(unittest.TestCase):
             self.assertIsNone(helper.start(1, 512, self.repo, lambda _: None, "true", one=True,
                                            commit=oid, warm=True)[0])
 
+    def test_start_declines_when_revision_or_branch_moves_during_setup(self):
+        git = lambda *a: gitcall.git(self.repo, *a, env=gitcall.STAMP)
+        first = git("rev-parse", "HEAD")
+        (self.repo / helper.RECIPE).write_text("FROM acme/new\n")
+        git("commit", "-qam", "new")
+        second = git("rev-parse", "HEAD")
+        calls = self.fake / "calls"
+
+        def reset(branch="main", tip=first):
+            git("checkout", "-q", "--detach", tip)
+            git("branch", "-f", "main", tip)
+            git("branch", "-f", "other", tip)
+            if branch:
+                git("checkout", "-q", branch)
+            git("update-ref", "refs/remotes/origin/main", first)
+            git("update-ref", "refs/remotes/origin/other", first)
+            git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+            calls.unlink(missing_ok=True)
+
+        def verbs():
+            return calls.read_text().split() if calls.exists() else []
+
+        cases = (
+            ("useful advances detached", None, "useful", lambda: git("checkout", "-q", "--detach", second), {}),
+            ("useful switches branch at same commit", "main", "useful", lambda: git("checkout", "-q", "other"), {}),
+            ("useful detaches at same commit", "main", "useful", lambda: git("checkout", "-q", "--detach", first), {}),
+            ("useful changes origin default", "main", "useful",
+             lambda: git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/other"), {}),
+            ("useful advances explicit ref", "main", "useful",
+             lambda: git("branch", "-f", "other", second), {"commit": "other"}),
+            ("known advances head", "main", "known", lambda: git("checkout", "-q", "--detach", second), {}),
+            ("known switches branch at same commit", "main", "known", lambda: git("checkout", "-q", "other"), {}),
+            ("known drops origin default", "main", "known",
+             lambda: git("update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD"), {}),
+            ("known drops origin target", "main", "known",
+             lambda: git("update-ref", "-d", "refs/remotes/origin/main"), {}),
+            ("recipe advances head and origin", "main", "recipe",
+             lambda: (git("checkout", "-q", "--detach", second),
+                      git("update-ref", "refs/remotes/origin/main", second)), {}),
+            ("room advances head on turn", "main", "room",
+             lambda: git("checkout", "-q", "--detach", second), {"turn": lambda _tar: None}),
+            ("turn callback advances head", "main", "turn",
+             lambda: git("checkout", "-q", "--detach", second), {}),
+        )
+        for name, branch, when, move, extra in cases:
+            with self.subTest(case=name):
+                reset(branch=branch)
+                kw = dict(extra)
+                stack = ExitStack()
+                with stack:
+                    if when == "useful":
+                        kw["useful"] = lambda _a, m=move: (m(), True)[1]
+                    elif when == "known":
+                        orig = helper._known
+                        stack.enter_context(patch.object(
+                            helper, "_known", lambda *a, m=move, o=orig: (o(*a), m())[0]))
+                    elif when == "recipe":
+                        orig = helper._recipe
+                        stack.enter_context(patch.object(
+                            helper, "_recipe", lambda *a, m=move, o=orig, **k: (o(*a, **k), m())[0]))
+                    elif when == "room":
+                        stack.enter_context(patch.object(
+                            helper, "room", lambda *a, m=move: (m(), ((1, 2, 4096, 1), ""))[1]))
+                        (config.HOME / config.CONFIG_NAME).write_text(
+                            '[machines."acme-mac"]\nwork = ["turns"]\n')
+                    elif when == "turn":
+                        kw["turn"] = lambda _tar, m=move: m()
+                        (config.HOME / config.CONFIG_NAME).write_text(
+                            '[machines."acme-mac"]\nwork = ["turns"]\n')
+                        stack.enter_context(patch.object(
+                            helper, "room", return_value=((1, 2, 4096, 1), "")))
+                    away, why = helper.start(1, 512, self.repo, lambda _: None, "true", **kw)
+                self.assertIsNone(away)
+                self.assertTrue(why)
+                self.assertNotIn("prepare", verbs())
+                self.assertNotIn("finish", verbs())
+                (config.HOME / config.CONFIG_NAME).write_text('suite_helper = "acme-mac"\n')
+
+        # An explicit full commit ID still ships even if HEAD moves, without a local branch.
+        reset("main", first)
+        away, why = helper.start(1, 512, self.repo, lambda _: None, "true", commit=first,
+                                 useful=lambda _a: (git("checkout", "-q", "--detach", second), True)[1])
+        self.assertIsNotNone(away, why)
+        self.assertEqual(away.branch, "")
+        with tarfile.open(self.fake / "parcel.tar") as tar:
+            self.assertEqual(tar.extractfile("heads").read().decode().split()[0], first)
+        helper.finish(away)
+
+        # A transient spawn error or stop during the post-prepare recheck releases the prepared key.
+        for exc, raises in ((BlockingIOError(11, "try again"), False),
+                            (gitcall.Stopped("timed out"), True)):
+            with self.subTest(exc=type(exc).__name__):
+                reset("main", first)
+                seen, remote, rev = [], helper._remote, helper._revision
+
+                def observe(alias, verb, *args, **kwargs):
+                    reply = remote(alias, verb, *args, **kwargs)
+                    if verb == "prepare":
+                        seen.append(args[0])
+                    return reply
+
+                def fail_after_prepare(*args, _exc=exc):
+                    if seen:
+                        raise _exc
+                    return rev(*args)
+
+                with patch.object(helper, "_remote", side_effect=observe), \
+                        patch.object(helper, "_revision", side_effect=fail_after_prepare):
+                    if raises:
+                        with self.assertRaises(type(exc)):
+                            helper.start(1, 512, self.repo, lambda _: None, "true")
+                    else:
+                        away, why = helper.start(1, 512, self.repo, lambda _: None, "true")
+                        self.assertIsNone(away)
+                        self.assertTrue(why)
+                self.assertEqual(verbs(), ["probe", "known", "prepare", "finish"])
+
+        # Movement during prepare (whether LACKS or exit 0, including turns) declines and finishes.
+        for label, code, move, turn_case in (
+                ("lacks then advance", helper.LACKS, lambda: git("checkout", "-q", "--detach", second), False),
+                ("prepare advances turn", 0, lambda: git("checkout", "-q", "--detach", second), True),
+                ("prepare switches branch", 0, lambda: git("checkout", "-q", "other"), False)):
+            with self.subTest(case=label):
+                reset("main", first)
+                remote = helper._remote
+                if turn_case:
+                    (config.HOME / config.CONFIG_NAME).write_text(
+                        '[machines."acme-mac"]\nwork = ["turns"]\n')
+
+                def prepare_then_move(alias, verb, *args, _code=code, _move=move, **kwargs):
+                    reply = remote(alias, verb, *args, **kwargs)
+                    if verb == "probe" and turn_case:
+                        reply.stdout += "turns 1\n"
+                    if verb == "prepare":
+                        reply.returncode = _code
+                        _move()
+                    return reply
+
+                with patch.object(helper, "_known", return_value=[first]), \
+                        patch.object(helper, "_remote", side_effect=prepare_then_move):
+                    away, why = helper.start(1, 512, self.repo, lambda _: None, "true",
+                                             turn=(lambda _tar: None) if turn_case else None)
+                self.assertIsNone(away)
+                self.assertTrue(why)
+                self.assertEqual(verbs(), ["probe", "prepare", "finish"])
+                (config.HOME / config.CONFIG_NAME).write_text('suite_helper = "acme-mac"\n')
+
+    def test_start_preserves_non_utf8_refs_and_propagates_stops(self):
+        git = lambda *a: gitcall.git(self.repo, *a, env=gitcall.STAMP)
+        raw_name = b"caf\xe9"
+        name = os.fsdecode(raw_name)
+        base = git("rev-parse", "refs/remotes/origin/HEAD")
+        git("branch", "-m", name)
+        git("commit", "-qm", "next", "--allow-empty")
+        head = git("rev-parse", "HEAD")
+        # Raw byte 0xe9 in branch name, and colliding refs/remotes/origin/caf\ufffd vs caf\xe9.
+        for collision in (False, True):
+            with self.subTest(collision=collision):
+                if collision:
+                    ref = f"refs/remotes/origin/{name}"
+                    git("update-ref", ref, base)
+                    git("symbolic-ref", "refs/remotes/origin/HEAD", ref)
+                    git("update-ref", "refs/remotes/origin/caf\ufffd", head)
+                away, why = helper.start(1, 512, self.repo, lambda _: None, "true")
+                self.assertIsNotNone(away, why)
+                try:
+                    with tarfile.open(self.fake / "parcel.tar") as parcel:
+                        heads = parcel.extractfile("heads").read().decode().split()
+                    self.assertEqual((os.fsencode(away.branch), os.fsencode(away.default), heads),
+                                     (raw_name, raw_name if collision else b"main", [head, base]))
+                finally:
+                    helper.finish(away)
+        # Unrepresentable ref names decline locally without contacting any helper.
+        (self.fake / "calls").unlink(missing_ok=True)
+        with patch.object(helper, "_decode_ref", return_value=None):
+            away, why = helper.start(1, 512, self.repo, lambda _: None, "true")
+        self.assertIsNone(away)
+        self.assertTrue(why)
+        self.assertFalse((self.fake / "calls").exists())
+        # Git stops propagate rather than turning into a refusal or warning.
+        with patch.object(gitcall, "tool_run", return_value=(None, b"", "timed out")):
+            with self.assertRaises(gitcall.Stopped):
+                helper.start(1, 512, self.repo, lambda _: None, "true")
+
 
 class HelperMac(unittest.TestCase):
     def setUp(self):

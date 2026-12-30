@@ -95,7 +95,67 @@ def _tip(ref):
     return f"{ref}^{{commit}}" if ref else "HEAD"
 
 
-def _recipe(cwd, repo, ref=None):
+def _git_out(cwd, *args, env):
+    """`(returncode, stdout bytes)` of git in `cwd`, keeping raw bytes and propagating stops."""
+    code, out, err = gitcall.tool_run(["git", "-C", str(cwd), *args], env=env, decode=bytes)
+    if gitcall.stopped(code, err):
+        raise gitcall.Stopped(gitcall.shown(
+            f"git {' '.join(args)} stopped in {cwd}: {err.strip()}"))
+    return code, out
+
+
+def _decode_ref(raw):
+    """Lossless filesystem-string form of a raw ref name, or None if unrepresentable."""
+    if b"\0" in raw or b"\n" in raw:
+        return None
+    try:
+        name = os.fsdecode(raw)
+        return name if os.fsencode(name) == raw else None
+    except UnicodeError:
+        return None
+
+
+def _revision(cwd, commit, env):
+    """((commit_id, branch, default), reason): the handoff's revision identity, read losslessly.
+    `commit_id` resolves `_tip(commit)` as `_recipe` does; `branch` is omitted for explicit
+    commits and detached HEAD; `default` is the exact branch `refs/remotes/origin/HEAD` names."""
+    code, raw = _git_out(cwd, "rev-parse", "--verify", "--end-of-options", _tip(commit), env=env)
+    target = raw.removesuffix(b"\n").decode("ascii", "replace")
+    if code or not target or "\ufffd" in target or "\n" in target:
+        return None, f"cannot read commit {commit}" if commit else "cannot read HEAD"
+    if commit:
+        branch = ""
+    else:
+        code, raw = _git_out(cwd, "symbolic-ref", "-q", "HEAD", env=env)
+        raw = raw.removesuffix(b"\n")
+        if code not in (0, 1) or (code == 0) != bool(raw):
+            return None, "cannot read current branch"
+        if code == 0 and raw.startswith(b"refs/heads/"):
+            branch = _decode_ref(raw.removeprefix(b"refs/heads/"))
+            if branch is None:
+                return None, "cannot represent current branch"
+        else:
+            branch = ""
+    # Full refname: short `origin/HEAD` prints empty stdout with exit 0 if a local branch shares it.
+    code, raw = _git_out(
+        cwd, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)",
+        "refs/remotes/origin/HEAD", env=env)
+    if code:
+        return None, "cannot read origin's default branch"
+    line = raw.removesuffix(b"\n")
+    ref, symref, kind = (line.split(b"\0")
+                         if b"\n" not in line and line.count(b"\0") == 2 else (b"", b"", b""))
+    if (ref == b"refs/remotes/origin/HEAD" and kind == b"commit"
+            and symref.startswith(b"refs/remotes/origin/")):
+        default = _decode_ref(symref.removeprefix(b"refs/remotes/origin/"))
+        if default is None:
+            return None, "cannot represent origin's default branch"
+    else:
+        default = ""
+    return (target, branch, default), ""
+
+
+def _recipe(cwd, repo, ref=None, *, resolved=False):
     """(image, {name in the parcel: (mode, bytes)}) the suite's pieces run in, or None: the
     repository has no recipe. The recipe, `image/Containerfile`, is the file `suite_image:` names,
     else RECIPE; its build's context, under `context/`, each file it copies, as `ref` has them.
@@ -106,10 +166,12 @@ def _recipe(cwd, repo, ref=None):
     def git(*args, decode=None):
         try:
             return gitcall.git(cwd, *args, env=env, decode=decode)
+        except gitcall.Stopped:
+            raise
         except config.Error as exc:
             raise ValueError(str(exc)) from exc
 
-    commit = git("rev-parse", "--verify", "--end-of-options", _tip(ref))
+    commit = ref if resolved else git("rev-parse", "--verify", "--end-of-options", _tip(ref))
     # Local replacement refs do not travel in the bundle.
     env.update(gitcall.EXACT_PATHS, GIT_NO_REPLACE_OBJECTS="1")
 
@@ -202,15 +264,20 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
     piece reads (`start`), the piece's script, `heads` (`commit` or HEAD, then the origin branch
     the suite compares against) and a bundle of their history the helper lacks: the whole history
     the first time, which can outgrow memory; `turn(tar)` adds a turn's own. With `warm` (`start`)
-    there is no bundle."""
+    there is no bundle. Returns the recorded `heads`."""
     env = gitcall.base_env(cwd)
     clean = _discover_env(env)
     clean.pop("GIT_ATTR_SOURCE", None)
     child = {**clean, "GIT_DIR": env["GIT_DIR"]}
     revs = ["HEAD", *([f"refs/remotes/origin/{default}"] if default else [])]
     tips = [_tip(commit), *revs[1:]]
-    heads = subprocess.run(["git", "-C", str(cwd), "rev-parse", *tips], capture_output=True,
-                           text=True, check=True, env=child).stdout.split()
+    if commit and tips[0].startswith("-"):
+        heads = [subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--verify", "--end-of-options", rev],
+            capture_output=True, check=True, env=child).stdout.decode().strip() for rev in tips]
+    else:
+        heads = subprocess.run(["git", "-C", str(cwd), "rev-parse", *tips], capture_output=True,
+                               check=True, env=child).stdout.decode().split()
     with tarfile.open(fileobj=parcel, mode="w") as tar, tempfile.TemporaryFile() as bundle:
         tar.add(TOOLS / "piece.sh", "piece.sh")
         for name, (mode, data) in [*files.items(),
@@ -221,7 +288,7 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
         if turn:
             turn(tar)
         if warm:
-            return
+            return heads
         have = [sha for sha in known
                 if not gitcall.git_out(cwd, "cat-file", "-e", sha + "^{commit}", env=env)[0]]
 
@@ -262,6 +329,7 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
                                   check=not have).returncode:
                 bundle.seek(0)
                 tar.addfile(tar.gettarinfo(arcname="repo.bundle", fileobj=bundle), bundle)
+    return heads
 
 
 def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, files=None,
@@ -298,39 +366,25 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     if not aliases:
         return None, "no suite helper set up"
     env = gitcall.base_env(cwd)
-    if commit and gitcall.git_out(cwd, "cat-file", "-e", f"{commit}^{{commit}}", env=env)[0]:
-        return None, f"cannot read commit {commit}"
+    revision, why = _revision(cwd, commit, env)
+    if revision is None:
+        return None, why
+    target, branch, default = revision
     repo = gitcall.repository_id(cwd, env=env)
     try:
-        image, recipe = _recipe(cwd, repo, commit) or (None, None)
+        image, recipe = _recipe(cwd, repo, target, resolved=True) or (None, None)
     except ValueError as exc:
         log(f"WARN the suite helper cannot build suite_image: {exc}; the suite runs here")
         return None, f"the suite helper cannot build suite_image: {exc}"
     if not image:
         return None, "no recipe for the suite helper"
-    code, branch = (1, "") if commit else gitcall.git_out(cwd, "symbolic-ref", "-q", "HEAD", env=env)
-    # Full refname: short `origin/HEAD` prints empty stdout with exit 0 if a local branch shares it.
-    named, origin = gitcall.git_out(
-        cwd, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)",
-        "refs/remotes/origin/HEAD", env=env)
-    if named:
-        return None, "cannot read origin's default branch"
-    ref, symref, kind = (origin.split("\0")
-                         if "\n" not in origin and origin.count("\0") == 2 else ("", "", ""))
-    default = (symref.removeprefix("refs/remotes/origin/")
-               if ref == "refs/remotes/origin/HEAD" and kind == "commit"
-               and symref.startswith("refs/remotes/origin/") else "")
     programs = {program for names in orch.agent_programs().values() for program in names
                 if config.harness_binary(program)}
     wide = 2 ** 64 - 1    # the shard, CPUs and MiB, unknown before the probe, at their widest
     fresh = Away("", secrets.token_hex(6), repo, image, wide, wide, wide, wide,
-                 branch.removeprefix("refs/heads/")
-                 if not code and branch.startswith("refs/heads/") else "",
-                 default, " ".join(sorted(programs)), (files or {}).get("AK_ONLY"))
+                 branch, default, " ".join(sorted(programs)), (files or {}).get("AK_ONLY"))
     # Only exact commits: a name could move, and a tag's own ID is none the helper looks for.
-    if warm and (not commit or not fresh.default
-                 or gitcall.git_out(cwd, "rev-parse", "--verify", "--end-of-options",
-                                    f"{commit}^{{commit}}", env=env) != (0, commit)):
+    if warm and (not commit or not fresh.default or target != commit):
         return None, "a warm probe needs a full commit ID and origin's default branch"
 
     def too_long(tree):
@@ -384,7 +438,27 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             if began < until:
                 rooms[alias] = None, failure(BROKEN)
                 continue
-            sent, known = LOST, [] if warm else _known(alias, repo)
+            sent, known, prepared_any = LOST, None, False
+
+            def cleanup():
+                nonlocal prepared_any
+                if prepared_any:
+                    prepared_any = False
+                    finish(away)
+
+            def stale():
+                try:
+                    return ("" if _revision(cwd, commit, env)[0] == revision
+                            else "checkout changed during suite helper setup")
+                except OSError:
+                    return "cannot verify checkout during suite helper setup"
+                except BaseException:
+                    cleanup()
+                    raise
+
+            if why := stale():
+                return None, why
+            known = [] if warm else _known(alias, repo)
             if turn:
                 holds = [piece_cpus]
             else:
@@ -397,15 +471,26 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             try:
                 while known is not None:
                     with tempfile.TemporaryFile() as parcel:
-                        _parcel(cwd, away.default, known, {**recipe, **handed}, parcel, turn,
-                                commit=commit, warm=warm)
+                        heads = _parcel(cwd, away.default, known, {**recipe, **handed}, parcel,
+                                        turn, commit=commit, warm=warm)
+                        # Confirm the parcel and live checkout still match the outset recipe and names.
+                        if len(heads) != 1 + bool(away.default) or heads[0] != target:
+                            cleanup()
+                            return None, "checkout changed during suite helper setup"
+                        if why := stale():
+                            cleanup()
+                            return None, why
                         parcel.seek(0)
+                        prepared_any = True
                         # a new recipe's build fetches packages, a first suite sends the whole history
                         sent = _remote(alias, "prepare", away.key, image, repo, *holds,
                                        stdin=parcel, timeout=1800).returncode
                     # The copy went since `known` answered: the whole history, once.
                     known = [] if known and sent == LACKS else None
             except (OSError, subprocess.SubprocessError):
+                if why := stale():
+                    cleanup()
+                    return None, why
                 sent = LOST
             elapsed = time.monotonic() - began
             if sent == BROKEN:
@@ -413,6 +498,10 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                 broke[alias, image] = until, times + 1
             elif sent == 0:
                 broke.pop((alias, image), None)
+                # A commit or branch switch while prepare ran makes the prepared tree stale.
+                if why := stale():
+                    cleanup()
+                    return None, why
         if sent == 0 and not kept and alias in trees and alias in _takers(work):
             (retire or finish)(trees.pop(alias))
         if sent == 0 and alias in _takers(work):
