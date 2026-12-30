@@ -184,6 +184,31 @@ def read_state(run_dir, shared=False, strict=False):
         return None
 
 
+def state_absent(run_dir):
+    """Whether `run_dir` is gone or is a real directory proven to hold no `run.json`.
+
+    False for any extant `run.json` entry (including a broken link, directory, empty,
+    invalid or unreadable file) and for any linked, non-directory, inaccessible or
+    unreadable `run_dir`, so ambiguity never closes a running history row as unknown.
+    """
+    try:
+        fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    try:
+        os.lstat("run.json", dir_fd=fd)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    else:
+        return False
+    finally:
+        os.close(fd)
+
+
 def saved(run_dir):
     """`read_state(run_dir)`; in a pass, as its first ask on this thread found it (`look`) or
     this thread last wrote it (`_write_state`), so only read: a listing and the history beside

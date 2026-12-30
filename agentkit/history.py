@@ -24,7 +24,7 @@ SUMMARY_POINTS = 3    # ... and tasks over this many numbered goal points, by me
 # A row holds its checkout's folder name, and every suite's checkout was named this, even the
 # e2e gate's of the remote it had of its own.
 SANDBOX_REPO = "agentkit-smoke"
-# How a row ends whose run went, record and all, before the row heard its ending
+# How a row ends whose run or record went before the row heard its ending
 # (`transitions.history_agree`): neither a pass nor a fail, so no statistic reads it.
 UNKNOWN = "unknown"
 # The condition every statistic reads rows under: no stopped run, none of unknown ending and no
@@ -2074,9 +2074,9 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
     model whose seat wrote the pull request the run reviewed and `own_orchestrator_effort` the
     effort it was captured at (`run.pr_writer`), none for another's or a task.  `saved` is, for
     a row that never heard its run's ending (`transitions.history_agree`), the record's
-    `(state, finished_at)` the ending was read from, `(None, None)` for a run gone: it is
-    written only to a row still running whose record still reads so, as a run started again
-    since writes its own row.
+    `(state, finished_at)` the ending was read from, `(None, None)` when its record is proven
+    absent (`record.state_absent`): it is written only to a row still running whose disk state
+    still matches, as a run started again since writes its own row.
     """
     finished_at = time.time() if finished_at is None else finished_at
     run_dir = config.RUNS / str(run_id)
@@ -2100,8 +2100,12 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
 
     def publish(connection):
         if saved is not None:
-            now = record.read_state(config.RUNS / str(run_id)) or {}
-            if (now.get("state"), now.get("finished_at")) != saved or not connection.execute(
+            if saved == (None, None):
+                unchanged = record.state_absent(run_dir)
+            else:
+                now = record.read_state(run_dir) or {}
+                unchanged = (now.get("state"), now.get("finished_at")) == saved
+            if not unchanged or not connection.execute(
                     "SELECT 1 FROM runs WHERE run_id=? AND final_state='running'",
                     (run_id,)).fetchone():
                 return
@@ -2133,9 +2137,11 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
             except (OSError, ValueError, TypeError, config.Error):
                 continue
 
-    # A tick that saw the stop's record must wait until its worker has stopped writing.
+    # A tick that saw an ended record must wait until its worker has stopped writing;
+    # an absent record has no lock to wait on and must not create one in the run folder.
     with contextlib.suppress(OSError):
-        with (record.recovery_lock(run_dir) if saved is not None and run_dir.is_dir()
+        with (record.recovery_lock(run_dir)
+              if saved is not None and saved != (None, None) and run_dir.is_dir()
               else contextlib.nullcontext()):
             _write(publish, log)
 

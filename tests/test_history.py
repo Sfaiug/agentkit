@@ -1,5 +1,6 @@
 """History, and the small integrations that consume it."""
 
+import errno
 import gzip
 import io
 import itertools
@@ -372,6 +373,172 @@ class HistoryTests(unittest.TestCase):
             history.start_run("r1")
             saves(state="fail", finished_at=20)
             self.assertEqual(lost(), ("fail", 20))
+
+    def test_unknown_ending_rechecks_absence_and_running_row_before_publishing(self):
+        runs = self.home / "runs"
+        real_finish = history.finish_run
+
+        def race(run_id, appear):
+            directory = runs / run_id
+            directory.mkdir(parents=True)
+            history.start_run(run_id, started_at=10)
+
+            def interleaved(*args, **kwargs):
+                appear(directory)
+                return real_finish(*args, **kwargs)
+
+            with patch.object(config, "RUNS", runs), \
+                    patch.object(history, "finish_run", side_effect=interleaved):
+                transitions.history_agree()
+            return history.get(run_id)
+
+        appearances = [
+            ("valid", lambda d: (d / "run.json").write_text(json.dumps({"state": "running"}))),
+            ("invalid", lambda d: (d / "run.json").write_text("{broken")),
+            ("empty", lambda d: (d / "run.json").write_text("")),
+            ("broken-link", lambda d: (d / "run.json").symlink_to(d / "missing")),
+        ]
+        if os.geteuid() != 0:
+            def unreadable(d):
+                (d / "run.json").write_text("{}")
+                (d / "run.json").chmod(0)
+            appearances.append(("unreadable", unreadable))
+        try:
+            for name, appear in appearances:
+                with self.subTest(appeared=name):
+                    row = race(f"race-{name}", appear)
+                    self.assertEqual((row["final_state"], row["finished_at"]), ("running", None))
+        finally:
+            if (runs / "race-unreadable" / "run.json").exists():
+                (runs / "race-unreadable" / "run.json").chmod(0o600)
+
+        row = race("race-ended", lambda _d: real_finish(
+            "race-ended", final_state="pass", verdict="PASS", finished_at=30))
+        self.assertEqual((row["final_state"], row["verdict"], row["finished_at"]), ("pass", "PASS", 30))
+
+        # A still-absent folder closes as unknown without mutating it, and a later resume works.
+        absent = runs / "still-absent"
+        absent.mkdir()
+        history.start_run("still-absent", started_at=10)
+        with patch.object(config, "RUNS", runs):
+            history.finish_run("still-absent", final_state=history.UNKNOWN, saved=(None, None))
+        row = history.get("still-absent")
+        self.assertEqual((row["final_state"], row["verdict"]), (history.UNKNOWN, None))
+        self.assertIsNotNone(row["finished_at"])
+        self.assertEqual(list(absent.iterdir()), [])
+        history.start_run("still-absent", started_at=40)
+        self.assertEqual((history.get("still-absent")["final_state"],
+                          history.get("still-absent")["finished_at"]), ("running", None))
+
+    def test_history_agree_closes_only_proven_absent_records(self):
+        runs = self.home / "runs"
+        runs.mkdir()
+        restore = []
+        self.addCleanup(lambda: [path.chmod(mode) for path, mode in restore])
+
+        def add(run_id, setup=None):
+            history.start_run(run_id, started_at=10)
+            if setup is not None:
+                setup(runs / run_id)
+
+        # Ambiguous folders and extant receipts must stay running.
+        empty_target = self.home / "target-empty"
+        empty_target.mkdir()
+        ambiguous = [
+            ("invalid-json", lambda d: (d.mkdir(), (d / "run.json").write_text("{bad"))),
+            ("empty-file", lambda d: (d.mkdir(), (d / "run.json").write_text(""))),
+            ("non-dict", lambda d: (d.mkdir(), (d / "run.json").write_text("[]"))),
+            ("empty-dict", lambda d: (d.mkdir(), (d / "run.json").write_text("{}"))),
+            ("broken-link", lambda d: (d.mkdir(), (d / "run.json").symlink_to(d / "nope"))),
+            ("dir-receipt", lambda d: (d.mkdir(), (d / "run.json").mkdir())),
+            ("non-dir", lambda d: d.write_text("file")),
+            ("linked-dir", lambda d: d.symlink_to(empty_target)),
+            ("broken-dir-link", lambda d: d.symlink_to(self.home / "no-such-dir")),
+        ]
+        if os.geteuid() != 0:
+            def locked_file(d):
+                d.mkdir()
+                (d / "run.json").write_text("{}")
+                (d / "run.json").chmod(0)
+                restore.append((d / "run.json", 0o600))
+
+            def locked_dir(mode):
+                def make(d):
+                    d.mkdir()
+                    d.chmod(mode)
+                    restore.append((d, 0o700))
+                return make
+
+            ambiguous.extend((
+                ("unreadable-file", locked_file),
+                ("dir-000", locked_dir(0o000)),
+                ("dir-100", locked_dir(0o100)),
+                ("dir-400", locked_dir(0o400)),
+            ))
+        for name, setup in ambiguous:
+            add(name, setup)
+
+        # Proven absence closes as unknown while keeping surviving evidence intact.
+        add("gone")
+        add("empty-dir", lambda d: d.mkdir())
+        evidence = runs / "with-rounds" / "round-1" / "executor" / "events.jsonl"
+        add("with-rounds", lambda d: (evidence.parent.mkdir(parents=True),
+                                      evidence.write_text('{"type":"turn"}\n')))
+        if os.geteuid() != 0:
+            def readonly_dir(d):
+                d.mkdir()
+                d.chmod(0o500)
+                restore.append((d, 0o700))
+            add("dir-500", readonly_dir)
+
+        with patch.object(config, "RUNS", runs):
+            transitions.history_agree()
+
+        for name, _ in ambiguous:
+            with self.subTest(kept=name):
+                row = history.get(name)
+                self.assertEqual((row["final_state"], row["finished_at"]), ("running", None))
+        closed = ["gone", "empty-dir", "with-rounds", *(["dir-500"] if os.geteuid() != 0 else [])]
+        for name in closed:
+            with self.subTest(closed=name):
+                row = history.get(name)
+                self.assertEqual((row["final_state"], row["verdict"]), (history.UNKNOWN, None))
+                self.assertIsNotNone(row["finished_at"])
+        self.assertEqual(list((runs / "empty-dir").iterdir()), [])
+        self.assertEqual(evidence.read_text(), '{"type":"turn"}\n')
+        self.assertFalse((runs / "with-rounds" / record.RECOVERY_LOCK).exists())
+
+        # I/O failures on open or lstat never close a running row as unknown.
+        add("io-open", lambda d: d.mkdir())
+        add("io-lstat", lambda d: d.mkdir())
+        real_open, real_lstat = os.open, os.lstat
+
+        def fail_open(path, *args, **kwargs):
+            if path == runs / "io-open":
+                raise OSError(errno.EIO, "I/O error")
+            return real_open(path, *args, **kwargs)
+
+        def fail_lstat(path, *args, **kwargs):
+            if path == "run.json" and kwargs.get("dir_fd") is not None:
+                raise OSError(errno.EIO, "I/O error")
+            return real_lstat(path, *args, **kwargs)
+
+        with patch.object(config, "RUNS", runs), \
+                patch.object(os, "open", side_effect=fail_open), \
+                patch.object(os, "lstat", side_effect=fail_lstat):
+            transitions.history_agree()
+        for name in ("io-open", "io-lstat"):
+            row = history.get(name)
+            self.assertEqual((row["final_state"], row["finished_at"]), ("running", None))
+
+        # Healthy running rows do no absence check and take no lock.
+        add("healthy", lambda d: (d.mkdir(), (d / "run.json").write_text(json.dumps({"state": "running"}))))
+        with patch.object(config, "RUNS", runs), \
+                patch.object(history, "running", return_value=["healthy"]), \
+                patch.object(record, "state_absent", side_effect=AssertionError("checked healthy row")), \
+                patch.object(record, "recovery_lock", side_effect=AssertionError("locked healthy row")):
+            transitions.history_agree()
+        self.assertEqual(history.get("healthy")["final_state"], "running")
 
     def test_step_seconds_are_summed(self):
         history.start_run("r1", started_at=10)
