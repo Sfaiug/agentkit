@@ -39,20 +39,22 @@ class RepairIsFirstInItsLine(unittest.TestCase):
                waiting_on={"line": lock("main"), "joined": self.now - 600 + 60 * minute,
                            **(wait or {})})
 
-    def assertPlaces(self, order):
+    def assertPlaces(self, waiting, *, green=()):
         done = self.home.ak("run", "status")
         self.assertEqual(done.code, 0, done.err)
         said = wait_lines(done.out)
-        self.assertEqual({run: said.get(run) for run in order},
-                         {run: [f"waiting · {place} in line to land on main"]
-                          for run, place in zip(order, PLACES)})
+        for run, place in zip([*green, *waiting], PLACES):
+            reason = "waiting to merge" if run in green else "waiting"
+            self.assertEqual(said.get(run), [f"{reason} · {place} in line to land on main"], run)
 
     def test_the_repair_that_joined_last_is_first(self):
         self.assertPlaces([REPAIR, *WAITING])
 
-    def test_a_green_delivery_stays_ahead_of_it(self):
-        self.join(WAITING[2], 3, wait={"land": "a" * 40})
-        self.assertPlaces([WAITING[2], REPAIR, *WAITING[:2]])
+    def test_green_deliveries_stay_ahead_of_it_in_stack_order(self):
+        head, tail = WAITING[2], WAITING[0]
+        self.join(head, 3, wait={"land": "a" * 40})
+        self.join(tail, 1, wait={"land": "b" * 40, "after": {head: "a" * 40}})
+        self.assertPlaces([REPAIR, WAITING[1]], green=(head, tail))
 
     def test_two_repairs_keep_their_join_order(self):
         self.join(FLAKY, 5, repair={"target": "main", "command": "tests/test_clock.py",

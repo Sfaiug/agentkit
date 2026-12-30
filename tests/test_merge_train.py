@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from test_lander import LanderFixture, SUITE, land, record, run, gate
-from agentkit import deliver as delivery, gitcall
+from agentkit import deliver as delivery, gitcall, menu
 
 
 class MergeTrain(LanderFixture, unittest.TestCase):
@@ -240,6 +240,7 @@ class MergeTrain(LanderFixture, unittest.TestCase):
         current = record.read_state(later)
         current["waiting_on"].pop("land")
         self.assertEqual(current["waiting_on"].pop("after"), {first.name: self.wait(first)["land"]})
+        self.assertTrue(record.finite_number(current.pop("verdict_at")))
         self.assertEqual(current, original)
         self.assertEqual(run.git(other, "rev-parse", original["branch"]), head)
         self.assertEqual(run.git(other, "worktree", "list", "--porcelain").count("worktree "), 1)
@@ -304,6 +305,48 @@ class MergeTrain(LanderFixture, unittest.TestCase):
         self.assertNotIn("fix", self.wait(failed))
         self.assert_cleaned()
 
+    def test_verdict_wait_dates_from_the_decision_even_on_a_later_save(self):
+        with patch("time.time", return_value=10000) as clock:
+            directory = self.member("first", joined=10000)
+            # A clock correction can put both decisions before the recorded join.
+            for now, verdict, since in ((9990, {"land": "a" * 40}, 9990),
+                                        (9992, {"land": "a" * 40}, 9990),
+                                        (9995, {"fix": {"line": "required check failed"}}, 9995)):
+                clock.return_value = now
+                with record.record(directory) as state:
+                    state["waiting_on"].update(verdict)
+                    state["verdict_at"] = 1
+                saved = record.read_state(directory)
+                self.assertEqual(saved["verdict_at"], since)
+                self.assertEqual(menu.task_projection(saved).since, since)
+                for bad in (None, 0, -1, True, [], now + 1):
+                    self.assertIsNone(menu.task_projection(dict(saved, verdict_at=bad)).age)
+                self.assertEqual(saved.get("line_since"), None if "fix" in verdict else 10000)
+                clock.return_value = since - 10
+                with record.record(directory) as state:
+                    state["launched_session"] = f"acme-{now}"
+                saved = record.read_state(directory)
+                self.assertEqual(saved["verdict_at"], since)
+                self.assertIsNone(menu.task_projection(saved).age)
+                self.assertEqual(menu.task_projection(saved, now=since + 125).age, "2m")
+            with record.record(directory) as state:
+                state["state"] = "running"
+            self.assertNotIn("verdict_at", record.read_state(directory))
+
+    def test_excusing_the_targets_failure_keeps_the_members_fix_wait(self):
+        directory = self.member()
+        with patch("time.time", return_value=10540) as clock:
+            with record.record(directory) as state:
+                state["waiting_on"]["fix"] = {"command": SUITE, "tests": ["acme.sh"]}
+            clock.return_value = 10665
+            land._excuse(self.turn, ["widget.sh"], SUITE)
+            saved = record.read_state(directory)
+            self.assertEqual(saved["waiting_on"]["fix"]["excused"], ["widget.sh"])
+            self.assertEqual(menu.task_projection(saved).since, 10540)
+            with record.record(directory) as state:
+                state["waiting_on"]["fix"]["tests"] = ["other.sh"]
+            self.assertEqual(record.read_state(directory)["verdict_at"], 10665)
+
     def test_only_the_newest_member_of_a_red_stack_gets_its_failure(self):
         suite = "test ! -f api.txt || test ! -f client.txt"
         first = self.member("api", **{"api.txt": "api\n"})
@@ -330,6 +373,7 @@ class MergeTrain(LanderFixture, unittest.TestCase):
             self.assertEqual(current["waiting_on"].pop("after"),
                              {} if directory == first else {first.name: self.wait(first)["land"]})
             expected = dict(originals[directory])
+            self.assertTrue(record.finite_number(current.pop("verdict_at")))
             if key == "fix":
                 expected.pop("line_since")
             self.assertEqual(current, expected)
@@ -417,6 +461,7 @@ class MergeTrain(LanderFixture, unittest.TestCase):
         self.assertTrue(all("third.txt" not in files for _, files in self.trees))
         current = record.read_state(third)
         current["waiting_on"].pop("fix")
+        self.assertTrue(record.finite_number(current.pop("verdict_at")))
         expected = dict(original)
         expected.pop("line_since")
         self.assertEqual(current, expected)
@@ -526,6 +571,7 @@ class MergeTrain(LanderFixture, unittest.TestCase):
         current = record.read_state(later)
         current["waiting_on"].pop("land")
         self.assertEqual(current["waiting_on"].pop("after"), {head.name: self.wait(head)["land"]})
+        self.assertTrue(record.finite_number(current.pop("verdict_at")))
         self.assertEqual(current, original)
         self.assertEqual(self.wait(red)["after"], {head.name: self.wait(head)["land"]})
         self.assertNotIn(red.name, [call.args[0] for call in self.wake.call_args_list])

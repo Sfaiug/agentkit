@@ -108,9 +108,16 @@ class LandingLine(Sandbox):
                          "waiting · 2nd in line to land on main")
 
     def test_a_line_without_a_readable_place_still_explains_the_wait(self):
-        state = record.read_state(self.member())
+        directory = self.member()
+        state = record.read_state(directory)
         with patch.object(land, "line", side_effect=OSError):
             self.assertEqual(status.parked_line(state), "in line to land")
+        state["waiting_on"]["land"] = "a" * 40
+        record.save_state(directory, state)
+        self.assertEqual(status.parked_line(state, now=200125),
+                         "waiting to merge 2m · 1st in line to land on main")
+        with patch.object(land, "line", side_effect=OSError):
+            self.assertEqual(status.parked_line(state, now=200125), "waiting to merge 2m")
 
     def test_status_shows_the_place_and_target_and_the_menu_its_line(self):
         self.member("first", joined=10)
@@ -274,7 +281,7 @@ class LandingLine(Sandbox):
         record.save_state(first, fixing)
         with patch("time.time", return_value=now), \
                 patch.object(terminal, "content_width", return_value=120):
-            self.assertEqual(status.parked_line(fixing, first.name), "waiting for a fix")
+            self.assertEqual(status.parked_line(fixing, first.name), "waiting for a fix <1m")
             for args in ([], ["--why"], ["--plain"]):
                 with redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(status.cmd_status(args), 0)

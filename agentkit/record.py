@@ -934,6 +934,18 @@ def _in_line(state):
     return land.member(state) and "fix" not in state["waiting_on"]
 
 
+def _parked_verdict(state):
+    from . import land
+    if state.get("state") == "waiting" and land.member(state):
+        wait = state["waiting_on"]
+        if not land.unchecked(wait):
+            fix = wait.get("fix")
+            if isinstance(fix, dict):
+                # The target's own failures can be discovered after this verdict.
+                fix = {key: value for key, value in fix.items() if key != "excused"}
+            return wait["line"], wait["joined"], wait.get("land"), fix
+
+
 @contextmanager
 def _write_lock(run_dir):
     """Held for one read and replace of run.json and nothing else, so it never waits on another lock.
@@ -977,6 +989,14 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
             state["line_since"] = now if since is None else since
         else:
             state.pop("line_since", None)
+        # A green member keeps its place and a red one loses it. Both begin
+        # a new wait at the verdict, even if an older writer later saves again.
+        state.pop("verdict_at", None)
+        if verdict := _parked_verdict(state):
+            if verdict != _parked_verdict(previous):
+                state["verdict_at"] = now
+            elif "verdict_at" in previous:
+                state["verdict_at"] = previous["verdict_at"]
         record_limits(state)
         tmp = run_dir / temp
         text = json.dumps(state, indent=2)
