@@ -565,16 +565,28 @@ def home_entries(folder, age, now, paths):
 def remove_home_entry(path, partial, *, automatic):
     """Record each deletion in case the folder stays, even on an error."""
     age = home_entry_age(path, automatic=automatic)
+    if age is None:
+        return False
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if stat.S_ISREG(info.st_mode):
+        identity = retention._stat_fingerprint(info)
+
+        def eligible():
+            current = home_entry_age(path, automatic=automatic)
+            return (current is not None
+                    and untouched(path, time.time(), held_home_paths(), current,
+                                  expected=identity) is not None)
+
+        return retention.remove_tmp_file(path, identity, check=eligible)
     entries = {}
-    if age is None or not untouched(path, time.time(), held_home_paths(), age,
-                                    observe=entries.__setitem__):
+    if not untouched(path, time.time(), held_home_paths(), age,
+                     observe=entries.__setitem__):
         return False
     if not stat.S_ISDIR(entries[path].st_mode):
-        if (path.is_symlink()
-                or retention.fingerprint(path) != retention._stat_fingerprint(entries[path])):
-            return False
-        retention.remove(path)
-        return not retention.present(path)
+        return False
 
     # A writer can create a new file between the final scan and the first unlink, or open
     # the next task after any unlink. Confirm every scanned directory is still unchanged

@@ -227,7 +227,7 @@ class GcHome(Sandbox):
 
     def test_capacity_errors_in_log_or_stamp_do_not_stop_freeing_space(self):
         real_write, real_open, real_record = config._write_json, Path.open, gc.record_gc
-        real_remove = retention.remove
+        real_remove = retention.remove_tmp_file
         errnos = [errno.ENOSPC]
         if hasattr(errno, "EDQUOT"):
             errnos.append(errno.EDQUOT)
@@ -272,7 +272,7 @@ class GcHome(Sandbox):
                     with patch.object(config, "_write_json", side_effect=write_json), \
                             patch.object(Path, "open", open_path), \
                             patch.object(gc, "record_gc", side_effect=record_line), \
-                            patch.object(retention, "remove", side_effect=remove_path):
+                            patch.object(retention, "remove_tmp_file", side_effect=remove_path):
                         removed = gc.gc(said.append, automatic=True)
                     self.assertFalse(backup.exists())
                     self.assertIn(str(backup), removed)
@@ -322,21 +322,23 @@ class GcHome(Sandbox):
                 self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
                 self.assertTrue(backup.exists())
         # A symlink placed at gc.json before the post-pass retry is still refused.
-        real_remove = retention.remove
+        real_remove = retention.remove_tmp_file
 
         def remove_then_link(path, *args, **kwargs):
-            real_remove(path, *args, **kwargs)
+            done = real_remove(path, *args, **kwargs)
             if path == backup:
                 (config.STATE / "gc.json").symlink_to(target)
+            return done
 
         with patch.object(config, "_write_json",
                           side_effect=lambda p, *a, **kw: (_ for _ in ()).throw(
                               OSError(errno.ENOSPC, "No space left on device"))
                           if p.name == "gc.json" and backup.exists() else real_write(p, *a, **kw)), \
-                patch.object(retention, "remove", side_effect=remove_then_link):
+                patch.object(retention, "remove_tmp_file", side_effect=remove_then_link):
             removed = gc.gc(lambda _: None, automatic=True)
         self.assertIn(str(backup), removed)
         self.assertFalse(backup.exists())
+        self.assertTrue((config.STATE / "gc.json").is_symlink())
         self.assertEqual(target.read_text(), "keep")
         (config.STATE / "gc.json").unlink()
 
@@ -583,6 +585,119 @@ class GcHome(Sandbox):
         self.assertEqual(removed, [str(old)])
         self.assertEqual(late.read_text(), "saved mid-removal")
         self.assertTrue(project.is_dir())
+
+    def test_replacing_a_stale_task_or_inbox_file_during_collection_keeps_the_new_file(self):
+        # Replacement published after any stat/lstat/fstat read of the stale file, or during
+        # fingerprint validation, survives beside its active sibling and is not reported removed.
+        for label, folder in (("tasks", config.HOME / "tasks" / "acme"),
+                              ("inbox", macbridge.home() / "inbox")):
+            def attempt(at):
+                target = self.made(folder / f"result-{at}.md", "stale")
+                old = target.lstat()
+                self.now += 31 * DAY
+                keep = self.made(folder / f"keep-{at}.md", "active")
+                incoming = self.made(self.root / f"incoming-{label}-{at}", "new report")
+                saved = self.root / f"saved-{label}-{at}"
+                reads = []
+                raw = gc.remove_home_entry
+
+                def watch(call):
+                    def wrapped(*args, **kwargs):
+                        info = call(*args, **kwargs)
+                        if os.path.samestat(info, old):
+                            reads.append(call.__name__)
+                            if len(reads) == at:
+                                try:
+                                    target.rename(saved)
+                                except FileNotFoundError:
+                                    incoming.rename(target)
+                                else:
+                                    incoming.rename(target)
+                        return info
+                    return wrapped
+
+                def inspect(*args, **kwargs):
+                    with (patch.object(os, "stat", watch(os.stat)),
+                          patch.object(os, "lstat", watch(os.lstat)),
+                          patch.object(os, "fstat", watch(os.fstat))):
+                        return raw(*args, **kwargs)
+
+                with patch.object(gc, "remove_home_entry", inspect), \
+                        patch.object(gc, "pack_repositories"):
+                    removed = gc.gc(lambda _: None, automatic=True)
+                self.assertEqual(keep.read_text(), "active")
+                keep.unlink()
+                if at == 0:
+                    self.assertFalse(target.exists())
+                    self.assertIn(str(target), removed)
+                    incoming.unlink()
+                else:
+                    self.assertFalse(incoming.exists())
+                    self.assertEqual(target.read_text(), "new report")
+                    self.assertNotIn(str(target), removed)
+                    target.unlink()
+                    saved.unlink(missing_ok=True)
+                return len(reads)
+
+            with self.subTest(folder=label, trigger="stat"):
+                count = attempt(0)
+                self.assertGreater(count, 0)
+                for at in range(1, count + 1):
+                    attempt(at)
+
+            with self.subTest(folder=label, trigger="fingerprint"):
+                target = self.made(folder / "task.md", "stale")
+                self.now += 31 * DAY
+                keep = self.made(folder / "keep-fp.md", "active")
+                incoming = self.made(self.root / f"incoming-fp-{label}", "fresh task")
+                saved = self.root / f"saved-fp-{label}"
+                check = retention.fingerprint
+
+                def publish(path):
+                    result = check(path)
+                    if path == target and not saved.exists():
+                        target.rename(saved)
+                        incoming.rename(target)
+                    return result
+
+                with patch.object(retention, "fingerprint", publish), \
+                        patch.object(gc, "pack_repositories"):
+                    removed = gc.gc(lambda _: None, automatic=True)
+                self.assertTrue(saved.exists())
+                self.assertEqual(target.read_text(), "fresh task")
+                self.assertNotIn(str(target), removed)
+                self.assertEqual(keep.read_text(), "active")
+                target.unlink()
+                keep.unlink()
+                saved.unlink()
+
+            with self.subTest(folder=label, trigger="late-writer"):
+                busy = self.made(folder / "busy.md", "stale\n")
+                idle = self.made(folder / "idle.md", "stale\n")
+                self.now += 31 * DAY
+                keep = self.made(folder / "keep-writer.md", "active")
+                writer = []
+                check = retention.fingerprint
+
+                def open_writer(path):
+                    result = check(path)
+                    if path == busy and not writer:
+                        writer.append(self.stack.enter_context(busy.open("a")))
+                    return result
+
+                with patch.object(retention, "fingerprint", open_writer), \
+                        patch.object(gc, "pack_repositories"):
+                    removed = gc.gc(lambda _: None, automatic=True)
+                self.assertEqual(len(writer), 1)
+                self.assertIn(str(idle), removed)
+                self.assertFalse(idle.exists())
+                self.assertNotIn(str(busy), removed)
+                writer[0].write("appended\n")
+                writer[0].flush()
+                self.assertEqual(busy.read_text(), "stale\nappended\n")
+                writer[0].close()
+                busy.unlink()
+                keep.unlink()
 
 
 if __name__ == "__main__":
