@@ -674,18 +674,28 @@ class OwnPrRounds(OwnPr):
         self.assertEqual(snapshot(), before)
 
     def test_pr_cleanup_ignores_project_env_git_vars(self):
+        objects = self.root / "objects.git"
+        run.git(self.root, "init", "-q", "--bare", str(objects))
+        payload = self.root / "manifest"
+        payload.write_text("local resource\n")
+        oid = run.git(objects, "hash-object", "-w", str(payload))
         self.git("checkout", "-q", self.heads[0])
         rules = self.repo / "AGENTS.md"
         rules.write_text(rules.read_text().replace(
             "health: none",
-            'health: none\ncleanup: git restore --staged fence.txt && printf "%s\\n" "$ACME_PROJECT_VAR"'))
+            "health: none\ncleanup: git restore --staged fence.txt && "
+            f'printf "%s:%s:%s\\n" "$ACME_PROJECT_VAR" "$(git config --get acme.profile)" '
+            f'"$(git cat-file blob {oid})"'))
         self.git("commit", "-qam", "Clean up generated output")
         self.heads[0] = self.git("rev-parse", "HEAD")
         self.hand_push(0)
         inherited, snapshot = self._sibling_checkout()
         config.ENV.mkdir(exist_ok=True, parents=True)
         (config.ENV / f"{self.repo.name}.env").write_text(
-            "".join(f"{k}={v}\n" for k, v in inherited.items()) + "ACME_PROJECT_VAR=kept\n")
+            "".join(f"{k}={v}\n" for k, v in inherited.items())
+            + "ACME_PROJECT_VAR=kept\n"
+            + "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=acme.profile\nGIT_CONFIG_VALUE_0=fixture\n"
+            + f"GIT_ALTERNATE_OBJECT_DIRECTORIES={objects}/objects\n")
         before = snapshot()
         self.verdicts = ["PASS"]
         with patch.dict(os.environ, inherited), \
@@ -702,8 +712,26 @@ class OwnPrRounds(OwnPr):
             self.assertEqual({k: os.environ.get(k) for k in inherited}, original)
         self.assertEqual(rc, 0)
         self.assertTrue(record.read_state(self.run_dir)["merged"])
-        self.assertIn("\nkept\n", (self.run_dir / "cleanup.log").read_text())
+        self.assertIn("\nkept:fixture:local resource\n", (self.run_dir / "cleanup.log").read_text())
         self.assertEqual(snapshot(), before)
+
+        # Non-PR task cleanup keeps its existing project .env behavior, including GIT_CONFIG.
+        settings = self.root / "task-git-config"
+        settings.write_text("[acme]\n    profile = task-profile\n")
+        (config.ENV / f"{self.repo.name}.env").write_text(
+            f"GIT_CONFIG={settings}\nGIT_ALTERNATE_OBJECT_DIRECTORIES={objects}/objects\n")
+        task_wt = config.WT / "task-cleanup"
+        run.git(self.repo, "worktree", "add", "-q", str(task_wt), "-b", "ak/task-cleanup", self.heads[0])
+        task_dir = config.RUNS / "task-cleanup"
+        task_dir.mkdir()
+        (task_dir / "log.txt").touch()
+        task_state = {"run_id": task_dir.name, "repo": str(self.repo), "worktree": str(task_wt),
+                      "branch": "ak/task-cleanup", "state": "stopped", "verdict": "STOPPED",
+                      "pid": os.getpid()}
+        record.save_state(task_dir, task_state)
+        with patch.object(worker, "kill_marked"):
+            self.assertTrue(worktrees.stop_checkout(task_state, lambda _: None))
+        self.assertIn("\n:task-profile:local resource\n", (task_dir / "cleanup.log").read_text())
 
 
 if __name__ == "__main__":

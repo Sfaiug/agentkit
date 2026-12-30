@@ -81,6 +81,11 @@ def _pr_env():
                 os.environ.pop(key, None)
 
 
+def _pr_repo_env(repo):
+    return {key: value for key, value in config.repo_env(repo).items()
+            if key not in _PR_GIT_ENV}
+
+
 def _pr_env_if_pr(fn):
     @functools.wraps(fn)
     def wrapped(*args, **kwargs):
@@ -3751,7 +3756,7 @@ def review_pr_round(cfg, run_dir, url, opts, log):
     log(f"worktree {wt} on {branch}: PR #{number} by {info['author']} at {head[:12]}, "
         f"base origin/{base} ({base_sha[:12]})")
     exclude_junk(wt, log)
-    env = {k: v for k, v in config.repo_env(repo).items() if k not in _PR_GIT_ENV}
+    env = _pr_repo_env(repo)
     if env:
         os.environ.update(env)
         log(f"env: {config.ENV / f'{repo.name}.env'} -> {', '.join(sorted(env))}")
