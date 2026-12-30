@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import tempfile
 import threading
 import time
 from typing import NamedTuple
@@ -46,10 +47,14 @@ def _span(limit):
 
 
 def _lock(fd, held, changing):
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return _map(fd, held, changing)
+
+
+def _map(fd, held, changing=False):
     """A mapping keeps the open file description and its lock until unmap or process death,
     without spending a descriptor another command needs to launch. Python 3.11's mmap always
     duplicates the descriptor, so ask the kernel directly."""
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     libc, size = ctypes.CDLL(None), ctypes.c_size_t(_span(_LIMIT if changing else _FIXED))
     libc.mmap.restype = ctypes.c_void_p
     prot, flags = (mmap.PROT_WRITE, mmap.MAP_SHARED) if changing else (0, mmap.MAP_PRIVATE)
@@ -151,7 +156,7 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                 held.close()
                 clear_report(mine)
             else:
-                # Keep the mapping through cleanup so neither inode can be recycled.
+                # Keep both inodes pinned through cleanup.
                 with held:
                     _remove_published(published, directory, payload)
 
@@ -200,6 +205,10 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                 new.mkdir(mode=0o700)
                 folder = new
                 directory = folder.lstat()
+                # The mapping follows a renamed report. Map an unnamed file too so
+                # the original directory's inode cannot be reused after a move.
+                with tempfile.TemporaryFile(dir=folder) as pin:
+                    _map(pin.fileno(), held)
                 path = folder / "report"
                 with path.open("x+b") as report:
                     payload = os.fstat(report.fileno())
