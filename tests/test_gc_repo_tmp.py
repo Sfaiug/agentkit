@@ -117,6 +117,138 @@ class GcRepoTmp(Sandbox):
         self.assertTrue(held.is_dir())
         self.assertTrue(nested.is_dir())
 
+    def test_lost_setting_spares_the_next_file_but_not_an_independent_repository(self):
+        base = self.var_tmp / "ak-acme"
+        other = self.var_tmp / "ak-beta"
+        for name, folder in (("acme", base), ("beta", other)):
+            folder.mkdir()
+            self.repo(name, folder)
+            for file in ("a", "b"):
+                (folder / file).write_text("temp")
+        self.now += 3 * DAY
+
+        def retire(message):
+            if f"gc: remove tmp-entry {base / 'a'}:" in message:
+                (config.ENV / "acme.env").unlink()
+
+        with patch.object(gc, "pack_repositories"):
+            removed = gc.gc(retire, automatic=True)
+        self.assertEqual(removed, [str(base / "a"), str(other / "a"), str(other / "b")])
+        self.assertEqual((base / "b").read_text(), "temp")
+
+    def nested_session(self):
+        base = self.var_tmp / "ak-acme"
+        project = base / f"claude-{os.getuid()}" / "acme"
+        project.mkdir(parents=True)
+        self.repo("acme", base)
+        live = self.entry(project, "live")
+        self.process(opened=[live / "inner"])
+        return self.entry(project, "ended")
+
+    def test_original_session_in_a_replaced_base_stays(self):
+        target = self.nested_session()
+        scratch = target.parents[1]
+        base = scratch.parent
+        first = self.entry(base, "a")
+        before = retention.fingerprint(target)
+        self.now += 3 * DAY
+
+        def move(message):
+            if f"gc: remove tmp-entry {first}:" in message:
+                archived = base.rename(self.var_tmp / "archived")
+                base.mkdir()
+                (archived / scratch.name).rename(scratch)
+
+        with patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(move, automatic=True), [str(first)])
+        self.assertTrue((self.var_tmp / "archived").is_dir())
+        self.assertEqual(retention.fingerprint(target), before)
+        self.assertTrue((target / "inner").is_file())
+
+    def test_setting_changes_between_children_of_one_session(self):
+        target = self.nested_session()
+        (target / "report").write_text("saved")
+        self.now += 3 * DAY
+        unlink = os.unlink
+
+        def retire(name, *, dir_fd=None):
+            unlink(name, dir_fd=dir_fd)
+            if name in ("inner", "report"):
+                self.repo("acme", self.var_tmp / "elsewhere")
+
+        with patch.object(os, "unlink", retire), patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertEqual(len(list(target.iterdir())), 1)
+
+    def test_retirement_during_the_last_file_lookup_stops_removal(self):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        target = base / "report"
+        target.write_text("saved")
+        self.now += 3 * DAY
+        lookup = os.lstat
+
+        def retire(name, *, dir_fd=None):
+            info = lookup(name, dir_fd=dir_fd)
+            if name == target.name and dir_fd is not None:
+                self.repo("acme", self.var_tmp / "ak-beta")
+            return info
+
+        with patch.object(os, "lstat", retire), patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertEqual(config.repo_env("acme")["TMPDIR"], str(self.var_tmp / "ak-beta"))
+        self.assertEqual(target.read_text(), "saved")
+
+    def test_setting_lost_during_permission_retry_spares_the_file_and_restores_mode(self):
+        target = self.nested_session()
+        target.chmod(0o555)
+        self.now += 3 * DAY
+        chmod = os.fchmod
+        env = config.ENV / "acme.env"
+
+        def retire(fd, mode):
+            chmod(fd, mode)
+            if mode & 0o200:
+                env.write_text("invalid")
+
+        with patch.object(os, "fchmod", retire), patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertEqual(env.read_text(), "invalid")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o555)
+        self.assertTrue((target / "inner").is_file())
+
+    def test_save_during_final_setting_check_survives(self):
+        session = self.nested_session()
+        base = session.parents[2]
+        direct = base / "log"
+        direct.write_text("old")
+        files = [direct, self.entry(base, "tree") / "inner", session / "inner"]
+        self.now += 3 * DAY
+        readlink, fingerprint = os.readlink, retention.fingerprint
+        checking = None
+
+        def location(*args, **kwargs):
+            nonlocal checking
+            name = readlink(*args, **kwargs)
+            if Path(name) in files:
+                checking = Path(name)
+            return name
+
+        def save(path):
+            nonlocal checking
+            result = fingerprint(path)
+            if checking and path == config.ENV / "acme.env":
+                checking.write_text("saved")
+                checking = None
+            return result
+
+        with patch.object(os, "readlink", location), patch.object(retention, "fingerprint", save), \
+                patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        for path in files:
+            self.assertEqual(path.read_text(), "saved")
+
     def preview_entries(self):
         base = self.var_tmp / "ak-acme"
         base.mkdir()

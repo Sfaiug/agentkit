@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import stat
 import struct
@@ -411,6 +412,65 @@ def repo_tmp_base(value):
     return Path(value)
 
 
+def _configured_tmp_entries(now, env, seen):
+    repo = env.name.removesuffix(".env")
+    if not Path(repo).name or not retention.safe(env) or not env.is_file():
+        return
+    libc = ctypes.CDLL(None)
+    if not hasattr(libc, "inotify_init1"):
+        return
+    with ExitStack() as stack:
+        queue = libc.inotify_init1(os.O_CLOEXEC)
+        if queue < 0:
+            return
+        stack.callback(os.close, queue)
+        # Watch before parsing. A same-size edit can share the timestamp tick
+        # of the original setting. IN_DONT_FOLLOW | MOVE_SELF | DELETE_SELF |
+        # CLOSE_WRITE | ATTRIB | MODIFY.
+        if libc.inotify_add_watch(queue, os.fsencode(env), 0x2000c0e) < 0:
+            return
+        fingerprint = retention.fingerprint(env)
+        value = config.repo_env(repo).get("TMPDIR")
+        if value is None or value in seen or retention.fingerprint(env) != fingerprint:
+            return
+        seen.add(value)
+        base = repo_tmp_base(value)
+        if base is None:
+            yield {"action": "skip", "kind": "repo-tmp", "path": value,
+                   "why": f"not a canonical path directly under {VAR_TMP_BASE}"}
+            return
+
+        # Pin just this directory across its yields. Removing siblings changes
+        # its timestamps and link count. Only a move or deletion retires it.
+        fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, fd)
+        held = os.fstat(fd)
+        if libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0xc00) < 0:
+            return
+        changes = select.poll()
+        changes.register(queue, select.POLLIN)
+        active = True
+
+        def configured(verify=None):
+            nonlocal active
+            try:
+                active = (active and retention.safe(env) and retention.fingerprint(env) == fingerprint
+                          and os.path.realpath(base, strict=True) == str(base)
+                          and os.path.samestat(base.lstat(), held))
+            except (OSError, ValueError):
+                active = False
+            # Keep both watches armed through the entry's own last lookup.
+            return active and (verify is None or verify()) and not changes.poll(0)
+
+        try:
+            for item in stale_tmp_entries(now, base):
+                if not configured():
+                    return
+                yield {**item, "guard": configured}
+        finally:
+            active = False
+
+
 def stale_repo_tmp_entries(now):
     """Sweep every repository TMPDIR under /var/tmp as in a manual pass.
 
@@ -422,24 +482,14 @@ def stale_repo_tmp_entries(now):
     """
     try:
         # tmp_listdir, not glob: the listing leaves the directory's atime alone.
-        names = sorted(name for name in tmp_listdir(config.ENV) if name.endswith(".env"))
+        names = tmp_listdir(config.ENV)
     except OSError:
         return
     seen = set()
     for name in names:
-        try:
-            value = config.repo_env(Path(name).stem).get("TMPDIR")
-        except (config.Error, OSError):
-            continue
-        if value is None or value in seen:
-            continue
-        seen.add(value)
-        base = repo_tmp_base(value)
-        if base is None:
-            yield {"action": "skip", "kind": "repo-tmp", "path": value,
-                   "why": f"not a canonical path directly under {VAR_TMP_BASE}"}
-            continue
-        yield from stale_tmp_entries(now, base)
+        if name.endswith(".env"):
+            with suppress(config.Error, OSError, ValueError):
+                yield from _configured_tmp_entries(now, config.ENV / name, seen)
 
 
 def home_folders(*, automatic=False):
@@ -1991,7 +2041,7 @@ def _free_space():
         return "unknown"
 
 
-def remove_tmp_entry(path, kind, *, automatic, identity=None):
+def remove_tmp_entry(path, kind, *, automatic, identity=None, guard=None):
     # An earlier removal can let another process open a later target or start a live session.
     if identity is None:
         return False
@@ -2002,7 +2052,7 @@ def remove_tmp_entry(path, kind, *, automatic, identity=None):
     if kind != "tmp-entry":
         for rule in rules:
             if remove := rule(path, time.time(), paths, kind=kind, expected=identity):
-                return not path.is_symlink() and remove() and not retention.present(path)
+                return not path.is_symlink() and remove(guard=guard) and not retention.present(path)
         return False
 
     observed = {}
@@ -2011,8 +2061,8 @@ def remove_tmp_entry(path, kind, *, automatic, identity=None):
     if (why is None or path not in observed or path.is_symlink()
             or retention._stat_fingerprint(observed[path]) != identity):
         return False
-    if stat.S_ISDIR(observed[path].st_mode):
-        return _remove_observed(path, observed)
+    if guard is not None or stat.S_ISDIR(observed[path].st_mode):
+        return _remove_observed(path, observed, guard=guard) and not retention.present(path)
     try:
         if retention.fingerprint(path) != identity:
             return False
@@ -2022,7 +2072,7 @@ def remove_tmp_entry(path, kind, *, automatic, identity=None):
     return not retention.present(path)
 
 
-def _remove_observed(root, observed, *, retry=None, best_effort=False):
+def _remove_observed(root, observed, *, retry=None, best_effort=False, guard=None):
     """Remove only the entries observed before the final checks.
 
     Directories are never re-listed during deletion: each observed file or link is unlinked
@@ -2039,7 +2089,7 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     changed = (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP)
 
-    def watch_folder(fd, events=0):
+    def watch_entry(fd, events=0):
         # IN_MOVE_SELF stays armed on the folders we descend through.
         # Outside the tree, changes to siblings (e.g. in /tmp) are normal.
         return libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x800 | events) >= 0
@@ -2067,7 +2117,7 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
         same = False
         try:
             # IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE
-            same = (watch_folder(opened, 0x1ce)
+            same = (watch_entry(opened, 0x1ce)
                     and retention._stat_fingerprint(os.fstat(opened)) == expected)
             return opened if same else None
         finally:
@@ -2086,20 +2136,25 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
             if (not os.path.samestat(os.fstat(entry), before)
                     or os.readlink(f"/proc/self/fd/{entry}") != str(path)):
                 return False
-            # Recheck the name after the location lookup. Memory-mapped
-            # writes can change the fingerprint without an IN_MODIFY event.
-            info = os.lstat(path.name, dir_fd=folder)
-            if path in children:
-                # Emptying a directory changes its times, size and link count.
-                if (not os.path.samestat(info, before) or info.st_uid != before.st_uid
-                        or info.st_mode != before.st_mode):
-                    return False
-            elif retention._stat_fingerprint(info) != retention._stat_fingerprint(before):
-                return False
-            return unchanged()
+
+            def matches():
+                # Check the name after the guard's lookups. Memory-mapped
+                # writes can change the fingerprint without an IN_MODIFY event.
+                info = os.lstat(path.name, dir_fd=folder)
+                if path in children:
+                    # Emptying a directory changes its times, size and link count.
+                    return (os.path.samestat(info, before) and info.st_uid == before.st_uid
+                            and info.st_mode == before.st_mode)
+                return retention._stat_fingerprint(info) == retention._stat_fingerprint(before)
+
+            return (guard(matches) if guard else matches()) and unchanged()
 
         entry = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
         try:
+            # A direct file has no watched containing tree. Watch the file
+            # itself through the final checks without depending on idle siblings.
+            if path == root and path not in children and not watch_entry(entry, 0xe):
+                return False
             if not verified(parent, entry):
                 return False
             try:
@@ -2133,8 +2188,10 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
     parent_fd = fd = None
     try:
         parent_fd = os.open(root.parent, flags)
-        if not watch_folder(parent_fd):
+        if not watch_entry(parent_fd):
             return False
+        if root not in children:
+            return remove(root, parent_fd)
         fd = open_dir(root, parent_fd)
         if fd is None:
             return False
@@ -2323,7 +2380,7 @@ def gc(report, automatic=False):
                                 report(f"gc: remove home-entry {child}")
                     elif item["kind"] == "tmp-entry" or item.get("tmp"):
                         done = remove_tmp_entry(path, item["kind"], automatic=automatic,
-                                                identity=item.get("identity"))
+                                                identity=item.get("identity"), guard=item.get("guard"))
                     elif item["kind"] == "repo-tmp":
                         # A TMPDIR gc never sweeps: named once per pass, then left alone.
                         report(f"gc: {item['action']} {item['kind']} {path}{gc_why(item)}")

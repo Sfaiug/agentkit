@@ -581,9 +581,9 @@ class GcTmp(Sandbox):
         remove = session_scratch.Removal.remove
         inventories = weakref.WeakSet()
 
-        def track(candidate):
+        def track(candidate, **kwargs):
             inventories.add(candidate)
-            return remove(candidate)
+            return remove(candidate, **kwargs)
 
         def bound(fd):
             return -1 if os.path.samestat(os.fstat(fd), gone.stat()) else mount(fd)

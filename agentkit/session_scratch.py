@@ -22,8 +22,8 @@ class Removal:
             raise NotADirectoryError(path)
         self.observed[path] = info
 
-    def remove(self):
-        return gc._remove_observed(self.session, self.observed, retry=self._retry)
+    def remove(self, *, guard=None):
+        return gc._remove_observed(self.session, self.observed, retry=self._retry, guard=guard)
 
     def _retry(self, operation, child, code, unchanged):
         original = self.observed.get(child.parent)
