@@ -21,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import closed_stream, config, history, retention, run, status, transitions, turns, usage, watch  # noqa: E402
-from agentkit import gitcall, record, roundloop, seat_tokens, staffing
+from agentkit import box, gitcall, record, roundloop, seat_tokens, staffing
 from agentkit.harness import claude
 
 
@@ -1363,6 +1363,46 @@ class HistoryTests(unittest.TestCase):
                         if mask & i:
                             self.assertFalse((out / "events.jsonl").exists())
 
+    def test_interrupted_claude_archive_keeps_only_the_last_turns_own_messages(self):
+        def call(key, model, output):
+            return {"type": "assistant", "message": {"id": key, "model": model, "usage": {
+                "input_tokens": 11, "cache_creation_input_tokens": 2,
+                "cache_read_input_tokens": 3, "output_tokens": output}}}
+
+        init = {"type": "system", "subtype": "init", "cwd": "/acme", "session_id": "acme"}
+        entries = [{**init, "session_id": "old"}, call("old", "anvil", 90),
+                   {"type": "result", "usage": {"input_tokens": 100}}, init,
+                   call("m1", "anvil", 3), call("m1", "anvil", 6), call("m1", "anvil", 4),
+                   call("m2", "anvil", 1), call("m3", "chisel", 5)]
+        out = self.home / "acme" / "round-1" / "executor"
+        out.mkdir(parents=True)
+        (out / "harness").write_text("claude")
+        os.utime(out / "harness", (100, 100))
+        events = out / "events.jsonl"
+        events.write_text("".join(json.dumps(e) + "\n" for e in entries)
+                          + '{"type":"tool","arguments":' + "[" * 10000)
+        os.utime(events, (120, 120))
+        report = out / box.PROCESSES
+        report.write_text("{}")
+        os.utime(report, (130, 130))
+        expected = {"anvil": (22, 4, 6, 7), "chisel": (11, 2, 3, 5)}
+        with patch.dict(os.environ, HOME=str(self.home)):
+            self.assertEqual(claude.turn_usage(out), (None, False, expected))
+        self.assertTrue(retention.compress(events, retention.fingerprint(events)))
+        history.start_run("acme")
+        with patch.object(claude, "seat_token_sources", side_effect=AssertionError("used transcript")):
+            self.assertEqual(claude.turn_usage(out), (None, False, expected))
+            for _ in range(2):
+                history.add_turn_tokens("acme", "executor", [out], harness="claude")
+        self.assertEqual(history.get("acme")["executor_tokens"], 60)
+        with closing(sqlite3.connect(history.path())) as db:
+            rows = db.execute("SELECT model, input, cache_write, cache_read, output FROM turn_usage "
+                              "ORDER BY model").fetchall()
+        self.assertEqual(rows, [(model, *counts) for model, counts in expected.items()])
+        archive = out / "events.jsonl.gz"
+        archive.write_bytes(archive.read_bytes()[:-1])
+        self.assertIsNone(claude.turn_usage(out))
+
     def test_claude_new_init_leaves_turn_uncounted_until_usage_arrives(self):
         raw = (b'{"type":"assistant","message":{"usage":{"input_tokens":11}}}\n'
                b'{"type":"result","session_id":"old","usage":{"input_tokens":37}}\n'
@@ -1374,6 +1414,7 @@ class HistoryTests(unittest.TestCase):
                 out = self.home / run_id
                 out.mkdir()
                 (out / "harness").write_text("claude")
+                (out / box.PROCESSES).write_text("{}")
                 history.start_run(run_id)
                 for data, expected in ((raw, None), (raw + later, 5)):
                     (out / name).write_bytes(pack(data))
@@ -1419,12 +1460,25 @@ class HistoryTests(unittest.TestCase):
                 events.unlink()
                 (out / "events.jsonl.gz").write_bytes(gzip.compress(raw.encode()))
                 self.assertEqual(claude.turn_usage(out), expected)
-        # Killed turn message recovery stays separate from archived result reading.
+        # An interrupted archive needs both worker receipts.
         killed = self.home / "arch-killed"
         killed.mkdir()
         (killed / "events.jsonl.gz").write_bytes(gzip.compress((
             json.dumps(init) + "\n" + json.dumps({"type": "assistant", "message": {
                 "id": "m1", "model": "anvil", "usage": {"input_tokens": 5}}}) + "\n").encode()))
+        self.assertIsNone(claude.turn_usage(killed))
+        marker, report = killed / "harness", killed / box.PROCESSES
+        report.write_text("{}")
+        self.assertIsNone(claude.turn_usage(killed))
+        marker.write_text("codex")
+        self.assertIsNone(claude.turn_usage(killed))
+        marker.write_text("claude")
+        report.unlink()
+        self.assertIsNone(claude.turn_usage(killed))
+        report.touch()
+        self.assertIsNone(claude.turn_usage(killed))
+        report.unlink()
+        report.symlink_to(marker)
         self.assertIsNone(claude.turn_usage(killed))
         # Archived byte framing and JSON decoding match plain `last_entry` on raw byte edge cases.
         good_line = (json.dumps(valid) + "\n").encode()
