@@ -3934,6 +3934,10 @@ def seat_records(name):
         return seats.get(launched) == name
 
     def prefetch(state):
+        # Known peers need no whole record. Selection still resolves every peer's paths
+        # after the scan, when a rename or a changed symlink can affect replacements.
+        if seats.get(transitions.launched_name(state), name) != name:
+            return False
         return attended(state, paths) and owned(state)
 
     def select(runs):
