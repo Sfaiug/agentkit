@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import time
 import tomllib
@@ -957,8 +958,6 @@ def settle(path, passed):
 
 def _same_contents(plain, packed):
     import zlib
-    os.lseek(plain, 0, os.SEEK_SET)
-    os.lseek(packed, 0, os.SEEK_SET)
     try:
         with (os.fdopen(plain, "rb", closefd=False) as source,
               os.fdopen(packed, "rb", closefd=False) as archive,
@@ -1023,20 +1022,18 @@ def _source_matches(path, expected, parent, fd):
         return False
 
 
-def _finish_archive(path, expected, parent, fd, dest, published, *, replay=None):
+def _finish_archive(path, expected, parent, fd, dest, published, *, leases=()):
     # Keep both files open through the sync so their inodes cannot be reused.
     identity = _stat_fingerprint(published)
 
     def unchanged():
-        # A writable mapping can change bytes across the sync without changing timestamps.
-        if replay is not None and not _same_contents(fd, replay):
-            return False
         try:
             info = os.stat(dest.name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
             return False
         return (info.st_nlink == 1 and _stat_fingerprint(info) == identity
-                and _source_matches(path, expected, parent, fd))
+                and _source_matches(path, expected, parent, fd)
+                and all(fcntl.fcntl(file, fcntl.F_GETLEASE) == fcntl.F_RDLCK for file in leases))
 
     if not unchanged():
         return False
@@ -1091,7 +1088,19 @@ def compress(path, expected):
             if (not stat.S_ISREG(published.st_mode) or published.st_uid != os.getuid()
                     or published.st_nlink != 1):
                 return False
-            return _finish_archive(path, expected, parent, fd, dest, published, replay=packed)
+            # A mapping can rewrite already compared bytes without changing timestamps.
+            # Lease both files until close and check for breaks around fsync. SIGURG is
+            # ignored by default, so a writer's request won't terminate GC with SIGIO.
+            leases = fd, packed
+            try:
+                for file in leases:
+                    fcntl.fcntl(file, fcntl.F_SETSIG, signal.SIGURG)
+                    fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+            except BlockingIOError:
+                return False
+            if not _same_contents(fd, packed):
+                return False
+            return _finish_archive(path, expected, parent, fd, dest, published, leases=leases)
     if not present(part):
         done = _compress_anonymous(path, expected, dest)
         if done is not None:

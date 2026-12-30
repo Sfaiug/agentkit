@@ -611,27 +611,33 @@ if not review:
                 self.assertEqual(target.read_bytes(), b"replacement")
                 self.assertEqual(log.read_bytes(), data if target == dest else b"replacement")
 
-    def test_archive_replay_rechecks_bytes_after_directory_sync(self):
+    def test_archive_replay_refuses_existing_and_arriving_writers(self):
         log, dest = self.root / "log.txt", self.root / "log.txt.gz"
-        data, updated = b"unique diagnostics", b"second diagnostics"
-        sync = os.fsync
+        data, sync = b"unique diagnostics", os.fsync
         for target in (log, dest):
             with self.subTest(target=target.name):
                 log.write_bytes(data)
-                dest.write_bytes(gzip.compress(data, compresslevel=0))
-                with target.open("r+b") as stream, mmap.mmap(stream.fileno(), 0) as writer:
-                    # A second write to a dirty page can leave all stat fields unchanged.
+                dest.write_bytes(gzip.compress(data))
+                with target.open("r+b") as stream:
+                    writer = mmap.mmap(stream.fileno(), 0)
+                with writer:
+                    # The mapping can rewrite already compared bytes without changing timestamps.
                     writer[0] = writer[0]
+                    ident = retention.fingerprint(log)
+                    self.assertFalse(retention.compress(log, ident))
 
-                    def rewrite(fd):
-                        if stat.S_ISDIR(os.fstat(fd).st_mode):
-                            writer[:] = updated if target == log else gzip.compress(updated, compresslevel=0)
-                        sync(fd)
+                def try_write(fd):
+                    sync(fd)
+                    if stat.S_ISDIR(os.fstat(fd).st_mode):
+                        with self.assertRaises(BlockingIOError):
+                            os.close(os.open(target, os.O_WRONLY | os.O_NONBLOCK))
 
-                    with patch.object(os, "fsync", rewrite):
-                        self.assertFalse(retention.compress(log, retention.fingerprint(log)))
-                self.assertEqual(log.read_bytes(), updated if target == log else data)
-                self.assertEqual(gzip.decompress(dest.read_bytes()), updated if target == dest else data)
+                with patch.object(os, "fsync", side_effect=try_write) as attempt:
+                    self.assertFalse(retention.compress(log, ident))
+                attempt.assert_called_once()
+                self.assertEqual(log.read_bytes(), data)
+                self.assertTrue(retention.compress(log, ident))
+                self.assertEqual(gzip.decompress(dest.read_bytes()), data)
 
     def test_unknown_processes_live_worktrees_and_partial_state_prevent_collection(self):
         directory, wt = self.receipt("busy-checkout")
