@@ -246,11 +246,14 @@ unittest.main()
         self.assertEqual(out.count("      last row"), 2, out)
 
     def test_last_lines_keep_only_a_missing_heading_from_the_last_case(self):
+        sep = unittest.TextTestResult.separator1
         first, last = "FAIL: test_one", "ERROR: test_two"
         tail = [str(n) for n in range(every_file.TAIL)]
-        for lines, expected in (([first, last, *tail], [last, *tail]),
-                                ([first, *tail, last], [*tail[1:], last]),
-                                (["extra", *tail], tail)):
+        for lines, expected in (([sep, first, sep, last, *tail], [last, *tail]),
+                                ([sep, first, sep, last, *tail[1:]], [last, *tail[1:]]),
+                                ([sep, last, first, *tail], [last, *tail]),
+                                ([sep, last, *tail, last], [last, *tail[1:], last]),
+                                ([first, *tail], tail)):
             self.assertEqual(list(every_file.failure_lines("\n".join(lines))), expected)
 
     def test_the_re_run_starts_only_after_every_other_file_has_finished(self):

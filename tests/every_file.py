@@ -43,6 +43,7 @@ import sys
 import tempfile
 import time
 import tokenize
+import unittest
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -268,12 +269,13 @@ def failure(code, took, recorded):
 def failure_lines(output):
     """A terminal snapshot in an assertion can push the unittest case out of the tail."""
     lines = output.splitlines()
-    tail = lines[-TAIL:]
-    if len(lines) > TAIL:
-        case = next((line for line in reversed(lines) if line.startswith(("FAIL: ", "ERROR: "))), None)
-        if case and case not in tail:
-            yield case
-    yield from tail
+    separator = unittest.TextTestResult.separator1
+    for i in reversed(range(1, len(lines))):
+        if lines[i - 1] == separator and lines[i].startswith(("FAIL: ", "ERROR: ")):
+            if i < len(lines) - TAIL:
+                yield lines[i]
+            break
+    yield from lines[-TAIL:]
 
 
 def pool_limit(readings):
