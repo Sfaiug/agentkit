@@ -881,6 +881,15 @@ class Slots(unittest.TestCase):
             self.assertEqual(gate.slot_note(undated), gate.slot_line(0))
         seatless = {k: v for k, v in undated.items() if k != "launched_session"}
         self.assertEqual(gate.slot_note(seatless), disk)
+        # A queue snapshot older than the waiter never hides an uninterrupted older receipt.
+        for line in ([], ["former"]):
+            clock.return_value = 9000
+            gate._save_queue(0, line, poller="former")
+            for extra in ({}, {"launched_session": "fix-api"}, {"launched_session": "fix-api", "first": True}):
+                older_receipt = dict(run_id="fresh", state="queued", slot_waiting=True, queued_at=9700,
+                                     slot_wait_kind="disk", slot_wait_reason=disk, **extra)
+                self.assertEqual(gate.slot_note(older_receipt), disk)
+        clock.return_value = 9625
         gate._save_queue(0, ["later"], poller="later")
         with patch.object(gate, "slot_counts", side_effect=PermissionError("denied")):
             self.assertEqual(gate.slot_note(undated), "waiting for a slot")
