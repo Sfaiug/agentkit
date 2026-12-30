@@ -5894,20 +5894,30 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
         script = "\n".join(f"printf '%s\\n' {shlex.quote(f'--- $ {cmd} ---')} && "
                            f"bash -c {shlex.quote(line)} || exit" for cmd, line in zip(cmds, lines))
         there_command, files = pinned(script, suite_times.handed(cwd), only=only)
+        snapshot = check_activity.worker_state(run_dir)
         away, why = helper.start(*cost, cwd, lambda line: None, there_command, files=files)
         if away:
             who = machines.label(away.alias)
             say(f"done-when on the suite helper {who}, as one piece")
             try:
-                run_record.stop_check(run_dir)    # a stop marked while it prepared starts none
-                with log_path.open("wb") as progress, history.check(
-                        checked, "\n".join(cmds), asked, away.alias) as ended:
-                    code, _, killed = worker.limited(
-                        helper.piece(away, "1/1", there_command),
-                        limit, cwd=str(cwd), activity=log_path, output=progress,
-                        env=suite_env(), silence=silence, stderr=subprocess.STDOUT,
-                        stdin=subprocess.DEVNULL)
-                    ended["exit"] = None if killed else code
+                with check_activity.prepare_worker(run_dir, snapshot) as publish:
+                    piece = "1/1"
+                    child = publish and publish.bind(piece, away.alias)
+                    queued = child and publish.wait(piece)
+                    run_record.stop_check(run_dir)    # a stop marked while it prepared starts none
+                    with log_path.open("wb") as progress, history.check(
+                            checked, "\n".join(cmds), asked, away.alias) as ended:
+                        cmd = helper.piece(away, piece, there_command)
+                        try:
+                            code, _, killed = worker.limited(
+                                cmd, limit, cwd=str(cwd), activity=log_path, output=progress,
+                                env=suite_env(), silence=silence, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, on_child=child, on_wait=queued,
+                                spare=publish and publish.lend_thread)
+                        finally:
+                            if publish:
+                                publish.finished(piece)
+                        ended["exit"] = None if killed else code
             except OSError as exc:
                 # It never started (a list longer than one ssh argument may be): the shell's 126.
                 log_path.write_text(f"{exc}\n")

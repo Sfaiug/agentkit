@@ -2111,10 +2111,11 @@ class HelperMac(unittest.TestCase):
             with (self.root / "vms.lock").open("a") as hold, ThreadPoolExecutor(1) as pool:
                 lock(hold)
                 job = pool.submit(worker.limited, self._piece(memory), 30, output=log, stderr=subprocess.STDOUT,
-                                  on_child=admitted, on_spawn=lambda: events.append("spawn"))
+                                  on_child=admitted, on_wait=lambda: events.append("waiting"),
+                                  on_spawn=lambda: events.append("spawn"))
                 try:
                     deadline = time.monotonic() + 15
-                    while not (events and any((self.root / "key").glob("*.admit"))):
+                    while not ("spawn" in events and any((self.root / "key").glob("*.admit"))):
                         if job.done():
                             self.fail(f"exited while locked: {job.result()!r} {log.getvalue()!r}")
                         self.assertLess(time.monotonic(), deadline)
@@ -2124,8 +2125,8 @@ class HelperMac(unittest.TestCase):
                     fcntl.flock(hold, fcntl.LOCK_UN)
                 result = job.result(timeout=15)
             pid = int((self.fake / "pid").read_text())
-            self.assertEqual((before, result, events), (["spawn"], (code, "", False),
-                             ["spawn"] if code == helper.FULL else ["spawn", (pid, pid)]))
+            self.assertEqual((before, result), (["waiting", "spawn"], (code, "", False)))
+            self.assertEqual(events, before if code == helper.FULL else [*before, (pid, pid)])
             self.assertEqual(log.getvalue(), b"" if code == helper.FULL else b"mac\x00out\nerr\n")
 
         # Wait for mac.sh's background lock holder to exit before temp cleanup, then check ordinary paths.
@@ -2263,7 +2264,8 @@ class HelperMac(unittest.TestCase):
             log, events = io.BytesIO(), []
             (self.fake / "calls").unlink(missing_ok=True)
             with ctx:
-                result = worker.limited(cmd, 10, output=log, stderr=subprocess.STDOUT, on_child=events.append)
+                result = worker.limited(cmd, 10, output=log, stderr=subprocess.STDOUT,
+                                        on_child=events.append, on_wait=lambda: events.append("waiting"))
             self.assertEqual((result, log.getvalue(), events, (self.fake / "calls").read_text()),
                              ((9, "", False), f"{NEW}\n".encode(), [], "run\n"))
 

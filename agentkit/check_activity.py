@@ -156,11 +156,17 @@ class _Children:
                 with _optional():
                     show(**fields)
 
+    def lend_thread(self, watch):
+        # Called before any launch callback. The idle writer can give the
+        # watchdog its thread without waiting on I/O or starting another one.
+        self.updates.put(None)
+        return self.pool.submit(watch).result
+
     @contextmanager
     def reporting(self, reports):
-        with ThreadPoolExecutor(1) as pool:
+        with ThreadPoolExecutor(1) as self.pool:
             try:
-                writer = pool.submit(self.write, reports)
+                writer = self.pool.submit(self.write, reports)
                 yield self
             finally:
                 self.updates.put(None)
@@ -261,7 +267,9 @@ def running_worker(run_dir, state):
         if not _same(saved, current):
             return False
         stat = host.proc_stat(current["pid"])
-        return (stat and not stat.exited and stat.state not in ("T", "t")
+        # A paused owner can still have work running remotely. _check tests
+        # suspension on the command itself when it runs here.
+        return (stat and not stat.exited
                 and stat.start == current["ticks"] and host.boot_id() == current["boot"])
 
     return _running(run_dir, "worker", matches)

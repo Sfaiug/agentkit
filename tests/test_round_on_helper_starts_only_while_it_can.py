@@ -2,6 +2,8 @@
 start there runs its commands here (`gate.run_round`).  In-process, the helper and the launch
 faked, in a temporary directory."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import errno
 import json
 import os
@@ -9,12 +11,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import activity, check_activity, gate, helper, host, piece_activity
+from agentkit import activity, check_activity, gate, helper, host, menu, piece_activity
 from agentkit import record as run_record
 
 AWAY = helper.Away("acme-mac", "key", "repo", "image", 1, 2, 1024, 1, "main", "", "")
@@ -45,6 +48,7 @@ class RoundOnHelper(unittest.TestCase):
 
     def worker(self, pid=None, slot=10):
         state = dict(run_id=self.run_dir.name, state="running", slot_started_at=slot,
+                     step="done-when", step_at=time.time(),
                      **run_record.process_owner(pid))
         (self.run_dir / "run.json").write_text(json.dumps(state))
         return check_activity.worker_state(self.run_dir)
@@ -145,6 +149,127 @@ class RoundOnHelper(unittest.TestCase):
               patch.object(activity, "progress", side_effect=run_record.StopRequested),
               check_activity.prepare_worker(self.run_dir, state)):
             self.fail("stop swallowed")
+
+    def test_only_the_slot_that_asked_gets_the_live_helper_even_while_paused(self):
+        state = self.worker()
+        frozen = dict(state, frozen_since=time.time())
+        release = self.root / "release"
+        cmd = ["bash", "-c", "until test -e release; do sleep .05; done"]
+        stat = host.proc_stat
+
+        def paused(pid):
+            proc = stat(pid)
+            return proc._replace(state="T") if pid == state["pid"] else proc
+
+        with patch.object(helper, "piece", return_value=cmd), ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.round)
+            try:
+                reason, since = self.evidence(state, bool)
+                self.assertEqual(reason, "running tests on acme-mac")
+                with patch.object(host, "proc_stat", paused):
+                    for current in (state, frozen):
+                        task = menu.task_projection(current, run_dir=self.run_dir)
+                        self.assertEqual((task, task.reason, task.since), ((0, "moving"), reason, since))
+                    self.assertEqual(menu.task_projection(dict(frozen, slot_started_at=20),
+                                                          run_dir=self.run_dir), (0, "waiting"))
+            finally:
+                release.touch()
+            self.assertTrue(job.result()[0])
+        self.assertEqual(activity.current(self.run_dir), [])
+        self.assertEqual(menu.task_projection(frozen, run_dir=self.run_dir), (0, "waiting"))
+
+    def test_helper_preparation_cannot_give_the_next_slot_its_command(self):
+        self.worker()
+
+        def prepare(*_a, **_kw):
+            self.worker(slot=20)
+            return AWAY, ""
+
+        with (patch.object(helper, "start", prepare),
+              patch.object(gate.worker, "limited", return_value=(0, "", False)) as launch):
+            self.assertTrue(self.round()[0])
+        self.assertIsNone(launch.call_args.kwargs.get("on_child"))
+
+    def test_only_the_client_and_its_watchdog_need_task_slots(self):
+        self.worker()
+        start = threading.Thread.start
+
+        def one_thread(thread):
+            if threading.active_count() >= cap:
+                raise RuntimeError("can't start new thread")
+            return start(thread)
+
+        cap = threading.active_count() + 1
+        with (patch.object(helper, "piece", return_value=["true"]),
+              patch.object(threading.Thread, "start", one_thread)):
+            self.assertTrue(self.round()[0])
+        self.assertEqual(self.here, [])
+        self.assertEqual(activity.current(self.run_dir), [])
+
+    def test_failed_writer_start_cannot_spend_the_helpers_budget(self):
+        self.worker()
+        timed = []
+
+        def unavailable(*_a, **_kw):
+            timed.append(clock.monotonic.called)
+            clock.monotonic.return_value = 120
+            raise RuntimeError("can't start new thread")
+
+        tail = "; head -c 262144 /dev/zero >&2"
+        cmd = piece_activity.Command(["bash", "-c", "slot=image" + tail], "slot=", tail)
+        with (patch.object(gate.gitcall._RUN_CONTEXT, "check", create=True) as clock,
+              patch.object(ThreadPoolExecutor, "submit", unavailable),
+              patch.object(helper, "piece", return_value=cmd)):
+            clock.monotonic.return_value = 0
+            self.assertTrue(self.round()[0])
+        self.assertEqual(timed, [False])
+        self.assertEqual(self.here, [])
+
+    def test_refused_round_clears_capacity_wait_before_history_closes(self):
+        state = self.worker()
+
+        @contextmanager
+        def history(*_a):
+            yield {}
+            self.evidence(state, lambda seen: seen is None)
+
+        def refuse(*_a, on_wait, **_kw):
+            self.assertEqual(menu.task_projection(state, run_dir=self.run_dir).reason, "checking changes")
+            on_wait()
+            wait = self.evidence(state, lambda seen: isinstance(seen, check_activity.Waiting))
+            task = menu.task_projection(state, run_dir=self.run_dir)
+            self.assertEqual((task, task.reason, task.since), ((0, "waiting"), gate.GATE_WAIT, wait.since))
+            return helper.FULL, "", False
+
+        with patch.object(gate.history, "check", history), patch.object(gate.worker, "limited", refuse):
+            self.assertTrue(self.round()[0])
+        self.assertEqual(self.here, ["true"])
+        self.assertEqual(activity.current(self.run_dir), [])
+
+    def test_a_stop_during_display_setup_prevents_launch(self):
+        state = self.worker()
+        progress = activity.progress
+
+        def stop(*args, **kw):
+            (self.run_dir / "run.json").write_text(json.dumps(dict(state, state="stopped")))
+            return progress(*args, **kw)
+
+        with (patch.object(activity, "progress", stop), patch.object(gate.worker, "limited") as launch,
+              self.assertRaises(run_record.StopRequested)):
+            self.round()
+        launch.assert_not_called()
+        self.finish.assert_called_once_with(AWAY)
+        self.assertEqual(self.here, [])
+
+    def test_failed_argv_construction_is_recorded_before_local_fallback(self):
+        self.worker()
+        error = OSError(errno.E2BIG, "Argument list too long")
+        with (patch.object(gate.history, "check") as history,
+              patch.object(helper, "piece", side_effect=error)):
+            self.assertTrue(self.round()[0])
+        self.assertIs(history.return_value.__exit__.call_args.args[1], error)
+        self.assertEqual(self.here, ["true"])
+        self.assertEqual(activity.current(self.run_dir), [])
 
     def test_a_round_stopped_while_its_piece_prepared_starts_nothing_there(self):
         (self.run_dir / "run.json").write_text(json.dumps({"state": "stopped"}))

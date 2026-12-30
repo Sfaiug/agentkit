@@ -11,9 +11,10 @@ from contextlib import closing
 from unittest.mock import patch
 
 from test_delivery_approval import FAIL, PASS, Approving
+from test_round_on_helper_starts_only_while_it_can import AWAY
 from fixtures.hand_in import submitting
 from fixtures.sandbox import account_home
-from agentkit import (box, config, deliver, gate, gitcall, helper, history, host, orch, prompts,
+from agentkit import (box, config, deliver, gate, gitcall, helper, history, host, menu, orch, prompts,
                       record, round_tests, roundloop, run, suite_times, worker)
 
 PIECE_FITS = gate._piece_fits
@@ -419,6 +420,43 @@ class OnceApproved(Approving):
         moved = git("mktree", data=f"100644 blob {git('rev-parse', 'HEAD:api.py')}\tmoved\n")
         tip = git("commit-tree", moved, "-p", self.lp.base_sha, "-m", "advance target")
         git("update-ref", "refs/remotes/origin/main", tip)
+
+    def test_the_helper_check_on_the_new_target_replaces_reviewing_after_approval(self):
+        lp = self.lp
+        lp.state.update(state="running")
+        lp.every, lp.save = ["own"], lp.write
+        self.clock.now = time.time()
+        self.advance_target()
+
+        def observe(action, reason):
+            state = record.read_state(lp.run_dir)
+            self.assertEqual(state["step"], "reviewer")
+            deadline = time.monotonic() + 10
+            while True:
+                task = menu.task_projection(state, run_dir=lp.run_dir)
+                if task.reason == reason or time.monotonic() >= deadline:
+                    self.assertEqual((task, task.reason), ((1, action), reason))
+                    return
+                time.sleep(.01)
+
+        def reviewer(*_a, **_kw):
+            observe("moving", "reviewing")
+            return PASS
+
+        def launch(*_a, on_wait, on_child, **_kw):
+            with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as client:
+                on_wait()
+                observe("waiting", gate.GATE_WAIT)
+                on_child(client.pid)
+                observe("moving", "running tests on acme-mac")
+            return 0, "", False
+
+        with (patch.object(gitcall, "fetch", return_value=(0, "")),
+              patch.object(helper, "start", return_value=(AWAY, "")), patch.object(helper, "finish"),
+              patch.object(worker, "limited", side_effect=launch) as command):
+            verdict = self.check({"a": 10}, lambda *_a, **_kw: (True, ""), reviewer, lambda *_: 1)
+            self.assertEqual(verdict, "PASS")
+        command.assert_called_once()
 
     def test_own_checks_run_on_the_newest_target_beside_the_chosen_tests_and_count_for_that_tree(self):
         lp, git, ran = self.lp, lambda *args, **kw: gitcall.git(self.lp.wt, *args, **kw), []

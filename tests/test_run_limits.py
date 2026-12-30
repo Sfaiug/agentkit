@@ -524,7 +524,7 @@ class Limits(unittest.TestCase):
             self.assertEqual(status.cmd_status(["--plain"]), 0)
         plain = plain_out.getvalue()
         for name, reason, age in (("20260914-1000-a", "building", "41m"),
-                                  ("20260914-1001-b", "running tests", "12m"),
+                                  ("20260914-1001-b", "checking changes", "12m"),
                                   ("20260914-1002-c", "reviewing", "3m"),
                                   ("20260914-1003-d", "merging", "1m")):
             self.assertRegex(plain, rf"(?m)^{name} +working +None +opus/astra +ak/limit "
