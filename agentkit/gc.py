@@ -488,7 +488,8 @@ def home_entries(folder, age, now, paths):
             yield from home_entries(path, age, now, paths)
 
 
-def remove_home_entry(path, *, automatic):
+def remove_home_entry(path, partial, *, automatic):
+    """Record each deletion in case the folder stays, even on an error."""
     age = home_entry_age(path, automatic=automatic)
     entries = {}
     if age is None or not untouched(path, time.time(), held_home_paths(), age,
@@ -515,7 +516,12 @@ def remove_home_entry(path, *, automatic):
                 os.unlink(child.name, dir_fd=parent)
             else:
                 return False
-    return not retention.present(path)
+            if child != path:
+                partial.append(str(child))
+    if retention.present(path):
+        return False
+    partial.clear()  # The whole folder goes in the report instead.
+    return True
 
 
 def stale_conversations(now):
@@ -1727,7 +1733,13 @@ def gc(report, automatic=False):
                     elif item["kind"] == "harness-entries":
                         done = retention.prune_harness(path)
                     elif item["kind"] == "home-entry":
-                        done = remove_home_entry(path, automatic=automatic)
+                        partial = []
+                        try:
+                            done = remove_home_entry(path, partial, automatic=automatic)
+                        finally:
+                            removed.extend(partial)
+                            for child in partial:
+                                report(f"gc: remove home-entry {child}")
                     elif item["kind"] == "tmp-entry" or item.get("tmp"):
                         if tmp_inventory is None:
                             paths, table = tmp_processes()

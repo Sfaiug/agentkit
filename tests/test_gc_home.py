@@ -152,10 +152,36 @@ class GcHome(Sandbox):
             if len(remaining) == 1:
                 self.holds(remaining[0])
 
+        said = []
         with patch.object(os, "unlink", after_unlink):
-            removed = gc.gc(lambda _: None, automatic=True)
-        self.assertEqual(sum(task.exists() for task in tasks), 1)
-        self.assertNotIn(str(project), removed)
+            removed = gc.gc(said.append, automatic=True)
+        gone = [str(task) for task in tasks if not task.exists()]
+        self.assertEqual(len(gone), 1)
+        self.assertEqual(removed, gone)
+        line = f"gc: remove home-entry {gone[0]}"
+        self.assertIn(line, said)
+        self.assertIn(line, (config.STATE / "gc.log").read_text())
+
+    def test_a_failed_rmdir_still_reports_what_was_removed_inside(self):
+        project = config.HOME / "tasks" / "acme"
+        task = self.made(project / "drafts" / "fix.md")
+        self.now += 31 * DAY
+        rmdir = os.rmdir
+
+        def refuse_project(name, **kwargs):
+            if name == project.name:
+                raise PermissionError("busy")
+            rmdir(name, **kwargs)
+
+        said = []
+        with patch.object(os, "rmdir", refuse_project):
+            removed = gc.gc(said.append)
+        self.assertFalse(task.parent.exists())
+        self.assertTrue(project.exists())
+        self.assertEqual(removed, [str(task), str(task.parent)])
+        for path in removed:
+            self.assertIn(f"gc: remove home-entry {path}", said)
+        self.assertIn(f"gc: kept {project}: busy", said)
 
     def test_a_process_whose_handles_cannot_be_read_keeps_everything(self):
         notes = self.made(config.HOME / "handover.md")
