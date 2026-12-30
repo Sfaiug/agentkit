@@ -107,7 +107,10 @@ listener.listen(16)
         self.ask(17, resume=self.looker)
 
     def test_no_parent_keeps_a_dead_lookers_listener_open(self):
-        self.listening()
+        # A bar child inherits the listener until its first close. Stop before that fork.
+        self.shared(PAUSE="listening")
+        self.stopped(self.looker)
+        self.check_warm()  # the server has also passed its close
         os.kill(self.looker, signal.SIGKILL)
         self.exited(self.looker)
         with socket.socket(socket.AF_UNIX) as probe:
