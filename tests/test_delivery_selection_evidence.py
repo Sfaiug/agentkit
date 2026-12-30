@@ -459,7 +459,9 @@ class SelectionEvidence(Selection):
 
     def test_removed_reference_has_priority_and_a_missing_signal_leaves_the_other_usable(self):
         head = self._call_review()
-        self.times.update({"lost.t": 5, "reader.t": 1})
+        self.times.update({"lost.t": 5, "reader.t": 1, "alert.t": 10})
+        rows = self._solo_history((("alert.t", 2),))
+        self.enterContext(patch.object(history, "round_audit", return_value=({}, rows)))
         v = verification_patterns
         with patch.object(v, "call_references", wraps=v.call_references) as calls:
             chosen, saved = self._receipt(head)
@@ -467,12 +469,15 @@ class SelectionEvidence(Selection):
             self.assertEqual(saved["tests"][-1]["reason"], "removed_reference")
             self.assertEqual(saved["call_matches"], ["both.t"])
             self.assertEqual(saved["module_matches"], ["reader.t"])
+            self.assertEqual(saved["solo_matches"], ["alert.t"])
             self.assertEqual(self._receipt(head), (chosen, saved))
             calls.assert_called_once()
         with patch.object(v, "removed_references", side_effect=RuntimeError):
             self.assertEqual(self._receipt(head), ([*chosen[:-1], "both.t"], saved))
             with patch.object(v, "call_references", side_effect=RuntimeError):
                 self.assertEqual(self._receipt(head), ([*chosen[:-1], "reader.t"], saved))
+                with patch.object(v, "module_references", side_effect=RuntimeError):
+                    self.assertEqual(self._receipt(head), ([*chosen[:-1], "alert.t"], saved))
 
     def test_call_reference_retry_can_publish_missing_repair_alerts(self):
         head = self._call_review()
@@ -1618,7 +1623,7 @@ class SelectionEvidence(Selection):
                 idx += 1
         return rows
 
-    def test_solo_matches_observes_dominant_unrelated_file_within_share_budget(self):
+    def test_solo_matches_adds_dominant_unrelated_file_within_share_budget(self):
         head = self._solo_setup()
         path = self.round_dir / f"selection-{head}.json"
         # Selected case covers part.py while its qualifying runs stay in the denominator; a run
@@ -1648,8 +1653,17 @@ class SelectionEvidence(Selection):
               patch.object(history, "round_audit", return_value=({}, rows)) as audit):
             chosen, data = self._receipt(head)
             self.assertEqual(audit.call_count, 1)
-        self.assertEqual(chosen, ["whole_edit.py", "part.py::c0", "limit.py"])
+        self.assertEqual(chosen, ["whole_edit.py", "part.py::c0", "limit.py", "lint.test"])
         self.assertEqual(data["solo_matches"], ["lint.test"])
+        self.assertEqual(data["tests"][-1], dict(name="lint.test", reason="solo_failure", estimated_seconds=30))
+
+        def check(past, want):
+            with patch.object(history, "round_audit", return_value=({}, past)):
+                got, saved = self._receipt(head)
+            self.assertEqual(got, ["whole_edit.py", "limit.py", "part.py::c0", *want])
+            self.assertEqual(saved.get("solo_matches", []), want)
+            path.unlink()
+
         # Exact rational bound: 3 / 100 * 60 == 1.8 even where binary float is 1.7999999999999998.
         path.unlink()
         hundred = ([("s0", "lint.test", frozenset({"a"}), 1), ("s1", "lint.test", frozenset({"b"}), 1),
@@ -1657,19 +1671,16 @@ class SelectionEvidence(Selection):
                    + [(f"l{i}", "limit.py", frozenset({f"p{i}"}), 1) for i in range(97)])
         for cost, want in ((1.8, ["lint.test"]), (1.801, [])):
             self.times["lint.test"] = cost
-            with patch.object(history, "round_audit", return_value=({}, hundred)):
-                self.assertEqual(self._receipt(head)[1].get("solo_matches", []), want)
-            path.unlink()
+            check(hundred, want)
         # Minimum of two runs (1 vs 0 fails; 2 vs 0 succeeds) and empty intersection required.
         self.times["lint.test"] = 10
         for past, want in (
                 (self._solo_history((("lint.test", 1),)), []),
                 (self._solo_history((("lint.test", 2),)), ["lint.test"]),
+                (self._solo_history((("lint.test", 3), ("style.test", 2))), []),
                 ([("r0", "lint.test", frozenset({"a", "x"}), 1),
                   ("r1", "lint.test", frozenset({"b", "x"}), 1)], [])):
-            with patch.object(history, "round_audit", return_value=({}, past)):
-                self.assertEqual(self._receipt(head)[1].get("solo_matches", []), want)
-            path.unlink()
+            check(past, want)
 
     def test_solo_matches_enforces_checkout_protections_with_no_fallback(self):
         head = self._solo_setup()
@@ -1683,9 +1694,12 @@ class SelectionEvidence(Selection):
                   patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
                   patch.object(history, "round_audit", return_value=({}, past)),
                   patch.object(land, "red_tests", return_value=red)):
-                round_tests.chosen(lp)
+                _, chosen = round_tests.chosen(lp)
             data = strict_json(path)
             path.unlink()
+            self.assertEqual([item["name"] for item in data["tests"]], chosen)
+            self.assertEqual([name for name in chosen if name in ("lint.test", "style.test", "dir/sub.test")],
+                             data.get("solo_matches", []))
             return data.get("solo_matches", [])
 
         self.assertEqual(observed(), ["lint.test"])
@@ -1764,6 +1778,96 @@ class SelectionEvidence(Selection):
             head = self.head()
             path = self.round_dir / f"selection-{head}.json"
             self.assertEqual(observed(), [])
+
+    def test_solo_failure_needs_a_sharded_review_and_proof_it_ran(self):
+        from agentkit import gate, host, roundloop
+
+        head = self._solo_setup()
+        self.keep_times({"limit.py": 300, "lint.test": 30})
+        lp = self.loop(head=head)
+        path = self.round_dir / f"selection-{head}.json"
+        with (patch.object(history, "round_audit", return_value=({}, self._solo_history())),
+              patch.object(land, "red_tests", return_value=())):
+            self.assertEqual(round_tests.chosen(self.loop(pending=False)), (SHARDED, ["limit.py"]))
+            with patch.object(gitcall, "declared_suite", return_value=LINE):
+                self.assertEqual(round_tests.chosen(lp), (LINE, ["limit.py"]))
+            self.assertEqual(strict_json(path)["solo_matches"], ["lint.test"])
+            path.unlink()
+            with patch.object(os, "link", side_effect=PermissionError):
+                named = round_tests.chosen(lp)
+            self.assertFalse(path.exists())
+            self.assertEqual(named, (SHARDED, ["limit.py", "lint.test"]))
+
+        lp.run_dir, lp.artifacts, lp.log = lp.round_dir.parent, set(), None
+        lp.done_when_limit, lp.turn_limit = 60, 30
+        with (patch.object(host, "cpu_count", return_value=2),
+              patch.object(gate, "_piece_fits", return_value=True)):
+            for report, passes in (("sed '/lint.test/d'", False), ("cat", True)):
+                (self.wt / "suite.sh").write_text(f'{report} "$AK_ONLY" > "$AK_RAN"\n')
+                ok, log = roundloop.chosen_tests(lp, named, head)
+                self.assertIs(ok, passes, log)
+
+    def test_solo_failure_uses_fresh_evidence_once_and_keeps_the_original_observations(self):
+        head = self._solo_setup()
+        self.times.update({"limit.py": 299, "alert.t": 1})
+        ordinary = ["whole_edit.py", "limit.py", "alert.t"]
+        rows = self._solo_history()
+        path = self.round_dir / f"selection-{head}.json"
+        self.enterContext(patch.object(history, "round_audit", return_value=({}, rows)))
+        with patch.object(round_tests, "_solo_matches", side_effect=RuntimeError) as failed:
+            got, without = self._receipt(head)
+            self.assertEqual(got, ordinary)
+            failed.assert_called_once()
+        path.unlink()
+        with (patch.object(round_tests, "_solo_matches", wraps=round_tests._solo_matches) as solo,
+              patch.object(verification_coedit, "edits", wraps=verification_coedit.edits) as edits):
+            chosen, saved = self._receipt(head)
+            self.assertEqual((list(chosen), chosen.fill), ([*ordinary, "lint.test"], {"alert.t"}))
+            self.assertIn("lint.test", saved["coedit_matches"])
+            self.assertEqual(saved, dict(without, solo_matches=["lint.test"], tests=without["tests"] + [
+                dict(name="lint.test", reason="solo_failure", estimated_seconds=30)]))
+            rows[:] = self._solo_history((("style.test", 2),))
+            self.assertEqual(self._receipt(head), ([*ordinary, "style.test"], saved))
+            got, updated = self._receipt(head, waiting_on={"fixed": True})
+            self.assertEqual((list(got), got.fill), ([*ordinary, "style.test"], set()))
+            self.assertEqual(updated["tests"][2]["reason"], "repair_batch_alert")
+            self.assertEqual(updated["tests"][-1], dict(name="style.test", reason="solo_failure", estimated_seconds=2))
+            self.assertEqual(updated["solo_matches"], ["style.test"])
+            self.assertEqual((solo.call_count, edits.call_count), (3, 3))
+        for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            with patch.object(round_tests, "_solo_matches", side_effect=stop):
+                self.assertRaises(type(stop), self._receipt, head)
+
+    def test_solo_failure_keeps_all_panels_within_the_previous_receipt_size(self):
+        from agentkit import verification_selection
+
+        head = self._module_review()
+        self.times.update({"pane.test": 10, "recent.py": 10, "limit.py": round_tests.LONGEST - 20})
+        self.times.update({f"part.py::case{i}": 1 for i in range(20)})
+        path = self.round_dir / f"selection-{head}.json"
+
+        def check(chosen, expected, limit=None):
+            if limit is None:
+                limit = len(json.dumps(expected, separators=(",", ":"))) + 1
+            path.unlink()
+            with patch.object(verification_selection, "RECEIPT", limit):
+                self.assertEqual(self._receipt(head), (chosen, expected))
+                self.assertLessEqual(path.stat().st_size, limit)
+
+        for winner in ("pane.test", "recent.py"):
+            rows = self._solo_history(((winner, 2),))
+            with self.subTest(winner=winner), patch.object(history, "round_audit", return_value=({}, rows)):
+                chosen, saved = self._receipt(head)
+                self.assertEqual(saved["tests"][-1]["reason"], "solo_failure")
+                self.assertEqual(saved["solo_matches"], [winner])
+                for panel in ("coedit_matches", "module_matches"):
+                    self.assertEqual(saved[panel], ["pane.test"])
+                check(chosen, saved, len(json.dumps(dict(saved, tests=saved["tests"][:-1]))) + 1)
+                check(chosen, saved)
+                for panel in ("solo_matches", "module_matches"):
+                    del saved[panel]
+                    check(chosen, saved)
+                path.unlink()
 
     def test_solo_matches_respects_retry_and_drops_before_existing_evidence(self):
         from agentkit import verification_selection
