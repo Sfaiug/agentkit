@@ -2142,6 +2142,31 @@ class HelperMac(unittest.TestCase):
             worker.limited(cmd, 15, output=log, on_child=cb, on_spawn=lambda: order.append("spawn"), **kw)
             self.assertEqual((order, log.getvalue()), (want, want_log))
 
+    def test_worker_limited_ctrl_c_on_either_side_of_fork(self):
+        fork = subprocess._fork_exec
+        cmd, argv = self._piece(), ["true"]
+
+        def interrupt(*args):
+            if before:
+                signal.raise_signal(signal.SIGINT)
+            pid = fork(*args)
+            started.append(pid)
+            if not before:
+                signal.raise_signal(signal.SIGINT)   # Popen doesn't have the PID yet
+            return pid
+
+        for target in (cmd, argv):
+            for before in (True, False):
+                started = []
+                with patch.object(cmd, "observed", return_value=(argv, b"notice")), \
+                        patch.object(subprocess, "_fork_exec", interrupt), self.assertRaises(KeyboardInterrupt):
+                    worker.limited(target, 10, output=io.BytesIO(), stderr=subprocess.STDOUT,
+                                   on_child=lambda _: None)
+                for pid in started:
+                    with self.assertRaises(ChildProcessError):
+                        os.waitpid(pid, 0)
+                self.assertEqual(len(started), 0 if before else 1)
+
     def test_worker_limited_reaps_a_child_interrupted_inside_popen(self):
         read = os.read
         handler = signal.getsignal(signal.SIGINT)

@@ -606,22 +606,43 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         else:
             stop(proc, KILL_GRACE)
 
+    def children():
+        # A SIGINT at fork can precede even Popen's assignment of the PID. Only
+        # this thread's children count, as other threads can launch concurrently.
+        try:
+            with open("/proc/thread-self/children", "rb") as f:
+                return set(f.read().split())
+        except OSError:
+            return set()
+
     def spawn(argv, *, popen=None, **kw):
         nonlocal proc
-        # Ctrl-C can arrive after exec but before Popen returns the session we must stop.
-        # Defer Python's handler until we own it. A blocked signal mask would reach the child.
+        popen = popen or subprocess.Popen
         pending = []
         handler = signal.getsignal(signal.SIGINT)
-        protect = callable(handler) and threading.current_thread() is threading.main_thread()
+
+        def interrupt(signum, frame):
+            if getattr(child, "pid", None) or children() - before:
+                pending.append((signum, frame))
+            else:
+                handler(signum, frame)
+
+        if not (callable(handler) and threading.current_thread() is threading.main_thread()
+                and isinstance(popen, type)):
+            proc = popen(argv, start_new_session=True, **kw)
+            return proc
+
+        # Keep preparation interruptible, then defer Ctrl-C until we own the session.
+        child = popen.__new__(popen)
+        before = children()
         try:
-            if protect:
-                signal.signal(signal.SIGINT, lambda *args: pending.append(args))
-            proc = (popen or subprocess.Popen)(argv, start_new_session=True, **kw)
+            signal.signal(signal.SIGINT, interrupt)
+            child.__init__(argv, start_new_session=True, **kw)
+            proc = child
         finally:
-            if protect:
-                signal.signal(signal.SIGINT, handler)
-                for args in pending:
-                    handler(*args)
+            signal.signal(signal.SIGINT, handler)
+            for args in pending:
+                handler(*args)
         return proc
 
     def watch_output():
