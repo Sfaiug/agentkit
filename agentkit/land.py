@@ -1659,7 +1659,8 @@ def _put_back(scratch, commit):
     from . import run
     env = _reset_env(scratch)
     run.git(scratch, "checkout", "--force", "--detach", commit, env=env)
-    run.git(scratch, "clean", "-fdx", env=env)
+    # With one -f, Git skips repositories cloned by a check and still succeeds.
+    run.git(scratch, "clean", "-ffdx", env=env)
 
 
 def _member_commit(repo, state, head):
