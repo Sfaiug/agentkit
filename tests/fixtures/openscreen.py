@@ -59,6 +59,35 @@ def row(name, word=""):
     return lambda screen: re.search(rf"^[› ] +\d+ +{re.escape(name)} .*{word}", screen, re.M)
 
 
+class ScreenClock:
+    """Jump ahead between reads. Real elapsed time still counts for slow ps and timeouts."""
+    CLOCK = """import os, time
+real = time.monotonic
+time.monotonic = lambda: real() + os.stat({clock!r}).st_size
+"""
+
+    def __init__(self, home):
+        self.path = home.write("clock", "")
+        hook = home.write("hook/sitecustomize.py", self.CLOCK.format(clock=str(self.path)))
+        self.env = {"PYTHONPATH": str(hook.parent)}
+
+    def advance(self, seconds):
+        os.truncate(self.path, self.path.stat().st_size + seconds)
+
+
+def read_events(queue):
+    """Watch, mask and name length for each pending inotify event."""
+    try:
+        events = os.read(queue, 1 << 20)
+    except BlockingIOError:
+        return
+    at = 0
+    while at < len(events):
+        wd, mask, _, name = EVENT.unpack_from(events, at)
+        yield wd, mask, name
+        at += EVENT.size + name
+
+
 def listings(directory, seconds):
     """How often `directory` itself is listed, over that many seconds from its next listing."""
     libc = ctypes.CDLL(None, use_errno=True)
@@ -69,15 +98,9 @@ def listings(directory, seconds):
         assert watch >= 0, os.strerror(ctypes.get_errno())
         assert select.select([queue], [], [], BOUND)[0], "nothing ever listed it"
         time.sleep(seconds)
-        events = os.read(queue, 1 << 20)
+        return sum(bool(mask & IN_OPEN and not name) for _, mask, name in read_events(queue))
     finally:
         os.close(queue)
-    count, at = 0, 0
-    while at < len(events):
-        _, mask, _, name = EVENT.unpack_from(events, at)     # a name: what it holds, not itself
-        count += bool(mask & IN_OPEN and not name)
-        at += EVENT.size + name
-    return count
 
 
 @unittest.skipUnless(REAL_TMUX and Path("/proc/self/io").exists(), "no tmux, or no /proc io")

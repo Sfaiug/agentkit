@@ -5,13 +5,12 @@ included, over the pieces that ran on this host; one whose cgroup ran out of mem
 (`oom` in its memory.events) costs at least twice what it was planned at.  The next pass is
 cut by that cost.
 
-Black-box through tests/fixtures/akbin.py: two tasks run to the end, one after the other,
-against gitrig.py's origin, fakegh.py's GitHub and fakeadapter.py's harnesses, and each runs
-the repository's suite once, in its line's check as it lands.  The kernel is the test's.  ak
+Black-box through tests/fixtures/akline.py: two reviewed branches, one after the other,
+each run the repository's suite once in the same landing line. The kernel is the test's. ak
 reads its cgroups under AK_CGROUP_ROOT, its own named by AK_CGROUP_FILE and holding only the
 line's checker, which starts as ~/.local/bin/ak in a scope of its own, and the host has 4100
 MiB above reserve (AK_HOST_READINGS), so a suite not yet measured, planned at ak's first 410
-MiB a piece, runs in 10.  Each piece tells the test when it starts and ends, and the test moves
+MiB a piece, runs in 10.  Each piece connects to the test for its lifetime, and the test moves
 that cgroup's memory as a kernel does: a piece needs 600 MiB, RAM stops at the cap, what is over
 it goes to swap up to the swap cap, and past both the cgroup runs out.
 """
@@ -19,6 +18,7 @@ it goes to swap up to the swap cap, and past both the cgroup runs out.
 import ctypes
 import json
 import os
+import select
 import socket
 import struct
 import sys
@@ -27,26 +27,20 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures import akconfig, fakeadapter, taskfile
+from fixtures import akconfig
 from fixtures.akbin import AK, Home
-from fixtures.fakegh import GitHub
-from fixtures.gitrig import Rig
+from fixtures.akline import Line, rules
 
 MB = 1024 ** 2
 BASE, NEED, UNCAPPED = 100, 600, 1 << 20    # MiB
 READINGS = {"cpus": 64, "free_mb": 5125, "mem_total_mb": 5125, "slice_cpu_pressure": 0}
-IN_CLOSE_NOWRITE, IN_Q_OVERFLOW = 0x10, 0x4000    # inotify(7)
+IN_OPEN, IN_CLOSE_NOWRITE, IN_Q_OVERFLOW = 0x20, 0x10, 0x4000    # inotify(7)
 LIBC = ctypes.CDLL(None, use_errno=True)
-SUITE = """import os, socket, time
-def say(word):
-    with socket.socket(socket.AF_UNIX) as kernel:
-        kernel.connect({address!r})
-        kernel.sendall(f"{{word}} {{os.environ['AK_SHARD']}}".encode())
-        return kernel.recv(1)
-say("start")
-while say("wait") == b"n":
-    time.sleep(0.1)
-say("end")
+SUITE = """import os, socket
+with socket.socket(socket.AF_UNIX) as kernel:
+    kernel.connect({address!r})
+    kernel.sendall(f"start {{os.environ['AK_SHARD']}}".encode())
+    assert kernel.recv(1) == b"."
 """
 # The Mac: on battery until a piece runs here, then room for two pieces, which it takes and
 # passes without running them here, telling the kernel of each.
@@ -84,18 +78,17 @@ class Kernel:
 
     def __init__(self, unit, cap, swap_cap, battery=None):
         self.unit, self.cap, self.swap_cap = unit, cap, swap_cap
-        self.running, self.oom, self.passes = 0, 0, []
-        self.battery, self.placed = battery, set()    # the shards of the pass, here or there
+        self.oom, self.passes = 0, []
+        self.battery = battery
         self.listener = socket.socket(socket.AF_UNIX)
         self.address = f"\0ak-kernel-{os.getpid()}-{id(self)}"
         self.listener.bind(self.address)
         self.listener.listen(64)
-        self.held()
+        self.held(0)
         # A sample of ak's reads memory.current, then memory.swap.current: how many were done
         self.reads = LIBC.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         assert LIBC.inotify_add_watch(self.reads, bytes(unit / "memory.swap.current"),
-                                      IN_CLOSE_NOWRITE) >= 0, os.strerror(ctypes.get_errno())
-        self.closed = self.owed = 0
+                                      IN_OPEN | IN_CLOSE_NOWRITE) >= 0, os.strerror(ctypes.get_errno())
         self.thread = threading.Thread(target=self.serve)
         self.thread.start()
 
@@ -106,51 +99,53 @@ class Kernel:
         os.close(self.reads)
 
     def serve(self):
+        placed, here = set(), []
         while True:
             try:
                 piece, _ = self.listener.accept()
             except OSError:
                 return
-            with piece:
-                word, shard = piece.recv(64).decode().split()
-                if word == "start":
-                    if not self.running:
-                        self.passes.append(0)
-                        self.placed = set()
-                    self.passes[-1] += 1
-                    self.running += 1
-                    self.held()
-                    if self.battery:
-                        self.battery.unlink(missing_ok=True)
-                elif word == "end":
-                    self.running -= 1
-                    self.held()
-                self.count()
-                pieces = int(shard.split("/")[1])
-                if word in ("start", "took"):
-                    self.placed.add(shard)
-                    if len(self.placed) == pieces:
-                        # ak's watch over each piece samples one at a time, so at most `pieces`
-                        # samples begun before now end after it: one more is a sample begun
-                        # since, which saw every piece held
-                        self.owed = self.closed + pieces + 1
-                piece.sendall(b"n" if word == "wait" and (
-                    len(self.placed) < pieces or self.closed < self.owed) else b".")
+            word, shard = piece.recv(64).decode().split()
+            if word == "start":
+                here.append(piece)
+                self.held(len(here))
+                if self.battery:
+                    self.battery.unlink(missing_ok=True)
+            else:
+                piece.close()     # free the helper to take another piece
+            placed.add(shard)
+            pieces = int(shard.split("/")[1])
+            if len(placed) < pieces:
+                continue
+            self.samples()     # discard samples before the peak
+            # At most one sample per piece could have begun before the peak.
+            owed = pieces + 1
+            while owed > 0:
+                if self.listener in select.select([self.reads, self.listener], [], [])[0]:
+                    return     # shutdown
+                owed -= self.samples()
+            self.passes.append(len(here))
+            for piece in here:
+                with piece:
+                    piece.sendall(b".")
+            self.held(0)
+            placed.clear()
+            here.clear()
 
-    def count(self):
+    def samples(self):
+        # Opens between closes keep inotify from merging consecutive samples.
+        closed = 0
         while True:
             try:
                 events = os.read(self.reads, 4096)
             except BlockingIOError:
-                return
-            # a file's events carry no name; one repeating an unread one merges into it, so
-            # `closed` never counts more samples than ak took
+                return closed
             for _, mask, _, _ in struct.iter_unpack("iIII", events):
                 assert not mask & IN_Q_OVERFLOW
-                self.closed += 1
+                closed += bool(mask & IN_CLOSE_NOWRITE)
 
-    def held(self):
-        need = BASE + self.running * NEED
+    def held(self, running):
+        need = BASE + running * NEED
         ram = min(need, self.cap)
         swapped = min(need - ram, self.swap_cap)
         self.oom += need > ram + swapped
@@ -172,11 +167,10 @@ def passes(case, cap=UNCAPPED, swap_cap=0, helper=False):
     (home.root / "cgroup").write_text("0::/acme.slice/run.scope\n")
     home.env.update(AK_CGROUP_ROOT=str(home.root / "cgroups"),
                     AK_CGROUP_FILE=str(home.root / "cgroup"), AK_HOST_READINGS=json.dumps(READINGS))
-    rig = Rig(home, "widgets", files={
-        "AGENTS.md": "---\nhealth: none\ntests: python3 suite.py # AK_SHARD\n---\n# widgets\n",
+    line = Line({
+        "AGENTS.md": rules("python3 suite.py # AK_SHARD"),
         "suite.py": SUITE.format(address=kernel.address),
-        "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"})
-    GitHub(home).grant(rig.slug, "WRITE")
+        "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"}, home)
     if helper:
         home.fake("ssh", f"#!{sys.executable}\n"
                          f"{SSH.format(battery=str(battery), address=kernel.address)}")
@@ -185,16 +179,16 @@ def passes(case, cap=UNCAPPED, swap_cap=0, helper=False):
     # A home whose own work lacks `tests` asks the Mac first, though it has turns free (`gate_turn`).
     akconfig.write(home, ["opus", "astra"],
                    settings={"suite_helper": "acme-mac", "work": ["turns"]} if helper else None)
-    claude = fakeadapter.install(home, claude="work", codex="pass")["claude"]
-    home.write(".local/bin/ak", LANDER.format(python=sys.executable, procs=str(unit / "cgroup.procs"),
-                                              ak=AK)).chmod(0o755)
+    lander = home.write(".local/bin/ak", LANDER.format(
+        python=sys.executable, procs=str(unit / "cgroup.procs"), ak=AK))
+    lander.chmod(0o755)
     for made in ("retry.txt", "notes.txt"):
         if helper:
             battery.touch()
-        claude.behave({"write": {made: "hello\n"}, "commit": f"add {made}", "hand_in": [["done"]]})
-        done = home.ak("run", str(taskfile.write(home, rig.path, f"Add {made}",
-                                                 done_when=(f"test -f {made}",))), timeout=600)
+        line.member({made: "hello\n"})
+        done = home.run(lander, "run", "--lander", line.line, timeout=600)
         case.assertEqual(done.code, 0, done.out + done.err)
+        case.assertIn("land", line.verdict(len(line.members)))
     return kernel.passes
 
 
