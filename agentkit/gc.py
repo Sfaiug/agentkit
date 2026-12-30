@@ -443,15 +443,17 @@ def home_entry_age(path, *, automatic=False):
     return None
 
 
-def job_task_files():
-    """Every task file a job still names: a queued task's is read when its turn comes."""
-    named = set()
+def held_home_paths():
+    """Open paths and task files still named by jobs: a queued task's is read when its turn comes."""
+    paths = tmp_processes()[0]
+    if paths is None:
+        return None
     if retention.safe(config.JOBS):
         for directory in retention.children(config.JOBS):
             for task in (jobs.read_job_safely(directory) or {}).get("tasks") or ():
                 if isinstance(task, dict) and isinstance(task.get("task_file"), str):
-                    named.add(task["task_file"])
-    return named
+                    paths.add(task["task_file"])
+    return paths
 
 
 def stale_home_entries(now, *, automatic=False):
@@ -460,10 +462,9 @@ def stale_home_entries(now, *, automatic=False):
     An entry with something newer inside is looked into, so a project's old task files go
     while its new ones stay.  What a process holds, and a task file a job still names, stay.
     """
-    paths = tmp_processes()[0]
+    paths = held_home_paths()
     if paths is None:
         return
-    paths |= job_task_files()
     for folder, age in home_folders(automatic=automatic):
         yield from home_entries(folder, age, now, paths)
 
@@ -1696,24 +1697,23 @@ def gc(report, automatic=False):
                     elif item["kind"] == "harness-entries":
                         done = retention.prune_harness(path)
                     elif item["kind"] in ("tmp-entry", "home-entry") or item.get("tmp"):
-                        # One fresh inventory for the batch, then recheck each tree's age.
-                        if tmp_inventory is None:
-                            paths, table = tmp_processes()
-                            tmp_inventory = paths, tmp_harness_rules(table)
-                        paths, rules = tmp_inventory
                         remove = None
-                        if item["kind"] == "tmp-entry":
-                            why, _ = tmp_top_stale(path, time.time(), paths, rules,
-                                                   automatic=automatic)
-                            ok = why is not None
-                        elif item["kind"] == "home-entry":
+                        if item["kind"] == "home-entry":
                             age = home_entry_age(path, automatic=automatic)
-                            ok = (paths is not None and age is not None
-                                  and untouched(path, time.time(),
-                                                paths | job_task_files(), age) is not None)
+                            ok = age is not None and untouched(
+                                path, time.time(), held_home_paths(), age) is not None
                         else:
-                            ok = any((remove := rule(path, time.time(), paths, kind=item["kind"]))
-                                     for rule in rules)
+                            if tmp_inventory is None:
+                                paths, table = tmp_processes()
+                                tmp_inventory = paths, tmp_harness_rules(table)
+                            paths, rules = tmp_inventory
+                            if item["kind"] == "tmp-entry":
+                                why, _ = tmp_top_stale(path, time.time(), paths, rules,
+                                                       automatic=automatic)
+                                ok = why is not None
+                            else:
+                                ok = any((remove := rule(path, time.time(), paths, kind=item["kind"]))
+                                         for rule in rules)
                         if not ok or path.is_symlink():
                             continue
                         if remove:

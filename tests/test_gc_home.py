@@ -123,6 +123,22 @@ class GcHome(Sandbox):
         self.assertTrue(held.exists())
         self.assertFalse(idle.exists())
 
+    def test_tasks_and_inbox_files_opened_after_the_first_removal_stay(self):
+        first = self.made(config.HOME / "tasks" / "a.md")
+        task = self.made(config.HOME / "tasks" / "b.md")
+        fetched = self.made(macbridge.home() / "inbox" / "image.png")
+        self.now += 31 * DAY
+
+        def report(line):
+            if str(first) in line and not first.exists():
+                self.holds(task)
+                self.holds(fetched)
+
+        self.assertEqual(self.planned(automatic=True), {str(first), str(task), str(fetched)})
+        self.assertEqual(gc.gc(report, automatic=True), [str(first)])
+        self.assertTrue(task.exists())
+        self.assertTrue(fetched.exists())
+
     def test_a_process_whose_handles_cannot_be_read_keeps_everything(self):
         notes = self.made(config.HOME / "handover.md")
         (self.proc / "1234").mkdir()
