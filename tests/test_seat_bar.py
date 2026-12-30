@@ -275,6 +275,18 @@ class SeatBar(Sandbox):
             with patch.object(gate, "_queue_snapshot", side_effect=stop), self.assertRaises(stop):
                 statusbar.redress(seat, {"word": "working"}, mine=[("acme", state)])
 
+    def test_legacy_refusal_survives_a_queue_older_than_the_waiter(self):
+        memory = "waiting for memory · 1 G free, needs 3 G"
+        state = dict(state="queued", run_id="acme", slot_waiting=True, slot_wait_kind="memory",
+                     slot_wait_reason=memory, queued_at=NOW - 100)
+        with self.no_census():
+            for queue in ([], ["peer"]):
+                with patch("time.time", return_value=NOW - 400):
+                    gate._save_queue(0, queue)
+                self.assertSlot(state, "waiting for memory", memory)
+            gate._save_queue(0, ["peer"])
+            self.assertSlot(state, "waiting for a slot", "waiting for a slot")
+
     def test_slot_refusal_needs_a_matching_interval_and_cause(self):
         self.seat("fix-api")
         state = dict(state="queued", run_id="acme", launched_session="fix-api", slot_waiting=True,
