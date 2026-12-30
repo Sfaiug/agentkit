@@ -78,7 +78,7 @@ class Kernel:
 
     def __init__(self, unit, cap, swap_cap, battery=None):
         self.unit, self.cap, self.swap_cap = unit, cap, swap_cap
-        self.oom, self.passes = 0, []
+        self.oom, self.passes, self.remote = 0, [], 0
         self.battery = battery
         self.listener = socket.socket(socket.AF_UNIX)
         self.address = f"\0ak-kernel-{os.getpid()}-{id(self)}"
@@ -112,6 +112,7 @@ class Kernel:
                 if self.battery:
                     self.battery.unlink(missing_ok=True)
             else:
+                self.remote += 1
                 piece.close()     # free the helper to take another piece
             placed.add(shard)
             pieces = int(shard.split("/")[1])
@@ -171,24 +172,28 @@ def passes(case, cap=UNCAPPED, swap_cap=0, helper=False):
         "AGENTS.md": rules("python3 suite.py # AK_SHARD"),
         "suite.py": SUITE.format(address=kernel.address),
         "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"}, home)
-    if helper:
-        home.fake("ssh", f"#!{sys.executable}\n"
-                         f"{SSH.format(battery=str(battery), address=kernel.address)}")
-        # the suite starts here on heavy suite turns, which `AK_MAX_RUNS=0` turns off
-        home.env.pop("AK_MAX_RUNS")
-    # A home whose own work lacks `tests` asks the Mac first, though it has turns free (`gate_turn`).
-    akconfig.write(home, ["opus", "astra"],
-                   settings={"suite_helper": "acme-mac", "work": ["turns"]} if helper else None)
     lander = home.write(".local/bin/ak", LANDER.format(
         python=sys.executable, procs=str(unit / "cgroup.procs"), ak=AK))
     lander.chmod(0o755)
-    for made in ("retry.txt", "notes.txt"):
-        if helper:
+
+    def check(made, assisted=False):
+        # A home whose work lacks tests asks the Mac first, then takes heavy turns here.
+        if assisted:
+            home.fake("ssh", f"#!{sys.executable}\n"
+                             f"{SSH.format(battery=str(battery), address=kernel.address)}")
             battery.touch()
+        settings = {"suite_helper": "acme-mac", "work": ["turns"]} if assisted else None
+        akconfig.write(home, ["opus", "astra"], settings=settings)
         line.member({made: "hello\n"})
-        done = home.run(lander, "run", "--lander", line.line, timeout=600)
+        done = home.run(lander, "run", "--lander", line.line, timeout=600,
+                        env={"AK_MAX_RUNS": None} if assisted else None)
         case.assertEqual(done.code, 0, done.out + done.err)
         case.assertIn("land", line.verdict(len(line.members)))
+
+    check("retry.txt", helper)
+    case.assertEqual(kernel.remote, 10 if helper else 0)
+    # Read the cost back the same way in every case: how many pieces fit here alone.
+    check("notes.txt")
     return kernel.passes
 
 
@@ -204,8 +209,7 @@ class SuiteOverflowSplitsSmaller(unittest.TestCase):
         self.assertEqual(passes(self, cap=3100, swap_cap=4000), [10, 6])
 
     def test_pieces_on_the_helper_do_not_lower_the_cost_measured_here(self):
-        # Half of each suite's pieces on the Mac, which joins it once on power: 600 a piece here,
-        # 300 over all of them
+        # Half of the first suite's pieces on the Mac: 600 a piece here, 300 over all of them.
         self.assertEqual(passes(self, helper=True), [10, 6])
 
     def test_a_suite_that_fit_costs_what_it_held(self):
