@@ -657,12 +657,10 @@ def message_matcher(checkout, before, after, edited, timed, read=None):
     """Score readers by quoted occurrences of kept test fragments from a moved quoted template."""
     if not (edits := read() if read else _edit_blobs(checkout, before, after, edited, timed)):
         return
+    edits = {p: pair for p, pair in edits.items() if b"\0" not in pair[0] and b"\0" not in pair[1]}
     remaining, budget, fragments = MAX_COMBINATIONS, MAX_BYTES, set()
     for path in edits.keys() & timed:
-        old, new = edits[path]
-        if b"\0" in old or b"\0" in new:
-            continue
-        if (before_frags := _fragments(old)) is None or (after_frags := _fragments(new)) is None:
+        if (before_frags := _fragments(edits[path][0])) is None or (after_frags := _fragments(edits[path][1])) is None:
             return
         fragments.update(before_frags & after_frags)
         if len(fragments) > MAX_QUERY_TERMS:
@@ -672,9 +670,7 @@ def message_matcher(checkout, before, after, edited, timed, read=None):
     retained, pending = set(), set(fragments)
     for path in edits.keys() - timed:
         old, new = edits[path]
-        if b"\0" in old or b"\0" in new or not (added := set(new.splitlines()) - set(old.splitlines())):
-            continue
-        if not (templates := set().union(*map(_templates, added))):
+        if not (added := set(new.splitlines()) - set(old.splitlines())) or not (templates := set().union(*map(_templates, added))):
             continue
         if (remaining := remaining - len(templates)) < 0 or (budget := budget - len(old)) < 0:
             return

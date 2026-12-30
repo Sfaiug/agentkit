@@ -624,7 +624,7 @@ def chosen(lp):
 
         @cache
         def read_edits():
-            return verification_patterns._edit_blobs(lp.wt, before, after, reviewed.edited, timed_paths)
+            return _observed(verification_patterns._edit_blobs, lp.wt, before, after, reviewed.edited, timed_paths)
 
         scorers = {}
         if score := _observed(verification_patterns.argument_matcher,
@@ -662,8 +662,10 @@ def chosen(lp):
                 if _observed(digest, path, body) is None:
                     seen = None
                     scorers.clear()
-                elif words is not None:
+                else:
                     for kind, scorer in list(scorers.items()):
+                        if kind == "argument" and words is None:
+                            continue
                         if (points := _observed(scorer, body)) is None:
                             del scorers[kind]
                         elif points:
@@ -677,7 +679,7 @@ def chosen(lp):
                 readers.add(path)
 
         result = read(note)
-        if result and seen is not None:
+        if result is not None and seen is not None:
             seen_peers = seen
             for kind in scorers:
                 best = tallies[kind].most_common(2)
@@ -914,7 +916,7 @@ def chosen(lp):
 
         @cache
         def verified_peers():
-            return verification_patterns.verified_reader(lp.wt, trees()[1], seen_peers)
+            return _observed(verification_patterns.verified_reader, lp.wt, trees()[1], seen_peers)
 
         def is_verified(path):
             verified = verified_peers()
