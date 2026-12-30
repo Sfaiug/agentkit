@@ -377,6 +377,22 @@ class GcTmp(Sandbox):
             self.assertFalse(any(f"gc: remove claude-session {session}:" in line for line in log))
         self.assertEqual(stat.S_IMODE((locked / "output").stat().st_mode), 0o555)
 
+    def test_current_session_keeps_output_moved_during_unlink(self):
+        output = self.session_with_output("expired") / "output"
+        (output / "other").write_text("old")
+        self.now += DAY + 3600
+        saved = self.scratch("current") / "saved"
+        unlink = os.unlink
+
+        def move(name, *, dir_fd=None):
+            unlink(name, dir_fd=dir_fd)
+            if name in ("previous", "other") and not saved.exists():
+                output.rename(saved)
+
+        with patch.object(os, "unlink", move):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertEqual([path.read_text() for path in saved.iterdir()], ["old"])
+
     def test_only_removal_opens_read_only_session_folders_to_writing(self):
         gone = self.scratch()
         outer = gone / "outer"

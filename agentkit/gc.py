@@ -1916,6 +1916,17 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
                 return None
         return opened
 
+    def still_here(path, parent):
+        # An open folder follows a rename into a live session. Check the whole
+        # route before each removal, even when only an ancestor moved.
+        for folder in reversed(path.parent.parents):
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode):
+                return False
+            if folder in observed and not os.path.samestat(info, observed[folder]):
+                return False
+        return os.path.samestat(path.parent.lstat(), os.fstat(parent))
+
     def remove(operation, path, parent):
         try:
             operation(path.name, dir_fd=parent)
@@ -1943,6 +1954,8 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
                 before = os.lstat(path.name, dir_fd=parent)
             if retention._stat_fingerprint(before) != links.get(original, original):
                 return False
+            if not still_here(path, parent):
+                return False
             if remove(os.unlink, path, parent) and before.st_nlink > 1:
                 after = os.fstat(link)
                 if (after.st_nlink != before.st_nlink - 1 or after.st_mode != before.st_mode
@@ -1960,6 +1973,8 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False):
     def rmdir(path, parent):
         try:
             if not os.path.samestat(os.lstat(path.name, dir_fd=parent), observed[path]):
+                return False
+            if not still_here(path, parent):
                 return False
             remove(os.rmdir, path, parent)
             return True
