@@ -1041,6 +1041,16 @@ def _read_leftovers():
     return None
 
 
+def _ledger_safe(ledger):
+    """Whether `ledger` and its staging file are safe to replace, retrying a transient error."""
+    for attempt in range(2):
+        if _gc_stamp_safe(ledger):
+            return True
+        if attempt:
+            return False
+    return False
+
+
 def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False, known=None):
     """Whether a tree gc just tried to remove is still there, or None on refusal.
 
@@ -1079,7 +1089,7 @@ def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False, kno
     current = _read_leftovers()
     if current is None:
         current = known
-    if current is None or not _gc_stamp_safe(ledger):
+    if current is None or not _ledger_safe(ledger):
         worktrees.refuse(tree, run_dir)
         return None
     left = {path: at for path, at in current.items() if _present_state(Path(path)) is not False}
@@ -2173,12 +2183,12 @@ def sweep_merged_state(directory, paths, left, *, allow_missing=False, check_run
     return state
 
 
-def _sweep_ready(item, path, *, own_locks=(), allow_missing=False, check_run=False):
+def _sweep_ready(item, path, *, own_locks=(), allow_missing=False, check_run=False, left=None):
     """Revalidate a planned sweep item against live process activity and current state."""
     if check_run and item["kind"] == "merged-worktree":
         own_locks = (*own_locks, *_run_locks(item["run"]))
     paths = retention.process_paths(own_locks=own_locks)
-    left = leftovers()
+    left = leftovers() if left is None else left
     if item["kind"] == "merged-worktree":
         state = sweep_merged_state(Path(item["run"]), paths, left,
                                    allow_missing=allow_missing, check_run=check_run)
@@ -2253,13 +2263,13 @@ def sweep(report):
                     if _sweep_ready(item, path) is None:
                         continue
                     size = tree_bytes(path)
-                    ready = _sweep_ready(item, path)
+                    known = _read_leftovers()
+                    ready = None if known is None else _sweep_ready(item, path, left=known)
                     if ready is None:
                         continue
                 except (KeyError, TypeError, OSError) as exc:
                     report(f"gc: kept {path}: {exc}")
                     continue
-                known = _read_leftovers()
                 try:
                     if item["kind"] == "merged-worktree":
                         if worktrees.stop_checkout(
