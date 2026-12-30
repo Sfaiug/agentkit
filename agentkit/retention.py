@@ -1,6 +1,6 @@
 """Conservative retention primitives. A name alone never proves temporary ownership."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import ctypes
 import errno
 import fcntl
@@ -1115,6 +1115,12 @@ def _compress_anonymous(path, expected, dest):
             return _finish_archive(path, expected, parent, fd, dest, out_fd, published)
 
 
+def _lease(fd, kind):
+    # SIGURG is ignored by default, so a lease break won't terminate GC with SIGIO.
+    fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)
+    fcntl.fcntl(fd, fcntl.F_SETLEASE, kind)
+
+
 def _finish_named_archive(path, expected, dest):
     # A named partial can be replaced or rewritten before we first inspect the published file.
     if not safe(dest):
@@ -1125,18 +1131,85 @@ def _finish_named_archive(path, expected, dest):
                 or published.st_nlink != 1):
             return False
         # A mapping can rewrite already compared bytes without changing timestamps.
-        # Lease both files until close and check for breaks around fsync. SIGURG is
-        # ignored by default, so a writer's request won't terminate GC with SIGIO.
+        # Lease both files until close and check for breaks around fsync.
         leases = fd, packed
         try:
             for file in leases:
-                fcntl.fcntl(file, fcntl.F_SETSIG, signal.SIGURG)
-                fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+                _lease(file, fcntl.F_RDLCK)
         except BlockingIOError:
             return False
         if not _same_contents(fd, packed):
             return False
         return _finish_archive(path, expected, parent, fd, dest, packed, published, leases=leases)
+
+
+@contextmanager
+def _close_writer(close):
+    # Gzip and buffered output can both retry a failed write on close.
+    try:
+        yield
+    except BaseException:
+        with suppress(OSError):
+            close()
+        raise
+    else:
+        close()
+
+
+def _same_part(part, info, expected):
+    identity = _stat_fingerprint(info)
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+            and (expected is None or identity == expected) and fingerprint(part) == identity)
+
+
+def _write_named(source, name, part, previous):
+    flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    if previous is None:
+        flags |= os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(part, flags, 0o666)
+    except (FileExistsError, BlockingIOError):
+        return False
+    with _close_writer(lambda: os.close(fd)):
+        try:
+            _lease(fd, fcntl.F_WRLCK)
+            leased = True
+        except BlockingIOError:
+            return False
+        except OSError:
+            leased = False             # compression can still succeed without reclamation
+        info = os.fstat(fd)
+        if not _same_part(part, info, previous) or (previous is None and info.st_size):
+            return False
+        if info.st_size:
+            # Legacy partials can be rewritten before publication. Leave them to
+            # the existing archive validation, without claiming their bytes on failure.
+            if leased and fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
+                return False
+            os.ftruncate(fd, 0)
+            if leased:
+                fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                leased = False
+
+        before_sync = None
+        try:
+            output = os.fdopen(fd, "wb", closefd=False)
+            with _close_writer(output.close):
+                packed = gzip.GzipFile(filename=name, mode="wb", fileobj=output, mtime=0)
+                with _close_writer(packed.close):
+                    shutil.copyfileobj(source, packed)
+                output.flush()
+            if leased:
+                before_sync = _stat_fingerprint(os.fstat(fd))
+            os.fsync(fd)
+        except OSError:
+            # Close both buffers before truncation so neither can put the bytes back.
+            with suppress(OSError):
+                if (leased and _same_part(part, os.fstat(fd), before_sync)
+                        and fcntl.fcntl(fd, fcntl.F_GETLEASE) == fcntl.F_WRLCK):
+                    os.ftruncate(fd, 0)
+            raise
+        return True
 
 
 def compress(path, expected):
@@ -1148,19 +1221,18 @@ def compress(path, expected):
         return False
     if present(dest):
         return _finish_named_archive(path, expected, dest)
-    if not present(part):
+    previous = None
+    with suppress(FileNotFoundError):
+        previous = fingerprint(part)
+    if previous is None:
         done = _compress_anonymous(path, expected, dest)
         if done is not None:
             return done
-    # A prior interrupted compressor's .part is reusable only if it is an ordinary owned file.
-    if present(part) and not safe(part):
+    elif not safe(part):
         return False
     with reading(path) as fd, os.fdopen(os.dup(fd), "rb") as source:
-        with part.open("wb") as output:
-            with gzip.GzipFile(filename=path.name, mode="wb", fileobj=output, mtime=0) as packed:
-                shutil.copyfileobj(source, packed)
-            output.flush()
-            os.fsync(output.fileno())
+        if not _write_named(source, path.name, part, previous):
+            return False
         if fingerprint(path) != expected:
             part.unlink()
             return False

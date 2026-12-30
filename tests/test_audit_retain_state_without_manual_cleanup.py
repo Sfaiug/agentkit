@@ -1509,6 +1509,107 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
             self.assertEqual((decoded.read(), decoded.mtime), (data, 0))
         self.assertEqual(fds(), before_fds)
 
+    def test_named_archive_reclaims_failed_writes_and_retries(self):
+        work = self.root / "named"
+        work.mkdir()
+        log, part, dest = (work / ("log" + suffix) for suffix in ("", ".gz.part", ".gz"))
+        data = os.urandom(256 * 1024)
+        log.write_bytes(data)
+        ident, copy = retention.fingerprint(log), shutil.copyfileobj
+
+        with patch.object(retention, "_supports_anonymous", return_value=False):
+            for stage, code in (("write", errno.ENOSPC), ("flush", errno.EDQUOT), ("sync", errno.EIO)):
+                error = OSError(code, stage)
+
+                def fail(fd):
+                    self.assertGreater(os.fstat(fd).st_blocks, 0)
+                    raise error
+
+                def copy_then_fail(source, packed):
+                    copy(source, packed)
+                    # Fail the gzip trailer or the flush that follows it, after real writes.
+                    output = packed.fileobj
+                    fd = output.fileno()
+                    if stage == "write":
+                        output.write = lambda buf: fail(fd)
+                    elif stage == "flush":
+                        output.flush = lambda: fail(fd)
+
+                with self.subTest(stage=stage):
+                    with patch.object(shutil, "copyfileobj", copy_then_fail), \
+                            patch.object(os, "fsync", fail if stage == "sync" else os.fsync), \
+                            self.assertRaises(OSError) as caught:
+                        retention.compress(log, ident)
+                    self.assertIs(caught.exception, error)
+                    self.assertEqual(log.read_bytes(), data)
+                    self.assertEqual(set(work.iterdir()), {log, part})
+                    self.assertEqual((part.stat().st_size, part.stat().st_blocks), (0, 0))
+
+            self.assertTrue(retention.compress(log, ident))
+            self.assertEqual(list(work.iterdir()), [dest])
+            self.assertEqual(gzip.decompress(dest.read_bytes()), data)
+
+    def test_named_archive_defers_reclamation_on_uncertain_ownership(self):
+        data = os.urandom(16384)
+        for stage in ("writer", "linked", "replaced", "modified", "cleanup"):
+            with self.subTest(stage=stage):
+                log, part, dest = (self.root / (stage + suffix) for suffix in ("", ".gz.part", ".gz"))
+                log.write_bytes(data)
+                other = self.root / (stage + ".other")
+                error = OSError(errno.ENOSPC, "full")
+
+                def fail(fd):
+                    if stage == "writer":
+                        with self.assertRaises(BlockingIOError):
+                            os.close(os.open(part, os.O_WRONLY | os.O_NONBLOCK))
+                    elif stage == "linked":
+                        os.link(part, other)
+                    elif stage == "replaced":
+                        part.rename(other)
+                        part.write_bytes(b"replacement")
+                    elif stage == "modified":
+                        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                        part.write_bytes(b"changed")
+                    raise error
+
+                with ExitStack() as stack:
+                    if stage == "cleanup":
+                        failed = OSError(errno.EIO, "cleanup")
+                        stack.enter_context(patch.object(os, "ftruncate", side_effect=failed))
+                    stack.enter_context(patch.object(retention, "_supports_anonymous", return_value=False))
+                    stack.enter_context(patch.object(os, "fsync", fail))
+                    with self.assertRaises(OSError) as caught:
+                        retention.compress(log, retention.fingerprint(log))
+                self.assertIs(caught.exception, error)
+                self.assertEqual(log.read_bytes(), data)
+                self.assertFalse(dest.exists())
+                if stage == "replaced":
+                    self.assertEqual(part.read_bytes(), b"replacement")
+                    self.assertEqual(gzip.decompress(other.read_bytes()), data)
+                elif stage == "modified":
+                    self.assertEqual(part.read_bytes(), b"changed")
+                else:
+                    self.assertEqual(gzip.decompress(part.read_bytes()), data)
+
+    def test_named_archive_refuses_competing_partials(self):
+        log, part = self.root / "log", self.root / "log.gz.part"
+        log.write_bytes(b"original")
+
+        def competitor(*args):
+            part.write_bytes(b"arrived during fallback")
+
+        with patch.object(retention, "_compress_anonymous", competitor):
+            self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+        self.assertEqual(part.read_bytes(), b"arrived during fallback")
+
+        with part.open("wb") as writer:
+            for chunk in (b"", b"another writer"):
+                writer.write(chunk)
+                writer.flush()
+                self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                self.assertEqual(part.read_bytes(), chunk)
+                self.assertEqual(log.read_bytes(), b"original")
+
     def test_archive_fallback_when_anonymous_unsupported_and_for_legacy_part(self):
         work = self.root / "fallback-archive"
         work.mkdir()
