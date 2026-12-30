@@ -944,13 +944,14 @@ def already_handed_back(state):
     left behind: `clear_delivery` drops it on every new attempt, and this is the belt under
     that.  An undated mark from an older record is taken at its word.
     """
-    said, ended = state.get("handed_back"), (state.get("finished_at")
-                                             or state.get("interrupted_at"))
+    said = state.get("handed_back")
     if not isinstance(said, (int, float)) or isinstance(said, bool):
         return bool(said)
-    if isinstance(ended, (int, float)) and not isinstance(ended, bool):
-        return said >= ended
-    return True
+    if not run_record.finite_number(said):
+        return False
+    ended = next(filter(run_record.finite_number,
+                        (state.get("finished_at"), state.get("interrupted_at"))), None)
+    return ended is None or said >= ended
 
 
 def undelivered(state):

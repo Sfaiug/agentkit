@@ -24,7 +24,7 @@ import tarfile
 import tempfile
 import time
 
-from . import config, gitcall, machines, orch, turns, verification_delta, worker
+from . import config, gitcall, machines, orch, piece_activity, turns, verification_delta, worker
 
 LOST = 255            # ssh's own failure
 LACKS = 3             # mac.sh's `prepare`: the copy there lacks history the parcel left out
@@ -405,8 +405,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
 
     def too_long(tree):
         """Why `tree`'s pieces cannot go, or ""."""
-        size = len(os.fsencode(piece(tree._replace(cpus=wide, memory_mb=wide), f"{wide}/{wide}",
-                                     command)[-1]))
+        size = piece_activity.arg_bytes(
+            piece(tree._replace(cpus=wide, memory_mb=wide), f"{wide}/{wide}", command))
         return (f"a piece's line to the suite helper would take {size} bytes, more than one "
                 f"argument holds ({MAX_ARG_STRLEN}, Linux's MAX_ARG_STRLEN)"
                 if size >= MAX_ARG_STRLEN else "")
@@ -599,9 +599,11 @@ def _vm(away, shard):
 
 def piece(away, shard, command):
     """The argv of one piece on the helper: it exits as the piece did, or a helper failure."""
-    return _remote(away.alias, "run", away.key, away.image, _vm(away, shard), away.cpus,
-                   away.memory_mb, away.repo, shard, away.branch, away.default, away.programs,
-                   command)
+    tail = (_vm(away, shard), away.cpus, away.memory_mb, away.repo, shard, away.branch,
+            away.default, away.programs, command)
+    return piece_activity.piece(
+        lambda slot: _remote(away.alias, "run", away.key, slot, *tail),
+        away.image, tail)
 
 
 def failed(away, shard, named="failed"):

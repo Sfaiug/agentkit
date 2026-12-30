@@ -7,9 +7,11 @@ in a HOME of its own, with the machine's programs first on PATH: four CPUs, each
 as a piece holds half what it is given, 64 GiB, a fake docker and the last minute's load.
 """
 
+import fcntl
 import io
 import os
 from pathlib import Path
+import select
 import subprocess
 import tarfile
 import tempfile
@@ -28,6 +30,7 @@ OTHER = "ak-helper-widgets:ba9876543210"
 DOCKER = r"""#!/bin/bash
 cd "$(dirname "$0")/../docker" || exit 1
 case $1 in
+info) echo info >>calls ;;
 build)    # build -q -t IMAGE -f RECIPE CONTEXT
   : >"started-$4"
   while [ -e together ] && [ "$(ls started-* | wc -l)" -lt 2 ]; do sleep 0.1; done
@@ -273,6 +276,14 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         calls = self.machine / "docker/calls"
         self.assertEqual(calls.read_text().split(), expected.split())
         calls.unlink()
+
+    def test_a_probe_checks_docker_through_its_inventory(self):
+        self.assertEqual(self.offer(), (4, 58982))
+        self.inventory_calls("ps")
+        self.arm("on-ps", "exit 1\n")
+        failed = self.helper("probe")
+        self.assertEqual((failed.returncode, failed.stdout), (253, b""))
+        self.inventory_calls("ps")
 
     def test_both_prices_use_one_inventory(self):
         self.running("first", 2, 48)
@@ -655,6 +666,102 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
             (self.root / "first/reserved").write_text("bad\n")
             self.assertEqual(self.helper("probe").returncode, 253)
             self.assertEqual(self.prepare("second", "1"), 253)
+
+    def test_admit_notice_separates_start_from_binary_output_and_refusals(self):
+        self.assertEqual(self.prepare("a", "2", "", "1024"), 0)
+        state = self.machine / "docker"
+        docker = self.machine / "bin/docker"
+        docker.write_text(docker.read_text().replace(
+            "run) : >asked;",
+            r'run) printf "test\000output\377\n"; printf "err\n" >&2; : >asked;'
+            ' [ ! -f exit_code ] || exit "$(cat exit_code)";'))
+        script = ((TOOLS.parent / "machine.sh").read_text()
+                  + (TOOLS / "linux.sh").read_text() + (TOOLS / "mac.sh").read_text())
+        script = script.replace("/sys/class/power_supply", str(self.machine / "power_supply"))
+        script = script.replace("/proc/stat", str(self.machine / "stat"))
+        env = {"HOME": str(self.machine / "home"),
+               "PATH": f"{self.machine / 'bin'}:/usr/bin:/bin"}
+        token = "0123456789abcdef"
+        cmd = lambda key, slot, mem, body=":": [
+            "bash", "-c", script, "mac.sh", "run", key, slot, f"ak-{key}-1-1",
+            "2", str(mem), "acme", "1/1", "", "", "", body]
+
+        (state / "live").touch()
+        with (self.root / "vms.lock").open("a") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            p = subprocess.Popen(cmd("a", f"admit={token}", 820),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            try:
+                deadline = time.monotonic() + 25
+                while not any((self.root / "a").glob("*.admit")):
+                    self.assertIsNone(p.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.05)
+                self.assertFalse(select.select([p.stdout], [], [], 0)[0])
+                self.assertFalse((state / "asked").exists())
+                fcntl.flock(hold, fcntl.LOCK_UN)
+                while not any((state / "containers").iterdir()):
+                    self.assertIsNone(p.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.05)
+                self.assertTrue(select.select([p.stdout], [], [], 2)[0])
+                notice = p.stdout.read1(1024)
+            finally:
+                fcntl.flock(hold, fcntl.LOCK_UN)
+                (state / "live").unlink()
+                out, err = p.communicate(timeout=20)
+        self.assertEqual((p.returncode, notice, out, err),
+                         (0, f"{token}\n".encode(), b"", b"test\x00output\xff\nerr\n"))
+
+        # Refusals emit nothing on stdout: FULL, BATTERY, and missing suite (BROKEN).
+        (state / "asked").unlink(missing_ok=True)
+        full = subprocess.run(cmd("a", f"admit={token}", 999999), capture_output=True,
+                              timeout=20, env=env)
+        self.assertEqual((full.returncode, full.stdout, (state / "asked").exists()),
+                         (252, b"", False))
+        bat = self.machine / "power_supply/BAT0"
+        bat.mkdir(parents=True)
+        (bat / "type").write_text("Battery\n")
+        (bat / "status").write_text("Discharging\n")
+        battery = subprocess.run(cmd("a", f"admit={token}", 820), capture_output=True,
+                                 timeout=20, env=env)
+        self.assertEqual((battery.returncode, battery.stdout), (251, b""))
+        (bat / "status").write_text("Charging\n")
+        broken = subprocess.run(cmd("missing", f"admit={token}", 820), capture_output=True,
+                                timeout=20, env=env)
+        self.assertEqual((broken.returncode, broken.stdout), (253, b""))
+
+        # A closed notice pipe or DEVNULL never disturbs dispatch, exit code or stderr output.
+        for code in (0, 7):
+            (state / "exit_code").write_text(f"{code}\n")
+            for mode in ("devnull", "closed"):
+                with self.subTest(code=code, mode=mode), (self.root / "vms.lock").open("a") as hold:
+                    if mode == "closed":
+                        fcntl.flock(hold, fcntl.LOCK_EX)
+                    p = subprocess.Popen(
+                        cmd("a", f"admit={token}", 820),
+                        stdout=subprocess.DEVNULL if mode == "devnull" else subprocess.PIPE,
+                        stderr=subprocess.PIPE, env=env)
+                    try:
+                        if mode == "closed":
+                            p.stdout.close()
+                            deadline = time.monotonic() + 25
+                            while not any((self.root / "a").glob("*.admit")):
+                                self.assertLess(time.monotonic(), deadline)
+                                time.sleep(0.05)
+                    finally:
+                        if mode == "closed":
+                            fcntl.flock(hold, fcntl.LOCK_UN)
+                    err = p.stderr.read()
+                    p.stderr.close()
+                    self.assertEqual((p.wait(timeout=20), err), (code, b"test\x00output\xff\nerr\n"))
+        (state / "exit_code").unlink()
+
+        # Ordinary `run` stays untouched even with protocol-like args or inherited `notice` env.
+        regular = subprocess.run(cmd("a", IMAGE, 820, f"admit={token}"), capture_output=True,
+                                 timeout=20, env={**env, "notice": token})
+        self.assertEqual((regular.returncode, regular.stdout, regular.stderr),
+                         (0, b"test\x00output\xff\n", b"err\n"))
 
 
 if __name__ == "__main__":

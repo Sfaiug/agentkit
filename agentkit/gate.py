@@ -106,7 +106,7 @@ def slot_lock(run_dir=None):
 # Isolated snapshot of one ordinary head-of-queue admission check, delivered best-effort to
 # `observe_admission` after `admission()` releases the slot lock so alternate memory prices
 # replay against the same readings and non-memory gates without rereads or side effects.
-StartingHolder = namedtuple("StartingHolder", "state launched_ns measured_mb remaining_mb")
+StartingHolder = namedtuple("StartingHolder", "state launched_ns measured_mb remaining_mb inode cutoff_ns")
 AdmissionDecision = namedtuple(
     "AdmissionDecision",
     "prices global_peak state run_id queue_since at admitted peak starting free_mb min_free_mb starters admits "
@@ -114,10 +114,10 @@ AdmissionDecision = namedtuple(
 
 
 class _LaunchTime(float):
-    """`st_mtime` float carrying the exact `st_mtime_ns` from the same stat read."""
+    """Keep the exact launch stamp from the same stat used for the live age check."""
     def __new__(cls, st):
         value = super().__new__(cls, st.st_mtime)
-        value.ns = st.st_mtime_ns
+        value.inode, value.ns = st.st_ino, st.st_mtime_ns
         return value
 
 
@@ -533,6 +533,8 @@ def _starting(state, peak, holders=None, forecasts=None, growing=None, observed=
     `observed`, when given, gains `(holder_index, StartingHolder)` for every starting holder."""
     if holders is None:
         holders = _holders(state)
+    # A retry after the stat can reuse both the inode and the timestamp.
+    cutoff_ns = time.monotonic_ns() if observed is not None else None
     starters = [(index, other, at) for index, other in enumerate(holders)
                 if (at := _shows_nothing_yet(other))]
     so_far = history.peaks_so_far([other.get("run_id") for _, other, _ in starters])
@@ -543,7 +545,8 @@ def _starting(state, peak, holders=None, forecasts=None, growing=None, observed=
         if mb > 0:
             growth.append((mb, at))
         if observed is not None and (copied := _copy_for_observe(other)) is not _FAILED:
-            observed.append((index, StartingHolder(copied, getattr(at, "ns", None), measured, max(0, mb))))
+            observed.append((index, StartingHolder(copied, getattr(at, "ns", None), measured, max(0, mb),
+                                                   getattr(at, "inode", None), cutoff_ns)))
         else:
             observed = None
     if growing is not None:

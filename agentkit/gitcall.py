@@ -966,11 +966,14 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
         if default := git(wt, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False,
                           env=source_env):
             git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", default, env=copy_env)
-        # Write the staged tree from a disposable copy so the source index stays untouched.
+        # A disposable index keeps write-tree from touching the source, but also hides its lock.
+        source = _git_dir(wt, "--path-format=absolute", "--git-path", "index", env=source_env)
+        lock = source.with_suffix(".lock")
+        if os.path.lexists(lock):
+            raise config.Error(shown(f"cannot start review while the Git index is locked: {lock}"))
         with _review_index(out_dir) as index:
             with suppress(FileNotFoundError):
-                shutil.copyfile(_git_dir(wt, "--path-format=absolute", "--git-path", "index",
-                                         env=source_env), index)
+                shutil.copyfile(source, index)
             tree = git(wt, "write-tree", env={**source_env, "GIT_INDEX_FILE": str(index)})
         git(checkout, "read-tree", tree, env=copy_env)
         copy_files(wt, checkout)

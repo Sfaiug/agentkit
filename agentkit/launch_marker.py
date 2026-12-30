@@ -21,6 +21,7 @@ import threading
 from . import host
 
 PREFIX = "ak-launch-v1"
+CONFLICT = object()
 _TARGET_PREFIX = f"/memfd:{PREFIX}:"
 _TARGET_SUFFIX = " (deleted)"
 _LABEL = re.compile(rf"{re.escape(PREFIX)}:(0|[1-9][0-9]{{0,18}}):([01]):([0-9a-f]{{32}})")
@@ -79,7 +80,7 @@ def parse(target):
 
 
 def read(owner, stamp):
-    """Read `(first, observed_ns)` from the one live memfd link matching `(owner, stamp)`, or None."""
+    """Return (first, observed_ns), CONFLICT for inconsistent AK links, or None if unavailable."""
     if sys.platform != "linux":
         return None
     try:
@@ -104,7 +105,7 @@ def read(owner, stamp):
                     continue
                 parsed = parse(target)
                 if parsed is None or parsed[2] != expected or found is not None:
-                    return None
+                    return CONFLICT
                 found = parsed[0], parsed[1]
     except OSError:
         return None
