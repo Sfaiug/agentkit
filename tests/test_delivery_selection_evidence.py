@@ -1035,19 +1035,21 @@ class SelectionEvidence(Selection):
                 self.assertEqual(path.stat().st_size, size(expected))
         return original
 
-    def test_shadow_keeps_source_words_and_globs_from_the_base_in_the_scoring_pass(self):
-        source = "src/retail-invoice.data.types"
+    def test_shadow_keeps_source_words_directories_and_globs_from_the_base_in_the_scoring_pass(self):
+        source = "shop-api/src/retail-invoice.data.types"
         strong = "amount discount sales tax price refund credit\n"
         # Protected peers still supply the upper median and the first 60 seconds.
-        peers = dict.fromkeys((f"peer{i}.t" for i in range(4)), strong + "invoice\n")
+        peers = dict.fromkeys((f"peer{i}.t" for i in range(5)), strong + "invoice\n")
         weak = {"direct.t": "discount from src.invoice import order\n",
                 "glob.t": "discount glob('*.py')\n", "stem.t": "discount data\n",
-                "other.t": "discount invoiced Invoice src types fixture moved renamed\n"}
+                "dir.t": "discount Path('shop-api').iterdir()\n",
+                "other.t": "discount invoiced Invoice src types fixture moved renamed 'shop-apis'\n"}
         self._commit({source: "old\n", "fixture.t": "run\n", "moved.t": "move\n", **peers, **weak}, "base")
         self.base = self.head()
         self.git(self.wt, "mv", "moved.t", "renamed.t")
         self._commit({source: strong, "fixture.t": "new\n"}, "change")
         (self.wt / "direct.t").write_text("unrelated\n")
+        (self.wt / "dir.t").write_text("unrelated\n")
         (self.wt / "other.t").write_text("invoice\n")
         self.times = dict.fromkeys(["fixture.t", "moved.t", *peers, *weak], 15)
         head = self.head()
@@ -1055,10 +1057,11 @@ class SelectionEvidence(Selection):
         with (patch.object(alike, "_BATCH", 3), patch.object(alike, "_run", wraps=alike._run) as read):
             chosen, saved = self._receipt(head)
         self.assertEqual([call.kwargs["data"].count(b"\0") for call in read.call_args_list
-                          if call.args[1] == "cat-file"], [3, 3, 3, 1])
-        self.assertEqual(chosen, ["fixture.t", "renamed.t", *peers, "glob.t", "stem.t", "direct.t", "other.t"])
+                          if call.args[1] == "cat-file"], [3, 3, 3, 3])
+        self.assertEqual(chosen, ["fixture.t", "renamed.t", *peers,
+                                  "glob.t", "stem.t", "dir.t", "direct.t", "other.t"])
         self.assertFalse(chosen.fill)
-        self.assertEqual(saved["shadow_omissions"], [9])
+        self.assertEqual(saved["shadow_omissions"], [11])
         with patch.object(round_tests, "_shadow_matcher", side_effect=record.StopRequested("stop")):
             self.assertEqual(self._receipt(head), (chosen, saved))
 
