@@ -1144,6 +1144,16 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
     def mine(state):
         return state.get("state") == "running" and state.get("pid") == os.getpid()
 
+    live_retry = between is None and validate is not None
+
+    def redress(state):
+        if live_retry:
+            # A live retry never execs, so keep slow tmux handoffs off the retrying thread.
+            if run_record.text(state, "launched_session"):
+                handback.redress_run(run_dir)
+        else:
+            handback.redress_seat(state.get("launched_session"))
+
     def pick_up(waiting_behind):
         # A pickup at the front execs this launch again: what it waited so far and when the
         # poll ends go along, or the time it spends picking up is counted by no process.
@@ -1181,7 +1191,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 remaining, retry_deadline = retry_deadline - time.monotonic(), None
                 if remaining > 0:
                     time.sleep(remaining)
-            elif between is None and validate is not None and ahead and _can_probe():
+            elif live_retry and ahead and _can_probe():
                 # A live retry cannot exec the waiter. Probe from the place that made us
                 # wait: rereading it here could miss a promotion that just happened.
                 retry_deadline = waiter.sleep_poll(config.RUNS / ".slots.queue", run_dir.name,
@@ -1256,7 +1266,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             run_record.save_state(run_dir, state)
         if not announced:
             print(slot_note(state), flush=True)
-            handback.redress_seat(state.get("launched_session"))
+            redress(state)
             announced = True
             counted = counted or (time.time(), time.monotonic())
             if (between is not None and refusal == "count" and state.get("process_identity")
@@ -1271,7 +1281,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
         line = f"waited {minutes} min for a slot ({kind}){stall}\n"
         _prepend_wait_receipt(run_dir / "log.txt", line)
         print(line.rstrip(), flush=True)
-    handback.redress_seat(state.get("launched_session"))
+    redress(state)
     return state
 
 

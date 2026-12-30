@@ -15,6 +15,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
@@ -593,6 +594,35 @@ def redress_seat(session):
                       orch.tmux_text(f"{publish} </dev/null >/dev/null 2>&1; true"),
                       socket=orch.socket_name(), timeout=1)
     except Exception:  # noqa: BLE001 - the bar is dressing; the run beneath it is what matters
+        pass
+
+
+def redress_run(run_dir):
+    """Rewrite this owned run's launching seat asynchronously, following renames.
+
+    Even handing a bar update to tmux can block. A rename keeps this loop's
+    process but changes the name to wake; a resume or stop changes the owner or state.
+    """
+    def redraw():
+        try:
+            state = run_record.read_state(run_dir) or {}
+            session = run_record.text(state, "launched_session")
+            pid = os.getpid()
+            stat = host.proc_stat(pid)
+            if (session and state.get("run_id") == run_dir.name and state.get("state") in run_record.ACTIVE
+                    and stat is not None and not stat.exited
+                    and _birth(state) == (pid, host.boot_id(), stat.start)):
+                redress_seat(session)
+        except run_record.StopRequested:
+            raise
+        except Exception:
+            pass     # display only
+
+    try:
+        threading.Thread(target=redraw, daemon=True).start()
+    except run_record.StopRequested:
+        raise
+    except Exception:
         pass
 
 

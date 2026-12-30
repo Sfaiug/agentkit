@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 import json
 import os
 import sqlite3
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -322,6 +323,63 @@ class HourlyRetry(Sandbox):
             turns.transient_wait(self.out, turns.SWAP_POLL)
             turns.run_wait(self.run_dir, turns.TRANSIENT_HOURLY)
         self.assertEqual(self.places, ["holding", "holding"])
+
+    def test_slow_or_broken_display_never_delays_a_retrying_slot_refusal_or_admission(self):
+        caller = threading.current_thread()
+        start = threading.Thread.start
+
+        for held in (False, True):
+            with self.subTest(held=held):
+                release = threading.Event()
+                threads, targets, on_caller = [], [], []
+                self.change(launched_session="acme")
+
+                def track(thread):
+                    threads.append(thread)
+                    return start(thread)
+
+                def display(*args, **_kw):
+                    if args[0] == "run-shell":
+                        targets.append(args[3])
+                        if threading.current_thread() == caller:
+                            on_caller.append(args)
+                        else:
+                            release.wait(5)
+                    return 0, ""
+
+                polled = []
+
+                def backoff(delay):
+                    if held:
+                        os.environ["AK_MIN_FREE_MB"] = "99999"
+                    time.time.return_value += delay
+
+                def poll(delay):
+                    polled.append(delay)
+                    self.change(launched_session="build")
+                    os.environ["AK_MIN_FREE_MB"] = "0"
+                    time.time.return_value += delay
+
+                with patch.object(threading.Thread, "start", track), \
+                        patch.object(orch, "tmux_out", display), \
+                        patch.object(gate.time, "sleep", side_effect=poll):
+                    try:
+                        self.retry(backoff)
+                        self.assertEqual(gate.slot_place(record.read_state(self.run_dir)), "holding")
+                        self.assertEqual(bool(polled), held)
+                        self.assertEqual(on_caller, [])
+                        self.assertEqual(len(threads), 4 if held else 3)
+                    finally:
+                        os.environ["AK_MIN_FREE_MB"] = "0"
+                        release.set()
+                        for thread in threads:
+                            thread.join(5)
+                self.assertEqual(len(targets), 4 if held else 3)
+                self.assertIn("=build:" if held else "=acme:", targets)
+
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError):
+            self.retry(lambda delay: setattr(time.time, "return_value", time.time.return_value + delay))
+        self.assertEqual(gate.slot_place(record.read_state(self.run_dir)), "holding")
 
     def test_trial_prices_a_continuing_retry_as_growth(self):
         repo, pid, boot, ticks = "/home/fixture/team-a/acme", os.getpid(), "boot-a", 7
