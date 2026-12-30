@@ -863,6 +863,143 @@ class GcRepoTmp(Sandbox):
         saved, = set(self.tmp.iterdir()) - {report}
         self.assertEqual(saved.read_text(), "stale")
 
+    def sweep_report_at_read(self, at, action, *, include_self=False):
+        base = self.var_tmp / "ak-acme"
+        if base.exists():
+            for child in list(base.iterdir()):
+                child.unlink()
+        else:
+            base.mkdir()
+        self.repo("acme", base)
+        report = base / "result"
+        report.write_text("stale")
+        old = report.lstat()
+        self.now += 3 * DAY
+        reads = []
+        raw = gc.remove_tmp_entry
+
+        def watch(call):
+            def wrapped(*args, **kwargs):
+                info = call(*args, **kwargs)
+                if os.path.samestat(info, old):
+                    reads.append(call.__name__)
+                    if len(reads) == at:
+                        action(base, report)
+                return info
+            return wrapped
+
+        def inspect(*args, **kwargs):
+            with (patch.object(os, "stat", watch(os.stat)),
+                  patch.object(os, "lstat", watch(os.lstat)),
+                  patch.object(os, "fstat", watch(os.fstat))):
+                return raw(*args, **kwargs)
+
+        procs = ([Path("/proc/self").resolve()] if include_self else None)
+        with (patch.object(gc, "remove_tmp_entry", inspect),
+              patch.object(gc, "pack_repositories"),
+              patch.object(retention, "process_dirs", return_value=procs)
+              if include_self else patch.object(gc, "tmp_hidden_processes", return_value=None)):
+            removed = gc.gc(lambda _: None, automatic=True)
+        return base, report, reads, removed
+
+    def test_readable_report_opened_during_any_removal_read_survives_and_idle_retry_removes_it(self):
+        with patch.object(gc, "tmp_processes", wraps=gc.tmp_processes) as inventory:
+            _, report, reads, removed = self.sweep_report_at_read(
+                0, lambda *_: None, include_self=True)
+        self.assertTrue(reads)
+        self.assertIn(str(report), removed)
+        self.assertFalse(report.exists())
+        # Planning scans /var/tmp/ak-acme, home and conversations once each, plus one recheck.
+        self.assertEqual(inventory.call_count, 4)
+
+        for at in range(1, len(reads) + 1):
+            opened = []
+            prior = []
+
+            def open_writer(_base, path):
+                try:
+                    handle = path.open("r+")
+                    handle.seek(0, 2)
+                    prior.append("stale")
+                except FileNotFoundError:
+                    handle = path.open("x")
+                    prior.append("")
+                opened.append(handle)
+
+            try:
+                _, report, _, removed = self.sweep_report_at_read(
+                    at, open_writer, include_self=True)
+                self.assertEqual(len(opened), 1, f"read {at}")
+                opened[0].write(" new report")
+                opened[0].close()
+            finally:
+                for handle in opened:
+                    handle.close()
+            self.assertNotIn(str(report), removed, f"read {at}")
+            self.assertTrue(report.is_file(), f"read {at}")
+            self.assertEqual(report.read_text(), prior[0] + " new report", f"read {at}")
+
+            self.now += 3 * DAY
+            with (patch.object(retention, "process_dirs",
+                               return_value=[Path("/proc/self").resolve()]),
+                  patch.object(gc, "pack_repositories")):
+                retry = gc.gc(lambda _: None, automatic=True)
+            self.assertIn(str(report), retry, f"idle retry after read {at}")
+            self.assertFalse(report.exists(), f"idle retry after read {at}")
+
+    def test_readable_report_protects_replacement_setting_and_moved_base_at_every_read(self):
+        _, report, reads, removed = self.sweep_report_at_read(0, lambda *_: None)
+        self.assertTrue(reads)
+        self.assertIn(str(report), removed)
+        self.assertFalse(report.exists())
+
+        for at in range(1, len(reads) + 1):
+            incoming = self.var_tmp / "incoming"
+            saved = self.var_tmp / "saved"
+            saved.unlink(missing_ok=True)
+            incoming.write_text("new report")
+            self.touch(incoming)
+
+            def publish(_base, path):
+                try:
+                    path.rename(saved)
+                except FileNotFoundError:
+                    incoming.rename(path)
+                else:
+                    incoming.rename(path)
+
+            _, report, _, removed = self.sweep_report_at_read(at, publish)
+            self.assertNotIn(str(report), removed, f"replacement at read {at}")
+            self.assertFalse(incoming.exists(), f"replacement at read {at}")
+            self.assertEqual(report.read_text(), "new report", f"replacement at read {at}")
+            saved.unlink(missing_ok=True)
+
+            _, report, _, removed = self.sweep_report_at_read(
+                at, lambda *_: self.repo("acme", self.var_tmp / "ak-beta"))
+            self.assertNotIn(str(report), removed, f"setting change at read {at}")
+            self.assertEqual(report.read_text(), "stale", f"setting change at read {at}")
+
+            archived = self.var_tmp / "archived"
+            _, report, _, removed = self.sweep_report_at_read(
+                at, lambda base, _path: base.rename(archived))
+            self.assertNotIn(str(report), removed, f"moved base at read {at}")
+            self.assertEqual((archived / "result").read_text(), "stale", f"moved base at read {at}")
+            (archived / "result").unlink()
+            archived.rmdir()
+
+        # Replacing the base directory during eligibility inspection also spares the report.
+        archived = self.var_tmp / "archived"
+
+        def replace_base(base, path):
+            base.rename(archived)
+            base.mkdir()
+            (archived / path.name).rename(path)
+
+        _, report, _, removed = self.sweep_report_at_read(2, replace_base, include_self=True)
+        self.assertNotIn(str(report), removed)
+        self.assertEqual(report.read_text(), "stale")
+        archived.rmdir()
+
     def test_replaced_nested_claude_session_and_scratch_root_stay_while_siblings_go(self):
         base = self.var_tmp / "ak-acme"
         base.mkdir()
