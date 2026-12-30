@@ -191,7 +191,7 @@ class Reader:
                 if directory is not None and directory not in self.open:
                     looked.append(directory)
         for directory in looked:
-            state, held = record.read_state(directory, shared=True), self.found.get(directory)
+            state, held = record.read_state(directory, nonblocking=True), self.found.get(directory)
             if state is None:
                 if self.found.pop(directory, None):
                     went.append(directory.name)
