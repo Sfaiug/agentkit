@@ -2723,6 +2723,9 @@ class SelectionEvidence(Selection):
         for alias in ("./style.test::case", "c#/alias.test", "legacy.test"):
             with patch.dict(self.times, {"limit.py": round_tests.LONGEST - 2, alias: 1}):
                 self.assertEqual(self._receipt(head)[0][-1], "lint.test")
+        for case in ("recent.py::test_decode[" + "a" * 300 + "]", "recent.py::fixtures/../style.test"):
+            with patch.dict(self.times, {"limit.py": round_tests.LONGEST - 2, case: 1}):
+                self.assertEqual(self._receipt(head)[0][-2:], ["lint.test", "style.test"])
         real_stat, seen = os.stat, [0]
         def fail_second(p, *a, **kw):
             if p == str(legacy) and (seen.__setitem__(0, seen[0] + 1) or seen[0] == 2):

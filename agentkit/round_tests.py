@@ -28,6 +28,7 @@ declared. Landing still runs the suite even when every timed test fit in the rou
 from collections import Counter
 import contextlib
 from decimal import Decimal, localcontext
+import errno
 from fractions import Fraction
 from functools import cache
 import hashlib
@@ -568,6 +569,7 @@ def chosen(lp):
     edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
     remaining = Decimal(LONGEST)
     tests = sorted(filter(suite_times.runner_path, edited_in_place | edited_renamed))
+    edited_tests = tuple(tests)
     proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
                  for name in tests]
 
@@ -776,12 +778,11 @@ def chosen(lp):
             if found and len(found) == 1:
                 return [readers[found[0]]]
 
-        def covered(literal=False):
+        def covered():
             wait = lp.state.get("waiting_on") or {}
             excused = (wait.get("fix") or {}).get("excused", [])
-            names = (*tests, *red, *excused)
             # Each # might start a smoke block or belong to a path linking to the reader.
-            for other in (*names, *_files(names)) if literal else _files(names):
+            for other in _files((*tests, *red, *excused)):
                 while other:
                     yield other
                     other = other.rpartition("#")[0]
@@ -931,15 +932,16 @@ def chosen(lp):
                 return False
             target_path = os.path.join(lp.wt, path)
             target, target_stat = os.path.realpath(target_path), target_stat or os.stat(target_path)
-            for other in dict.fromkeys(covered(literal=True)):
+            for other in dict.fromkeys((*edited_tests, *covered())):
                 other_path = os.path.join(lp.wt, other)
                 if os.path.realpath(other_path) == target:
                     return False
                 try:
                     if os.path.samestat(target_stat, os.stat(other_path)):
                         return False
-                except (FileNotFoundError, NotADirectoryError):
-                    continue
+                except OSError as exc:
+                    if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+                        raise
             return True
 
         def timed_second_choice():
