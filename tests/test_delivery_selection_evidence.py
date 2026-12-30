@@ -1365,6 +1365,9 @@ class SelectionEvidence(Selection):
         (self.wt / "limit.py").unlink(); os.link(target, self.wt / "limit.py")
         self.assertEqual(self._receipt(head), (ordinary, saved))
         (self.wt / "limit.py").unlink(); (self.wt / "limit.py").write_text("1\n")
+        dup.write_text(peer); target.unlink(); target.hardlink_to(dup)
+        self.assertEqual((self._receipt(head), path.read_bytes()), ((ordinary, saved), frozen))
+        dup.unlink()
         self.assertEqual(self._receipt(head), (chosen, saved))
         # Sparse/unwritable receipts still select; cost-0 edit only observes on first try and skips retry scan.
         sparse = b'{"tests":[],"message_matches":["extra/other.t"]}\n'
@@ -1412,12 +1415,19 @@ class SelectionEvidence(Selection):
         later = self.head()
         self.assertEqual((self._receipt(head), path.read_bytes()), ((["edit.t", "limit.py"], saved), frozen))
         self.git(self.wt, "checkout", "-q", "--detach", head)
-        real_solo = round_tests._solo_matches
+        real_solo, real_reintro = round_tests._solo_matches, verification_coedit.reintroduced
         with (patch.object(v, "argument_matcher", return_value=None),
               patch.object(round_tests, "_solo_matches",
                            lambda *a: (self.git(self.wt, "checkout", "-q", "--detach", later), real_solo(*a))[1])):
             self.assertEqual(fresh()[0], ["edit.t", "limit.py"])
         self.git(self.wt, "checkout", "-q", "--detach", head)
+        with (patch.object(v, "argument_matcher", return_value=None),
+              patch.object(verification_coedit, "reintroduced",
+                           lambda *a: (target.write_text("changed since review\n"), real_reintro(*a))[1])):
+            got, data = fresh()
+            self.assertEqual((got, [r["name"] for r in data["tests"]], data["message_matches"]),
+                             (["edit.t", "limit.py"], ["edit.t", "limit.py"], [reader]))
+        target.write_text(peer)
         self._commit({"edit.t": edit, "labels.py": src}, "revert head")
         with patch.object(alike_tests, "_read", wraps=alike_tests._read) as scan:
             got, data = fresh()

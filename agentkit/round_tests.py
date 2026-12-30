@@ -1061,10 +1061,6 @@ def chosen(lp):
             found = assignment_match() if assignment_result is None else assignment_result
             return [found[0]] if found and _regular(lp.wt, found[0]) and distinct(found[0]) else None
 
-        @cache
-        def assignment_panel():
-            return _observed(assignments)
-
         def message_match():
             if deferred:
                 scan(None, deferred, resume=True)
@@ -1076,20 +1072,7 @@ def chosen(lp):
         def message_offer():
             return _observed(message_match)
 
-        def message_choice():
-            if not (offer := message_offer()):
-                return
-            # Measure earlier observations before final validation and before this addition counts as covered.
-            if observing:
-                solo()
-                assignment_panel()
-            if ((stats := file_stats(offer)) and distinct(offer[0], stats[offer[0]])
-                    and head_matches()):
-                return offer[0]
-
-        if select_reader and (choice := _observed(message_choice)):
-            add(choice, "message_reader")
-
+        @cache
         def observe():
             found = solo()
             return {
@@ -1104,14 +1087,19 @@ def chosen(lp):
                 "second_matches": second,
                 "timed_second_matches": [found[0]] if (found := timed_second_offer()) else None,
                 "argument_matches": [offer[0]] if (offer := argument_offer()) else None,
-                "assignment_matches": assignment_panel(),
+                "assignment_matches": _observed(assignments),
                 "message_matches": [offer[0]] if (offer := message_offer()) else None}
 
-        def shadow(items):
-            rows = [(i, item["name"], item["estimated_seconds"], score)
-                    for i, item in enumerate(items)
-                    if item["reason"] == "ranked" and item["estimated_seconds"]
-                    and (score := _finite(likeness.get(item["name"]), non_negative=True))]
+        def shadow():
+            seen_names, rows = set(), []
+            for name, reason, cost in proposals:
+                if name in seen_names:
+                    continue
+                i = len(seen_names)
+                seen_names.add(name)
+                if (reason == "ranked" and (est := _finite(cost, non_negative=True))
+                        and (score := _finite(likeness.get(name), non_negative=True))):
+                    rows.append((i, name, est, score))
             if not rows:
                 return []
             # No observed score lies between the middle two. Avoid rounding their midpoint.
@@ -1133,5 +1121,26 @@ def chosen(lp):
             protected.update(map(path_of, recent))
             return [i for i, name in candidates if name not in protected]
 
-        _publish(context, at, repository_id, line, proposals, observe, shadow if readers is not None else None)
+        @cache
+        def shadow_omissions():
+            return _observed(shadow)
+
+        def message_choice():
+            if not (offer := message_offer()):
+                return
+            # Finish delayed receipt observations before final validation and before this addition counts as covered.
+            if observing and (_observed(os.path.lexists, context[0]) is False
+                              or any(reason == "repair_batch_alert" for _, reason, _ in proposals)):
+                observe()
+                if readers is not None:
+                    shadow_omissions()
+            if ((stats := file_stats(offer)) and stats[offer[0]].st_nlink == 1
+                    and distinct(offer[0], stats[offer[0]]) and head_matches()):
+                return offer[0]
+
+        if select_reader and (choice := _observed(message_choice)):
+            add(choice, "message_reader")
+
+        _publish(context, at, repository_id, line, proposals, observe,
+                 (lambda _items: shadow_omissions()) if readers is not None else None)
     return (line, _Chosen(tests, fill)) if tests else None
