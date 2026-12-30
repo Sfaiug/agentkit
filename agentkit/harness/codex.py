@@ -88,7 +88,7 @@ def token_counts(run_dir, *, archived=False):
         yield turn.path, turn.total, max(0, turn.total - (earlier.total if earlier else 0))
 
 
-def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
+def _thread_turns(run_dir, *, archived=True, target=None, stop=False, replay=False):
     """Each counted turn and its thread's latest earlier one, in reporting order.
 
     With `target`, count only that events file's validated thread (and stop there when
@@ -105,7 +105,11 @@ def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
             if thread or path.is_file():
                 return thread, None, None
         if archived:
-            return _archived_turn(path)
+            thread, turn, ended = _archived_turn(path)
+            # Without an exit only replay can use the identity, to credit a share
+            # already recorded before the next cumulative reading.
+            if turn or ended is not None or (replay and path != target):
+                return thread, turn, (thread, ended)
         return None, None, None
 
     want = header(target)[0] if target is not None else None
@@ -117,17 +121,16 @@ def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
 
     latest, missed = {}, {}
     for path in history.event_paths(run_dir, archive_group=group if archived else None):
-        thread, turn, ended = header(path)
+        thread, turn, retry = header(path)
         if not thread or (want is not None and thread != want):
             continue
-        retry = (thread, ended) if ended is not None else None
         turn = turn or _thread_usage(path, archived=archived, retry=retry)
         if turn and turn.total is not None:
             yield turn, latest.get(thread), tuple(missed.pop(thread, ()))
             latest[thread] = turn
         elif path == target:
             return
-        elif turn is None:
+        elif replay and turn is None:
             missed.setdefault(thread, []).append(path.parent)
         if stop and path == target:
             return
@@ -174,8 +177,7 @@ def _archived_turn(path):
         if started and (thread := _thread_id(started)):
             if done:
                 return thread, _Turn(path, total, _by_type(_running(done.get("usage"))), True), None
-            if (ended := _archived_end(path.parent)) is not None:
-                return thread, None, ended
+            return thread, None, _archived_end(path.parent)
     return None, None, None
 
 
@@ -207,11 +209,12 @@ def _later_turns(out, recorded=None):
     last = Path(out) / "events.jsonl"
     if _completed_counts(last) is not None or (not last.is_file() and _archived_turn(last)[2] is None):
         return
-    for turn, earlier, missed in _thread_turns(last.parent.parent.parent, target=last):
+    for turn, earlier, missed in _thread_turns(last.parent.parent.parent, target=last,
+                                               replay=recorded is not None):
         if earlier and earlier.path == last:
             last = turn.path
             spent = max(0, turn.total - earlier.total)
-            if recorded is not None and turn.completed and missed:
+            if missed:
                 spent = max(0, spent - sum(recorded(missed)))
             yield last.parent, spent
             if turn.completed:
@@ -230,7 +233,7 @@ def turn_usage(out):
 
 
 def replay_turn_usage(out, recorded):
-    """`turn_usage`, subtracting shares already recorded for intervening retries without a rollout."""
+    """`turn_usage`, subtracting recorded shares of retries whose counts are now unavailable."""
     return _turn_usage(out, recorded)
 
 
@@ -238,8 +241,8 @@ def _turn_usage(out, recorded=None):
     from . import launched_model
     out = Path(out)
     events = out / "events.jsonl"
-    missed = ()
-    for turn, earlier, missed in _thread_turns(out.parent.parent, target=events, stop=True):
+    for turn, earlier, missed in _thread_turns(out.parent.parent, target=events, stop=True,
+                                               replay=recorded is not None):
         if turn.path == events:
             break
     else:
@@ -250,7 +253,7 @@ def _turn_usage(out, recorded=None):
     counts = turn.counts
     if earlier:
         counts = tuple(max(0, now - was) for now, was in zip(counts, earlier.counts))
-    if recorded is not None and turn.completed and missed:
+    if missed:
         counts = tuple(max(0, now - was) for now, was in zip(counts, recorded(missed)))
     return None, False, {launched_model(out): counts}
 
@@ -268,13 +271,13 @@ def _thread_usage(events, *, archived=True, retry=None):
             thread, turn, ended = _archived_turn(events)
             if turn:
                 return turn
-            retry = (thread, ended) if thread and ended is not None else None
+            retry = thread, ended
     else:
         retry = None
         with contextlib.suppress(OSError):
-            if (thread := _thread_of(events)) and (ended := history.turn_end(events.parent)) is not None:
-                retry = thread, ended
-    if retry:
+            if thread := _thread_of(events):
+                retry = thread, history.turn_end(events.parent)
+    if retry and retry[1] is not None:
         with contextlib.suppress(OSError):
             if counts := _rolled(events, retry[1], retry[0]):
                 return _Turn(events, sum(counts), counts, False)
