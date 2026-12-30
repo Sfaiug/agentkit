@@ -477,13 +477,13 @@ def _with_tasks(digest, drawn):
     return f"{digest}.{_digest((digest, drawn))}"
 
 
-def told_tasks(told, tasks):
+def told_tasks(told, tasks=(), *, drawn=None):
     """Whether a completed redress showed these squares and explanations, even if none."""
     match = isinstance(told, str) and re.fullmatch(r"([0-9a-f]{16})\.[0-9a-f]{16}", told)
     if not match:
         return False
     try:
-        return told == _with_tasks(match[1], _task_text(tasks))
+        return told == _with_tasks(match[1], _task_text(tasks) if drawn is None else drawn)
     except record.StopRequested:
         raise
     except Exception:  # noqa: BLE001 - a task we cannot draw proves nothing
@@ -526,12 +526,18 @@ def _own(own, listed, task_text):
     told = {f"={name}:": mine for _, name, _, mine, _ in listed or ()}
     lists = []
     for target in dict.fromkeys(option[0] for option in own):
+        if listed != [] and target not in told:
+            continue
+        previous = told.get(target, "")
         options = [option for option in own if option[0] == target]
         digest = _digest(options)
         if task_text is not None:
+            if previous.startswith(digest + ".") and told_tasks(previous, drawn=task_text):
+                continue
             digest = _with_tasks(digest, task_text)
-        if listed == [] or told.get(target, digest) != digest:
-            lists.append(((), [(target, TOLD, ""), *options, (target, TOLD, digest)]))
+        elif previous == digest:
+            continue
+        lists.append(((), [(target, TOLD, ""), *options, (target, TOLD, digest)]))
     return lists
 
 

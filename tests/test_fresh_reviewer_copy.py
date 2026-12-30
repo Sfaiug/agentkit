@@ -142,6 +142,22 @@ class FreshReviewerCopy(unittest.TestCase):
         with gitcall.reviewer_checkout(repo, out, self.logs.append) as checkout:
             self.assertEqual(work(checkout), work(repo))
 
+    def test_review_respects_only_the_source_index_lock(self):
+        repo = self.make_repo()
+        owner = self.root / "owner"
+        gitcall.git(self.root, "clone", "-q", str(repo), str(owner))
+        out = self.round / "reviewer"
+        lock = repo / ".git/index.lock"
+        lock.write_bytes(b"in progress")
+        with patch.dict(os.environ, GIT_INDEX_FILE=str(owner / ".git/index")):
+            with self.assertRaisesRegex(config.Error, r"index\.lock"):
+                with gitcall.reviewer_checkout(repo, out, self.logs.append):
+                    self.fail("review started with a locked index")
+            self.assertEqual(lock.read_bytes(), b"in progress")
+            lock.rename(owner / ".git/index.lock")
+            with gitcall.reviewer_checkout(repo, out, self.logs.append) as copy:
+                self.assertEqual(work(copy), work(repo))
+
     def test_disposable_indexes_belong_to_the_reviewing_run(self):
         repo = self.make_repo()
         runs = self.root.resolve() / "runs"
