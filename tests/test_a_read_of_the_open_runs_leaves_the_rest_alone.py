@@ -299,6 +299,49 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
             watch.after_merge_checks({}, True, self.fail)
         self.assertEqual([call.args[0].name for call in probe.call_args_list], ["valid"])
 
+    def test_unreadable_deployed_at_leaves_other_merges_due_for_a_probe(self):
+        for stamp in ("unknown", 10**400, float("nan"), True):
+            with self.subTest(stamp=stamp):
+                self.assertTrue(watch.after_merge_window(
+                    {"finished_at": self.now - 60, "deployed_at": stamp}, self.now))
+                self.assertFalse(watch.after_merge_window(
+                    {"finished_at": self.now - watch.AFTER_MERGE_WINDOW - 60, "deployed_at": stamp},
+                    self.now))
+        for name, stamp in (("bad", "unknown"), ("healthy", self.now - 100)):
+            self.case(name, merged=True, finished_at=self.now - 200, deployed="true",
+                      deployed_at=stamp, health={"command": "true"},
+                      pr=f"https://example.org/acme/{name}/pull/3")
+        with patch.object(watch, "after_merge_sha", return_value="a" * 40), \
+                patch.object(watch, "after_merge_health", return_value=("passed", None, None)) as probe:
+            watch.after_merge_checks({}, True, self.fail, now=self.now)
+        self.assertEqual([call.args[0].name for call in probe.call_args_list], ["bad", "healthy"])
+
+    def test_unreadable_deployment_timestamps_do_not_break_revert_or_discovery(self):
+        sha = "a" * 40
+        bad = self.case("bad", merged=True, finished_at=self.now - watch.AFTER_MERGE_WINDOW - 60,
+                        repo=str(self.root), deployed="true", deployed_at="unknown",
+                        deployed_asked="unknown", health_failures=watch.REVERT_FAILURES,
+                        merge_sha=sha, pr="https://example.org/acme/bad/pull/3")
+        other = self.case("other", merged=True, finished_at=self.now - watch.AFTER_MERGE_WINDOW - 60,
+                          repo=str(self.root), deployed="true", merge_sha=sha,
+                          pr="https://example.org/acme/other/pull/3")
+        bad_st, other_st = record.read_state(bad), record.read_state(other)
+        status = (bad_st["finished_at"], "bad", bad, bad_st, sha, bad_st["pr"], "failed", None, None)
+        with patch.object(watch, "after_merge_deployed", return_value=True):
+            self.assertIsNone(watch.after_merge_revert(
+                [status], {("example.org/acme/bad", sha, "deployed"): (True, "")},
+                "example.org/acme/bad", self.now, False, self.fail))
+        projects = {
+            "example.org/acme/bad": [status],
+            "example.org/acme/other": [
+                (other_st["finished_at"], "other", other, other_st, sha, other_st["pr"], "ignored", None, None),
+            ],
+        }
+        with patch.object(watch, "health_command", return_value=(True, "")):
+            watch.discover_deployments(projects, {}, self.now, self.fail)
+        self.assertEqual(record.read_state(bad)["deployed_at"], self.now)
+        self.assertEqual(record.read_state(other)["deployed_at"], self.now)
+
     def test_follower_never_waits_on_an_unreadable_finish(self):
         for live in (None, self.now - 60):
             directory = self.case("broken", merged=True, finished_at=10**400, live_at=live,

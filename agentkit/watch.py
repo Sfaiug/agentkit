@@ -11411,7 +11411,12 @@ def merge_record(repo, sha, pr_url=None):
 
 def after_merge_window(st, now):
     """A late deployment still gets its own observation window."""
-    return now - max(st["finished_at"], st.get("deployed_at") or 0) < AFTER_MERGE_WINDOW
+    finished = st.get("finished_at")
+    if not run_record.finite_number(finished):
+        return False
+    deployed = st.get("deployed_at")
+    anchor = max(finished, deployed) if run_record.finite_number(deployed) else finished
+    return now - anchor < AFTER_MERGE_WINDOW
 
 
 def same_merge(st, current):
@@ -11430,8 +11435,8 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
         if not same_merge(st, current):
             return None
         current["deployed_passed"], current["deployed_asked"] = probes[probe][0], now
-        if current["deployed_passed"]:
-            current.setdefault("deployed_at", probes.get((*probe, "at"), now))
+        if current["deployed_passed"] and not run_record.finite_number(current.get("deployed_at")):
+            current["deployed_at"] = probes.get((*probe, "at"), now)
         st.update({key: current[key] for key in ("deployed_passed", "deployed_asked", "deployed_at") if key in current})
     return probes[probe][0]
 
@@ -11504,7 +11509,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
             observed = "output" in health
             if not dry_run:
                 # Discover a late deployment once even unobserved, so it opens a fresh window.
-                if st.get("deployed") and (observed or not st.get("deployed_at")):
+                if st.get("deployed") and (observed or not run_record.finite_number(st.get("deployed_at"))):
                     after_merge_deployed(run_dir, st, key, sha, now, probes)
                 # The follower may have recorded a probe since this run was read: the record as it
                 # stands decides, and only while it is still this attempt's and merge's.
@@ -11802,7 +11807,9 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
             break
     else:
         return None
-    if st.get("health_failures", 0) < REVERT_FAILURES or now - st["deployed_at"] < REVERT_GRACE:
+    deployed_at = st.get("deployed_at")
+    if (st.get("health_failures", 0) < REVERT_FAILURES
+            or not run_record.finite_number(deployed_at) or now - deployed_at < REVERT_GRACE):
         return None
     if gitcall.git_out(st["repo"], "cat-file", "-e", f"{sha}^")[0]:
         depth = ("--deepen=1",) if gitcall.git(st["repo"], "rev-parse", "--is-shallow-repository") == "true" else ()
@@ -11846,10 +11853,11 @@ def discover_deployments(projects, probes, now, log):
     for key, statuses in projects.items():
         merges = []
         for _, _, directory, st, sha, _, verdict, _, _ in reversed(statuses):
-            if st.get("deployed_at"):
+            if run_record.finite_number(st.get("deployed_at")):
                 break
             if sha and st.get("deployed") and verdict != "unknown" and (key, sha, "deployed") not in probes:
-                merges.append((st.get("deployed_asked") or 0, directory, st, sha))
+                asked = st.get("deployed_asked")
+                merges.append((asked if run_record.finite_number(asked) else 0, directory, st, sha))
         if merges:
             waiting.append((max(asked for asked, *_ in merges), key, merges))
     until = time.monotonic() + DISCOVERY_SECONDS
