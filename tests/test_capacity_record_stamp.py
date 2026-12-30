@@ -80,6 +80,11 @@ class RecordStamp(Sandbox):
         self.assertEqual(census.saved[self.directory.name], parsed.kept(self.path, record._state)[0])
         self.assertIn(self.directory, census.reader.open)
 
+        self.path.write_text(json.dumps(self.old))
+        with parses() as names:
+            self.assertEqual(dict(menu.run_records(rest_may_lag=True))[self.directory], self.old)
+        self.assertEqual(names, [self.directory.name])
+
     def test_swap_after_open_cannot_give_old_bytes_the_new_stamp(self):
         with self.swap(before=False):
             state = self.read()

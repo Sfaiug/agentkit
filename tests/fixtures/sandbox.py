@@ -85,15 +85,18 @@ def private_sweep(case):
 
 @contextmanager
 def parses():
-    """The runs whose run.json is parsed meanwhile, by name, in the order parsed."""
-    original, names = Path.open, []
+    """Runs opened for reading, in order, through Path or the nonblocking record reader."""
+    names = []
 
-    def opening(path, mode="r", *args, **kwargs):
-        if path.name == "run.json" and "r" in mode:
-            names.append(path.parent.name)
-        return original(path, mode, *args, **kwargs)
+    def watching(original):
+        def opening(path, mode="r", *args, **kwargs):
+            if os.path.basename(path) == "run.json" and "r" in mode:
+                names.append(os.path.basename(os.path.dirname(path)))
+            return original(path, mode, *args, **kwargs)
+        return opening
 
-    with patch.object(Path, "open", opening):
+    with patch.object(Path, "open", watching(Path.open)), \
+            patch.object(run_record, "open", watching(getattr(run_record, "open", open)), create=True):
         yield names
 
 
