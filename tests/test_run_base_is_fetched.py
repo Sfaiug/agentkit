@@ -257,6 +257,15 @@ class RunBaseIsFetched(unittest.TestCase):
         self.git(self.repo, "tag", "main", self.seed)
         self.assertEqual(self.cut("refs/heads/main"), self.stale)
 
+    def test_a_failed_fetch_keeps_inline_settings_out_of_the_fallback_warning(self):
+        private = "acme-unavailable-uploader"
+        with patch.dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="remote.origin.uploadpack",
+                        GIT_CONFIG_VALUE_0=private):
+            self.assertEqual(self.cut("main"), self.stale)
+        logs = "\n".join(self.logs)
+        self.assertIn("basing this run on the local main", logs)
+        self.assertNotIn(private, logs)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
