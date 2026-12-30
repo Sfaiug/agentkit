@@ -1491,6 +1491,39 @@ class GcSweep(Sandbox):
                 self.assertTrue((alpha / ".git").is_file())
                 self.assertIn("only staged", self.git(alpha, "show", ":tracked"))
 
+    def test_orphan_keeps_an_index_saved_after_clean_status(self):
+        draft = self.repo / "draft"
+        draft.write_text("staged only")
+        blob = self.git(self.repo, "hash-object", "-w", str(draft))
+        write, remove = gc._write_leftovers, gc._remove_observed
+        for automatic in (False, True):
+            with self.subTest(automatic=automatic):
+                early, late, idle = [self.aged(self.seat(self.repo, f"{name}-{automatic}"), 2 * DAY)
+                                     for name in ("early", "late", "idle")]
+                admins = self.repo / ".git/worktrees"
+
+                def stage(wt):
+                    self.git(wt, "update-index", "--add", "--cacheinfo", f"100644,{blob},tracked")
+
+                def during_check(current, add=None):
+                    if add == early:
+                        stage(early)
+                    return write(current, add)
+
+                def during_remove(path, observed, **kw):
+                    if path == late:
+                        stage(late)
+                    return remove(path, observed, **kw)
+
+                with (patch.object(gc, "_write_leftovers", during_check),
+                      patch.object(gc, "_remove_observed", during_remove),
+                      patch.object(gc, "gc_due", return_value=True), patch.object(gc, "pack_repositories")):
+                    gc.gc(lambda _: None, automatic=automatic)
+                self.assertFalse((admins / idle.name).exists())
+                for wt in (early, late):
+                    staged = self.git(self.repo, f"--git-dir={admins / wt.name}", "show", ":tracked")
+                    self.assertEqual(staged, "staged only")
+
     def test_orphan_registration_defers_for_replacement_lock_change_or_uncertainty(self):
         self.stack.enter_context(patch.object(retention, "process_dirs",
                                               return_value=[Path("/proc/self").resolve()]))
@@ -2032,12 +2065,13 @@ class GcSweep(Sandbox):
                     def save(path, observed, **kw):
                         if path == wt:
                             self.assertIn(str(wt), gc.leftovers())
-                        remove(path, observed, **kw)
+                        removed = remove(path, observed, **kw)
                         if path == wt:
                             stream = open_files.enter_context(draft.open("w"))
                             stream.write("new draft")
                             stream.flush()
                             writers.append(stream)
+                        return removed
 
                     with (ExitStack() as open_files, patch.object(config, "_write_json", full),
                           patch.object(gc, "_remove_observed", save)):
