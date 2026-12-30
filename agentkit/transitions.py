@@ -904,8 +904,13 @@ def continue_line(state, run_dir=None):
             and "gave no verdict twice" in (state.get("error") or "")):
         return f"continue: ak run resume {state['run_id']}"
     if failed_at_budget(state):
-        # up to the change's budget across its runs and no further: past it, or with its last
-        # round at its `rescope_findings` (`rescoped`), the task is split or redesigned instead
+        # Other runs can only reduce the saved limit and cannot undo a recorded stop.
+        # Older records may still need the host's policy or a count of the last findings.
+        if (limit := run_record.kept_policy(state).get("review_rounds")) is not None:
+            rows = state["round_summaries"]
+            last = rows[-1] if isinstance(rows, list) else None
+            if state["rounds"] >= limit or (isinstance(last, dict) and last.get("rescope")):
+                return ""
         cap = lineage_cap(state, run_dir or config.RUNS / state["run_id"])
         if state["rounds"] >= cap or rescoped(state):
             return ""

@@ -80,6 +80,24 @@ class DeliveryReviewRecords(Sandbox):
         self.assert_matches_complete(pr=URL, change=first)
         self.assertIsNone(parsed.kept(retry, record._state))
 
+    def test_a_saved_stop_needs_no_search_for_more_review_rounds(self):
+        state = dict(run_id="retry", state="fail", change="first", worktree=str(self.repo),
+                     rounds=2, policy={"review_rounds": 4})
+        stop, again = {"rescope": "split this task"}, {"rescope": None}
+        with patch.object(record, "matching", side_effect=AssertionError):
+            for limit in (0, 1, 2, "0x2"):
+                with self.subTest(limit=limit):
+                    spent = dict(state, policy={"review_rounds": limit}, round_summaries=[again, again])
+                    self.assertEqual(transitions.continue_line(spent), "")
+            self.assertEqual(transitions.continue_line(dict(state, round_summaries=[again, stop])), "")
+
+        # A later round can supersede a stop. A sibling may have spent the balance since.
+        state["round_summaries"] = [stop, again]
+        self.receipt("first", 1)
+        self.assertEqual(transitions.continue_line(state), "continue: ak run resume retry --rounds 3")
+        self.receipt("first", 2)
+        self.assertEqual(transitions.continue_line(state), "")
+
     def test_change_lookup_does_not_read_every_pull_request(self):
         self.receipt("first", pr=URL)
         self.receipt("inherited", 1, change="first", review_pr=OTHER)
