@@ -255,6 +255,12 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
             self.assertEqual(machines.label(runner), "runner (removed)")
         self.rec.unlink()
         self.assertEqual(machines.label(runner), "runner (removed)")
+        # Unusable probe text still keeps distinct identity for collision checks and rename(),
+        # and owner names validate after stripping whitespace such as trailing NBSP.
+        self.cfg.write_text(f'[machines."{west}"]\n[machine_names]\nrunner = "West\xa0"\n')
+        self.rec.write_text(json.dumps({west: _reading("runner"), runner: _reading("acme-mini\n")}))
+        self.assertEqual((machines.label(west), machines.label(runner), machines.rename(runner, ""),
+                          machines.label(west)), ("West", "runner", "", "West"))
         # A removed alias matching a stand-in host cannot rename that stand-in peer for Machines.
         self.cfg.write_text(f'[machines."{west}"]\n[machine_names]\noldhost = "Studio"\n')
         self.rec.write_text(json.dumps({

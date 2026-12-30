@@ -149,7 +149,7 @@ def _said_host(record, key):
     was = record.get(key)
     said = was.get("said") if isinstance(was, dict) else None
     name = said.get("name") if isinstance(said, dict) else None
-    return name if _usable_text(name) else None
+    return name if isinstance(name, str) and name else None
 
 
 def _soft(compute, errors, fallback):
@@ -209,8 +209,9 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
     for `HERE`, else its short ssh address, or a distinct name on a collision."""
     if cfg is None:
         cfg = _label_cfg()
-    table = ({k: v.strip() for k, v in cfg[NAMES].items()
-              if isinstance(k, str) and k and _usable_text(v)}
+    table = ({k: cleaned for k, v in cfg[NAMES].items()
+              if isinstance(k, str) and k and isinstance(v, str)
+              and _usable_text(cleaned := v.strip())}
              if isinstance(cfg.get(NAMES), dict) else {})
     listed = _listed(cfg)
     explicit = names is not None
@@ -296,10 +297,11 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
     if explicit or name.casefold() not in used:
         return name
     who = _said_host(rec, name)
-    if who and who.casefold() not in used:
-        return who
-    if who and who.casefold() != name.casefold() and (tagged := f"{name} ({who})").casefold() not in used:
-        return tagged
+    if _usable_text(who):
+        if who.casefold() not in used:
+            return who
+        if who.casefold() != name.casefold() and (tagged := f"{name} ({who})").casefold() not in used:
+            return tagged
     candidate, n = f"{name} (removed)", 2
     while candidate.casefold() in used:
         candidate = f"{name} (removed {n})"
