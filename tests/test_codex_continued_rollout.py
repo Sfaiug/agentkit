@@ -688,6 +688,57 @@ class RefusedTurn(Sandbox):
         self.assertEqual({r[1] for r in other_rows}, {"astra"})
         self.assertEqual({r[0]: r[2:] for r in other_rows}[str(last.resolve())], (1100, 0, 500, 160))
 
+    def test_partial_retry_replay_avoids_caching_later_retries_and_keeps_unabsorbed_ones(self):
+        def with_retry3(roll):
+            lines = roll.read_text().splitlines()
+            entry = json.loads(lines[-2])
+            entry["timestamp"] = datetime.fromtimestamp(T + 1390, timezone.utc).isoformat()
+            entry["payload"]["info"]["total_token_usage"]["input_tokens"] += 300
+            lines.insert(-1, json.dumps(entry))
+            return "\n".join(lines) + "\n"
+
+        def add(run_id, paths):
+            history.add_turn_tokens(run_id, "executor", paths, harness="codex")
+            return history.get(run_id)["executor_tokens"]
+
+        # 1. Counting retry 1 after retry 2 stops at retry 2 without caching uncounted retry 3.
+        first, (a, b), last, roll = self.thread("stop-at-retry")
+        c = self.turn("stop-at-retry/round-1/executor-retry3", T + 1400)
+        self._stamp_reports([first, a, b, last])
+        self._stamp_reports([c])
+        roll.write_text(with_retry3(roll))
+        history.start_run("stop-at-retry")
+        self.assertEqual(add("stop-at-retry", [first, b]), 1320)
+        codex._rolled.cache_clear()
+        self.assertEqual(add("stop-at-retry", [a]), 2200)
+        off = roll.rename(roll.with_suffix(".off"))
+        try:
+            self.assertEqual(add("stop-at-retry", [last]), 2860)
+            codex._rolled.cache_clear()
+            self.assertEqual(add("stop-at-retry", [first, a, b, c, last]), 2860)
+        finally:
+            off.rename(roll)
+        # 2. Completion excess that only covers retry 3 never skips unabsorbed retry 1 on restore.
+        first, (a, b), last, roll = self.thread("unabsorbed")
+        self._stamp_reports([first, a, b, last])
+        pending = last.rename(self.root / "pending")
+        full = with_retry3(roll)
+        roll.write_text("\n".join(roll.read_text().splitlines()[:-1]) + "\n")
+        history.start_run("unabsorbed")
+        self.assertEqual(add("unabsorbed", [first, b]), 1320)
+        c = self.turn("unabsorbed/round-1/executor-retry3", T + 1400)
+        self._stamp_reports([c])
+        off = roll.rename(roll.with_suffix(".off"))
+        pending.rename(last)
+        off.write_text(full)
+        try:
+            self.assertEqual(add("unabsorbed", [last]), 1980)
+        finally:
+            off.rename(roll)
+        codex._rolled.cache_clear()
+        self.assertEqual(add("unabsorbed", [first, a, b, c, last]), 2860)
+        self.assertEqual(add("unabsorbed", [a, c]), 2860)
+
 
 if __name__ == "__main__":
     unittest.main()

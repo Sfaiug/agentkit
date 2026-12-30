@@ -87,6 +87,17 @@ def token_counts(run_dir, *, archived=False):
         yield turn.path, turn.total, max(0, turn.total - (earlier.total if earlier else 0))
 
 
+def _header(path, *, archived=True):
+    """Thread identity and any archive-verified turn or exit without querying rollouts."""
+    if path.is_file():
+        thread = _thread_of(path)
+        if thread or path.is_file():
+            return thread, None, None
+    if archived:
+        return _archived_turn(path)
+    return None, None, None
+
+
 def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
     """Each counted turn and its thread's latest earlier one, in reporting order.
 
@@ -97,15 +108,7 @@ def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
 
     # Ordering needs only the header. Looking up a later turn's rollout now could
     # cache a miss before it comes home. Archives must be read to the end.
-    @functools.cache
-    def header(path):
-        if path.is_file():
-            thread = _thread_of(path)
-            if thread or path.is_file():
-                return thread, None, None
-        if archived:
-            return _archived_turn(path)
-        return None, None, None
+    header = functools.cache(lambda path: _header(path, archived=archived))
 
     want = header(target)[0] if target is not None else None
     if target is not None and not want:
@@ -193,17 +196,59 @@ def tokens(out):
 
 def later_turns(out):
     """Only a turn with no usage could be included in another, up to the next usage."""
+    for later, _ in _later_turns(out):
+        yield later
+
+
+def later_turn_counts(out, counted):
+    """(turn, spent) for later turns up to the counted completion, else first counted retry."""
+    yield from _later_turns(out, counted=counted)
+
+
+def _later_turns(out, *, counted=None):
     last = Path(out) / "events.jsonl"
-    if _completed_counts(last) is not None:
+    if _completed_counts(last) is not None or (not last.is_file() and _archived_turn(last)[2] is None):
         return
-    if not last.is_file() and _archived_turn(last)[2] is None:
+    limit = _later_limit(last, counted) if counted is not None else None
+    if counted is not None and limit is None:
         return
     for turn, earlier, _ in _thread_turns(last.parent.parent.parent, target=last):
         if earlier and earlier.path == last:
             last = turn.path
-            yield last.parent
-            if turn.completed:
+            yield last.parent, max(0, turn.total - earlier.total)
+            if last == limit or turn.completed:
                 return
+
+
+def _later_limit(start, counted):
+    """Find how far to inspect without querying rollouts for uncounted later retries."""
+    from .. import history
+
+    header = functools.cache(_header)
+    if not (want := header(start)[0]):
+        return None
+    seen, first = False, None
+    for path in history.event_paths(start.parent.parent.parent, archive_group=lambda p: header(p)[0]):
+        thread, turn, ended = header(path)
+        if thread != want:
+            continue
+        if not seen:
+            seen = path == start
+            continue
+        if turn is not None:
+            completed = turn.completed
+        elif ended is not None:
+            completed = False
+        else:
+            completed = (_completed_counts(path) is not None if path.is_file()
+                         else bool((found := _archived_turn(path)[1]) and found.completed))
+        if str(path.parent.resolve()) in counted:
+            if completed:
+                return path
+            first = first or path
+        if completed:
+            return first
+    return first
 
 
 def turn_usage(out):

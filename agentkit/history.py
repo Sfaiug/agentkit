@@ -1516,14 +1516,25 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
 
 def _in_a_later_one(connection, plugin, run_id, out, counted):
     """A later turn kept before rollout counts were available may include this one's share."""
-    for later in plugin.later_turns(out):
-        if (turn := str(later.resolve())) not in counted:
+    uncounted = 0
+    for later, spent in plugin.later_turn_counts(out, counted):
+        turn = str(later.resolve())
+        if turn not in counted:
+            if spent is not None:
+                uncounted += spent
             continue
         kept, = connection.execute(_RUN_TOKENS + " AND turn=?", (run_id, turn)).fetchone()
         # A counted turn predating per-model rows also predates rollout recovery.
-        # A later retry may have kept only its own share while the completed turn absorbed ours.
-        if kept is None or (tokens := plugin.tokens(later)) is not None and kept > tokens:
+        if kept is None:
             return True
+        if spent is None:
+            continue
+        excess = kept - spent
+        # Only excess beyond intervening uncounted turns could have absorbed this turn.
+        if excess > uncounted:
+            return True
+        if excess > 0:
+            uncounted -= excess
     return False
 
 
