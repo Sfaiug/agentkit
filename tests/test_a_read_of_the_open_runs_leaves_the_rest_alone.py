@@ -12,12 +12,13 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.sandbox import Sandbox
+from fixtures.sandbox import SHM, Sandbox
 from agentkit import behind, config, deliver, gitcall, menu, open_runs, parsed, record, transitions, watch
 
 RUNS = 6000
@@ -68,18 +69,29 @@ def resolving():
 
 
 class ReadOfTheOpenRuns(Sandbox):
+    @classmethod
+    def setUpClass(cls):
+        cls.runs = Path(cls.enterClassContext(tempfile.TemporaryDirectory(dir=SHM)))
+        for n in range(RUNS):
+            write(cls.runs / f"rest-{n:04}", ago=WEEK)
+
     def setUp(self):
         super().setUp()
+        self.stack.enter_context(patch.object(config, "RUNS", self.runs))
         # Every run here was written long before, so `parsed` keeps it and it is at rest; full
         # reads wait for `later`, however long this host took over the first.
         self.stack.enter_context(patch.object(parsed, "FRESH", 0))
         self.stack.enter_context(patch.object(open_runs, "SHARE", 1e-9))
-        for n in range(RUNS):
-            write(config.RUNS / f"rest-{n:04}", ago=WEEK)
         self.open = [config.RUNS / f"open-{n}" for n in range(OPEN)]
         for directory in self.open:
             write(directory, ago=WEEK, state="running")
         self.first = read()
+
+    def tearDown(self):
+        # Only the resting files are shared. One test takes one away.
+        for path in self.runs.iterdir():
+            if not path.name.startswith("rest-"):
+                shutil.rmtree(path) if path.is_dir() else path.unlink()
 
     def moved(self, change):
         """`change` to the directory of runs, its stat changed for certain: two changes inside
@@ -151,9 +163,11 @@ class ReadOfTheOpenRuns(Sandbox):
     def test_the_answer_is_a_fresh_readers(self):
         new = config.RUNS / "new"
         lock = config.RUNS / "merge.lock"
+        rest = config.RUNS / "rest-0007"
+        self.addCleanup(write, rest, ago=WEEK)
         steps = {"a new directory": lambda: write(new),
                  "a directory removed": lambda: shutil.rmtree(new),
-                 "a directory at rest removed": lambda: shutil.rmtree(config.RUNS / "rest-0007"),
+                 "a directory at rest removed": lambda: shutil.rmtree(rest),
                  "a lock file added": lock.touch,
                  "a lock file removed": lock.unlink}
         before, last = list(self.first), self.first

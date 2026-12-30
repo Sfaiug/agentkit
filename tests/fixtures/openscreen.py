@@ -59,6 +59,19 @@ def row(name, word=""):
     return lambda screen: re.search(rf"^[› ] +\d+ +{re.escape(name)} .*{word}", screen, re.M)
 
 
+def read_events(queue):
+    """Watch, mask and name length for each pending inotify event."""
+    try:
+        events = os.read(queue, 1 << 20)
+    except BlockingIOError:
+        return
+    at = 0
+    while at < len(events):
+        wd, mask, _, name = EVENT.unpack_from(events, at)
+        yield wd, mask, name
+        at += EVENT.size + name
+
+
 def listings(directory, seconds):
     """How often `directory` itself is listed, over that many seconds from its next listing."""
     libc = ctypes.CDLL(None, use_errno=True)
@@ -69,15 +82,9 @@ def listings(directory, seconds):
         assert watch >= 0, os.strerror(ctypes.get_errno())
         assert select.select([queue], [], [], BOUND)[0], "nothing ever listed it"
         time.sleep(seconds)
-        events = os.read(queue, 1 << 20)
+        return sum(bool(mask & IN_OPEN and not name) for _, mask, name in read_events(queue))
     finally:
         os.close(queue)
-    count, at = 0, 0
-    while at < len(events):
-        _, mask, _, name = EVENT.unpack_from(events, at)     # a name: what it holds, not itself
-        count += bool(mask & IN_OPEN and not name)
-        at += EVENT.size + name
-    return count
 
 
 @unittest.skipUnless(REAL_TMUX and Path("/proc/self/io").exists(), "no tmux, or no /proc io")

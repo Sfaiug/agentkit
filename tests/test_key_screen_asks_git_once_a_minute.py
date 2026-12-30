@@ -1,13 +1,12 @@
-"""A still screen asks git about a checkout at most once a minute, and still files each worktree
-under its project, one added while it is open at once.
+"""One open screen over a worktree, a quiet run and a costly process table.
 
-Every read asked git about every worktree under ~/code: 80 processes in 170 s on a host, growing
-with the worktrees a home holds.  Black-box: the program `AK_BIN` names runs in a person's terminal
-(tests/fixtures/akterm.py) with a `git` first on its PATH that logs each call's working directory
-and runs the real one.  What holds git's answer in a pass, and nowhere else, is
-tests/test_held_answers.py.
+Every read used to ask git about every worktree, walk every file under a quiet run and ask
+ps about every process even when that cost a fifth of a second. Watch all three across the
+same reads. The program AK_BIN names runs in tmux, with git and ps logging their calls and
+the kernel reporting each walk of a directory deep in the quiet run.
 """
 
+import ctypes
 import os
 from pathlib import Path
 import re
@@ -19,19 +18,23 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
-from fixtures.akbin import REAL_TMUX, SYSTEM, Home
+from fixtures.akbin import REAL_TMUX, SYSTEM, Home, owner
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
+from fixtures.openscreen import BOUND, IN_CLOSE_NOWRITE, IN_OPEN, MINUTE, read_events, row
 
 GIT = shutil.which("git", path=os.pathsep.join(SYSTEM))
-MINUTE = 60
-READS = 6         # at least: touching what a screen watches this many times over the minute
-BOUND = 120       # a read a loaded host takes long over
+PS = shutil.which("ps", path=os.pathsep.join(SYSTEM))
+TABLE = "-A -ww -o pid= -o ppid= -o args="
+QUIET = 2 * 3600
+STEP = 5
+WATCHED = 150
 
-
-def row(name, word=""):
-    """A test of a screen: that seat has a row, reading `word`."""
-    return lambda screen: re.search(rf"^[› ] +\d+ +{re.escape(name)} .*{word}", screen, re.M)
+# Add the jumps to elapsed time so a costly ps still takes its real 0.3 s, and timeouts work.
+CLOCK = """import os, time
+real = time.monotonic
+time.monotonic = lambda: real() + os.stat({clock!r}).st_size
+"""
 
 
 def under(screen, heading, name):
@@ -42,67 +45,91 @@ def under(screen, heading, name):
     return [line for line in lines[:place] if re.match(r"[^\s›]", line)][-1].split()[0] == heading
 
 
-@unittest.skipUnless(REAL_TMUX and GIT, "no tmux or no git")
-class ScreenAsksGitOnceAMinute(unittest.TestCase):
-    def setUp(self):
-        self.home = home = Home()
-        self.addCleanup(home.close)
+@unittest.skipUnless(REAL_TMUX and GIT and PS, "no tmux, git or ps")
+class ScreenReads(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.home = home = Home()
+        cls.addClassCleanup(home.close)
         akconfig.write(home, ["opus"])
-        self.acme = home.path / "code" / "acme"
-        self.acme.mkdir(parents=True)
-        self.git("init", "-q")
-        self.git("commit", "-q", "--allow-empty", "-m", "init")
-        self.add("fix-api")
-        self.calls = home.log("git")
-        home.fake("git", f"#!/bin/sh\npwd -P >>{shlex.quote(str(self.calls))}\n"
+        cls.acme = home.path / "code" / "acme"
+        Seat(home, "acme", cwd=cls.acme)
+        cls.git("init", "-q")
+        cls.git("commit", "-q", "--allow-empty", "-m", "init")
+        cls.add("fix-api")
+        # A session ak did not start is a seat only while an agent runs in it: the table says.
+        assert home.tmux("new-session", "-d", "-s", "notes", "sleep 3600").code == 0
+        home.fake("git", f"#!/bin/sh\npwd -P >>{shlex.quote(str(home.log('git')))}\n"
                          f'exec {shlex.quote(GIT)} "$@"\n')
-        self.menu = Terminal(home, "--client", size=(100, 40))
-        self.menu.wait(row("fix-api"), bound=BOUND)
-        self.reads = 0
+        home.fake("ps", f'#!/bin/sh\necho "$*" >>{shlex.quote(str(home.log("ps")))}\nsleep 0.3\n'
+                        f'exec {shlex.quote(PS)} "$@"\n')
+        run = ".agentkit/runs/20261022-0000-fix-it"
+        left = home.write(f"{run}/sandbox/left/behind.txt", "left\n", ago=QUIET).parent
+        home.write(f"{run}/run.json", {
+            "run_id": "20261022-0000-fix-it", "title": "fix it", "launched_session": "acme",
+            "state": "running", "verdict": None, "merged": False, "step": "executor",
+            "repo": str(cls.acme), "started_at": time.time() - QUIET, "finished_at": None,
+            **owner(os.getpid())}, ago=QUIET)
+        clock = home.write("clock", "")
+        hook = home.write("hook/sitecustomize.py", CLOCK.format(clock=str(clock)))
+        start = time.monotonic()
+        cls.menu = Terminal(home, "--client", env={"PYTHONPATH": str(hook.parent)})
+        cls.menu.wait(lambda s: row("acme", "● working")(s) and row("fix-api")(s), bound=BOUND)
 
-    def git(self, *args):
-        done = self.home.run(GIT, *args, cwd=self.acme)
-        self.assertEqual(done.code, 0, done.err)
+        libc = ctypes.CDLL(None, use_errno=True)
+        queue = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+        cls.addClassCleanup(os.close, queue)
+        assert libc.inotify_add_watch(queue, bytes(left), IN_OPEN | IN_CLOSE_NOWRITE) >= 0
+        cls.screens = []
+        for elapsed in range(STEP, WATCHED + 1, STEP):
+            os.truncate(clock, elapsed)
+            cls.screens.append(cls.read(elapsed // STEP % 2 == 0))
+        cls.walks = sum(bool(mask & IN_OPEN and not name) for _, mask, name in read_events(queue))
+        cls.asks = home.log("git").read_text().splitlines().count(str(cls.acme.parent / "fix-api"))
+        cls.tables = home.log("ps").read_text().splitlines().count(TABLE)
+        cls.limit = 1 + (WATCHED + time.monotonic() - start) // MINUTE
 
-    def add(self, name):
+    @classmethod
+    def git(cls, *args):
+        done = cls.home.run(GIT, *args, cwd=cls.acme)
+        assert done.code == 0, done.err
+
+    @classmethod
+    def add(cls, name):
         """A worktree of acme under code/, and a seat in it."""
-        where = self.acme.parent / name
-        self.git("worktree", "add", "-q", "-b", name, str(where))
-        Seat(self.home, name, cwd=where, record={"repo": str(where)})
+        where = cls.acme.parent / name
+        cls.git("worktree", "add", "-q", "-b", name, str(where))
+        Seat(cls.home, name, cwd=where, record={"repo": str(where)})
 
-    def asked(self, name):
-        """How many times git has run in that worktree."""
-        where = str(self.acme.parent / name)
-        return self.calls.read_text().splitlines().count(where) if self.calls.exists() else 0
-
-    def read(self):
-        """One read and what it drew: a run of the seat's goes or ends, as the screen sees by the
-        mark every run's move touches (`menu.recorded`), and the row says so."""
-        self.reads += 1
-        over = self.reads % 2 == 0
-        self.home.write(".agentkit/runs/20261102-0001-fix/run.json", {
+    @classmethod
+    def read(cls, over):
+        """A run starts or ends. Its row changing proves the screen read again."""
+        cls.home.write(".agentkit/runs/20261102-0001-fix/run.json", {
             "run_id": "20261102-0001-fix", "title": "fix", "launched_session": "fix-api",
             "branch": "ak/fix", "started_at": time.time(), "step": "executor",
             "state": "pass" if over else "running", "verdict": "PASS" if over else None,
             "merged": over, "finished_at": time.time() if over else None,
             "handed_back": time.time() if over else None, "reported": over})
-        (self.home.path / ".agentkit/state/runs-moved").touch()
-        working = row("fix-api", "● working")
-        return self.menu.wait((lambda screen: row("fix-api")(screen) and not working(screen))
-                              if over else working, bound=BOUND)
+        (cls.home.path / ".agentkit/state/runs-moved").touch()
+        # The task count changes on the read itself. The seat word waits for a pane capture.
+        working = row("fix-api", "1 task")
+        return cls.menu.wait((lambda screen: row("fix-api")(screen) and not working(screen))
+                             if over else working, bound=BOUND)
 
-    def test_1_a_still_screen_asks_at_most_twice_in_a_minute(self):
-        start, before = time.monotonic(), self.asked("fix-api")
-        for n in range(READS):
-            self.assertTrue(under(self.read(), "acme", "fix-api"), self.menu.screen())
-            time.sleep(max(0, start + (n + 1) * MINUTE / READS - time.monotonic()))
-        # a hold starts each one a minute from the last, however long a loaded host took over this
-        self.assertLessEqual(self.asked("fix-api") - before,
-                             1 + (time.monotonic() - start) // MINUTE)
+    def test_a_still_screen_asks_git_once_a_minute(self):
+        for screen in self.screens:
+            self.assertTrue(under(screen, "acme", "fix-api"), screen)
+        self.assertTrue(2 <= self.asks <= self.limit, self.asks)
 
-    def test_2_a_worktree_added_while_it_is_open_is_filed_at_its_first_read(self):
-        self.read()
+    def test_an_open_screen_reads_a_costly_table_at_most_twice_a_minute(self):
+        self.assertTrue(2 <= self.tables <= self.limit, self.tables)
+
+    def test_a_quiet_run_is_walked_once_a_minute(self):
+        self.assertTrue(1 <= self.walks <= self.limit, self.walks)
+
+    def test_a_worktree_added_while_it_is_open_is_filed_at_its_first_read(self):
         self.add("fix-web")
+        (self.home.path / ".agentkit/state/seats-moved").touch()
         screen = self.menu.wait(row("fix-web"), bound=BOUND)
         self.assertTrue(under(screen, "acme", "fix-web"), screen)
         self.assertTrue(under(screen, "acme", "fix-api"), screen)
