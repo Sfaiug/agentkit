@@ -24,6 +24,8 @@ DAY = 86400
 class GitStoresPackedEveryDay(nbg.NoBackgroundGit):
     def setUp(self):
         super().setUp()
+        self.stack.enter_context(patch.dict(os.environ, {
+            "AK_HOST_READINGS": json.dumps({"disk_used_mb": 1, "disk_free_mb": 1000})}))
         self.stack.enter_context(patch.object(gc, "gc_candidates", return_value=iter(())))
 
     def pack_counts(self):
@@ -133,12 +135,81 @@ class GitStoresPackedEveryDay(nbg.NoBackgroundGit):
                              return_value=[{"name": "s1", "path": str(from_seat)}]), \
                 patch.object(subprocess, "Popen", side_effect=spy):
             self.collect(2 * DAY)
+        commands = (("count-objects", "-v"), *gc.PACK_COMMANDS)
         for repo in (self.repo, own, from_run, from_seat):
             prefix = ["nice", "-n", "19", "git", "-C", str(repo),
                       "-c", "pack.threads=1", "-c", "pack.windowMemory=256m"]
             self.assertEqual([cmd for cmd in seen_cmds if str(repo) in cmd],
-                             [[*prefix, *args] for args in gc.PACK_COMMANDS])
+                             [[*prefix, *args] for args in commands])
         self.assertFalse((unrelated / ".git/objects/info/commit-graph").exists())
+
+    def test_pack_and_loose_objects_must_fit_together_on_each_daily_pass(self):
+        other = self.repository(config.CODE / "widgets")
+        objects = self.repo / ".git/objects"
+        (self.repo / "input").write_bytes(os.urandom(80 * 1024))
+        self.git(self.repo, "add", "input")
+        self.git(self.repo, "commit", "-qm", "bundle")
+        self.git(self.repo, "repack", "-a", "-d", "-q")
+        (self.repo / "input").write_bytes(os.urandom(80 * 1024))
+        self.git(self.repo, "add", "input")
+
+        def available(path):
+            return (3.875, 4) if path == objects and low else (999, 1000)
+
+        with patch.object(gc.host, "disk_use", available), \
+                patch.object(subprocess, "Popen", wraps=subprocess.Popen) as started:
+            low = True
+            logs = self.collect(2 * DAY)
+            commands = [args[0] for args, _ in started.call_args_list if str(self.repo) in args[0]]
+            for command, *_ in gc.PACK_COMMANDS:
+                self.assertFalse(any(command in argv for argv in commands), command)
+            warning, = [line for line in logs if str(self.repo) in line]
+            self.assertIn("128 KiB free", warning)
+            self.assertIn(warning, (config.STATE / "gc.log").read_text())
+            self.assertIn(f"gc: packed {other}", logs)
+            self.assertEqual(self.git(self.repo, "config", "gc.auto"), "0")
+            low = False
+            logs = self.collect(3 * DAY)
+            self.assertIn(f"gc: packed {self.repo}", logs)
+            self.assertIn(f"gc: packed {other}", logs)
+        self.assertEqual(self.loose_count(), 0)
+        self.git(self.repo, "fsck", "--full")
+
+    def test_tight_backing_volume_or_unknown_free_space_defers_packing(self):
+        for readings, reason in (({"disk_used_mb": 1, "disk_free_mb": 1000,
+                                   "virtiofs_free_mb": [100, 0]}, "0 KiB free"),
+                                 ({}, "free space unknown")):
+            with self.subTest(readings=readings), \
+                    patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(readings)}):
+                logs = []
+                gc.pack_repositories(logs.append)
+                warning, = logs
+                self.assertIn(str(self.repo), warning)
+                self.assertIn(reason, warning)
+                self.assertGreater(self.loose_count(), 0)
+
+    def test_unavailable_object_size_defers_packing(self):
+        real = gitcall.run_capped
+
+        def capped(argv, timeout, **kw):
+            if "count-objects" in argv:
+                self.assertEqual(timeout, 37)
+                if code is None:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                return subprocess.CompletedProcess(argv, code, output)
+            return real(argv, timeout, **kw)
+
+        for code, output in ((None, b""), (1, b"size: 1\nsize-pack: 0\n"),
+                             (0, b"size: 1\n"), (0, b"size: -1\nsize-pack: 0\n")):
+            with self.subTest(code=code, output=output), \
+                    patch.object(gitcall, "local_cap", return_value=37), \
+                    patch.object(gitcall, "run_capped", capped):
+                logs = []
+                gc.pack_repositories(logs.append)
+                warning, = logs
+                self.assertIn(str(self.repo), warning)
+                self.assertIn("count-objects", warning)
+                self.assertGreater(self.loose_count(), 0)
 
     def test_graph_timeout_warns_and_writes_the_next_graph(self):
         other = self.repository(config.CODE / "widgets")
@@ -146,7 +217,7 @@ class GitStoresPackedEveryDay(nbg.NoBackgroundGit):
         writers, real = [], gitcall.run_capped
 
         def capped(argv, timeout, **kw):
-            if argv[0] == "nice":
+            if argv[0] == "nice" and "commit-graph" in argv:
                 self.assertEqual(argv[-4:],
                                  ["commit-graph", "write", "--reachable", "--changed-paths"])
                 self.assertEqual(timeout, 37)
