@@ -1697,11 +1697,23 @@ def printed_path(text):
                        .encode("latin-1"))
 
 
+_SESSION_FIELDS = (f"#{{session_name}}\t{SESSION_PATH}\t#{{session_created}}\t"
+                   f"#{{session_attached}}\t#{{{MARK}}}\t#{{session_id}}")
+
+
+def _session_row(name, path, created, attached, legacy, sid):
+    try:
+        created = int(created)
+    except ValueError:
+        created = int(time.time())
+    return {"name": name, "path": printed_path(path), "created": created,
+            "attached": attached not in ("", "0"), "exited": False,
+            "legacy": legacy, "resumable": False, "id": sid}
+
+
 def server_sessions(socket, marked_only, legacy, finding=None):
     """The seats one tmux server is holding (`seated`): name, path, created, attached, exited."""
-    rc, out = tmux_out("list-sessions", "-F",
-                       f"#{{session_name}}\t{SESSION_PATH}\t#{{session_created}}\t"
-                       f"#{{session_attached}}\t#{{{MARK}}}\t#{{session_id}}", socket=socket,
+    rc, out = tmux_out("list-sessions", "-F", _SESSION_FIELDS, socket=socket,
                        errors="surrogateescape")
     if rc != 0:
         return []
@@ -1713,19 +1725,61 @@ def server_sessions(socket, marked_only, legacy, finding=None):
         name, path, created, attached, mark, sid = parts
         if marked_only and mark != "1":
             continue
-        try:
-            created = int(created)
-        except ValueError:
-            created = int(time.time())
-        found.append({"name": name, "path": printed_path(path), "created": created,
-                      "attached": attached not in ("", "0"), "exited": False,
-                      "legacy": legacy, "resumable": False, "id": sid})
+        found.append(_session_row(name, path, created, attached, legacy, sid))
         listed[name] = (sid, mark)
     seats = seated(socket, listed, finding)
     found = [session for session in found if session["name"] in seats]
     exited = dead(socket) if found else set()   # a second ask, and only where there is a seat
     for session in found:
         session["exited"] = session["name"] in exited
+    return found
+
+
+_HOME_PATH = "#{s/\\\\/\\\\\\\\/;s/\t/\\\\t/;s/\n/\\\\n/;s/\r/\\\\r/:HOME}"
+
+
+def open_seat(name):
+    """That exact seat if it is open on agentkit's own server, else None.
+
+    Asks tmux only for `={name}:` -- never a server listing and never the legacy server --
+    and stays conservative on any failed, malformed or ambiguous read.
+    """
+    if not isinstance(name, str) or not name or any(ch in name for ch in (":", "\n", "\r", "\t")):
+        return None
+    socket = socket_name()
+    rc, out = tmux_out("list-panes", "-s", "-t", f"={name}:", "-F",
+                       f"{_SESSION_FIELDS}\t{_HOME_PATH}\t#{{pane_dead}}",
+                       socket=socket, utf8=True, errors="surrogateescape")
+    if rc != 0 or not out:
+        return None
+    alive, row = False, None
+    for line in out.split("\n"):
+        parts = line.split("\t")
+        if len(parts) != 8:
+            return None
+        sname, path, created, attached, mark, sid, home_raw, dead_flag = parts
+        if sname != name or not re.fullmatch(r"\$[0-9]+", sid) or dead_flag not in ("0", "1"):
+            return None
+        if row is None:
+            row = (path, created, attached, mark, sid, home_raw)
+        elif row[4] != sid:
+            return None
+        if dead_flag == "0":
+            alive = True
+    if not alive or row is None:
+        return None
+    path, created, attached, mark, sid, home_raw = row
+    try:
+        if home_raw and (os.path.realpath(printed_path(home_raw))
+                         != os.path.realpath(os.path.expanduser("~"))):
+            return None
+        found = _session_row(name, path, created, attached, False, sid)
+    except (UnicodeError, ValueError):
+        return None
+    if mark != "1":
+        with look.aside():
+            if name not in seated(socket, {name: (sid, mark)}, finding=name):
+                return None
     return found
 
 

@@ -3955,6 +3955,26 @@ def _lone_queue(found):
     return ids if len(ids) == 1 else []
 
 
+def _open_record_seat(session):
+    """If `session` is a record-only row on agentkit's own server and that exact seat is now
+    open (and not owner-stopped), return its live row; else None."""
+    name = session["name"]
+    if (not orch.on_own_server(session) or session.get("exited")
+            or not any(session.get(key) for key in orch.CLOSED)
+            or seat_closed_by_owner(name)):
+        return None
+    live_row = orch.open_seat(name)
+    if live_row is None:
+        return None
+    return {**live_row, **({"repo": session["repo"]} if "repo" in session else {})}
+
+
+def _outside_stale_look():
+    # A record-only row that turned out to be live can arrive inside a look whose cached
+    # session file, harness or statusbar listing predates the reopened seat.
+    return look.aside()
+
+
 def announce_state(session, cfg=None, look=False, **facts):
     """Decide what that seat is, write down when that word began, and publish it.
 
@@ -3980,7 +4000,11 @@ def announce_state(session, cfg=None, look=False, **facts):
     looked = facts.pop("looked", False)
     dismissed = facts.pop("dismissed", None)
     held = facts.pop("held", False)
-    with announcing(name):
+    with ExitStack() as stack:
+        stack.enter_context(announcing(name))
+        if (live_row := _open_record_seat(session)) is not None:
+            session = live_row
+            stack.enter_context(_outside_stale_look())
         if read:
             with suppress(config.Error, OSError, ValueError):
                 facts["records"] = read()
