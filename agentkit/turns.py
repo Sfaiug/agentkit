@@ -1248,7 +1248,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
                   if role in ("reviewer", "reviewer-pr") else nullcontext(workspace)) as cwd:
                 text = text.replace(str(Path(workspace).resolve()), str(cwd))
                 if masked:
-                    commit = gitcall.git(cwd, "rev-parse", "HEAD")
+                    commit = gitcall.git(cwd, "rev-parse", "HEAD", env=gitcall._worktree_env(cwd))
                     named = {**named, hand_in.CHECKS_ENV: json.dumps(
                         {**(checks or {}), "masked": masked, "commit": commit})}
                     text = (f"This copy has {', '.join(masked)} as the base commit has them, links "

@@ -272,6 +272,75 @@ class FreshReviewerCopy(unittest.TestCase):
         self.assertTrue(any("WARN skipped " in line and str(repo / artifact) in line
                             for line in self.logs), self.logs)
 
+    def test_inherited_checkout_vars_keep_the_review_copy_isolated(self):
+        repo = self.make_repo()
+        head = gitcall.git(repo, "rev-parse", "HEAD")
+        gitcall.git(repo, "update-ref", "refs/remotes/origin/main", head)
+        gitcall.git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        (repo / ".git/info/exclude").write_text("*.ignored\n")
+        (repo / "staged.txt").write_text("staged v1\n")
+        gitcall.git(repo, "add", "staged.txt")
+        (repo / "staged.txt").write_text("staged v2\n")
+        (repo / "work.txt").write_text("unstaged edit\n")
+        owner = self.root / "owner"
+        gitcall.git(self.root, "clone", "-q", str(repo), str(owner))
+        (owner / "owner.txt").write_text("owner staged\n")
+        gitcall.git(owner, "add", "owner.txt")
+        before_repo = (work(repo, exact=True), head, gitcall.git(repo, "write-tree"),
+                       gitcall.git(repo, "for-each-ref"))
+        before_owner = (work(owner, exact=True), gitcall.git(owner, "remote"),
+                        gitcall.git(owner, "rev-parse", "HEAD"), gitcall.git(owner, "write-tree"),
+                        gitcall.git(owner, "for-each-ref"))
+        cases = (
+            {"GIT_DIR": str(owner / ".git"), "GIT_COMMON_DIR": str(owner / ".git"),
+             "GIT_WORK_TREE": str(owner), "GIT_IMPLICIT_WORK_TREE": "1",
+             "GIT_INDEX_FILE": str(owner / ".git/index"), "GIT_PREFIX": "sub/",
+             "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name",
+             "GIT_CONFIG_VALUE_0": "Caller Name"},
+            {"GIT_DIR": str(owner / ".git")},
+        )
+        for env in cases:
+            with self.subTest(keys=tuple(env)):
+                patch_file = self.round / "reviewer-changes.patch"
+                patch_file.unlink(missing_ok=True)
+                with patch.dict(os.environ, env):
+                    before_env = {k: os.environ[k] for k in env}
+                    with gitcall.reviewer_checkout(repo, self.round / "reviewer",
+                                                   self.logs.append, log_allocation=True) as copy:
+                        ce = gitcall._worktree_env(copy)
+                        self.assertEqual(copy, self.round / "review-checkout")
+                        self.assertEqual(gitcall.git(copy, "rev-parse", "HEAD", env=ce), head)
+                        self.assertEqual(gitcall.git(copy, "write-tree", env=ce), before_repo[2])
+                        self.assertEqual(gitcall.git(copy, "symbolic-ref",
+                                                     "refs/remotes/origin/HEAD", env=ce),
+                                         "refs/remotes/origin/main")
+                        self.assertEqual((copy / ".git/info/exclude").read_text(), "*.ignored\n")
+                        if "GIT_CONFIG_COUNT" in env:
+                            self.assertEqual(gitcall.git(copy, "config", "--get", "user.name",
+                                                         env=ce), "Caller Name")
+                        (copy / "review-note").write_text("private\n")
+                        gitcall.git(copy, "add", "review-note", env=ce)
+                    self.assertEqual({k: os.environ[k] for k in env}, before_env)
+                self.assertIn("review-note", patch_file.read_text())
+                self.assertEqual((work(repo, exact=True), gitcall.git(repo, "rev-parse", "HEAD"),
+                                  gitcall.git(repo, "write-tree"), gitcall.git(repo, "for-each-ref")),
+                                 before_repo)
+                self.assertEqual((work(owner, exact=True), gitcall.git(owner, "remote"),
+                                  gitcall.git(owner, "rev-parse", "HEAD"),
+                                  gitcall.git(owner, "write-tree"),
+                                  gitcall.git(owner, "for-each-ref")), before_owner)
+        plain, sub = self.root / "plain", repo / "plain-sub"
+        plain.mkdir()
+        sub.mkdir()
+        for ws in (plain, sub):
+            for wt_val in (owner, ws):
+                with patch.dict(os.environ, GIT_DIR=str(owner / ".git"), GIT_WORK_TREE=str(wt_val),
+                                GIT_INDEX_FILE=str(owner / ".git/index")):
+                    with gitcall.reviewer_checkout(ws, self.round / "plain-out" / "reviewer",
+                                                   self.logs.append, self.fail) as got:
+                        self.assertEqual(got, ws.resolve())
+                    self.assertFalse((self.round / "plain-out" / "review-checkout").exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
