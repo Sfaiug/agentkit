@@ -128,6 +128,58 @@ class GcSweep(Sandbox):
         self.assertTrue(clean.is_dir())
         self.assertEqual((dirty / "stray.txt").read_text(), "left behind\n")
 
+    def test_automatic_preview_counts_unrecorded_worktrees_during_selection(self):
+        old = self.aged(self.seat(self.repo, "old"), 2 * DAY)
+        self.seat(self.repo, "recent")
+        detached = config.WT / "detached"
+        self.git(self.repo, "worktree", "add", "-q", "--detach", str(detached))
+        self.aged(detached, 2 * DAY)
+        draft = self.seat(self.repo, "draft")
+        (draft / "work").write_text("keep")
+        self.aged(draft, 2 * DAY)
+        unknown = config.WT / "unknown"
+        unknown.mkdir()
+        (unknown / "file").write_text("unique")
+        self.receipt("recorded", self.other, dirty=True)
+
+        with patch.object(gc, "holds_work", wraps=gc.holds_work) as proof:
+            preview = self.gc("--dry-run", "--automatic")
+            self.assertEqual(proof.call_count, 3)
+        self.assertEqual(preview, self.gc("--automatic", "--dry-run"))
+        removal, kept, estimate = preview.splitlines()
+        self.assertEqual(removal, f"gc: would remove orphan-worktree {old}: no run record")
+        self.assertEqual(kept, "gc: worktrees kept without a run record · 1 recent · "
+                               "2 may hold work · 1 unrecognized")
+        self.assertIn("estimate of", estimate)
+        self.assertNotIn("gc: worktrees kept", self.gc("--dry-run"))
+
+    def test_automatic_preview_counts_recent_empty_folder_when_nothing_goes(self):
+        for name in ("empty", "busy", "writing", "refused"):
+            (config.WT / name).mkdir()
+        (config.WT / "link").symlink_to(config.WT / "empty")
+        (config.RUNS / "writing").mkdir()
+        (config.RUNS / "writing" / "run.tmp").touch()
+        config._write_json(config.STATE / "gc-leftovers.json", {str(config.WT / "refused"): time.time()})
+        with patch.object(retention, "process_paths", return_value={str(config.WT / "busy")}), \
+                patch.object(gc, "last_used", side_effect=AssertionError("Git on an empty folder")):
+            self.assertEqual(self.gc("--automatic", "--dry-run").splitlines(), [
+                "gc: worktrees kept without a run record · 1 recent",
+                "gc: no eligible artifacts"])
+
+    def test_automatic_preview_does_not_count_a_selected_checkout_if_its_record_vanishes(self):
+        directory, wt, _ = self.receipt("merged", self.repo)
+        children = retention.children
+
+        def lose_record(path, **kw):
+            if path == config.WT:
+                (directory / "run.json").unlink()
+            return children(path, **kw)
+
+        with patch.object(retention, "children", lose_record):
+            removal, estimate = self.gc("--automatic", "--dry-run").splitlines()
+        self.assertEqual(removal, f"gc: would remove merged-worktree {wt}")
+        self.assertIn("estimate of", estimate)
+
     def test_automatic_compression_skips_logs_using_at_most_one_fragment(self):
         directory, _, _ = self.receipt("archived", self.repo)
         root = directory / "round-1" / "reviewer"

@@ -4,6 +4,7 @@ Retention supplies the ownership proofs and deletion primitives; harness plugins
 supply their temporary-folder rules.
 """
 
+from collections import Counter
 from contextlib import ExitStack, nullcontext, suppress
 from datetime import datetime
 import errno
@@ -718,7 +719,7 @@ def drop_remote_branch(state, report):
     report(f"gc: remove remote-branch {branch}")
 
 
-def stale_worktree(wt, now, paths, left, *, automatic=False):
+def stale_worktree(wt, now, paths, left, *, automatic=False, kept=None):
     """The collector's item for a checkout under ~/.agentkit/wt nothing comes back for, or None.
 
     One whose run left no record, a day after its last use (`last_used`): the line's
@@ -740,19 +741,19 @@ def stale_worktree(wt, now, paths, left, *, automatic=False):
     if record.writing(directory) or retention.busy(directory, paths):
         return None
     if not retention.present(directory / "run.json"):
-        if automatic:
-            empty = orphan_empty(wt)
-            if empty is None:
-                return None
-            if empty:
-                if retention.expired(wt.lstat().st_mtime, now, retention.EPHEMERAL_AGE):
-                    return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
-                            "why": "no run record", "empty": True}
-                return None
-        if (retention.expired(last_used(wt), now, retention.EPHEMERAL_AGE)
-                and not holds_work(wt, orch.git_dirs(wt), automatic=automatic)):
+        empty = orphan_empty(wt) if automatic else False
+        if empty is None:
+            reason = "unrecognized"
+        elif not retention.expired(wt.lstat().st_mtime if empty else last_used(wt),
+                                   now, retention.EPHEMERAL_AGE):
+            reason = "recent"
+        elif not empty and holds_work(wt, orch.git_dirs(wt), automatic=automatic):
+            reason = "may hold work"
+        else:
             return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
-                    "why": "no run record"}
+                    "why": "no run record", **({"empty": True} if empty else {})}
+        if kept is not None:
+            kept[str(directory)] = reason
         return None
     state = retention.read_json(directory / "run.json")
     finished = (state or {}).get("finished_at")
@@ -956,14 +957,14 @@ def _opened(name, parent):
         return os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=held)
 
 
-def stale_worktrees(now, paths, *, automatic=False):
+def stale_worktrees(now, paths, *, automatic=False, kept=None):
     if not retention.safe(config.WT):
         return []
     left = _read_leftovers()
     if left is None:
         return []
     return [item for wt in retention.children(config.WT)
-            if (item := stale_worktree(wt, now, paths, left, automatic=automatic))]
+            if (item := stale_worktree(wt, now, paths, left, automatic=automatic, kept=kept))]
 
 
 def clear_tree(tree, report, *, protect=None, run_dir=None):
@@ -1292,7 +1293,7 @@ def _small_log(path, info, fragments):
     return blocks * 512 <= fragments[info.st_dev]
 
 
-def gc_candidates(now=None, *, automatic=False):
+def gc_candidates(now=None, *, automatic=False, kept=None):
     """Incremental read-only planner shared by dry-run and collection."""
     now = time.time() if now is None else now
     pressure = disk_pressure()
@@ -1421,7 +1422,7 @@ def gc_candidates(now=None, *, automatic=False):
                    "state_identity": jobs.job_fingerprint(directory)}
     yield from retention.ephemeral_plan(now, pressure, paths)
     yield from left_scratch()
-    yield from stale_worktrees(now, paths, automatic=automatic)
+    yield from stale_worktrees(now, paths, automatic=automatic, kept=kept)
     yield from stale_seat_files(now)
     yield from stale_model_reports()
     yield from retention.harness_plan()
@@ -1431,8 +1432,8 @@ def gc_candidates(now=None, *, automatic=False):
     yield from stale_conversations(now)
 
 
-def gc_plan(now=None, *, automatic=False):
-    return list(gc_candidates(now, automatic=automatic))
+def gc_plan(now=None, *, automatic=False, kept=None):
+    return list(gc_candidates(now, automatic=automatic, kept=kept))
 
 
 def _stale(stamp, now, interval):
@@ -2325,18 +2326,21 @@ def gc_why(item):
 
 def cmd_gc(argv):
     if argv:
+        kept = {}
         if argv == ["--dry-run"]:
             plan = sweep_plan()
             listed = {item["path"] for item in plan}
             plan += [item for item in gc_plan() if item["path"] not in listed]
         elif sorted(argv) == ["--automatic", "--dry-run"]:
-            plan = gc_plan(automatic=True)
+            plan = gc_plan(automatic=True, kept=kept)
         else:
             raise config.Error(command_help.COMMANDS["run gc"][0])
         automatic = "--automatic" in argv
         trees = {item["path"] for item in plan if item["kind"].endswith("-worktree")}
         estimated = []
         for item in plan:
+            # A run record can vanish between selecting its checkout and visiting wt.
+            kept.pop(item.get("run"), None)
             if automatic and item.get("retry_save"):
                 gitcall.tell(f"gc: would retry saving {item['kind']} {item['path']} "
                              "and remove it only if the save succeeds")
@@ -2346,6 +2350,11 @@ def cmd_gc(argv):
             if item.get("remote_branch") and item.get("remote_tree") not in trees:
                 print(f"gc: would remove remote-branch {item['remote_branch']}: "
                       f"{REMOTE_BRANCH_IF}")
+        if kept:
+            counts = Counter(kept.values())
+            groups = [f"{counts[why]} {why}" for why in ("recent", "may hold work", "unrecognized")
+                      if counts[why]]
+            print("gc: worktrees kept without a run record", *groups, sep=" · ")
         if not plan:
             print("gc: no eligible artifacts")
         elif automatic:
