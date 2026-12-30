@@ -529,6 +529,104 @@ class CleanupExclusive(unittest.TestCase):
             f"""sed -i 's/"finished_at": [0-9.]*/"finished_at": null/' '{self.run_dir}/run.json'"""), [])
         self.assertTrue(self.wt.exists())
 
+    def test_transient_record_read_fault_preserves_project_cleanup_once(self):
+        config.ENV.mkdir(parents=True, exist_ok=True)
+        (config.ENV / "acme.env").write_text("RESOURCE=acme-job\n")
+        read = record._state
+        for pr in (False, True):
+            for when in ("before-claim", "after-claim"):
+                with self.subTest(pr=pr, when=when):
+                    name = f"20261219-0900-fault-{int(pr)}-{when}"
+                    wt, run_dir = config.WT / name, config.RUNS / name
+                    self.git("worktree", "add", "-q", str(wt), "-b", f"ak/{name}")
+                    run_dir.mkdir()
+                    state = {**self.state, "run_id": name, "worktree": str(wt),
+                             "branch": f"ak/{name}"}
+                    if pr:
+                        state["review_pr"] = "https://github.com/acme/widget/pull/7"
+                    (run_dir / "run.json").write_text(json.dumps(state))
+                    releases = self.root / f"releases-{name}"
+                    (self.root / "during").write_text(
+                        f'echo "${{RESOURCE:-wrong-job}}" >> "{releases}"\n')
+                    failures = []
+
+                    def transient(path):
+                        claimed = (run_dir / "cleanup.log").exists()
+                        want = claimed if when == "after-claim" else not claimed
+                        if path == run_dir / "run.json" and want and not failures:
+                            failures.append(path.name)
+                            raise OSError(5, "Input/output error")
+                        return read(path)
+
+                    told = []
+                    with (patch.object(record, "_state", transient),
+                          patch.object(worktrees.worker, "kill_marked"),
+                          patch.object(gc, "unremovable", return_value=True)):
+                        self.assertIsNone(gc.drop_tree(state, wt, told.append))
+                        self.assertEqual(failures, ["run.json"])
+                        self.assertTrue(wt.exists())
+                        self.assertEqual((run_dir / "cleanup.log").exists(), when == "after-claim")
+                        self.assertEqual(releases.exists(), when == "after-claim")
+                        self.assertTrue(worktrees.drop_checkout(state, told.append))
+                    self.assertFalse(wt.exists())
+                    self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
+
+    def test_a_checkout_changed_during_the_pre_claim_record_read_stays(self):
+        read = record._state
+        for change in ("switch", "replace"):
+            with self.subTest(change=change):
+                name = f"20261219-0900-read-{change}"
+                wt, run_dir = config.WT / name, config.RUNS / name
+                self.git("worktree", "add", "-q", str(wt), "-b", f"ak/{name}")
+                run_dir.mkdir()
+                state = {**self.state, "run_id": name, "worktree": str(wt), "branch": f"ak/{name}"}
+                (run_dir / "run.json").write_text(json.dumps(state))
+                (self.root / "during").write_text("true\n")
+                draft, moved, told = wt / "draft", [], []
+
+                def during_read(path):
+                    if path == run_dir / "run.json" and not moved:
+                        if change == "switch":
+                            self.git("switch", "-qc", f"ak/next-{name}", at=wt)
+                        else:
+                            shutil.copytree(wt.rename(self.root / f"old-{name}"), wt)
+                        draft.write_text("unsaved changes")
+                        moved.append(True)
+                    return read(path)
+
+                with patch.object(record, "_state", during_read), patch.object(worktrees.worker, "kill_marked"):
+                    self.assertIsNone(worktrees.drop_checkout(state, told.append))
+                self.assertTrue(moved)
+                self.assertEqual(draft.read_text(), "unsaved changes")
+                self.assertTrue(any(f"left worktree {wt}" in line for line in told), told)
+
+    def test_losing_the_cleanup_claim_during_record_read_refuses_removal(self):
+        draft = self.wt / "draft"
+        read, paths, moved, opened = record._state, retention.process_paths, [], []
+
+        def editor(**kw):
+            if kw.get("own_locks") and not opened:
+                handle = self.enterContext(draft.open("w"))
+                handle.write("unsaved edit")
+                handle.flush()
+                opened.append(handle)
+            return paths(**kw)
+
+        def overlap(path):
+            if path == self.run_dir / "run.json" and not moved:
+                moved.append(self.wt.rename(self.root / "old"))
+                shutil.copytree(moved[0], self.wt)
+                with (patch.object(retention, "process_dirs", return_value=[Path("/proc") / str(os.getpid())]),
+                      patch.object(retention, "process_paths", editor)):
+                    self.assertEqual(gc.sweep(self.told.append), [])
+            return read(path)
+
+        with patch.object(record, "_state", overlap), patch.object(worktrees.worker, "kill_marked"):
+            self.assertIsNone(self.drop("true"))
+        self.assertTrue(moved and opened)
+        self.assertGreater(os.fstat(opened[0].fileno()).st_nlink, 0)
+        self.assertEqual(draft.read_text(), "unsaved edit")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

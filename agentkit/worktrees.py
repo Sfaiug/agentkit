@@ -357,18 +357,32 @@ def run_repo_cleanup(wt, run_dir, ended=lambda: None):
     `ended` is called between the line's end and that look, for a lock the line must not
     meet: waiting for it after the look would leave time for another checkout to come.
     """
-    wt = Path(wt)
+    wt, run_dir = Path(wt), Path(run_dir)
     try:
         cmd = gitcall.declared(wt, "cleanup")
         if not cmd or not wt.is_dir():
             return
-        fh = (Path(run_dir) / "cleanup.log").open("x")
     except (OSError, ValueError):
-        return                          # no log or it ran once already
-
+        return
+    log_path = run_dir / "cleanup.log"
+    if os.path.lexists(log_path):
+        return
     with ExitStack() as held:
+        # Hold the checkout identity before reading `run.json`, so a switch or replacement
+        # during that read still fails the final confirmation.
         before = _checkout(wt, held)
-        _run_cleanup_line(wt, run_dir, cmd, fh)
+        # Read the run record before claiming `cleanup.log`, so a read failure refuses
+        # removal instead of running the cleanup line with defaults or spending its mark.
+        state = run_record.read_state(run_dir)
+        if not isinstance(state, dict):
+            raise run_record.Unreadable("run.json cannot be read")
+        if not run_record.text(state, "repo"):
+            raise ValueError("run.json has no repo")
+        try:
+            fh = log_path.open("x")
+        except FileExistsError:
+            return False                # another removal claimed it meanwhile
+        _run_cleanup_line(wt, run_dir, cmd, fh, state)
         ended()
         after = _checkout(wt, held)
         return after == () or (before is not None and before == after)
@@ -380,7 +394,7 @@ def _line_mark(wt):
     return str(wt)
 
 
-def _run_cleanup_line(wt, run_dir, cmd, fh):
+def _run_cleanup_line(wt, run_dir, cmd, fh, state):
     from . import run
     mark, until = _line_mark(wt), time.monotonic() + CLEANUP_LIMIT
     try:
@@ -388,8 +402,7 @@ def _run_cleanup_line(wt, run_dir, cmd, fh):
             fh.write(f"$ {cmd}\n")
             fh.flush()
             try:
-                state = run_record.read_state(Path(run_dir)) or {}
-                repo = state.get("repo")
+                repo = run_record.text(state, "repo")
                 env = os.environ.copy()
                 # Let each git find its checkout, including a git -C elsewhere.
                 for key in gitcall.project_env(wt):

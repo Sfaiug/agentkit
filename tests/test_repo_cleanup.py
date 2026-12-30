@@ -14,7 +14,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from agentkit import config, run, stop, worktrees  # noqa: E402
+from agentkit import config, record, run, stop, worktrees  # noqa: E402
 
 
 class RepoCleanup(unittest.TestCase):
@@ -130,6 +130,59 @@ class RepoCleanup(unittest.TestCase):
         self.assertFalse(wt.exists())
         [line] = self.cleanup_lines(run_dir)
         self.assertIn("timed out", line)
+
+    def test_cleanup_waits_for_run_record_before_claiming_log(self):
+        (config.ENV / "acme.env").write_text("RESOURCE=acme-job\n")
+        for i, pr in enumerate((False, True)):
+            with self.subTest(pr=pr):
+                marker = self.root / f"release-{i}"
+                wt, run_dir, state = self.make_run(
+                    f"wait-record-{i}",
+                    f'---\ncleanup: echo "${{RESOURCE:-wrong-job}}" >> {marker}\n---\n')
+                if pr:
+                    state["review_pr"] = "https://github.com/acme/widget/pull/7"
+                    (run_dir / "run.json").write_text(json.dumps(state))
+                with patch.object(worktrees.worker, "kill_marked"):
+                    for bad, exc in ((None, record.Unreadable), ({**state, "repo": ""}, ValueError)):
+                        with patch.object(record, "read_state", return_value=bad):
+                            with self.assertRaises(exc):
+                                worktrees.run_repo_cleanup(wt, run_dir)
+                        self.assertFalse(marker.exists())
+                        self.assertFalse((run_dir / "cleanup.log").exists())
+                    worktrees.run_repo_cleanup(wt, run_dir)
+                    worktrees.run_repo_cleanup(wt, run_dir)
+                self.assertEqual(marker.read_text().splitlines(), ["acme-job"])
+
+    def test_inaccessible_run_record_refuses_removal_until_readable(self):
+        (config.ENV / "acme.env").write_text("RESOURCE=acme-job\n")
+        marker = self.root / "inaccessible-release"
+        wt, run_dir, state = self.make_run(
+            "inaccessible-record",
+            f'---\ncleanup: echo "${{RESOURCE:-wrong-job}}" >> {marker}\n---\n')
+        receipt = run_dir / "run.json"
+        saved = receipt.read_text()
+        self.addCleanup(lambda: receipt.exists() and receipt.chmod(0o600))
+        faults = [("corrupt", lambda: receipt.write_text("{"), lambda: receipt.write_text(saved)),
+                  ("no-repo", lambda: receipt.write_text(json.dumps({**state, "repo": ""})),
+                   lambda: receipt.write_text(saved))]
+        if os.geteuid() != 0:
+            faults.append(("chmod-0", lambda: receipt.chmod(0o000), lambda: receipt.chmod(0o600)))
+        with patch.object(worktrees.worker, "kill_marked"):
+            for name, break_it, restore in faults:
+                with self.subTest(fault=name):
+                    told = []
+                    break_it()
+                    try:
+                        self.assertIsNone(worktrees.stop_checkout(state, told.append))
+                    finally:
+                        restore()
+                    self.assertTrue(wt.exists())
+                    self.assertFalse(marker.exists())
+                    self.assertFalse((run_dir / "cleanup.log").exists())
+                    self.assertTrue(any(f"left worktree {wt}" in line for line in told), told)
+            self.assertTrue(worktrees.stop_checkout(state, lambda _: None))
+        self.assertFalse(wt.exists())
+        self.assertEqual(marker.read_text().splitlines(), ["acme-job"])
 
 
 if __name__ == "__main__":

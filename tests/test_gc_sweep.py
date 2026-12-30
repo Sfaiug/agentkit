@@ -1248,10 +1248,10 @@ class GcSweep(Sandbox):
                                                       "merged": False, "checkout_kept": True})
                 return size
 
-            def during_cleanup(path, *args):
+            def during_cleanup(path, *args, **kw):
                 if path == cleaning_wt:
                     keep_open(path)
-                return cleanup(path, *args)
+                return cleanup(path, *args, **kw)
 
             with (patch.object(gc, "tree_bytes", during_sizing),
                   patch.object(worktrees, "_run_cleanup_line", during_cleanup),
