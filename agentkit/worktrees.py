@@ -388,13 +388,15 @@ def _run_cleanup_line(wt, run_dir, cmd, fh):
             fh.write(f"$ {cmd}\n")
             fh.flush()
             try:
-                repo = (run_record.read_state(Path(run_dir)) or {}).get("repo")
+                state = run_record.read_state(Path(run_dir)) or {}
+                repo = state.get("repo")
                 env = os.environ.copy()
                 # Let each git find its checkout, including a git -C elsewhere.
                 for key in gitcall.project_env(wt):
                     env.pop(key, None)
                 if repo:
-                    env.update(config.repo_env(repo))
+                    env.update(run._pr_repo_env(repo) if state.get("review_pr")
+                               else config.repo_env(repo))
                 env[worker.RUN_MARKER] = mark
                 proc = subprocess.run(["bash", "-c", cmd], cwd=str(wt), stdout=fh,
                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
