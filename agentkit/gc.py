@@ -961,19 +961,21 @@ def uncertain_checkout(state):
         not isinstance(state.get(flag, False), bool) for flag in ("merged", "scratch"))
 
 
-def old_run_scope(directory, state):
+def old_run_scope(directory, state, paths):
     """What can expire with a run whose seat is gone."""
     try:
         if session_lives(transitions.launched_session(state)):
             return None
     except config.Error:
         return None
+    tree = own_tree(state)
+    if not kept_checkout(state, include_stop=True):
+        if tree is not None and retention.busy(tree, paths):
+            return None
+        return "whole"
     # Leave the checkout to the normal save path. Even after a successful
     # save the branch may hold the only copy, so only the record can expire.
-    if not kept_checkout(state, include_stop=True):
-        return "whole"
-    tree = config.WT / directory.name
-    if own_tree(state) == tree and retention.safe(config.WT):
+    if tree == config.WT / directory.name and retention.safe(config.WT):
         try:
             tree.lstat()
         except FileNotFoundError:
@@ -1072,7 +1074,7 @@ def gc_candidates(now=None, *, automatic=False):
                 and not record.writing(directory) and not scratch_lives(directory)
                 and retention.safe(directory)):
             try:
-                scope = old_run_scope(directory, state)
+                scope = old_run_scope(directory, state, paths)
             except OSError:
                 continue
             if scope:
@@ -1681,7 +1683,7 @@ def gc(report, automatic=False):
                                         if item["final"] else item["interrupted_at"]
                                         == idle_interrupted(state, time.time())):
                                     continue
-                                scope = old_run_scope(directory, state)
+                                scope = old_run_scope(directory, state, paths)
                                 if not scope:
                                     continue
                                 if scope == "whole":
