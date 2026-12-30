@@ -17,7 +17,7 @@ import stat
 import tempfile
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
@@ -706,31 +706,81 @@ def run_wait(run_dir, delay, *, during=None):
     starts that clock instead.  A turn with no run record above its round (a direct caller's)
     only sleeps.
     """
-    try:
-        wait = mark_wait(run_dir, delay, during=during)
-    finally:
-        step = history.close_step(run_dir.name)     # the wait is no step's work
-    if during and wait is None and getattr(gitcall._RUN_CONTEXT, "state", {}).get("run_id") == run_dir.name:
-        raise run_record.StopRequested(f"{run_dir.name}: lost the retry receipt")
-    with wait or nullcontext():
-        time.sleep(delay)
+    with waiting(run_dir) as mark:
+        try:
+            wait = mark(delay, during=during)
+        finally:
+            step = history.close_step(run_dir.name)     # the wait is no step's work
+        if during and wait is None and getattr(gitcall._RUN_CONTEXT, "state", {}).get("run_id") == run_dir.name:
+            raise run_record.StopRequested(f"{run_dir.name}: lost the retry receipt")
+        with wait or nullcontext():
+            time.sleep(delay)
     history.open_step(run_dir.name, step)
 
 
+def _redress_wait(run_dir, session):
+    # Even handing a bar update to tmux can block. A resume or rename can also
+    # have taken this record away from us by the time the handoff runs.
+    def redraw():
+        try:
+            from . import handback
+            state = run_record.read_state(run_dir) or {}
+            if (state.get("state") in run_record.ACTIVE and state.get("pid") == os.getpid()
+                    and state.get("run_id") == run_dir.name and state.get("launched_session") == session
+                    and run_record.process_active(state)):
+                handback.redress_seat(session)
+        except run_record.StopRequested:
+            raise
+        except Exception:
+            pass     # display only
+
+    try:
+        threading.Thread(target=redraw, daemon=True).start()
+    except run_record.StopRequested:
+        raise
+    except Exception:
+        pass
+
+
+@contextmanager
+def waiting(run_dir, reason="retry"):
+    """Renew the watchdog's mark on every sleep, redraw only when the wait changes."""
+    session = None
+
+    def mark(delay, *, during=None, active=False):
+        nonlocal session
+        if active:
+            if session:
+                _redress_wait(run_dir, session)
+                session = None
+            return
+        wait, owner = mark_wait(run_dir, delay, reason, during=during)
+        if owner and owner != session:
+            _redress_wait(run_dir, owner)
+            session = owner
+        return wait
+
+    yield mark
+    if session:
+        _redress_wait(run_dir, session)
+
+
 def mark_wait(run_dir, delay, reason="retry", *, during=None):
-    """Only this loop's sleep counts, until its deadline or the next whole save."""
+    """Return the sleep context and, only after saving this loop's wait, its launching seat."""
     wait = None
     try:
         if (run_dir / "run.json").is_file():
             with run_record.record(run_dir) as state:
-                if state.get("state") == "running" and state.get("pid", os.getpid()) == os.getpid():
-                    now = time.time()
-                    state["transient_wait"] = {"since": now, "until": now + delay,
-                                               "pid": os.getpid(), "reason": reason}
-                    wait = during(state) if during else None
+                if state.get("state") != "running" or state.get("pid", os.getpid()) != os.getpid():
+                    return None, None
+                now = time.time()
+                state["transient_wait"] = {"since": now, "until": now + delay,
+                                           "pid": os.getpid(), "reason": reason}
+                wait = during(state) if during else None
+            return wait, run_record.text(state, "launched_session")
     except OSError:
         pass            # an unwritten mark costs a stall rung, never the wait itself
-    return wait
+    return wait, None
 
 
 def shell_foreground_note():
