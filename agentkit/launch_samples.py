@@ -20,7 +20,8 @@ def keep(db, launch, sampled_ns, mb, cutoff):
     db.execute(_SCHEMA)
     # Conflicting readings at an indistinguishable instant have no reliable order.
     db.execute("INSERT INTO launch_samples VALUES (?, ?, ?, ?, ?, ?) "
-               "ON CONFLICT DO UPDATE SET mb=NULL WHERE mb != excluded.mb",
+               "ON CONFLICT(launched_ns, run_id, boot, observed_ns, sampled_ns) "
+               "DO UPDATE SET mb=NULL WHERE mb != excluded.mb",
                (owner.run_dir.name, owner.boot, launch.stamp[1], launch.observed_ns, sampled_ns, mb))
     db.execute("DELETE FROM launch_samples WHERE launched_ns < ?", cutoff)
 
