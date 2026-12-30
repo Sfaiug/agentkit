@@ -286,7 +286,7 @@ class CrewAndSquares(Sandbox):
         directory = self.ended("checks")
         with activity.progress(directory, "test") as show:
             show(child=22, padding="a" * 10000)
-            path, = (directory / ".activity").glob("*.progress.json")
+            path, = directory.glob("*/*.progress.json")
             with path.open("rb", buffering=4096) as file:
                 read, children = file.read, iter((33, 44))
 
