@@ -13,7 +13,7 @@ import stat
 import time
 import tomllib
 
-from . import config, harness, record as run_record
+from . import closed_stream, config, harness, record as run_record
 
 EPHEMERAL_AGE = 86400            # ~/.agentkit/tmp older than a day goes
 INTERRUPTED_AGE = 86400          # a dead writer is not a reason to keep yesterday's tmp
@@ -968,7 +968,7 @@ def same_archive(path):
                             return False
                         if not chunk:
                             return True
-    except (OSError, EOFError):
+    except closed_stream.STREAM_ERRORS:
         return False
 
 
