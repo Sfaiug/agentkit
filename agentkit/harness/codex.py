@@ -87,8 +87,12 @@ def token_counts(run_dir, *, archived=False):
         yield turn.path, turn.total, max(0, turn.total - (earlier.total if earlier else 0))
 
 
-def _thread_turns(run_dir, *, archived=True):
-    """Each counted turn and its thread's latest earlier one, in reporting order."""
+def _thread_turns(run_dir, *, archived=True, target=None, stop=False):
+    """Each counted turn and its thread's latest earlier one, in reporting order.
+
+    With `target`, count only that events file's validated thread (and stop there when
+    `stop` is set) so unrelated threads' rollouts are never queried speculatively.
+    """
     from .. import history
 
     # Ordering needs only the header. Looking up a later plain turn's rollout now
@@ -103,18 +107,24 @@ def _thread_turns(run_dir, *, archived=True):
             return _archived_turn(path)
         return None, None
 
+    want = header(target)[0] if target is not None else None
+    if target is not None and not want:
+        return
+
     def group(path):
         return header(path)[0]
 
     latest = {}
     for path in history.event_paths(run_dir, archive_group=group if archived else None):
         thread, turn = header(path)
-        if not thread:
+        if not thread or (want is not None and thread != want):
             continue
         turn = turn or _thread_usage(path, archived=archived)
         if turn and turn.total is not None:
             yield turn, latest.get(thread)
             latest[thread] = turn
+        if stop and path == target:
+            return
 
 
 def _thread_id(event):
@@ -154,9 +164,9 @@ def tokens(out):
     """Codex reports the thread's running total; only its increase belongs to this turn."""
     from .. import history
     events = Path(out) / "events.jsonl"
-    for path, _, spent in token_counts(events.parent.parent.parent, archived=True):
-        if path == events:
-            return spent
+    for turn, earlier in _thread_turns(events.parent.parent.parent, target=events, stop=True):
+        if turn.path == events:
+            return max(0, turn.total - (earlier.total if earlier else 0))
     if events.is_file() and not _thread_of(events):
         return history.event_tokens(events)
     turn = _thread_usage(events)
@@ -168,7 +178,7 @@ def later_turns(out):
     last = Path(out) / "events.jsonl"
     if not last.is_file() or _completed_counts(last) is not None:
         return
-    for turn, earlier in _thread_turns(last.parent.parent.parent):
+    for turn, earlier in _thread_turns(last.parent.parent.parent, target=last):
         if earlier and earlier.path == last:
             last = turn.path
             yield last.parent
@@ -187,7 +197,7 @@ def turn_usage(out):
     from . import launched_model
     out = Path(out)
     events = out / "events.jsonl"
-    for turn, earlier in _thread_turns(out.parent.parent):
+    for turn, earlier in _thread_turns(out.parent.parent, target=events, stop=True):
         if turn.path == events:
             break
     else:

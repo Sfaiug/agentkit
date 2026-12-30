@@ -1,6 +1,6 @@
 """Each new and starting run is priced from its own exact checkout peak."""
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ import sqlite3
 import sys
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -315,12 +315,142 @@ class CapacityProjectGrowth(Sandbox):
                           grant["trial_admitted"], grant["slot_started_at"], grant["slot_boot"]),
                          (NOW + 2, NOW - 10, "prior", 1, 1, state["slot_started_at"], "acme"))
 
-        with patch.object(waiter, "writing", side_effect=BlockingIOError) as busy:
+        with patch.object(waiter, "writing", side_effect=BlockingIOError) as busy, \
+                patch.object(memory_comparison.time, "sleep") as nap, \
+                patch.object(launch_memory, "granted") as granted:
             self.assertTrue(self.probe(SMALL_REPO, roomy)[0])
-        busy.assert_called_once_with(history.path(), wait=False)
+        self.assertEqual(busy.call_args_list,
+                         [call(history.path(), wait=False)] * (len(memory_comparison._WRITE_BACKOFF) + 1))
+        self.assertEqual([c.args[0] for c in nap.call_args_list], list(memory_comparison._WRITE_BACKOFF))
+        granted.assert_not_called()
         with patch.object(memory_forecast, "project", side_effect=RuntimeError):
             self.assertFalse(self.probe(SMALL_REPO, self.unit_readings(1300))[0])
         self.assertEqual(len(self.rows()), 3)
+
+    def test_trial_records_grant_after_brief_contention(self):
+        self.seed_launch_history(500, 180)
+        directory = config.RUNS / "peer"
+        directory.mkdir()
+        history.time.time.return_value = at = NOW + 0.125
+
+        def owner():
+            history.time.time.return_value += 0.0625
+            return dict(pid=10, process_identity=BIRTH)
+
+        # 1) Brief real waiter.writing contention on a grant retries without recomputing or duplicating.
+        sleeps = []
+        with ExitStack() as lock_stack:
+            lock_stack.enter_context(waiter.writing(history.path()))
+
+            def release_writer(delay):
+                sleeps.append(delay)
+                history.time.time.return_value += 5
+                if len(sleeps) == 2:
+                    lock_stack.close()
+
+            review = dict(run_id="peer", queued_at=at - 1, review_pr="acme/fixture#1", trial_repo=SMALL_REPO)
+            with patch.object(record, "process_owner", side_effect=owner), \
+                    patch.object(waiter, "writing", wraps=waiter.writing) as spy_writing, \
+                    patch.object(memory_forecast, "project", wraps=memory_forecast.project) as spy_project, \
+                    patch.object(launch_memory, "granted", wraps=launch_memory.granted) as spy_granted, \
+                    patch.object(memory_comparison.time, "sleep", side_effect=release_writer):
+                ok, peer = self.probe(None, self.unit_readings(650), extra=review)
+        self.assertTrue(ok)
+        self.assertEqual(sleeps, list(memory_comparison._WRITE_BACKOFF[:2]))
+        self.assertEqual(spy_writing.call_args_list, [call(history.path(), wait=False)] * 3)
+        spy_project.assert_called_once()
+        grant, = self.rows()
+        self.assertEqual((grant["run_id"], grant["at"], grant["queue_since"], grant["slot_started_at"],
+                          grant["admitted"], grant["trial_admitted"], grant["trial_peak_mb"]),
+                         ("peer", at, at - 1, at + 0.0625, 1, 1, 281.25))
+        self.assertEqual(peer["slot_started_at"], at + 0.0625)
+        spy_granted.assert_called_once()
+        self.assertEqual(spy_granted.call_args.args[1:], (grant["rowid"], at - 1))
+        self.assertEqual((spy_granted.call_args.args[0].run_id, spy_granted.call_args.args[0].admitted),
+                         ("peer", True))
+
+        # 2) Next 650 MiB poll survives a busy SQLite BEGIN IMMEDIATE, releasing the file lock while sleeping.
+        del peer["trial_repo"]
+        record.save_state(directory, peer)
+        history.time.time.return_value = poll_at = at + 1
+        sql_sleeps = []
+        with closing(sqlite3.connect(history.path(), timeout=0)) as blocker:
+            blocker.execute("BEGIN IMMEDIATE")
+
+            def release_sqlite(delay):
+                sql_sleeps.append(delay)
+                with waiter.writing(history.path(), wait=False):
+                    pass
+                blocker.commit()
+
+            with patch.object(memory_forecast, "project", wraps=memory_forecast.project) as spy_project, \
+                    patch.object(launch_memory, "granted", wraps=launch_memory.granted) as spy_granted, \
+                    patch.object(memory_comparison.time, "sleep", side_effect=release_sqlite):
+                ok_next, held_state = self.probe(SMALL_REPO, self.unit_readings(650))
+        self.assertFalse(ok_next)
+        self.assertEqual(held_state["slot_wait_kind"], "unit memory")
+        self.assertEqual(sql_sleeps, [memory_comparison._WRITE_BACKOFF[0]])
+        spy_project.assert_called_once()
+        spy_granted.assert_not_called()
+        _, poll = self.rows()
+        self.assertEqual((poll["at"], poll["admitted"], poll["trial_admitted"], poll["starting_mb"],
+                          poll["starting_count"], poll["trial_peak_mb"], poll["trial_starting_mb"],
+                          poll["trial_starting_count"]), (poll_at, 0, 1, 500, 1, 281.25, 281.25, 1))
+        self.assertEqual(json.loads(poll["starters"]), [
+            dict(run_id="peer", role=None, slot_started_at=peer["slot_started_at"], remaining_mb=500,
+                 measured_mb=None, projection=dict(run_id="peer", boot="acme", pending=True,
+                                                   grant_id=grant["rowid"], grant_at=at, queue_since=at - 1,
+                                                   kind="startup", estimate_mb=281.25, fallback=False))])
+
+        # 3) Persistent SQLite busy contention stops after bounded retries; permanent and post-BEGIN errors never retry.
+        roomy = self.unit_readings(4096)
+        with closing(sqlite3.connect(history.path(), timeout=0)) as blocker:
+            blocker.execute("BEGIN IMMEDIATE")
+            with patch.object(waiter, "writing", wraps=waiter.writing) as spy_writing, \
+                    patch.object(memory_comparison.time, "sleep") as nap, \
+                    patch.object(launch_memory, "granted") as spy_granted:
+                self.assertTrue(self.probe(SMALL_REPO, roomy)[0])
+            blocker.rollback()
+        self.assertEqual(spy_writing.call_args_list,
+                         [call(history.path(), wait=False)] * (len(memory_comparison._WRITE_BACKOFF) + 1))
+        self.assertEqual([c.args[0] for c in nap.call_args_list], list(memory_comparison._WRITE_BACKOFF))
+        spy_granted.assert_not_called()
+
+        with patch.object(waiter, "writing", side_effect=PermissionError) as perm, \
+                patch.object(memory_comparison.time, "sleep") as nap, \
+                patch.object(launch_memory, "granted") as spy_granted:
+            self.assertTrue(self.probe(SMALL_REPO, roomy)[0])
+        perm.assert_called_once_with(history.path(), wait=False)
+        nap.assert_not_called()
+        spy_granted.assert_not_called()
+
+        real_connect = sqlite3.connect
+        readonly = sqlite3.OperationalError("attempt to write a readonly database")
+        readonly.sqlite_errorcode = sqlite3.SQLITE_READONLY
+        late_busy = sqlite3.OperationalError("database is locked")
+        late_busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        for fail_on, err in (("BEGIN IMMEDIATE", readonly),
+                             ("DELETE FROM memory_comparisons", late_busy),
+                             ("DELETE FROM memory_comparisons", BlockingIOError("after insert"))):
+            hits = []
+
+            class Failing(sqlite3.Connection):
+                def execute(self, sql, *args):
+                    if fail_on in sql:
+                        hits.append(fail_on)
+                        raise err
+                    return super().execute(sql, *args)
+
+            with patch.object(sqlite3, "connect", lambda *a, **kw: real_connect(*a, factory=Failing, **kw)), \
+                    patch.object(waiter, "writing", wraps=waiter.writing) as spy_writing, \
+                    patch.object(memory_comparison.time, "sleep") as nap, \
+                    patch.object(launch_memory, "granted") as spy_granted:
+                self.assertTrue(self.probe(SMALL_REPO, roomy)[0])
+            self.assertEqual(hits, [fail_on])
+            spy_writing.assert_called_once_with(history.path(), wait=False)
+            nap.assert_not_called()
+            spy_granted.assert_not_called()
+        self.assertEqual(len(self.rows()), 2)
 
     def test_trial_keeps_grant_price_until_launch(self):
         self.seed_launch_history(500, 180)

@@ -46,6 +46,15 @@ def safe(path, names=1):
         return False
 
 
+def mount_id(fd):
+    # A bind mount can have the same device and inode as the original.
+    with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
+        for line in info:
+            if line.startswith(b"mnt_id:"):
+                return int(line.partition(b":")[2])
+    raise OSError("unknown mount")
+
+
 def read_flags(directory=False):
     # O_NOATIME makes planning read-only even when callers compare access timestamps.
     # If unavailable/denied we decline collection rather than restore timestamps afterwards.

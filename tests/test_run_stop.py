@@ -379,7 +379,7 @@ class RunStop(Sandbox):
                 task = {"name": "b.md", "title": "B", "after": ["a.md"], "state": "running",
                         "run_id": kept.name, "from_pass": legacy}
 
-                def reap(directory, _state):
+                def reap(directory, _state, **_kw):
                     # a resume or a delivery wins the run once the reap lets go of it
                     record.save_state(directory, live)
                     return stale
@@ -427,7 +427,7 @@ class RunStop(Sandbox):
                         "run_id": kept.name, **extra}
                 job["tasks"] = [job["tasks"][0], task]
 
-                def reap(directory, _state):
+                def reap(directory, _state, **_kw):
                     # a delivery wins the run once the reap lets go of it
                     record.save_state(directory, {**stale, "state": "pass", "verdict": "PASS",
                                                   "merged": True, "base_sha": "main"})
@@ -459,7 +459,7 @@ class RunStop(Sandbox):
                 task = {"name": "b.md", "title": "B", "state": "running", "run_id": kept.name}
                 job_dir, job = self.old_job(f"20260101-090000-merged-{removed}", task)
                 with patch.object(handback, "reap",
-                                  side_effect=lambda directory, _state: record.read_state(directory)), \
+                                  side_effect=lambda directory, _state, **_kw: record.read_state(directory)), \
                         redirect_stdout(io.StringIO()):
                     jobs.job_adopt_worker(cfg, job_dir, job, task, kept, threading.Lock(),
                                           lambda _: None)
@@ -481,7 +481,7 @@ class RunStop(Sandbox):
                 task = {"name": "b.md", "title": "B", "state": "running", "run_id": kept.name}
                 job["tasks"] = [job["tasks"][0], task]
 
-                def reap(directory, _state):
+                def reap(directory, _state, **_kw):
                     # a resume or the lander takes the run on once the reap lets go of it
                     record.save_state(directory, {**stale, **moved})
                     return dict(stale)

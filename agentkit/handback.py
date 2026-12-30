@@ -2353,7 +2353,7 @@ def settled_ending(state):
             and (status in ("stopped", "not_needed") or state.get("tree_stopped") == _tree_stamp(state)))
 
 
-def reap(run_dir, state, memory_probe=None, dead=None):
+def reap(run_dir, state, memory_probe=None, dead=None, *, active=None):
     """Keep dead loops and abandoned launch receipts as unfinished, explicitly recoverable work.
 
     A scope the kernel ended for its memory cap is the exception: that is a `fail`,
@@ -2361,7 +2361,9 @@ def reap(run_dir, state, memory_probe=None, dead=None):
     stands in for the manager so a test can say what the scope reported without
     asking a real one.  `dead` is a receipt its caller proved names a reused pid: dead whatever
     /proc says while the record read under the lock is exactly it, else left as it is for None.
+    `active` lets a status read substitute its own liveness check under the same lock.
     """
+    is_active = active or run_record.process_active
     state = run_record.read_state(run_dir) or state
     if dead is None and state.get("state") not in run_record.ACTIVE and not transitions.needs_recovery(state):
         if state.get("state") not in run_record.ENDED:
@@ -2387,7 +2389,7 @@ def reap(run_dir, state, memory_probe=None, dead=None):
                 and not isinstance(holding, bool) and time.time() < holding):
             return state  # the tick is waiting out this dead loop's backoff before its next try
         if (status in run_record.ACTIVE and not launch_grace(state, time.time())
-                and (dead is not None or not run_record.process_active(state))):
+                and (dead is not None or not is_active(state))):
             cap_reason = (memory_cap_reason(state, probe=memory_probe)
                           if status == "running" else None)
             if cap_reason:
@@ -2418,7 +2420,7 @@ def reap(run_dir, state, memory_probe=None, dead=None):
             transitions.interrupt(state, state.get("error") or "Earlier interruption; detection time recorded now.")
             run_record.save_state(run_dir, state)
         if status in ("pass", *run_record.FAILED, "exhausted", "waiting_login",
-                      "interrupted") and not run_record.process_active(state):
+                      "interrupted") and not is_active(state):
             swept = _tree_stamp(state)
             if state.get("tree_stopped") != swept:
                 # The loop recorded its ending and died before its final cleanup, so the

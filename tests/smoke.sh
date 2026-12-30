@@ -495,7 +495,7 @@ with tempfile.TemporaryDirectory(prefix=".ak-test-usage-fresh-", dir=config.REPO
         before = cache.read_bytes()
         with patch.object(usage, "collect", side_effect=error("bad usage")), \
                 patch.object(record, "run_dirs", return_value=[finished]), \
-                patch.object(handback, "reap", side_effect=lambda d, state: state), \
+                patch.object(handback, "reap", side_effect=lambda d, state, **_kw: state), \
                 patch.object(handback, "announce") as announce, \
                 patch.object(config, "inbox", return_value="inbox"), \
                 patch.object(notify, "shaped", return_value=0) as question:
