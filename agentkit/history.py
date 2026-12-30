@@ -947,7 +947,7 @@ def _early_failures(code, names):
 
 
 @contextlib.contextmanager
-def check(checked, command, requested_at, place=None, narrow=False, changes=False):
+def check(checked, command, requested_at, place=None, narrow=False, changes=False, *, guard=None):
     """The row of one check (`CHECKS_SCHEMA`), written as it starts, so a check that never
     returns -- killed, interrupted, its process gone -- keeps one: the caller sets in the dict
     this yields the `exit` it returned and, for a command reaped here, what it used
@@ -959,6 +959,7 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
     With `changes`, a live probe's, the row comes as it ends, and only where its answer is new
     (`_changed`): a merge is asked every 15 seconds until it is live and well, which was 47,506
     of a day's 56,703 rows, 432 of them with something new to say (28 Dec 2026).
+    Its optional guard can still reject the answer inside the write, even on a repeat.
     A run with no row keeps no checks. After the write, `check` identifies the recorded row
     for measurements that arrive later (`helper_costs`)."""
     ended, row = {}, None
@@ -982,10 +983,15 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
                 and type(code := ended.get("exit")) is int and code != 0):
             early_failures = _early_failures(code, ended["early_failures"])
     finally:
-        if checked is not None and changes:
-            row = _write(lambda connection: _changed(connection, values, ended.get("exit")))
-        if row:
+        if row or checked is not None and changes:
             def finish(connection):
+                nonlocal row
+                if changes:
+                    row = _changed(connection, values, ended.get("exit"))
+                    if guard:
+                        guard()
+                    if not row:
+                        return
                 finished = time.time()
                 saved = connection.execute(
                     "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
@@ -996,7 +1002,9 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
                      selected_times, early_failures, finished, row))
                 if saved.rowcount:
                     return row, started, finished, *identity
-            ended["check"] = _write(finish)
+            saved = _write(finish)
+            if row:
+                ended["check"] = saved
 
 
 def helper_costs(pieces):

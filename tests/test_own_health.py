@@ -64,7 +64,8 @@ class ProbeMenus(Sandbox):
         self.directory = config.RUNS / "acme"
         self.directory.mkdir()
         self.sha = "a" * 40
-        self.state = dict(state="pass", repo=str(self.root), launched_session="api", merged=True,
+        self.state = dict(run_id=self.directory.name, state="pass", repo=str(self.root),
+                          launched_session="api", merged=True,
                           merge_sha=self.sha, finished_at=9999, health={"command": "false"},
                           deployed="true")
         self.checked = self.directory, None, "health", self.sha

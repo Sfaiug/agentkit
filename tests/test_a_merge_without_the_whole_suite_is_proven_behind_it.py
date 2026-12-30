@@ -619,8 +619,8 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         clocks, lock, reads = {}, threading.Lock(), []
 
         @contextmanager
-        def timed_check(checked, command, requested_at, place=None, narrow=False, changes=False):
-            with real_check(checked, command, requested_at, place, narrow, changes) as ended:
+        def timed_check(checked, command, requested_at, place=None, narrow=False, **kw):
+            with real_check(checked, command, requested_at, place, narrow, **kw) as ended:
                 yield ended
             if ended.get("check"):
                 rowid, share = ended["check"][0], command.split()[0]
