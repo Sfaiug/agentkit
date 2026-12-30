@@ -167,18 +167,20 @@ def _is_turn_entry(entry):
     return entry.get("type") == "result" or starts_turn(entry)
 
 
-def _read_worker(stream, messages):
-    """Keep the last turn's messages and return its last `result` or `init` at EOF."""
+def _read_worker(stream, messages, session=None):
+    """Keep the last turn's messages and return the last result or init and latest matching init."""
     from . import event_entries
-    found = None
+    found = init = None
     for n, entry in enumerate(event_entries(stream)):
         if _is_turn_entry(entry):
             found = entry
             if starts_turn(entry):
                 messages.clear()
+                if not session or entry.get("session_id") == session:
+                    init = entry
         else:
             _keep_message(messages, entry, (None, n))
-    return found
+    return found, init
 
 
 def _worker_receipts(out):
@@ -209,7 +211,7 @@ def turn_usage(out):
         archived_messages = {}
         try:
             with closed_stream.open_text(events) as stream:
-                result = _read_worker(stream.buffer, archived_messages)
+                result, _ = _read_worker(stream.buffer, archived_messages)
         except closed_stream.STREAM_ERRORS:
             return None
     except OSError:
@@ -268,7 +270,7 @@ def _message_usage(out, entry):
     ends with its session reported, so one killed there keeps its stream's counts, and this
     host's conversation, which a later turn resumes, holds none of them.
     """
-    from . import entries, event_entries
+    from . import event_entries
     events = out / "events.jsonl"
     session = entry.get("session_id")
     held = entry.get("type") == "result"
@@ -276,20 +278,16 @@ def _message_usage(out, entry):
         account = (out / "account").read_text()
     except OSError:
         account = None
+    messages = {}
     try:
+        with events.open("rb") as stream:
+            _, init = _read_worker(stream, messages, session)
+        init = init or entry
+        session = session or init.get("session_id")
         began, ended = ((out / name).stat().st_mtime for name in ("harness", "events.jsonl"))
-        # Only the opening init names the working directory that locates the transcripts.
-        init = entry
-        if held:
-            init = next((e for e in entries(events) if starts_turn(e)
-                         and (not session or e.get("session_id") == session)), entry)
-            session = session or init.get("session_id")
         transcripts = seat_token_sources({"account": account, "cwd": init.get("cwd")}, session)
     except OSError:
         transcripts = []    # only the stream's messages are known to be this turn's
-    messages = {}
-    with suppress(OSError), events.open("rb") as stream:
-        _read_worker(stream, messages)
     for path in transcripts:
         try:
             with path.open("rb") as stream:

@@ -1197,6 +1197,35 @@ class HistoryTests(unittest.TestCase):
                 self.assertEqual(history.get(run_id)["reviewer_tokens"], total)
                 self.assertEqual(self.kept(turn), kept)
 
+    def test_claude_refusal_uses_latest_init_unless_result_names_another_session(self):
+        out = self.home / "turn"
+        out.mkdir()
+        (out / "harness").write_text("claude")
+        os.utime(out / "harness", (100, 100))
+        events = out / "events.jsonl"
+        events.write_text('{"type":"system","subtype":"init","session_id":"old","cwd":"/old"}\n'
+                          '{"type":"result","session_id":"old","usage":{"input_tokens":37}}\n'
+                          '{"type":"tool","arguments":' + "[" * 10000 + '\n'
+                          '{"type":"system","subtype":"init","session_id":"new","cwd":"/new"}\n'
+                          '{"type":"result","is_error":true,"result":"Usage limit"}\n')
+        os.utime(events, (200, 200))
+
+        def transcript(session, tokens):
+            path = self.home / f".claude/projects/-{session}/{session}.jsonl"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"type": "assistant", "timestamp": 150, "message": {
+                "id": session, "model": "anvil", "usage": {"input_tokens": tokens}}}) + "\n")
+
+        with patch.dict(os.environ, HOME=str(self.home)):
+            transcript("old", 11)
+            self.assertIsNone(claude.turn_usage(out))
+            transcript("new", 19)
+            self.assertEqual(claude.turn_usage(out), ("new", False, {"anvil": (19, 0, 0, 0)}))
+            with events.open("a") as stream:
+                stream.write('{"type":"result","is_error":true,"session_id":"old"}\n')
+            os.utime(events, (200, 200))
+            self.assertEqual(claude.turn_usage(out), ("old", False, {"anvil": (11, 0, 0, 0)}))
+
     def test_claude_refusal_keeps_only_the_current_turns_subagent_counts(self):
         transcript = self.home / ".claude/projects/-acme/session-acme/subagents/agent-a.jsonl"
         transcript.parent.mkdir(parents=True)
