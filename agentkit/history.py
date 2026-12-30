@@ -1266,21 +1266,26 @@ def round_audit(repo, since, current=None):
         return _RoundAudit(stops, past, False)
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
+            # A single check can name hundreds of tests. Fetch the file list after
+            # grouping so SQLite needn't spool it with every row it sorts. LIMIT
+            # lets the two readers of reds share one scan of the history.
             rows = db.execute("""
                 WITH reds AS (
-                    SELECT t.* FROM test_reds t CROSS JOIN runs USING (run_id)
+                    SELECT t.*, task_files IS NOT NULL AS has_files
+                    FROM test_reds t CROSS JOIN runs USING (run_id)
                     WHERE repo=? AND run_id IS NOT ? AND flaky=0 AND t.kind IN ('landing','chosen')
+                    LIMIT -1 OFFSET 0
                 ), latest AS (
-                    SELECT run_id, task_files FROM reds JOIN runs USING (run_id)
-                    WHERE task_files IS NOT NULL GROUP BY run_id
+                    SELECT run_id FROM reds WHERE has_files GROUP BY run_id
                     ORDER BY MAX(at) DESC, run_id DESC LIMIT 2000
                 ), checks AS (
-                    SELECT reds.*, task_files,
+                    SELECT reds.*, latest.run_id IS NOT NULL AS recent,
                            COUNT(*) OVER (PARTITION BY run_id, round, kind, tree, at) AS named
                     FROM reds LEFT JOIN latest USING (run_id)
-                    WHERE task_files IS NOT NULL OR (kind='landing' AND at>=?)
+                    WHERE latest.run_id IS NOT NULL OR (kind='landing' AND at>=?)
                 )
-                SELECT run_id, test, MAX(kind='landing' AND at>=?), MIN(named), task_files
+                SELECT run_id, test, MAX(kind='landing' AND at>=?), MIN(named),
+                       CASE WHEN recent THEN (SELECT task_files FROM runs WHERE run_id=checks.run_id) END
                 FROM checks GROUP BY run_id, test
             """, (repo, current, since, since))
             for run, test, stopped, named, raw in rows:

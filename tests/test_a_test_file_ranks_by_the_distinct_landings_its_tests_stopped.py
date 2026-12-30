@@ -10,6 +10,7 @@ In-process against `history.round_audit` and `round_tests.chosen` on a sandbox H
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 from types import SimpleNamespace
 import unittest
@@ -126,6 +127,22 @@ class TestFileDistinctLandingRanking(Sandbox):
             self._record("spell", ["./t/f.sh::test_a"])
         self._record("spell", ["t/g.sh::test_b"])
         self.assertEqual(self._handed("spell", {"t/f.sh": 10.0, "t/g.sh": 10.0}), ["t/g.sh", "t/f.sh"])
+
+    def test_a_large_file_list_stays_out_of_the_sorted_rows(self):
+        files = [f"src/file{i:04}.py" for i in range(1400)]
+        tests = ["t/a.py::test_case[" + "x" * 8192 + "]", "t/b.py::test_other"]
+        run = self._record("large", tests, task_files=json.dumps(files))
+        db = history._connect(readonly=True)
+        # Scale the row limit down so each original record fits, but their concatenation fails.
+        limit = 32768
+        self.assertGreater(len(json.dumps(files)) + len(tests[0]), limit)
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, limit)
+        with patch.object(history, "_connect", return_value=db):
+            audit = history.round_audit("large", NOW - round_tests.WINDOW)
+        self.assertTrue(audit.complete)
+        stops, past = audit
+        self.assertEqual(stops, {test: {run} for test in tests})
+        self.assertCountEqual(past, [(run, test, frozenset(files), 2) for test in tests])
 
     def test_one_file_set_per_run(self):
         since = NOW - round_tests.WINDOW
