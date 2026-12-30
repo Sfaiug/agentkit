@@ -209,9 +209,11 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         turn = deliver.merge_lock_path("acme", "origin/main")
         one = self.case("one", merged=True, delivery_origin="acme", target="main", live_at=self.now)
         two = self.case("two", on_target=True, final_check={"where": "landing"})
+        late = self.case("late", merged=False)
         self.case("unrelated", merged=True)
         behind.owe(turn, "a" * 40, "one")
         behind.owe(turn, None, "two")
+        behind.owe(turn, None, "late")
         path = turn.with_suffix(".behind")
         saved = path.read_bytes()
         reader = open_runs.Reader()
@@ -223,15 +225,16 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         with patch.object(config, "open_regular", side_effect=OSError) as failed:
             self.assertEqual(scan(), [])
         failed.assert_called_once_with(path, nofollow=True)
+        self.case("late", merged=True)
         with (patch.object(os, "scandir", side_effect=AssertionError),
               patch.object(config, "open_regular", wraps=config.open_regular) as opened,
               patch.object(record, "read_state", wraps=record.read_state) as reads):
-            self.assertEqual(scan(), [one, two])
+            self.assertEqual(scan(), [late, one, two])
         opened.assert_called_once_with(path, nofollow=True)
-        self.assertCountEqual([c.args[0] for c in reads.call_args_list], [one, two])
+        self.assertCountEqual([c.args[0] for c in reads.call_args_list], [late, one, two])
         self.assertEqual([d.name for d, _ in reader.split[1]], ["unrelated"])
         self.assertEqual(path.read_bytes(), saved)
-        behind.prove(turn, ["one"])
+        behind.prove(turn, ["one", "late"])
         scan()
         self.assertEqual(reader.open, {two})
         behind.settle(turn, ["two"])
@@ -242,8 +245,11 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
 
     def test_only_a_matching_unproven_receipt_keeps_an_old_merge_open(self):
         turn = deliver.merge_lock_path("acme", "origin/main")
+        release = deliver.merge_lock_path("acme", "origin/release")
         for name, fields in (
             ("valid", {"delivery_origin": "acme", "base": "origin/main"}),
+            ("saved", {"state": "error", "waiting_on": {"line": turn.name, "behind": True}}),
+            ("wrong", {"state": "error", "waiting_on": {"line": release.name, "behind": True}}),
             ("stopped", {"state": "stopped"}),
             ("later", {"started_at": self.now + 1}),
             ("bad-start", {"started_at": True}),
@@ -261,7 +267,10 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         deliver.merge_lock_path("other", "origin/main").with_suffix(".behind").write_text("{")
         reader = open_runs.Reader()
         reader.read(menu.attended, lambda *_: None)
-        self.assertEqual([d.name for d, _ in reader.split[2]], ["valid"])
+        self.assertEqual([d.name for d, _ in reader.split[2]], ["saved", "valid"])
+        rest = reader.split[1]
+        reader.read(menu.attended, lambda *_: None)
+        self.assertIs(reader.split[1], rest)
 
         row = dict(run="valid", commit=None, at=self.now)
         turn.with_suffix(".behind").write_text(json.dumps([

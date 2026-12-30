@@ -10,7 +10,7 @@ import json
 import os
 import time
 
-from . import config, look, parsed, record
+from . import config, look, record
 
 _READ_ERRORS = OSError, ValueError, TypeError, AttributeError, RuntimeError, OverflowError, MemoryError
 _LIMIT = 1 << 20    # a line's owed list is small; reject corrupt huge files on display reads
@@ -54,9 +54,9 @@ def lines():
     return {path.with_suffix(".lock").name for path in config.RUNS.glob(".merge-*.behind")}
 
 
-def _lines(root):
+def _lines(root, fd=None):
     # glob can hide a scan error, caching an empty listing until the directory changes.
-    with os.scandir(root) as files:
+    with os.scandir(root if fd is None else fd) as files:
         return [f.name.removesuffix(".behind") + ".lock" for f in files if f.name.endswith(".behind")]
 
 
@@ -76,6 +76,9 @@ def matches(state, line, at):
     if (state.get("merged") and state.get("on_target") is not True
             and isinstance(final, dict) and final.get("where") == "landing"):
         return False
+    wait = state.get("waiting_on")
+    if isinstance(wait, dict) and "line" in wait and wait["line"] != line:
+        return False
     if state.get("delivery_origin") is None:
         return True
     with suppress(*_READ_ERRORS):
@@ -91,9 +94,10 @@ def for_run(name, state):
 
 
 def _read_pending():
+    from . import open_runs
     found, lines = {}, ()
     with suppress(*_READ_ERRORS):
-        lines = parsed.read(config.RUNS, _lines)
+        lines = open_runs.read_listing(_lines)
     for line in lines:
         with suppress(*_READ_ERRORS):
             from . import deliver, prompts, waiter

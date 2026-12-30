@@ -35,27 +35,27 @@ CEILING = 60             # seconds a run at rest is late at most: a full read co
 _SCAN_FD = os.scandir in os.supports_fd and hasattr(os, "O_DIRECTORY")
 
 
-def _scan(path):
+def _scan(path, parse=record.run_paths):
     if _SCAN_FD:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            return parsed.measure(lambda: fd, lambda: record.run_paths(path, fd))
+            return parsed.measure(lambda: fd, lambda: parse(path, fd))
         except OSError as exc:
             # scandir duplicates the descriptor. A path scan needs only one.
             if exc.errno not in (errno.EMFILE, errno.ENFILE):
                 raise
         finally:
             os.close(fd)
-    return record.run_paths(path), None, False
+    return parse(path), None, False
 
 
 class _Listing:
     cpu = 0.0    # only work outside the reader's own thread clock
 
-    def __call__(self, path):
+    def __call__(self, path, parse):
         # A Python signal handler can raise before we store os.open's return value.
         if threading.current_thread() is not threading.main_thread():
-            return _scan(path)
+            return _scan(path, parse)
         gate, future = threading.Lock(), None
 
         def scan():
@@ -64,11 +64,11 @@ class _Listing:
                     return
             began = time.thread_time()
             try:
-                future.set_result(_scan(path))
+                future.set_result(_scan(path, parse))
             except BaseException as exc:
                 future.set_exception(exc)
             finally:
-                self.cpu = time.thread_time() - began
+                self.cpu += time.thread_time() - began
 
         worker = threading.Thread(target=scan)
         try:
@@ -79,12 +79,18 @@ class _Listing:
                     from .run import starved
                     if not starved(exc):
                         raise
-                    return record.run_paths(path), None, False
+                    return parse(path), None, False
                 future = Future()
             return future.result()
         finally:
             if future is not None:
                 worker.join()
+
+
+def read_listing(parse, listing=None):
+    """Cache only a listing stamped by its open directory, charging all scans to this pass."""
+    scan = look.once(_Listing, _Listing)
+    return parsed.read(config.RUNS, parse, from_open=listing or (lambda path: scan(path, parse)))
 
 
 def _listed(full, listing=None):
@@ -93,7 +99,7 @@ def _listed(full, listing=None):
         # A link's target can be repaired without touching the runs directory.
         parsed.forget(config.RUNS, record.run_paths)
     try:
-        return parsed.read(config.RUNS, record.run_paths, from_open=listing or _Listing())
+        return read_listing(record.run_paths, listing)
     except OSError:
         return []
 
@@ -156,7 +162,8 @@ class Reader:
         when every run was looked at."""
         began, full = time.thread_time(), time.monotonic() >= self.due
         listing = _Listing()
-        listed, went, moved = _listed(full, listing), [], False
+        look.keep(_Listing, listing)
+        listed, went, moved = _listed(full), [], False
         if listed != list(self.listed):        # the same: a lock file came or went among them
             before, self.listed = self.listed, {}
             for name in listed:
@@ -170,14 +177,12 @@ class Reader:
         looked, resolved = list(self.listed.values()) if full else list(self.open), {}
         reopened = False
         if not full:
-            # A receipt unreadable at the full read can bring a resting run back on the next pass.
+            # A receipt missed at the full read can precede the worker saving its merge.
+            # Decide from the current record, even if the cached one hadn't merged.
             for name in behind.pending():
                 directory = self.listed.get(os.path.join(config.RUNS, name))
-                if directory in self.open or not (held := self.found.get(directory)):
-                    continue
-                if behind.for_run(name, held[0]):
+                if directory is not None and directory not in self.open:
                     looked.append(directory)
-                    reopened = True
         for directory in looked:
             state, held = record.read_state(directory, shared=True), self.found.get(directory)
             if state is None:
@@ -187,7 +192,10 @@ class Reader:
                 seen = state, attended(state, resolved)
                 if seen != held:
                     self.found[directory], moved = seen, True
-            (self.open.add if _open(directory, state) else self.open.discard)(directory)
+            active = _open(directory, state)
+            if directory not in self.open and (active or self.found.get(directory) is not held):
+                reopened = True
+            (self.open.add if active else self.open.discard)(directory)
         if moved or went:
             self.every = [(directory, self.found[directory][0])
                           for directory in self.listed.values() if directory in self.found]

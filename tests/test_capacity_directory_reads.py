@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, open_runs, parsed, record
+from agentkit import behind, config, deliver, open_runs, parsed, record
 
 
 def after(name, action):
@@ -72,6 +72,12 @@ class DirectoryReads(Sandbox):
         current = open_runs._listed(False)
         self.assertEqual(current, [str(config.RUNS / "build")])
         self.warm(current)
+
+    def test_a_receipt_scan_of_c_cannot_hide_what_b_owes(self):
+        behind.owe(deliver.merge_lock_path("acme", "origin/main"), None, "build")
+        with after("stat", lambda _: self.point(self.c)), after("scandir", lambda _: self.point(self.b)):
+            self.assertEqual(behind.pending(), {})
+        self.assertIn("build", behind.pending())
 
     def test_matching_refresh_wins_even_with_a_hit_on_the_previous_directory(self):
         a = self.root / "a"
@@ -140,8 +146,8 @@ class DirectoryReads(Sandbox):
                 open_runs._listed(True)
                 self.point(self.b)
 
-                def changing(path):
-                    scanned = scan(path)
+                def changing(path, parse):
+                    scanned = scan(path, parse)
                     target.mkdir()
                     with patch.object(open_runs, "_scan", scan):
                         change()
