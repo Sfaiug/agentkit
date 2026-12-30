@@ -107,11 +107,13 @@ def _encode(row, *, changing=False):
         if len(data) + len(chunk) > limit:
             raise ValueError("activity too large")
         data.extend(chunk.encode("ascii"))
-    if changing:
-        # Reserve the space once but only copy the current snapshot. Its digest
-        # rejects a read racing a replacement, even one of a different length.
-        data = len(data).to_bytes(len(_CLEAR), "little") + hashlib.sha256(data).digest() + data
-    return data
+    return _frame(data) if changing else data
+
+
+def _frame(data):
+    # Reserve the space once but only copy the current snapshot. Its digest
+    # rejects a read racing a replacement, even one of a different length.
+    return len(data).to_bytes(len(_CLEAR), "little") + hashlib.sha256(data).digest() + data
 
 
 def _remove_published(path, directory, payload):
@@ -159,6 +161,28 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                 # Keep both inodes pinned through cleanup.
                 with held:
                     _remove_published(published, directory, payload)
+
+    def bind(name, **fields):
+        """Bind a one-shot update before launch. The pipe reader only supplies one small array."""
+        if os.getpid() != owner or address is None:
+            return
+        # The first key precedes all caller data. Only its value changes.
+        work = Work(base.kind, time.time(), {name: [], **fields, **base.identity})
+        key = json.dumps(name).encode("ascii") + b": "
+        prefix, suffix = _encode((*work, owner, address)).split(key + b"[]", 1)
+        prefix += key
+
+        def stamp(values):
+            if os.getpid() != owner:
+                return
+            data = _frame(prefix + json.dumps(values, allow_nan=False).encode("ascii") + suffix)
+            # A failed copy can leave the wait intact. Cleanup belongs to scope
+            # exit, never to the reader draining a running command's output.
+            if os.getpid() == owner and len(data) <= _FIXED:
+                with guard:
+                    if address is not None:
+                        _copy(write, address, data)
+        return stamp
 
     def show(**fields):
         nonlocal address
@@ -224,6 +248,7 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
         except _ERRORS:
             release()
         del kind, identity    # don't retain discarded inputs in the suspended generator
+        show.bind = bind
         yield show if changing else None
     finally:
         release()

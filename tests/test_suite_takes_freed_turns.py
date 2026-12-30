@@ -34,7 +34,7 @@ AWAY = helper.Away("acme-mac", "key", "repo", "image", 1, 1, 410, 1, "main", "",
 
 
 def remote(command, before=""):
-    tail = f'; {before}printf "\\0%s\\n" "${{slot#admit=}}"; {command}'
+    tail = f'; {before}[[ $slot = admit=* ]] && printf "\\0%s\\n" "${{slot#admit=}}"; {command}'
     return piece_activity.Command(["bash", "-c", "slot=image" + tail], "slot=", tail)
 
 
@@ -270,10 +270,13 @@ for _ in range(600):
                 self.assertEqual(menu.task_projection(state, run_dir=run_dir).reason, gate.GATE_WAIT)
                 self.assertEqual(menu.task_projection(alone, run_dir=run_dir), (0, "waiting"))
                 self.assertEqual(menu.task_projection(frozen, run_dir=run_dir), (0, "waiting"))
-                admit.touch()
-                with patch.object(host, "frozen_cgroup", return_value="/held"):
+                # The pipe reader cannot wait on general report encoding while tests write.
+                with (patch.object(activity, "_encode", side_effect=OSError) as encode,
+                      patch.object(host, "frozen_cgroup", return_value="/held")):
+                    admit.touch()
                     self.until(job, lambda: running.exists() and
                                menu.task_projection(frozen, run_dir=run_dir)[1] == "moving")
+                    encode.assert_not_called()
                     task, = menu.own_tasks([(run_dir, state)])
                     self.assertEqual((task, task.reason), ((0, "moving"), "running tests on acme-mac"))
                     self.assertIsNotNone(task.since)
@@ -330,8 +333,12 @@ for _ in range(600):
         @contextmanager
         def display(*_a, **_kw):
             def show(**fields):
-                if "children" in fields:
-                    raise failure("admission")
+                self.assertIn("waiting", fields)
+
+            def bind(_name, **_kw):
+                raise failure("admission")
+
+            show.bind = bind
             yield show
             raise OSError("cleanup")
 
