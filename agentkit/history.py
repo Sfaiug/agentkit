@@ -2568,9 +2568,6 @@ def run_evidence(live_ids, file_ids=(), now=None, *, exact_live=False):
     return live, files
 
 
-_FULL_OID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
-
-
 def _sqlite_number(value):
     return record.finite_number(value) and (not isinstance(value, int) or -2**63 <= value < 2**63)
 
@@ -2621,8 +2618,7 @@ def restore_live_at(receipts, *, now=None, log=None):
         repo, want_finished, want_sha, live_at = receipt
         if (isinstance(repo, str) and repo and not sandbox(repo)
                 and _repo_name(repo) == repo_name
-                and isinstance(want_sha, str) and _FULL_OID.fullmatch(want_sha)
-                and want_sha == merge_sha
+                and isinstance(want_sha, str) and want_sha == merge_sha
                 and _sqlite_number(want_finished) and want_finished == finished_at
                 and _sqlite_number(live_at) and finished_at <= live_at <= now
                 and proven_at <= live_at):

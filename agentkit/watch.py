@@ -11961,7 +11961,7 @@ def after_merge_checks(state, dry_run, log, now=None):
 
     directories = run_record.run_dirs()
     grouped = {}
-    notified, claimed, expired = set(), set(), {}
+    notified, claimed, expired, expired_claimed = set(), set(), {}, set()
     probes = {"clock": (started, now)}  # retain an injected tick time while its probes advance
     # Every run's, one read for every merged run's question about its seat (`handback.rides`):
     # one read each was 5167 files read 200 times a tick (30 Oct 2026).
@@ -11977,9 +11977,9 @@ def after_merge_checks(state, dry_run, log, now=None):
         if not st:
             continue
         run_id = st.get("run_id")
-        if run_id != run_dir.name:
-            if (target := history.run_key(run_id or run_dir.name)) and target != run_dir.name:
-                claimed.add(target)
+        claim = history.run_key(run_id or run_dir.name) if run_id != run_dir.name else None
+        if claim and claim != run_dir.name:
+            expired_claimed.add(claim)
         if not st.get("merged"):
             continue
         finished = _when(st.get("finished_at"))
@@ -12000,7 +12000,10 @@ def after_merge_checks(state, dry_run, log, now=None):
         key = parsed[3]
         grouped.setdefault(key, []).append(
             (finished, run_dir.name, run_dir, st, pr_url))
-        if run_id == run_dir.name and not dry_run and st.get("live_notified"):
+        if run_id != run_dir.name:
+            if claim and claim != run_dir.name:
+                claimed.add(claim)
+        elif not dry_run and st.get("live_notified"):
             live_at = st.get("live_at")
             if inside:
                 if (not st.get("deployed") and "health" not in st
@@ -12009,6 +12012,8 @@ def after_merge_checks(state, dry_run, log, now=None):
             elif (st.get("merged") is True and st.get("state") == "pass"
                   and ((health := st.get("health")) is None
                        or isinstance(health, dict) and "output" not in health)
+                  and ("started_at" not in st
+                       or run_record.finite_number(st["started_at"]) and st["started_at"] <= finished)
                   and live_at and run_record.finite_number(live_at) and finished <= live_at <= now):
                 expired[run_dir.name] = (st.get("repo"), finished, st.get("merge_sha"), live_at)
     # A pass with nothing left to monitor may still owe history a lost or skewed write, or share
@@ -12017,8 +12022,8 @@ def after_merge_checks(state, dry_run, log, now=None):
     proven, _ = history.run_evidence(notified - claimed, now=now, exact_live=True)
     probes["proven"] = proven
     if expired:
-        candidates = ({name: receipt for name, receipt in expired.items() if name not in claimed}
-                      if claimed else expired)
+        candidates = ({name: receipt for name, receipt in expired.items() if name not in expired_claimed}
+                      if expired_claimed else expired)
         history.restore_live_at(candidates, now=now, log=log)
     projects = {}
     for key in sorted(set(grouped) | set(episodes)):

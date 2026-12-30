@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -611,6 +612,25 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertEqual((self.probes.call_count, self.api.call_count, self.lines), (0, 0, []))
         self.assertEqual(record.read_state(directory), state)
 
+        # Exact uppercase Git ID restores too when receipt, history row and check agree,
+        # and a stopped unmerged rival leaves the in-window settled shortcut free of writes.
+        upper = self.declare("true").upper()
+        second = self.merged(upper, "run-upper")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+        rival = config.RUNS / "rival"
+        rival.mkdir()
+        record.save_state(rival, {"run_id": second.name, "state": "stopped"})
+        with patch.object(history, "_write", wraps=history._write) as writes, \
+                patch.object(handback, "delivery_lock", wraps=handback.delivery_lock) as locks:
+            self.tick(NOW + 60)
+            self.tick(NOW + 120)
+            self.assertEqual((writes.call_count, locks.call_count), (0, 0))
+        shutil.rmtree(rival)
+        history.update_run(second.name, live_at=None)
+        self.tick(expired)
+        self.assertEqual(history.get(second.name)["live_at"], NOW)
+
     def test_expired_pass_restore_refuses_mismatched_unproven_ambiguous_or_changed_rows(self):
         good = self.declare("exit 0")
         directory = self.merged(good)
@@ -629,9 +649,10 @@ class HealthAfterMerge(unittest.TestCase):
         self.api.reset_mock()
 
         swaps = [
-            ("merge_sha", "3" * 40), ("merge_sha", "0" * 40), ("run_id", "other-task"),
-            ("finished_at", state["finished_at"] - 1), ("repo", "/elsewhere/else"),
-            ("state", "fail"), ("merged", 1),
+            ("merge_sha", "3" * 40), ("merge_sha", "0" * 40), ("merge_sha", good.upper()),
+            ("run_id", "other-task"), ("finished_at", state["finished_at"] - 1),
+            ("repo", "/elsewhere/else"), ("state", "fail"), ("merged", 1),
+            ("started_at", NOW + 60), ("started_at", None), ("started_at", True),
             ("live_at", state["finished_at"] - 1), ("live_at", expired + 20), ("live_at", True),
         ]
         for key, bad in swaps:
@@ -650,8 +671,7 @@ class HealthAfterMerge(unittest.TestCase):
             self.tick(expired)
             self.assertEqual(writes.call_count, 0)
         self.assertIsNone(history.get(directory.name)["live_at"])
-        (rival / "run.json").unlink()
-        rival.rmdir()
+        shutil.rmtree(rival)
 
         # Broken health-check proof (including a probe finishing after saved live_at) leaves history alone.
         for field, broken in (
