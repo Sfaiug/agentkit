@@ -320,6 +320,15 @@ def _private_dir(wt):
     return retention.git_pointer(wt, dot.read_bytes()) if dot.is_file() else dot
 
 
+def _has_checkout(wt):
+    # Look through a linked .git directory. A broken pointer alone can outlive
+    # a pruned registration, but an I/O error is no proof that it is gone.
+    try:
+        return not tree_missing(_private_dir(wt) / "HEAD")
+    except (ValueError, NotADirectoryError):
+        return False
+
+
 def _checkout_entry(wt, held):
     """The directory, git private dir, and raw HEAD bytes without spawning git. None if uncertain."""
     try:
@@ -890,9 +899,7 @@ def _take_checkout(state, wt, log, keep_branch, missing_only, *,
             log(f"WARN could not remove worktree {wt}: {exc}")
             return False
         if code != 0 and wt.parent == config.WT and retention.safe(wt):
-            # A refusal (including a user lock) leaves a checkout to retry. A pruned
-            # registration can still leave its .git file pointing nowhere.
-            if own_locks and not tree_missing(_private_dir(wt)):
+            if own_locks and _has_checkout(wt):
                 return _refuse(state, wt, log, out, run_dir)
             if only_if is not None and not only_if(state, own_locks):
                 return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)

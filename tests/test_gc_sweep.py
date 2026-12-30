@@ -532,6 +532,24 @@ class GcSweep(Sandbox):
         self.assertNotIn(str(stale_wt), self.listed(self.repo))
         self.assertFalse(self.branch_exists(self.repo, stale_branch))
 
+    def test_unregistered_directories_with_broken_git_pointers_go_with_their_branches(self):
+        for name, pointer in (("empty", ""), ("malformed", "broken\n"),
+                              ("file", "gitdir: tracked/sub\n"), ("directory", "gitdir: .\n"),
+                              ("dangling", None)):
+            with self.subTest(name=name):
+                _, wt, branch = self.receipt(name, self.repo)
+                admin = self.repo / ".git/worktrees" / name
+                shutil.rmtree(admin)
+                dot = wt / ".git"
+                if pointer is None:
+                    dot.unlink()
+                    dot.symlink_to(admin)
+                else:
+                    dot.write_text(pointer)
+                gc.sweep(lambda _: None)
+                self.assertFalse(wt.exists())
+                self.assertFalse(self.branch_exists(self.repo, branch))
+
     def test_passed_suite_leaves_no_sandbox(self):
         own = self.sandbox("smoke-20260922-100000", finished=False)
         older = self.sandbox("smoke-20260922-090000")
