@@ -791,6 +791,49 @@ class GcRepoTmp(Sandbox):
         # The replacement directory was rejected by fingerprint before walking it.
         self.assertEqual(sum(call.args == (first,) for call in listed.call_args_list), 1)
 
+    def test_report_published_after_the_last_fingerprint_survives(self):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        report = base / "result"
+        report.write_text("stale")
+        original = report.stat()
+        self.now += 3 * DAY
+        incoming = self.var_tmp / "incoming"
+        incoming.write_text("new report")
+        self.touch(incoming)
+        saved = self.var_tmp / "saved"
+        fstat = os.fstat
+
+        def publish(fd):
+            info = fstat(fd)
+            if os.path.samestat(info, original) and not saved.exists():
+                report.rename(saved)
+                incoming.rename(report)
+            return info
+
+        with patch.object(os, "fstat", publish), patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertEqual(saved.read_text(), "stale")
+        self.assertEqual(report.read_text(), "new report")
+        self.assertEqual(list(base.iterdir()), [report])
+
+    def test_failed_unlink_never_restores_over_a_new_report(self):
+        report = self.tmp / "result"
+        report.write_text("stale")
+        identity = retention.fingerprint(report)
+
+        def publish(name, *, dir_fd):
+            self.assertFalse(report.exists())
+            report.write_text("new report")
+            raise PermissionError
+
+        with patch.object(os, "unlink", publish), self.assertRaises(FileExistsError):
+            retention.remove_tmp_file(report, identity)
+        self.assertEqual(report.read_text(), "new report")
+        saved, = set(self.tmp.iterdir()) - {report}
+        self.assertEqual(saved.read_text(), "stale")
+
     def test_replaced_nested_claude_session_and_scratch_root_stay_while_siblings_go(self):
         base = self.var_tmp / "ak-acme"
         base.mkdir()
