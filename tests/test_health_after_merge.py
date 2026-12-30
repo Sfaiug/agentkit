@@ -593,6 +593,85 @@ class HealthAfterMerge(unittest.TestCase):
             for kind in ("health", "deployed"):
                 self.assertFalse(history.check_passed(directory, kind, sha))
 
+    def test_legacy_merge_with_conflicting_history_still_follows_the_release(self):
+        sha = self.declare("true", "true")
+        directory = self.merged(sha)
+        with record.record(directory) as st:
+            del st["run_id"]
+        pending = record.read_state(directory)
+        facts = dict(repo=self.repo, finished_at=pending["finished_at"], merge_sha=None, live_at=None)
+        for conflict in (dict(repo="fork"), dict(finished_at=NOW - 601), dict(merge_sha="a" * 40),
+                         dict(live_at=NOW - 1)):
+            with self.subTest(conflict=conflict):
+                record.save_state(directory, pending)
+                history.update_run(directory.name, **(facts | conflict))
+                before = history.get(directory.name)
+                self.tick()
+                state = record.read_state(directory)
+                self.assertEqual((state["live_at"], state["live_notified"]), (NOW, NOW))
+                self.assertEqual(history.get(directory.name), before)
+                for kind in ("health", "deployed"):
+                    self.assertFalse(history.check_passed(directory, kind, sha))
+
+    def test_legacy_merge_fills_missing_history_despite_an_unreadable_verdict(self):
+        sha = self.declare("true", "true")
+        directory = self.merged(sha)
+        with record.record(directory) as st:
+            del st["run_id"]
+            st["live_at"] = None
+        with closing(history._connect()) as db, db:
+            db.execute("UPDATE runs SET verdict=CAST(x'ff' AS TEXT)")
+        with patch.object(history, "time", watch.time):
+            self.tick()
+            self.tick(NOW + 90)
+        proof, _ = history.run_evidence([directory.name], now=NOW + 91)
+        self.assertEqual(proof, {directory.name: (sha, NOW)})
+        self.assertTrue(history.check_passed(directory, "deployed", sha))
+
+    def test_legacy_receipt_needs_agreement_before_and_after_the_probe(self):
+        sha = self.declare("true", "true")
+        directory = self.merged(sha)
+        with record.record(directory) as st:
+            st["run_id"] = None
+        history.update_run(directory.name, live_at=NOW - 1)
+        reap = watch.box.reaped
+
+        def change(*args):
+            result = reap(*args)
+            kind = self.probes.call_args.kwargs["checked"][2]
+            history.update_run(directory.name, live_at=None if kind == "health" else NOW - 1)
+            return result
+
+        with patch.object(watch.box, "reaped", change):
+            self.tick()
+        self.assertEqual(record.read_state(directory)["live_at"], NOW)
+        self.assertEqual(history.get(directory.name)["live_at"], NOW - 1)
+        for kind in ("health", "deployed"):
+            self.assertFalse(history.check_passed(directory, kind, sha))
+
+    def test_legacy_lookup_cannot_fill_a_replacement_at_the_same_path(self):
+        sha = self.declare("true")
+        directory = self.merged(None)
+        with record.record(directory) as st:
+            del st["run_id"]
+        original = record.read_state(directory)
+        for path in (directory, self.repo):
+            with self.subTest(path=path):
+                def replace(*_args, **_kw):
+                    path.rename(self.root / "saved")
+                    path.mkdir()
+                    if path == directory:
+                        record.save_state(directory, original)
+                    return sha
+
+                with patch.object(watch, "after_merge_sha", replace):
+                    self.tick()
+                current = record.read_state(directory)
+                path.rename(self.root / f"replaced-{path.name}")
+                (self.root / "saved").rename(path)
+                self.assertEqual(current, original)
+                self.assertIsNone(history.get(directory.name)["merge_sha"])
+
     def test_merge_lookups_leave_a_restored_run_untouched(self):
         bad = self.declare("exit 1")
         directory = self.merged(bad)
@@ -675,7 +754,7 @@ class HealthAfterMerge(unittest.TestCase):
             st["live_at"] = NOW - 10
         reap = watch.box.reaped
 
-        for change in ("directory", "lost", "changed"):
+        for change in ("directory", "lost", "changed", "checkout"):
             with self.subTest(change=change):
                 record.save_state(directory, st)
 
@@ -685,6 +764,9 @@ class HealthAfterMerge(unittest.TestCase):
                     if change == "directory":
                         directory.rename(self.root / "backup")
                         directory.mkdir()
+                    elif change == "checkout":
+                        self.repo.rename(self.root / "old")
+                        self.repo.mkdir()
                     elif change == "lost":
                         del current["live_at"]
                     else:
@@ -713,6 +795,29 @@ class HealthAfterMerge(unittest.TestCase):
                 patch.object(history, "_connect", side_effect=OSError):
             self.assertEqual(self.probes(self.repo, sha, "echo up", (directory, None, "health", sha),
                                          attempt=st), (True, "up"))
+
+    def test_first_live_time_while_waiting_to_publish_keeps_a_late_failure(self):
+        sha = self.declare("false", "true")
+        directory = self.merged(sha)
+        with record.record(directory) as st:
+            del st["run_id"]
+        write = history._write
+
+        def publish(fn, *args, **kw):
+            if self.probes.call_count == 1 and self.now == NOW:
+                # Another follower's first pass, even if its own check receipt was lost.
+                self.now += 60
+                with record.record(directory) as current:
+                    current["live_at"] = NOW + 1
+                history.update_run(directory.name, live_at=NOW + 1)
+            return write(fn, *args, **kw)
+
+        with patch.object(history, "time", watch.time), patch.object(history, "_write", publish):
+            self.tick()
+        self.assertEqual(record.read_state(directory)["health_failures"], 1)
+        with closing(history._connect(readonly=True)) as db:
+            rows = db.execute("SELECT exit, finished_at FROM checks WHERE kind='health'").fetchall()
+            self.assertEqual(rows, [(1, NOW + 60)])
 
     def test_legacy_probe_lost_at_publication_is_neither_credited_nor_cached(self):
         sha = self.declare("touch healthy", "touch deployed")
