@@ -5,6 +5,7 @@ the real ~/.agentkit. Pids are either dead or this process; nothing signals anyt
 """
 
 from contextlib import ExitStack, contextmanager, redirect_stdout
+import errno
 import gzip
 import io
 import json
@@ -1369,6 +1370,57 @@ class GcSweep(Sandbox):
                     self.git(self.repo, "switch", "main")
                     gc.gc(lambda _: None)
                     self.assertTrue(self.branch_exists(self.repo, branch))
+
+    def test_lstat_error_at_pre_removal_gate_refuses_before_git(self):
+        (self.repo / "AGENTS.md").write_text("---\ncleanup: true\n---\n")
+        self.git(self.repo, "add", "AGENTS.md")
+        self.git(self.repo, "commit", "-qm", "declare cleanup")
+        then = time.time() - 35 * DAY
+        cleanup, take, lstat, git_out = (worktrees._run_cleanup_line, worktrees._take_checkout,
+                                         Path.lstat, run.git_out)
+        for collect in (gc.gc, gc.sweep):
+            with self.subTest(collect=collect.__name__):
+                directory, wt, branch = self.receipt(
+                    f"estale-{collect.__name__}", self.repo, started_at=then, finished_at=then)
+                errors, attempts = [], []
+                with ExitStack() as held:
+                    opened = []
+
+                    def during(*args, **kw):
+                        opened.append(held.enter_context((directory / "result.md").open("a")))
+                        return cleanup(*args, **kw)
+
+                    def transient(path):
+                        if path == wt and not errors:
+                            errors.append(path)
+                            raise OSError(errno.ESTALE, "Stale file handle", str(wt))
+                        return lstat(path)
+
+                    def attempt(*args, **kw):
+                        if args[1] != wt:
+                            return take(*args, **kw)
+                        with patch.object(Path, "lstat", transient):
+                            return take(*args, **kw)
+
+                    def track(repo, *args, **kw):
+                        if args[:2] == ("worktree", "remove") and args[-1] == str(wt):
+                            attempts.append(args[-1])
+                        return git_out(repo, *args, **kw)
+
+                    with (patch.object(retention, "process_dirs",
+                                       return_value=[Path("/proc") / str(os.getpid())]),
+                          patch.object(worktrees, "_run_cleanup_line", during),
+                          patch.object(worktrees.worker, "kill_marked"),
+                          patch.object(worktrees, "_take_checkout", attempt),
+                          patch.object(run, "git_out", track)):
+                        collect(lambda _: None)
+                    self.assertEqual(errors, [wt])
+                    self.assertEqual(attempts, [])
+                    self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch)
+                                    and (directory / "run.json").is_file())
+                    opened[0].write("edit")
+                    opened[0].flush()
+                    self.assertGreater(os.fstat(opened[0].fileno()).st_nlink, 0)
 
     def test_collector_rechecks_before_fallback_and_refuses_for_the_pass(self):
         old = time.time() - 35 * DAY
