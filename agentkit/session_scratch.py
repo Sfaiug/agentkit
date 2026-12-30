@@ -6,49 +6,31 @@ Feed observe the session's entries during revalidation. Only remove after it pas
 from contextlib import ExitStack
 import errno
 import os
-from pathlib import Path
-import shutil
 import stat
 
-from . import retention
+from . import gc, retention
 
 
 class Removal:
     def __init__(self, base, session):
         self.base = base
         self.session = session
-        self.parents = {}
-        self.children = {}
+        self.observed = {}
 
     def observe(self, path, info):
-        # rmtree reports a name, not the descriptor that got EACCES. Keep the identities
-        # from the collector's own recheck so a replacement cannot inherit permission.
         if path == self.session and not stat.S_ISDIR(info.st_mode):
             raise NotADirectoryError(path)
-        if self.parents and path.parent in self.parents:
-            self.children[path] = info
-        if stat.S_ISDIR(info.st_mode) and not info.st_mode & stat.S_IWUSR:
-            self.parents[path] = info
+        self.observed[path] = info
 
     def remove(self):
-        if not self.children or not hasattr(os, "O_PATH") or not shutil.rmtree.avoids_symlink_attacks:
-            retention.remove(self.session, directory=True)
-            return
-        shutil.rmtree(self.session, onerror=self._denied)
-
-    def _denied(self, operation, name, exc_info):
-        error = exc_info[1]
-        child = Path(name)
-        if (error.errno != errno.EACCES or operation not in (os.unlink, os.rmdir)
-                or child not in self.children or self.session not in child.parents):
-            raise error
-        try:
-            self._retry(operation, child, error)
-        except FileNotFoundError:
-            # rmtree can swallow a missing ancestor as if the child itself went.
-            raise error
+        return gc._remove_observed(self.session, self.observed, retry=self._retry)
 
     def _retry(self, operation, child, error):
+        original = self.observed.get(child.parent)
+        if (error.errno != errno.EACCES or not hasattr(os, "O_PATH")
+                or original is None or original.st_mode & stat.S_IWUSR):
+            raise error
+        expected = self.observed[child]
         with ExitStack() as stack:
             chain = []
 
@@ -76,8 +58,6 @@ class Removal:
             entry = opened(parent, child.name, os.O_PATH)
             if retention.mount_id(parent) != mount or retention.mount_id(entry) != mount:
                 raise error
-            original = self.parents[child.parent]
-            expected = self.children[child]
 
             def verify(write):
                 # An open folder can move into another session while we descend.
@@ -94,9 +74,8 @@ class Removal:
                     raise error
                 # Emptying directories changes their times. Files may have new work
                 # even when the directory containing them is read-only.
-                if not stat.S_ISDIR(expected.st_mode) and (
-                        current.st_ctime_ns != expected.st_ctime_ns or current.st_mtime_ns != expected.st_mtime_ns
-                        or current.st_size != expected.st_size or current.st_nlink != expected.st_nlink):
+                if (not stat.S_ISDIR(expected.st_mode)
+                        and retention._stat_fingerprint(current) != retention._stat_fingerprint(expected)):
                     raise error
 
             mode = stat.S_IMODE(original.st_mode)

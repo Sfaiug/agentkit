@@ -325,6 +325,56 @@ class GcTmp(Sandbox):
         self.assertFalse(gone.exists())
         self.assertTrue(running.is_dir())
 
+    def session_with_output(self, name):
+        session = self.scratch(name)
+        output = session / "output"
+        output.mkdir()
+        (output / "previous").write_text("old")
+        return session
+
+    def test_session_removal_uses_only_the_final_scan(self):
+        resumed, locked, edited, idle = map(self.session_with_output, ("resumed", "locked", "edited", "idle"))
+        (locked / "read-only" / "child").mkdir(parents=True)
+        (locked / "read-only").chmod(0o555)
+        self.now += DAY + 3600
+        recent = self.scratch("recent")
+        scan = gc.tmp_tree_newest
+
+        def publish(path, **kwargs):
+            newest = scan(path, **kwargs)
+            if kwargs.get("observe") and path in (resumed, locked, edited):
+                name = "previous" if path == edited else "new"
+                (path / "output" / name).write_text("new results")
+            return newest
+
+        with patch.object(gc, "tmp_tree_newest", publish), patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [str(idle)])
+        self.assertFalse(idle.exists())
+        self.assertTrue(recent.exists())
+        for session in (resumed, locked):
+            self.assertEqual((session / "output" / "new").read_text(), "new results")
+        self.assertEqual((edited / "output" / "previous").read_text(), "new results")
+
+    def test_output_published_during_unlink_keeps_the_session_even_on_retry(self):
+        plain, locked = map(self.session_with_output, ("plain", "locked"))
+        (locked / "output").chmod(0o555)
+        self.now += DAY + 3600
+        unlink = os.unlink
+
+        def publish(name, *, dir_fd=None):
+            unlink(name, dir_fd=dir_fd)
+            if name == "previous":
+                with os.fdopen(os.open("new", os.O_CREAT | os.O_WRONLY, dir_fd=dir_fd), "w") as f:
+                    f.write("resumed")
+
+        log = []
+        with patch.object(os, "unlink", publish):
+            self.assertEqual(gc.gc(log.append), [])
+        for session in (plain, locked):
+            self.assertEqual((session / "output" / "new").read_text(), "resumed")
+            self.assertFalse(any(f"gc: remove claude-session {session}:" in line for line in log))
+        self.assertEqual(stat.S_IMODE((locked / "output").stat().st_mode), 0o555)
+
     def test_only_removal_opens_read_only_session_folders_to_writing(self):
         gone = self.scratch()
         outer = gone / "outer"
