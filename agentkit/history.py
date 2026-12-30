@@ -2970,15 +2970,20 @@ def forecast_inputs(prices, wanted):
     return streams
 
 
-def peaks_so_far(run_ids):
+def peaks_so_far(run_ids, launch_peaks=None):
     """Each of those runs' peak so far by run id, as its sampler wrote it; none unmeasured."""
     try:
         with _LOCK:
             connection = _connect(readonly=True)
             try:
-                return dict(connection.execute(
+                if launch_peaks is not None:
+                    connection.execute("BEGIN")
+                peaks = dict(connection.execute(
                     "SELECT run_id, peak_rss_mb FROM runs WHERE peak_rss_mb IS NOT NULL "
                     f"AND run_id IN ({', '.join('?' * len(run_ids))})", run_ids))
+                if launch_peaks is not None:
+                    launch_memory.load_peaks(connection, launch_peaks)
+                return peaks
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):

@@ -156,6 +156,121 @@ _LAUNCH_RANGE = (
     "AND typeof(launched_ns)='integer' AND typeof(observed_ns)='integer' AND observed_ns >= 0 "
     "AND role IN ('executor', 'reviewer') AND first IN (0, 1)")
 _ENCODINGS = {b"a": "utf-8", b"a\0": "utf-16-le", b"\0a": "utf-16-be"}
+_MAX_INT64 = 2**63 - 1
+_PEAK_BATCH = 250
+
+
+class LaunchPeak(NamedTuple):
+    run_id: str
+    boot: str
+    slot_started_at: float
+    launched_ns: int
+    observed_ns: int
+    role: str
+    first: int
+    peak_mb: float
+
+
+class PeakQuery(dict):
+    """Observed starter launch keys filled during `history.peaks_so_far`."""
+
+    def __init__(self, queries, cutoff_ns=None):
+        super().__init__()
+        self.queries, self.cutoff_ns = queries, cutoff_ns
+
+
+def _utf8(text):
+    try:
+        text.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def peak_query(starters, cutoff_ns=None):
+    """Build a bounded lookup for observed `(index, state, launched_ns)` starters, or None."""
+    if cutoff_ns is not None and not (type(cutoff_ns) is int and cutoff_ns >= 0):
+        return None
+    queries = []
+    for index, state, launched in starters:
+        if not isinstance(state, dict):
+            continue
+        run_id, boot = record.text(state, "run_id"), record.process_boot(state)
+        slot, role = state.get("slot_started_at"), state.get("step")
+        if (run_id and boot and role in ("executor", "reviewer")
+                and _utf8(run_id) and _utf8(boot)
+                and type(launched) is int and 0 < launched <= _MAX_INT64
+                and record.finite_number(slot) and slot > 0):
+            queries.append((index, launched, run_id, boot, slot, role))
+    return PeakQuery(tuple(queries), cutoff_ns) if queries else None
+
+
+def load_peaks(db, query):
+    """Populate `query` with unique matching `LaunchPeak` rows from the primary key."""
+    if not isinstance(query, PeakQuery):
+        return
+    query.clear()
+    cutoff_ns = query.cutoff_ns
+    if not query.queries or (cutoff_ns is not None and not (type(cutoff_ns) is int and cutoff_ns >= 0)):
+        return
+    wanted, keys, found, ambiguous = {}, {}, {}, object()
+    try:
+        for index, launched, run_id, boot, slot, role in query.queries:
+            wanted.setdefault((launched, run_id, boot, slot, role), []).append(index)
+            keys.setdefault((launched, run_id, boot), None)
+        key_list = list(keys)
+        for start in range(0, len(key_list), _PEAK_BATCH):
+            chunk = key_list[start:start + _PEAK_BATCH]
+            marks = ", ".join("(?, ?, ?)" for _ in chunk)
+            params = [value for key in chunk for value in key]
+            rows = db.execute(
+                "SELECT CAST('a' AS BLOB), CAST(run_id AS BLOB), CAST(boot AS BLOB), CAST(role AS BLOB), "
+                "slot_started_at, launched_ns, observed_ns, first, baseline_mb, peak_mb "
+                f"FROM launch_memory WHERE (launched_ns, run_id, boot) IN (VALUES {marks}) "
+                "AND typeof(run_id)='text' AND typeof(boot)='text' AND typeof(role)='text'",
+                params).fetchall()
+            for probe, run, boot, role, slot, launched, observed, first, baseline, peak in rows:
+                encoding = _ENCODINGS.get(probe)
+                if not encoding:
+                    continue
+                try:
+                    run, boot, role = run.decode(encoding), boot.decode(encoding), role.decode(encoding)
+                except (AttributeError, UnicodeDecodeError):
+                    continue
+                if not (record.finite_number(slot) and type(launched) is int):
+                    continue
+                match_key = launched, run, boot, slot, role
+                if match_key not in wanted:
+                    continue
+                # Any second row for the same launch makes it ambiguous, matching `current`.
+                if (match_key not in found and type(observed) is int and observed >= 0
+                        and (cutoff_ns is None or observed <= cutoff_ns)
+                        and type(first) is int and first in (0, 1) and _measured(baseline, peak)):
+                    found[match_key] = LaunchPeak(run, boot, slot, launched, observed, role, first, peak)
+                else:
+                    found[match_key] = ambiguous
+    except (sqlite3.Error, TypeError, ValueError, OverflowError, UnicodeError):
+        return
+    for match_key, snap in found.items():
+        if snap is not ambiguous:
+            for index in wanted[match_key]:
+                query[index] = snap
+
+
+def matched_peak(snapshot, state, first, key):
+    """The captured launch peak when `snapshot` matches this exact launch, else None."""
+    if (isinstance(snapshot, LaunchPeak)
+            and record.finite_number(snapshot.peak_mb) and snapshot.peak_mb > 0
+            and record.finite_number(snapshot.slot_started_at) and snapshot.slot_started_at > 0
+            and type(snapshot.launched_ns) is int and snapshot.launched_ns > 0
+            and type(snapshot.observed_ns) is int and snapshot.observed_ns >= 0
+            and type(snapshot.first) is int and snapshot.first in (0, 1) and snapshot.first == first
+            and snapshot.run_id == key["run_id"] and snapshot.boot == key["boot"]
+            and snapshot.slot_started_at == state.get("slot_started_at")
+            and snapshot.launched_ns == key["launched_ns"] and snapshot.observed_ns == key["observed_ns"]
+            and snapshot.role == state.get("step")):
+        return snapshot.peak_mb
+    return None
 
 
 def readings(db, since, until, runs):
