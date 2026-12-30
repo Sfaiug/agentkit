@@ -45,7 +45,7 @@ button is a `range=user` of its word, and a click there does what it says
 which is nothing.
 """
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import fcntl
 import hashlib
 import itertools
@@ -67,6 +67,7 @@ ASKS = ("@ak_ask", "@ak_ask1", "@ak_ask2")   # line two while `stop` asks, and s
 ASKING = "ak-stop"      # the key table of a client whose `stop` asks
 HIT = "@ak_hit"   # the session id who needs you leads to while the pointer is on it, or nothing
 TOLD, TOLD_END = "@ak_told", "@ak_told_end"   # a digest of its own options, of its right end
+_TASK_STAMP = re.compile(r"([0-9a-f]{16})\.[0-9a-f]{16}")
 _TELLS = "#{>=:#{version},3.4}"     # a tmux that tells which word of the bar a click is on
 _MENU, *_LONGER = seat_options.runs()
 # An older tmux would cut the key from the left, making `Ctrl-b m` read as just `m`.
@@ -91,6 +92,7 @@ DETAILS = ("@ak_why_all", "@ak_why_two", "@ak_why_one", "@ak_why_short_wait", "@
 COMPACT = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
 WHYS = (*DETAILS, *COMPACT)
 SENTENCE = "@ak_sentence"   # +write_id:length:text identifies a write and rejects truncation
+_SENTENCE = re.compile(r"\+([0-9a-f]{16}):(\d+):(.*)", re.DOTALL)
 
 
 def _cut(option, room, prefix="0", otherwise=""):
@@ -376,18 +378,25 @@ def _whys(info, reason=""):
     return versions + compact, drawn, reason
 
 
+def _listing(fields, socket):
+    # A per-call marker preserves trailing spaces and literal newlines inside HOME.
+    end = f"|{os.urandom(8).hex()}"
+    rc, out = orch.tmux_out("list-sessions", "-F", fields + end, socket=socket, utf8=True)
+    return None if rc else ([] if not out else out.removesuffix(end).split(end + "\n")
+                            if out.endswith(end) else out.splitlines())
+
+
 def sessions():
     """(session id, name, mark, `TOLD`, `TOLD_END`) of every session this HOME started on ak's
     own server; None where none of its is up: the socket is the user's, and a scratch HOME's `ak`
     wrote its empty records over real bars.  The fields are split at `:`, which tmux keeps out of
     every session's name, the HOME, which may hold one, last; read as a UTF-8 client it is the
     HOME itself, under any locale."""
-    rc, out = orch.tmux_out("list-sessions", "-F", ":".join(f"#{{{field}}}" for field in (
-        "session_id", "session_name", orch.MARK, TOLD, TOLD_END, "HOME")),
-                            socket=orch.socket_name(), utf8=True)
-    if rc != 0:
+    fields = ("session_id", "session_name", orch.MARK, TOLD, TOLD_END, "HOME")
+    listed = _listing(":".join(f"#{{{field}}}" for field in fields), orch.socket_name())
+    if listed is None:
         return None
-    rows = [line.split(":", 5) for line in out.splitlines()]
+    rows = [line.split(":", 5) for line in listed]
     home = os.path.realpath(os.path.expanduser("~"))
     ours = [row for row in rows if not row[5:] or not row[5] or os.path.realpath(row[5]) == home]
     if rows and not ours:
@@ -485,9 +494,13 @@ def _with_tasks(digest, drawn):
     return f"{digest}.{_digest((digest, drawn))}"
 
 
+def _stamped_sentence(reason):
+    return f"+{os.urandom(8).hex()}:{len(reason)}:{reason}"
+
+
 def told_tasks(told, tasks=(), *, drawn=None):
-    """Whether a completed redress showed these squares and explanations, even if none."""
-    match = isinstance(told, str) and re.fullmatch(r"([0-9a-f]{16})\.[0-9a-f]{16}", told)
+    """Whether a completed write showed these squares and explanations, even if none."""
+    match = isinstance(told, str) and _TASK_STAMP.fullmatch(told)
     if not match:
         return False
     try:
@@ -496,6 +509,72 @@ def told_tasks(told, tasks=(), *, drawn=None):
         raise
     except Exception:  # noqa: BLE001 - a task we cannot draw proves nothing
         return False
+
+
+# `reconcile_tasks` checks the server pid for reused ids and SENTENCE's write id even without TOLD.
+_BAR = "#{pid}:#{session_id}:#{session_name}:#{" + TOLD + "}\t#{" + SENTENCE + "}\t#{HOME}"
+
+
+def reconcile_tasks(tasks, read):
+    """Only a fresh listing can confirm the whole batch. Recheck even after a successful write."""
+    try:
+        socket = orch.socket_name()
+        listed = _listing(_BAR, socket)
+        home = os.path.realpath(os.path.expanduser("~"))
+    except (record.StopRequested, gitcall.Stopped):
+        raise
+    except Exception:  # noqa: BLE001 - a display failure proves nothing
+        return False
+
+    confirmed = bool(listed)
+    for row in listed or ():
+        try:
+            with look.aside():
+                confirmed &= _reconcile_bar(socket, row, home, tasks, read)
+        except (record.StopRequested, gitcall.Stopped):
+            raise
+        except Exception:  # noqa: BLE001 - another bar can still come right
+            confirmed = False
+    return confirmed
+
+
+def _tmux_word(text):
+    # `source-file` folds `\`+newline and leading whitespace after raw newlines.
+    if "\n" not in text:
+        return orch.tmux_word(text)
+    return '"' + orch.tmux_word(text + "'")[1:-2].replace("\n", "\\n") + '"'
+
+
+def _reconcile_bar(socket, row, home, tasks, read):
+    _, sid, name, rest = row.split(":", 3)
+    told, sentence, path = rest.split("\t", 2)
+    if not sentence.startswith("+") or not path or os.path.realpath(path) != home:
+        return True
+    parsed = _SENTENCE.fullmatch(sentence)
+    if not parsed or int(parsed[2]) != len(parsed[3]):
+        return False
+    if told_tasks(told, tasks.get(name) or []):
+        return True
+    if (fresh := read(name)) is None:
+        return False
+    reason = parsed[3]
+    versions, drawn, _ = _whys({"tasks": fresh}, reason)
+    # A missing stamp may be a partial full redress. Certify the tasks alone in that case.
+    previous = _TASK_STAMP.fullmatch(told)
+    stamp = _with_tasks(previous[1] if previous else _digest(None), drawn)
+    # Give even an interrupted refresh a fresh hidden write id before touching any visible width.
+    options = [(TOLD, ""), (SENTENCE, _stamped_sentence(reason)),
+               *zip(WHYS, map(_indent, versions)), (TOLD, stamp)]
+    # Compare the whole row inside tmux. Only the comparison is a format, values are plain words.
+    literal = orch.tmux_format_literal(row).replace(",", "#,").replace("}", "#}")
+    guard, target = _tmux_word("#{==:" + _BAR + "," + literal + "}"), _tmux_word(sid)
+    commands = " ; ".join(f"set-option -t {target} {k} {_tmux_word(v)}" for k, v in options)
+    with _writing(True) as live:
+        # A symlink can change owner without changing the literal HOME in tmux.
+        if live and os.path.realpath(path) == home == os.path.realpath(os.path.expanduser("~")):
+            orch.tmux_out("source-file", "-", socket=socket,
+                          input=f"if-shell -F -t {target} {guard} {{ {commands} }}\n")
+    return False
 
 
 def _ends(listed, only):
@@ -544,9 +623,8 @@ def _own(own, listed, task_text):
             if previous.startswith(digest + ".") and told_tasks(previous, drawn=task_text):
                 continue
             # Identify this write before any task text changes, even if TOLD never lands.
-            write = os.urandom(8).hex()
             digest = _with_tasks(digest, task_text)
-            options = [(t, key, f"+{write}:{len(value)}:{value}" if key == SENTENCE else value)
+            options = [(t, key, _stamped_sentence(value) if key == SENTENCE else value)
                        for t, key, value in options]
         elif previous == digest:
             continue
@@ -577,24 +655,31 @@ def _tell(only=None, own=(), task_text=None):
     mine = _own(own, listed, task_text)
     if not mine and not _ends(listed or [], only):
         return listed is not None
-    config.ensure_dirs()
-    with (config.STATE / "statusbar.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not update.publishes():   # asked under the lock: an install while it waited counts
+    with _writing(mine) as live:
+        if not live:
             return False
         # a seat gone since it was listed fails its own list and no other's (`orch.tmux_lists`)
         told = [*_ends(listed or [], only), *mine]
         if told:
-            try:
-                orch.tmux_options(told, [CLICK], socket=orch.socket_name())
-            finally:
-                if mine:   # A partial write can leave a reader's last TOLD out of date too.
-                    with suppress(OSError):
-                        # Consecutive seats can finish within one filesystem clock tick.
-                        before = os.fstat(lock.fileno())
-                        stamp = max(time.time_ns(), before.st_mtime_ns + 1)
-                        os.utime(lock.fileno(), ns=(before.st_atime_ns, stamp))
+            orch.tmux_options(told, [CLICK], socket=orch.socket_name())
     return True
+
+
+@contextmanager
+def _writing(mine):
+    config.ensure_dirs()
+    with (config.STATE / "statusbar.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        live = update.publishes()   # an install while it waited counts
+        try:
+            yield live
+        finally:
+            if live and mine:   # A partial write can leave a reader's last TOLD out of date too.
+                with suppress(OSError):
+                    # Consecutive seats can finish within one filesystem clock tick.
+                    before = os.fstat(lock.fileno())
+                    stamp = max(time.time_ns(), before.st_mtime_ns + 1)
+                    os.utime(lock.fileno(), ns=(before.st_atime_ns, stamp))
 
 
 def dress(name):
