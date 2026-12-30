@@ -14,6 +14,25 @@ ROW = f"1:name=systemd:/{MANAGER}/acme.slice/run.scope\n"
 
 
 class RunnablePriority(unittest.TestCase):
+    def test_direct_group_visits_every_level_without_rebuilding_the_path(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        group = root / "outer" / "runs" / "peer.scope"
+        group.mkdir(parents=True)
+
+        def direct():
+            return [os.fstat(fd).st_ino for fd in host._direct_group(group, root)]
+
+        with patch.object(os, "open", wraps=os.open) as opened, \
+                patch.object(Path, "__truediv__", side_effect=AssertionError("built another path")):
+            self.assertEqual(direct(), [group.stat().st_ino])
+        self.assertEqual([call.args[0] for call in opened.call_args_list],
+                         [root, "outer", "runs", "peer.scope"])
+        outer = root / "outer"
+        moved = outer.rename(root / "moved")
+        self.assertEqual(direct(), [])
+        outer.symlink_to(moved)
+        self.assertEqual(direct(), [])
+
     def group(self, path, weight, thread=None):
         (path / "worker").mkdir(parents=True, exist_ok=True)
         (path / "cpu.weight").write_text(f"{weight}\n")
