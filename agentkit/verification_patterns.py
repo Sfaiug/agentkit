@@ -446,6 +446,10 @@ def _has_module_marker(blob):
                for m in _MODULE_LINE.finditer(blob))
 
 
+def quotes_any(blob, names):
+    return any(match[2] in names for match in _QUOTED_NAME.finditer(blob))
+
+
 def module_references(checkout, before, after, edited, timed, readers):
     """The sole unchanged reader quoting an unambiguous basename or stem of an untimed
     in-place regular text edit that gains its first import or export line."""
@@ -473,7 +477,7 @@ def module_references(checkout, before, after, edited, timed, readers):
         return []
     matched = []
     for path, blob in same.items():
-        if any(match[2] in active for match in _QUOTED_NAME.finditer(blob)):
+        if quotes_any(blob, active):
             matched.append(path)
             if len(matched) > 1:
                 return []
