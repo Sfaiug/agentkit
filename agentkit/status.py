@@ -575,9 +575,9 @@ def status_rows(found, width, index=None, cfg=None, owed=(), *, activities=None)
         header = terminal.table_row(STATUS_HEADERS, widths, "", ["dim"] * 6)
     groups = []
     for row, line in zip(rows, state_texts):
-        kind = terminal.state_colour(row[2])
         cell = status_id_cell(row[0], id_room)
         if not narrow:
+            kind = terminal.state_colour(row[2])
             titled = terminal.title_lines(row[1], title_room)
             group = [terminal.table_row([cell, titled[0], line, row[3], row[4], row[5]],
                                         widths, "", [None, None, kind, None, None, None])]
@@ -588,7 +588,7 @@ def status_rows(found, width, index=None, cfg=None, owed=(), *, activities=None)
             group = [terminal.table_row([cell, titled[0]], [id_room, first_room])]
             if len(titled) > 1:
                 group.append(" " * (id_room + gutter) + titled[1])
-            tail = "  " + terminal.styled(line, kind)
+            tail = "  " + terminal.state_cell(row[2])
             worker = terminal.wrap(row[3], width - gutter)
             for part in (*worker, "  ".join(row[4:])):
                 if terminal.cells(tail + "  " + part) > width:
