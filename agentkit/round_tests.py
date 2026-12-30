@@ -506,8 +506,10 @@ def chosen(lp):
     # History knows a project by the name its writer records, none for a folder with no UTF-8
     # spelling: such a one reads no history, never the rows of another recorded without a name.
     repo, since = history._repo_name(lp.state["repo"]), decided_at - WINDOW
-    reds, past = (history.round_audit(repo, since, lp.state.get("run_id"))
-                  if repo is not None else ({}, []))
+    audit = (history.round_audit(repo, since, lp.state.get("run_id"))
+             if repo is not None else ({}, []))
+    reds, past = audit
+    audit_complete = getattr(audit, "complete", True)
     # A run in the repository itself may aim at a branch origin has none of, which the line holds
     # red on nothing: it holds a target red only by a tree origin has.  `show-ref --verify` reads
     # that exact ref, never a tag however named; a git that stopped raises all the same.
@@ -554,7 +556,8 @@ def chosen(lp):
     sharded = at is not None and gate.names_shard(line)
     # Only a repair alert can refresh an existing receipt.
     readers = None
-    if sharded and (lp.state.get("waiting_on") or _observed(os.path.lexists, context[0]) is False):
+    if (sharded and audit_complete
+            and (lp.state.get("waiting_on") or _observed(os.path.lexists, context[0]) is False)):
         readers = set()
 
     def scan(sources):
