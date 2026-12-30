@@ -1,13 +1,14 @@
 """Show live landing commands on every parked run sharing their answer.
 
-The check thread prepares the mappings outside history and the gate clock. Birth
-ticks suffice within a live mapping (it cannot survive a reboot), and exit
-invalidates even a report we couldn't replace.
+The check thread prepares the mappings outside history and the gate clock. Only the
+display needs each child's birth ticks. They suffice within a live mapping
+(it cannot survive a reboot), and exit invalidates even a report we couldn't replace.
 """
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+import ctypes
 import os
 from queue import SimpleQueue
 import time
@@ -53,6 +54,10 @@ class _Children:
         self.updates.put((piece, None))
 
     def write(self, reports):
+        # CLOSE_RANGE_UNSHARE gives this thread its own descriptors for /proc
+        # without retaining other commands' pipes or borrowing their launch slots.
+        if ctypes.CDLL(None).close_range(3, -1, 2):
+            return
         live = {}
         ticks = os.sysconf("SC_CLK_TCK")
         while update := self.updates.get():

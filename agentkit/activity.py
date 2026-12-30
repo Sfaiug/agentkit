@@ -216,17 +216,20 @@ def _mapped(path, pid, address, span):
 
 
 def _snapshot(file, limit):
-    # A pinned checker can still be writing fixed-size, padded snapshots.
-    for _ in range(2):
+    previous = None
+    while True:
+        # A pinned checker can still be writing fixed-size, padded snapshots.
         size = (_FIXED - _DIGEST if limit == _FIXED
                 else int.from_bytes(file.read(len(_CLEAR)), "little"))
-        if 0 < size <= _PAYLOAD:
-            digest = file.read(_DIGEST)
-            data = file.read(size)
-            if len(data) == size and digest == hashlib.sha256(data).digest():
-                return data
-        # A concurrent replacement can straddle two reads. Discard any
-        # buffered bytes too, and never wait for an interrupted writer.
+        if not 0 < size <= _PAYLOAD:
+            return
+        digest, data = file.read(_DIGEST), file.read(size)
+        if len(data) == size and digest == hashlib.sha256(data).digest():
+            return data
+        # Retry across replacements, but never wait on a broken snapshot.
+        if digest == previous:
+            return
+        previous = digest
         file.seek(0, os.SEEK_END)
         file.seek(0)
 

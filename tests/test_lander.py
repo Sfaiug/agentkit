@@ -24,6 +24,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
+from test_capacity_reserve_before_slots import descriptors
 from agentkit import (activity, config, deliver, gate, gc, helper, host, land, menu, record, roundloop,
                       run, suite_times, turns, watch, worker)
 
@@ -773,8 +774,7 @@ class Lander(LanderFixture, unittest.TestCase):
 
     def test_a_failed_display_update_never_writes_a_clear(self):
         directory = self.member()
-        returned, failed = threading.Event(), threading.Event()
-        encoded = threading.Event()
+        returned, failed, encoded = (threading.Event() for _ in range(3))
 
         def fail(*_args):
             if returned.wait(10):
@@ -787,7 +787,7 @@ class Lander(LanderFixture, unittest.TestCase):
 
         with land.check_activity.prepare([(directory, record.read_state(directory))]):
             publish = land.check_activity.on_child.get()
-            with patch.object(activity, "_copy", side_effect=fail) as writes:
+            with patch.object(activity, "_copy", side_effect=fail) as writes, descriptors(0):
                 publish(os.getpid(), "1/1")
                 returned.set()
                 self.assertTrue(failed.wait(10))
@@ -815,24 +815,19 @@ class Lander(LanderFixture, unittest.TestCase):
     def test_the_last_live_shard_shows_before_the_others_finish_cleanup(self):
         directory = self.member()
         saved = [(directory, record.read_state(directory))]
-        live = set(range(1, 201))
-        caller, seen = threading.current_thread(), threading.Event()
+        caller, live = threading.current_thread(), {200}
 
         def child(pid):
-            if pid == 200 and threading.current_thread() != caller:
-                seen.set()
-            if pid in live:
+            if threading.current_thread() != caller or pid in live:
                 return host.ProcStat("S", 1, pid, 1)
 
         with (patch.object(host, "proc_stat", child), patch.object(activity, "time") as display,
               land.check_activity.prepare(saved)):
             publish = land.check_activity.on_child.get()
-            for pid in sorted(live):
+            for pid in range(1, 201):
                 display.time.return_value = pid
                 publish(pid, str(pid), f"helper-{pid}")
-            self.assertTrue(seen.wait(10))
             # No piece has returned its box yet. The evidence exceeds one page.
-            live = {200}
             active, = self.moving(lambda: menu.own_tasks(saved, now=250))
             self.assertEqual((active.reason, active.since), ("running tests on helper-200", 200))
             live.clear()
@@ -887,28 +882,26 @@ class Lander(LanderFixture, unittest.TestCase):
         (config.HOME / config.CONFIG_NAME).write_text("max_gates = 9\n")
         first, launch = threading.Event(), worker.limited
 
-        def task():
-            return menu.task_projection(record.read_state(directory), now=1120, run_dir=directory)
+        def tasks():
+            return menu.own_tasks([(directory, record.read_state(directory))], now=1120)
 
-        def overlap(*args, on_spawn=None, **kw):
+        def overlap(*args, on_child, **kw):
             shard = kw["env"]["AK_SHARD"]
-            if shard == "1/4":
-                self.assertEqual(task(), (2, "waiting"))
 
-                def started():
-                    if on_spawn:
-                        on_spawn()
+            def started(pid):
+                on_child(pid)
+                if shard == "1/4":
                     display.time.return_value = 1100
                     first.set()
 
-                result = launch(*args, on_spawn=started, **kw)
-                self.assertEqual(task(), (2, "waiting"))
-                return result
-            self.assertTrue(first.wait(15))
-            result = launch(*args, on_spawn=on_spawn, **kw)
-            if shard == "4/4":
+            if shard != "1/4":
+                self.assertTrue(first.wait(15))
+            result = launch(*args, on_child=started, **kw)
+            if shard == "1/4":
+                self.assertEqual(tasks(), [(2, "waiting")])
+            elif shard == "4/4":
                 try:
-                    active, = self.moving(lambda: [task()])
+                    active, = self.moving(tasks)
                     self.assertEqual(active.reason, f"running tests on {gate.history.machine_name()}")
                     self.assertEqual(active.since, 1000)
                 finally:
@@ -917,6 +910,7 @@ class Lander(LanderFixture, unittest.TestCase):
 
         def check(cmds, cwd, log_path, *args, **kw):
             self.assertEqual(len(gate._heavy_held()), 2)
+            self.assertEqual(tasks(), [(2, "waiting")])
             return self.check(cmds, cwd, log_path, *args, **kw)
 
         with (patch.dict(os.environ, {"AK_MAX_RUNS": "", "AK_HOST_READINGS": json.dumps(
