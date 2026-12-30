@@ -93,18 +93,23 @@ def project(prices, state, peak, starters, *, at=None):
     details = [None] * len(starters)
     for i, repo, credit, first, key, snapshot in launches:
         start, growth = predictions.get(repo, (None, None))
+        poll_peak = credit if snapshot is not None else None
         if first and start is not None:
             # Only credit this launch's peak from the gate's read; later samples or an earlier
             # process's lifetime high cannot reduce its reservation.
             remaining[i] = max(0, start - (credit or 0))
             details[i] = dict(key, startup_mb=start)
+            if poll_peak is not None:
+                details[i]["peak_at_poll_mb"] = poll_peak
         elif not first and growth is not None:
             remaining[i] = growth
             details[i] = dict(key, growth_mb=growth)
+            if poll_peak is not None:
+                details[i]["peak_at_poll_mb"] = poll_peak
         elif snapshot is None or credit is not None:
             # A missing sample permits comparison from baseline. A conflicting one does not.
             field = "startup_mb" if first else "growth_mb"
-            details[i] = {**key, field: None, "peak_at_poll_mb": credit if snapshot is not None else None}
+            details[i] = {**key, field: None, "peak_at_poll_mb": poll_peak}
 
     starting = sum(remaining), sum(mb > 0 for mb in remaining)
     incoming_detail = dict(growth_mb=price) if continuing else dict(startup_mb=price)
