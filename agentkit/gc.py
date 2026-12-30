@@ -647,9 +647,9 @@ def stale_worktree(wt, now, paths, left, *, automatic=False):
             or retention.busy(wt, paths)):
         return None
     directory = config.RUNS / wt.name
+    if record.writing(directory) or retention.busy(directory, paths):
+        return None
     if not retention.present(directory / "run.json"):
-        if record.writing(directory) or retention.busy(directory, paths):
-            return None
         if automatic:
             empty = orphan_empty(wt)
             if empty is None:
@@ -672,8 +672,7 @@ def stale_worktree(wt, now, paths, left, *, automatic=False):
             and state.get("state") == "pass" and not state.get("merged")
             and (state.get("merge_note") or state.get("no_merge"))
             and not state.get("scratch") and worktrees.provably_final(state)
-            and retention.expired(finished, now, GC_AGE)
-            and not record.writing(directory)):
+            and retention.expired(finished, now, GC_AGE)):
         pushed = pushed_branch(state)
         return {"action": "remove", "kind": "unmerged-worktree", "path": str(wt),
                 "why": f"passed, never merged, ended {int((now - finished) // 86400)} days ago",

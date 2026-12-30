@@ -1074,7 +1074,11 @@ class GcSweep(Sandbox):
         job = config.JOBS / "acme"
         job.mkdir(parents=True)
         gc.jobs.save_job(job, dict(tasks=[dict(state="passed")], pid=DEAD, finished_at=old))
-        logged, _, _ = self.receipt("archived", self.repo)
+        logged, logged_wt, _ = self.receipt("archived", self.repo)
+        ended, ended_wt, _ = self.receipt("ended", self.repo, state="fail", verdict="FAIL",
+                                          merged=False, finished_at=old)
+        unmerged, unmerged_wt, _ = self.receipt("unmerged", self.repo, merged=False,
+                                                merge_note="PR closed", finished_at=old)
         (config.RUNS / "orphan").mkdir()
         orphan = config.WT / "orphan"
         orphan.mkdir()
@@ -1082,12 +1086,13 @@ class GcSweep(Sandbox):
         bare = config.WT / "bare"
         bare.mkdir()
         self.aged(bare, 3 * DAY)
-        plan = [i for i in gc.gc_plan() if i["path"] in {
-            str(job), str(logged / "log.txt"), str(orphan), str(bare)}]
+        wanted = {str(job), str(logged / "log.txt"), str(logged_wt),
+                  str(ended_wt), str(unmerged_wt), str(orphan), str(bare)}
+        plan = [i for i in gc.gc_plan() if i["path"] in wanted]
         locked_plan = [item for item in plan if item["path"] != str(bare)]
-        self.assertEqual(len(locked_plan), 3)
+        self.assertEqual(len(locked_plan), 6)
         locks = [directory / run_record.RECOVERY_LOCK
-                 for directory in (job, logged, config.RUNS / "orphan")]
+                 for directory in (job, logged, ended, unmerged, config.RUNS / "orphan")]
         # Unavailable process information refuses every candidate inside its lock.
         with (patch.object(gc, "gc_candidates", return_value=plan),
               patch.object(retention, "process_dirs", side_effect=OSError("no proc"))):
@@ -1108,7 +1113,7 @@ class GcSweep(Sandbox):
         with (patch.object(gc, "gc_candidates", return_value=locked_plan),
               patch.object(retention, "process_dirs", return_value=[self_proc, other])):
             self.assertEqual(gc.gc(lambda _: None), [])
-        # Without those extra holders, this process's own lock is discounted and all four go.
+        # Without those extra holders, this process's own lock is discounted and all go.
         with (patch.object(gc, "gc_candidates", return_value=plan),
               patch.object(retention, "process_dirs", return_value=[self_proc])):
             removed = gc.gc(lambda _: None)
