@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import stat
@@ -596,7 +597,7 @@ def remove(path, directory=False, ignore_errors=False):
 _FILE_ACTIVITY = 0x2e
 
 
-def remove_tmp_file(path, expected, *, guard=None):
+def remove_tmp_file(path, expected, *, guard=None, check=None):
     """Claim the name before unlinking so a publisher can reuse it at any time."""
     libc = ctypes.CDLL(None, use_errno=True)
     if not hasattr(libc, "renameat2") or not hasattr(os, "O_PATH"):
@@ -613,21 +614,48 @@ def remove_tmp_file(path, expected, *, guard=None):
         return (_stat_fingerprint(os.lstat(path.name, dir_fd=parent)) == expected
                 and _stat_fingerprint(os.fstat(fd)) == expected)
 
+    def open_entry(target, flags, dir_fd=None):
+        try:
+            return os.open(target, flags) if dir_fd is None else os.open(target, flags, dir_fd=dir_fd)
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                return None
+            raise
+
     private = ".ak-gc-" + os.urandom(16).hex()
-    parent = os.open(path.parent, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    parent = open_entry(path.parent, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    if parent is None:
+        return False
     with _closing(lambda: os.close(parent)):
-        fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+        fd = open_entry(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+        if fd is None:
+            return False
         # Rename changes ctime. Watch across it, including IN_MOVE_SELF on the parent.
         # Only watch siblings too when inotify lacks read permission on the file.
         if expected[2] & stat.S_IRUSR:
             watches = (fd, _FILE_ACTIVITY), (parent, 0x800)
         else:
             watches = ((parent, 0x800 | _FILE_ACTIVITY),)
-        with _closing(lambda: os.close(fd)), _quiet_watches(*watches) as quiet:
-            if (quiet is None or os.readlink(f"/proc/self/fd/{fd}") != str(path)
+        with _closing(lambda: None if fd is None else os.close(fd)), _quiet_watches(*watches) as quiet:
+            if quiet is None:
+                return False
+            if check is not None:
+                # Confirm the watch sits on the planned inode, then close fd before
+                # process inspection so our own O_PATH descriptor does not look busy.
+                if (os.readlink(f"/proc/self/fd/{fd}") != str(path)
+                        or _stat_fingerprint(os.fstat(fd)) != expected):
+                    return False
+                closing, fd = fd, None
+                os.close(closing)
+                if not check() or not quiet(False):
+                    return False
+                fd = open_entry(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+                if fd is None:
+                    return False
+            if (os.readlink(f"/proc/self/fd/{fd}") != str(path)
                     or fingerprint(path) != expected):
                 return False
-            if not (guard(matches) if guard else matches()):
+            if not (guard(matches) if guard else matches()) or (check is not None and not quiet(False)):
                 return False
             move(path.name, private)
             removed = False
@@ -1112,8 +1140,15 @@ def _quiet_watches(*targets):
         if any(watch < 0 for watch in watches):
             yield None
             return
+        def quiet(disarm=True):
+            if disarm:
+                return all(libc.inotify_rm_watch(queue, watch) == 0 for watch in watches)
+            events = select.poll()
+            events.register(queue, select.POLLIN)
+            return not events.poll(0)
+
         # Test each watch itself so a full event queue cannot mask a removed oneshot watch.
-        yield lambda: all(libc.inotify_rm_watch(queue, watch) == 0 for watch in watches)
+        yield quiet
 
 
 def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, leases=()):

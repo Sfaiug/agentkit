@@ -2045,21 +2045,33 @@ def remove_tmp_entry(path, kind, *, automatic, identity=None, guard=None):
     # An earlier removal can let another process open a later target or start a live session.
     if identity is None:
         return False
-    paths, table = tmp_processes()
-    if paths is None or table is None:
-        return False
-    rules = tmp_harness_rules(table)
+
+    def eligible():
+        paths, table = tmp_processes()
+        if paths is None or table is None:
+            return None
+        rules = tmp_harness_rules(table)
+        observed = {}
+        why, _ = tmp_top_stale(path, time.time(), paths, rules, automatic=automatic,
+                               observe=observed.__setitem__, expected=identity)
+        if (why is None or path not in observed or path.is_symlink()
+                or retention._stat_fingerprint(observed[path]) != identity):
+            return None
+        return observed
+
     if kind != "tmp-entry":
-        for rule in rules:
+        paths, table = tmp_processes()
+        if paths is None or table is None:
+            return False
+        for rule in tmp_harness_rules(table):
             if remove := rule(path, time.time(), paths, kind=kind, expected=identity):
                 return not path.is_symlink() and remove(guard=guard) and not retention.present(path)
         return False
-
-    observed = {}
-    why, _ = tmp_top_stale(path, time.time(), paths, rules, automatic=automatic,
-                           observe=observed.__setitem__, expected=identity)
-    if (why is None or path not in observed or path.is_symlink()
-            or retention._stat_fingerprint(observed[path]) != identity):
+    if stat.S_ISREG(identity[2]) and identity[2] & stat.S_IRUSR:
+        return retention.remove_tmp_file(path, identity, guard=guard,
+                                         check=lambda: eligible() is not None)
+    observed = eligible()
+    if observed is None:
         return False
     if stat.S_ISDIR(observed[path].st_mode):
         return _remove_observed(path, observed, guard=guard) and not retention.present(path)
