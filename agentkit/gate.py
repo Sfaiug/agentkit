@@ -3912,7 +3912,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
-              clean_start=None, git_env=None, append_summary=True, **kwargs):
+              clean_start=None, git_env=None, append_summary=True, retrying=False, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -4000,7 +4000,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     publish = check_activity.on_child.get()    # the piece pool does not inherit the check
     split = shard is None and names_shard(command)
     if publish and not split:
-        kwargs["on_child"] = publish
+        kwargs["on_child"] = lambda pid: publish(pid, retry=retrying)
     if shard is not None:
         label, share = go_label(shard, only, chosen), shard if only is None else "1/1"
         if log is not None:
@@ -4313,7 +4313,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                                  **prepare}
                         code, killed = None, False
                         if publish:
-                            here["on_child"] = lambda pid: publish(pid, piece, there and there.alias)
+                            here["on_child"] = lambda pid: publish(
+                                pid, piece, there and there.alias, retry=not first)
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)
@@ -5499,6 +5500,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # The summary loses raw filename bytes. Write it only after timing the log.
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest, append_summary=False,
+                        retrying=first_span is not None,
                         silence=rest if first_span is not None else window or silence,
                         on_timeout=stopped, cwd=str(cwd), output=progress,
                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,

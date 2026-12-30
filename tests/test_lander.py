@@ -974,8 +974,9 @@ class Lander(LanderFixture, unittest.TestCase):
 
             def observe():
                 active = self.moving(tasks, 2)
+                reason = "running tests" if remote else "retrying tests"
                 self.assertEqual([(t.reason, t.since) for t in active],
-                                 [(f"running tests on {place}", started)] * 2)
+                                 [(f"{reason} on {place}", started)] * 2)
                 places.append(place)
 
             # The pipe holds the child until communicate closes it after on_spawn.
