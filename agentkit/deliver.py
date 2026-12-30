@@ -1555,7 +1555,7 @@ def _target_tip(lp, upstream, turn):
     if not on_checked_line(lp, upstream, turn):
         return None
     if rc != 0:
-        why = out[-400:] or f"git ls-remote exited {rc}"
+        why = gitcall.diagnostic(out)[-400:] if out else f"git ls-remote exited {rc}"
         roundloop.note(lp, f"cannot read {ref} from origin: {why}", failed=True)
         return None
     if not tip:
@@ -2042,10 +2042,12 @@ def pr_head(cwd, url, *, observe=None):
     if current.get("state") == "open":
         branch, source = _pr_branch(head)
         ref = f"refs/heads/{branch}"
-        _, head["sha"], out = (remote_tip(cwd, source, ref) if source
-                               else (1, None, "GitHub names no head repository"))
+        if not source:
+            raise config.Error("cannot read the PR head from git: GitHub names no head repository")
+        _, head["sha"], out = remote_tip(cwd, source, ref)
         if not head["sha"]:
-            raise config.Error(f"cannot read the PR head from git: {out[-400:] or f'no {ref}'}")
+            why = gitcall.diagnostic(out)[-400:] if out else f"no {ref}"
+            raise config.Error(f"cannot read the PR head from git: {why}")
     return current
 
 
@@ -2055,7 +2057,8 @@ def remote_tip(cwd, source, ref, *, env=None, before_retry=None):
     rc, out, err = gitcall.tool_run(["git", "-C", str(cwd), "ls-remote", "--", source, ref],
                                     env=env, before_retry=before_retry)
     if gitcall.stopped(rc, err):
-        raise gitcall.Stopped(f"git ls-remote -- {source} {ref} stopped in {cwd}: {(out + err).strip()}")
+        detail = gitcall.diagnostic((out + err).strip(), env)
+        raise gitcall.Stopped(f"git ls-remote -- {source} {ref} stopped in {cwd}: {detail}")
     # git ends ls-remote lines at LF; git_out's strip() or splitlines() loses Unicode whitespace in refs.
     tip = next((oid for line in out.split("\n") if rc == 0
                 for oid, sep, name in (line.rstrip("\r").partition("\t"),)
@@ -2080,7 +2083,7 @@ def push_pr_branch(lp, remote, lease):
     rc, out = git_push(lp, f"--force-with-lease=refs/heads/{branch}:{lease}",
                        "--", source, f"HEAD:refs/heads/{branch}")
     if rc:
-        raise config.Error(f"pushing to the PR branch failed: {out[-400:]}")
+        raise config.Error(f"pushing to the PR branch failed: {gitcall.diagnostic(out)[-400:]}")
 
 
 def finish_blocked(run_dir, state, exc, log, cfg):

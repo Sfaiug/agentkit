@@ -1241,7 +1241,7 @@ def restore_review_checkout(lp, stage):
         gitcall.git(lp.wt, "restore", f"--source={head}", "--staged", "--worktree", "--", ".", env=env)
         lp.log(f"WARN {stage} changed tracked files; saved {path} and restored the PR head")
     elif rc != 0:
-        raise config.Error(f"cannot inspect the review checkout after {stage}: {why}")
+        raise config.Error(f"cannot inspect the review checkout after {stage}: {gitcall.diagnostic(why, env)}")
 
 
 def same_failure(lp, ok, dw_log, gate="every", compare=True):

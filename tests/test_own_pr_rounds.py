@@ -862,6 +862,167 @@ class OwnPrRounds(OwnPr):
                             for text in logs))
 
 
+class ResumedGit(OwnPr):
+    def setUp(self):
+        self.checkout_for = run.checkout_for
+        self.enterContext(patch.dict(os.environ))
+        for key in list(os.environ):
+            if key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")) or key in gitcall.CALLER_CONTROLS:
+                del os.environ[key]
+        super().setUp()
+        self.project = config.ENV / "acme.env"
+        self.stack.enter_context(patch.object(deliver, "join_line", run.join_line))
+        self.stack.enter_context(patch.object(land, "start_line"))
+        self.profiles = []
+
+    def check_line(self, decision):
+        state = self.review(["PASS", "PASS"])
+        self.assertEqual(state["state"], "waiting", state.get("merge_note"))
+        with patch.dict(os.environ), patch.object(record, "run_paths", return_value=[str(self.run_dir)]), \
+                patch.object(record, "process_active", return_value=False):
+            land.check_line(config.RUNS / state["waiting_on"]["line"])
+        self.assertIn(decision, record.read_state(self.run_dir)["waiting_on"])
+
+    def break_fence(self):
+        self.git("checkout", "-q", self.heads[0])
+        self.git("rm", "-q", "fence.txt")
+        self.git("commit", "-qm", "Missing fence")
+        self.heads[0] = self.git("rev-parse", "HEAD")
+        self.hand_push(0)
+        self.git("checkout", "HEAD^", "--", "fence.txt")
+        self.git("commit", "-qm", "Restore fence")
+        self.heads[1] = self.git("rev-parse", "HEAD")
+
+    def profile(self, wt):
+        self.profiles.append(tuple(run.git(wt, "config", "--get", key, check=False)
+                                   for key in ("acme.profile", "acme.other")))
+
+    def reviewer(self, cfg, name, body, workspace, *args, **kw):
+        self.profile(workspace)
+        return super().reviewer(cfg, name, body, workspace, *args, **kw)
+
+    def fix(self, lp):
+        self.profile(lp.wt)
+        super().fix(lp)
+
+    def test_interrupted_landing_fix_restores_the_overridden_caller_value(self):
+        self.break_fence()
+        os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="acme.profile", GIT_CONFIG_VALUE_0="acme-caller")
+        self.project.write_text("GIT_CONFIG_VALUE_0=acme-project\n")
+        self.check_line("fix")
+
+        def interrupt(lp):
+            self.profile(lp.wt)
+            raise InterruptedError()
+
+        with patch.object(self, "fix", interrupt), self.assertRaises(InterruptedError):
+            self.review(["PASS"])
+        self.assertEqual(self.profiles, [("acme-project", "")] * 2)
+        self.assertEqual(self.git("config", "--get", "acme.profile"), "acme-caller")
+        for value in ("acme-project", "acme-caller"):
+            self.assertNotIn(value, (self.run_dir / "run.json").read_text())
+
+    def test_fix_and_review_keep_the_surviving_pair_at_its_original_key(self):
+        self.break_fence()
+        settings = self.root / "defaults"
+        settings.write_text("[acme]\nprofile=default\n")
+        os.environ["GIT_CONFIG_GLOBAL"] = str(settings)
+        self.project.write_text("GIT_CONFIG_COUNT=2\nGIT_CONFIG_KEY_0=acme.profile\n"
+                                "GIT_CONFIG_KEY_1=acme.other\nGIT_CONFIG_VALUE_1=other\n")
+        with patch.dict(os.environ, GIT_CONFIG_VALUE_0="isolated"):
+            self.check_line("fix")
+        self.assertEqual(self.review(["PASS", "PASS"])["state"], "waiting")
+        self.assertEqual(self.profiles, [("isolated", "other"), ("default", "other"), ("default", "other")])
+        self.assertNotIn("GIT_CONFIG_COUNT", os.environ)
+
+    def test_count_alone_can_resume_without_the_original_pair(self):
+        self.project.write_text("GIT_CONFIG_COUNT=1\n")
+        with patch.dict(os.environ, GIT_CONFIG_KEY_0="acme.profile", GIT_CONFIG_VALUE_0="isolated"):
+            self.check_line("land")
+        self.assertEqual(self.profiles, [("isolated", "")])
+        self.assertTrue(self.review(["PASS"])["merged"])
+
+    def test_restart_prefers_the_saved_clone_and_uses_its_rewrite_before_reading_the_fix(self):
+        self.break_fence()
+        config.CODE.mkdir(exist_ok=True)
+        self.repo = self.repo.rename(config.CODE / "widget")
+        source = self.root / "acme-upstream/acme/widget.git"
+        source.parent.mkdir(parents=True)
+        source.symlink_to(self.remote)
+        mirror = self.root / "acme-mirror.git"
+        mirror.symlink_to(self.remote)
+        self.git("remote", "set-url", "origin", str(source))
+        (config.ENV / "widget.env").write_text(
+            f"GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=url.{mirror}.insteadOf\nGIT_CONFIG_VALUE_0={source}\n")
+        push = run.push_pr_branch
+
+        def interrupt(*args):
+            push(*args)
+            raise InterruptedError()
+
+        def view(url, **kw):
+            self.assertEqual(self.git("remote", "get-url", "origin"), str(mirror))
+            return self.view(url, **kw)
+
+        with patch.object(run, "checkout_for", self.checkout_for):
+            self.check_line("fix")
+            with patch.object(run, "push_pr_branch", interrupt), self.assertRaises(InterruptedError):
+                self.review(["PASS"])
+            shutil.copytree(self.repo, config.CODE / "sandbox")
+            (config.ENV / "sandbox.env").write_text(
+                "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=acme.profile\nGIT_CONFIG_VALUE_0=sandbox\n")
+            with patch.object(run, "pr_view", view):
+                self.check_line("land")
+            state = self.review(["PASS", "PASS"])
+        self.assertEqual(state["repo"], str(self.repo))
+        self.assertEqual(self.profiles, [("", "")] * 3)
+        self.assertTrue(state["merged"], state["merge_note"])
+        self.assertEqual(self.git("remote", "get-url", "origin"), str(source))
+        self.assertNotIn(str(mirror), (self.run_dir / "run.json").read_text())
+
+    def test_invalid_caller_or_project_value_stays_out_of_git_errors(self):
+        with patch.object(gitcall, "gh", return_value=(1, "HTTP 502")):
+            self.assertEqual(self.review(["PASS"])["state"], "error")
+        controls = dict(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.bare", GIT_CONFIG_VALUE_0="acme-invalid")
+        for caller, project, error in (
+                (controls, {}, config.Error),
+                ({}, controls, config.Error),
+                ({}, {"GIT_CONFIG_PARAMETERS": "'core.bare=acme-invalid-askpass'"}, gitcall.Stopped)):
+            self.project.write_text("".join(f'{k}="{v}"\n' for k, v in project.items()))
+            with self.subTest(project=project), patch.dict(os.environ, caller), \
+                    patch.object(run, "pr_view", return_value={**self.pr, "headRefOid": self.heads[0]}):
+                with self.assertRaisesRegex(error, "git rev-parse HEAD failed") as caught:
+                    self.review(["PASS"])
+                self.assertIs(type(caught.exception), error)
+                self.assertNotIn("acme-invalid", str(caught.exception))
+                self.assertNotIn("GIT_CONFIG_PARAMETERS", os.environ)
+
+    def test_merge_retry_does_not_record_the_missing_mirror(self):
+        source, mirror = self.root / "fork.git", self.root / "acme-private-fork.git"
+        mirror.symlink_to(self.remote)
+        self.project.write_text(
+            f"GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=url.{mirror}.insteadOf\nGIT_CONFIG_VALUE_0={source}\n")
+        self.check_line("land")
+
+        def api(*args, **kw):
+            current, why = self.gh_json(*args, **kw)
+            if "head" in current:
+                current["head"]["repo"]["clone_url"] = str(source)
+            return current, why
+
+        def flaky(cwd, *args, **kw):
+            if args[:2] == ("pr", "merge") and mirror.exists():
+                mirror.unlink()
+                return 1, "HTTP 502"
+            return self.gh(cwd, *args, **kw)
+
+        with patch.object(deliver, "gh_json", api), patch.object(gitcall, "gh", flaky), \
+                patch.object(run.turns, "transient_delay", return_value=0):
+            state = self.review(["PASS"])
+        self.assertIn("could not re-check the PR: cannot read the PR head from git", state["merge_note"])
+        self.assertNotIn(mirror.name, (self.run_dir / "run.json").read_text())
+
+
 class DeliveryOrigin(OwnPr):
     def setUp(self):
         super().setUp()

@@ -266,7 +266,7 @@ def git(repo, *args, check=True, env=None, decode=None, data=None):
     halted = stopped(code, err)
     if (check or halted) and code != 0:
         raise (Stopped if halted else config.Error)(
-            shown(f"git {' '.join(args)} failed in {repo}: {err.strip()}"))
+            shown(f"git {' '.join(args)} failed in {repo}: {diagnostic(err.strip(), env)}"))
     return out if decode else trimmed(args, out)
 
 
@@ -289,20 +289,30 @@ def git_out(repo, *args, timeout=None, env=None, before_retry=None):
     extra = {"before_retry": before_retry} if before_retry is not None else {}
     code, out, err = tool_run(["git", "-C", str(repo), *args], timeout=timeout, env=env, **extra)
     if stopped(code, err):
-        detail = (out + err).strip()
-        if args[:1] == ("fetch",):
-            detail = fetch_diagnostic(detail, env)
+        detail = diagnostic((out + err).strip(), env, fetch=args[:1] == ("fetch",))
         raise Stopped(shown(f"git {' '.join(args)} stopped in {repo}: {detail}"))
     return code, trimmed(args, out if code == 0 else out + err)
 
 
 def fetch_diagnostic(out, env=None):
+    return diagnostic(out, env, fetch=True)
+
+
+def diagnostic(out, env=None, *, fetch=False):
     """Git can echo inline settings in pieces. Hide the whole diagnostic only when
     reporting a failure, since ref lock and missing pull ref retries need the original."""
+    pr = hasattr(_RUN_CONTEXT, "pr_git")
+    if not (pr or fetch):
+        return out
     for name, value in {**tool_env(), **(env or {})}.items():
         if not value:
             continue
         key = os.fsencode(name)
+        if pr and (key == b"GIT_REPLACE_REF_BASE"
+                   or key in (b"GIT_CONFIG_GLOBAL", b"GIT_CONFIG_SYSTEM") and os.fsdecode(value) != os.devnull
+                   or key in (b"GIT_CONFIG_NOSYSTEM", b"GIT_NO_REPLACE_OBJECTS")
+                   and os.fsdecode(value) not in ("0", "1")):
+            return "check the Git settings (Git output hidden)"
         if key == b"GIT_CONFIG_PARAMETERS" or (
                 key == b"GIT_CONFIG_COUNT" and not re.fullmatch(rb"\s*[+-]?0+", os.fsencode(value))):
             return "check the inline Git settings (Git output hidden)"
@@ -1957,7 +1967,7 @@ def make_worktree(repo, run_id, slug, base):
     wt = config.WT / run_id
     code, out = add_worktree(repo, wt, branch)
     if code:
-        raise config.Error(f"git worktree add {wt} failed in {repo}: {out}")
+        raise config.Error(f"git worktree add {wt} failed in {repo}: {diagnostic(out)}")
     return wt, branch
 
 
@@ -2182,8 +2192,8 @@ def _read_git(repo, args, env):
     except subprocess.TimeoutExpired as exc:
         raise Stopped(shown(f"git {' '.join(args[:2])} ran past {exc.timeout:g}s in {repo}"))
     if proc.returncode:
-        raise config.Error(shown(f"git {' '.join(args[:2])} failed in {repo}: "
-                                 f"{proc.stderr.decode(errors='replace').strip()}"))
+        detail = diagnostic(proc.stderr.decode(errors="replace").strip(), env)
+        raise config.Error(shown(f"git {' '.join(args[:2])} failed in {repo}: {detail}"))
     return proc.stdout
 
 
