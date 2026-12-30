@@ -12,6 +12,7 @@ from collections import Counter
 import json
 import os
 import re
+import shutil
 import stat
 import tempfile
 import time
@@ -1862,6 +1863,66 @@ def _read_git_pointer(base, path, file_id, wt, prefix=b"gitdir: "):
     return ptr_id, target, file_id(target, optional=True)
 
 
+def _env_var(env, name):
+    """Effective value of `name` in Git's child environment, or None if unset."""
+    return env[name] if env is not None and name in env else os.environ.get(name)
+
+
+def _git_nosystem(env):
+    """Whether `GIT_CONFIG_NOSYSTEM` disables Git's system config file."""
+    raw = _env_var(env, "GIT_CONFIG_NOSYSTEM")
+    if not raw:
+        return False
+    low = raw.lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    num = low.lstrip(" \t\n\r\f\v")
+    if num.startswith(("+", "-")):
+        num = num[1:]
+    if num.startswith("0x"):
+        num = num[2:]
+    if num and num[-1] in "kmg":
+        num = num[:-1]
+    return bool(num) and any(ch != "0" for ch in num)
+
+
+def _top_level_configs(base, env, common_path):
+    """Top-level Git config files Git reads even when empty or absent."""
+    paths = []
+    if not _git_nosystem(env):
+        sys_cfg = _env_var(env, "GIT_CONFIG_SYSTEM")
+        if sys_cfg is not None:
+            if sys_cfg:
+                paths.append(base / sys_cfg)
+        else:
+            paths.append(Path("/etc/gitconfig"))
+            if git_bin := shutil.which("git", path=_env_var(env, "PATH")):
+                bin_path = Path(git_bin).absolute()
+                paths.append(bin_path.parent.parent / "etc/gitconfig")
+                try:
+                    paths.append(bin_path.resolve().parent.parent / "etc/gitconfig")
+                except OSError:
+                    pass
+    global_cfg = _env_var(env, "GIT_CONFIG_GLOBAL")
+    if global_cfg is not None:
+        if global_cfg:
+            paths.append(base / global_cfg)
+    else:
+        xdg = _env_var(env, "XDG_CONFIG_HOME")
+        home = _env_var(env, "HOME")
+        if xdg:
+            paths.append(base / xdg / "git/config")
+        elif home:
+            paths.append(base / home / ".config/git/config")
+        if home:
+            paths.append(base / home / ".gitconfig")
+    if common_path is not None:
+        paths.append(common_path / "config")
+    return paths
+
+
 def _worktree_config_enabled(entries):
     """Whether any listed `extensions.worktreeconfig` entry can enable `config.worktree`."""
     for entry in entries[1::2]:
@@ -1927,6 +1988,15 @@ def _origin_settings(wt, env):
         if isinstance(dir_id[1], tuple) and dir_id[1][0] == "dir"
         else None
     )
+    common_path = (
+        cd_ptr[1] if cd_ptr is not None and cd_ptr[1] is not None
+        else (gitdir_path or base / ".git")
+        if isinstance(dir_id[1], tuple) and dir_id[1][0] == "dir"
+        else None
+    )
+    for path in _top_level_configs(base, env, common_path):
+        if path not in files:
+            files[path] = file_id(path, optional=True)
     worktree = None
     if _worktree_config_enabled(entries):
         if onbranch is not None:
