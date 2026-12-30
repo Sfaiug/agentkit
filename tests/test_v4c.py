@@ -524,6 +524,8 @@ sys.exit(item.get("rc", 0))
         config.ensure_dirs()
         d = config.RUNS / "passed"
         d.mkdir()
+        gitcall.git(d, "init", "-q", "-b", "ak/test")
+        gitcall.git(d, "commit", "--allow-empty", "-m", "reviewed", env=gitcall.STAMP)
         (d / "task.md").write_text("---\nrepo: none\n---\n# Test\n\n## Done when\n```bash\ntrue\n```\n")
         state = {**reviewed(), "run_id": "passed", "title": "Test", "state": "pass", "verdict": "PASS",
                  "base": "origin/dev", "target": "release/v4", "base_sha": SHA,
