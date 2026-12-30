@@ -411,6 +411,7 @@ class Live:
         self._tried_hub = False          # subscribed, or tried, since the menu was last back
         self._primed_hub = False         # `last` is the server's, its stamp unknown (`watch`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
+        self._hub_at = 0.0               # last warm listing, unaffected by a row edit (`put`)
         self.kept = {}                   # each seat's row as its reads last decided it
         self.stamped = {}                # snapshot of `kept`'s stamps under `reading`, for `_look`
         self._looked = {}                # each gone seat's (stamp, clock) as `_look` last announced it
@@ -475,8 +476,8 @@ class Live:
         The looks are `v5o_groups`' own -- each seat captured, decided, and written to its record
         and its bar -- in a thread of their own, so a seat whose capture hangs holds up no read
         and no draw: the read is the records as they stand, and a look landing has them read
-        again (`ask`) for its words to be drawn.  They decide on `records`, the runs the read
-        that started them read, so a pass reads nothing of its own.  One pass at a time; one
+        again (`ask`) for its words to be drawn.  They reuse the listing's run records when
+        available, otherwise `v5o_groups` reads them here off the draw.  One pass at a time; one
         still going is not doubled, and a menu that has left starts none: whether this one
         started is the answer.
         """
@@ -493,8 +494,9 @@ class Live:
         unvisited = set(carry) if only is None else set()
         try:
             with look.one_look():      # a pass of its own, off the read's thread (`rows`)
-                held = _RUN_RECORDS    # the read's, as `records` are: a look reads no runs itself
-                if held is not None and held.root[:3] == (config.RUNS, config.STATE, os.getpid()):
+                held = _RUN_RECORDS
+                if (records is not None and held is not None
+                        and held.root[:3] == (config.RUNS, config.STATE, os.getpid())):
                     held.reader.lend()
                 if only is None and not unvisited:
                     v5o_groups(self.cfg, found, records, looked=self._looked, stamped=stamped)
@@ -551,8 +553,18 @@ class Live:
         with self.reading:
             if self.leaves != leaves:
                 return
-            self.read_from = found, records
-            self.stamped = {name: entry[0] for name, entry in self.kept.items()}
+            if (read_started >= self._hub_at or cfg is not self._drawn_cfg
+                    or found == self.read_from[0]):
+                self.read_from = found, records
+                self.stamped = {name: entry[0] for name, entry in self.kept.items()}
+            else:
+                # This may be the only sight of a closure between identical live listings.
+                # Keep a queued opening's records unless we discover another opening.
+                closed = _closed_seats(found) & self.met
+                queued = self._met_closed - _closed_seats(self.read_from[0])
+                if not queued or closed - self._met_closed:
+                    self._warm_listing(self.read_from[0])
+                self._met_closed |= closed
             self.meet(look)
             # begun before a warm read drawn since, it is not drawn over it but on a reloaded config
             if read_started >= self.fresh_at or cfg is not self._drawn_cfg:
@@ -586,7 +598,7 @@ class Live:
         pass has looked at, or a focused pass for formerly closed seats that are now live."""
         found, records = self.read_from
         listed = {seat["name"] for seat in found}
-        closed = {seat["name"] for seat in found if _seat_closed(seat)}
+        closed = _closed_seats(found)
         self.met &= listed            # one that went and came back is new
         self._met_closed = (self._met_closed & listed) | (closed & self.met)
         full = look or self._look_owed or bool(listed - self.met)
@@ -692,6 +704,22 @@ class Live:
             self.watching.clear()
         self.hub.close()
 
+    def _warm_listing(self, found):
+        # A warm frame carries no runs. Leave the read to the pass, if one is due.
+        self.read_from = found, None
+        self.stamped = {}
+
+    def _take_hub(self, fresh, read_at):
+        """Accept a newer warm server frame under `reading` and schedule any look its seats owe."""
+        self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
+        switches_handed(fresh[1])
+        if self.read_from is None:
+            return  # the watcher's first read supplies the first pass
+        self._hub_at = read_at
+        if self.read_from[0] != fresh[0]:
+            self._warm_listing(fresh[0])
+            self.meet()
+
     def back(self):
         """The owner is back: the menu draws at once what the last read left, or the warm server's
         read where that began after it, waited on for HUB_WAIT at most (`_hub_wait`); and the
@@ -701,8 +729,7 @@ class Live:
             fresh, read_at = got
             with self.reading:
                 if read_at > self.fresh_at:     # never an older read over a newer one
-                    self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
-                    switches_handed(fresh[1])
+                    self._take_hub(fresh, read_at)
         self.watching.set()
         self._tried_hub = False
         self.owed = None                 # none was owed while away: its wait starts here
@@ -739,8 +766,7 @@ class Live:
             if not (self.watching.is_set() and self.last is not None
                     and (read_at > self.fresh_at or catch_up and self._primed_hub)):
                 return False             # never an older read over a newer one
-            self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
-            switches_handed(fresh[1])
+            self._take_hub(fresh, read_at)
         return True
 
     def recorded(self):
@@ -2330,9 +2356,9 @@ def _silent(runs, now):
 FOLDS = Folds()
 
 
-def _seat_closed(session):
-    """Whether `session` is not a live tmux seat (owner-stopped, exited, or record-only)."""
-    return bool(session.get("closed")) or any(session.get(key) for key in orch.CLOSED)
+def _closed_seats(found):
+    """Names of owner-stopped, exited and record-only seats."""
+    return {s["name"] for s in found if s.get("closed") or any(s.get(key) for key in orch.CLOSED)}
 
 
 @look.one_look()

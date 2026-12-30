@@ -10,13 +10,13 @@ attach; no tmux server and no seat.
 import io
 import sys
 import threading
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, notify, orch, watch
+from agentkit import config, menu, notify, orch, record, warm, watch
 
 SEAT = "fix-api"
 
@@ -414,6 +414,244 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         self.assertEqual((seen, self.said("acme-docs")),
                          ([("acme-api", 1), ("acme-docs", 2)],
                           ("needs you", "After aborted full pass?")))
+
+    def take_frame(self, live, seats, source="apply_hub"):
+        if source == "back":
+            live.away()
+        frame = [list(seats), ([], [], 0, {})]
+        with patch.object(warm, "latest_stamped", return_value=(frame, menu.time.monotonic())):
+            getattr(live, source)()
+        self.assertIs(live.last[0], frame[0])
+
+    def enter(self, live):
+        live.away()
+        orch.seen_by_user(SEAT, next(seat for seat in live.last[0] if seat["name"] == SEAT))
+
+    def frame_during_read(self, live, seats, look=False):
+        rows = menu.rows
+
+        def racing_rows(cfg, kept=None):
+            current = rows(cfg, kept)
+            self.take_frame(live, seats)
+            return current
+
+        with patch.object(menu, "rows", racing_rows):
+            live.read(look=look)
+
+    @contextmanager
+    def finishing_pass(self, live):
+        """Hold the old pass after its last seat until the owner has entered the new one."""
+        started, release = threading.Event(), threading.Event()
+        groups = menu.v5o_groups
+
+        def pause(*args, **kw):
+            result = groups(*args, **kw)
+            if kw.get("look", True):
+                started.set()
+                release.wait(30)
+            return result
+
+        try:
+            with patch.object(menu, "v5o_groups", pause):
+                live.read(look=True)
+                first = live.looker
+                self.assertTrue(started.wait(30))
+            yield
+        finally:
+            release.set()
+        self.next_look(live, first)
+
+    def save_run(self, **changes):
+        directory = config.RUNS / "acme"
+        directory.mkdir(exist_ok=True)
+        state = dict(run_id=directory.name, title="Fix the API", launched_session=SEAT,
+                     state="running", started_at=9900, **record.process_owner())
+        record.save_state(directory, {**state, **changes})
+
+    def test_warm_subscription_leaves_the_first_pass_to_the_watcher(self):
+        seats = [self.seat(SEAT)]
+        self.save_run(state="pass", merged=True, finished_at=200, started_at=100)
+        frame = [seats, ([], [], 0, {})]
+        live = self.menu(seats)
+        live.watcher = object()  # run its first poll ourselves
+        with patch.object(warm, "handed", return_value=None), \
+                patch.object(warm, "latest", return_value=frame), \
+                patch.object(live.hub, "connect", return_value=True), \
+                patch.object(record, "runs_now", wraps=record.runs_now) as history:
+            live.watch(live.last)
+            with patch.object(warm, "latest_stamped", return_value=(frame, live.fresh_at - 1)):
+                live.connect_hub()
+            self.assertIsNone(live.looker)
+            live.poll()
+            live.looker.join(30)
+            self.assertEqual(self.said(SEAT), ("idle", ""))
+            history.assert_not_called()
+
+    def test_local_refresh_supplies_current_runs_and_stamps_to_a_matching_warm_frame(self):
+        seats = [self.seat(SEAT), self.seat("acme-gone", resumable=True)]
+        live = self.menu(seats)
+        live.read()
+        live.looker.join(30)
+        self.save_run()
+        menu.seat_row_state(self.cfg, seats[0])
+        working = ("working", "1 running · Fix the API")
+        self.assertEqual(self.said(SEAT), working)
+        watch.seat_write("acme-gone", word="needs you", reason="stale gone row")
+        with patch.object(record, "runs_now", wraps=record.runs_now) as history:
+            self.frame_during_read(live, seats, look=True)
+            live.looker.join(30)
+            history.assert_not_called()
+        self.assertEqual(self.said(SEAT), working)
+        self.assertEqual(self.said("acme-gone"), ("idle", "session closed: press 2 to reopen"))
+
+    def test_warm_opening_keeps_the_current_run(self):
+        seats = []
+        live = self.menu(seats)
+        ended = dict(state="pass", merged=True, finished_at=9990)
+        for source in ("apply_hub", "back"):
+            for changes, expected in (({}, ("working", "1 running · Fix the API")),
+                                      (ended, ("idle", ""))):
+                with self.subTest(source=source, expected=expected):
+                    seats[:] = [self.seat(SEAT, restart="starts fresh", closed=None)]
+                    live.watching.set()
+                    live.read()
+                    live.looker.join(30)
+                    seats[0] = self.seat(SEAT)
+                    self.save_run(**changes)
+                    menu.seat_row_state(self.cfg, seats[0])  # another reader already announced it
+                    self.assertEqual(self.said(SEAT), expected)
+                    previous = live.looker
+                    self.take_frame(live, seats, source)
+                    self.enter(live)
+                    self.next_look(live, previous)
+                    self.assertEqual(self.said(SEAT), expected)
+
+    def test_warm_frame_opening_schedules_focused_look_before_owner_enters(self):
+        looked, real_state = [], menu.seat_row_state
+
+        def spy(cfg, session, look=True, **facts):
+            if look:
+                looked.append((session["name"], facts.get("number")))
+            return real_state(cfg, session, look=look, **facts)
+
+        seats = [self.seat(SEAT, restart="starts fresh", closed=None),
+                 self.seat("acme-exited", exited=True)]
+        live = self.menu(seats, seat_row_state=spy)
+        for source in ("apply_hub", "back"):
+            with self.subTest(source=source):
+                live.watching.set()
+                live.read(look=True)
+                live.looker.join(30)
+                self.assertIn("reopen", self.said(SEAT)[1])
+                watch.seat_write("acme-exited", word="needs you", reason="untouched exited")
+                looked.clear()
+                seats[0] = self.seat(SEAT)
+                config._write_json(config.hook_facts_path(SEAT),
+                                   dict(event="UserPromptSubmit", session=SEAT, at=9990))
+                notify.record(SEAT, "needs", "Ship it?")
+                with patch.object(watch.statusbar, "_write") as bar:
+                    self.take_frame(live, reversed(seats), source)
+                    self.enter(live)
+                    live.looker.join(30)
+                self.assertEqual(bar.call_args.args[:2], (SEAT, "needs you"))
+                self.assertEqual(bar.call_args.kwargs["reason"], "Ship it?")
+                self.assertEqual((looked, self.said(SEAT), self.said("acme-exited")[1]),
+                                 ([(SEAT, 2)], ("needs you", "Ship it?"), "untouched exited"))
+
+                live.watching.set()
+                seats[0] = self.seat(SEAT, restart="starts fresh", closed=None)
+                config.notify_path(SEAT).unlink()
+                with self.finishing_pass(live):
+                    looked.clear()
+                    seats[0] = self.seat(SEAT)
+                    notify.record(SEAT, "needs", "Open during pass?")
+                    self.take_frame(live, seats, source)
+                    self.enter(live)
+                    self.assertEqual(looked, [])
+                self.assertEqual((looked, self.said(SEAT)),
+                                 ([(SEAT, 1)], ("needs you", "Open during pass?")))
+                seats[0] = self.seat(SEAT, restart="starts fresh", closed=None)
+                config.notify_path(SEAT).unlink()
+
+    def test_stale_local_read_does_not_clobber_newer_warm_frame_opening(self):
+        seats = [self.seat(SEAT, restart="starts fresh", closed=None)]
+        live = self.menu(seats)
+        rows = menu.rows
+
+        def racing_rows(cfg, kept=None):
+            stale = rows(cfg, kept)
+            seats[0] = self.seat(SEAT)
+            notify.record(SEAT, "needs", "Fresh warm?")
+            self.take_frame(live, seats)
+            return stale
+
+        with self.finishing_pass(live):
+            with patch.object(menu, "rows", racing_rows):
+                live.read()
+            self.enter(live)
+        self.assertEqual(self.said(SEAT), ("needs you", "Fresh warm?"))
+
+    def test_local_read_on_reloaded_config_draws_and_looks_over_a_warm_closure(self):
+        seats = [self.seat(SEAT, restart="starts fresh", closed=None)]
+        live = self.menu(seats)
+        live.read()
+        live.looker.join(30)
+        live.cfg = dict(live.cfg)
+        rows = menu.rows
+
+        def reload_rows(cfg, kept=None):
+            self.take_frame(live, seats)
+            seats[0] = self.seat(SEAT)
+            notify.record(SEAT, "needs", "Ready on reload?")
+            return rows(cfg, kept)
+
+        with patch.object(menu, "rows", reload_rows):
+            live.read()
+        self.assertEqual(live.last[0], seats)
+        self.enter(live)
+        live.looker.join(30)
+        self.assertEqual(self.said(SEAT), ("needs you", "Ready on reload?"))
+
+    def test_only_the_slow_local_read_saw_the_closure_between_identical_live_listings(self):
+        seats = [self.seat(SEAT)]
+        live = self.menu(seats)
+        live.read()
+        live.looker.join(30)
+        seats[0] = self.seat(SEAT, restart="starts fresh", closed=None)
+        menu.seat_row_state(self.cfg, seats[0], number=1)
+        self.assertIn("reopen", self.said(SEAT)[1])
+        rows = menu.rows
+
+        def closed_then_warm(cfg, kept=None):
+            closed = rows(cfg, kept)
+            seats[0] = self.seat(SEAT)
+            self.save_run()
+            self.take_frame(live, seats)
+            return closed
+
+        with patch.object(menu, "rows", closed_then_warm):
+            live.read()
+        self.assertEqual(live.last[0], seats)
+        self.enter(live)
+        live.looker.join(30)
+        self.assertEqual(self.said(SEAT), ("working", "1 running · Fix the API"))
+
+    def test_matching_warm_frame_keeps_a_queued_local_openings_records(self):
+        seats = [self.seat(SEAT, restart="starts fresh", closed=None), self.seat("acme-docs")]
+        live = self.menu(seats)
+        with patch.object(record, "runs_now", side_effect=OSError("cannot list runs")) as scan:
+            with self.finishing_pass(live):
+                seats[0] = self.seat(SEAT)
+                self.save_run()
+                live.read()
+                self.take_frame(live, seats)
+                # Only a slower local read saw another seat attached in between.
+                matching = list(seats)
+                seats[1] = dict(seats[1], attached=True)
+                self.frame_during_read(live, matching)
+                self.enter(live)
+            scan.assert_not_called()
+        self.assertEqual(self.said(SEAT), ("working", "1 running · Fix the API"))
 
 
 if __name__ == "__main__":
