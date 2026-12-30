@@ -204,6 +204,7 @@ class Lander(LanderFixture, unittest.TestCase):
             current["waiting_on"].pop("land")
             self.assertEqual(current["waiting_on"].pop("after"),
                              {} if directory == first else {first.name: tree})
+            self.assertTrue(record.finite_number(current.pop("verdict_at")))
             self.assertEqual(current, original)
             self.assertEqual(run.git(self.repo, "rev-parse", original["branch"]),
                              original["review"]["head_sha"])
@@ -996,6 +997,7 @@ class Lander(LanderFixture, unittest.TestCase):
         current = record.read_state(directory)
         tree = current["waiting_on"].pop("land")
         self.assertEqual(current["waiting_on"].pop("after"), {})
+        self.assertTrue(record.finite_number(current.pop("verdict_at")))
         self.assertEqual(current, original)
         self.assertEqual(land.passed(self.turn, tree)["tested"], tree)
         self.assertEqual(len(gate._heavy_held()), 0)
