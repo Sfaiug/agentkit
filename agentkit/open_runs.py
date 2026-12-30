@@ -105,7 +105,8 @@ def _open(directory, state):
     if written is None or time.time_ns() - written < WRITTEN:
         return True
     try:
-        if word == "error" and transitions.going(state):
+        if (word == "error" and record.finite_number(state.get("error_retry_at"))
+                and transitions.going(state)):
             return True
         if (word != "stopped" and state.get("merged") and not state.get("live_at")
                 and state.get("health")):

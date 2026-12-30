@@ -222,6 +222,11 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
             ("nan-health", {**base_health, "finished_at": float("nan")}),
             ("bad-health-field", {**base_health, "health": "true"}),
             ("empty-health", {**base_health, "health": {}}),
+            ("obj-health-cmd", {**base_health, "health": {"command": {"bad": 1}}}),
+            ("nul-health-cmd", {**base_health, "health": {"command": "true\0bad"}}),
+            ("blank-health-cmd", {**base_health, "health": {"command": "   "}}),
+            ("bad-health-repo", {**base_health, "repo": ["bad"]}),
+            ("nul-health-repo", {**base_health, "repo": "/repo\0bad"}),
             ("unscheduled-error", dict(state="error", finished_at=self.now - 7200)),
             ("handed-back-retry", {**base_retry, "handed_back": self.now - 10}),
             ("notified-retry", {**base_retry, "recovery_notified": self.now - 10}),
@@ -230,6 +235,7 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
             ("expired-since-retry", {**base_retry, "error_since": self.now - 90000}),
             ("missing-session-retry", {**base_retry, "launched_session": "gone"}),
             ("huge-retry-at", {**base_retry, "error_retry_at": 10**400}),
+            ("neg-huge-retry-at", {**base_retry, "error_retry_at": -(10**400)}),
             ("huge-retry-ended", {**base_retry, "finished_at": 10**400}),
             ("nul-session-retry", {**base_retry, "launched_session": "bad\0name"}),
         ):
@@ -243,11 +249,17 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         self.assertEqual({d.name for d, _ in reader.split[1]} | expected,
                          {d.name for d, _ in shown})
         self.assertFalse(watch.awaiting_live({**base_health, "repo": "r", "finished_at": 10**400}))
-        self.assertFalse(transitions.may_be_going({**base_retry, "error_retry_at": 10**400}))
+        # Display filtering stays local: scheduler/inspection rules keep their existing behavior.
+        self.assertTrue(transitions.may_be_going({**base_retry, "error_retry_at": -(10**400)}))
+        retry_dir = config.RUNS / "retry"
+        retry_state = record.read_state(retry_dir, shared=True)
+        with patch.object(Path, "is_file", side_effect=OSError("transient stat error")):
+            with self.assertRaises(OSError):
+                transitions.tick_admission(retry_state, now=self.now)
+            self.assertFalse(open_runs._open(retry_dir, retry_state))
         with patch.object(transitions, "going", side_effect=record.StopRequested):
             with self.assertRaises(record.StopRequested):
-                open_runs._open(config.RUNS / "retry", record.read_state(config.RUNS / "retry",
-                                                                         shared=True))
+                open_runs._open(retry_dir, retry_state)
 
     def test_historic_runs_do_not_query_session_or_watch(self):
         for n in range(10):
@@ -274,6 +286,10 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         self.assertEqual(reader.split[2], [])
 
     def test_transition_to_rest_stays_consistent_with_split_fold_and_full_read_timing(self):
+        self.case("a-nan", merged=True, finished_at=float("nan"),
+                  health={"command": "true"}, title="Fix A")
+        self.case("a-huge", merged=True, finished_at=10**400,
+                  health={"command": "true"}, title="Fix A")
         self.case("ordinary", finished_at=self.now - 7200, title="Fix A")
         health = self.case("health", merged=True, finished_at=self.now - 7200,
                            health={"command": "true"}, title="Fix A")
@@ -318,7 +334,7 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
             after_full = read()
         self.assertEqual(reader.split[2], [])
         self.assertEqual({d.name for d, _ in reader.split[1]},
-                         {"ordinary", "health", "retry", "live-done"})
+                         {"a-nan", "a-huge", "ordinary", "health", "retry", "live-done"})
         self.assertNotIn(health, reader.open)
         self.assertNotIn(retry, reader.open)
         assert_fold_matches(after_full)

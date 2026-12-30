@@ -11162,14 +11162,15 @@ def awaiting_live(state, now=None):
     proves itself is the one record the merge left (`merge_record`) and health followers keep until it
     passes (`after_merge_health`); nothing is read again here."""
     now = time.time() if now is None else now
-    finished = state.get("finished_at")
-    if (not state.get("merged") or state.get("live_at") or not state.get("repo")
+    repo, finished = run_record.text(state, "repo"), state.get("finished_at")
+    if (not state.get("merged") or state.get("live_at") or not repo or "\0" in repo
             or not run_record.finite_number(finished)
             or not 0 <= now - finished <= AFTER_MERGE_WINDOW):
         return False
     # A damaged non-dict `health` cannot be awaited for display, though monitoring keeps it unknown.
     health = state.get("health")
-    return isinstance(health, dict) and bool(health.get("command"))
+    command = run_record.text(health, "command") if isinstance(health, dict) else None
+    return bool(command) and "\0" not in command
 
 
 def live_path(repo, kind):
