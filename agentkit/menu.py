@@ -7995,17 +7995,6 @@ def config_machines(cfg):
         cfg.setdefault("machines", {}).update({name: {} for name in names})
         return _saved(cfg, cfg, before)
 
-    def stand_ins(known):
-        """Each record here (standby.copies) as (machine, host, age, takes), `machine` the first
-        of `known` but the home whose last reading names its host, else None; and why not."""
-        try:
-            found, why = standby.copies(), ""
-        except config.Error as exc:
-            found, why = [], str(exc)
-        return [(next((machine.name for machine in known if machine.name != machines.HERE
-                       and (machine.said or {}).get("name") == host), None), host, age, takes)
-                for host, age, takes in found], why
-
     def home_rows(listed, host=None):
         """The row making home the stand-in whose record takes over, joined to machine `listed`,
         else, `listed` None, `host` on a row of its own, from `cfg` and the record as each draw
@@ -8014,7 +8003,7 @@ def config_machines(cfg):
         out the one naming it, the row blinking (config_page); once the record no longer takes
         over, it writes nothing and says so."""
         def takers():
-            return [found for same, found, _, takes in stand_ins(machines.known())[0]
+            return [found for same, found, _, takes in machines.stand_ins()[0]
                     if takes in standby.OVER and same == listed and (listed or found == host)]
 
         def row(found):
@@ -8113,13 +8102,13 @@ def config_machines(cfg):
         nonlocal cfg
         cfg = _reread(cfg)
         known = machines.known()
+        names = [machine.name for machine in known]
         record = {machine.name: {"said": machine.said} for machine in known if machine.said}
-        found, why = stand_ins(known)
+        found, why = machines.stand_ins(names, record)
         joined = {same: stand_in_value(age, takes, own=False)
                   for same, _, age, takes in found if same}
-        apart_hosts = [host for same, host, _, _ in found if not same]
-        apart = [((shown := machines.label(host, apart_hosts, cfg=cfg, record=record, host=host),
-                   ("stand-in", host)), stand_in_value(age, takes),
+        labels = machines.stand_in_labels(found, cfg, record)
+        apart = [((shown := labels[host], ("stand-in", host)), stand_in_value(age, takes),
                   stand_in_opens(host, shown) if takes in standby.OVER else None)
                  for same, host, age, takes in found if not same]
         def row_value(machine):
@@ -8130,9 +8119,7 @@ def config_machines(cfg):
                 marks += [("  ", None)] * bool(marks) + [
                     (on, "accent") if word in work else (off, "dim"), (f" {label}", None)]
             return [marks, (machine_value(machine, joined.get(machine.name)), None)]
-        names = [machine.name for machine in known]
-        taken = {shown for (shown, _), _, _ in apart}
-        rows = [((label := machines.label(machine.name, names, taken, cfg=cfg, record=record),
+        rows = [((label := machines.label(machine.name, names, labels.values(), cfg=cfg, record=record),
                   machine.name),
                  row_value(machine), opens(machine.name, label))
                 for machine in known] + apart

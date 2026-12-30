@@ -850,6 +850,10 @@ class Lander(LanderFixture, unittest.TestCase):
         directory = self.member()
         state = record.read_state(directory)
         remote = "acme@runner.example.test"
+        cfg = config.HOME / config.CONFIG_NAME
+        cfg.write_text(f'[machines."{remote}"]\nwork = ["tests"]\n')
+        readings = config.STATE / "machines.json"
+        readings.write_text(json.dumps({remote: {"said": {"name": "acme-mini"}}}))
         checks = land.check_activity
         work = activity.Work("landing", 130, dict(attempt=checks._attempt(state),
                                                   children=[(11, 10, remote, 120)]))
@@ -864,7 +868,19 @@ class Lander(LanderFixture, unittest.TestCase):
                 self.assertEqual(draw().reason, "running tests on runner")
                 self.assertEqual(draw().since, 120)
                 label.assert_called_once_with(remote)
-            label.return_value = "acme-box"
+            copies = config.TMP / menu.standby.COPIES
+            copies.mkdir(exist_ok=True)
+            (copies / "runner").write_text("1789000000 50000 acme-boot-1\nyes\n")
+            entry = (self.turn.name, self.base, 100)
+            behind = activity.Work("behind", 130, dict(attempt=checks._delivery(state, *entry),
+                                                       children=work.identity["children"]))
+            self.assertEqual(draw().reason, f"running tests on {remote}")
+            with patch.object(activity, "current", return_value=[behind]):
+                self.assertEqual(checks.running_behind(directory, state, [entry]),
+                                 (f"running tests on {remote}", 120))
+            readings.write_text(json.dumps({remote: {"said": {"name": "runner"}}}))
+            self.assertEqual(draw().reason, "running tests on runner")
+            cfg.write_text(cfg.read_text() + '[machine_names]\nrunner = "acme-box"\n')
             with checks.look.one_look():
                 self.assertEqual(draw().reason, "running tests on acme-box")
             label.side_effect = OSError

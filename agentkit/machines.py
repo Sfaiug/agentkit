@@ -156,6 +156,29 @@ def _host_of(name, cfg, record):
     return None if name in _listed(cfg) else name
 
 
+def stand_ins(names=None, record=None):
+    """Each copy's first listed machine by probe host, or None for a separate row."""
+    from . import standby
+    try:
+        found = standby.copies()
+    except config.Error as exc:
+        return [], str(exc)
+    if not found:
+        return [], ""
+    if names is None:
+        names = _listed()
+    if record is None:
+        record = _record()
+    return [(next((name for name in names if name != HERE and _said_host(record, name) == host),
+                  None), host, age, takes) for host, age, takes in found], ""
+
+
+def stand_in_labels(found, cfg, record):
+    """The names reserved by stand-ins with their own rows in Machines."""
+    hosts = [host for same, host, _, _ in found if not same]
+    return {host: label(host, hosts, cfg=cfg, record=record, host=host) for host in hosts}
+
+
 def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
     """What ak calls `name` to a person: `[machine_names]` by probe host name, else `this one`
     for `HERE`, else its short ssh address, or `name` on a collision."""
@@ -167,18 +190,18 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
               if isinstance(k, str) and k and isinstance(v, str) and v.strip()}
              if isinstance(cfg.get(NAMES), dict) else {})
     listed = _listed(cfg)
-    peers = [HERE, *listed] if names is None and name in listed else names
-    rec = (_record() if record is None else record) if table and (host is None or peers is not None or listed) else {}
+    if record is None and table and (host is None or names is not None or listed):
+        record = _record()
 
     def given(item, h=None):
         if not table:
             return None
-        who = h if h is not None else _host_of(item, cfg, rec)
+        who = h if h is not None else _host_of(item, cfg, record)
         custom = table.get(who)
         if not custom:
             return None
         # Ignore a hand-edited or stale entry colliding with another listed machine's full address.
-        if any(a != item and (_said_host(rec, a) or a) != who and custom.casefold() == a.casefold()
+        if any(a != item and (_said_host(record, a) or a) != who and custom.casefold() == a.casefold()
                for a in listed):
             return None
         return custom
@@ -186,10 +209,16 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
     if (custom := given(name, host)) or name == HERE:
         return custom or HERE
     shown = _short(name)
+    if shown == name:
+        return name
+    if names is None and name in listed:
+        names = [HERE, *listed]
+        found, _ = stand_ins(listed, record)
+        taken = (*taken, *stand_in_labels(found, cfg, record).values())
     fold = shown.casefold()
     seen = lambda other: given(other) or (HERE if other == HERE else _short(other))
     return name if fold in {t.casefold() for t in taken} or (
-        peers is not None and sum(seen(o).casefold() == fold for o in dict.fromkeys(peers)) > 1
+        names is not None and sum(seen(o).casefold() == fold for o in dict.fromkeys(names)) > 1
     ) else shown
 
 
