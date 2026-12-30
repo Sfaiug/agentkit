@@ -12,7 +12,8 @@ with the tip as both base and subject. No reader of a `check` counts them.
 
 `unanswered_window(db, line, until)` finds two unanswered narrowings each followed
 by a passing whole check in the caller's snapshot. Its rowids are candidates only.
-It neither verifies the pieces nor attributes a result to a run.
+`missing_selection` verifies the two selections and whole splits on growing stacks.
+Silence on a selection says nothing about which tests ran or how they turned out.
 """
 
 from collections.abc import Mapping, Set
@@ -33,6 +34,7 @@ from . import (batch_replay, config, delivery_latency, gitcall, history, record,
                suite_times, verification_delta, verification_patterns)
 
 _ALERT_ITEMS = 1024
+_ATTEMPTS = 16
 _TEST_BYTES = 4096
 _PAYLOAD_BYTES = 64 * 1024
 REPLAY = "decision IN ('hold','check')"
@@ -239,20 +241,41 @@ def unanswered_window(db, line, until):
         if not (type(line) is str and len(line) <= _TEST_BYTES and line.strip() and "\0" not in line
                 and len(line.encode()) <= _TEST_BYTES and batch_replay._in_order(0, until) and until > 0):
             return None
-        # Older SQLite has no octet_length(). Bound even values loaded for comparison.
-        limit = db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
-        text_factory = db.text_factory
-        try:
-            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, min(limit, _PAYLOAD_BYTES))
-            db.text_factory = bytes
-            with closing(db.cursor()) as cursor:
-                cursor.row_factory = None
-                return _window(cursor, line, until)
-        finally:
-            db.text_factory = text_factory
-            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, limit)
-    except (OverflowError, UnicodeEncodeError, sqlite3.Error):
+        with _bounded(db) as cursor:
+            return _window(cursor, line, until)
+    except (OverflowError, UnicodeError, sqlite3.Error):
         return None
+
+
+@contextmanager
+def _bounded(db):
+    # Older SQLite has no octet_length(). Bound even values loaded for comparison.
+    limit = db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
+    text_factory = db.text_factory
+    try:
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, min(limit, _PAYLOAD_BYTES))
+        db.text_factory = str
+        with closing(db.cursor()) as cursor:
+            cursor.row_factory = None
+            yield cursor
+    finally:
+        db.text_factory = text_factory
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, limit)
+
+
+def _guard(cursor, table, needed):
+    cols = [col[1] for col in cursor.execute(f"PRAGMA table_info({table})")]
+    if any(not name or "\0" in name for name in cols):
+        return None
+    lower = {name.lower(): idx for idx, name in enumerate(cols)}
+    if not set(needed) <= lower.keys():
+        return None
+    last = max(lower[name] for name in needed)
+    if last > 32:
+        return None
+    # Touch preceding columns in storage order so SQLITE_LIMIT_LENGTH rejects an
+    # oversized field before SQLite walks its overflow pages to reach later ones.
+    return ", ".join('"' + name.replace('"', '""') + '" IS NULL' for name in cols[:last])
 
 
 def _window(cursor, line, until):
@@ -263,20 +286,9 @@ def _window(cursor, line, until):
     # key checks onto the bound parameter and hide an unbounded index.
     if not _index_only(cursor, bounds, args, (f"{source}WHERE {_NON_PROBE}", ())):
         return None
-    cols = [col[1] if type(col[1]) is str else _text(col[1], "utf-8")
-            for col in cursor.execute("PRAGMA table_info(landing_decisions)").fetchall()]
-    if any(not name or "\0" in name for name in cols):
+    guard = _guard(cursor, "landing_decisions", ("line", "decision", "started_at", "finished_at", "outcome"))
+    if not guard:
         return None
-    lower = {name.lower(): idx for idx, name in enumerate(cols)}
-    needed = ("decision", "started_at", "finished_at", "outcome")
-    if not {"line", *needed} <= lower.keys():
-        return None
-    last = max(lower[name] for name in needed)
-    if last > 32:
-        return None
-    # Touch preceding columns in storage order so SQLITE_LIMIT_LENGTH rejects an
-    # oversized field before SQLite walks its overflow pages to reach the clocks.
-    guard = ", ".join('"' + name.replace('"', '""') + '" IS NULL' for name in cols[:last])
     row_sql = (f"SELECT {guard}, {_CLOCKS}, decision=? COLLATE BINARY AND outcome=? COLLATE BINARY "
                "FROM landing_decisions WHERE rowid=?")
     expected = (("check", "pass"), ("narrow", "unanswered")) * 2
@@ -295,6 +307,122 @@ def _window(cursor, line, until):
         if len(found) == len(expected):
             return tuple(reversed(found))
     return None
+
+
+def missing_selection(db, line, repository, command, tree, until):
+    """Newest then earlier (whole decision rowid, wall seconds), or None without two
+    unanswered selections followed by clean passes within batch_replay.WINDOW."""
+    try:
+        if not (_oid(tree) and type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
+                and type(command) is str and len(command) <= _PAYLOAD_BYTES and command.strip()
+                and "\0" not in command and len(command.encode()) <= _PAYLOAD_BYTES):
+            return None
+        # Keep a read open across both observations even outside a caller transaction.
+        with closing(db.execute(_CHECKS_END)) as end:
+            end.row_factory = None
+            ids = unanswered_window(db, line, until)
+            if not ids:
+                return None
+            with _bounded(db) as cursor:
+                result = _selection(cursor, ids, line, repository, command, tree, until)
+            if result:
+                through, observations = result
+                if through <= end.fetchone()[0]:
+                    return observations
+    except (OverflowError, UnicodeError, sqlite3.Error):
+        return None
+
+
+def _landing_checks(cursor, match, evidence, run, head, after, through):
+    from . import verification_result
+
+    # Count this run's rows before filtering. The command precedes tree on disk,
+    # so guard even the lookup before comparing commits.
+    ids = cursor.execute(
+        f"SELECT {match}, rowid, kind='landing' COLLATE BINARY AND tree=? COLLATE BINARY "
+        "FROM checks INDEXED BY checks_run_id WHERE run_id=? COLLATE BINARY "
+        "AND rowid>? AND rowid<=? ORDER BY rowid LIMIT ?",
+        (head, run, after, through, verification_result.PIECES + 1)).fetchall()
+    if len(ids) > verification_result.PIECES:
+        return None
+    rows = []
+    for *_, rowid, matches in ids:
+        if matches:
+            row = cursor.execute(evidence, (rowid,)).fetchone()[-9:]
+            # Only the command can be long. Reject oversized or mistyped values
+            # before retaining a split's worth of them.
+            if (type(row[2]) is not str or len(row[2].encode()) > verification_result.TEXT
+                    or any(v is not None and (type(v) is not str or len(v) > _TEST_BYTES) for v in row[:2])
+                    or not all(map(record.finite_number, row[3:]))):
+                return None
+            rows.append(row)
+    return rows
+
+
+def _unanswered(rows, command, began, ended):
+    if not rows or not 2 <= len(rows) <= _ATTEMPTS:
+        return False
+    for index, row in enumerate(rows):
+        if (row[:6] != (None, None, command, 1, int(index > 0), 0)
+                or not all(type(flag) is int for flag in row[3:6])
+                or not batch_replay._in_order(began, *row[6:], ended)):
+            return False
+        began = row[-1]
+    return True
+
+
+def _prefix(members, size, run, earlier):
+    # _batch takes the last size names. Here the entire stack must be that batch.
+    if (type(members) is str and len(members.encode()) <= _PAYLOAD_BYTES
+            and type(size) is int and len(earlier) < size <= _ALERT_ITEMS
+            and (names := batch_replay._batch(members, size)) and len(json.loads(members)) == size
+            and names[-1] == run and names[:len(earlier)] == earlier
+            and all(name.strip() and len(name.encode()) <= _TEST_BYTES for name in names)):
+        return names
+
+
+def _selection(cursor, ids, line, repository, command, tree, until):
+    from . import verification_result
+
+    decision = ("run_id, tree_sha, head_sha, members, batch_size, started_at, finished_at, "
+                "after_check, through_check, verification_shadow")
+    fields = "repository_id, split_id, command, exit, rerun, narrow, requested_at, started_at, finished_at"
+    guard = _guard(cursor, "landing_decisions", decision.split(", "))
+    match = _guard(cursor, "checks", ("run_id", "kind", "tree"))
+    checks = _guard(cursor, "checks", fields.split(", "))
+    if not guard or not match or not checks or not _checks_index(cursor):
+        return None
+    sql = f"SELECT {guard}, {decision} FROM landing_decisions WHERE rowid=?"
+    evidence = f"SELECT {checks}, {fields} FROM checks WHERE rowid=?"
+    digest = _command_digest([command])
+    prefix, previous, result = (), 0, []
+    heads, trees, bases, splits = set(), set(), set(), set()
+    for narrow, whole in zip(ids[::2], ids[1::2]):
+        first, second = (cursor.execute(sql, (i,)).fetchone()[-10:] for i in (narrow, whole))
+        run, candidate, head, members, size, began, ended, after, through, seal = second
+        started, finished, lower, upper, planned = first[5:]
+        if (first[:5] != second[:5] or type(first[4]) is not int or planned is not None
+                or started < until - batch_replay.WINDOW
+                or not all(type(n) is int for n in (lower, upper, after, through))
+                or not previous <= lower < upper <= after < through
+                or not (prefix := _prefix(members, size, run, prefix))
+                or shadow_digest(seal, line, candidate, head) != digest or len(candidate) != len(tree)):
+            return None
+        attempts = _landing_checks(cursor, match, evidence, run, head, lower, upper)
+        if not _unanswered(attempts, command, started, finished):
+            return None
+        pieces = _landing_checks(cursor, match, evidence, run, head, after, through)
+        split = verification_result.complete(pieces, digest, began, ended)
+        if not split or split[0] != repository:
+            return None
+        previous = through
+        heads.add(head)
+        trees.add(candidate)
+        bases.add(json.loads(seal)["base"])
+        splits.add(split[1])
+        result.append((whole, ended - began))
+    if candidate == tree and len(heads) == len(trees) == len(splits) == 2 and heads.isdisjoint(trees | bases):
+        return previous, tuple(reversed(result))
 
 
 # Decode text only when needed. Unreadable older rows must leave newer evidence intact,
@@ -366,6 +494,10 @@ def _shadow_identity(line, tree, head, base, candidate):
             and len(base) == len(tree) == len(head) and head not in (base, tree))
 
 
+def _command_digest(commands):
+    return hashlib.sha256(json.dumps(commands, separators=(",", ":")).encode()).hexdigest()
+
+
 def _shadow_payload(line, tree, head, shadow):
     """Compact JSON {v:1,base,tree,commands} for a whole check, or None on invalid input."""
     if type(shadow) is not tuple or len(shadow) != 3:
@@ -380,7 +512,7 @@ def _shadow_payload(line, tree, head, shadow):
         return None
     for cmd in ordered:
         cmd.encode()
-    digest = hashlib.sha256(json.dumps(ordered, separators=(",", ":")).encode()).hexdigest()
+    digest = _command_digest(ordered)
     return json.dumps({"v": 1, "base": base, "tree": tree, "commands": digest},
                       separators=(",", ":"), allow_nan=False)
 
@@ -404,13 +536,17 @@ def _record_verification_shadow(db, row, stack, head, started, payload, decision
     return _attach(db, "verification_shadow", payload, where, (row, *stack, head, started))
 
 
+def _checks_index(db):
+    keys = db.execute("SELECT name, coll FROM pragma_index_xinfo('checks_run_id') WHERE key")
+    return keys.fetchall() == [("run_id", "BINARY")]
+
+
 def _focus(db, run_id, head, after, started):
     """Observed work predicting green, or None unless both kinds ran and all were clean."""
     # Only a key of run_id alone can seek both the run and its rowid bound. Count from
     # the index before filtering so even unrelated checks in this run cost at most 129 rows.
     window = "FROM checks INDEXED BY checks_run_id WHERE run_id=?1 COLLATE BINARY AND rowid<=?2"
-    keys = db.execute("SELECT name, coll FROM pragma_index_xinfo('checks_run_id') WHERE key")
-    if (keys.fetchall() != [("run_id", "BINARY")]
+    if (not _checks_index(db)
             or db.execute(f"SELECT 1 {window} LIMIT 1 OFFSET 128", (run_id, after)).fetchone()):
         return None
     # Filter in SQLite before loading any clocks. Another head or kind can have unreadable data.
@@ -756,7 +892,7 @@ def _record_verification_alert(db, result, row, stack, head, started, finished, 
     if not exits and (result.marks or outcome != "pass"):
         return
     for codes in exits:
-        if (type(codes) is not list or not 1 <= len(codes) <= 16
+        if (type(codes) is not list or not 1 <= len(codes) <= _ATTEMPTS
                 or any(type(code) is not int or not gate.ran_to_end(code) for code in codes)):
             return
     labels = []

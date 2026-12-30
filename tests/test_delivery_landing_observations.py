@@ -382,6 +382,109 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             db.execute(add, future)
             self.assertIsNone(query(db, line, end))
 
+    def selection(self):
+        self.unanswered_pair(["first"])
+        self.unanswered_pair(["first", "last"], pieces=3)
+        db = self.enterContext(closing(sqlite3.connect(history.path())))
+        line, tree, end = db.execute("SELECT line, tree_sha, finished_at FROM landing_decisions "
+                                     "WHERE rowid=4").fetchone()
+        command, = db.execute("SELECT command FROM checks WHERE rowid=1").fetchone()
+        # Ensure the id has letters for the case check.
+        repository = "abcdef123456"
+        db.execute("UPDATE checks SET repository_id=? WHERE repository_id IS NOT NULL", (repository,))
+        db.commit()
+        want = tuple(db.execute("SELECT rowid, finished_at-started_at FROM landing_decisions "
+                                "WHERE decision='check' ORDER BY rowid DESC"))
+        return db, (line, repository, command, tree, end), want
+
+    def test_missing_selection_requires_both_retries_and_both_complete_splits(self):
+        db, args, want = self.selection()
+        query = landing_history.missing_selection
+        self.assertEqual(query(db, *args), want)
+        line, repository, command, tree, end = args
+        for i, bad in enumerate((line.upper(), repository.upper(), command + " ", tree[:12],
+                                 end + batch_replay.WINDOW)):
+            self.assertIsNone(query(db, *args[:i], bad, *args[i + 1:]))
+        for change in (
+                "landing_decisions SET outcome='unknown' WHERE rowid=1",
+                "landing_decisions SET batch_size=1 WHERE rowid>2",
+                "landing_decisions SET members='[\"last\",\"first\"]' WHERE rowid>2",
+                "landing_decisions SET members='[\"first\",\"first\",\"last\"]', batch_size=3 WHERE rowid>2",
+                "landing_decisions SET members=json_array('first', printf('%05000d',1), 'last'), "
+                "batch_size=3 WHERE rowid>2",
+                "landing_decisions SET members='[\"first\",\"\\ud800\",\"last\"]', batch_size=3 WHERE rowid>2",
+                "landing_decisions SET after_check=3 WHERE rowid=3",
+                "landing_decisions SET through_check=10 WHERE rowid=4",
+                "landing_decisions SET verification_shadow=NULL WHERE rowid=2",
+                "landing_decisions SET verification_shadow=json_set(verification_shadow,'$.base',"
+                "(SELECT head_sha FROM landing_decisions WHERE rowid=1)) WHERE rowid=4",
+                "checks SET exit=NULL WHERE rowid=1", "checks SET exit=NULL WHERE rowid=7",
+                "checks SET rerun=0 WHERE rowid=6", "checks SET command='other' WHERE rowid=2",
+                "checks SET requested_at=(SELECT started_at FROM checks WHERE rowid=5) WHERE rowid=6",
+                "checks SET split_id='other' WHERE rowid=1", "checks SET repository_id='' WHERE rowid=2",
+                "checks SET split_id=(SELECT split_id FROM checks WHERE rowid=3) WHERE rowid>=7",
+                "checks SET command=CAST(x'ff' AS TEXT) WHERE rowid=4",
+                "checks SET command=command||char(0)||zeroblob(1000000) WHERE rowid=5",
+                "landing_decisions SET verification_shadow=verification_shadow||printf('%70000s','') WHERE rowid=2"):
+            with self.subTest(change=change):
+                db.execute("UPDATE " + change)
+                self.assertIsNone(query(db, *args))
+                self.assertTrue(db.in_transaction)
+                db.rollback()
+        for key in ("kind", "run_id, tree", "run_id COLLATE NOCASE"):
+            db.execute("BEGIN")
+            db.execute("DROP INDEX checks_run_id")
+            db.execute("CREATE INDEX checks_run_id ON checks(" + key + ")")
+            self.assertIsNone(query(db, *args))
+            db.rollback()
+
+    def test_missing_selection_ignores_interleaved_work_and_restores_the_reader(self):
+        db, args, want = self.selection()
+        query = landing_history.missing_selection
+        db.execute("UPDATE checks SET rowid=rowid*10000")
+        db.execute("UPDATE landing_decisions SET after_check=after_check*10000, through_check=through_check*10000")
+        db.executemany("INSERT INTO checks(rowid,run_id) VALUES (?,'other')", ((i,) for i in range(1, 5001)))
+        db.execute("INSERT INTO checks(rowid,run_id,kind,tree) SELECT 10001,run_id,'rules',tree FROM checks "
+                   "WHERE rowid=10000")
+        db.execute("INSERT INTO checks(rowid,run_id,kind,tree) VALUES (80001,'last','landing','elsewhere')")
+        db.execute("SAVEPOINT excess")
+        db.executemany("INSERT INTO checks(rowid,run_id) VALUES (?,'first')",
+                       ((i + 11000,) for i in range(verification_result.PIECES)))
+        self.assertIsNone(query(db, *args))
+        db.execute("ROLLBACK TO excess")
+        db.execute("RELEASE excess")
+        db.execute("PRAGMA query_only=ON")
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4096)
+        db.row_factory, db.text_factory = sqlite3.Row, bytes.lower
+        db.set_progress_handler(True.__bool__, 5000)
+        self.assertEqual(query(db, *args), want)
+        db.set_progress_handler(None, 0)
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with patch.object(verification_result, "complete", side_effect=stop("stop")), self.assertRaises(stop):
+                query(db, *args)
+        self.assertIs(db.row_factory, sqlite3.Row)
+        self.assertIs(db.text_factory, bytes.lower)
+        self.assertEqual(db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), 4096)
+        self.assertTrue(db.in_transaction)
+        self.assertEqual(db.execute("PRAGMA query_only").fetchone()[0], 1)
+
+    def test_missing_selection_keeps_one_snapshot_even_without_begin(self):
+        reader, args, want = self.selection()
+        reader.execute("PRAGMA journal_mode=WAL").fetchall()
+        window = landing_history.unanswered_window
+
+        def concurrent(*args):
+            ids = window(*args)
+            with closing(sqlite3.connect(history.path())) as writer:
+                writer.execute("UPDATE checks SET exit=NULL WHERE rowid=1")
+                writer.commit()
+            return ids
+
+        with patch.object(landing_history, "unanswered_window", concurrent):
+            self.assertEqual(landing_history.missing_selection(reader, *args), want)
+        self.assertFalse(reader.in_transaction)
+        self.assertIsNone(landing_history.missing_selection(reader, *args))
+
     def test_unanswered_window_requires_every_decision_and_clock_in_order(self):
         query = landing_history.unanswered_window
         with closing(sqlite3.connect(":memory:")) as db:
