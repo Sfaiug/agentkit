@@ -398,7 +398,7 @@ class Live:
         self.seen = None                 # the records the last read was read from, as they stood
         self.looker = None               # the thread of the last pass looking at every seat
         self.passing = threading.Lock()  # held while a pass is going
-        self.met = set()                 # the listed seats a pass of this menu's has looked at
+        self.met = set()                 # the listed seats this menu has started a look for
         self._met_closed = set()         # seats in `met` last met or seen closed
         self._focused = False            # whether the pass holding `passing` is a focused pass
         self._look_owed = False          # explicit `look=True` arrived during a focused pass
@@ -585,13 +585,17 @@ class Live:
                 if info["name"] == name:
                     info.update(said)
 
-    def decide(self, name):
+    def decide(self, name, *, entering=False):
         """Look at seat `name` alone, off the draw, and have the word that records read: a pass over
         every seat takes seconds on a busy host, and one going may be past this one already."""
+        found, records = self.last[0], self.read_from and self.read_from[1]
+
         def run():
+            from . import watch
             with suppress(StopIteration, config.Error, OSError, ValueError, TypeError, KeyError):
-                seat_row_state(self.cfg, next(seat for seat in self.last[0] if seat["name"] == name),
-                               records=self.read_from and self.read_from[1])
+                number, seat = next((i, s) for i, s in enumerate(found, 1) if s["name"] == name)
+                if not entering or not watch.seat_closed_by_owner(name):  # warm frame before a stop
+                    seat_row_state(self.cfg, seat, number=number, records=records)
             self.ask()
         threading.Thread(target=run, daemon=True).start()
 
@@ -706,6 +710,14 @@ class Live:
             self.watching.clear()
         self.hub.close()
 
+    def entered(self, session):
+        # After away no read can land. On the first warm frame no pass has the seat yet,
+        # and the watcher won't read until the owner comes back.
+        name = session["name"]
+        if self.read_from is None and name not in self.met and not session.get("closed"):
+            self.met.add(name)
+            self.decide(name, entering=True)
+
     def _warm_listing(self, found):
         # A warm frame carries no runs. Leave the read to the pass, if one is due.
         self.read_from = found, None
@@ -716,6 +728,8 @@ class Live:
         self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
         switches_handed(fresh[1])
         if self.read_from is None:
+            if self.met:
+                self.met &= {s["name"] for s in fresh[0]} - _closed_seats(fresh[0])
             return  # the watcher's first read supplies the first pass
         self._hub_at = read_at
         if self.read_from[0] != fresh[0]:
@@ -3439,7 +3453,7 @@ def teardown(name, dry_run, forget=False):
             name, "1" if dry_run else "0", "1" if forget else "0"]
 
 
-def open_session(cfg, session, dry_run, keyboard=None, starting=None):
+def open_session(cfg, session, dry_run, keyboard=None, starting=None, entered=None):
     """A number: into that seat, or back into the conversation it left behind.
 
     A seat whose orchestrator has exited, and one tmux no longer holds at all, are both opened
@@ -3460,7 +3474,7 @@ def open_session(cfg, session, dry_run, keyboard=None, starting=None):
         if dry_run:
             print(f"would attach {name}")
             return
-        orch.attach(name, wait=True, session=session)
+        orch.attach(name, wait=True, session=session, entered=entered)
         return
     if dry_run:
         print(f"would resume {name}")
@@ -10025,6 +10039,7 @@ def loop(cfg, client=False, dry_run=False, said=()):
             if key.isdigit():
                 if 1 <= int(key) <= len(found):
                     open_session(cfg, found[int(key) - 1], dry_run, keyboard=keyboard,
+                                 entered=live.entered,
                                  starting=lambda: terminal.doing("starting", drawn["titled"]))
                 else:
                     pause(f"no session {key}")

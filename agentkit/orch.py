@@ -2745,7 +2745,7 @@ def seen_by_user(name, session=None):
         print(f"WARN could not record opening {name}: {exc}", file=sys.stderr)
 
 
-def attach(name, log=print, wait=False, session=None):
+def attach(name, log=print, wait=False, session=None, entered=None):
     """Hand this terminal over to that session.  Never returns when it succeeds, unless `wait`.
 
     With no terminal to hand over -- a pipe, a script, the smoke suite -- there is nothing to
@@ -2760,19 +2760,25 @@ def attach(name, log=print, wait=False, session=None):
         log(f"session {name} is running; attach it with "
             f"`{shlex.join(tmux_argv(socket, 'attach', '-t', name))}`")
         return 0
+
+    def opened():
+        seen_by_user(name, session)
+        if entered:
+            entered(session)
+
     if inside(session):
         # a client on this seat's own server: switch it, rather than nest one tmux in another
         rc, out = tmux_out("switch-client", "-t", f"={name}", socket=socket, client=True)
         if rc != 0:
             raise config.Error(f"cannot switch to the session {name}: {out}")
-        seen_by_user(name, session)
+        opened()
         return 0
     note = fix_term()
     if note:
         log(note)
     cmd = tmux_argv(socket, "attach-session", "-t", f"={name}")
     env = tmux_env()      # $TMUX gone: from a client on another server this one nests on purpose
-    seen_by_user(name, session)   # before the exec below, which never comes back here
+    opened()   # before the exec below, which never comes back here
     try:
         if wait:
             return subprocess.run(cmd, env={**env, MENU_ENV: "1"}).returncode
