@@ -457,33 +457,39 @@ def _landing_record(directory, saved, found):
         return state
 
 
+def _valid_line(line):
+    return (isinstance(line, str) and bool(line) and line not in (".", "..")
+            and not any(ch in line for ch in ("/", "\\", "\0")))
+
+
 def _safe_landing_record(state):
     # Priority also consults runs outside this line, including runs with no wait at all.
     if not isinstance(state, dict) or not run_record.not_ended(state):
-        return False
+        return False, False
     if (repo := state.get("repo")) is not None and (not isinstance(repo, str) or "\0" in repo):
-        return False
+        return False, False
     if "\0" in (transitions.launched_name(state) or ""):
-        return False
+        return False, False
     wait = state.get("waiting_on")
     if isinstance(wait, dict):
         if "line" in wait and not isinstance(wait["line"], str):
-            return False
+            return False, False
         if landing.green_delivery(wait):
             after = wait.get("after", {})
             if (not isinstance(wait["land"], str) or not isinstance(after, dict)
                     or not all(isinstance(tree, str) for tree in after.values())):
-                return False
+                return False, False
             # A continuing delivery can have a damaged process or worktree receipt.
-            if state.get("state") != "waiting":
-                landing.member(state)
-        elif not run_record.finite_number(state.get("landing_reds", 0)):
-            return False
-    return True
+            return True, landing.member(state)
+        if not run_record.finite_number(state.get("landing_reds", 0)):
+            return False, False
+        if state.get("state") == "waiting" and "line" in wait:
+            return True, landing.member(state)
+    return True, False
 
 
 def _landing_view():
-    """A private look for land.line, leaving other readers' snapshots intact."""
+    """A private look and per-line membership index for land.line, leaving outer snapshots intact."""
     found = getattr(look._FOUND, "by", {})
     root = config.RUNS
     try:
@@ -497,7 +503,7 @@ def _landing_view():
         rows = ()
     except OSError:
         return None
-    records = []
+    records, lines = [], {}
     for row in rows:
         try:
             candidate, saved = row
@@ -507,38 +513,80 @@ def _landing_view():
             if not directory.name or directory.name.startswith(".") or directory.parent not in roots:
                 continue
             state = _landing_record(directory, saved, found)
-            if _safe_landing_record(state):
-                records.append((directory, state))
+            safe, is_member = _safe_landing_record(state)
+            if not safe:
+                continue
+            # Freeze continuing-delivery membership for the pass so green and full lookups agree
+            # without re-polling live processes or worktrees mid-draw.
+            if is_member:
+                frozen = {**state, "state": "waiting"} if state.get("state") != "waiting" else state
+                wait = frozen["waiting_on"]
+                greens, others = lines.setdefault(wait["line"], ([], set()))
+                if landing.green_delivery(wait):
+                    greens.append((directory, frozen))
+                else:
+                    others.add(directory.name)
+            elif isinstance(wait := state.get("waiting_on"), dict) and landing.green_delivery(wait):
+                frozen = {k: v for k, v in state.items() if k != "waiting_on"}
+            else:
+                frozen = state
+            records.append((directory, frozen))
         except (run_record.StopRequested, gitcall.Stopped):
             raise
         except Exception:
             continue  # One unreadable sibling cannot hide the rest of the line.
-    return {**found, "runs": records}
+    return {**found, "runs": records}, lines
 
 
-def _landing_ordinal(state, name, line):
-    if (not isinstance(line, str) or not line or line in (".", "..")
-            or any(ch in line for ch in ("/", "\\", "\0"))):
+def _landing_order(line, name, requested=None):
+    """(ordered_names, total_members) for `line`, or None when unavailable.
+
+    Green positions depend only on green deliveries, and a member that just left needs only the
+    remaining count. Sort unchecked members (and query Git for priority) only when a requested
+    name is currently non-green in the post-refresh snapshot.
+    """
+    if (snapshot := look.once(("landing records", config.RUNS), _landing_view)) is None:
+        return None
+    view, lines = snapshot
+    found = getattr(look._FOUND, "by", None)
+    full_key = ("landing line", config.RUNS, line)
+    if isinstance(found, dict) and full_key in found:
+        return found[full_key]
+    greens, others = lines.get(line, ([], set()))
+    need_full = bool(others & (requested if requested is not None else {name}))
+    key = full_key if need_full else ("landing green", config.RUNS, line)
+
+    def compute():
+        pool_view = view if need_full else {**view, "runs": greens}
+        try:
+            with look.aside(), look.one_look(pool_view):
+                ahead = [directory.name for directory, _ in landing.line(config.RUNS / line)]
+        except (run_record.StopRequested, gitcall.Stopped):
+            raise
+        except Exception as exc:
+            if isinstance(exc, OSError) and not need_full:
+                look.keep(full_key, None)
+            return None
+        return ahead, len(ahead) if need_full else len(ahead) + len(others)
+
+    return look.once(key, compute)
+
+
+def _landing_ordinal(state, name, line, requested=None):
+    if not _valid_line(line):
         return ""
-    if (view := look.once(("landing records", config.RUNS), _landing_view)) is None:
+    if (order := _landing_order(line, name, requested)) is None:
         return ""
-
-    def order():
-        with look.aside(), look.one_look(view):
-            return [directory.name for directory, _ in landing.line(config.RUNS / line)]
-
-    # A pass shares one frozen landing view, so a line's order is identical for every member in it.
-    ahead = look.once(("landing ordinal", config.RUNS, line), order)
-    place = ahead.index(name) + 1 if name in ahead else len(ahead) + 1
+    ahead, total = order
+    place = ahead.index(name) + 1 if name in ahead else total + 1
     suffix = ("th" if 10 <= place % 100 <= 20 else
               {1: "st", 2: "nd", 3: "rd"}.get(place % 10, "th"))
     target = (run_record.text(state, "target") or run_record.text(state, "base") or "main").removeprefix("origin/")
     return f"{place}{suffix} in line to land on {target}"
 
 
-def _landing_activity(directory, state, now=None, run_id=None, *, need_ordinal=True):
-    """(state word, activity note) for a landing-line member, projected once with its directory."""
-    from . import terminal
+def _project_landing(directory, state, now=None, run_id=None, *, need_ordinal=True):
+    """Project a landing row once: return (word, note, None) when settled, else (None, note, (name, line))."""
     line = transitions.landing_line(state)
     raw_name = (run_id if run_id is not None else
                 Path(directory).name if isinstance(directory, (str, os.PathLike)) else
@@ -551,16 +599,21 @@ def _landing_activity(directory, state, now=None, run_id=None, *, need_ordinal=T
     activity, reason, age = _projection(run_dir, state, now)
     if activity == "moving":
         note = " ".join(part for part in (reason, age) if part)
-        return "working", "" if note == "working" else note
+        return "working", "" if note == "working" else note, None
     if activity == "spent":
-        return "out of usage", " ".join(part for part in (reason or "out of usage", age) if part)
+        return "out of usage", " ".join(part for part in (reason or "out of usage", age) if part), None
     note = ""
     if activity == "waiting" and reason not in ("", "waiting", "waiting to land"):
         note = " ".join(part for part in (reason, age) if part)
     if not need_ordinal or (note and not landing.green_delivery(state["waiting_on"])):
-        return "waiting", note
+        return "waiting", note, None
+    return None, note, (name, line)
+
+
+def _finish_landing(state, now, note, name, line, requested=None):
+    from . import terminal
     try:
-        ordinal = terminal.plain(_landing_ordinal(state, name, line))
+        ordinal = terminal.plain(_landing_ordinal(state, name, line, requested))
     except (run_record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
@@ -568,6 +621,14 @@ def _landing_activity(directory, state, now=None, run_id=None, *, need_ordinal=T
     if ordinal:
         return "waiting", f"{note or 'waiting'} · {ordinal}"
     return "waiting", note or transitions.tick_admission(state, now=now)
+
+
+def _landing_activity(directory, state, now=None, run_id=None, *, need_ordinal=True):
+    """(state word, activity note) for a landing-line member, projected once with its directory."""
+    word, note, pending = _project_landing(directory, state, now, run_id, need_ordinal=need_ordinal)
+    if pending is None:
+        return word, note
+    return _finish_landing(state, now, note, *pending)
 
 
 def _projection(directory, state, now):
@@ -1070,6 +1131,38 @@ def _reap(directory, state):
     return current if current is not None else run_record.read_state(directory) or state
 
 
+def _status_activities(found, now, index, cfg, summary, owed):
+    """Compute every row's activity once, projecting landing rows before sorting any line."""
+    activities, pending, requested = {}, [], {}
+    for d, s in found:
+        if transitions.landing_line(s):
+            try:
+                word, note, want = _project_landing(d, s, now)
+            except (run_record.StopRequested, gitcall.Stopped):
+                raise
+            except Exception:
+                activities[d] = ("unknown", "activity unavailable")
+                continue
+            if want is None:
+                activities[d] = (word, note)
+            else:
+                name, line = want
+                pending.append((d, s, note, name, line))
+                if _valid_line(line):
+                    requested.setdefault(line, set()).add(name)
+        elif activity := _activity(d, s, now, index, cfg=cfg, summary=summary, owed=d in owed):
+            activities[d] = activity
+    for d, s, note, name, line in pending:
+        try:
+            activities[d] = _finish_landing(
+                s, now, note, name, line, requested.get(line) if _valid_line(line) else None)
+        except (run_record.StopRequested, gitcall.Stopped):
+            raise
+        except Exception:
+            activities[d] = ("unknown", "activity unavailable")
+    return activities
+
+
 @look.one_look()     # one look at the runs: its rows and the history under them read each record once
 def cmd_status(argv):
     if "--tests" in argv:
@@ -1225,9 +1318,7 @@ def cmd_status(argv):
             cfg = config.load()
         except config.Error:
             cfg = None
-    activities = {d: activity for d, s in found
-                  if (activity := _activity(d, s, now, index, cfg=cfg,
-                                            summary=summary, owed=d in owed))}
+    activities = _status_activities(found, now, index, cfg, summary, owed)
     if plain:
         for d, state in found:
             outcome = status_word(state, cfg)
