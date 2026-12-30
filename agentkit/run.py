@@ -261,8 +261,10 @@ FETCH_ORIGIN_BRANCHES = ("--prune", "--refmap=", "origin", "+refs/heads/*:refs/r
 
 
 def fetch_branches(repo):
-    """Every branch origin has, as it has it now: (code, out) as `fetch` answers."""
-    return fetch(repo, *FETCH_ORIGIN_BRANCHES, env=gitcall.base_env(repo))
+    """Fetch every branch origin has, returning a diagnostic safe to report on failure."""
+    env = gitcall.base_env(repo)
+    code, out = fetch(repo, *FETCH_ORIGIN_BRANCHES, env=env)
+    return code, gitcall.fetch_diagnostic(out, env) if code else out
 
 
 def require_checkout(state):

@@ -52,6 +52,15 @@ class JobRepository(JobDestinationFixture):
         self.git(self.repo, "remote", "add", "origin", f"https://user:{secret}@example.invalid/acme.git")
         self.assert_blocked(secret)
 
+    def test_ordered_fetch_failure_keeps_inline_settings_out_of_the_error(self):
+        private = "acme-unavailable-uploader"
+        self.queue(self.other, ordered=True)
+        with patch.dict(os.environ, GIT_CONFIG_PARAMETERS=f"'remote.origin.uploadpack={private}'"), \
+                self.assertRaisesRegex(config.Error, "could not fetch origin") as raised:
+            self.start()
+        self.assert_secret_absent(private, raised.exception)
+        self.assertEqual(record.run_dirs(), [])
+
     def test_fetch_push_and_runtime_rewrites_block_without_leaking_urls(self):
         secret = "secret-token-origin"
         self.git(self.repo, "remote", "add", "origin", f"https://user:{secret}@example.invalid/acme.git")

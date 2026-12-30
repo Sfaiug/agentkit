@@ -289,6 +289,23 @@ class HealthAfterMerge(unittest.TestCase):
         self.launch.assert_called_once()
         self.assertEqual(self.launch.call_args.kwargs["repair"]["sha"], local_sha)
 
+    def test_failed_release_fetch_keeps_the_inline_mirror_out_of_the_revert_warning(self):
+        directory = self.merged(self.remote_merge("exit 1", deployed="exit 0"))
+        with record.record(directory) as current:
+            current.update(health_failures=2, deployed_at=NOW - 1000)
+        self.git("remote", "remove", "origin")
+        mirror = self.root / "private-mirror"
+        with patch.dict(os.environ, GIT_ALLOW_PROTOCOL="file", GIT_CONFIG_COUNT="1",
+                        GIT_CONFIG_KEY_0=f"url.{mirror}/.insteadOf", GIT_CONFIG_VALUE_0="https://github.com/"), \
+                patch.object(gitcall, "fetch", wraps=gitcall.fetch) as fetch:
+            self.tick()
+        self.assertEqual([call.args[-2] for call in fetch.call_args_list],
+                         ["origin", "https://github.com/acme/widget.git"])
+        self.launch.assert_not_called()
+        logs = "\n".join(self.logs)
+        self.assertIn("release for a revert", logs)
+        self.assertNotIn(str(mirror), logs)
+
     def test_a_shallow_release_fetches_the_parent_needed_for_its_revert(self):
         self.declare(None)
         sha = self.declare("exit 1", "exit 0")

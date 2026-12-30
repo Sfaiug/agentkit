@@ -11851,7 +11851,8 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
             owner, repo, host, _ = after_merge_repo(pr_url)
             code, why = gitcall.fetch(st["repo"], "--no-tags", *depth, f"https://{host}/{owner}/{repo}.git", sha)
         if code:
-            log(f"WARN cannot fetch run {directory.name}'s release for a revert: {why}")
+            log(f"WARN cannot fetch run {directory.name}'s release for a revert: "
+                f"{gitcall.fetch_diagnostic(why)}")
             return None
     code, paths = gitcall.git_out(st["repo"], "diff", "--name-only", "--no-renames", "-z",
                                   f"{sha}^", sha)
