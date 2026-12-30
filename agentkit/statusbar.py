@@ -51,6 +51,7 @@ import hashlib
 import itertools
 import os
 import re
+import time
 
 from . import config, look, motion, orch, record, seat_options, seat_switch, terminal, update
 
@@ -104,10 +105,11 @@ def _cut(option, room, prefix="0", otherwise=""):
 
 def _end(option):
     """That right end, lit while `NEWS` is set and names a session other than the bar's own, as
-    tmux reads `#{session_name}` each time it draws the bar.  Set is told by a comparison, as
+    tmux reads `#S` each time it draws the bar.  Set is told by a comparison, as
     tmux reads a seat named `0` as false."""
     news = "#{" + NEWS + "}"
-    return ("#{?#{&&:#{!=:" + news + ",},#{!=:" + news + ",#{session_name}}},"
+    # The short form of session_name at both widths leaves room for the task digest.
+    return ("#{?#{&&:#{!=:" + news + ",},#{!=:" + news + ",#S}},"
             "#{" + LIT[option] + "},#{" + option + "}}")
 
 
@@ -567,7 +569,10 @@ def _tell(only=None, own=(), task_text=None):
             finally:
                 if mine:   # A partial write can leave a reader's last TOLD out of date too.
                     with suppress(OSError):
-                        os.utime(lock.fileno())
+                        # Consecutive seats can finish within one filesystem clock tick.
+                        before = os.fstat(lock.fileno())
+                        stamp = max(time.time_ns(), before.st_mtime_ns + 1)
+                        os.utime(lock.fileno(), ns=(before.st_atime_ns, stamp))
     return True
 
 

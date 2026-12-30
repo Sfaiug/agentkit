@@ -35,13 +35,16 @@ class NamesWhatItTold(Sandbox):
         self.stack.enter_context(patch.object(orch, "tmux_out", side_effect=self.logged))
         self.stack.enter_context(patch.object(orch, "processes", return_value={}))
         for name in SEATS:
-            self.assertEqual(self.tmux("new-session", "-d", "-s", name, "sleep 600")[0], 0)
-            self.assertEqual(self.tmux("set-option", "-t", f"={name}:", orch.MARK, "1")[0], 0)
+            self.start_seat(name)
             watch.seat_write(name, word="idle", reason="", word_since=None)
         self.look()
         self.calls.clear()
         self.marker = config.STATE / "statusbar.lock"
         os.utime(self.marker, (300, 300))
+
+    def start_seat(self, name):
+        self.assertEqual(self.tmux("new-session", "-d", "-s", name, "sleep 600")[0], 0)
+        self.assertEqual(self.tmux("set-option", "-t", f"={name}:", orch.MARK, "1")[0], 0)
 
     def logged(self, *args, **kw):
         self.calls.append(args)
@@ -114,6 +117,32 @@ class NamesWhatItTold(Sandbox):
                 self.assertRaises(record.StopRequested):
             statusbar.told_tasks(told, [])
 
+    def test_each_seat_advances_the_stamp_even_in_one_clock_tick(self):
+        stamp = self.marker.stat().st_mtime_ns
+        with patch("time.time_ns", return_value=stamp), look.one_look():
+            for name in SEATS:
+                statusbar.redress({"name": name}, {"word": "working"}, records=[])
+                stamp += 1
+                self.assertEqual(self.marker.stat().st_mtime_ns, stamp)
+
+    def test_the_task_digest_fits_both_the_batch_and_the_tmux_message(self):
+        # Near the batch limit the click should still fit. Near tmux's own limit
+        # the seat's own options should still travel together.
+        self.start_seat("api-ui")
+        statusbar.dress("api-ui")
+        self.start_seat("new-project")
+        for name, count, reason, calls in (("new-project", 16, "building", 2),
+                                           ("api-ui", 20, "running tests", 3)):
+            tasks = [menu.Task(0, "moving", "fix-api", reason, 1, 70)]
+            tasks.extend(menu.Task(0, "waiting", f"fix-{i}", "waiting for a slot", 1, 70)
+                         for i in range(count - 1))
+            self.calls.clear()
+            with patch.object(menu, "seat_tasks", return_value=tasks):
+                statusbar.redress({"name": name}, {"word": "working"}, records=[])
+            self.assertLessEqual(len(self.calls), calls, name)
+            self.assertIn(reason, self.option(name, statusbar.DETAILS[0]))
+            self.assertTrue(statusbar.told_tasks(self.option(name, statusbar.TOLD), tasks))
+
     def test_a_pass_over_bars_that_stayed_lists_once_and_writes_nothing(self):
         self.assertEqual(self.tmux("new-session", "-d", "-s", "by-hand", "sleep 600")[0], 0)
         with patch.object(statusbar.fcntl, "flock") as lock, look.one_look():
@@ -152,13 +181,26 @@ class NamesWhatItTold(Sandbox):
 
     def test_own_options_refused_part_way_come_right_on_the_next_look_whatever_it_says(self):
         self.refused = ("=acme:", statusbar.TOPS[1])
-        statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
+        self.look("working")
         self.assertIn("working", self.option("acme", statusbar.TOP))
-        self.assertEqual(self.told(), "")
-        self.assertGreater(self.marker.stat().st_mtime, 300)
         self.refused = None
         self.look()      # what it told before the refused one, whose digest it had
         self.assertIn("idle", self.option("acme", statusbar.TOP))
+
+    def test_a_redress_refused_after_the_squares_advances_the_stamp_and_leaves_no_digest(self):
+        statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
+        before = self.marker.stat().st_mtime_ns
+        self.refused = ("=acme:", statusbar.KEY)
+        tasks = [(1, "moving")]
+        with patch.object(menu, "seat_tasks", return_value=tasks):
+            statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
+        self.assertIn(menu.squares(tasks, tmux=True), self.option("acme", statusbar.WHY))
+        self.assertEqual(self.told(), "")
+        self.assertGreater(self.marker.stat().st_mtime_ns, before)
+        self.refused = None
+        statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
+        self.assertEqual(self.option("acme", statusbar.WHY), "")
+        self.assertTrue(statusbar.told_tasks(self.told(), []))
 
     def test_a_failed_timestamp_cannot_hide_a_stop_during_the_write(self):
         with patch.object(orch, "tmux_options", side_effect=record.StopRequested), \
