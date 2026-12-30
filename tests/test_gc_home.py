@@ -58,8 +58,9 @@ class GcHome(Sandbox):
         (proc / "cwd").symlink_to(self.root)
         (proc / "fd" / "3").symlink_to(path)
 
-    def planned(self):
-        return {item["path"] for item in gc.gc_plan() if item["kind"] == "home-entry"}
+    def planned(self, *, automatic=False):
+        return {item["path"] for item in gc.gc_plan(automatic=automatic)
+                if item["kind"] == "home-entry"}
 
     def test_a_stray_at_the_top_goes_a_week_after_its_last_change(self):
         notes = self.made(config.HOME / "handover" / "seat.md")
@@ -177,12 +178,12 @@ class GcHome(Sandbox):
                         patch.object(gc.host, "disk_use", return_value=(100, 100)):
                     for name in ("gc.json", "gc.tmp", "gc.log", "gc.log.1"):
                         (config.STATE / name).unlink(missing_ok=True)
-                    backup = self.made(config.HOME / f"old-{code}-{mode}", "x" * 8192)
-                    kept = (self.made(config.HOME / f"aaa-kept-{code}-{mode}", "y" * 64)
+                    backup = self.made(config.HOME / "tasks" / f"old-{code}-{mode}.md", "x" * 8192)
+                    kept = (self.made(config.HOME / "tasks" / f"aaa-kept-{code}-{mode}.md", "y" * 64)
                             if mode == "still-full" else None)
-                    self.now += 8 * DAY
+                    self.now += 31 * DAY
                     self.assertTrue(gc.disk_pressure() and gc.gc_due())
-                    self.assertIn(str(backup), self.planned())
+                    self.assertIn(str(backup), self.planned(automatic=True))
                     full = lambda: mode == "still-full" or backup.exists()
                     err = OSError(code, os.strerror(code))
 
@@ -231,8 +232,8 @@ class GcHome(Sandbox):
 
     def test_unsafe_and_non_capacity_log_or_stamp_errors_still_decline_collection(self):
         real_write, real_open = config._write_json, Path.open
-        backup = self.made(config.HOME / "old-protected", "x" * 8192)
-        self.now += 8 * DAY
+        backup = self.made(config.HOME / "tasks" / "old-protected.md", "x" * 8192)
+        self.now += 31 * DAY
         target = self.root / "foreign-target"
         target.write_text("keep")
         for name in ("gc.json", "gc.tmp", "gc.log", "gc.log.1"):
@@ -278,6 +279,135 @@ class GcHome(Sandbox):
         self.assertFalse(backup.exists())
         self.assertEqual(target.read_text(), "keep")
         (config.STATE / "gc.json").unlink()
+
+    def test_automatic_collection_only_takes_managed_home_entries_without_walking_unknown_folders(self):
+        top_unknown = self.made(config.HOME / "field-notes.txt", "unique")
+        nested_unknown = self.made(config.HOME / "acme" / "draft.txt", "unique")
+        idle_unknown = self.made(config.HOME / "scratch" / "old.txt", "unique")
+        tasks = config.HOME / "tasks"
+        inbox = macbridge.home() / "inbox"
+        old_task = self.made(tasks / "old.md")
+        project_old = self.made(tasks / "acme" / "old-task.md")
+        queued = self.made(tasks / "acme" / "queued.md")
+        held_task = self.made(tasks / "acme" / "held.md")
+        gone_project = self.made(tasks / "widget" / "task.md")
+        old_inbox = self.made(inbox / "abc.png")
+        held_inbox = self.made(inbox / "held.png")
+        jobs.save_job(self.made(config.JOBS / "job-1" / "log.txt").parent, {
+            "tasks": [{"name": "queued", "state": "queued", "task_file": str(queued)}]})
+        self.holds(held_task)
+        self.holds(held_inbox)
+        self.now += 20 * DAY
+        recent_task = self.made(tasks / "acme" / "new-task.md")
+        self.now += 11 * DAY
+        recent_unknown = self.made(config.HOME / "acme" / "current.txt", "keep")
+
+        expected_auto = {str(old_task), str(project_old), str(gone_project.parent), str(old_inbox)}
+        expected_manual = expected_auto | {str(top_unknown), str(nested_unknown),
+                                           str(idle_unknown.parent)}
+        listed = []
+        real_listdir = gc.tmp_listdir
+
+        def record_listdir(path):
+            listed.append(Path(path))
+            return real_listdir(path)
+
+        with patch.object(gc, "tmp_listdir", side_effect=record_listdir):
+            auto_items = [i for i in gc.gc_plan(automatic=True) if i["kind"] == "home-entry"]
+        self.assertEqual({i["path"] for i in auto_items}, expected_auto)
+        self.assertNotIn(config.HOME, listed)
+        self.assertNotIn(config.HOME / "acme", listed)
+        self.assertNotIn(config.HOME / "scratch", listed)
+
+        manual_items = [i for i in gc.gc_plan(automatic=False) if i["kind"] == "home-entry"]
+        self.assertEqual({i["path"] for i in manual_items}, expected_manual)
+
+        with patch.object(gc, "gc_candidates", return_value=iter(manual_items)):
+            removed = gc.gc(lambda _: None, automatic=True)
+        self.assertEqual(set(removed), expected_auto)
+        for path in (top_unknown, nested_unknown, idle_unknown):
+            self.assertEqual(path.read_text(), "unique")
+        for path in (recent_unknown, recent_task, queued, held_task, held_inbox, tasks, inbox):
+            self.assertTrue(path.exists(), path)
+
+    def test_home_entry_recheck_rejects_roots_traversal_and_unsafe_locations(self):
+        tasks = config.HOME / "tasks"
+        inbox = macbridge.home() / "inbox"
+        unknown = self.made(config.HOME / "field-notes.txt", "unique")
+        old_task = self.made(tasks / "sub" / "old.md", "keep")
+        old_inbox = self.made(inbox / "old.png", "keep")
+        req = self.made(macbridge.home() / "requests" / "req", "keep")
+        own_state = self.made(config.STATE / "keep.json", "keep")
+        outside = self.made(self.root / "outside.txt", "keep")
+        target_dir = self.made(self.root / "target-dir" / "old.txt", "keep").parent
+        link_file = tasks / "link.md"
+        link_file.symlink_to(outside)
+        link_dir = tasks / "sublink"
+        link_dir.symlink_to(target_dir)
+        hard_other = self.made(self.root / "hard-other.md", "keep")
+        hard_task = tasks / "hard.md"
+        os.link(hard_other, hard_task)
+        self.now += 22 * DAY
+        fresh_task = self.made(tasks / "fresh.md", "keep")
+        self.now += 9 * DAY
+
+        def item(path, age=gc.GC_AGE):
+            return {"action": "remove", "kind": "home-entry", "path": str(path), "age": age,
+                    "why": "stale"}
+
+        rejected = [
+            item(config.HOME),
+            item(tasks),
+            item(inbox),
+            item(f"{tasks}/."),
+            item(f"{tasks}/../field-notes.txt"),
+            item(f"{tasks}/sub/../old.md"),
+            item(f"{inbox}/../requests/req"),
+            item("tasks/sub/old.md"),
+            item(outside),
+            item(own_state),
+            item(link_file),
+            item(link_dir / "old.txt"),
+            item(hard_task),
+            item(fresh_task, age=gc.GC_AGE),
+        ]
+        self.assertTrue(gc.gc_due())
+        pending = iter(rejected)
+        with patch.object(gc, "gc_candidates", return_value=pending):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertIsNone(next(pending, None))
+        for path in (unknown, old_task, old_inbox, req, own_state, outside,
+                     target_dir / "old.txt", hard_task, fresh_task, tasks, inbox):
+            self.assertTrue(path.exists(), path)
+        self.assertTrue(link_file.is_symlink() and link_dir.is_symlink())
+
+        # Even in manual mode, roots, parent traversal, ak's own names and unsafe entries stay.
+        pending = iter(rejected)
+        with patch.object(gc, "gc_candidates", return_value=pending):
+            self.assertEqual(gc.gc(lambda _: None, automatic=False), [])
+        self.assertIsNone(next(pending, None))
+        for path in (unknown, old_task, old_inbox, req, own_state, outside,
+                     target_dir / "old.txt", hard_task, fresh_task, tasks, inbox):
+            self.assertTrue(path.exists(), path)
+
+        # A managed root replaced by a symlink is neither walked nor accepted on recheck.
+        old_inbox.unlink()
+        inbox.rmdir()
+        inbox.symlink_to(target_dir)
+        listed = []
+        real_listdir = gc.tmp_listdir
+        with patch.object(gc, "tmp_listdir",
+                          side_effect=lambda p: (listed.append(Path(p)), real_listdir(p))[1]):
+            self.assertNotIn(str(inbox / "old.txt"), self.planned(automatic=True))
+            self.assertNotIn(str(inbox / "old.txt"), self.planned(automatic=False))
+        self.assertNotIn(inbox, listed)
+        self.now += DAY + 1
+        self.assertTrue(gc.gc_due())
+        pending = iter([item(inbox / "old.txt", age=gc.RUN_DIR_AGE)])
+        with patch.object(gc, "gc_candidates", return_value=pending):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertIsNone(next(pending, None))
+        self.assertTrue((target_dir / "old.txt").exists())
 
 
 if __name__ == "__main__":

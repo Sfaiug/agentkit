@@ -418,13 +418,29 @@ def stale_repo_tmp_entries(now):
         yield from stale_tmp_entries(now, base)
 
 
-def home_folders():
+def home_folders(*, automatic=False):
     """Each folder of ak's home that keeps nothing forever, and how long an entry stays there
-    unchanged: at its top, anything not ak's own (`config.OWN`) a week, as the notes, backups
-    and scripts seats once left there; a task file, and a file fetched from the Mac, as long as
-    a run directory."""
-    return ((config.HOME, GC_AGE), (config.HOME / "tasks", RUN_DIR_AGE),
-            (macbridge.home() / "inbox", RUN_DIR_AGE))
+    unchanged: a task file, and a file fetched from the Mac, as long as a run directory; in a
+    manual pass, anything at the top not ak's own (`config.OWN`) a week, as the notes, backups
+    and scripts seats once left there."""
+    managed = ((config.HOME / "tasks", RUN_DIR_AGE),
+               (macbridge.home() / "inbox", RUN_DIR_AGE))
+    return managed if automatic else ((config.HOME, GC_AGE), *managed)
+
+
+def home_entry_age(path, *, automatic=False):
+    """How long `path` must stay untouched to go as a home-entry, or None if outside scope."""
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts:
+        return None
+    for folder, age in reversed(home_folders(automatic=automatic)):
+        if not folder.is_absolute() or ".." in folder.parts or not path.is_relative_to(folder):
+            continue
+        rel = path.relative_to(folder)
+        if not rel.parts or (folder == config.HOME and rel.parts[0] in config.OWN):
+            continue
+        return age if retention.safe(folder) and folder.is_dir() and retention.safe(path) else None
+    return None
 
 
 def job_task_files():
@@ -438,7 +454,7 @@ def job_task_files():
     return named
 
 
-def stale_home_entries(now):
+def stale_home_entries(now, *, automatic=False):
     """The largest parts of each home folder nothing changed for its age, whole.
 
     An entry with something newer inside is looked into, so a project's old task files go
@@ -448,11 +464,13 @@ def stale_home_entries(now):
     if paths is None:
         return
     paths |= job_task_files()
-    for folder, age in home_folders():
+    for folder, age in home_folders(automatic=automatic):
         yield from home_entries(folder, age, now, paths)
 
 
 def home_entries(folder, age, now, paths):
+    if not retention.safe(folder) or not folder.is_dir():
+        return
     try:
         names = tmp_listdir(folder)
     except OSError:
@@ -465,7 +483,7 @@ def home_entries(folder, age, now, paths):
         if why:
             yield {"action": "remove", "kind": "home-entry", "path": str(path), "age": age,
                    "why": why}
-        elif path.is_dir() and retention.safe(path):
+        elif retention.safe(path) and path.is_dir():
             yield from home_entries(path, age, now, paths)
 
 
@@ -1187,7 +1205,7 @@ def gc_candidates(now=None, *, automatic=False):
     yield from retention.harness_plan()
     yield from stale_tmp_entries(now, automatic=automatic)
     yield from stale_repo_tmp_entries(now)
-    yield from stale_home_entries(now)
+    yield from stale_home_entries(now, automatic=automatic)
     yield from stale_conversations(now)
 
 
@@ -1651,8 +1669,10 @@ def gc(report, automatic=False):
                                                    automatic=automatic)
                             ok = why is not None
                         elif item["kind"] == "home-entry":
-                            ok = paths is not None and untouched(path, time.time(),
-                                paths | job_task_files(), item["age"]) is not None
+                            age = home_entry_age(path, automatic=automatic)
+                            ok = (paths is not None and age is not None
+                                  and untouched(path, time.time(),
+                                                paths | job_task_files(), age) is not None)
                         else:
                             ok = any((remove := rule(path, time.time(), paths, kind=item["kind"]))
                                      for rule in rules)
