@@ -2067,15 +2067,12 @@ def remove_tmp_entry(path, kind, *, automatic, identity=None, guard=None):
             if remove := rule(path, time.time(), paths, kind=kind, expected=identity):
                 return not path.is_symlink() and remove(guard=guard) and not retention.present(path)
         return False
-    if stat.S_ISREG(identity[2]) and identity[2] & stat.S_IRUSR:
+    if stat.S_ISREG(identity[2]):
         return retention.remove_tmp_file(path, identity, guard=guard,
                                          check=lambda: eligible() is not None)
     observed = eligible()
-    if observed is None:
-        return False
-    if stat.S_ISDIR(observed[path].st_mode):
-        return _remove_observed(path, observed, guard=guard) and not retention.present(path)
-    return retention.remove_tmp_file(path, identity, guard=guard)
+    return (observed is not None and stat.S_ISDIR(observed[path].st_mode)
+            and _remove_observed(path, observed, guard=guard) and not retention.present(path))
 
 
 def _remove_observed(root, observed, *, retry=None, best_effort=False, guard=None):
