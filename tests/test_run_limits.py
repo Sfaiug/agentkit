@@ -928,12 +928,13 @@ class Limits(unittest.TestCase):
         # the rebase -- and only the rebase -- never answers, so the abort still runs real git
         # the rebase names the pinned tip, so arm the hang on that exact command line
         tip = run.git(self.work, "rev-parse", "origin/main^{commit}")
-        self.plan({"arm_git_on_review": 1, "arm_git": f"rebase {tip}"})
+        rebase = ["rebase", "--no-update-refs", tip]
+        self.plan({"arm_git_on_review": 1, "arm_git": " ".join(rebase)})
         task = self.task(["true"])
         with self.slow_tools() as stalled:
             code, directory, state = self.launch(str(task), "--exec", "opus", "--review", "astra")
 
-        self.assertEqual([cmd[3:] for cmd in stalled], [["rebase", tip]])
+        self.assertEqual([cmd[3:] for cmd in stalled], [rebase])
         self.assertEqual(code, 1)
         self.assertEqual((state["state"], state["verdict"]), ("pass", "PASS"))
         self.assertTrue(state["merge_failed"])              # so `ak run merge` will take it

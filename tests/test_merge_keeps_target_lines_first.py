@@ -337,6 +337,18 @@ class ExactTargetLanding(unittest.TestCase):
         self.assertEqual(self._land_after_rewrite(tip, tip), (True, [True]))
         self.assertEqual((self.wt / "fresh").read_text(), "present")
 
+    def test_review_rebases_only_its_branch_even_with_inherited_update_refs(self):
+        wt = self.wt
+        run.git(wt, "branch", "saved-first")
+        commit(wt, "prefix", **{"base.txt": "branch\nbase\n"})
+        run.git(wt, "branch", "backup")
+        before = run.git(wt, "rev-parse", "HEAD^", "HEAD")
+        tip = self.advance(**{"base.txt": "base\ntarget\n"})
+        with patch.dict(os.environ, GIT_CONFIG_PARAMETERS="'rebase.updateRefs=true'"):
+            roundloop.rebase_for_review(self.lp)
+        self.assertEqual((self.lp.base_sha, run.git(wt, "rev-parse", "HEAD^^")), (tip, tip))
+        self.assertEqual(run.git(wt, "rev-parse", "saved-first", "backup"), before)
+
     def test_direct_integration_leaves_shared_refs_alone_in_a_dev_only_checkout(self):
         wt, owner, base = self.wt, self.owner, self.lp.base_sha
         run.git(owner, "push", "origin", "main:dev")

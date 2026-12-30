@@ -1660,8 +1660,7 @@ def land_from_line(lp, upstream, deliver):
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
                 try:
-                    code, _ = (gitcall.merge(lp.wt, tip) if how == "merge"
-                               else gitcall.git_out(lp.wt, "rebase", tip))
+                    code, _ = (gitcall.merge if how == "merge" else gitcall.rebase)(lp.wt, tip)
                 except gitcall.Stopped:
                     roundloop.abort_stopped_integration(lp, how)
                     raise
