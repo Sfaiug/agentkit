@@ -4508,6 +4508,15 @@ def owed_login(run_dir, state):
     return refusing_login(run_dir, state)
 
 
+def _first_parked(parked):
+    def since(state):
+        ended = state.get("finished_at")
+        return ended if run_record.finite_number(ended) else None
+
+    run_dir, state = min(parked, key=lambda pair: since(pair[1]) or 0)
+    return run_dir, state, since(state)
+
+
 def _session_state(name, at, session, cfg, records, number, run_numbers, index, silent_map,
                    found, harness, auth_out, gh_out, token_out, menu_mod, run_mod,
                    terminal_mod, stalls, mine, card=False, paused=False, for_bar=None):
@@ -4550,9 +4559,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # send him to `/login` for something he has -- unless that login keeps refusing it.
     parked = [(run_dir, state) for run_dir, state in mine if owed_login(run_dir, state)]
     if parked:
-        run_dir, first = min(parked, key=lambda pair: pair[1].get("finished_at") or 0)
+        run_dir, first, since = _first_parked(parked)
         return {"word": "needs you", "reason": login_reason(owed_login(run_dir, first)),
-                "since": first.get("finished_at")}
+                "since": since}
     # 1b. ... and the one login no harness owns, on every seat, as a dead worker token (1c):
     # while gh is logged out the tick reads no pull request and the next run to deliver
     # fails, whichever seat it is.  The remedy is install.sh's GH_LOGIN, which asks nothing
@@ -4775,7 +4784,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         index = transitions.supersession_index(records)
     parked = parked_runs(mine, index, at)
     if parked and not gone:
-        run_dir, first = min(parked, key=lambda pair: pair[1].get("finished_at") or 0)
+        run_dir, first, since = _first_parked(parked)
         name, reason = run_dir.name, handback.handback_reason(first)
         if first.get("state") == "stalled":
             # from its id, never its error: a long step cuts the command in that one short
@@ -4785,9 +4794,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         else:
             reason = (status_mod.parked_line(first, name, now=at)
                       or f"run {name} parked: {reason}")
-        ended = first.get("finished_at")
-        return {"word": "needs you", "since": ended if run_record.finite_number(ended) else None,
-                "reason": reason}
+        return {"word": "needs you", "since": since, "reason": reason}
     # 3b. ... or its subscription ran out and ak resumes it when the usage comes back, or on
     # another account sooner: nothing moves until then unless he moves it, so it is out of
     # usage until when it comes back (`resumes_at`) -- and nothing on him outranked it above.
@@ -6974,7 +6981,7 @@ def ending_at(state):
     """When that run ended, or None where no ending date can be read."""
     for key in ("finished_at", "interrupted_at"):
         value = state.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if run_record.finite_number(value):
             return float(value)
     return None
 
@@ -11344,11 +11351,14 @@ def follow_live(run_dir, records=None):
             st, now = run_record.read_state(run_dir), time.time()
             if not st:
                 return 0
-            ready = st.get("finished_at") is not None
+            finished = st.get("finished_at")
+            ready = finished is not None
+            if ready and not run_record.finite_number(finished):
+                return 0
             delivering = (ready and handback.live_owed(st, records)
                           and not handback.rides(st, records))
             if not (awaiting_live(st if ready else {**st, "finished_at": began}, now)
-                    or delivering and 0 <= now - st["finished_at"] <= AFTER_MERGE_WINDOW):
+                    or delivering and 0 <= now - finished <= AFTER_MERGE_WINDOW):
                 return 0
             if not ready:
                 # A merge precedes its ending; delivery must see that stable attempt.
@@ -11928,8 +11938,7 @@ def after_merge_checks(state, dry_run, log, now=None):
             return False
 
     def _when(value):
-        return (value if isinstance(value, (int, float)) and not isinstance(value, bool)
-                else None)
+        return value if run_record.finite_number(value) else None
 
     def _at():
         # the tick's time advanced by its own elapsed time, which a clock set back cannot undo
@@ -11951,9 +11960,8 @@ def after_merge_checks(state, dry_run, log, now=None):
                 log(f"WARN run {run_dir.name}'s revert notice could not be delivered: {exc}")
         if not st or not st.get("merged"):
             continue
-        finished = st.get("finished_at")
-        if (not isinstance(finished, (int, float)) or isinstance(finished, bool)
-                or not 0 <= now - finished):
+        finished = _when(st.get("finished_at"))
+        if finished is None or not 0 <= now - finished:
             continue
         # Past the window, retain failed probes and passes that bound their episodes.
         # A declaration no probe ever ran is let go, the merge commit unasked.
