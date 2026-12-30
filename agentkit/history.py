@@ -1055,7 +1055,7 @@ def helper_costs(pieces):
             "SELECT MIN(rowid) FROM checks INDEXED BY checks_run_id "
             "WHERE run_id=? AND round IS ? AND kind=? AND tree IS ? AND command=? AND place=? "
             "AND split_id=? AND repository_id IS ? AND exit=? "
-            "AND (repository_id IS NOT NULL OR kind IN ('chosen', 'chosen-rest')) "
+            "AND (repository_id IS NOT NULL OR kind IN ('chosen', 'chosen-rest', 'done-when')) "
             "GROUP BY run_id HAVING COUNT(*)=1)", rows))
 
 

@@ -3,7 +3,7 @@ or fails runs again here, and decides. Offline: a fake `ssh` plays the helper, f
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 import errno
 import fcntl
 import io
@@ -17,6 +17,7 @@ import resource
 import select
 import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -31,7 +32,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.sandbox import account_home
 from test_capacity_reserve_before_slots import descriptors
-from agentkit import (config, delivery_latency, gate, gitcall, helper, land, machine_turn,
+from agentkit import (config, delivery_latency, gate, gitcall, helper, history, land, machine_turn,
                       machines, piece_activity, record, verification_delta, verification_worker, worker)
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
@@ -906,6 +907,197 @@ class SuiteHelper(unittest.TestCase):
                                          ("", first, b"FROM acme/base\n"))
                 finally:
                     helper.finish(away)
+
+    def test_a_round_keeps_its_own_helper_cost(self):
+        run_dir = config.RUNS / "fix-api"
+        run_dir.mkdir(parents=True)
+        history.start_run("fix-api", repo=self.repo)
+        checked = (run_dir, 1, "done-when", "tree-a")
+        cmds = ["true", "true"]
+        log = self.root / "round.log"
+        reply = (
+            'finish) [ -e "$here/finish_fail" ] && exit 1\n'
+            '  mem=$(awk \'END{print $2}\' "$here/sizes" 2>/dev/null || echo 0)\n'
+            '  [ -e "$here/finish" ] && sed "s/MEM/$((mem * 1048576))/g;'
+            ' s/WRONG/$(((mem + 1) * 1048576))/g" "$here/finish" ;;'
+        )
+        (self.fake / "ssh").write_text(FAKE_SSH.replace("esac", reply + "\nesac"))
+        peak = 73 << 20
+        finish_file, fail_file, code_file = (self.fake / name for name in ("finish", "finish_fail", "code-1"))
+        calls_file, sizes_file = self.fake / "calls", self.fake / "sizes"
+
+        def rows():
+            with closing(sqlite3.connect(history.path())) as db:
+                return db.execute(
+                    "SELECT place, exit, split_id, repository_id, helper_cpu_seconds, helper_peak_mb, "
+                    "cpu_seconds, peak_mb, box_cpu_seconds, started_at, finished_at FROM checks "
+                    "WHERE run_id='fix-api' ORDER BY rowid").fetchall()
+
+        def run(reply_text, *, code=None, fail_finish=False, check_arg=checked, seed_mem=None):
+            for path in (code_file, fail_file, calls_file, sizes_file):
+                path.unlink(missing_ok=True)
+            if seed_mem is not None:
+                sizes_file.write_text(f"2 {seed_mem} 1/1\n")
+            if code is not None:
+                code_file.write_text(str(code))
+            if fail_finish:
+                fail_file.touch()
+            finish_file.write_text(reply_text)
+            self.turns.clear()
+            logs = []
+            ok, text = gate.run_round(cmds, self.repo, log, set(), 30, logs.append, 30,
+                                      run_dir, checked=check_arg)
+            verbs = calls_file.read_text().split()
+            self.assertEqual(verbs.count("finish"), 1, verbs)
+            return ok, text, logs
+
+        real_limited = worker.limited
+
+        def once_limited(result):
+            done = [False]
+
+            def wrapped(*a, **kw):
+                if not done[0]:
+                    done[0] = True
+                    if isinstance(result, BaseException):
+                        raise result
+                    return result
+                return real_limited(*a, **kw)
+
+            return patch.object(worker, "limited", side_effect=wrapped)
+
+        # Green list: captures helper CPU and peak MiB, without charging cleanup to finished_at.
+        finish_seen = []
+        orig_finish = helper.finish
+
+        def observe_finish(away, **kw):
+            before = rows()
+            finish_seen.append((before[-1][9], before[-1][10], before[-1][4], before[-1][5]))
+            return orig_finish(away, **kw)
+
+        with patch.object(history, "time") as clock, patch.object(helper, "finish", side_effect=observe_finish):
+            clock.time.side_effect = (1000.0, 1005.0, 2000.0)
+            ok, text, _ = run(f"1-1 1250000 {peak} MEM\n")
+        self.assertTrue(ok, text)
+        mem = sizes_file.read_text().split()[1]
+        self.assertEqual((self.turns, finish_seen), ([], [(1000.0, 1005.0, None, None)]))
+        all_rows = rows()
+        self.assertEqual(len(all_rows), 1)
+        green = all_rows[0]
+        self.assertRegex(green[2], r"^[0-9a-f]{24}:1/1$")
+        self.assertEqual((green[:2], green[3:]), (("acme-mac", 0), (None, 1.25, 73, None, None, None, 1000.0, 1005.0)))
+        self.assertTrue(history.check_passed("fix-api", "done-when", "tree-a"))
+        self.assertEqual(list(config.STATE.glob("suite-*.json")) + list(config.STATE.glob("helper-memory-*")), [])
+        self.assertEqual(history.suite_pace(gitcall.repository_id(self.repo), "\n".join(cmds), 1), ({}, {}))
+
+        # Ordinary red on helper before local fallback keeps its own measurements; local rows keep NULLs.
+        ok, text, _ = run(f"1-1 2500000 {peak} MEM\n", code=1)
+        self.assertTrue(ok, text)
+        all_rows = rows()
+        self.assertEqual(len(all_rows), 4)
+        red = all_rows[1]
+        self.assertRegex(red[2], r"^[0-9a-f]{24}:1/1$")
+        self.assertNotEqual(red[2], green[2])
+        self.assertEqual((red[:2], red[3:9]), (("acme-mac", 1), (None, 2.5, 73, None, None, None)))
+        for local in all_rows[2:]:
+            self.assertEqual((local[0], local[1], local[2], local[3], local[4], local[5]),
+                             (history.machine_name(), 0, None, None, None, None))
+
+        # Disqualified outcomes and bad replies leave NULLs; retakes never inherit earlier values.
+        cases = (
+            ("lost", f"1-1 3750000 {peak} MEM\n", helper.LOST, helper.LOST, None),
+            ("killed", f"1-1 3750000 {peak} MEM\n", None, None, (worker.TIMEOUT, "", True)),
+            ("unknown", f"1-2 1250000 {peak} MEM\n", None, 0, None),
+            ("wrong-limit", f"1-1 1250000 {peak} WRONG\n", None, 0, None),
+            ("duplicate", f"1-1 1250000 {peak} MEM\n1-1 2500000 {peak} MEM\n", None, 0, None),
+            ("empty-retake", "", None, 0, None),
+            ("finish-error", "", None, 0, None),
+        )
+        seen_splits = {green[2], red[2]}
+        for label, reply_text, code, want_exit, limited_result in cases:
+            with self.subTest(case=label):
+                before_n = len(rows())
+                ctx = once_limited(limited_result) if limited_result is not None else ExitStack()
+                with ctx:
+                    ok, text, _ = run(reply_text, code=code, fail_finish=(label == "finish-error"),
+                                      seed_mem=mem if limited_result is not None else None)
+                self.assertTrue(ok, text)
+                helper_row = rows()[before_n]
+                self.assertRegex(helper_row[2], r"^[0-9a-f]{24}:1/1$")
+                self.assertNotIn(helper_row[2], seen_splits)
+                seen_splits.add(helper_row[2])
+                self.assertEqual((helper_row[:2], helper_row[3:6]), (("acme-mac", want_exit), (None, None, None)))
+
+        # Earlier green and red rows kept their original measurements untouched.
+        self.assertEqual((rows()[0][4:6], rows()[1][4:6]), ((1.25, 73), (2.5, 73)))
+
+        # No history, interrupted command, stopped check, never-started check and failed DB write.
+        before_n = len(rows())
+        ok, text, _ = run(f"1-1 1250000 {peak} MEM\n", check_arg=None)
+        self.assertTrue(ok, text)
+        self.assertEqual(len(rows()), before_n)
+
+        with once_limited(KeyboardInterrupt()):
+            with self.assertRaises(KeyboardInterrupt):
+                run(f"1-1 1250000 {peak} MEM\n", seed_mem=mem)
+        self.assertEqual(calls_file.read_text().split().count("finish"), 1)
+        self.assertEqual((rows()[before_n][1], rows()[before_n][4:6]), (None, (None, None)))
+
+        before_n = len(rows())
+        with patch.object(record, "stop_check", side_effect=record.StopRequested("stop")):
+            with self.assertRaises(record.StopRequested):
+                run(f"1-1 1250000 {peak} MEM\n", seed_mem=mem)
+        self.assertEqual((calls_file.read_text().split().count("finish"), len(rows())), (1, before_n))
+
+        with once_limited(OSError(errno.E2BIG, "too long")):
+            ok, text, _ = run(f"1-1 1250000 {peak} MEM\n", seed_mem=mem)
+        self.assertTrue(ok, text)
+        self.assertEqual((rows()[before_n][1], rows()[before_n][4:6]), (None, (None, None)))
+
+        before_n = len(rows())
+        write = history._write
+        calls_write = [0]
+
+        def fail_cost_write(fn, *a, **kw):
+            calls_write[0] += 1
+            if calls_write[0] == 3:    # 1: insert, 2: finish check, 3: helper_costs
+                return write(lambda _db: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+            return write(fn, *a, **kw)
+
+        with patch.object(history, "_write", side_effect=fail_cost_write):
+            ok, text, _ = run(f"1-1 1250000 {peak} MEM\n")
+        self.assertTrue(ok, text)
+        self.assertEqual((calls_write[0], rows()[before_n][1], rows()[before_n][4:6]),
+                         (3, 0, (None, None)))
+
+        # history.helper_costs preserves ambiguity, row-reuse and kind guards for done-when.
+        with history.check((*checked, "a" * 24 + ":1/1"), "\n".join(cmds), 1.0, "acme-mac") as amb:
+            amb["exit"] = 0
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("INSERT INTO checks (run_id, round, kind, tree, command, place, exit, "
+                       "requested_at, started_at, finished_at, rerun, narrow, split_id) "
+                       "SELECT run_id, round, kind, tree, command, place, exit, requested_at, "
+                       "started_at, finished_at, rerun, narrow, split_id FROM checks WHERE rowid=?",
+                       (amb["check"][0],))
+        history.helper_costs([(amb, (1.0, 50))])
+        with history.check((*checked, "b" * 24 + ":1/1"), "\n".join(cmds), 1.0, "acme-mac") as reused:
+            reused["exit"] = 0
+        with closing(sqlite3.connect(history.path())) as db, db:
+            rid = reused["check"][0]
+            db.execute("DELETE FROM checks WHERE rowid=?", (rid,))
+            db.execute("INSERT INTO checks (rowid, run_id, round, kind, tree, command, place, exit, "
+                       "requested_at, started_at, finished_at, rerun, narrow, split_id) "
+                       "VALUES (?, 'fix-api', 1, 'done-when', 'tree-a', ?, 'acme-mac', 0, 1, 9, 10, 0, 0, ?)",
+                       (rid, "\n".join(cmds), "b" * 24 + ":1/1"))
+        history.helper_costs([(reused, (2.0, 60))])
+        with history.check((run_dir, 1, "rules", "tree-a", "c" * 24 + ":1/1"), "rules", 1.0, "acme-mac") as other:
+            other["exit"] = 0
+        history.helper_costs([(other, (3.0, 70))])
+        with closing(sqlite3.connect(history.path())) as db:
+            guarded = db.execute(
+                "SELECT helper_cpu_seconds, helper_peak_mb FROM checks WHERE split_id IN (?, ?, ?)",
+                ("a" * 24 + ":1/1", "b" * 24 + ":1/1", "c" * 24 + ":1/1")).fetchall()
+        self.assertEqual(guarded, [(None, None)] * 4)
 
 
 class HelperMac(unittest.TestCase):
