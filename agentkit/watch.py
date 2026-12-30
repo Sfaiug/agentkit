@@ -11432,6 +11432,15 @@ def same_merge(st, current):
     return handback.same_attempt(st, current) and current.get("merge_sha") == st.get("merge_sha")
 
 
+def _same_merge_lookup(st, current):
+    # A handback can land during the last lookup in the window. Only the merge must
+    # still match, including absent declarations (deployed=None is already known).
+    fields = ("run_id", "process_identity", "merged", "repo", "pr", "delivery_sha",
+              *run_record.MERGE_SHA, "health", "deployed", "live_at")
+    return (handback.same_attempt(st, current) and after_merge_target(st) == after_merge_target(current)
+            and all(st.get(key, ...) == current.get(key, ...) for key in fields))
+
+
 def after_merge_deployed(run_dir, st, key, sha, now, probes):
     """Stamp completion so slow probes leave the full startup grace. Return None if superseded."""
     probe = (key, sha, "deployed")
@@ -11462,7 +11471,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
     if not dry_run:
         if st.get("merge_sha") != sha:
             with run_record.record(run_dir) as current:
-                if current != st:
+                if not _same_merge_lookup(st, current):
                     return "unknown", None, None
                 current["merge_sha"] = sha
             st["merge_sha"] = sha
@@ -11478,7 +11487,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
         found = {key: value for key, value in found.items() if key not in st}
         if found and not dry_run:
             with run_record.record(run_dir) as current:
-                if current != st:
+                if not _same_merge_lookup(st, current):
                     return "unknown", None, None
                 current.update(found)
         st.update(found)

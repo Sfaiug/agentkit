@@ -169,6 +169,33 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertEqual(record.read_state(directory)["health_failures"], 3)
         self.launch.assert_called_once()
 
+    def test_handback_during_the_last_merge_lookups_preserves_rollback(self):
+        self.declare(None)
+        sha = self.declare("exit 1", "exit 0")
+        directory = self.merged(sha, age=watch.AFTER_MERGE_WINDOW - 1)
+        with record.record(directory) as st:
+            del st["merge_sha"], st["handed_back"], st["reported"]
+        discover = watch.merge_record
+
+        def pr(*_args, **_kw):
+            self.assertTrue(handback.mark_delivery(directory, st, handed_back=NOW))
+            return {"mergeCommit": {"oid": sha}}, ""
+
+        def declaration(*args, **kw):
+            self.assertTrue(handback.mark_delivery(directory, st, reported=True))
+            return discover(*args, **kw)
+
+        self.api.side_effect = pr
+        with patch.object(watch, "merge_record", declaration):
+            self.tick()
+        current = record.read_state(directory)
+        self.assertEqual((current["handed_back"], current["reported"]), (NOW, True))
+        for elapsed in (151, 302):
+            self.tick(NOW + elapsed)
+        self.assertEqual(record.read_state(directory)["health_failures"], 3)
+        self.launch.assert_called_once()
+        self.assertEqual(self.launch.call_args.kwargs["repair"]["revert"], sha)
+
     def test_a_deployment_probe_leaves_a_resumed_attempt_untouched(self):
         sha = self.declare("exit 1", "exit 0")
         for age in (60, watch.AFTER_MERGE_WINDOW + 60):
