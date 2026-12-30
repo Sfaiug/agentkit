@@ -402,6 +402,7 @@ def _publish(context, at, repository_id, line, proposals, observe, shadow):
         if not (roster := encode(payload)):
             return
         panels = {field: found for field, found in observe().items() if found}
+        arguments = panels.pop("argument_matches", None)
         body = encode(payload | panels, compact=False)
         if not body and "solo_matches" in panels:
             added = not seen.isdisjoint(panels["solo_matches"])
@@ -426,9 +427,11 @@ def _publish(context, at, repository_id, line, proposals, observe, shadow):
                 body = encode(payload | panels)
         if not body:
             panels, body = {}, roster
-        # A shadow must never displace a panel, even in a compact receipt.
-        if shadow and (omissions := _observed(shadow, items)) is not None:
-            body = _observed(encode, payload | panels | {"shadow_omissions": omissions}) or body
+        # Append trials in priority order, keeping only those that fit.
+        omissions = _observed(shadow, items) if shadow else None
+        for key, value in (("shadow_omissions", omissions), ("argument_matches", arguments)):
+            if value is not None and (compact := _observed(encode, payload | panels | {key: value})):
+                panels[key], body = value, compact
         dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
                 dir=dest.parent, prefix=f".selection-{head_sha}-", suffix=".tmp",
@@ -557,18 +560,73 @@ def chosen(lp):
     files = changed or set()
     at = _finite(decided_at) if context else None
     sharded = at is not None and gate.names_shard(line)
-    # Only a repair alert can refresh an existing receipt.
-    readers = None
-    if (sharded and audit_complete
-            and (lp.state.get("waiting_on") or _observed(os.path.lexists, context[0]) is False)):
-        readers = set()
 
-    def scan(sources):
-        matches = _observed(_shadow_matcher, sources)
+    @cache
+    def trees():
+        # The target supplied the candidates. Compare their contents in the round's own commits.
+        before = _observed(verification_history.root, lp.wt, lp.base_sha)
+        return before, before and _observed(verification_history.root, lp.wt, context[-1])
+
+    def path_of(name):
+        return os.path.normpath(land._file(name))
+
+    @cache
+    def priced():
+        return set(map(path_of, times))
+
+    @cache
+    def reviewed_edits():
+        before, after = trees()
+        # HEAD may already have reverted a reviewed edit.
+        if after:
+            return _observed(verification_coedit.edits, lp.wt, before, after)
+
+    @cache
+    def module_prices():
+        # A # can also be part of the actual filename.
+        return priced().union(map(os.path.normpath, timed))
+
+    # Only a repair alert can refresh an existing receipt.
+    observing = sharded and (lp.state.get("waiting_on") or _observed(os.path.lexists, context[0]) is False)
+    readers = set() if observing and audit_complete else None
+    winner = deferred = None
+
+    def arguments():
+        if len(times) > verification_patterns.MAX_TESTS or not (reviewed := reviewed_edits()):
+            return
+        if not (score := verification_patterns.argument_matcher(lp.wt, *trees(), reviewed.edited, module_prices())):
+            return
+        peers = times.keys() - reviewed.in_place - reviewed.unavailable
+        seen = dict.fromkeys(filter(_whole_file, peers))
+        algorithm = verification_patterns._empty_tree(trees()[0]).name
+
+        def measure(path, words, body):
+            digest = hashlib.new(algorithm, f"blob {len(body)}\0".encode())
+            digest.update(body)
+            seen[path] = digest.hexdigest()
+            return score(body) if words is not None else 0
+
+        return seen, measure
+
+    def scan(sources, read, *, publishing=False):
+        nonlocal deferred, winner
+        if not sources and not publishing:
+            deferred = read
+            return
+        matches = _observed(_shadow_matcher, sources) if readers is not None and sources else None
+        peers, score = _observed(arguments) or (None, None)
+        if not score and not sources:
+            return
+        scores = Counter()
 
         def note(path, words, body):
-            nonlocal readers
-            if readers is None:
+            nonlocal readers, score
+            if score and path in peers:
+                if (points := _observed(score, path, words, body)) is None:
+                    score = None
+                elif points:
+                    scores[path] = points
+            if readers is None or not sources or words is None:
                 return
             match = matches and _observed(matches, words, body)
             if match is None:
@@ -576,10 +634,15 @@ def chosen(lp):
             elif match:
                 readers.add(path)
 
-        return note
+        result = read(note)
+        if result and score and scores:
+            best = scores.most_common(2)
+            if len(best) == 1 or best[0][1] > best[1][1]:
+                winner = best[0][0], peers
+        return result
 
     likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests, env=env,
-                                  scan=scan if readers is not None else None)
+                                  scan=scan if observing else None)
     taken = {}
 
     def take(names, reason="ranked"):
@@ -633,12 +696,6 @@ def chosen(lp):
 
         edited = timed_edits(name for name, old in origins.items() if old == name)
 
-        @cache
-        def trees():
-            # The target supplied the candidates. Compare their contents in the round's own commits.
-            before = _observed(verification_history.root, lp.wt, lp.base_sha)
-            return before, before and _observed(verification_history.root, lp.wt, context[-1])
-
         # A retry needs fresh evidence even when the first proposal is already on disk.
         @cache
         def patterns():
@@ -660,13 +717,6 @@ def chosen(lp):
                     "removed_reference_matches": _observed(removed),
                     "basename_matches": found.get("basenames")}
 
-        def path_of(name):
-            return os.path.normpath(land._file(name))
-
-        @cache
-        def priced():
-            return set(map(path_of, times))
-
         @cache
         def call_readers():
             readers = {}
@@ -675,13 +725,6 @@ def chosen(lp):
                 if landing_history._label(path):
                     readers.setdefault(path, name)
             return readers
-
-        @cache
-        def reviewed_edits():
-            before, after = trees()
-            # HEAD may already have reverted a reviewed edit.
-            if after:
-                return _observed(verification_coedit.edits, lp.wt, before, after)
 
         @cache
         def calls():
@@ -698,11 +741,6 @@ def chosen(lp):
         @cache
         def coedits():
             return _observed(verification_coedit.matches, lp.wt, lp.base_sha, times, files, excluded)
-
-        @cache
-        def module_prices():
-            # A # can also be part of the actual filename.
-            return priced().union(map(os.path.normpath, timed))
 
         @cache
         def modules():
@@ -722,6 +760,15 @@ def chosen(lp):
             if found and len(found) == 1:
                 return [readers[found[0]]]
 
+        def covered():
+            wait = lp.state.get("waiting_on") or {}
+            excused = (wait.get("fix") or {}).get("excused", [])
+            # Each # might start a smoke block or belong to a path linking to the reader.
+            for other in _files((*tests, *red, *excused)):
+                while other:
+                    yield other
+                    other = other.rpartition("#")[0]
+
         def additional():
             def shortest(names):
                 return min((times[name] for name in names if times[name] > 0), default=0)
@@ -739,13 +786,7 @@ def chosen(lp):
             def resolved(name):
                 return os.path.relpath(os.path.realpath(root / name), root)
 
-            wait = lp.state.get("waiting_on") or {}
-            excused = (wait.get("fix") or {}).get("excused", [])
-            # Each # might start a smoke block or belong to a path linking to the reader.
-            for other in _files((*tests, *red, *excused)):
-                while other:
-                    eligible.discard(resolved(other))
-                    other = other.rpartition("#")[0]
+            eligible.difference_update(map(resolved, covered()))
 
             @cache
             def regular(name):
@@ -802,6 +843,18 @@ def chosen(lp):
                 if second := _observed(matches[1]):
                     add(second[0], "second_failure")
 
+        def argument_matches():
+            if deferred:
+                scan(None, deferred, publishing=True)
+            if not winner:
+                return
+            path, seen = winner
+            target = os.path.realpath(os.path.join(lp.wt, path))
+            if (0 < times[path] <= min(delivery_latency.TARGETS) and path not in map(path_of, (*tests, *held))
+                    and all(os.path.realpath(os.path.join(lp.wt, other)) != target for other in covered())
+                    and verification_patterns.verified_reader(lp.wt, trees()[1], seen, path)):
+                return [path]
+
         def observe():
             found = solo()
             return {
@@ -813,7 +866,8 @@ def chosen(lp):
                 "coedit_matches": coedits(),
                 "module_matches": _observed(modules),
                 "solo_matches": [found[0]] if found else None,
-                "second_matches": second}
+                "second_matches": second,
+                "argument_matches": _observed(argument_matches)}
 
         def shadow(items):
             rows = [(i, item["name"], item["estimated_seconds"], score)

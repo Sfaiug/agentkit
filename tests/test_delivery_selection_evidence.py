@@ -396,7 +396,8 @@ class SelectionEvidence(Selection):
                                          {"./helper.py": 1, "added.py": 1, "bad#1": 1, "reader.py": 2},
                                          {"helper.py": 1, "reader.py": 0})):
                 self.times = times | {"limit.py": 300}
-                _, data = self._receipt(str(idx) * 40)
+                # Sharded reviews can also need the trees for the argument trial.
+                _, data = self._receipt(str(idx) * 40, line=LINE)
                 self.assertNotIn("removed_reference_matches", data)
             root.assert_not_called()
             narrow.assert_not_called()
@@ -1008,10 +1009,10 @@ class SelectionEvidence(Selection):
                       "edited.t": 1.0, "alert.t": 5.0, "./recent.py": 290.0, "part.py::c1": 1.0}
         return ["edited.t", "renamed.t", "part.py::c1", "./recent.py", "alert.t"]
 
-    def _receipt(self, head, *, waiting_on=None):
+    def _receipt(self, head, *, waiting_on=None, line=SHARDED):
         lp = self.loop(head=head)
         lp.state["waiting_on"] = waiting_on
-        with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+        with (patch.object(gitcall, "declared_suite", return_value=line),
               patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
               patch.object(round_tests, "_repair_alerts", return_value=["alert.t"]),
               patch.object(land, "red_tests", return_value=("red.t::case",))):
@@ -1034,6 +1035,96 @@ class SelectionEvidence(Selection):
                 self.assertEqual(self._receipt(head), (chosen, expected))
                 self.assertEqual(path.stat().st_size, size(expected))
         return original
+
+    def test_argument_matches_measure_one_unchanged_reader_without_displacing_evidence(self):
+        from agentkit import delivery_latency, verification_selection
+
+        peer = "run('fetch-all', '--as', `item.id`)\n"
+        best = peer + 'tag = "sample_data"\n'
+        source = best + "default = 'fetch-all'\n"
+        self.git(self.wt, "replace", "--graft", self.base)  # unrelated imported history
+        for link, dst in (("link.t", best), ("red.t", "held.t"), ("legacy.t", "best.t")):
+            (self.wt / link).symlink_to(dst)
+        self._commit({"tool.cfg": source, "edit.t": best, "peer.t": peer * 5, "best.t": best, "held.t": best,
+                      "tie.t": best + "# peer", "changed.t": best, "updated.t": best + "'list'"}, "old command")
+        self.base = self.head()
+        self._commit({"tool.cfg": source.replace("default = 'fetch-all'", "default = 'list'"),
+                      "edit.t": best.replace("run(", "run(`list`,\n  "), "changed.t": "other"}, "accept both")
+        head = self.head()
+        self._commit({"edit.t": best, "changed.t": best, "tool.cfg": source}, "later checkout")
+        (self.wt / "best.t").write_text("unrelated")
+        cap = min(delivery_latency.TARGETS)
+        self.times = {"edit.t": 2, "peer.t": 2, "best.t": cap, "changed.t": 2, "limit.py": round_tests.LONGEST}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        path, v = self.round_dir / f"selection-{head}.json", verification_patterns
+        with patch.object(v, "argument_matcher", wraps=v.argument_matcher) as prepare:
+            chosen, saved = self._receipt(head)
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            prepare.assert_called_once()
+        self.assertEqual((chosen, chosen.fill), (["limit.py"], set()))
+        self.assertEqual((saved.pop("argument_matches"), saved["shadow_omissions"]), (["best.t"], []))
+        partial = lambda *args, observe, **_kw: observe("best.t", set(), best.encode())
+        for guard in (patch.object(verification_selection, "RECEIPT", path.stat().st_size - 1),
+                      patch.object(round_tests.alike_tests, "_file_words", partial),
+                      patch.object(v, "MAX_CHANGE_BYTES", 1),
+                      patch.object(v, "argument_matcher", side_effect=RuntimeError)):
+            path.unlink()
+            with guard:
+                self.assertEqual(self._receipt(head), (chosen, saved))
+        path.unlink()
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with patch.object(v, "argument_matcher", side_effect=stop("stop")):
+                self.assertRaises(stop, self._receipt, head)
+        # A covered, held or expensive leader cannot promote its runner-up.
+        del self.times["best.t"]
+        covered = {"best.t": cap, "limit.py": round_tests.LONGEST - 1}
+        for prices in ({"tie.t": 3, "best.t": cap}, {"best.t": cap + 1}, {"held.t": 1}, {"link.t": 1},
+                       covered | {"./best.t::case": 1}, covered | {"legacy.t": 1}):
+            with patch.dict(self.times, prices):
+                self.assertNotIn("argument_matches", self._receipt(head)[1])
+                path.unlink()
+        # Replacing a reader can invent a winner or hide one side of a tie.
+        for old, new, prices in (("updated.t", "best.t", {"updated.t": cap}),
+                                 ("best.t", "updated.t", {"best.t": cap, "tie.t": 3})):
+            self.git(self.wt, "replace", "HEAD:" + old, "HEAD:" + new)
+            with patch.dict(self.times, prices), patch.dict(os.environ):
+                os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+                self.assertNotIn("argument_matches", self._receipt(head)[1])
+            self.git(self.wt, "replace", "-d", "HEAD:" + old)
+            path.unlink()
+        self.git(self.wt, "config", "core.useReplaceRefs", "false")
+        self.git(self.wt, "replace", "HEAD:best.t", "HEAD:updated.t")
+        self.times["best.t"] = cap
+        self.assertEqual(self._receipt(head)[1]["argument_matches"], ["best.t"])
+
+    def test_argument_matches_require_one_supported_transition_and_an_ordered_pair(self):
+        pair = b"'--as', 'fetch'"
+        old = pair + b", 'id'"
+        new = old + b"""\nassert f"allowed={accept('fetch', 'list')}" """
+        source = (old, old.replace(b"fetch", b"list"))
+
+        def prepare(test=(old, new), **sources):
+            edits = {"edit": test, **sources}
+            with patch.object(verification_patterns, "_reference_blobs", return_value=(edits, {})):
+                return verification_patterns.argument_matcher(self.wt, None, None, list(edits), {"edit"})
+
+        words, pairs = verification_patterns._arguments(b"'export'.'.tar' + 'bin/'.DIRECTORY_SEPARATOR.'list'")
+        self.assertEqual((set(words), pairs), ({b"export", b".tar", b"list"}, set()))
+        score = prepare(tool=source)
+        for reader in (b"""f"status={run('--as', 'fetch', 'id')}" """,
+                       b"""run("users' files", '--as', 'fetch', 'id')""",
+                       rb'run("C:\\", "--as", "fetch", "id")', b"""check('"', "--as", "fetch", "id")"""):
+            self.assertEqual(score(reader), 3)
+        for reader in (pair, old + b""" "users' files", 'list'""", old + rb' "C:\\", "list"',
+                       old + b""" '"', "list" """, old + b""" f"don't {run('list')}" """,
+                       b"'fetch', '--as', 'id'", b"'--as', 'fetch\", 'id'"):
+            self.assertEqual(score(reader), 0)
+        for bad in (dict(tool=source, other=source), dict(tool=(old, b""), other=(b"", b"'list'")),
+                    dict(test=(old, new.replace(b", 'list'", b" + 'list'")), tool=source),
+                    dict(test=(old + b" 'list'", new), tool=source),
+                    dict(test=(old, new + b"\n'next','fetch'"), tool=(old, b"'list', 'next'")),
+                    dict(tool=(pair, pair.replace(b"fetch", b"list")))):
+            self.assertIsNone(prepare(**bad))
 
     def test_shadow_keeps_source_words_directories_and_globs_from_the_base_in_the_scoring_pass(self):
         source = "shop-api/src/retail-invoice.data.types"
