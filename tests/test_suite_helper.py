@@ -2197,26 +2197,42 @@ class HelperMac(unittest.TestCase):
                     data = read(fd, size)
                     if not data and self.pid:   # EOF on the exec-status pipe
                         children.append(self)
+                        profiles.append(sys.getprofile())
                         signal.raise_signal(signal.SIGINT)
                     return data
 
                 with patch.object(os, "read", interrupt):
                     super().__init__(*args, **kwargs)
 
-        for target in (cmd, sleep):
-            children = []
+        def launch(*_):
+            worker.limited(target, 10, cwd=self.fake if tracing else None, output=io.BytesIO(),
+                           stderr=subprocess.STDOUT, on_child=lambda _: None,
+                           on_spawn=lambda: self.fail("spawn announced"))
+
+        # A check at a debugger prompt runs inside a trace callback, where
+        # CPython suppresses nested profiling events.
+        for target, tracing in ((cmd, False), (sleep, False), (cmd, True), (sleep, True)):
+            children, profiles = [], []
             try:
                 with patch.object(subprocess, "Popen", Interrupt), \
                         patch.object(cmd, "observed", return_value=(sleep, b"notice")), \
                         self.assertRaises(KeyboardInterrupt):
-                    worker.limited(target, 10, output=io.BytesIO(), stderr=subprocess.STDOUT,
-                                   on_child=lambda _: None, on_spawn=lambda: self.fail("spawn announced"))
+                    if tracing:
+                        previous = sys.gettrace()
+                        try:
+                            sys.settrace(launch)
+                            (lambda: None)()
+                        finally:
+                            sys.settrace(previous)
+                    else:
+                        launch()
                 child, = children
                 self.assertIsNotNone(child.returncode)
                 self.assertTrue(child.stdout.closed)
                 if child.stderr is not None:
                     self.assertTrue(child.stderr.closed)
                 self.assertIs(signal.getsignal(signal.SIGINT), handler)
+                self.assertEqual(profiles, [profile])
                 self.assertIs(sys.getprofile(), profile)
             finally:
                 for child in children:
