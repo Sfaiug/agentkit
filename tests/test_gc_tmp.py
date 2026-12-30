@@ -393,6 +393,36 @@ class GcTmp(Sandbox):
             self.assertEqual(gc.gc(lambda _: None), [])
         self.assertEqual([path.read_text() for path in saved.iterdir()], ["old"])
 
+    def test_move_or_replacement_while_checking_the_open_entry(self):
+        moved, edited, emptied = map(self.session_with_output, ("moved", "edited", "emptied"))
+        report = moved / "output" / "previous"
+        file = edited / "output" / "previous"
+        folder = emptied / "output"
+        original, previous, emptying = report.stat(), file.stat(), folder.stat()
+        self.now += DAY + 3600
+        current = self.scratch("current")
+        saved, draft, fresh = current / "saved", current / "draft", current / "fresh"
+        draft.write_text("finished")
+        fresh.mkdir()
+        replacement = fresh.stat()
+        fstat = os.fstat
+
+        def publish(fd):
+            info = fstat(fd)
+            if os.path.samestat(info, original) and not saved.exists():
+                moved.symlink_to(moved.rename(saved))
+            if os.path.samestat(info, previous) and draft.exists():
+                draft.replace(file)
+            if os.path.samestat(info, emptying) and fresh.exists() and not any(folder.iterdir()):
+                fresh.replace(folder)
+            return info
+
+        with patch.object(os, "fstat", publish):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertEqual((saved / "output" / "previous").read_text(), "old")
+        self.assertEqual(file.read_text(), "finished")
+        self.assertTrue(os.path.samestat(folder.stat(), replacement))
+
     def test_only_removal_opens_read_only_session_folders_to_writing(self):
         gone = self.scratch()
         outer = gone / "outer"
