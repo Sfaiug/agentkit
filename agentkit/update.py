@@ -1748,6 +1748,8 @@ def first_place(state):
         if since is None or not _contender(state, seat, since):
             return False
         mine, resolved = (state.get("started_at") or 0, state.get("run_id") or ""), {}
+    except gitcall.Stopped:
+        raise
     except (config.Error, OSError, TypeError):
         return False
     for _, other in run_record.unended_or_snapshot():
@@ -1755,6 +1757,8 @@ def first_place(state):
             if ((other.get("started_at") or 0, other.get("run_id") or "") < mine
                     and _contender(other, seat, since, resolved)):
                 return False
+        except gitcall.Stopped:
+            raise
         except (config.Error, OSError, TypeError):
             continue
     return True

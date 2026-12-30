@@ -218,6 +218,42 @@ class SeatBar(Sandbox):
             with patch.object(gate, "_slot_sessions", side_effect=stop), self.assertRaises(stop):
                 statusbar.redress(seat, {"word": "working"}, mine=[("acme", state)])
 
+    def test_put_back_first_place_propagates_git_stop_on_task_and_earlier_contender(self):
+        self.seat("fix-api")
+        put_back = config.TMP / update.PUT_BACK
+        put_back.mkdir(exist_ok=True)
+        (put_back / "handed").write_text(json.dumps({"seat": "fix-api", "at": NOW - 1000, "told": True}))
+        base = dict(state="queued", run_id="fix", launched_session="fix-api",
+                    slot_wait_kind="paused", slot_wait_reason=gate.slot_line(None),
+                    slot_waiting=True, queued_at=NOW - 500, started_at=NOW - 600, repo=self.repo)
+        peer = dict(base, review_pr="https://github.com/acme/widget/pull/1")
+        old = config.RUNS / "old"
+        old.mkdir()
+        with patch.object(update, "_git", return_value=(0, "acme/widget")):
+            for case, task, owner, expected in (
+                ("own", base, None, ("waiting", "waiting for a slot · 0 ahead")),
+                ("peer", peer, "fix-api", ("waiting", "waiting for a slot · 1 ahead")),
+            ):
+                with self.subTest(case=case):
+                    record.save_state(old, dict(
+                        state="queued", run_id="old", slot_waiting=True,
+                        queued_at=NOW - 800, started_at=NOW - 800,
+                        repo=self.repo, launched_session=owner))
+                    with patch.object(gitcall, "git", return_value="https://github.com/acme/widget.git"):
+                        self.assertEqual(status._activity(config.RUNS / "fix", task, NOW), expected)
+                    with patch.object(gitcall, "git", side_effect=gitcall.Stopped("git timed out")):
+                        with self.assertRaises(gitcall.Stopped):
+                            update.first_place(task)
+                        with self.assertRaises(gitcall.Stopped):
+                            status._activity(config.RUNS / "fix", task, NOW)
+            # Non-stop config errors on an unreadable earlier contender still skip it.
+            record.save_state(old, dict(
+                state="queued", run_id="old", slot_waiting=True,
+                queued_at=NOW - 800, started_at=NOW - 800,
+                repo=self.repo, launched_session="ghost"))
+            config.session_path("ghost").write_text("{")
+            self.assertTrue(update.first_place(peer))
+
     def test_a_suspended_worker_keeps_its_stage_but_cannot_show_a_review_in_progress(self):
         state = dict(state="running", step="reviewer", step_at=NOW - 90, **record.process_owner())
         state["process_identity"]["started_at"] = NOW - 180
