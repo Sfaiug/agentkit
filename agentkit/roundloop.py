@@ -1835,15 +1835,21 @@ def execute(lp, role, text, name):
         if history and isinstance(history[-1], dict):
             history[-1].pop("unwritten", None)
         lp.save()
+        integrating = _integrating()
+        # Pin landing hand-ins to the integrated commit; an empty upstream stops
+        # `gitcall.integrated_base` from reading a moved tracking ref or guessing one.
+        base = None if lp.scratch else ((getattr(lp, "integration_tip", None) or lp.base_sha)
+                                        if integrating else lp.base_sha)
+        upstream = "" if integrating and not lp.scratch else getattr(lp, "upstream", None)
         try:
             code, summary, lp.exec_sid, dead = turns.call_retrying(lp.cfg, lp.executor, body, lp.wt,
                                                              out, lp.role(role), lp.exec_sid,
                                                              lp.log, lp.turn_limit,
                                                              checks={"commands": own_checks(lp),
-                                                                     "base": None if lp.scratch else lp.base_sha,
+                                                                     "base": base,
                                                                      "at_ceiling": at_ceiling(lp),
                                                                      "reverts": reverts(lp),
-                                                                     "upstream": getattr(lp, "upstream", None),
+                                                                     "upstream": upstream,
                                                                      "files": getattr(lp, "files", ()),
                                                                      "scratch": lp.scratch,
                                                                      "artifacts": sorted(getattr(lp, "artifacts", ())),
@@ -3017,7 +3023,11 @@ def integrate(lp, upstream, *, tip=None):
     run stays retryable rather than spending a conflict round on a tool failure.
     """
     with gitcall.integration_checkout(lp.wt, writing=True):
-        return _integrate(lp, upstream, tip)
+        previous = getattr(lp, "integration_tip", None)
+        try:
+            return _integrate(lp, upstream, tip)
+        finally:
+            lp.integration_tip = previous
 
 
 def _integrate(lp, upstream, tip):
@@ -3033,6 +3043,9 @@ def _integrate(lp, upstream, tip):
         if not tip:
             return note(lp, f"{upstream} does not exist on origin; nothing to merge into",
                         failed=True)
+    else:
+        tip = gitcall.git(lp.wt, "rev-parse", f"{tip}^{{commit}}")
+    lp.integration_tip = tip
     how = lp.integration_how = how_to_integrate(lp)
     try:
         pre_identity = gitcall.commit_identity(lp.wt)
