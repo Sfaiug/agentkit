@@ -1826,7 +1826,10 @@ class HelperMac(unittest.TestCase):
         cmd = helper.piece(away, "1/1", "admit=0123456789abcdef")
         first, sig1 = cmd.observed()
         second, sig2 = cmd.observed()
-        self.assertTrue(isinstance(sig1, bytes) and sig1 and sig1 != sig2)
+        self.assertTrue(isinstance(sig1, bytes) and sig1[:1] == b"\0" and sig1.endswith(b"\n"))
+        self.assertRegex(sig1[1:-1], rb"^[0-9a-f]{16}$")
+        self.assertTrue(sig2[:1] == b"\0" and sig2.endswith(b"\n") and sig1 != sig2)
+        self.assertTrue(all(b"\0" not in os.fsencode(arg) for arg in first))
         self.assertLessEqual(len(os.fsencode(first[-1])), len(os.fsencode(cmd[-1])))
 
         got = subprocess.run(first, capture_output=True, timeout=30)
@@ -1859,9 +1862,11 @@ class HelperMac(unittest.TestCase):
         # helper._call identification and MAX_ARG_STRLEN budgeting cover `.observed()`.
         with patch.object(machines, "ssh", return_value=[*machines.SSH, "--", "acme-mac"]):
             ssh_cmd = helper.piece(away, "1/1", "true")
-            ssh_obs, _ = ssh_cmd.observed()
+            ssh_obs, ssh_sig = ssh_cmd.observed()
         self.assertEqual(helper._call(ssh_cmd)[0], "run")
-        self.assertEqual(helper._call(ssh_obs)[0], "run")
+        obs_call = helper._call(ssh_obs)
+        self.assertEqual((obs_call[0], obs_call[1][1]),
+                         ("run", f"admit={ssh_sig[1:-1].decode('ascii')}"))
         self.assertEqual(machine_turn.inside(ssh_obs), ssh_obs)
 
         self.startable(1)
