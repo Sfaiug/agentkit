@@ -593,11 +593,16 @@ class HealthAfterMerge(unittest.TestCase):
             for kind in ("health", "deployed"):
                 self.assertFalse(history.check_passed(directory, kind, sha))
 
-    def test_legacy_merge_with_conflicting_history_still_follows_the_release(self):
-        sha = self.declare("true", "true")
+    def legacy(self, sha, **fields):
         directory = self.merged(sha)
         with record.record(directory) as st:
             del st["run_id"]
+            st.update(fields)
+        return directory
+
+    def test_legacy_merge_with_conflicting_history_still_follows_the_release(self):
+        sha = self.declare("true", "true")
+        directory = self.legacy(sha)
         pending = record.read_state(directory)
         facts = dict(repo=self.repo, finished_at=pending["finished_at"], merge_sha=None, live_at=None)
         for conflict in (dict(repo="fork"), dict(finished_at=NOW - 601), dict(merge_sha="a" * 40),
@@ -615,10 +620,7 @@ class HealthAfterMerge(unittest.TestCase):
 
     def test_legacy_merge_fills_missing_history_despite_an_unreadable_verdict(self):
         sha = self.declare("true", "true")
-        directory = self.merged(sha)
-        with record.record(directory) as st:
-            del st["run_id"]
-            st["live_at"] = None
+        directory = self.legacy(sha, live_at=None)
         with closing(history._connect()) as db, db:
             db.execute("UPDATE runs SET verdict=CAST(x'ff' AS TEXT)")
         with patch.object(history, "time", watch.time):
@@ -630,9 +632,7 @@ class HealthAfterMerge(unittest.TestCase):
 
     def test_legacy_receipt_needs_agreement_before_and_after_the_probe(self):
         sha = self.declare("true", "true")
-        directory = self.merged(sha)
-        with record.record(directory) as st:
-            st["run_id"] = None
+        directory = self.legacy(sha, run_id=None)
         history.update_run(directory.name, live_at=NOW - 1)
         reap = watch.box.reaped
 
@@ -649,11 +649,30 @@ class HealthAfterMerge(unittest.TestCase):
         for kind in ("health", "deployed"):
             self.assertFalse(history.check_passed(directory, kind, sha))
 
+    def test_expired_legacy_merge_cannot_publish_a_transient_live_time(self):
+        sha = self.declare("true", "true")
+        directory = self.legacy(sha, health={"command": "true", "output": "starting"}, deployed="true")
+        history.update_run(directory.name, merge_sha=sha, live_at=NOW - 50)
+        passed = watch.live_passed
+
+        def deploy(*_args):
+            with record.record(directory) as current:
+                current.update(live_at=NOW - 5, health={"command": "true"}, deployed_at=self.now)
+            return True
+
+        def restore(*args):
+            with record.record(directory) as current:
+                current["live_at"] = NOW - 50
+            return passed(*args)
+
+        with patch.object(watch, "after_merge_deployed", deploy), patch.object(watch, "live_passed", restore):
+            self.tick(NOW + watch.AFTER_MERGE_WINDOW)
+        self.assertEqual(record.read_state(directory)["live_at"], NOW - 50)
+        self.assertEqual(history.get(directory.name)["live_at"], NOW - 50)
+
     def test_legacy_lookup_cannot_fill_a_replacement_at_the_same_path(self):
         sha = self.declare("true")
-        directory = self.merged(None)
-        with record.record(directory) as st:
-            del st["run_id"]
+        directory = self.legacy(None)
         original = record.read_state(directory)
         for path in (directory, self.repo):
             with self.subTest(path=path):
@@ -797,10 +816,7 @@ class HealthAfterMerge(unittest.TestCase):
                                          attempt=st), (True, "up"))
 
     def test_first_live_time_while_waiting_to_publish_keeps_a_late_failure(self):
-        sha = self.declare("false", "true")
-        directory = self.merged(sha)
-        with record.record(directory) as st:
-            del st["run_id"]
+        directory = self.legacy(self.declare("false", "true"))
         write = history._write
 
         def publish(fn, *args, **kw):
@@ -1444,6 +1460,26 @@ class HealthAfterMerge(unittest.TestCase):
                          [(0.1,), (10,), (10,)])
         self.assertEqual(record.read_state(directory)["live_at"], attempts[-1] + 10)
         move.assert_not_called()
+
+    def test_legacy_follower_retries_a_directory_missing_after_lookup(self):
+        sha = self.declare("true")
+        directory = self.legacy(sha, health={"command": "true"}, deployed=None)
+        saved = self.root / "saved"
+        moves = [directory, self.repo]
+
+        def lookup(*_args, **_kw):
+            if moves:
+                moves[-1].rename(saved)
+            return sha
+
+        def restore(seconds):
+            self.now += seconds
+            saved.rename(moves.pop())
+
+        with patch.object(watch, "after_merge_sha", lookup), patch.object(watch.time, "sleep", restore):
+            self.assertEqual(watch.follow_live(directory), 0)
+        self.assertFalse(moves)
+        self.assertEqual(record.read_state(directory)["live_at"], self.now)
 
     def test_expired_follower_leaves_its_failure_for_the_tick(self):
         directory = self.merged(self.declare("exit 1"), age=0)

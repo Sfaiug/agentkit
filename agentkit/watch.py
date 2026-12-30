@@ -11079,7 +11079,10 @@ def _merge_origin(directory, st, probes):
 
     def same(current=None, updated=None):
         nonlocal live
-        if not (os.path.samestat(owner, directory.stat()) and os.path.samestat(checkout, repo.stat())):
+        try:
+            if not (os.path.samestat(owner, directory.stat()) and os.path.samestat(checkout, repo.stat())):
+                return False
+        except OSError:
             return False
         if current is not None:
             if live is not None and not run_record.same_timestamp(live, current.get("live_at")):
@@ -11514,8 +11517,13 @@ def _record_merge(run_dir, st, apply, *, lookup=None, origin=None):
         updated = result
         return updated if updated != current else None
 
-    with run_record.recovery_lock(run_dir):
-        run_record._write_state(run_dir, st, onto=onto)
+    try:
+        with run_record.recovery_lock(run_dir):
+            run_record._write_state(run_dir, st, onto=onto)
+    except (FileNotFoundError, NotADirectoryError):
+        if not origin:
+            raise
+        return False
     if updated is None:
         return False
     st.clear()
@@ -11663,7 +11671,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 # The follower may have recorded a probe since this run was read: the record as it
                 # stands decides, and only while it is still this attempt's and merge's.
                 current = run_record.read_state(run_dir)
-                if not _same_delivery(st, current):
+                if not _same_delivery(st, current) or origin and not origin(current):
                     return "unknown", None, None
                 st.clear()
                 st.update(current)
