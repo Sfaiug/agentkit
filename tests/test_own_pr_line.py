@@ -630,8 +630,8 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
         land.check_line(self.turn)
         write = run.Loop.write
 
-        def dies_after_the_failure(lp):
-            answer = write(lp)
+        def dies_after_the_failure(lp, **kw):
+            answer = write(lp, **kw)
             if lp.state.get("verdict") == "FAIL" and lp.state.get("own_pr_wait"):
                 raise InterruptedError("the process died after recording the failure")
             return answer
@@ -719,8 +719,8 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
         land.check_line(self.turn)
         write = run.Loop.write
 
-        def dies_once_merged(lp):
-            answer = write(lp)
+        def dies_once_merged(lp, **kw):
+            answer = write(lp, **kw)
             if lp.state.get("merged"):
                 raise InterruptedError("the process died after recording the merge")
             return answer

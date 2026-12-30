@@ -250,10 +250,13 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         head = lp.state["review"]["head_sha"]
         parent = run.git(sibling, "rev-parse", "HEAD")
         run.git(wt, "replace", head, parent)
+        (owner / "extra").write_text("alternate\n")
+        blob = run.git(owner, "hash-object", "-w", "extra")
         lp.every = ["echo light-$(git rev-parse HEAD)"]
         lp.once = ["echo heavy-$(git rev-parse HEAD)-$(git rev-parse HEAD^) && git config acme.check "
-                   "&& git -C ../owner rev-parse --show-toplevel"]
+                   f"&& git cat-file blob {blob} && git -C ../owner rev-parse --show-toplevel"]
         with patch.dict(os.environ, GIT_DIR=str(sibling / ".git"), GIT_WORK_TREE=str(sibling),
+                        GIT_ALTERNATE_OBJECT_DIRECTORIES=str(owner / ".git/objects"),
                         GIT_INDEX_FILE=str(owner / ".git/index"), GIT_CONFIG_COUNT="1",
                         GIT_CONFIG_KEY_0="acme.check", GIT_CONFIG_VALUE_0="kept"), \
                 patch.object(delivery, "prioritize"):
@@ -269,10 +272,14 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         (sibling / ".git/info/grafts").write_text(head + "\n")
         with self.assertRaisesRegex(config.Error, "grafts"):
             roundloop.final_check(lp, "origin/main")
+        (sibling / ".git/info/grafts").unlink()
+        (gitcall.git_dir(wt) / "gitdir").write_text(f"{sibling}/.git\n")
+        with self.assertRaisesRegex(config.Error, "not registered"):
+            roundloop.final_check(lp, "origin/main")
         self.assertEqual(run.git(sibling, "rev-parse", "HEAD"), parent)
         log = (directory / "final-check.log").read_text().splitlines()
         self.assertIn(f"light-{head}", log)
-        self.assertEqual(log[-3:], [f"heavy-{head}-{parent}", "kept", str(owner)])
+        self.assertEqual(log[-4:], [f"heavy-{head}-{parent}", "kept", "alternate", str(owner)])
 
     def test_final_check_stops_when_git_loses_the_root(self):
         _, _, wt = make_repos(self.root)

@@ -3271,12 +3271,10 @@ def _final_check(lp, upstream):
             env = land._scratch_env(lp.wt)
             excused = land._absent_sparse(lp.wt, env)
             identity = gitcall.commit_identity(lp.wt, env=env)
-            if (identity["head_sha"] == now
-                    and record.get("tree_sha", identity["tree_sha"]) == identity["tree_sha"]
-                    and land._clean_checkout(lp.wt, env, excused)):
+            dirty_reuse = identity["head_sha"] != now or not land._clean_checkout(lp.wt, env, excused)
+            if not dirty_reuse and record.get("tree_sha", identity["tree_sha"]) == identity["tree_sha"]:
                 lp.log(f"final check: already passed at landing on {now[:12]}; landing on it")
                 return True
-            dirty_reuse = True
     fixed = 0       # the fixer rounds this run has spent on these commands here
     while True:
         sha = gitcall.git(lp.wt, "rev-parse", "HEAD")
