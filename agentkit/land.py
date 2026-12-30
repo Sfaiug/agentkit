@@ -172,12 +172,16 @@ def _pass(turn):
         took = kept.get("took") or []
         held = SimpleNamespace(moved=None, fruitless=0 if kept.get("moved") else kept.get(
             "fruitless", 0) + bool(kept.get("started") and not record.process_active(kept)),
-            waited=False, idle=host.IdleReading.of(kept.get("idle")))
+            waited=False, idle=host.IdleReading.of(kept.get("idle")), capacity=None)
         counted = {"fruitless": held.fruitless} if held.fruitless else {}
         started = time.time()
         held.start = {"took": took, **counted, "started": started, **record.process_owner()}
         if kept.get("yielded"):
             held.start["yielded"] = kept["yielded"]
+        # Keep the last decision visible while we look again. Only a fresh refusal
+        # carries it past the end of this pass.
+        if kept.get("capacity"):
+            held.start["capacity"] = kept["capacity"]
         _keep_passes(turn, held.start)
         try:
             yield held
@@ -188,6 +192,7 @@ def _pass(turn):
             _keep_passes(turn, {"took": (took + [spent])[-20:] if checked else took,
                                 **({"fruitless": fruitless} if fruitless else {}),
                                 **({"yielded": held.start["yielded"]} if "yielded" in held.start else {}),
+                                **({"capacity": held.capacity} if held.capacity else {}),
                                 **({"idle": held.idle._asdict()} if held.waited and held.idle
                                    else {})})
 
@@ -195,9 +200,9 @@ def _pass(turn):
 def passes(turn):
     """The line's passes (`_pass`): `took`, the seconds of its last passes that checked
     something, `fruitless` while the last of those moved nobody, `idle` where the last held a
-    suite off, `yielded` for the members that let an overdue tip go first and still wait,
-    and while one runs its `started`, process and, once it wrote a verdict,
-    `moved`."""
+    suite off, `capacity` for display only, `yielded` for the members that let an overdue tip
+    go first and still wait, and while one runs its `started`, process and, once it wrote a
+    verdict, `moved`."""
     try:
         data = json.loads(turn.with_suffix(".passes").read_text())
     except (OSError, ValueError):
@@ -208,8 +213,16 @@ def passes(turn):
 def _keep_passes(turn, data):
     path = turn.with_suffix(".passes")
     fresh = path.with_name(path.name + ".new")
-    fresh.write_text(json.dumps(data))
-    fresh.replace(path)
+
+    def write():
+        fresh.write_text(json.dumps(data))
+        fresh.replace(path)
+
+    if "capacity" in data:
+        with check_activity._optional():
+            return write()
+        del data["capacity"]
+    write()
 
 
 def member(state):
@@ -1413,6 +1426,7 @@ def _prove_tip(turn, held, log):
             held.waited = _waits_for_company(turn, held, [(directory, state, scratch, tree)],
                                              (suite,), suite, log, left[0]["at"])
             if held.waited:
+                check_activity.hold(held, runs, left)
                 return
             identity = gitcall.commit_identity(scratch, env=_scratch_env(scratch))
             batch = [merge["run"] for merge in left], len(left)
@@ -2034,7 +2048,7 @@ def _waits_for_company(turn, held, stacks, checks, suite, log, since=None):
     (16 Nov 2026): a suite takes every free turn for some 40 minutes, so only room for all of it
     says no other work waits on it, or its use idle on average a minute and more.  Asked of
     the clock, the readings and the line as they are, whatever led the pass to the run, and
-    nothing kept but the host's reading: the callers that retry a pass ask again.
+    only the host's reading informs a later decision: the callers that retry a pass ask again.
     The test suites' `AK_MAX_RUNS=0` lifts it, as every host gate."""
     from . import gate, history
     if os.environ.get("AK_MAX_RUNS") == "0":
@@ -2070,13 +2084,15 @@ def _waits_for_company(turn, held, stacks, checks, suite, log, since=None):
             _, project = gitcall.repository_ids(cwd)
             pace, _ = history.suite_pace(project, command, places)
             forecast = pace.get(history.machine_name())
-    remaining = ends - time.time()
+    now = time.time()
+    remaining = ends - now
     if remaining <= 0 or forecast is not None and forecast < remaining:
         return False
     # half up, as the float 2.55 is below 51/20
-    log(f"no room for all the suite's pieces at once: it runs whole for everyone in line by "
+    log(f"no room for all the suite's pieces at once: this hold ends by "
         f"{time.strftime('%H:%M', time.localtime(ends))}" + ("" if mean is None else
         f", {math.floor(mean * 10 + Fraction(1, 2)) / 10:.1f} processors idle on average"))
+    held.window = now, ends
     return True
 
 
@@ -2584,6 +2600,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                                       suite, log):
                                     landing_history.hold(turn.name, member.name, tree, group)
                                     held.waited = short = True      # this pass ends
+                                    check_activity.hold(held, snapshots)
                                     break
                                 job = pool.submit(_check_tree, member, saved, scratch, tree,
                                                   checks, log, suite, excused, group, target_tree,

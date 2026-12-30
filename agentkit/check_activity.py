@@ -13,7 +13,7 @@ import os
 from queue import SimpleQueue
 import time
 
-from . import activity, behind, gitcall, handback, history, host, record
+from . import activity, behind, gitcall, handback, history, host, look, record
 
 on_child = ContextVar("on_child", default=None)
 SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
@@ -184,10 +184,10 @@ def _delivery(state, line, commit, at):
             "delivery_sha": state.get("delivery_sha"), "merge_sha": state.get("merge_sha")}
 
 
-def _same_delivery(saved, state, entry):
+def _same_delivery(saved, current):
     if not isinstance(saved, dict):
         return False
-    current = _delivery(state, *entry)
+    current = current.copy()
     # The receipt precedes the merged record, the worker's ending and the health follower's SHA.
     if saved.get("delivery_sha") is None and current["delivery_sha"] == current["head_sha"]:
         current["delivery_sha"] = None
@@ -212,8 +212,7 @@ def prepare_worker(run_dir, snapshot):
     return prepare([(run_dir, snapshot)], kind="worker", identify=own, admission=True)
 
 
-def prepare_behind(runs, left, *, isolating=False):
-    # Use the same snapshots for the check and its investigation, even after a resume.
+def _deliveries(left):
     owed = {}
     with _optional():
         owed.update((merge["run"], merge) for merge in left)
@@ -223,7 +222,64 @@ def prepare_behind(runs, left, *, isolating=False):
         if (merge := owed.get(state["run_id"])) and behind.matches(state, line, merge["at"]):
             return _delivery(state, line, merge["commit"], merge["at"])
 
-    return prepare(runs, isolating=isolating, kind="behind", identify=delivery)
+    return delivery
+
+
+def prepare_behind(runs, left, *, isolating=False):
+    # Use the same snapshots for the check and its investigation, even after a resume.
+    return prepare(runs, isolating=isolating, kind="behind", identify=_deliveries(left))
+
+
+@_optional()
+def _since(hold, attempt, now):
+    if not hold or not (member := hold["members"].get(attempt["run_id"])):
+        return
+    since, at, ends = member["since"], hold["at"], hold["ends"]
+    matches = _same_delivery if "commit" in attempt else _same
+    if (all(map(record.finite_number, (since, at, ends))) and 0 < since <= at <= now < ends
+            and matches(member["attempt"], attempt)):
+        return since
+
+
+@_optional()
+def hold(held, snapshots, left=None):
+    """Keep the age of each uninterrupted wait, even when the batch grows."""
+    now, ends = held.window
+    previous = held.start.get("capacity")
+    identify = _attempt if left is None else _deliveries(left)
+    members = {}
+    for directory, state in snapshots:
+        with _optional():
+            if state["run_id"] == directory.name and (attempt := identify(state)):
+                since = _since(previous, attempt, now) or now
+                members[directory.name] = {"attempt": attempt, "since": since}
+    if members:
+        held.capacity = {"at": now, "ends": ends, "members": members}
+
+
+@_optional()
+def _read_hold(turn):
+    return behind.read_receipt(turn.with_suffix(".passes")).get("capacity")
+
+
+@_optional()
+def capacity(run, state, now, owed=None):
+    """The last refusal for this still-parked attempt or still-unproven merge."""
+    from . import deliver, land
+    verdict = (state.get("review") or {}).get("verdict")
+    if run != state.get("run_id") or verdict == "FAIL" or state.get("verdict") == "FAIL":
+        return
+    if owed:
+        attempts = (_delivery(state, *entry) for entry in owed)
+    else:
+        if verdict != "PASS" or not land.member(state) or not land.unchecked(state["waiting_on"]):
+            return
+        attempts = (_attempt(state),)
+    for attempt in attempts:
+        if turn := deliver.saved_turn_path(attempt["line"]):
+            hold = look.once(("capacity", turn), lambda: _read_hold(turn))
+            if (since := _since(hold, attempt, now)) and (owed or not record.process_active(state)):
+                return since, hold["ends"]
 
 
 @contextmanager
@@ -254,7 +310,7 @@ def prepare(members, *, isolating=False, kind="landing", identify=_attempt, admi
 
 def running_behind(directory, state, entries):
     return _running(directory, "behind", lambda saved: any(
-        _same_delivery(saved, state, entry) for entry in entries))
+        _same_delivery(saved, _delivery(state, *entry)) for entry in entries))
 
 
 @_optional()

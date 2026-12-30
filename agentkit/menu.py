@@ -1705,6 +1705,12 @@ def task_projection(state, now=None, run_dir=None):
         return Task(stage, "waiting" if waiting else "moving", run, reason,
                     None if since < born else since, now)
 
+    def capacity_task(entries=None):
+        if run_dir is not None and (hold := check_activity.capacity(run, state, now, entries)):
+            task = Task(2, "waiting", run, gate.GATE_WAIT, hold[0], now)
+            task.hold_until = hold[1]
+            return task
+
     owed = behind.for_run(run, state) if run_dir is not None else None
     suite = owed and check_task(check_activity.running_behind(run_dir, state, owed))
     if suite and suite[1] == "moving":
@@ -1715,7 +1721,8 @@ def task_projection(state, now=None, run_dir=None):
             return Task(2, "waiting", run, "waiting for a fix")
         if run_dir is not None and (check := check_task(check_activity.running(run_dir, state))):
             return check
-        return Task(2, "waiting", run, "waiting to land", state.get("line_since", line.get("joined")), now)
+        return capacity_task() or Task(2, "waiting", run, "waiting to land",
+                                       state.get("line_since", line.get("joined")), now)
     if word == "running":
         born = _worker_birth(state, now)
         stage = task_stage(state)
@@ -1760,7 +1767,8 @@ def task_projection(state, now=None, run_dir=None):
             since = deployed if record.finite_number(deployed) and deployed >= ended else None
         return Task(2, "waiting", run, "waiting for health", since, now)
     if owed:
-        return suite or Task(2, "waiting", run, "waiting for suite", min(at for _, _, at in owed), now)
+        return suite or capacity_task(owed) or Task(2, "waiting", run, "waiting for suite",
+                                                    min(at for _, _, at in owed), now)
     return None
 
 

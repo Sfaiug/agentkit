@@ -13,7 +13,7 @@ import time
 from . import config, look, record
 
 _READ_ERRORS = OSError, ValueError, TypeError, AttributeError, RuntimeError, OverflowError, MemoryError
-_LIMIT = 1 << 20    # a line's owed list is small; reject corrupt huge files on display reads
+_LIMIT = 1 << 20    # a line's receipts are small; reject corrupt huge files on display reads
 
 
 def owe(turn, commit, run):
@@ -93,6 +93,15 @@ def for_run(name, state):
         return [entry for entry in entries if matches(state, entry[0], entry[2])]
 
 
+def read_receipt(path):
+    """A line's small JSON file for display, without following a link or waiting on a pipe."""
+    from . import waiter
+    with config.open_regular(path, nofollow=True) as file:
+        raw = file.read(_LIMIT + 1)
+    if len(raw) <= _LIMIT:
+        return json.loads(raw, object_pairs_hook=waiter._strict)
+
+
 def _read_pending():
     from . import open_runs
     found, lines = {}, ()
@@ -100,14 +109,10 @@ def _read_pending():
         lines = open_runs.read_listing(_lines)
     for line in lines:
         with suppress(*_READ_ERRORS):
-            from . import deliver, prompts, waiter
+            from . import deliver, prompts
             if not (turn := deliver.saved_turn_path(line)):
                 continue
-            with config.open_regular(turn.with_suffix(".behind"), nofollow=True) as file:
-                raw = file.read(_LIMIT + 1)
-            if len(raw) > _LIMIT:
-                continue
-            if not isinstance(rows := json.loads(raw, object_pairs_hook=waiter._strict), list):
+            if not isinstance(rows := read_receipt(turn.with_suffix(".behind")), list):
                 continue
             for row in rows:
                 if not isinstance(row, dict) or row.get("proven", False) is not False or "commit" not in row:

@@ -459,6 +459,11 @@ def _projection(directory, state, now):
         age = getattr(projected, "age", None)
         reason = terminal.plain(reason).strip() if isinstance(reason, str) else ""
         age = terminal.plain(age).strip() if isinstance(age, str) else ""
+        if until := getattr(projected, "hold_until", None):
+            try:
+                age += " · hold ends by " + time.strftime("%H:%M", time.localtime(until))
+            except (OverflowError, OSError, ValueError):
+                pass
         return projected[1], reason, age
     except (run_record.StopRequested, gitcall.Stopped):
         raise

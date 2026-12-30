@@ -280,15 +280,33 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 self.assertEqual(self.observed(), expected)
 
     def test_it_waits_for_company_from_the_oldest_merge_owed(self):
-        self.merge("fix-a")
+        first = self._done_merge("fix-a")
         now = [(since := behind.owed(self.turn)[0]["at"]) + 200]
         with (patch.dict(os.environ, {"AK_MAX_RUNS": "4"}),
               patch.object(gate, "fits_whole", return_value=False),
               patch.object(gate, "green_seconds", return_value=100),
               patch.object(land.time, "time", side_effect=lambda: now[0])):
-            self.merge("fix-b")
+            last = self._done_merge("fix-b")
             land.check_line(self.turn)
             self.assertEqual((self.checks, self.owed()), ([], ["fix-a", "fix-b"]))
+            now[0] += 61
+            land.check_line(self.turn)
+            self.assertEqual(list(statusbar._details(bar_tasks.read("seat"))),
+                             [("waiting", "1-2 waiting for test capacity 1m")])
+            state = record.read_state(first)
+            limit = time.strftime("%H:%M", time.localtime(since + 300))
+            self.assertEqual(status._activity(first, state),
+                             ("waiting", f"waiting for test capacity 1m · hold ends by {limit}"))
+            for change in (dict(pid=9999), dict(merge_sha="a" * 40), dict(finished_at=1)):
+                self.assertEqual(menu.task_projection(state | change, run_dir=first).reason,
+                                 "waiting for suite")
+            late = self._done_merge("late")
+            self.assertEqual(menu.task_projection(record.read_state(late), run_dir=late).reason,
+                             "waiting for suite")
+            behind.prove(self.turn, [last.name])
+            self.assertIsNone(menu.task_projection(record.read_state(last), run_dir=last))
+            now[0] = since + 300
+            self.assertEqual(menu.task_projection(state, run_dir=first).reason, "waiting for suite")
             now[0] = since + 301
             land.check_line(self.turn)
         self.assertEqual((len(self.checks), self.owed()), (1, []))
