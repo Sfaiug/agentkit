@@ -330,6 +330,13 @@ class DeliveryWait(unittest.TestCase):
             views = ([], ["--plain"], ["--why"], [self.lp.run_dir.name])
             for args in views:
                 self.assertIn("model retry 7m", " ".join(self._run_block(args)))
+            state["process_identity"]["started_at"] = 560
+            self.lp.write()
+            for args in views:
+                block = self._run_block(args)
+                text = " ".join([block[0], *self._status_notes(block)])
+                self.assertIn("model retry backoff", text)
+                self.assertNotIn("7m", text.split())
             slot.assert_not_called()
             state.update(slot_waiting=True, queued_at=870)
             state.pop("slot_wait_reason")

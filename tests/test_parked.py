@@ -420,6 +420,24 @@ class Parked(unittest.TestCase):
                         self.assertIn(f"{reason} · {age}", text)
                         self.assertEqual(text.split().count(age), 1)
 
+    def test_status_keeps_the_quota_wait_when_a_meter_is_unreadable(self):
+        from agentkit import terminal
+        directory = self.receipt("acme", state="exhausted", quota_dry=True, step="executor",
+                                 workers=["astra"], error="out of usage", finished_at=self.now - 230)
+        (config.STATE / "usage.json").write_text(json.dumps({"providers": {"openai": {"meters": 1}}}))
+        with patch.object(time, "time", return_value=self.now):
+            for args in ([directory.name], ["--why"], ["--plain"], [directory.name, "--plain"]):
+                with self.subTest(args=args), redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(status.cmd_status(args), 0)
+                    text = terminal.plain(out.getvalue())
+                    self.assertIn("usage exhausted · 3m", text)
+                    self.assertEqual(text.split().count("3m"), 1)
+                    if "--plain" not in args:
+                        self.assertIn(terminal.state_text("working"), text)
+            with patch.object(staffing, "waiting", side_effect=record.StopRequested):
+                with self.assertRaises(record.StopRequested):
+                    status.status_details(directory, record.read_state(directory))
+
     def test_status_keeps_an_undated_wait_and_propagates_a_stop(self):
         directory = self.receipt("acme", state="waiting_login", error="login expired",
                                  finished_at=self.now - 200, login_back_at=self.now + 60)

@@ -396,7 +396,19 @@ def _projection(directory, state, now):
         return None, "", ""
 
 
-def _activity(directory, state, now=None, index=None, *, providers=None, cfg=None, summary=False):
+def _provider_wait(state, providers, cfg, now):
+    """A provider reading can refine the projected quota wait, never erase it."""
+    try:
+        if providers is None:
+            providers = look.once("status providers", staffing._cached_providers)
+        return staffing.waiting(state, providers=providers, cfg=cfg, now=now)
+    except run_record.StopRequested:
+        raise
+    except Exception:
+        return ""
+
+
+def _activity(directory, state, now=None, index=None, *, providers=None, cfg=None, summary=False, owed=False):
     """(state word, activity note) for a worker or wait, read once for this draw."""
     from . import terminal
     kind = state.get("state")
@@ -415,17 +427,21 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
         duration = f" · {age}" if age else ""
         if kind == "waiting_login":
             note = staffing.waiting_word(state) + duration
-            return (note, "") if summary else ("waiting", note)
+            return (note, "") if summary and not owed else ("waiting", note)
         if kind == "exhausted":
             if not summary:
-                reason = staffing.waiting(state, providers=providers, cfg=cfg, now=now) or reason
+                reason = _provider_wait(state, providers, cfg, now) or reason
             return "working", (reason or "exhausted") + duration
-        if kind == "queued" and state.get("slot_waiting") is not False:
-            slot = gate.slot_note(state)
-            # The live queue can already show a pause while the receipt still dates a slot.
-            if slot.partition(" · ")[0] == reason:
-                slot += duration
-            return "waiting", slot
+        if kind == "queued":
+            if state.get("slot_waiting") is not False:
+                slot = gate.slot_note(state)
+                # The live queue can already show a pause while the receipt still dates a slot.
+                if slot.partition(" · ")[0] == reason:
+                    slot += duration
+                return "waiting", slot
+            # A clock correction can put the release before the worker's recorded birth.
+            if not age and (saved := run_record.text(state, "slot_wait_reason")):
+                return "waiting", terminal.plain(saved)
         if activity is None:
             return "unknown", "activity unavailable"
         word = "waiting" if activity == "waiting" else "working"
@@ -926,9 +942,6 @@ def cmd_status(argv):
         print(f"no current runs in {config.RUNS}")
     now = time.time()
     summary = not (plain or wanted or why)
-    # Only the detailed provider sentence reads usage, once for the whole listing.
-    providers = (staffing._cached_providers() if not summary and any(
-        transitions.exhausted_wait(s) == "window" for _, s in found) else {})
     if plain:
         cfg = transitions.report_config()
     else:
@@ -937,8 +950,8 @@ def cmd_status(argv):
         except config.Error:
             cfg = None
     activities = {d: activity for d, s in found
-                  if (activity := _activity(d, s, now, index, providers=providers, cfg=cfg,
-                                            summary=summary and d not in owed))}
+                  if (activity := _activity(d, s, now, index, cfg=cfg,
+                                            summary=summary, owed=d in owed))}
     if plain:
         for d, state in found:
             outcome = status_word(state, cfg)
@@ -1022,8 +1035,8 @@ def cmd_status(argv):
                 print(header)
             for (directory, state), group in zip(found, groups):
                 print("\n".join(group))
-                for line in status_details(directory, state, providers, cfg,
-                                           index, owed.get(directory, ""),
+                for line in status_details(directory, state, cfg=cfg, index=index,
+                                           owed=owed.get(directory, ""),
                                            tolerate_config_error=failed_review,
                                            activity=activities.get(directory)):
                     print(line)
