@@ -43,27 +43,31 @@ run) : >asked; while [ -e starting ]; do sleep 0.1; done
     while [ -e live ]; do sleep 0.1; done
     rm "containers/$name"
   fi ;;
-ps) ls containers
+ps) echo ps >>calls
+  ls containers
   if [ -x on-ps ]; then mv on-ps on-ps.ran && ./on-ps.ran; fi ;;
 inspect)    # inspect --format FORMAT NAME...: an unknown container fails it, as docker's does
-  : >inspected
+  echo inspect >>calls
   if [ -x on-inspect ]; then mv on-inspect on-inspect.ran && ./on-inspect.ran; fi
-  if [[ -f ending && $3 == *"$(cat ending)"* ]]; then
-    for old in containers/old-*; do
-      if [ -f "$old" ]; then rm "$old"; break; fi
-    done
+  if [ -f reply ]; then
+    cat reply
+    [ ! -e failed ]
+    exit
   fi
-  for field in NanoCpus Memory; do
-    if [[ -f $field && $3 == *"$field"* ]]; then
-      cat "$field"
-      [ ! -e failed ]
-      exit
-    fi
-  done
   for name in "${@:4}"; do
+    if [[ -f ending && $name == old-* ]]; then rm "containers/$name"; exit 1; fi
     read -r cpus bytes <"containers/$name" || exit 1
-    case $3 in *NanoCpus*) echo "$cpus" ;; *Memory*) echo "$bytes" ;; *) echo true ;; esac
-  done ;;
+    if [ -f NanoCpus ]; then cpus=$(cat NanoCpus); fi
+    if [ -f Memory ]; then bytes=$(cat Memory); fi
+    case $3 in
+      '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}') echo "$cpus $bytes" ;;
+      '{{.HostConfig.NanoCpus}}') echo "$cpus" ;;
+      '{{.HostConfig.Memory}}') echo "$bytes" ;;
+      '{{.State.Running}}') echo true ;;
+      *) exit 1 ;;
+    esac
+  done
+  if [ -x after-inspect ]; then mv after-inspect after-inspect.ran && ./after-inspect.ran; fi ;;
 esac
 """
 
@@ -127,6 +131,10 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         """(CPUs spare for a suite, the most one gets), as `probe` answers."""
         readings = self.readings()
         return float(readings["cpus"]) - float(readings["load"]), float(readings["cpus"])
+
+    def offer(self):
+        readings = self.readings()
+        return float(readings["cpus"]) - float(readings["load"]), int(readings["room_mb"])
 
     def prepare(self, key, *reservation):
         return self.helper("prepare", key, IMAGE, "acme", *reservation).returncode
@@ -261,39 +269,51 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
                 (state / "live").unlink()
             self.assertEqual(run.result().returncode, 0)
 
+    def inventory_calls(self, expected):
+        calls = self.machine / "docker/calls"
+        self.assertEqual(calls.read_text().split(), expected.split())
+        calls.unlink()
+
+    def test_both_prices_use_one_inventory(self):
+        self.running("first", 2, 48)
+        self.arm("after-inspect", 'rm containers/first\n'
+                                  'echo "7000000000 1073741824" >containers/next\n')
+        self.assertEqual(self.offer(), (4, 9830))
+        self.inventory_calls("ps inspect")
+        self.assertEqual(self.offer(), (1, 57958))
+        self.inventory_calls("ps inspect")
+
     def test_pieces_ending_one_after_another_leave_the_probe_the_rest(self):
         state = self.machine / "docker"
         self.running("kept", 5, 3)
-        for field in ("NanoCpus", "Memory"):
-            with self.subTest(field=field):
-                (state / "ending").write_text(field)
-                for n in range(3):
-                    self.running(f"old-{n}", 1, 7)
-                reading = self.readings()
-                if field == "NanoCpus":
-                    self.assertEqual(float(reading["cpus"]) - float(reading["load"]), 3)
-                else:
-                    self.assertEqual(int(reading["room_mb"]), int(65536 * 0.9) - 3072)
+        (state / "ending").touch()
+        for n in range(3):
+            self.running(f"old-{n}", 1, 7)
+        self.assertEqual(self.offer(), (3, 55910))
+        self.inventory_calls("ps inspect " * 4)
 
     def test_a_probe_totals_every_container_or_offers_no_room(self):
         state = self.machine / "docker"
         with self.subTest(containers=0):
-            self.assertEqual(self.probe(), (4, 4))
-            self.assertFalse((state / "inspected").exists())
+            self.assertEqual(self.offer(), (4, 58982))
+            self.inventory_calls("ps")
         self.running("one", 2, 3)
         self.running("two", 3, 1)
-        for field in ("NanoCpus", "Memory"):
-            for reply, failed in (("", False), ("2\n", False), ("2\n3\n", True),
-                                  ("2\n?\n", False), ("2\n-1\n", False), ("2\n3\n4\n", False)):
-                with self.subTest(field=field, reply=reply, failed=failed):
-                    (state / field).write_text(reply)
-                    if failed:
-                        (state / "failed").touch()
-                    self.assertEqual(self.helper("probe").returncode, 253)
-                (state / "failed").unlink(missing_ok=True)
-            (state / field).unlink()
-        self.assertEqual(self.probe(), (3, 4))
-        self.assertEqual(int(self.readings()["room_mb"]), int(65536 * 0.9) - 4096)
+        good = "2 3\n4 5\n"
+        for reply in ("", "2 3\n", good + "6 7\n", good + "\n", "2 3\n4\n", "2 3\n4 5 6\n",
+                      "2 3\n? 5\n", "2 3\n4 ?\n", "2 3\n-1 5\n", "2 3\n4 -1\n", good):
+            with self.subTest(reply=reply):
+                (state / "reply").write_text(reply)
+                if reply == good:
+                    (state / "failed").touch()
+                probe = self.helper("probe")
+                self.assertEqual(probe.returncode, 253)
+                self.assertEqual(probe.stdout, b"")
+                self.inventory_calls("ps inspect ps" if reply == good else "ps inspect")
+        (state / "reply").unlink()
+        (state / "failed").unlink()
+        self.assertEqual(self.offer(), (3, 54886))
+        self.inventory_calls("ps inspect")
 
     def test_two_suites_fill_an_empty_machine_until_one_starts_a_piece(self):
         self.assertEqual(self.probe(), (4, 4))
@@ -477,12 +497,13 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
 
         with self.subTest("handoff during docker ps"):
             reset()
-            self.assertEqual((self.prepare("first"), self.prepare("second", "2")), (0, 0))
+            self.assertEqual((self.prepare("first", "", "", "32768"),
+                              self.prepare("second", "2", "", "1024")), (0, 0))
             self.arm("on-ps", handoff)
-            self.assertEqual(self.probe(), (2, 4))
+            self.assertEqual(self.offer(), (2, 25190))
             self.assertTrue((containers / "ak-first-1-2").exists())
             self.assertFalse((self.root / "first/reserved").exists())
-            self.assertEqual(self.probe(), (2, 4))
+            self.assertEqual(self.offer(), (2, 56934))
             reset()
             self.assertEqual((self.prepare("first"), self.prepare("second", "2")), (0, 0))
             self.arm("on-ps", handoff)
