@@ -1120,7 +1120,8 @@ class Lander(LanderFixture, unittest.TestCase):
         planned = gc.stale_worktrees(later, set())
         self.assertEqual([item["path"] for item in planned], [str(scratch)])
         self.assertEqual(planned[0]["kind"], "orphan-worktree")
-        gc.clear_tree(scratch, lambda _: None)
+        with patch.object(gc.retention, "process_dirs", return_value=[]):
+            gc.clear_tree(scratch, lambda _: None)
         self.assert_cleaned()
 
     def test_timing_borrows_the_requested_checkout_under_a_siblings_git_environment(self):

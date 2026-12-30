@@ -919,7 +919,7 @@ class GcSweep(Sandbox):
             self.aged(path, 2 * DAY)
         out = self.gc()
         self.assertEqual(out.count(f"gc: left {wt}: "), 1, out)
-        self.assertIn(f"`sudo rm -rf {wt}` takes them", out)
+        self.assertIn("Check the remaining files. gc will not try again.", out)
         self.assertFalse((wt / "src").exists())     # what this user owns is gone already
         self.assertTrue((locked / "layer").exists())
         self.assertIn(str(wt), gc.leftovers())
@@ -1228,9 +1228,9 @@ class GcSweep(Sandbox):
 
         orphan_seen = False
 
-        def during_orphan_clear(tree, report, *, recheck=False, run_dir=None):
+        def during_orphan_clear(tree, report, **kw):
             nonlocal orphan_seen
-            result = clear(tree, report, recheck=recheck, run_dir=run_dir)
+            result = clear(tree, report, **kw)
             if tree == orphan and not orphan_seen:
                 orphan_seen = True
                 held.enter_context((orphan_locked / "layer").open("a"))
@@ -1256,6 +1256,48 @@ class GcSweep(Sandbox):
         for tree in (wt, work, orphan):
             self.assertIn(str(tree), gc.leftovers())
 
+    def test_partial_orphan_removal_reports_once_and_keeps_new_saves(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        (self.repo / ".git" / "info" / "exclude").write_text("build/\n")
+        for automatic in (False, True):
+            with self.subTest(automatic=automatic):
+                tag = "auto" if automatic else "manual"
+                idle, saved, cut = [self.seat(self.repo, f"{tag}-{name}")
+                                    for name in ("idle", "saved", "cut")]
+                # A read-only root keeps .git but loses the contents of src.
+                for wt in (idle, saved):
+                    (wt / "src").mkdir()
+                    (wt / "src" / "note").write_text("original")
+                    self.git(wt, "add", "src/note")
+                    self.git(wt, "commit", "-qm", "note")
+                    self.aged(wt, 2 * DAY)
+                    wt.chmod(0o555)
+                    self.addCleanup(wt.chmod, 0o755)
+                self.locked_tree(cut)
+                self.aged(cut, 2 * DAY)
+                remove = retention.remove
+                saves = {saved: saved / "src" / "note", cut: cut / "tracked"}
+
+                def save_after_removal(path, **kw):
+                    remove(path, **kw)
+                    if note := saves.pop(path, None):
+                        self.assertFalse(note.exists())
+                        note.write_text("rescued draft")
+
+                logs = []
+                with patch.object(retention, "remove", save_after_removal):
+                    self.assertEqual(gc.gc(logs.append, automatic=automatic), [])
+                self.assertFalse((idle / "src" / "note").exists())
+                self.assertFalse((cut / ".git").exists())
+                for note in (saved / "src" / "note", cut / "tracked"):
+                    self.assertEqual(note.read_text(), "rescued draft")
+                for wt in (idle, saved, cut):
+                    self.assertIn(str(wt), gc.leftovers())
+                    self.assertEqual(sum(f"gc: left {wt}:" in line for line in logs), 1)
+                    self.assertFalse(any(f"sudo rm -rf {wt}" in line for line in logs))
+
     def test_orphan_worktree_stays_if_writer_starts_during_final_git_queries(self):
         self.stack.enter_context(patch.object(retention, "process_dirs",
                                               return_value=[Path("/proc") / str(os.getpid())]))
@@ -1266,10 +1308,13 @@ class GcSweep(Sandbox):
                 (config.STATE / "gc.json").unlink(missing_ok=True)
                 status_wt = self.aged(self.seat(self.repo, f"{tag}-status"), 2 * DAY)
                 reg_wt = self.aged(self.seat(self.repo, f"{tag}-reg"), 2 * DAY)
+                saved_wt = self.aged(self.seat(self.repo, f"{tag}-saved"), 2 * DAY)
+                late_wt = self.aged(self.seat(self.repo, f"{tag}-late"), 2 * DAY)
                 idle_wt = self.aged(self.seat(self.repo, f"{tag}-idle"), 2 * DAY)
+                trees = {status_wt, reg_wt, saved_wt, late_wt, idle_wt}
                 plan = [i for i in gc.gc_plan(automatic=automatic)
-                        if i["path"] in {str(status_wt), str(reg_wt), str(idle_wt)}]
-                self.assertEqual([i["kind"] for i in plan], ["orphan-worktree"] * 3)
+                        if Path(i["path"]) in trees]
+                self.assertEqual([i["kind"] for i in plan], ["orphan-worktree"] * len(trees))
                 git_in, git_dirs, left_behind = orch.git_in, orch.git_dirs, gc.left_behind
                 opened, status_seen, fallback_calls = {}, set(), []
 
@@ -1282,15 +1327,22 @@ class GcSweep(Sandbox):
                         def after_status(path, *args, **kw):
                             result = git_in(path, *args, **kw)
                             if "status" in args:
-                                status_seen.add(Path(path))
-                                if Path(path) == status_wt and status_wt not in opened:
-                                    fh = opened[status_wt] = open_files.enter_context(
-                                        (status_wt / "tracked").open("a"))
-                                    fh.write("edit in progress")
-                                    fh.flush()
+                                wt = Path(path)
+                                if wt == status_wt:
+                                    if wt in opened:
+                                        # The append reaches disk only after Git returned clean.
+                                        opened[wt].close()
+                                    else:
+                                        opened[wt] = open_files.enter_context((wt / "tracked").open("a"))
+                                        opened[wt].write("edit in progress")
+                                if wt == late_wt and wt in status_seen:
+                                    opened[wt] = open_files.enter_context((wt / "tracked").open("a"))
+                                status_seen.add(wt)
                             return result
 
                         def during_registration(path):
+                            if Path(path) == saved_wt and saved_wt in status_seen:
+                                (saved_wt / "tracked").write_text("new draft")
                             if Path(path) == reg_wt and reg_wt in status_seen and reg_wt not in opened:
                                 opened[reg_wt] = open_files.enter_context(
                                     (reg_wt / "tracked").open("a"))
@@ -1305,11 +1357,11 @@ class GcSweep(Sandbox):
                         self.assertFalse(idle_wt.exists())
                         self.assertNotIn(str(idle_wt), self.listed(self.repo))
                         self.assertTrue(self.branch_exists(self.repo, f"seat/{tag}-idle"))
-                        self.assertNotIn(status_wt, fallback_calls)
-                        self.assertNotIn(reg_wt, fallback_calls)
-                        self.assertEqual(gc.leftovers(), {})
-                        for wt in (status_wt, reg_wt):
+                        for wt in trees - {idle_wt}:
+                            self.assertNotIn(wt, fallback_calls)
                             self.assertIn(wt, refused)
+                        self.assertEqual(gc.leftovers(), {})
+                        for wt in (status_wt, reg_wt, late_wt):
                             self.assertIn(wt, opened)
                             self.assertGreater(os.fstat(opened[wt].fileno()).st_nlink, 0)
                             self.assertTrue(os.path.samefile(wt / "tracked", opened[wt].fileno()))
@@ -1327,7 +1379,11 @@ class GcSweep(Sandbox):
                 (config.STATE / "gc.json").unlink(missing_ok=True)
                 later = gc.gc(lambda _: None, automatic=automatic)
                 self.assertIn(str(reg_wt), later)
+                self.assertIn(str(late_wt), later)
                 self.assertNotIn(str(status_wt), later)
+                self.assertNotIn(str(saved_wt), later)
+                self.assertIn(f"worktree {saved_wt}\n", self.listed(self.repo))
+                self.assertEqual((saved_wt / "tracked").read_text(), "new draft")
                 self.assertFalse(reg_wt.exists())
                 self.assertNotIn(str(reg_wt), self.listed(self.repo))
                 self.assertTrue(self.branch_exists(self.repo, f"seat/{tag}-reg"))
