@@ -543,8 +543,10 @@ def _save_queue(running, queue, let_in=None, turns=None, *, poller=None, refusal
         if pending:
             batches.append([*seat, count, pending])
     snapshot = {"at": now, "running": running, "queue": queue, "since": since,
-                "poller": let_in.get("run_id") if let_in else poller,
                 "took": took, "last_in": now if let_in else saved[6], "turns": batches}
+    author = let_in.get("run_id") if let_in else poller
+    if queue and author:
+        snapshot["poller"] = author
     # A peer can restore first place, but only the head can confirm its refusal.
     same_head = queue[:1] == saved[2][:1]
     marker = False
