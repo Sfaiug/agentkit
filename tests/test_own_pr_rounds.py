@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
 from fixtures.own_pr import BRANCH, OwnPr, URL, end_runs_going
-from agentkit import config, deliver, gitcall, history, land, round_tests, roundloop, run, worker, worktrees
+from agentkit import config, deliver, gitcall, history, land, orch, round_tests, roundloop, run, watch, worker, worktrees
 from agentkit import record
 
 
@@ -865,6 +865,7 @@ class OwnPrRounds(OwnPr):
 class ResumedGit(OwnPr):
     def setUp(self):
         self.checkout_for = run.checkout_for
+        self._launch_resume, self._start_line = watch.launch_resume, land.start_line
         self.enterContext(patch.dict(os.environ))
         for key in list(os.environ):
             if key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")) or key in gitcall.CALLER_CONTROLS:
@@ -1021,6 +1022,81 @@ class ResumedGit(OwnPr):
             state = self.review(["PASS"])
         self.assertIn("could not re-check the PR: cannot read the PR head from git", state["merge_note"])
         self.assertNotIn(mirror.name, (self.run_dir / "run.json").read_text())
+
+    def test_automatic_landing_resume_and_pr_handoff_keep_caller_git_settings(self):
+        launch, real_start = self._launch_resume, self._start_line
+        for red in (False, True):
+            with self.subTest(red=red):
+                case = OwnPr()
+                try:
+                    case.setUp()
+                    for key in list(gitcall.git_controls(os.environ)):
+                        os.environ.pop(key, None)
+                    if red:
+                        case.git("checkout", "-q", case.heads[0])
+                        case.git("rm", "-q", "fence.txt")
+                        case.git("commit", "-qm", "Missing fence")
+                        case.heads[0] = case.git("rev-parse", "HEAD")
+                        case.hand_push(0)
+                        os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="acme.profile",
+                                          GIT_CONFIG_VALUE_0="caller")
+                        project = "GIT_CONFIG_VALUE_0=project\n"
+                    else:
+                        mirror = case.root / "acme-mirror.git"
+                        mirror.symlink_to(case.remote)
+                        project = (f"GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=url.{mirror}.insteadOf\n"
+                                   f"GIT_CONFIG_VALUE_0={case.remote}\n")
+                    (config.ENV / "acme.env").write_text(project)
+                    incoming = gitcall.git_controls(os.environ)
+                    case.resume.side_effect = launch
+                    case.stack.enter_context(patch.object(deliver, "join_line", run.join_line))
+                    case.stack.enter_context(patch.object(land, "start_line"))
+                    state = case.review(["PASS"])
+                    self.assertEqual(state["state"], "waiting")
+                    turn = config.RUNS / state["waiting_on"]["line"]
+                    with patch.object(orch, "start_in_slice", return_value=os.getpid()) as starts, \
+                            patch.object(record, "run_paths", return_value=[str(case.run_dir)]), \
+                            patch.object(record, "process_active", return_value=False):
+                        land.check_line(turn)
+                    self.assertEqual(gitcall.git_controls(os.environ), incoming)
+                    self.assertIn("fix" if red else "land", record.read_state(case.run_dir)["waiting_on"])
+                    argv, _, env, *_ = starts.call_args.args
+                    self.assertEqual(argv[-2:], ["resume", case.run_dir.name])
+                    self.assertEqual(gitcall.git_controls(env), incoming)
+                    with patch.dict(os.environ, env, clear=True):
+                        if not red:
+                            other = config.RUNS / "fix-docs"
+                            other.mkdir()
+                            record.save_state(other, {
+                                "run_id": other.name, "state": "waiting", "repo": str(case.repo),
+                                "base": "origin/main", "review": {"verdict": "PASS", "head_sha": "other"},
+                                "waiting_on": {"line": turn.name, "joined": 9999999999, "land": "tree"}})
+                            handed = []
+                            with patch.object(land, "start_line", side_effect=real_start), \
+                                    patch.object(record, "process_active",
+                                                 side_effect=lambda s: bool(s.get("pid"))), \
+                                    patch.object(orch, "start_in_slice",
+                                                 side_effect=lambda a, u, e, *x, **k: handed.append((a, e)) or os.getpid()):
+                                result = case.review(["PASS"])
+                            self.assertTrue(result["merged"], result.get("merge_note"))
+                            self.assertTrue(any(a[-2:] == ["resume", other.name] for a, _ in handed))
+                            self.assertTrue(any("--lander" in a for a, _ in handed))
+                            for _, child in handed:
+                                self.assertEqual(gitcall.git_controls(child), incoming)
+                        else:
+                            seen = []
+
+                            def inspect(lp):
+                                seen.append(run.git(lp.wt, "config", "--get", "acme.profile"))
+                                raise InterruptedError()
+
+                            case.fix = inspect
+                            with self.assertRaises(InterruptedError):
+                                case.review(["PASS"])
+                            self.assertEqual(seen, ["project"])
+                            self.assertEqual(gitcall.git_controls(os.environ), incoming)
+                finally:
+                    case.doCleanups()
 
 
 class DeliveryOrigin(OwnPr):

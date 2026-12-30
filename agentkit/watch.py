@@ -9446,7 +9446,7 @@ def launch_resume(run_id, log=lambda _: None, verb="resume"):
             pid = orch.start_in_slice(
                 [sys.executable, str(config.REPO / "bin" / "ak"), "run", verb, run_id],
                 unit,
-                {**config.child_env(), "AK_RUN_DEPTH": str(receipt.get("run_depth", 0))},
+                {**gitcall.handoff_env(), "AK_RUN_DEPTH": str(receipt.get("run_depth", 0))},
                 run_dir / "log.txt", log, target_slice=orch.run_slice_name(),
                 properties=properties,
                 nice=True, placement=placement, ends=False)
