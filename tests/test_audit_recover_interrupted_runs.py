@@ -224,8 +224,9 @@ if role == "reviewer" and (root / "fail-review").exists():
         self.assertTrue(run_record.process_active(active), active)
         stale = {**active, "pid": 99999999}
         self.assertEqual(run.reap(directory, stale)["state"], "running")
-        with self.assertRaises(TypeError):
-            run_record.process_active({**active, "started_at": "yesterday"})
+        for started in ("yesterday", True, 0, -1):
+            self.assertTrue(run_record.process_active({**active, "started_at": started}), started)
+        self.assertFalse(run_record.process_active({**active, "started_at": 1}))
         damaged = self.receipt("damaged-identity", pid=os.getpid(), process_identity="damaged")
         with self.assertRaises(AttributeError):
             run.reap(damaged, {})
@@ -235,7 +236,7 @@ if role == "reviewer" and (root / "fail-review").exists():
         self.notified.assert_not_called()
 
     def test_legacy_unrelated_live_pid_and_recent_abandoned_launcher(self):
-        directory = self.receipt("legacy-reused", pid=os.getpid())
+        directory = self.receipt("legacy-reused", pid=os.getpid(), started_at="unknown")
         self.assertEqual(run.reap(directory, {})["state"], "interrupted")
         queued = self.receipt("handoff", "queued", started_at=self.now)
         with patch.object(run.time, "time", return_value=self.now):
