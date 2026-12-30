@@ -255,6 +255,11 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
              "touch ran_heavy && test ! -e work.txt", False, False),
             ("ita-between", "touch generated.txt && git add -N generated.txt && rm generated.txt",
              "git ls-files --error-unmatch generated.txt && touch ran_heavy", False, False),
+            ("ita-empty-between", "git rm -q --cached py.typed && git add -N py.typed",
+             "test -z \"$(git ls-tree $(git write-tree) -- py.typed)\" && touch ran_heavy",
+             False, False),
+            ("hook-between", "printf local > work.txt",
+             "grep -qx local work.txt && touch ran_heavy", False, False),
             ("stat-cache-between", "cp -p test.cfg work.txt",
              "grep -qx test work.txt && touch ran_heavy", False, False),
             ("sparse-later", "git sparse-checkout set --no-cone '!*'",
@@ -274,6 +279,16 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                     run.git(wt, "commit", "-qm", "add omitted")
                     run.git(wt, "sparse-checkout", "set", "--cone", "sub")
                     self.assertFalse((wt / "omit/thing").exists())
+                if name == "ita-empty-between":
+                    (wt / "py.typed").touch()
+                    run.git(wt, "add", "py.typed")
+                    run.git(wt, "commit", "-qm", "add empty marker")
+                if name == "hook-between":
+                    hook = wt / ".git/hooks/post-index-change"
+                    hook.write_text("#!/bin/sh\nif test \"$1\" = 1 && ! git ls-files -v work.txt "
+                                    "| grep -q '^S '; then git update-index --skip-worktree "
+                                    "work.txt; fi\n")
+                    hook.chmod(0o755)
                 if name == "stat-cache-between":
                     run.git(wt, "config", "core.trustctime", "false")
                     (wt / "test.cfg").write_text("test\n")
