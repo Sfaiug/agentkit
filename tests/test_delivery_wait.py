@@ -17,7 +17,8 @@ from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import activity, config, deliver as delivery, gitcall, menu, record, run, status, terminal, watch
+from agentkit import (activity, config, deliver as delivery, gitcall, handback, host, menu, record, run,
+                      status, terminal, turns, watch)
 
 
 class DeliveryWait(unittest.TestCase):
@@ -51,12 +52,28 @@ class DeliveryWait(unittest.TestCase):
             os.utime(path, (old, old))
         return old
 
+    def watch_bar(self):
+        lp = self.lp
+        lp.state.update(step="merge", step_at=time.time(), launched_session="acme")
+        lp.write()
+        clock = self.stack.enter_context(patch.object(time, "time", return_value=time.time()))
+        moves = []
+
+        def draw(name):
+            task = menu.task_projection(record.read_state(lp.run_dir), run_dir=lp.run_dir)
+            moves.append((name, task[1], task.reason, tuple(record.held_locks())))
+
+        # Draw at the exact handoff, before the next simulated poll advances the clock.
+        self.stack.enter_context(patch.object(threading.Thread, "start", threading.Thread.run))
+        self.stack.enter_context(patch.object(handback, "redress_seat", draw))
+        return clock, moves
+
     def test_delivery_retry_and_a_required_check_from_queued_to_running(self):
-        from agentkit import menu
         lp = self.lp
         lp.target = "main"
-        lp.state.update(step="merge", delivery_sha="a" * 40)
-        lp.write()
+        lp.state.update(delivery_sha="a" * 40)
+        clock, moves = self.watch_bar()
+        lp.state["launched_session"] = "stale"
         rules = [[{"type": "required_status_checks", "parameters": {
             "required_status_checks": [{"context": "build", "integration_id": 1}]}}]]
         classic = {"data": {"repository": {"ref": {"branchProtectionRule": None}}}}
@@ -64,17 +81,144 @@ class DeliveryWait(unittest.TestCase):
             return {"id": 1, "name": name, "app": {"id": 1}, "status": status,
                     "conclusion": "success" if status == "completed" else None}
         checks = [[{"check_runs": [check("build", step), check("other", "in_progress")]}]
-                  for step in ("queued", "in_progress", "completed")]
+                  for step in ("queued", "queued", "in_progress", "completed")]
         seen = []
 
         def pause(seconds):
             seen.extend(menu.own_tasks([(lp.run_dir, record.read_state(lp.run_dir))]))
+            self.assertEqual(moves[-1][1], seen[-1][1])
             clock.return_value += seconds
-        with patch.object(time, "time", return_value=1000) as clock, patch.object(time, "sleep", pause), \
+
+        with patch.object(time, "sleep", pause), \
                 patch.object(delivery, "gh_json", side_effect=[(v, "") for v in [rules, classic, *checks]]):
             delivery._wait_out(lp, 60)
+            delivery._wait_out(lp, 300)
             self.assertEqual(delivery.checks(lp, "https://github.com/acme/widget/pull/1"), (True, ""))
-        self.assertEqual(seen, [(2, "waiting"), (2, "waiting"), (2, "moving")])
+        self.assertEqual(seen, [(2, "waiting")] * 4 + [(2, "moving")])
+        merging = ("acme", "moving", "merging", ())
+        retry = [("acme", "waiting", "GitHub retry", ()), merging]
+        self.assertEqual(moves, retry * 2 + [("acme", "waiting", "waiting for checks", ()), merging])
+
+    def test_mergeability_polls_redraw_after_an_allowance_retry(self):
+        lp = self.lp
+        lp.state.update(merge_method="rebase", delivery_origin="acme", delivery_sha="a" * 40,
+                        review={"head_sha": "a" * 40})
+        clock, moves = self.watch_bar()
+
+        def answers():
+            yield 1, "Pull Request is not mergeable"
+            yield 0, "UNKNOWN"
+            yield 0, "UNKNOWN"
+            turns.run_wait(lp.run_dir, 60)
+            yield 0, "UNKNOWN"
+            yield 0, "CLEAN"
+            yield 0, ""
+
+        def pause(seconds):
+            self.assertEqual(watch.loop_wait(record.read_state(lp.run_dir)), clock.return_value + seconds)
+            clock.return_value += seconds
+
+        with patch.object(time, "sleep", pause), patch.object(gitcall, "gh", side_effect=answers()), \
+                patch.object(delivery, "require_review_pass"), patch.object(delivery, "merged", return_value=True):
+            self.assertTrue(delivery.do_merge(lp, "https://github.com/acme/widget/pull/1", "origin/main"))
+        self.assertEqual(moves, [("acme", "waiting", "waiting for GitHub", ()),
+                                 ("acme", "waiting", "waiting to retry", ()),
+                                 ("acme", "moving", "merging", ()),
+                                 ("acme", "waiting", "waiting for GitHub", ()),
+                                 ("acme", "moving", "merging", ())])
+
+    def test_harness_swap_renews_each_deadline_but_redraws_once_each_way(self):
+        lp = self.lp
+        clock, moves = self.watch_bar()
+        end = clock.return_value + 3 * turns.SWAP_POLL
+        sleeps = []
+
+        def pause(seconds):
+            sleeps.append(seconds)
+            clock.return_value += seconds
+            self.assertEqual(watch.loop_wait(record.read_state(lp.run_dir)), clock.return_value)
+
+        answers = [(127, "", None, False, False), (0, "Done.", "sess-1", False, False)]
+        with patch.object(time, "sleep", pause), patch.object(turns.update, "swap_end", return_value=end), \
+                patch.object(turns.worker, "turn", side_effect=answers):
+            turns.call_retrying(config.load(), "opus", "body", self.root, lp.run_dir / "round-1" / "executor",
+                                "executor", None, lp.log)
+        self.assertEqual(sleeps, [turns.SWAP_POLL] * 3)
+        self.assertEqual([move[1] for move in moves], ["waiting", "moving"])
+
+    def test_run_wait_redraws_only_for_its_recorded_owner(self):
+        lp = self.lp
+        clock, moves = self.watch_bar()
+
+        def pause(seconds):
+            clock.return_value += seconds
+
+        with patch.object(time, "sleep", pause), patch.dict(os.environ, AGENTKIT_SESSION="other"):
+            turns.run_wait(lp.run_dir, 60)
+            with patch.object(record.Record, "flush", side_effect=OSError):
+                delivery._wait_out(lp, 60)
+            for change in (dict(launched_session=""), dict(pid=os.getpid() + 1),
+                           dict(process_identity=dict(lp.state["process_identity"], ticks=-1))):
+                record.save_state(lp.run_dir, {**lp.state, **change})
+                delivery._wait_out(lp, 60)
+            (lp.run_dir / "run.json").unlink()
+            turns.run_wait(lp.run_dir, 60)
+        self.assertEqual(moves, [("acme", "waiting", "waiting to retry", ()),
+                                 ("acme", "moving", "merging", ())])
+
+    def test_resume_follows_a_seat_rename_but_never_a_replaced_process(self):
+        lp = self.lp
+        clock, moves = self.watch_bar()
+        birth = lp.state["process_identity"]
+
+        def change_owner(seconds):
+            with record.record(lp.run_dir) as state:
+                state.update(launched_session="build", **replacement)
+            clock.return_value += seconds
+
+        # Without /proc/stat the boot ID and per-process start ticks still identify the worker.
+        with patch.object(host, "process_identity", return_value=None), \
+                patch.object(time, "sleep", change_owner):
+            replacement = {}
+            delivery._wait_out(lp, 60)
+            self.assertEqual(moves, [("acme", "waiting", "GitHub retry", ()),
+                                     ("build", "moving", "merging", ())])
+            for replacement in (dict(pid=os.getpid() + 1), dict(process_identity=None),
+                                dict(process_identity=dict(birth, ticks=birth["ticks"] - 1)),
+                                dict(process_identity=dict(birth, boot="previous"))):
+                lp.write()
+                moves.clear()
+                delivery._wait_out(lp, 60)
+                self.assertEqual(moves, [("acme", "waiting", "GitHub retry", ())], replacement)
+
+    def test_slow_or_broken_bar_cannot_delay_a_retry_or_hide_a_stop(self):
+        lp = self.lp
+        lp.state.update(launched_session="acme")
+        lp.write()
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def draw(name):
+            entered.set()
+            release.wait(5)
+            finished.set()
+            raise RuntimeError("no display")
+
+        def pause(seconds):
+            self.assertTrue(entered.wait(5))
+            self.assertFalse(finished.is_set())
+            raise record.StopRequested
+
+        with patch.object(handback, "redress_seat", draw), patch.object(time, "sleep", pause):
+            try:
+                with self.assertRaises(record.StopRequested):
+                    delivery._wait_out(lp, 60)
+            finally:
+                release.set()
+                self.assertTrue(finished.wait(5))
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError), \
+                patch.object(time, "sleep") as sleep:
+            turns.run_wait(lp.run_dir, 60)
+            sleep.assert_called_once_with(60)
 
     def test_remote_timeout_retry_waits_during_sleep_and_moves_on_retry(self):
         from agentkit import menu

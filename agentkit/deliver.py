@@ -137,8 +137,9 @@ def push(lp):
 def _wait_out(lp, delay):
     """Sleep `delay` seconds before a retry, counted as no step's work."""
     step = history.close_step(lp.state.get("run_id"), log=lp.log)
-    turns.mark_wait(lp.run_dir, delay, "GitHub retry")
-    time.sleep(delay)
+    with turns.waiting(lp.run_dir, "GitHub retry") as mark:
+        mark(delay)
+        time.sleep(delay)
     history.open_step(lp.state.get("run_id"), step, log=lp.log)
 
 
@@ -377,6 +378,11 @@ def checks(lp, url):
     head = lp.state.get("delivery_sha") or lp.state.get("head_sha")
     if not head:
         return False, "cannot verify required checks without the PR head SHA"
+    with turns.waiting(lp.run_dir, "required checks") as mark:
+        return _poll_checks(lp, api, owner, repo, head, required, mark)
+
+
+def _poll_checks(lp, api, owner, repo, head, required, mark):
     deadline = time.monotonic() + CHECKS_CAP
     rerun = {}      # a check GitHub cancelled ran nothing: asked again until GitHub takes it
     while True:
@@ -465,8 +471,7 @@ def checks(lp, url):
                 reasons.append(f"required checks did not finish: {', '.join(pending)}")
             return False, "; ".join(reasons)
         delay = min(CHECKS_POLL, max(0, deadline - time.monotonic()))
-        if not running:
-            turns.mark_wait(lp.run_dir, delay, "required checks")
+        mark(delay, active=running)
         time.sleep(delay)
 
 
@@ -1230,14 +1235,15 @@ def do_merge(lp, url, upstream):
                     f"the PR is open at {url}", upstream,
                 gitcall.upstream_tip(lp.wt, upstream, check=False) or None)
         refused = bool(NOT_MERGEABLE.search(out or ""))
-        for polled in range(GITHUB_RETRIES + 1):
-            if polled:
-                turns.mark_wait(lp.run_dir, CHECKS_POLL, "GitHub mergeability")
-                time.sleep(CHECKS_POLL)     # GitHub still working out a head pushed just now
-            vrc, why = gitcall.gh(lp.run_dir, "pr", "view", url, "--json", "mergeStateStatus",
-                          "-q", ".mergeStateStatus")
-            if not refused or vrc != 0 or why != "UNKNOWN":
-                break
+        with turns.waiting(lp.run_dir, "GitHub mergeability") as mark:
+            for polled in range(GITHUB_RETRIES + 1):
+                if polled:
+                    mark(CHECKS_POLL)
+                    time.sleep(CHECKS_POLL)     # GitHub still working out a head pushed just now
+                vrc, why = gitcall.gh(lp.run_dir, "pr", "view", url, "--json", "mergeStateStatus",
+                                      "-q", ".mergeStateStatus")
+                if not refused or vrc != 0 or why != "UNKNOWN":
+                    break
         if gitcall.stopped(rc, out) or gitcall.stopped(vrc, why):
             # a merge that stopped may still have gone through server-side
             if merged_anyway(lp, url, upstream, rc, out):
