@@ -387,6 +387,178 @@ class WorkerCharge(Sandbox):
         launch_memory.clear_launch()
         self.assertEqual(markers(), [])
 
+    def test_another_process_can_identify_a_launch_before_sampling(self):
+        real_pid = int(os.readlink("/proc/self"))
+        repo = str(Path(__file__).resolve().parents[1])
+        fd_path = self.root / "proc" / str(PID) / "fd"
+        fd_path.symlink_to(f"/proc/{real_pid}/fd")
+        since, until = NOW - 100, NOW
+
+        def lookup(state, stamp, cutoff, lo=since, hi=until):
+            self.getpid.return_value = PID + 1
+            self.assertIsNone(launch_memory.snapshot())
+            with patch.object(launch_memory, "_current", None), \
+                 patch.object(sqlite3, "connect", side_effect=AssertionError):
+                return launch_memory.published(state, stamp, cutoff, lo, hi)
+
+        self.stamp.unlink()
+        self.start_worker(80, age=10, role="executor")
+        self.state = {**self.state, "step": "reviewer", "step_at": NOW - 5}
+        record.save_state(self.run_dir, self.state)
+        self.start_worker(120, age=5, role="reviewer")
+        switched = launch_memory.snapshot()
+        self.assertFalse(switched.first)
+
+        cutoff = time.monotonic_ns()
+        st = self.stamp.lstat()
+        stamp = (st.st_ino, st.st_mtime_ns)
+        holder = dict(self.state)
+        expected = (0, dict(run_id=RUN, boot=self.boot, launched_ns=st.st_mtime_ns,
+                            observed_ns=switched.observed_ns))
+        before_sample = lookup(holder, stamp, cutoff)
+        self.assertEqual(before_sample, expected)
+        self.assertIs(type(before_sample[0]), int)
+
+        other_code = (
+            "import json,os,sqlite3,sys\nfrom pathlib import Path\nfrom unittest.mock import patch\n"
+            "sys.path.insert(0,sys.argv[1])\nfrom agentkit import config,host,launch_memory,orch\n"
+            "root,holder,stamp,cutoff,lo,hi=json.loads(sys.argv[2])\nroot=Path(root)\n"
+            "with patch.object(config,'RUNS',root/'runs'),patch.object(host,'PROC',root/'proc'),"
+            "patch.object(host,'CGROUP_ROOT',root/'cgroup'),"
+            "patch.object(orch,'run_slice_cgroup',lambda:root/'cgroup/runs.slice'),"
+            "patch.object(host,'alive',return_value=True),"
+            "patch.object(host,'process_identity',lambda _p:{'boot':holder['process_identity']['boot'],"
+            "'ticks':holder['process_identity']['ticks'],'started_at':1.0}),"
+            "patch.object(sqlite3,'connect',side_effect=AssertionError):\n"
+            " print(json.dumps([launch_memory.snapshot(),launch_memory.published(holder,tuple(stamp),cutoff,lo,hi)]))"
+        )
+        other_arg = json.dumps([str(self.root), holder, list(stamp), cutoff, since, until])
+        other_out = json.loads(subprocess.check_output(
+            [sys.executable, "-c", other_code, repo, other_arg], text=True))
+        self.assertEqual(other_out, [None, [0, expected[1]]])
+
+        self.stamp.chmod(0o200)
+        try:
+            self.assertEqual(lookup(holder, stamp, cutoff), expected)
+        finally:
+            self.stamp.chmod(0o600)
+
+        self.getpid.return_value = PID
+        self.holds(160)
+        self.assertEqual(self.sample(), (None, 160, self.boot))
+        with closing(sqlite3.connect(history.path())) as db:
+            self.assertEqual(before_sample, launch_memory.current(db, holder, st.st_mtime_ns, since, until))
+
+        # An equal-time retry in the same slot keeps the digest identical; cutoff rejects it.
+        self.start_worker(130, age=5, role="reviewer")
+        retry = launch_memory.snapshot()
+        self.assertEqual((retry.stamp, retry.identity), (stamp, switched.identity))
+        self.assertGreater(retry.observed_ns, cutoff)
+        self.assertIsNone(lookup(holder, stamp, cutoff))
+        retry_cutoff = time.monotonic_ns()
+        self.assertEqual(lookup(holder, stamp, retry_cutoff), (
+            0, dict(run_id=RUN, boot=self.boot, launched_ns=st.st_mtime_ns, observed_ns=retry.observed_ns)))
+
+        # Window, input, platform, and snapshot/live mismatches stay unknown.
+        for args in ((holder, stamp, retry_cutoff, NOW - 4, until),
+                     (holder, stamp, retry_cutoff, since, NOW - 6),
+                     (None, stamp, retry_cutoff), (holder, (stamp[0],), retry_cutoff),
+                     (holder, (True, stamp[1]), retry_cutoff), (holder, stamp, True),
+                     (holder, stamp, -1), ({**holder, "step": "executor"}, stamp, retry_cutoff),
+                     ({**holder, "slot_started_at": NOW - 99}, stamp, retry_cutoff)):
+            self.assertIsNone(lookup(*args))
+        for ctx in (patch.object(launch_marker.sys, "platform", "darwin"),
+                    patch.object(host, "alive", return_value=False)):
+            with ctx:
+                self.assertIsNone(lookup(holder, stamp, retry_cutoff))
+
+        # Recheck after reading the marker rejects mid-read stamp, process, or scope changes.
+        real_read = launch_marker.read
+        for mutate in (
+                lambda: self.launch(4),
+                lambda: setattr(self, "ticks", self.ticks + 1),
+                lambda: (self.scope.rename(self.scope.with_name(f"gone-{self.scope.stat().st_ino}")),
+                         self.unit(f"agentkit-run-{RUN}.scope"))):
+            def during(owner, s, mutate=mutate):
+                res = real_read(owner, s)
+                mutate()
+                return res
+            with patch.object(launch_marker, "read", during):
+                self.assertIsNone(lookup(holder, stamp, retry_cutoff))
+            self.ticks = 7
+            self.unit(f"agentkit-run-{RUN}.scope")
+            self.start_worker(130, age=5, role="reviewer")
+            st = self.stamp.lstat()
+            stamp, retry_cutoff = (st.st_ino, st.st_mtime_ns), time.monotonic_ns()
+
+        # Absent markers (remote retry or cleared launch) stay unknown.
+        self.start_worker(130, age=5, role=None)
+        self.assertIsNone(lookup(holder, stamp, time.monotonic_ns()))
+        self.start_worker(130, age=5, role="reviewer")
+        retry, st = launch_memory.snapshot(), self.stamp.lstat()
+        stamp, retry_cutoff = (st.st_ino, st.st_mtime_ns), time.monotonic_ns()
+        launch_memory.clear_launch()
+        self.assertIsNone(lookup(holder, stamp, retry_cutoff))
+
+        # Fake /proc/<pid>/fd: malformed, conflicting, unreadable, and never-open guarantees.
+        fd_path.unlink()
+        fd_path.mkdir()
+        valid_target = f"/memfd:{launch_marker.label(retry)} (deleted)"
+        fifo = self.root / "never-open.fifo"
+        os.mkfifo(fifo)
+        for name, target in (("3", fifo), ("4", "/memfd:other-lib (deleted)"), ("5", valid_target)):
+            (fd_path / name).symlink_to(target)
+        retry_expected = (0, dict(run_id=RUN, boot=self.boot, launched_ns=stamp[1],
+                                  observed_ns=retry.observed_ns))
+        real_open, real_readlink = os.open, os.readlink
+
+        def guard_open(path, *args, **kw):
+            self.assertFalse(str(path).startswith(str(fd_path) + os.sep))
+            return real_open(path, *args, **kw)
+
+        with patch.object(os, "open", guard_open):
+            self.assertEqual(lookup(holder, stamp, retry_cutoff), retry_expected)
+
+        (fd_path / "6").symlink_to("/dev/null")
+        for err, want in ((FileNotFoundError(errno.ENOENT, "gone"), retry_expected),
+                          (PermissionError(errno.EACCES, "denied"), None)):
+            def readlink_err(p, err=err):
+                if p.endswith("/6"):
+                    raise err
+                return real_readlink(p)
+            with patch.object(os, "readlink", readlink_err):
+                self.assertEqual(lookup(holder, stamp, retry_cutoff), want)
+        (fd_path / "6").unlink()
+
+        pfx, dig = f"/memfd:{launch_marker.PREFIX}", launch_marker.digest(retry.identity, stamp)
+        for extra in (valid_target, f"{pfx}:{retry.observed_ns}:1:{dig} (deleted)", f"{pfx}:bad (deleted)"):
+            (fd_path / "7").symlink_to(extra)
+            self.assertIsNone(lookup(holder, stamp, retry_cutoff))
+            (fd_path / "7").unlink()
+
+        (fd_path / "5").unlink()
+        for bad in (f"/memfd:{launch_marker.label(retry)}", f"{pfx}:01:0:{dig} (deleted)",
+                    f"{pfx}:{retry.observed_ns}:2:{dig} (deleted)",
+                    f"{pfx}:{retry.observed_ns}:0:{'0' * 32} (deleted)"):
+            (fd_path / "5").symlink_to(bad)
+            self.assertIsNone(lookup(holder, stamp, retry_cutoff))
+            (fd_path / "5").unlink()
+
+        (fd_path / "5").symlink_to(valid_target)
+        (fd_path / "8").write_text("not-a-link")
+        self.assertIsNone(lookup(holder, stamp, retry_cutoff))
+        (fd_path / "8").unlink()
+        fd_path.chmod(0o000)
+        try:
+            self.assertIsNone(lookup(holder, stamp, retry_cutoff))
+        finally:
+            fd_path.chmod(0o700)
+        self.assertEqual(lookup(holder, stamp, retry_cutoff), retry_expected)
+
+        self.stamp.unlink()
+        self.stamp.symlink_to(self.run_dir / "run.json")
+        self.assertIsNone(lookup(holder, stamp, retry_cutoff))
+
     def start_worker(self, mb, age=10, role="executor"):
         touch, at = Path.touch, time.time() - age
 
