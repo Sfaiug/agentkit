@@ -57,16 +57,26 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
                 return "1"
             return ""
 
+        def attached(name):
+            live = holder["live"]
+            seen.append(live.looker)
+            live.looker.join()
+            seen.append(watch.seat_read(name).get("word"))
+
+        with patch.object(menu.Live, "_wake", wake):
+            self.open_in_menu(found, start, moving, attached)
+        self.assertEqual(len(seen), 2, "the seat was never attached")
+        looker, published = seen
+        self.assertIsNot(looker, holder["first"], "the read that found the seat began no look")
+        self.assertIn(published, ("working", "needs you", "done", "idle"))
+
+    def open_in_menu(self, found, start, moving, attached):
         attaching = orch.attach
 
         def attach(name, **kw):
             def ran(argv, **_options):
                 if "attach-session" in argv:
-                    # its owner is in the seat now, and the menu waits here until they leave
-                    live = holder["live"]
-                    seen.append(live.looker)
-                    live.looker.join()
-                    seen.append(watch.seat_read(name).get("word"))
+                    attached(name)
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
 
             with patch.object(sys.stdin, "isatty", return_value=True), \
@@ -80,7 +90,6 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         with patch.object(orch, "listing", side_effect=lambda **_kw: list(found)), \
                 patch.object(orch, "job_notices", return_value=[]), \
                 patch.object(menu.Live, "watch", start), \
-                patch.object(menu.Live, "_wake", wake), \
                 patch.object(menu.Live, "probe", return_value=False), \
                 patch.object(menu, "moving", side_effect=moving), \
                 patch.object(menu, "wait_key"), patch.object(menu, "read"), \
@@ -88,10 +97,83 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
                 patch.object(orch, "attach", side_effect=attach), \
                 redirect_stdout(io.StringIO()):
             menu.loop(self.cfg)
-        self.assertEqual(len(seen), 2, "the seat was never attached")
-        looker, published = seen
-        self.assertIsNot(looker, holder["first"], "the read that found the seat began no look")
-        self.assertIn(published, ("working", "needs you", "done", "idle"))
+
+    def test_first_warm_frame_opened_before_the_watcher_reads(self):
+        watching, state = menu.Live.watch, menu.seat_row_state
+
+        def start(live, last):
+            live.watcher = object()     # no poll until the owner is back
+            watching(live, last)
+            self.assertIsNone(live.looker)
+            self.assertIs(last[0], found)
+
+        def spy(cfg, session, look=True, **facts):
+            if look:
+                looks.append((session["name"], facts.get("number"), threading.current_thread()))
+                started.set()
+                if not entered.wait(30):
+                    return
+            return state(cfg, session, look=look, **facts)
+
+        def attached(name):
+            entered.set()
+            self.assertTrue(started.wait(30), "the seat never got its first look")
+            for _, _, thread in looks:
+                thread.join(30)
+            self.assertEqual(self.said(name), ("needs you", question))
+            self.assertIn((f"={name}:", "set-titles-string", f"{name} · needs you"), options)
+
+        def tell(only=None, own=(), **_kw):
+            options.extend(own)
+
+        for source, number in (("handed", 1), ("latest", 2)):
+            with self.subTest(source=source), patch.object(orch, "tmux_out", return_value=(0, "")):
+                config.notify_path(SEAT).unlink(missing_ok=True)
+                state(self.cfg, self.seat(SEAT, resumable=True), number=number)
+                self.assertEqual(self.said(SEAT), ("idle", f"session closed: press {number} to reopen"))
+                found = [self.seat("acme-docs")]
+                found.insert(number - 1, self.seat(SEAT))
+                question = f"Ship version {number}?"
+                notify.record(SEAT, "needs", question)
+                with patch.object(orch, "listing", return_value=found):
+                    _, _, groups = menu.rows(self.cfg)
+                frame = [found, groups]
+                entered, started = threading.Event(), threading.Event()
+                looks, options = [], []
+                with patch.object(warm, "handed", return_value=frame if source == "handed" else None), \
+                        patch.object(warm, "latest", return_value=frame if source == "latest" else None), \
+                        patch.object(warm, "subscribe", return_value=None), patch.object(warm, "start"), \
+                        patch.object(warm, "latest_stamped", return_value=None), \
+                        patch.object(menu, "seat_row_state", spy), \
+                        patch.object(watch.statusbar, "_tell", tell):
+                    self.open_in_menu(found, start, [str(number), ""], attached)
+                self.assertEqual([(name, n) for name, n, _ in looks], [(SEAT, number)])
+
+    def test_entering_during_the_first_read_cancels_the_read_and_looks_only_once(self):
+        seat = self.seat(SEAT)
+        live = self.menu([seat])
+        live.last = [[seat], None]
+
+        def reading(*_args):
+            live.away()
+            live.entered(seat)
+            return [], [], None
+
+        with patch.object(live, "decide") as decide, patch.object(warm, "latest_stamped", return_value=None):
+            with patch.object(menu, "rows", reading):
+                live.read(look=True)
+            self.assertEqual(live.last[0], [seat])
+            self.assertIsNone(live.read_from)
+            decide.assert_called_once_with(SEAT, entering=True)
+            live.back()
+            live.away()
+            live.entered(seat)     # back into the same seat before the watcher got a turn
+            live.back()
+            live.read(look=True)
+            live.looker.join(30)
+            live.away()
+            live.entered(seat)     # the first pass already looked
+            decide.assert_called_once_with(SEAT, entering=True)
 
     def seat(self, name, **facts):
         config.save_session(self.cfg, name, "astra", ["opus"],
