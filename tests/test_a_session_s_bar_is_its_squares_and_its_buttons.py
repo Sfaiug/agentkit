@@ -128,6 +128,18 @@ class SquaresAndButtons(Sandbox):
                       "   1-2 building 2m   3 building 1m   4 stalled"):
             self.assertEqual(self.line(len(left + extra + BUTTONS)), (left + extra, BUTTONS))
 
+    def test_room_beside_a_wait_explains_the_shared_check_before_one_build(self):
+        tasks = [menu.Task(0, "moving", "acme", "building", 910, 1000),
+                 menu.Task(1, "moving", "docs", "reviewing", 870, 1000)]
+        tasks.extend(menu.Task(2, "moving", str(i), "running tests on helper", 850, 1000) for i in range(4))
+        tasks.append(menu.Task(2, "waiting", "last", "waiting for suite", 910, 1000))
+        self.dress(tasks, "working")
+        wait = "7 waiting for suite 1m"
+        both = "3-6 running tests on helper 2m   " + wait
+        for label in (wait, both, "1 building 1m   2 reviewing 2m   " + both):
+            left = "  ■□□  ■■□" + "  ■■■" * 5 + "   " + label
+            self.assertEqual(self.line(len(left + BUTTONS)), (left, BUTTONS))
+
     def test_a_shorter_wait_fits_before_falling_back_to_a_build(self):
         self.dress([menu.Task(0, "moving", "acme", "building", 1910, 2000),
                     menu.Task(0, "waiting", "docs", "waiting for a slot", 1850, 2000),

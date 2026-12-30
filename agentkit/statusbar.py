@@ -311,7 +311,7 @@ def _hint(text):
     return f"#[fg=#{dim}]{key}#[fg=#{muted}]  {verb} #[default]"
 
 
-def _details(tasks):
+def _details(tasks, sizes=None):
     """Number square groups from the left. Only neighbours saying the same thing for the
     same time share a label. Plain (stage, state) pairs still occupy their positions."""
     def label(task):
@@ -323,15 +323,17 @@ def _details(tasks):
     for text, group in itertools.groupby(tasks, label):
         end = start + sum(1 for _ in group) - 1
         if text:
+            if sizes is not None:
+                sizes.append(end - start + 1)
             number = str(start) if start == end else f"{start}-{end}"
             yield tasks[start - 1][1], f"{number} {text}" if len(tasks) > 1 else text
         start = end + 1
 
 
-def _task_text(tasks):
+def _task_text(tasks, sizes=None):
     from . import menu
     with look.one_look():
-        return menu.squares(tasks, tmux=True), list(_details(tasks))
+        return menu.squares(tasks, tmux=True), list(_details(tasks, sizes))
 
 
 def whys(info):
@@ -352,7 +354,8 @@ def _whys(info, reason=""):
     tasks = info.get("tasks") or []
     # Read the kept theme once across every width so compact squares always match `drawn`.
     with look.one_look():
-        drawn = _task_text(tasks)
+        sizes = []
+        drawn = _task_text(tasks, sizes)
         if (info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn"))
                 or info.get("word") == "idle" and info.get("sentence")):
             reason = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
@@ -371,7 +374,8 @@ def _whys(info, reason=""):
         return sorted(indices, key=lambda i: details[i][0] == "moving")
 
     order = range(len(details))
-    priority = waits_first(order)
+    # Keep waits in order, then explain as many active squares as the next label can.
+    priority = sorted(order, key=lambda i: (1, -sizes[i]) if details[i][0] == "moving" else (0, 0))
     shortest = sorted(order, key=lambda i: terminal.cells(details[i][1]))
     choices = (order, sorted(priority[:2]), priority[:1], waits_first(shortest)[:1], shortest[:1])
     versions = ["   ".join([compact[0], *(details[i][1] for i in pick)]) for pick in choices]
