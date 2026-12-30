@@ -849,9 +849,12 @@ def slot_note(state):
                   and not reason.startswith(_SLOT_POSITION)):
                 if at is None:
                     return "waiting for a slot"
-                if (at and at >= transitions.first_queued(state)
-                        and (queue or (transitions.launched_name(state) and not view.exempt))):
+                can_pause = bool(transitions.launched_name(state)) and not view.exempt
+                if at and at >= transitions.first_queued(state) and (queue or can_pause):
                     reason = ""
+                elif can_pause and view.edge is None:
+                    # Without a readable seat and pause edge, a missing or older queue cannot confirm the refusal.
+                    return "waiting for a slot"
             if reason:
                 return reason
             if at is None or view.exempt:

@@ -289,15 +289,25 @@ class SeatBar(Sandbox):
                 if queue is not None:
                     with patch("time.time", return_value=NOW - 400):
                         gate._save_queue(0, queue)
-                self.assertSlot(state, "waiting for memory", memory)
-                self.assertSlot(named, "waiting for memory", memory)
-                self.assertSlot(sentence, "waiting for steady readings", steady)
-                with patch.object(config, "followed_session", side_effect=OSError):
-                    self.assertSlot(named, "waiting for a slot", "waiting for a slot")
+                for receipt, label, note in ((state, "waiting for memory", memory),
+                                             (named, "waiting for memory", memory),
+                                             (sentence, "waiting for steady readings", steady)):
+                    self.assertSlot(receipt, label, note)
+                    self.assertEqual(gate.slot_note(receipt), note)
+                for reader, error in (("followed_session", OSError), ("seat_paused_at", AttributeError)):
+                    with patch.object(config, reader, side_effect=error):
+                        self.assertSlot(named, "waiting for a slot", "waiting for a slot")
+                        self.assertEqual(gate.slot_note(named), "waiting for a slot")
+                        self.assertEqual(gate.slot_note(dict(named, first=True)), memory)
             config.set_seat_paused("fix-api", True)
             self.assertSlot(named, "paused", gate.slot_line(None))
+            self.assertEqual(gate.slot_note(named), gate.slot_line(None))
+            with patch.object(config, "followed_session", side_effect=OSError):
+                self.assertSlot(named, "waiting for a slot", "waiting for a slot")
+                self.assertEqual(gate.slot_note(named), "waiting for a slot")
             config.set_seat_paused("fix-api", False)
             self.assertSlot(sentence, "waiting for a slot", "waiting for a slot")
+            self.assertEqual(gate.slot_note(sentence), "waiting for a slot")
             gate._save_queue(0, ["peer"])
             self.assertSlot(state, "waiting for a slot", "waiting for a slot")
 
