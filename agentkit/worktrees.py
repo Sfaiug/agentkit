@@ -734,12 +734,11 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
 
     A kept branch takes the checkout's committable work first, without repository hooks;
     a checkout whose work cannot reach that branch stays. The repo's `cleanup:` line runs
-    while the checkout is still there, and what it wrote is saved the same way; then
-    `git worktree remove --force`; then what git left of
-    the run's own tree under ~/.agentkit/wt -- a registration pruned, a repo cloned
-    afresh -- and `git worktree prune` for what git still lists; the branch last, since
-    it is checked out in the tree.  A branch already gone is not a failure worth warning
-    about.  A loop that is still alive, and anything under ~/code, is not this run's to
+    while the checkout is still there, and what it wrote is saved the same way. After
+    `git worktree remove --force`, only an unregistered directory under ~/.agentkit/wt
+    goes by hand. The branch goes last, since it is checked out in the tree.
+    A branch already gone is not a failure worth warning about.
+    A loop that is still alive, and anything under ~/code, is not this run's to
     delete.  `ak run stop`, `ak run clean`, an ending and the collector all come here.
 
     True when nothing asked to go is left: the worktree is gone and the branch is
@@ -874,6 +873,27 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
                               own_locks=own_locks, only_if=only_if, run_dir=run_dir)
 
 
+def _has_checkout(repo, wt, env):
+    # A moved repository can still have a working checkout at the recorded path.
+    code, _ = gitcall.git_out(wt, "rev-parse", "--resolve-git-dir", ".git", env=env)
+    if code == 0:
+        return True
+    if tree_missing(Path(repo) / ".git"):
+        return False
+    # During repairs only the repository may still name the checkout. Git's
+    # worktree listing silently skips registrations it cannot read.
+    registrations = gitcall.common_dir(repo, env) / "worktrees"
+    if tree_missing(registrations):
+        return False
+    target = wt.resolve()
+    for admin in registrations.iterdir():
+        if admin.is_dir() and (entry := _read_regular(admin / "gitdir")):
+            path = os.fsdecode(entry[1].rstrip().removesuffix(b"/.git"))
+            if (admin / path).resolve() == target:
+                return True
+    return False
+
+
 def _take_checkout(state, wt, log, keep_branch, missing_only, *,
                    own_locks=(), only_if=None, run_dir=None):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
@@ -888,13 +908,18 @@ def _take_checkout(state, wt, log, keep_branch, missing_only, *,
         except run.Stopped as exc:
             log(f"WARN could not remove worktree {wt}: {exc}")
             return False
+        if code != 0 and own_locks:
+            try:
+                if _has_checkout(repo, wt, env):
+                    return _refuse(state, wt, log, out, run_dir)
+            except config.Error as exc:
+                return _refuse(state, wt, log, exc, run_dir)
         if code != 0 and wt.parent == config.WT and retention.safe(wt):
             if only_if is not None and not only_if(state, own_locks):
                 return _refuse(state, wt, log, "it is in use or no longer eligible", run_dir)
             shutil.rmtree(wt, ignore_errors=True)
-    if missing_only or code != 0:
-        # `git worktree remove` already deleted this registration; a repo-wide prune would drop
-        # an inaccessible sibling's admin dir and index.
+    # Pruning after an attempt on a present tree can drop an inaccessible sibling's index.
+    if not own_locks and (missing_only or code != 0):
         try:
             run.git(repo, "worktree", "prune", check=False, env=env)
         except run.Stopped as exc:

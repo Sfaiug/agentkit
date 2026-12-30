@@ -208,13 +208,22 @@ class CleanupExclusive(unittest.TestCase):
         self.assert_left(self.state["branch"])
         self.assertTrue(worktrees.drop_checkout(self.state, keep_branch=False))
 
-    def test_the_same_checkout_with_a_linked_git_directory_goes_with_its_branch(self):
-        (self.wt / ".git").unlink()
-        (self.wt / ".git").symlink_to(self.repo / ".git" / "worktrees" / NAME)
-        self.assertTrue(self.drop('echo done > "$HOME/cleaned"'))
-        self.assertTrue((self.root / "cleaned").exists())
+    def test_a_linked_git_directory_keeps_the_checkout_until_its_pointer_is_restored(self):
+        dot = self.wt / ".git"
+        pointer = dot.read_bytes()
+        dot.unlink()
+        dot.symlink_to(self.repo / ".git" / "worktrees" / NAME)
+        self.assertIsNone(self.drop('echo done >> "$HOME/cleaned"'))
+        self.assertTrue(dot.is_symlink())
+        self.assertTrue((self.wt / "AGENTS.md").is_file())
+        self.assertTrue(self.branch())
+        self.assertNotIn("branch_removed", self.state)
+        dot.unlink()
+        dot.write_bytes(pointer)
+        self.assertTrue(worktrees.drop_checkout(self.state))
+        self.assertEqual((self.root / "cleaned").read_text(), "done\n")
         self.assertFalse(self.wt.exists())
-        self.assertFalse(self.git("branch", "--list", self.state["branch"]))
+        self.assertFalse(self.branch())
 
     def held_drop(self, during="true", held=lambda: None, locks=(record.recovery_lock,), **state):
         """A hand-back's drop under the run's locks. Its line needs both free, asks for
