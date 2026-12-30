@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 
 SOURCE = "claude-hook"
@@ -166,19 +167,28 @@ def _is_turn_entry(entry):
     return entry.get("type") == "result" or starts_turn(entry)
 
 
-def _archived_turn_entry(events):
-    """The last `result` or `init` in an archived event stream, accepted only after EOF."""
+def _read_worker(stream, messages):
+    """Keep the last turn's messages and return its last `result` or `init` at EOF."""
     from . import event_entries
-    from .. import closed_stream
     found = None
-    try:
-        with closed_stream.open_text(events) as stream:
-            for entry in event_entries(stream.buffer):
-                if _is_turn_entry(entry):
-                    found = entry
-    except closed_stream.STREAM_ERRORS:
-        return None
+    for n, entry in enumerate(event_entries(stream)):
+        if _is_turn_entry(entry):
+            found = entry
+            if starts_turn(entry):
+                messages.clear()
+        else:
+            _keep_message(messages, entry, (None, n))
     return found
+
+
+def _worker_receipts(out):
+    from .. import box, config
+    with suppress(OSError):
+        report = (out / box.PROCESSES).lstat()
+        if stat.S_ISREG(report.st_mode) and report.st_size:
+            with config.open_regular(out / "harness", nofollow=True) as marker:
+                return marker.read().strip() == b"claude"
+    return False
 
 
 def turn_usage(out):
@@ -189,13 +199,19 @@ def turn_usage(out):
     with no counts keeps the usage of the turn's own messages.
     """
     from . import last_entry, token_counts
+    from .. import closed_stream
     out = Path(out)
     events = out / "events.jsonl"
-    archived = False
+    archived_messages = None
     try:
         result = last_entry(events, _is_turn_entry, skip=(ValueError, RecursionError))
     except FileNotFoundError:
-        result, archived = _archived_turn_entry(events), True
+        archived_messages = {}
+        try:
+            with closed_stream.open_text(events) as stream:
+                result = _read_worker(stream.buffer, archived_messages)
+        except closed_stream.STREAM_ERRORS:
+            return None
     except OSError:
         return None
     if result is None:
@@ -205,7 +221,12 @@ def turn_usage(out):
     if (result.get("type") != "result"
             or own is None and result.get("is_error") is True
             or zero_is_placeholder(result) and not any(own or ())):
-        return None if archived else _message_usage(out, result)
+        if archived_messages is None:
+            return _message_usage(out, result)
+        # Compression lost the last event's time, so no transcript span is known.
+        if archived_messages and starts_turn(result) and _worker_receipts(out):
+            return _message_totals(archived_messages, None)
+        return None
     models = result.get("modelUsage")
     if isinstance(models, dict):
         keys = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")
@@ -215,6 +236,24 @@ def turn_usage(out):
             return result.get("session_id"), own or (0,) * 4, by_model
     if own is not None:
         return result.get("session_id"), False, {None: own}
+
+
+def _keep_message(messages, event, fallback, window=None):
+    from . import moment
+    try:
+        usage = seat_token_usage(event, None)
+        if usage is None:
+            return False
+        stamp, key, tokens, model, counts = usage
+        if window and ((at := moment(stamp)) is None or not window[0] <= at <= window[1]):
+            return False
+        # A message's lines repeat it; the one counting most holds its final counts.
+        key = key or fallback
+        if key not in messages or tokens > messages[key][0]:
+            messages[key] = (tokens, model, counts)
+        return True
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 
 def _message_usage(out, entry):
@@ -229,7 +268,7 @@ def _message_usage(out, entry):
     ends with its session reported, so one killed there keeps its stream's counts, and this
     host's conversation, which a later turn resumes, holds none of them.
     """
-    from . import entries, event_entries, moment
+    from . import entries, event_entries
     events = out / "events.jsonl"
     session = entry.get("session_id")
     held = entry.get("type") == "result"
@@ -249,34 +288,26 @@ def _message_usage(out, entry):
     except OSError:
         transcripts = []    # only the stream's messages are known to be this turn's
     messages = {}
-    for path in (events, *transcripts):
+    with suppress(OSError), events.open("rb") as stream:
+        _read_worker(stream, messages)
+    for path in transcripts:
         try:
             with path.open("rb") as stream:
                 for n, event in enumerate(event_entries(stream)):
-                    if path == events and starts_turn(event):
-                        messages.clear()
-                    try:
-                        usage = seat_token_usage(event, None)
-                    except (ValueError, TypeError, AttributeError):
-                        continue
-                    # the stream's events are the turn's own, and carry no time
-                    if usage is None or path != events and (
-                            (at := moment(usage[0])) is None or not began <= at <= ended):
-                        continue
-                    held = held or path != events
-                    _, key, tokens, model, counts = usage
-                    # A message's lines repeat it; the one counting most holds its final counts.
-                    key = key or (path, n)
-                    if key not in messages or tokens > messages[key][0]:
-                        messages[key] = (tokens, model, counts)
+                    if _keep_message(messages, event, (path, n), (began, ended)):
+                        held = True
         except OSError:
             continue        # a transcript that never came home, or a subagent's gone since
+    return _message_totals(messages, session if held else None)
+
+
+def _message_totals(messages, session):
     if not messages:
         return None
     totals = {}
     for _, model, counts in messages.values():
         totals[model] = tuple(map(sum, zip(totals.get(model, (0,) * 4), counts)))
-    return session if held else None, False, totals
+    return session, False, totals
 
 
 # Lines no one said here: bookkeeping, a compaction's summary, a subagent's, view-only ones.
