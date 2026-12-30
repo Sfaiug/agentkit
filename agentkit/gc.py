@@ -971,7 +971,7 @@ def _tree_busy(tree):
     return retention.busy(tree, retention.process_paths())
 
 
-def clear_tree(tree, report, *, only_if=None, run_dir=None):
+def clear_tree(tree, report, *, only_if=None, run_dir=None, observed=None):
     """Everything of a tree this user can remove, then git's registration of it in the
     repository git names (`orch.git_dirs`), whatever the layout, unlocked first: git never
     prunes a locked one, and one ak was still making is."""
@@ -979,7 +979,12 @@ def clear_tree(tree, report, *, only_if=None, run_dir=None):
     if _tree_busy(tree) or (only_if and not only_if(dirs)):
         worktrees.refuse(tree, run_dir)
         return False
-    retention.remove(tree, directory=True, ignore_errors=True)
+    if observed is None:
+        retention.remove(tree, directory=True, ignore_errors=True)
+    else:
+        # Even a failed traversal can have taken .git. Judge what remains below.
+        with suppress(OSError):
+            _remove_observed(tree, observed, best_effort=True)
     if dirs is not None and dirs[1] and dirs[0].is_dir():
         # named, not found by looking: git's safe.bareRepository refuses one it only finds
         named = f"--git-dir={dirs[0]}"
@@ -1084,8 +1089,46 @@ def _report_leftover(tree, report):
            "Check the remaining files. gc will not try again.")
 
 
+def _observe_checkout(tree):
+    # _remove_observed takes siblings in reverse order. Leave .git until last
+    # so a changed file can stop removal while the checkout is still registered.
+    dot = tree / ".git"
+    observed = {tree: tree.lstat(), dot: None}
+    pending = [tree]
+    while pending:
+        folder = pending.pop()
+        try:
+            with retention.reading(folder, directory=True) as fd, os.scandir(fd) as entries:
+                before = retention._stat_fingerprint(observed[folder])
+                if retention._stat_fingerprint(os.fstat(fd)) != before:
+                    return None
+                children = {folder / entry.name: entry.stat(follow_symlinks=False) for entry in entries}
+        except PermissionError:
+            if folder == tree:
+                return None
+            # An inaccessible build directory stays. Its siblings can still go.
+            del observed[folder]
+            continue
+        for child, info in children.items():
+            if stat.S_ISDIR(info.st_mode):
+                if info.st_uid != os.getuid():
+                    continue
+                pending.append(child)
+            observed[child] = info
+    return observed if observed.get(dot) is not None else None
+
+
 def remove_orphan(tree, report, known, *, automatic, run_dir):
     had_git = _git_present(tree)
+    observed = None
+    if had_git:
+        # A save during the listing must face the final Git and process checks.
+        # After those checks only the entries we saw are candidates for unlink.
+        with suppress(OSError):
+            observed = _observe_checkout(tree)
+        if observed is None:
+            worktrees.refuse(tree, run_dir)
+            return False
 
     def ready(dirs):
         if had_git != (dirs is not None) or holds_work(tree, dirs, automatic=automatic):
@@ -1102,7 +1145,7 @@ def remove_orphan(tree, report, known, *, automatic, run_dir):
             report(f"gc: kept {tree}: {exc}")
             return False
 
-    if not clear_tree(tree, report, only_if=ready, run_dir=run_dir):
+    if not clear_tree(tree, report, only_if=ready, run_dir=run_dir, observed=observed):
         return False
     if not had_git:
         return left_behind(tree, report, run_dir=run_dir, cleared=True, known=known) is False
@@ -1115,13 +1158,14 @@ def remove_orphan(tree, report, known, *, automatic, run_dir):
     stuck = unremovable(tree)
     lost_git = _git_present(tree) is False
     busy = _tree_busy(tree)
-    if busy:
-        worktrees.refuse(tree, run_dir)
     # An intact checkout can retry once idle. Check again in case .git
     # vanished during the activity scan, even if a writer vetoed removal.
     if lost_git or (stuck and not busy) or _git_present(tree) is not True:
+        if busy:
+            worktrees.refuse(tree, run_dir)
         _report_leftover(tree, report)
     else:
+        worktrees.refuse(tree, run_dir)
         _write_leftovers(known)
     return False
 
@@ -1835,12 +1879,13 @@ def remove_tmp_entry(path, kind, *, automatic):
     return not retention.present(path)
 
 
-def _remove_observed(root, observed, *, retry=None):
-    """Remove only the directory tree `tmp_tree_newest` just proved stale.
+def _remove_observed(root, observed, *, retry=None, best_effort=False):
+    """Remove only the entries observed before the final checks.
 
     Directories are never re-listed during deletion: each observed file or link is unlinked
     only if its stat fingerprint still matches, and each directory goes via `rmdir` so a
     concurrently created entry keeps the directory and everything above it.
+    Best effort continues with siblings when a removal fails, never on a fingerprint mismatch.
     """
     if root == root.parent or not retention.safe(root):
         return False
@@ -1874,10 +1919,43 @@ def _remove_observed(root, observed, *, retry=None):
     def remove(operation, path, parent):
         try:
             operation(path.name, dir_fd=parent)
-        except PermissionError as error:
+        except OSError as error:
+            if best_effort and path != root:
+                return False
             # Re-raising inside the retry would let its traceback hold the inventory in a cycle.
-            if retry is None or not retry(operation, path, error.errno):
+            if (not isinstance(error, PermissionError) or retry is None
+                    or not retry(operation, path, error.errno)):
                 raise
+        return True
+
+    links = {}
+
+    def unlink(path, parent, expected):
+        # Unlink changes the count and ctime of every other name. Pin the inode
+        # across the unlink so we never take a later lookup as the new baseline.
+        link = None
+        try:
+            original = retention._stat_fingerprint(expected)
+            if expected.st_nlink > 1:
+                link = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+                before = os.fstat(link)
+            else:
+                before = os.lstat(path.name, dir_fd=parent)
+            if retention._stat_fingerprint(before) != links.get(original, original):
+                return False
+            if remove(os.unlink, path, parent) and before.st_nlink > 1:
+                after = os.fstat(link)
+                if (after.st_nlink != before.st_nlink - 1 or after.st_mode != before.st_mode
+                        or after.st_uid != before.st_uid or after.st_size != before.st_size
+                        or after.st_mtime_ns != before.st_mtime_ns):
+                    return False
+                links[original] = retention._stat_fingerprint(after)
+            return True
+        except (FileNotFoundError, IsADirectoryError):
+            return False
+        finally:
+            if link is not None:
+                os.close(link)
 
     def rmdir(path, parent):
         try:
@@ -1907,16 +1985,16 @@ def _remove_observed(root, observed, *, retry=None):
                     child_fd = open_dir(child.name, fd, expected)
                     if child_fd is None:
                         return False
+                    if not children[child]:
+                        # Even a readable empty folder may deny lookup of "..".
+                        os.close(child_fd)
+                        if not rmdir(child, fd):
+                            return False
+                        continue
                     os.close(fd)
                     fd, current = child_fd, child
-                else:
-                    try:
-                        info = os.lstat(child.name, dir_fd=fd)
-                        if retention._stat_fingerprint(info) != retention._stat_fingerprint(expected):
-                            return False
-                        remove(os.unlink, child, fd)
-                    except (FileNotFoundError, IsADirectoryError):
-                        return False
+                elif not unlink(child, fd, expected):
+                    return False
             else:
                 up = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
                 os.close(fd)
