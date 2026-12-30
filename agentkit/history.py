@@ -2568,6 +2568,88 @@ def run_evidence(live_ids, file_ids=(), now=None, *, exact_live=False):
     return live, files
 
 
+_FULL_OID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
+
+
+def _sqlite_number(value):
+    return record.finite_number(value) and (not isinstance(value, int) or -2**63 <= value < 2**63)
+
+
+def restore_live_at(receipts, *, now=None, log=None):
+    """Restore missing `runs.live_at` once for expired passing deliveries with matching live proof.
+
+    Reads only missing rows that already have a passing health check in one read-only query,
+    compares each against its receipt in memory, and rechecks identity and proof in the
+    conditional UPDATE so a changed row cannot inherit an earlier snapshot's proof.
+    """
+    from . import delivery_latency
+    now = time.time() if now is None else now
+    if not receipts or not _sqlite_number(now):
+        return 0
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            if not (checks := delivery_latency.proven_checks(db, ("run_id", "repo"))):
+                return 0
+            encoding = db.execute("PRAGMA encoding").fetchone()[0]
+            proof = delivery_latency.HEALTH_PROOF.format(checks=checks, run="attempts", limit=":now")
+            # LIMIT keeps SQLite from evaluating the correlated MIN twice; NOT INDEXED avoids
+            # random lookups through finished_runs_by_repo when scanning for rare missing live_at.
+            rows = db.execute(
+                "SELECT CAST(run_id AS BLOB), CAST(repo AS BLOB), finished_at, merge_sha, proven_at FROM ("
+                "SELECT attempts.run_id, attempts.repo, attempts.finished_at, attempts.merge_sha, "
+                f"(SELECT MIN(finished_at) FROM {proof}) AS proven_at "
+                "FROM runs AS attempts NOT INDEXED "
+                "WHERE attempts.live_at IS NULL AND attempts.final_state = 'pass' "
+                "AND typeof(attempts.run_id) = 'text' "
+                "AND typeof(attempts.repo) = 'text' AND attempts.repo <> '' "
+                f"AND {delivery_latency.GIT_ID.format('attempts.merge_sha')} "
+                "AND abs(attempts.started_at) < 9e999 "
+                "AND attempts.started_at <= attempts.finished_at AND attempts.finished_at <= :now "
+                "LIMIT -1 OFFSET 0"
+                ") WHERE proven_at IS NOT NULL", {"now": now}).fetchall()
+    except (OSError, sqlite3.Error):
+        return 0
+    repairs = []
+    for raw_id, raw_repo, finished_at, merge_sha, proven_at in rows:
+        try:
+            run_id, repo_name = raw_id.decode(encoding), raw_repo.decode(encoding)
+        except (AttributeError, UnicodeDecodeError):
+            continue
+        receipt = receipts.get(run_id)
+        if not receipt:
+            continue
+        repo, want_finished, want_sha, live_at = receipt
+        if (isinstance(repo, str) and repo and not sandbox(repo)
+                and _repo_name(repo) == repo_name
+                and isinstance(want_sha, str) and _FULL_OID.fullmatch(want_sha)
+                and want_sha == merge_sha
+                and _sqlite_number(want_finished) and want_finished == finished_at
+                and _sqlite_number(live_at) and finished_at <= live_at <= now
+                and proven_at <= live_at):
+            repairs.append({"run_id": run_id, "repo": repo_name, "finished_at": finished_at,
+                            "merge_sha": merge_sha, "live_at": live_at, "now": now})
+    if not repairs:
+        return 0
+
+    def apply(connection):
+        checks = _check_tables(connection)[0]
+        proof = delivery_latency.HEALTH_PROOF.format(checks=checks, run="runs", limit=":live_at")
+        sql = (
+            "UPDATE runs SET live_at = :live_at "
+            "WHERE run_id = :run_id AND typeof(run_id) = 'text' "
+            "AND live_at IS NULL AND final_state = 'pass' "
+            "AND typeof(repo) = 'text' AND repo = :repo "
+            "AND finished_at = :finished_at AND merge_sha = :merge_sha "
+            f"AND {delivery_latency.GIT_ID.format('merge_sha')} "
+            "AND abs(started_at) < 9e999 AND started_at <= finished_at "
+            "AND finished_at <= :live_at AND :live_at <= :now "
+            f"AND EXISTS (SELECT 1 FROM {proof})"
+        )
+        return sum(connection.execute(sql, row).rowcount for row in repairs)
+
+    return _write(apply, log) or 0
+
+
 def running():
     """The ids of the rows still marked running, none where the database cannot answer."""
     try:
