@@ -7000,11 +7000,9 @@ def is_preexisting(state, now=None):
     ended = ending_at(state)
     if ended is None:
         started = state.get("started_at")
-        if isinstance(started, (int, float)) and not isinstance(started, bool):
-            return at - float(started) > HANDBACK_MAX_AGE
-        return False
+        return run_record.finite_number(started) and at - float(started) > HANDBACK_MAX_AGE
     since = state.get("error_since") if state.get("state") == "error" else None
-    if isinstance(since, (int, float)) and not isinstance(since, bool):
+    if run_record.finite_number(since):
         ended = max(ended, float(since) + 86400)
     return at - ended > HANDBACK_MAX_AGE
 
@@ -7040,10 +7038,9 @@ def orphan_fresh(state, name, now=None):
     ended = ending_at(state)
     if ended is None:
         started = state.get("started_at")
-        ended = float(started) if isinstance(started, (int, float)) and not isinstance(
-            started, bool) else None
-    if ended is None:
-        return False
+        if not run_record.finite_number(started):
+            return False
+        ended = float(started)
     died = seat_died_at(name)
     if died is None:
         return True
