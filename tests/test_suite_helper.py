@@ -682,7 +682,7 @@ class SuiteHelper(unittest.TestCase):
                     elif when == "known":
                         orig = helper._known
                         stack.enter_context(patch.object(
-                            helper, "_known", lambda *a, m=move, o=orig: (o(*a), m())[0]))
+                            helper, "_known", lambda *a, m=move, o=orig, **k: (o(*a, **k), m())[0]))
                     elif when == "recipe":
                         orig = helper._recipe
                         stack.enter_context(patch.object(
@@ -1393,14 +1393,16 @@ class HelperMac(unittest.TestCase):
         self.startable(1)
         known, logs = helper._known, []
 
-        def gone(alias, repo):    # another suite deletes the copy once it has answered
-            answer = known(alias, repo)
+        def gone(alias, repo, **kw):    # another suite deletes the copy once it has answered
+            answer = known(alias, repo, **kw)
             shutil.rmtree(self.root / "mirrors" / repo, ignore_errors=True)
             return answer
 
         with patch.object(helper, "_known", side_effect=gone):
             for _ in range(2):
-                away, reason = helper.start(1, 512, self.repo, logs.append, "true")
+                with patch.object(gitcall, "base_env", wraps=gitcall.base_env) as read:
+                    away, reason = helper.start(1, 512, self.repo, logs.append, "true")
+                read.assert_called_once_with(self.repo)
                 self.assertIsNotNone(away, logs)
                 self.assertEqual(reason, "")
                 helper.finish(away)

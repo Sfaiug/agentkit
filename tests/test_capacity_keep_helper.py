@@ -40,8 +40,8 @@ class KeptThere(unittest.TestCase):
         (self.repo / "t.sh").write_text("true\n")
         self.git("-C", str(self.repo), "commit", "-q", "-am", "test")
         parcel = helper._parcel
-        self.enterContext(patch.object(helper, "_parcel", lambda *args: parcel(
-            *args[:3], {**args[3], **PINNED}, *args[4:])))
+        self.enterContext(patch.object(helper, "_parcel", lambda *args, **kw: parcel(
+            *args[:3], {**args[3], **PINNED}, *args[4:], **kw)))
         self.assertEqual(self.prepare("kept")[0], 0)
         (self.fake / "keep").write_text(shlex.join(helper._remote("acme-mac", "keep", "kept", "acme")))
 

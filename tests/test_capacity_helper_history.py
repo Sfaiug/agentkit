@@ -142,8 +142,8 @@ done"""
     def damaged_bundle(self, old, new):
         parcel = helper._parcel
 
-        def damaged(cwd, default, known, files, stream):
-            parcel(cwd, default, known, files, stream)
+        def damaged(cwd, default, known, files, stream, **kw):
+            parcel(cwd, default, known, files, stream, **kw)
             stream.seek(0)
             with tarfile.open(fileobj=stream) as tar:
                 offset = tar.getmember("repo.bundle").offset_data
