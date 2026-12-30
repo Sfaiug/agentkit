@@ -279,6 +279,51 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         self.assertEqual(self.seat_beside_bad_finish(state="error", error_retry_at=self.now - 15),
                          ("needs you", None))
 
+    def test_undated_parked_run_keeps_the_other_tasks_visible(self):
+        self.case("valid", merged=True, finished_at=self.now - 7200, health={"command": "true"})
+        for word in ("error", "waiting_login"):
+            with self.subTest(word), patch.object(menu.orch, "listing",
+                                                  return_value=[dict(name="acme", repo="acme")]):
+                for name, ended in (("dated", self.now - 60), ("broken", "unknown")):
+                    self.case(name, state=word, finished_at=ended, waiting_for="codex")
+                _, _, (_, [seat], _, _) = menu.rows(self.cfg)
+                self.assertIn("valid", [task.run for task in seat["tasks"]])
+                self.assertEqual((seat["word"], seat["since"]), ("needs you", None))
+
+    def test_unreadable_finish_leaves_other_merges_due_for_a_probe(self):
+        for name, ended in (("broken", 10**400), ("valid", self.now - 60)):
+            self.case(name, merged=True, finished_at=ended, health={"command": "true"},
+                      pr=f"https://example.org/acme/{name}/pull/1")
+        with patch.object(watch, "after_merge_sha", return_value="a" * 40), \
+                patch.object(watch, "after_merge_health", return_value=("passed", None, None)) as probe:
+            watch.after_merge_checks({}, True, self.fail)
+        self.assertEqual([call.args[0].name for call in probe.call_args_list], ["valid"])
+
+    def test_follower_never_waits_on_an_unreadable_finish(self):
+        for live in (None, self.now - 60):
+            directory = self.case("broken", merged=True, finished_at=10**400, live_at=live,
+                                  health={"command": "true"})
+            with patch.object(watch.handback, "live_owed", return_value=bool(live)), \
+                    patch.object(watch.handback, "rides", return_value=False), \
+                    patch.object(watch, "after_merge_sha", side_effect=AssertionError), \
+                    patch.object(time, "sleep", side_effect=AssertionError):
+                self.assertEqual(watch.follow_live(directory, []), 0)
+
+    def test_handback_sweep_ages_only_readable_endings(self):
+        old = self.now - 7200
+        broken = self.case("broken", state="error", finished_at=10**400)
+        undated = self.case("undated", state="error", started_at=10**400)
+        retry = self.case("retry", state="error", finished_at=old, error_since=10**400)
+        interrupted = self.case("interrupted", state="error", finished_at=10**400, interrupted_at=old)
+        valid = self.case("valid", state="error", finished_at=old)
+        watch.sweep_preexisting(lambda line: None)
+        for directory in (broken, undated):
+            state = record.read_state(directory)
+            self.assertFalse(state.get("handed_back"))
+            self.assertFalse(watch.orphan_fresh(state, "acme"))
+        for directory in (interrupted, retry, valid):
+            self.assertTrue(record.read_state(directory).get("handed_back"))
+
     def test_historic_runs_do_not_query_session_or_watch(self):
         for n in range(10):
             self.case(f"plain-{n}", finished_at=self.now - WEEK)

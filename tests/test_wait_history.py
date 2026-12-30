@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.clock import Clock
 from agentkit import (browser, config, deliver as delivery, gate, gitcall, handback, history, host, land,
                       local_clone, orch, record, roundloop, run, scoreboard, stop, terminal, turns, watch, worktrees)
 
@@ -597,7 +598,8 @@ class WaitHistory(unittest.TestCase):
         for module, name, options in (
                 (config, "max_gates", {"return_value": 1}),
                 (gitcall, "commit_identity", {"return_value": {"head_sha": "a", "tree_sha": "b"}}),
-                (run, "git_out", {"return_value": (0, "")}),
+                (land, "_absent_sparse", {"return_value": ()}),
+                (land, "_clean_checkout", {"return_value": True}),
                 (gate, "run_done_when", {"return_value": (True, "passed")}),
                 (land, "start_line", {"return_value": False})):
             self.stack.enter_context(patch.object(module, name, **options))
@@ -618,7 +620,7 @@ class WaitHistory(unittest.TestCase):
                 # The lander counts it as it polls, beside the line time the record keeps.
                 self.assertEqual(history.get(directory.name)["lander_wait_seconds"], 0.0)
                 fcntl.flock(holder, fcntl.LOCK_UN)
-            with patch.object(time, "sleep", release):
+            with patch.object(gate, "time", Clock(release)):
                 self.assertTrue(land._check(directory, state, scratch, ["true"],
                                             directory / "lander.log", lambda _: None)[0])
         self.assertEqual(history.get(directory.name)["lander_wait_seconds"], 1800.0)
@@ -640,7 +642,8 @@ class WaitHistory(unittest.TestCase):
         for module, name, options in (
                 (config, "max_gates", {"return_value": 1}),
                 (gitcall, "commit_identity", {"return_value": {"head_sha": "a", "tree_sha": "b"}}),
-                (run, "git_out", {"return_value": (0, "")}),
+                (land, "_absent_sparse", {"return_value": ()}),
+                (land, "_clean_checkout", {"return_value": True}),
                 (gate, "run_done_when", {"return_value": (True, "passed")}),
                 (land, "start_line", {"return_value": False})):
             self.stack.enter_context(patch.object(module, name, **options))
@@ -665,7 +668,7 @@ class WaitHistory(unittest.TestCase):
                 clock[0] += 1800 if len(polls) == 1 else 600
                 if len(polls) == 3:
                     fcntl.flock(holder, fcntl.LOCK_UN)
-            with patch.object(time, "sleep", poll):
+            with patch.object(gate, "time", Clock(poll)):
                 land._check(directory, state, scratch, ["true"], directory / "lander.log",
                             lambda _: None)
         self.assertEqual(len(polls), 3)

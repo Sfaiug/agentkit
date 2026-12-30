@@ -15,7 +15,7 @@ linux() {
       if (index($5 "/", ENVIRON["PWD"] "/") == 1) exit 1
     } END { if (!NR) exit 1 }' /proc/self/mountinfo
   )
-  # given FIELD [Memory]: sum HostConfig's FIELD and, for a probe, Memory in the same rows.
+  # given FIELD [Memory]: sum HostConfig's FIELD and, when asked, Memory in the same rows.
   given() {
     local totals previous= fields=$# format="{{.HostConfig.$1}}"
     [ "$#" = 1 ] || format+=" {{.HostConfig.$2}}"
@@ -58,7 +58,7 @@ linux() {
   # Read claims first so a handoff cannot hide both the claim and the container.
   # A counted test piece replaces its suite's claim.
   spare() {
-    local before after idle held
+    local before after idle held mb
     set -o pipefail
     claims=$(reservations) || return
     before=$(sample) || before=
@@ -96,29 +96,30 @@ linux() {
         }
         spare = limit - given / 1e9; if (idle < spare) spare = idle
         spare -= held; printf "%.15g\n", (spare > 0 ? spare : 0)
-      }')
+      }') || return
+    room=
+    [ "$#" = 0 ] || { mb=$(memory_left "$bytes") && room=$(unclaimed "$mb" "$names" "$claims"); }
   }
   # probe: docker answers; half of `cpus`, what one suite takes at most, and a load that leaves
   # what is spare of them.
   probe() {
-    docker info >/dev/null 2>&1 && spare Memory && mb=$(memory_left "$bytes") &&
-      room=$(unclaimed "$mb" "$names" "$claims") || return
+    docker info >/dev/null 2>&1 && spare Memory || return
     cpus=$(( limit / 2 ))
     load=$(awk -v half="$cpus" -v spare="$spare" 'BEGIN {
       printf "%.15g\n", (spare < half ? half - spare : 0) }')
   }
-  # hold_cpus [CPUS [quote|warm]], from `admit` under the suites lock. A suite normally needs a
-  # quarter spare and holds half until its first piece runs or two minutes pass. A single
-  # place holds its full quote, which can include spare CPUs beyond what the piece needs.
+  # hold_cpus [CPUS [quote|warm [MEMORY_MB]]], from `admit` under the suites lock. A suite
+  # normally needs a quarter spare and holds half until its first piece runs or two minutes pass.
+  # A single place holds its full quote, which can include spare CPUs beyond what the piece needs.
   # A turn, stack probe or warm suite needs and holds exactly its CPUs so several can start side
-  # by side.
+  # by side. With MEMORY_MB, `room` comes from the same Docker inventory.
   hold_cpus() {
-    spare || exit 253
-    awk -v cpus="$(cpus)" -v spare="$spare" -v need="$1" -v kind="$2" 'BEGIN {
+    spare ${3:+Memory} || return 253
+    awk -v cpus="$limit" -v spare="$spare" -v need="$1" -v kind="$2" 'BEGIN {
       quarter = cpus / 4
       if (need == "" || (kind == "quote" && need > quarter)) need = quarter
-      exit spare < need }' || exit 252
-    echo "${1:-$(( $(cpus) / 2 ))}"
+      exit spare < need }' || return 252
+    held=${1:-$(( limit / 2 ))}
   }
   # memory_left BYTES: the MiB ak's containers may still be given: all memory but a tenth
   # its system keeps, less what the running ones were given. A limit counts whole, though a piece

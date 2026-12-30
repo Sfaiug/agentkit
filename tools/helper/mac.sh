@@ -41,7 +41,8 @@ darwin() {
     load=$(sysctl -n vm.loadavg | awk '{print $2}')
     room=$(room)
   }
-  hold_cpus() { :; }    # a Mac shares its VMs by memory alone
+  # hold_cpus [CPUS [quote|warm [MEMORY_MB]]]: a Mac shares its VMs by memory alone.
+  hold_cpus() { held=; [ -z "$3" ] || room=$(room) || return 253; }
   preparing() { :; }    # only a machine ak rents is asked how long it has held nothing
   # left: the MiB ak's VMs here may still be given. Together they get at most half of what would
   # be free without them, so the Mac stays its owner's: half of what macOS calls free and what
@@ -261,12 +262,16 @@ unclaimed() {
 }
 # admit KEY CPUS KIND MEMORY_MB, under suites.lock. A retry (exit 3) replaces its own quote.
 admit() {
+  local held= room=
   rm -f "$ROOT/$1/reserved" || exit 253
-  held=$(hold_cpus "$2" "$3") || exit
   if [ -n "$4" ]; then
     # A glob over an unlistable root would let every new suite quote the same room.
-    [ -r "$ROOT" ] && [[ $4 =~ ^[0-9]+$ ]] && available=$(room) || exit 253
-    [ "$4" -le "$available" ] || exit 252
+    [ -r "$ROOT" ] && [[ $4 =~ ^[0-9]+$ ]] || exit 253
+  fi
+  hold_cpus "$2" "$3" "$4" || exit
+  if [ -n "$4" ]; then
+    [[ $room =~ ^-?[0-9]+$ ]] || exit 253
+    [ "$4" -le "$room" ] || exit 252
   fi
   [ -n "$held$4" ] || return 0
   mkdir -p "$ROOT/$1" && echo "${held:-0}${4:+ $4}" >"$ROOT/$1/reserved" || exit 253
