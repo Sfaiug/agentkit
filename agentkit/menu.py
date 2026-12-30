@@ -1696,6 +1696,46 @@ def _parked_wait(state, now):
     return "waiting for a merge", ended
 
 
+def _continuous_wait(since, after, peers, held):
+    # A peer rechecked even on the same tree starts a new interval. A peer
+    # already gone when the verdict arrived never interrupted this one.
+    if not record.finite_number(since):
+        return False
+    for name in after:
+        other, _ = peers.get(name, ({}, False))
+        if name in held:
+            at = other.get("verdict_at")
+        elif not record.not_ended(other):
+            at = other.get("finished_at")
+        else:
+            return False
+        if not record.finite_number(at) or not 0 < at <= since:
+            return False
+    return True
+
+
+def verdict_task(state, run, now, peers=None, order=None):
+    """A verdict can outlive the reason it is waiting."""
+    from . import land, status
+    now = time.time() if now is None else now
+    wait, since = state["waiting_on"], state.get("verdict_at")
+    reason = "waiting for a fix" if "fix" in wait else "waiting to merge"
+    if wait.get("after") and (land.green_delivery(wait) or land.red_stack(wait)):
+        with check_activity._optional():
+            if (isinstance(wait["after"], dict) and status._valid_line(wait["line"])
+                    and run and land.member(state)):
+                if peers is None:
+                    peers = status.dependencies(wait, run)
+                held = status.blockers(state, run, peers, order)
+                if held:
+                    reason = ("waiting for an earlier change" if len(held) == 1
+                              else f"waiting for {len(held)} earlier changes")
+                if _continuous_wait(since, wait["after"], peers, held):
+                    return Task(2, "waiting", run, reason, since, now)
+        since = None
+    return Task(2, "waiting", run, reason, since, now)
+
+
 def task_projection(state, now=None, run_dir=None):
     """One Task for the bar and listings, or None when the run is no longer in flight."""
     from . import gate, watch   # here, not at the top: watch imports this module
@@ -1728,8 +1768,7 @@ def task_projection(state, now=None, run_dir=None):
     if transitions.landing_line(state):
         line = state["waiting_on"]
         if "fix" in line or "land" in line:
-            reason = "waiting for a fix" if "fix" in line else "waiting to merge"
-            return Task(2, "waiting", run, reason, state.get("verdict_at"), now)
+            return verdict_task(state, run, now)
         if run_dir is not None and (check := check_task(check_activity.running(run_dir, state))):
             return check
         return held_task() or Task(2, "waiting", run, "waiting to land",
@@ -1823,6 +1862,9 @@ def own_tasks(mine, now=None):
     Only outstanding checks keep a merged task in flight."""
     now = time.time() if now is None else now
     found = []
+    if isinstance(mine, (tuple, list)) and len(mine) > 1:
+        for run_dir, state in mine:
+            look.keep(("task record", run_dir), state)
     for run_dir, state in mine:
         projected = task_projection(state, now=now, run_dir=run_dir)
         if projected is not None:

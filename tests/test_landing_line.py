@@ -107,6 +107,124 @@ class LandingLine(Sandbox):
         self.assertEqual(status.parked_line(record.read_state(members[2])),
                          "waiting · 2nd in line to land on main")
 
+    def checked(self, name, joined, after=None, **verdict):
+        return self.member(name, waiting_on={"line": self.line, "joined": joined,
+                                            "after": after or {}, **(verdict or {"land": "a" * 40})})
+
+    def test_the_wait_counts_only_current_blockers_and_dates_only_a_continuous_wait(self):
+        tree = "a" * 40
+        self.ended("landed", merged=True, finished_at=199000)
+        first = self.checked("first", 1)
+        second = self.checked("second", 2, {"first": tree})
+        tail = self.checked("tail", 3, {"landed": tree, "first": tree, "second": tree})
+        state = record.read_state(tail)
+
+        def expect(reason, since, place):
+            task, = menu.own_tasks([(tail, state)], now=200120)
+            self.assertEqual((task.reason, task.since), (reason, since))
+            self.assertEqual(status.parked_line(state, now=200120),
+                             f"{reason}{' 2m' if since else ''} · {place} in line to land on main")
+
+        with patch("time.time", return_value=200060), record.record(first) as current:
+            current.update(state="running", step="merge", worktree=str(self.root), finished_at=None)
+        with look.one_look():
+            self.assertIn("2nd in line", status.parked_line(record.read_state(second)))
+            expect("waiting for 2 earlier changes", 200000, "3rd")
+        with record.record(first) as current:
+            current.update(state="pass", merged=True, finished_at=200090)
+        expect("waiting for an earlier change", None, "2nd")
+        with record.record(second) as current:
+            current.update(state="stopped", finished_at=200110)
+        expect("waiting to merge", None, "1st")
+
+    def test_rechecked_identical_trees_wait_in_delivery_order(self):
+        tree = "a" * 40
+        tail = self.checked("tail", 2, {"head": tree})
+        with patch("time.time", return_value=200540):
+            head = self.checked("head", 1, {"tail": tree})
+        for directory, reason, place in ((head, "waiting to merge", "1st"),
+                                         (tail, "waiting for an earlier change", "2nd")):
+            state = record.read_state(directory)
+            task, = menu.own_tasks([(directory, state)], now=200600)
+            self.assertEqual((task.reason, task.since), (reason, None))
+            self.assertEqual(status.parked_line(state, now=200600),
+                             f"{reason} · {place} in line to land on main")
+        self.member("unchecked")
+        with patch.object(land, "line", wraps=land.line) as lined, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status.cmd_status([]), 0)
+        lined.assert_called_once()
+        self.assertIn("waiting for an earlier change · 2nd in line", terminal.plain(out.getvalue()))
+
+    def test_a_seat_draw_reads_only_named_dependencies_and_their_direct_prerequisites(self):
+        tree = "a" * 40
+        self.checked("root", 1)
+        self.checked("other", 2, {"root": tree})
+        peer = self.checked("peer", 3, {"root": tree, "other": tree})
+        mine = self.checked("mine", 4, {"peer": tree})
+        self.member("unrelated")
+        state = record.read_state(mine)
+        with patch.object(status, "_landing_record", wraps=status._landing_record) as reads, \
+                patch.object(record, "runs_now") as runs, patch.object(gitcall, "git") as git:
+            task, = menu.own_tasks([(mine, state)])
+        self.assertEqual(task.reason, "waiting to merge")
+        self.assertCountEqual([c.args[0].name for c in reads.call_args_list], ["peer", "other", "root"])
+        runs.assert_not_called()
+        git.assert_not_called()
+        snapshot = record.runs_now()
+        with record.record(peer) as current:
+            current["waiting_on"]["after"] = {}
+        with look.one_look({"runs": snapshot}):
+            self.assertEqual(menu.own_tasks([(mine, state)])[0].reason, task.reason)
+            self.assertIn("waiting to merge", status.parked_line(state))
+        self.assertEqual(menu.own_tasks([(mine, state)])[0].reason, "waiting for an earlier change")
+
+    def test_red_stacks_and_followers_of_a_delivery_landing_anew_wait_by_name(self):
+        self.member("prior")
+        self.ended("anew", state="running", step="done-when", line_pass="a" * 40)
+        for i, tree in enumerate(("b" * 40, None)):
+            red = self.checked(f"red-{i}", 2, {"prior": tree}, fix={"line": "red"})
+            green = self.checked(f"green-{i}", 3, {"anew": tree})
+            for directory in (red, green):
+                state = record.read_state(directory)
+                self.assertEqual(menu.task_projection(state).reason, "waiting for an earlier change")
+                self.assertIn("waiting for an earlier change", status.parked_line(state))
+            state["waiting_on"].update(fix={"line": "required check"})
+            self.assertEqual(menu.task_projection(state).reason, "waiting for a fix")
+
+    def test_a_green_peer_held_out_of_delivery_does_not_hold_the_next_place(self):
+        tree = "a" * 40
+        self.ended("anew", state="running", step="merge", line_pass=tree)
+        self.checked("prior", 1, {"anew": tree})
+        tail = self.checked("tail", 2, {"prior": tree})
+        state = record.read_state(tail)
+        self.assertEqual(menu.task_projection(state).reason, "waiting to merge")
+        self.assertEqual(status.parked_line(state), "waiting to merge · 2nd in line to land on main")
+        with record.record(config.RUNS / "anew") as current:
+            current.update(merged=True)
+        self.assertEqual(menu.task_projection(state).reason, "waiting for an earlier change")
+
+    def test_bad_dependencies_cannot_hide_a_good_one_or_a_stop(self):
+        tree = "a" * 40
+        head = self.checked("prior", 1)
+        self.member("elsewhere", waiting_on={"line": ".merge-other.lock", "joined": 1, "land": tree})
+        self.member("broken", waiting_on={"line": self.line, "land": tree})
+        after = dict.fromkeys(("prior", "elsewhere", "broken", "../prior", "absent", "tail"), tree)
+        state = record.read_state(self.checked("tail", 2, after))
+        for project in (menu.task_projection, status.parked_line):
+            with patch.object(status, "_landing_record", side_effect=record.StopRequested):
+                with self.assertRaises(record.StopRequested):
+                    project(state)
+        self.assertEqual(menu.task_projection(state).reason, "waiting for an earlier change")
+        with look.one_look():
+            self.assertIn("1st in line", status.parked_line(record.read_state(head)))
+            with record.record(head) as current:
+                current.update(state="stopped")
+            self.assertIn("waiting for an earlier change · 2nd in line", status.parked_line(state))
+        self.assertEqual(menu.task_projection(state).reason, "waiting to merge")
+        state["waiting_on"]["after"] = ["prior"]
+        self.assertEqual(menu.task_projection(state).reason, "waiting to merge")
+        self.assertIn("waiting to merge", status.parked_line(state))
+
     def test_place_counts_real_records_across_seats_without_opening_links(self):
         def green(name, joined, **wait):
             return self.member(name, owner=name, waiting_on={
@@ -135,7 +253,8 @@ class LandingLine(Sandbox):
             with parses() as reads, patch.object(os, "open", watch_open):
                 note = status.parked_line(state)
             self.assertCountEqual(reads, ["docs", "cli"])
-            self.assertIn("2nd in line to land on main", note)
+            self.assertIn("waiting for an earlier change · 2nd in line to land on main", note)
+            self.assertEqual(menu.task_projection(state).reason, "waiting for an earlier change")
         finally:
             docs.chmod(0o700)
 
