@@ -815,13 +815,8 @@ class Lander(LanderFixture, unittest.TestCase):
     def test_the_last_live_shard_shows_before_the_others_finish_cleanup(self):
         directory = self.member()
         saved = [(directory, record.read_state(directory))]
-        caller, live = threading.current_thread(), {200}
-
-        def child(pid):
-            if threading.current_thread() != caller or pid in live:
-                return host.ProcStat("S", 1, pid, 1)
-
-        with (patch.object(host, "proc_stat", child), patch.object(activity, "time") as display,
+        live = {200: host.ProcStat("S", 1, 200, 1)}
+        with (patch.object(host, "proc_stat", live.get), patch.object(activity, "time") as display,
               land.check_activity.prepare(saved)):
             publish = land.check_activity.on_child.get()
             for pid in range(1, 201):
@@ -830,6 +825,10 @@ class Lander(LanderFixture, unittest.TestCase):
             # No piece has returned its box yet. The evidence exceeds one page.
             active, = self.moving(lambda: menu.own_tasks(saved, now=250))
             self.assertEqual((active.reason, active.since), ("running tests on helper-200", 200))
+            work, = activity.current(directory)
+            earlier = work._replace(identity=work.identity | {"children": work.identity["children"][:-1]})
+            with patch.object(activity, "current", side_effect=[[earlier], [work]]):
+                self.assertEqual(menu.own_tasks(saved)[0].reason, active.reason)
             live.clear()
             self.assertEqual(menu.own_tasks(saved), [(2, "waiting")])
 
@@ -880,23 +879,17 @@ class Lander(LanderFixture, unittest.TestCase):
         original = record.read_state(directory)
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
         (config.HOME / config.CONFIG_NAME).write_text("max_gates = 9\n")
-        first, launch = threading.Event(), worker.limited
+        launch = worker.limited
 
         def tasks():
             return menu.own_tasks([(directory, record.read_state(directory))], now=1120)
 
-        def overlap(*args, on_child, **kw):
+        def overlap(*args, **kw):
             shard = kw["env"]["AK_SHARD"]
-
-            def started(pid):
-                on_child(pid)
-                if shard == "1/4":
-                    display.time.return_value = 1100
-                    first.set()
-
             if shard != "1/4":
-                self.assertTrue(first.wait(15))
-            result = launch(*args, on_child=started, **kw)
+                self.moving(tasks)    # hold the first command across all three siblings
+                display.time.return_value = 1100
+            result = launch(*args, **kw)
             if shard == "1/4":
                 self.assertEqual(tasks(), [(2, "waiting")])
             elif shard == "4/4":

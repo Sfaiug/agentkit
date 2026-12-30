@@ -6,9 +6,8 @@ display needs each child's birth ticks. They suffice within a live mapping
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
-import ctypes
 import os
 from queue import SimpleQueue
 import time
@@ -45,32 +44,27 @@ class _Children:
 
     @_optional()
     def __call__(self, pid, piece=None, place=None):
-        # Reject a PID born after this callback if /proc is read after reuse.
-        spawned = time.clock_gettime(time.CLOCK_BOOTTIME)
-        self.updates.put((piece, (pid, place, activity.time.time(), spawned)))
+        # Popen still owns this PID. Any reuse must be born after this point.
+        # Leave /proc to the reader so the writer takes no launch descriptors.
+        tick = int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
+        with suppress(ChildProcessError):
+            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                return
+        self.updates.put((piece, (pid, tick, place, activity.time.time())))
 
     @_optional()
     def finished(self, piece):
         self.updates.put((piece, None))
 
     def write(self, reports):
-        # CLOSE_RANGE_UNSHARE gives this thread its own descriptors for /proc
-        # without retaining other commands' pipes or borrowing their launch slots.
-        if ctypes.CDLL(None).close_range(3, -1, 2):
-            return
         live = {}
-        ticks = os.sysconf("SC_CLK_TCK")
         while update := self.updates.get():
             piece, launch = update
             live.pop(None, None)    # an unsplit command ends before any other starts
             if launch is None:
                 live.pop(piece, None)
             else:
-                pid, place, started, spawned = launch
-                with _optional():
-                    child = host.proc_stat(pid)
-                    if child and not child.exited and child.start <= spawned * ticks:
-                        live[piece] = pid, child.start, place, started
+                live[piece] = launch
             # Catch up with concurrent launches before encoding one snapshot.
             if not live or not self.updates.empty():
                 continue
@@ -119,13 +113,21 @@ def prepare(members):
             _close(opened)
 
 
+def _reports(directory):
+    # All the children we saw can exit during validation after a sibling started.
+    previous = []
+    while (current := activity.current(directory)) != previous:
+        yield from current
+        previous = current
+
+
 @_optional()
 def running(directory, state):
     """The current command's reason and start, if this attempt is still parked."""
     if ("land" in state["waiting_on"] or state.get("merged")
             or (state.get("review") or {}).get("verdict") != "PASS"):
         return
-    for work in activity.current(directory):
+    for work in _reports(directory):
         info = work.identity
         if work.kind != "landing" or info.get("attempt") != _attempt(state):
             continue
@@ -139,5 +141,6 @@ def running(directory, state):
                     or not record.finite_number(started) or started < 0):
                 continue
             child = host.proc_stat(pid)
-            if child and not child.exited and child.start == birth:
+            earliest = 0 if "children" in info else birth
+            if child and not child.exited and earliest <= child.start <= birth:
                 return f"running tests on {history.machine_name(place)}", started
