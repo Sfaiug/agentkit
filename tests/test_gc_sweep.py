@@ -1131,6 +1131,61 @@ class GcSweep(Sandbox):
         self.assertTrue((directory / "run.json").is_file())
         self.assertIn(str(directory), gc.gc(lambda _: None))
 
+    def test_final_fallback_refusal_keeps_expiring_record_and_orphan(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        self_proc = [Path("/proc") / str(os.getpid())]
+        old = time.time() - 35 * DAY
+        directory, wt, _ = self.receipt("old", self.repo, started_at=old, finished_at=old)
+        locked = self.locked_tree(wt)
+        self.git(self.repo, "worktree", "lock", str(wt))
+        scratch_dir, work = self.scratch("old-scratch", 35 * DAY)
+        scratch_locked = self.locked_tree(work)
+        orphan = config.WT / "old-orphan"
+        orphan_locked = self.locked_tree(orphan)
+        self.aged(orphan, 2 * DAY)
+
+        git, rmtree, clear = run.git, shutil.rmtree, gc.clear_tree
+
+        def during_prune(repo, *args, **kw):
+            if args[:2] == ("worktree", "prune") and locked.exists():
+                held.enter_context((locked / "layer").open("a"))
+            return git(repo, *args, **kw)
+
+        def during_scratch_rmtree(path, *args, **kw):
+            try:
+                return rmtree(path, *args, **kw)
+            except OSError:
+                if Path(path) == work:
+                    held.enter_context((scratch_locked / "layer").open("a"))
+                raise
+
+        def during_orphan_clear(tree, report, *, recheck=False, run_dir=None):
+            result = clear(tree, report, recheck=recheck, run_dir=run_dir)
+            if tree == orphan and not recheck:
+                held.enter_context((orphan_locked / "layer").open("a"))
+            return result
+
+        with (patch.object(retention, "process_dirs", return_value=self_proc),
+              worktrees.removal_pass() as refused):
+            with (ExitStack() as held,
+                  patch.object(run, "git", during_prune),
+                  patch.object(shutil, "rmtree", during_scratch_rmtree),
+                  patch.object(gc, "clear_tree", during_orphan_clear)):
+                self.assertEqual(gc.gc(lambda _: None), [])
+                state = run_record.read_state(scratch_dir)
+                self.assertIsNone(gc.drop_tree(state, work, lambda _: None, with_run=True))
+            self.assertTrue({wt, directory, work, scratch_dir, orphan} <= refused)
+            self.assertEqual(gc.leftovers(), {})
+            self.assertEqual(gc.gc(lambda _: None), [])
+        for record_dir in (directory, scratch_dir):
+            self.assertTrue((record_dir / "run.json").is_file())
+        self.assertTrue((orphan_locked / "layer").exists())
+        removed = gc.gc(lambda _: None)
+        self.assertCountEqual(removed, [str(directory), str(scratch_dir)])
+        for tree in (wt, work, orphan):
+            self.assertIn(str(tree), gc.leftovers())
+
     def test_lost_inventory_after_git_removal_keeps_branch_and_expiring_record(self):
         old = time.time() - 35 * DAY
         directory, wt, branch = self.receipt("old", self.repo, started_at=old, finished_at=old)

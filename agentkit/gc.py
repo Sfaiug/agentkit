@@ -916,7 +916,7 @@ def clearable(tree):
 
 
 def left_behind(tree, report, *, run_dir=None):
-    """Whether a tree gc just tried to remove is still there.
+    """Whether a tree gc just tried to remove is still there, or None on refusal.
 
     One that holds what this user cannot remove -- root's, from a container build inside
     a checkout -- gives up what is ours, is written down in gc-leftovers.json and is
@@ -928,7 +928,7 @@ def left_behind(tree, report, *, run_dir=None):
     if not clearable(tree) or not unremovable(tree):
         return True
     if not clear_tree(tree, report, recheck=True, run_dir=run_dir):
-        return True
+        return None
     if not retention.present(tree):
         return False
     left = {path: at for path, at in leftovers().items() if retention.present(Path(path))}
@@ -1020,17 +1020,25 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=Non
                and clearable(tree)
                and (tree.parent == config.WORK and with_run if state.get("scratch")
                     else worktrees.checkout_removable(state)))
+    owner = run_dir if run_dir is not None else (
+        config.RUNS / state["run_id"] if allowed else None)
     try:
         if worktrees.drop_checkout(state, report, keep_branch=keep_branch, with_run=with_run,
                                    run_dir=run_dir, only_if=_checkout_idle) is None:
             return None
     except OSError:
-        if not allowed or (left_behind(tree, report) and str(tree) not in leftovers()):
+        if not allowed:
+            raise
+        left = left_behind(tree, report, run_dir=owner)
+        if left is None:
+            return None
+        if left and str(tree) not in leftovers():
             raise
         return not retention.present(tree)
     if not allowed or (kept_checkout(state) and keep_branch is not False):
         return tree is None or not retention.present(tree)
-    return not left_behind(tree, report)
+    left = left_behind(tree, report, run_dir=owner)
+    return None if left is None else not left
 
 
 def ended_worktree_due(directory, state, now):
@@ -1623,7 +1631,7 @@ def gc(report, automatic=False):
                                 done = True
                             else:
                                 clear_tree(path, report)
-                                done = not left_behind(path, report)
+                                done = left_behind(path, report) is False
                     elif item["kind"] == "run-scratch":
                         clear_scratch(path)    # a maker gone stays gone: nothing to judge again
                         done = True
@@ -1938,7 +1946,7 @@ def sweep(report):
                     continue
                 except OSError as exc:
                     report(f"gc: kept {path}: {exc}")
-                if left_behind(path, report, run_dir=item.get("run")):
+                if left_behind(path, report, run_dir=item.get("run")) is not False:
                     continue
                 removed.append({**item, "bytes": size})
                 report(f"gc: {item['action']} {item['kind']} {path}")
