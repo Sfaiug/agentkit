@@ -16,7 +16,8 @@ import stat
 import threading
 import time
 
-from . import activity, behind, box, config, gitcall, handback, history, host, look, piece_activity, record
+from . import (activity, behind, box, config, gitcall, handback, history, host, look, machines,
+               piece_activity, record, terminal)
 
 on_child = ContextVar("on_child", default=None)
 SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
@@ -636,6 +637,67 @@ def _at(values, index):
         return values[index]
 
 
+def _machine(place):
+    if not place:
+        return history.machine_name(), None
+
+    def read():
+        with _optional():
+            shown = machines.label(place)
+            if machines._usable_text(shown):
+                probe = machines._said_host(machines._label_record(), place)
+                return shown, probe if machines._usable_text(probe) else None
+        return place, None    # A missing name cannot hide an admitted command.
+
+    with look.one_look():
+        return look.once((_machine, place), read)
+
+
+class _Check(tuple):
+    """Keep the address until we know which machines are active together."""
+
+    def __new__(cls, action, started, place):
+        shown, probe = _machine(place)
+        prefix = f"{action} on "
+        check = super().__new__(cls, (prefix + shown, started))
+        check.machine = prefix, place, shown, probe
+        return check
+
+
+@_optional()
+def distinguish(tasks):
+    """Only a shared probe host proves that two addresses can share a label."""
+    busy, taken = {}, set()
+    for task in tasks:
+        if not (machine := getattr(task, "machine", None)):
+            continue
+        prefix, place, shown, probe = machine
+        label = terminal.plain(shown).casefold()
+        if not place:
+            taken.add(label)
+            continue
+        identity = ("host", probe) if probe else ("address", place)
+        peers = busy.setdefault(label, {})
+        peers.setdefault(identity, []).append((place, prefix, task))
+
+    # Reserve all unique labels before assigning addresses in a stable order.
+    remote = {}
+    for label, peers in busy.items():
+        if len(peers) == 1 and label not in taken:
+            taken.add(label)
+            continue
+        for group in peers.values():
+            remote[min(row[0] for row in group)] = group
+    for place, group in sorted(remote.items()):
+        shown, number = place, 1
+        while (key := terminal.plain(shown).casefold()) in taken:
+            shown = f"{place} (remote)" if number == 1 else f"{place} (remote {number})"
+            number += 1
+        taken.add(key)
+        for _, prefix, task in group:
+            task.reason = prefix + shown
+
+
 def _check(reports, kind, matches):
     suspended, waiting, joining, stale = None, None, None, False
     best = None
@@ -687,7 +749,7 @@ def _check(reports, kind, matches):
                 if (kind == "worker" and info.get("retry") or
                         isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries)):
                     reason = "retrying tests"
-                return (f"{reason} on {history.machine_name(place)}", started), False
+                return _Check(reason, started, place), False
         since = info.get("waiting")
         if record.finite_number(since) and since >= 0:
             # The checker's blocking wait can begin before the piece writer clears placement.

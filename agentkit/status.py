@@ -675,7 +675,7 @@ def _landing_ordinal(state, name, line, requested=None, *, order=...):
     return f"{place}{suffix} in line to land on {target}"
 
 
-def _project_landing(directory, state, now=None, run_id=None, *, need_ordinal=True):
+def _project_landing(directory, state, now=None, run_id=None, *, need_ordinal=True, checks=None):
     """Project a landing row once: return (word, note, None) when settled, else (None, note, (name, line))."""
     line = transitions.landing_line(state)
     raw_name = (run_id if run_id is not None else
@@ -693,7 +693,7 @@ def _project_landing(directory, state, now=None, run_id=None, *, need_ordinal=Tr
                 return None, dependencies(wait, name), (name, line)
     run_dir = (_safe_run_dir(directory) if isinstance(directory, (str, os.PathLike))
                else _run_dir(raw_name))
-    activity, reason, age = _projection(run_dir, state, now)
+    activity, reason, age = _projection(run_dir, state, now, checks)
     if activity == "moving":
         note = " ".join(part for part in (reason, age) if part)
         return "working", "" if note == "working" else note, None
@@ -736,7 +736,7 @@ def _landing_activity(directory, state, now=None, run_id=None, *, need_ordinal=T
     return _finish_landing(state, now, note, *pending)
 
 
-def _projection(directory, state, now):
+def _projection(directory, state, now, checks=None):
     from . import menu, terminal
     try:
         run_dir = directory if isinstance(directory, (str, os.PathLike)) else None
@@ -753,6 +753,8 @@ def _projection(directory, state, now):
                 age += " · hold ends by " + time.strftime("%H:%M", time.localtime(until))
             except (OverflowError, OSError, ValueError):
                 pass
+        if checks is not None and getattr(projected, "machine", None):
+            checks[directory] = projected
         return projected[1], reason, age
     except (run_record.StopRequested, gitcall.Stopped):
         raise
@@ -798,7 +800,7 @@ def _has_post_merge_check(directory, state, now):
 
 @look.one_look()
 def _activity(directory, state, now=None, index=None, *, providers=None, cfg=None,
-              summary=False, owed=False, need_note=True):
+              summary=False, owed=False, need_note=True, checks=None):
     """(state word, activity note) for a worker or wait, read once for this draw."""
     from . import terminal
     kind = state.get("state")
@@ -814,7 +816,7 @@ def _activity(directory, state, now=None, index=None, *, providers=None, cfg=Non
             # Skip history before asking the bar about a post-merge suite or live check.
             if not _has_post_merge_check(directory, state, now):
                 return None
-        activity, reason, age = _projection(directory, state, now)
+        activity, reason, age = _projection(directory, state, now, checks)
         duration = f" · {age}" if age else ""
         if not post_merge:
             if kind == "waiting_login":
@@ -1238,11 +1240,12 @@ def _reap(directory, state):
 
 def _status_activities(found, now, index, cfg, summary, owed):
     """Compute every row's activity once, projecting landing rows before sorting any line."""
-    activities, pending, requested = {}, [], {}
+    from . import terminal
+    activities, pending, requested, checks = {}, [], {}, {}
     for d, s in found:
         if transitions.landing_line(s):
             try:
-                word, note, want = _project_landing(d, s, now)
+                word, note, want = _project_landing(d, s, now, checks=checks)
             except (run_record.StopRequested, gitcall.Stopped):
                 raise
             except Exception:
@@ -1255,8 +1258,14 @@ def _status_activities(found, now, index, cfg, summary, owed):
                 pending.append((d, s, note, name, line))
                 if _valid_line(line):
                     requested.setdefault(line, set()).add(name)
-        elif activity := _activity(d, s, now, index, cfg=cfg, summary=summary, owed=d in owed):
+        elif activity := _activity(d, s, now, index, cfg=cfg, summary=summary, owed=d in owed, checks=checks):
             activities[d] = activity
+    # A provider wait can take precedence over a check on the same row.
+    checks = {d: task for d, task in checks.items() if d in activities and activities[d][0] == "working"}
+    check_activity.distinguish(checks.values())
+    for d, task in checks.items():
+        with check_activity._optional():
+            activities[d] = "working", terminal.plain(" ".join(filter(None, (task.reason, task.age))))
     for d, s, note, name, line in pending:
         try:
             activities[d] = _finish_landing(

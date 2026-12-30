@@ -448,7 +448,7 @@ class OnceApproved(Approving):
         def chosen(*_a, snapshot, **_kw):
             self.assertTrue(queued.wait(15))
             with (subprocess.Popen(["cat"], stdin=subprocess.PIPE) as sibling,
-                  check_activity.worker_command(lp.run_dir, snapshot, "acme") as (running, _)):
+                  check_activity.worker_command(lp.run_dir, snapshot, "ak@acme.example.test") as (running, _)):
                 running(sibling.pid)
                 observe("moving", "running tests on acme")
             finished.set()
@@ -467,8 +467,9 @@ class OnceApproved(Approving):
             observe("waiting", "waiting for tests")
             return 0, "", False
 
+        away = AWAY._replace(alias="ak@acme-mac.example.test")
         with (patch.object(gitcall, "fetch", return_value=(0, "")),
-              patch.object(helper, "start", return_value=(AWAY, "")), patch.object(helper, "finish"),
+              patch.object(helper, "start", return_value=(away, "")), patch.object(helper, "finish"),
               patch.object(worker, "limited", side_effect=launch) as command):
             verdict = self.check({"a": 10}, chosen, reviewer, lambda *_: 1)
             self.assertEqual(verdict, "PASS")
