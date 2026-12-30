@@ -89,11 +89,15 @@ def current(db, state, launched, since, until, inode=None, cutoff_ns=None):
     if marker is launch_marker.CONFLICT:
         return None
 
-    # Include the marker's exact key even if its stored role or slot disagrees.
-    rows = db.execute(
-        "SELECT observed_ns, first, baseline_mb, peak_mb, slot_started_at, role FROM launch_memory "
-        "WHERE launched_ns=? AND run_id=? AND boot=? AND ((slot_started_at=? AND role=?) OR observed_ns=?) LIMIT 2",
-        (launched, run_id, boot, slot, role, marker[1] if marker else None)).fetchall()
+    # A verified marker can predate the first sample. Check before querying the table,
+    # since a sampler can create it between a failed query and a later schema check.
+    rows = []
+    if not live or db.execute("SELECT 1 FROM sqlite_master WHERE name='launch_memory' COLLATE NOCASE").fetchone():
+        # Include the marker's exact key even if its stored role or slot disagrees.
+        rows = db.execute(
+            "SELECT observed_ns, first, baseline_mb, peak_mb, slot_started_at, role FROM launch_memory "
+            "WHERE launched_ns=? AND run_id=? AND boot=? AND ((slot_started_at=? AND role=?) OR observed_ns=?) LIMIT 2",
+            (launched, run_id, boot, slot, role, marker[1] if marker else None)).fetchall()
     if len(rows) > 1:
         return None
     if not rows:

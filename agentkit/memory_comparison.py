@@ -73,15 +73,32 @@ def observe(decision):
         launch_memory.granted(decision, rowid, queued_at)
 
 
-def _score(launch, estimate):
-    first = launch["first"]
-    if not record.finite_number(estimate) or estimate < 0 or first and estimate == 0:
+def _result(launch, estimate, observed, **details):
+    if not record.finite_number(estimate) or estimate < 0:
         return None
-    observed = launch["peak_mb" if first else "growth_mb"]
     return dict(run_id=launch["run_id"], boot=launch["boot"], role=launch["role"],
                 launched_ns=launch["launched_ns"], observed_ns=launch["observed_ns"],
-                kind="startup" if first else "growth", estimate_mb=estimate, observed_mb=observed,
-                shortfall_mb=max(0, observed - estimate))
+                estimate_mb=estimate, observed_mb=observed, shortfall_mb=max(0, observed - estimate), **details)
+
+
+def _score(launch, estimate):
+    if launch["first"]:
+        if estimate == 0:
+            return None
+        return _result(launch, estimate, launch["peak_mb"], kind="startup")
+    return _result(launch, estimate, launch["growth_mb"], kind="growth")
+
+
+def _fallback(launch, remaining, peak_at_poll):
+    peak, growth = launch["peak_mb"], launch["growth_mb"]
+    if peak_at_poll is None:
+        observed, basis = growth, "launch_growth"
+    elif record.finite_number(peak_at_poll) and 0 < peak_at_poll <= peak:
+        observed, basis = peak - peak_at_poll, "since_poll"
+    else:
+        return None
+    return _result(launch, remaining, observed, kind="fallback", first=bool(launch["first"]),
+                   basis=basis, peak_at_poll_mb=peak_at_poll, peak_mb=peak, growth_mb=growth)
 
 
 def _boot(row):
@@ -153,8 +170,13 @@ def _starter(item, by_key, row, lower, upper):
     if "slot_started_at" in item and item["slot_started_at"] != launch["slot_started_at"]:
         return None
     price = "startup_mb" if launch["first"] else "growth_mb"
-    if projection.keys() & {"startup_mb", "growth_mb"} == {price}:
-        return _score(launch, projection[price])
+    if projection.keys() & {"startup_mb", "growth_mb"} != {price}:
+        return None
+    if "peak_at_poll_mb" in projection:
+        if projection[price] is not None or not record.finite_number(item.get("slot_started_at")):
+            return None
+        return _fallback(launch, item.get("remaining_mb"), projection["peak_at_poll_mb"])
+    return _score(launch, projection[price])
 
 
 def _fields(pairs):
