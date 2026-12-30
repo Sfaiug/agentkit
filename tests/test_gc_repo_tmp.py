@@ -414,6 +414,32 @@ class GcRepoTmp(Sandbox):
             self.assertEqual(estimate, (good_size, True))
             saved.unlink()
 
+        # Moving an unrelated child out of a selected directory still leaves a verified
+        # shared file in that directory intact when its parent never moves.
+        queue.mkdir(exist_ok=True)
+        log = queue / "log"
+        log.write_bytes(b"x" * 16384)
+        alias = queue / "alias"
+        os.link(good, alias)
+        saved = self.tmp / "archived"
+        opening = os.open
+        hits = 0
+
+        def archive_beside_shared(path, *args, **kwargs):
+            nonlocal hits
+            if path == good.name:
+                hits += 1
+                if hits == 2:
+                    log.rename(saved)
+            return opening(path, *args, **kwargs)
+
+        with patch.object(os, "open", archive_beside_shared):
+            estimate = file_blocks.estimate(plan)
+        self.assertEqual(hits, 2)
+        self.assertTrue(saved.exists() and not log.exists())
+        self.assertTrue(good.samefile(alias) and good.stat().st_nlink == 2)
+        self.assertEqual(estimate, (good_size, True))
+
     def test_preview_excludes_a_single_link_behind_a_search_only_parent(self):
         private = self.tmp / "queue"
         tree = private / "job" / "run"

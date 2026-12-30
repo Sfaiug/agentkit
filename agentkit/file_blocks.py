@@ -85,7 +85,13 @@ def estimate(plan):
     queue = libc.inotify_init1(os.O_CLOEXEC)
     if queue < 0:
         return 0, True
-    watched, direct = {}, {}
+    # Keep parent move-only watches on a second instance so they do not
+    # overwrite armed directory change watches on the same inode.
+    moves = libc.inotify_init1(os.O_CLOEXEC)
+    if moves < 0:
+        os.close(queue)
+        return 0, True
+    watched, direct = set(), {}
     owners, shared, folders = {}, {}, {}
 
     def observe(info):
@@ -106,19 +112,19 @@ def estimate(plan):
             observe(actual)
             raise
 
-    def add_watch(fd, events):
+    def add_watch(fd, events, target=queue):
         nonlocal incomplete
         # IN_ONESHOT removes the watch at the first matching change.
-        watch = libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x80000000 | events)
+        watch = libc.inotify_add_watch(target, f"/proc/self/fd/{fd}".encode(), 0x80000000 | events)
         if watch < 0:
             incomplete = True
             return None
         return watch
 
-    def unchanged(watch):
+    def unchanged(watch, target=queue):
         nonlocal incomplete
         # Test the watch itself so a full event queue cannot lose unrelated totals.
-        if watch is None or libc.inotify_rm_watch(queue, watch):
+        if watch is None or libc.inotify_rm_watch(target, watch):
             incomplete = True
             return False
         return True
@@ -180,7 +186,7 @@ def estimate(plan):
                         raise OSError("duplicate entry")
                     watch = add_watch(fd, _TREE_CHANGED if directory else _FILE_CHANGED)
                     if watch is not None:
-                        watched[key] = watch
+                        watched.add(key)
                 if directory:
                     descendants, leaves = {}, {}
                     for child, branch in entries(fd, info, planned, mount, watch):
@@ -221,11 +227,10 @@ def estimate(plan):
                     if descendants is None:
                         value = info.st_blocks * 512
                     else:
-                        # An unselected parent can move after we check a verified name.
-                        # Watch only moves/deletion so sibling changes stay local;
-                        # selected directories keep their _TREE_CHANGED watch from visit.
-                        if key not in watched and key not in folders:
-                            folders[key] = add_watch(fd, _MOVED)
+                        # A parent can move after we check a verified name.
+                        # Watch only moves/deletion so sibling changes stay local.
+                        if key not in folders:
+                            folders[key] = add_watch(fd, _MOVED, moves)
                         value = {}
                         yield confirm(fd, descendants, value)
                 verified[name] = key, value
@@ -258,8 +263,7 @@ def estimate(plan):
                 if unchanged(watch):
                     valid.add(watch)
                     pending.append(children)
-        stable = {key for key, watch in folders.items() if unchanged(watch)}
-        stable.update(key for key, watch in watched.items() if watch in valid)
+        stable = {key for key, watch in folders.items() if unchanged(watch, moves)}
         for folder, name, key, _ in confirmed(verified_links, stable):
             shared[key].names.add((folder, name))
         for _, _, key, size in confirmed(verified_files, stable):
@@ -272,4 +276,5 @@ def estimate(plan):
                 total += info.st_blocks * 512
         return total, incomplete
     finally:
+        os.close(moves)
         os.close(queue)
