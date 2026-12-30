@@ -5,7 +5,8 @@ other timed tests, quickest first. A sharded review can add one reader of a lost
 one covering its peers' module calls or one quoting a new module, in that order. Its positive
 time must fit both LONGEST and the shortest positive time of the edits compared. If none
 qualifies, up to two files that repeatedly failed alone can run within their share of the median deadline.
-Finally, an edited test accepting a replacement argument can bring in one unchanged reader of the old one.
+Finally, an edited test accepting a replacement argument can bring in one unchanged reader of the old one,
+and a runner-up too expensive on its current price can follow when 19 matching merges fit that pair's share.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -27,6 +28,7 @@ declared. Landing still runs the suite even when every timed test fit in the rou
 from collections import Counter
 import contextlib
 from decimal import Decimal, localcontext
+import errno
 from fractions import Fraction
 from functools import cache
 import hashlib
@@ -567,6 +569,7 @@ def chosen(lp):
     edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
     remaining = Decimal(LONGEST)
     tests = sorted(filter(suite_times.runner_path, edited_in_place | edited_renamed))
+    edited_tests = tuple(tests)
     proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
                  for name in tests]
 
@@ -867,12 +870,19 @@ def chosen(lp):
                     elif callable(check := getattr(matches[1], "omitted", None)):
                         omitted = matches[0], check
 
-        def timed_second_matches():
-            if not omitted or not (candidate := omitted[1]()):
+        @cache
+        def timed_candidate():
+            if omitted and (candidate := _observed(omitted[1])):
+                return omitted[0], *candidate
+
+        @cache
+        def timed_second_offer():
+            if not (candidate := timed_candidate()):
                 return
             from . import verification_selection
-            leader, (other, allowance) = omitted[0], candidate
-            return verification_selection.timed_second(
+            leader, other, allowance = candidate
+            return _observed(
+                verification_selection.timed_second,
                 lp.wt, repo, repository_id, line, since, at, context[1], lp.state.get("change"),
                 trees()[1], leader, other, Fraction(str(times[leader])), allowance)
 
@@ -888,27 +898,70 @@ def chosen(lp):
                     and verification_patterns.verified_reader(lp.wt, trees()[1], seen, path)):
                 return path, seen[path]
 
-        def runnable(path, blob):
-            if not suite_times.runner_path(path) or not _regular(lp.wt, path):
-                return False
-            with config.open_regular(Path(lp.wt) / path, nofollow=True) as file:
-                size = os.fstat(file.fileno()).st_size
-                if size > verification_patterns.MAX_BYTES:
-                    return False
-                body = file.read(size + 1)
+        def file_stats(*pairs):
             algorithm = verification_patterns._empty_tree(trees()[1]).name
-            return (len(body) == size and _blob_id(algorithm, body) == blob
-                    and gitcall.git(lp.wt, "show-ref", "--verify", "--hash", "HEAD", env=env) == context[-1])
+            stats = {}
+            for path, blob in pairs:
+                if not isinstance(blob, str) or not suite_times.runner_path(path) or not _regular(lp.wt, path):
+                    return None
+                with config.open_regular(Path(lp.wt) / path, nofollow=True) as file:
+                    st = os.fstat(file.fileno())
+                    if st.st_size > verification_patterns.MAX_BYTES:
+                        return None
+                    body = file.read(st.st_size + 1)
+                if len(body) != st.st_size or _blob_id(algorithm, body) != blob:
+                    return None
+                stats[path] = st
+            return stats
+
+        def head_matches():
+            return gitcall.git(lp.wt, "show-ref", "--verify", "--hash", "HEAD", env=env) == context[-1]
 
         @cache
         def argument_offer():
             return _observed(argument_match)
 
-        if select_reader and (offer := argument_offer()) and _observed(runnable, *offer):
+        if select_reader and (offer := argument_offer()) and _observed(lambda: bool(file_stats(offer)) and head_matches()):
             # Both trials measure omissions before this reader counts as covered.
             if observing:
                 solo()
             add(offer[0], "argument_reader")
+
+        def distinct(path, target_stat=None):
+            if not (0 < times[path] <= min(delivery_latency.TARGETS)) or path in map(path_of, (*tests, *held)):
+                return False
+            target_path = os.path.join(lp.wt, path)
+            target, target_stat = os.path.realpath(target_path), target_stat or os.stat(target_path)
+            for other in dict.fromkeys((*edited_tests, *covered())):
+                other_path = os.path.join(lp.wt, other)
+                if os.path.realpath(other_path) == target:
+                    return False
+                try:
+                    if os.path.samestat(target_stat, os.stat(other_path)):
+                        return False
+                except OSError as exc:
+                    if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+                        raise
+            return True
+
+        def timed_second_choice():
+            if not (candidate := timed_candidate()):
+                return
+            leader, other, _ = candidate
+            if not distinct(other):
+                return
+            found = timed_second_offer()
+            blobs = getattr(found, "blobs", None)
+            if not (found and list(found) == [other] and isinstance(blobs, dict) and blobs.keys() == {leader, other}):
+                return
+            # Measure argument_matches before final validation and before this addition counts as covered.
+            if observing:
+                argument_offer()
+            if (stats := file_stats((leader, blobs[leader]), (other, blobs[other]))) and distinct(other, stats[other]) and head_matches():
+                return other
+
+        if choice := _observed(timed_second_choice):
+            add(choice, "timed_second_failure")
 
         def observe():
             found = solo()
@@ -922,7 +975,7 @@ def chosen(lp):
                 "module_matches": _observed(modules),
                 "solo_matches": [found[0]] if found else None,
                 "second_matches": second,
-                "timed_second_matches": _observed(timed_second_matches),
+                "timed_second_matches": [found[0]] if (found := timed_second_offer()) else None,
                 "argument_matches": [offer[0]] if (offer := argument_offer()) else None}
 
         def shadow(items):
