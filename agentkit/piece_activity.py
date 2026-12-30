@@ -222,16 +222,17 @@ def _consume(cmd, proc, notice, on_child):
         yield from cmd.log(proc, notice, on_child)
 
 
-class _ChosenOutput:
-    def __init__(self, out):
+class chosen_output:
+    """Opt in a fresh, dedicated append log kept open by the caller for one chosen ssh."""
+
+    def __new__(cls, out):
+        # Bypassing write() would lose the second copy of a tee, even one exposing fileno().
+        if type(out) is not io.FileIO or out.mode != "ab":
+            return out
+        self = super().__new__(cls)
         self.stderr = out
         self.write, self.flush = out.write, out.flush
-
-
-def chosen_output(out):
-    """Opt in a fresh, dedicated append log kept open by the caller for one chosen ssh."""
-    # Bypassing write() would lose the second copy of a tee, even one exposing fileno().
-    return _ChosenOutput(out) if type(out) is io.FileIO and out.mode == "ab" else out
+        return self
 
 
 def launch(spawn, cmd, on_child, output, *, on_wait=None, **kwargs):
@@ -245,7 +246,7 @@ def launch(spawn, cmd, on_child, output, *, on_wait=None, **kwargs):
             argv, notice = cmd.observed()
             framed = bool(argv and isinstance(notice, bytes) and notice)
         if framed:
-            if isinstance(output, _ChosenOutput):
+            if isinstance(output, chosen_output):
                 # ssh holds stdout until the remote command returns. Only that pipe
                 # needs draining here; diagnostics and test bytes append directly.
                 if on_wait is not None:

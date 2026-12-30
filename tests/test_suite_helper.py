@@ -2115,7 +2115,7 @@ class HelperMac(unittest.TestCase):
                 raise OSError("display unavailable")
             with ((self.root / "vms.lock").open("a") as hold, ThreadPoolExecutor(1) as pool,
                   (path.open("ab", buffering=0) if chosen else io.BytesIO()) as out):
-                log = piece_activity.chosen_output(out) if chosen else out
+                log = piece_activity.chosen_output(out)
                 contents = path.read_bytes if chosen else out.getvalue
                 lock(hold)
                 job = pool.submit(worker.limited, self._piece(memory), 30, output=log, stderr=subprocess.STDOUT,
