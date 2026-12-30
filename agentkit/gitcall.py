@@ -443,14 +443,15 @@ LOCAL_ENV = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAM
 
 def tracked_file(cwd, path, ref="HEAD"):
     """(mode, bytes) of the file `ref` has at `path`; ValueError: none there, or a link."""
+    env = {k: v for k, v in {**os.environ, **_worktree_env(cwd)}.items() if v is not None}
     entry = subprocess.run(["git", "-C", str(cwd), "ls-tree", "-z", ref, "--", path],
-                           capture_output=True, text=True).stdout
+                           capture_output=True, text=True, env=env).stdout
     info, _, name = entry.partition("\t")
     mode, _, blob = info.partition(" blob ")
     if name != posixpath.normpath(path) + "\0" or mode not in ("100644", "100755"):
         raise ValueError(f"{path} is not a file {ref} tracks")
     return int(mode[3:], 8), subprocess.run(["git", "-C", str(cwd), "cat-file", "blob", blob],
-                                            capture_output=True, check=True).stdout
+                                            capture_output=True, check=True, env=env).stdout
 
 
 def agents_text(repo, ref, env=None):
@@ -795,11 +796,11 @@ def head_branch(wt, *, env=None):
     return branch
 
 
-def checkout_state(wt):
+def checkout_state(wt, *, env=None):
     """The checked commit, branch (`""` when detached) and dirty paths before any checkout edit."""
-    head = git(wt, "rev-parse", "--verify", "HEAD^{commit}")
-    branch = head_branch(wt)
-    before = set(dirty_paths(wt, check=True))
+    head = git(wt, "rev-parse", "--verify", "HEAD^{commit}", env=env)
+    branch = head_branch(wt, env=env)
+    before = set(dirty_paths(wt, env=env, check=True))
     return head, branch, before
 
 
@@ -837,8 +838,9 @@ def base_rules(checkout, names, commit):
     """Put each of `names` in the reviewer's private `checkout` as `commit` holds it, whatever stands
     there, and return those that then differ from HEAD's, the branch's own.  A link stays out, and
     so does what a name reaches through one: it leads to the branch's files."""
+    env = _worktree_env(checkout)
     def held(ref, path):
-        listed = git(checkout, "ls-tree", "-r", "-z", ref, "--", path, decode=os.fsdecode)
+        listed = git(checkout, "ls-tree", "-r", "-z", ref, "--", path, env=env, decode=os.fsdecode)
         return [entry for entry in listed.split("\0") if entry]
     differing = []
     for name in names:
@@ -852,7 +854,8 @@ def base_rules(checkout, names, commit):
             target.unlink()
         rules = held(commit, name)
         if rules:
-            git(checkout, "restore", f"--source={commit}", "--worktree", "--", f":(literal){name}")
+            git(checkout, "restore", f"--source={commit}", "--worktree", "--", f":(literal){name}",
+                env=env)
         files = [entry for entry in rules if not entry.startswith("120000 ")]
         for link in set(rules).difference(files):
             (checkout / link.partition("\t")[2]).unlink()
@@ -867,8 +870,11 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
     `prepare` changes the private copy before its first look, so nothing it does there reads as
     the reviewer's edit; a plain workspace is no copy and is never prepared."""
     wt = Path(wt).resolve()
+    # Keep caller global/CLI config and object stores, but ignore GIT_CONFIG targeting another repo.
+    source_env = {**_worktree_env(wt), "GIT_CONFIG": None}
     # Only the root is inside a worktree with no directories to climb.
-    if git(wt, "rev-parse", "--is-inside-work-tree", "--show-cdup", check=False) != "true":
+    if git(wt, "rev-parse", "--is-inside-work-tree", "--show-cdup", check=False,
+           env=source_env) != "true":
         # Role-only callers can use a plain workspace inside some other repository.
         yield wt
         return
@@ -936,22 +942,31 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
     with ExitStack() as stack:
         remove_checkout()
         stack.callback(remove_checkout)
+        copy_env = {**_worktree_env(checkout), "GIT_CONFIG": None}
         # A mirror keeps the source's base refs but owns its refs and index; a linked
         # worktree would still let a reviewer move the task branch through shared refs.
-        clone_borrowing(wt, checkout / ".git", "--mirror")
+        clone_borrowing(wt, checkout / ".git", "--mirror", env=source_env)
         # Keep the copied refs without a mirror push destination back into the source.
-        git(checkout, "config", "--remove-section", "remote.origin")
-        git(checkout, "config", "core.bare", "false")
+        git(checkout, "config", "--local", "--remove-section", "remote.origin", env=copy_env)
+        git(checkout, "config", "--local", "core.bare", "false", env=copy_env)
         # A mirror copies origin/HEAD as a commit; it names the default branch here as there.
-        if default := git(wt, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False):
-            git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", default)
-        git(checkout, "read-tree", git(wt, "write-tree"))
+        if default := git(wt, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False,
+                          env=source_env):
+            git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", default, env=copy_env)
+        # Write the staged tree from a disposable copy so the source index stays untouched.
+        with tempfile.TemporaryDirectory() as tmp:
+            index = Path(tmp) / "index"
+            with suppress(FileNotFoundError):
+                shutil.copyfile(_git_dir(wt, "--path-format=absolute", "--git-path", "index",
+                                         env=source_env), index)
+            tree = git(wt, "write-tree", env={**source_env, "GIT_INDEX_FILE": str(index)})
+        git(checkout, "read-tree", tree, env=copy_env)
         copy_files(wt, checkout)
         for key in ("user.name", "user.email"):
-            value = git(wt, "config", "--get", key, check=False)
+            value = git(wt, "config", "--get", key, check=False, env=source_env)
             if value:
-                git(checkout, "config", key, value)
-        exclude = common_dir(wt) / "info/exclude"
+                git(checkout, "config", "--local", key, value, env=copy_env)
+        exclude = common_dir(wt, env=source_env) / "info/exclude"
         if exclude.is_file():
             (checkout / ".git/info").mkdir(exist_ok=True)
             shutil.copyfile(exclude, checkout / ".git/info/exclude")
@@ -968,12 +983,13 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
 def reviewer_changes(wt, out_dir, log):
     """Keep what a review turn changed in its copy as its round's patch, a failed turn's too: the
     copy itself goes (`reviewer_checkout`)."""
+    env = _worktree_env(wt)
     writable_review_dirs(wt, log)
-    head, branch, before = checkout_state(wt)
-    staged = git(wt, "write-tree")
+    head, branch, before = checkout_state(wt, env=env)
+    staged = git(wt, "write-tree", env=env)
     # An index of its own records untracked files too, and leaves the reviewer's as it was.
     with tempfile.TemporaryDirectory() as tmp:
-        index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        index = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git(wt, "read-tree", head, env=index)
         skipped = []
 
@@ -992,14 +1008,15 @@ def reviewer_changes(wt, out_dir, log):
             yield
         finally:
             writable_review_dirs(wt, log)
-            after = git(wt, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False)
-            branch_after = git(wt, "symbolic-ref", "--quiet", "HEAD", check=False)
+            after = git(wt, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False,
+                        env=env)
+            branch_after = git(wt, "symbolic-ref", "--quiet", "HEAD", check=False, env=env)
             # A conflicted index has no tree, but its staged diff and entries remain readable.
-            index_diff = git(wt, "diff", "--cached", "--binary", staged)
+            index_diff = git(wt, "diff", "--cached", "--binary", staged, env=env)
             tree_after = snapshot()
             if skipped or index_diff or (after, branch_after, tree_after) != (head, branch, tree):
                 path = Path(out_dir).parent / "reviewer-changes.patch"
-                paths, patches = set(dirty_paths(wt)) - before, set()
+                paths, patches = set(dirty_paths(wt, env=env)) - before, set()
                 with path.open("a") as saved:
                     saved.write(f"# {Path(out_dir).name}: HEAD {head} -> {after or 'unborn HEAD'}\n")
                     for error in skipped:
@@ -1008,9 +1025,9 @@ def reviewer_changes(wt, out_dir, log):
                         saved.write(f"# checkout: {branch or 'detached HEAD'} -> "
                                     f"{branch_after or 'detached HEAD'}\n")
                     def save_diff(label, *args):
-                        diff = git(wt, "diff", "--binary", *args)
+                        diff = git(wt, "diff", "--binary", *args, env=env)
                         paths.update(p for p in git(wt, "diff", "--name-only", "-z", *args,
-                                                    decode=probe_decode).split("\0") if p)
+                                                    env=env, decode=probe_decode).split("\0") if p)
                         diff = re.sub(r"^\* Unmerged path ", "# Unmerged path ", diff, flags=re.M)
                         if diff and diff not in patches:
                             saved.write(f"# {label}\n{diff}\n")
@@ -1020,14 +1037,14 @@ def reviewer_changes(wt, out_dir, log):
                     if after:
                         save_diff("commits", head, after)
                     save_diff("index", "--cached", staged)
-                    unmerged = git(wt, "ls-files", "--unmerged")
+                    unmerged = git(wt, "ls-files", "--unmerged", env=env)
                     if unmerged:
                         saved.write("# unmerged index\n# " + unmerged.replace("\n", "\n# ") + "\n")
                         # Unmerged blobs can differ from the worktree, especially binary files.
                         entries = [entry.split("\t", 1) for entry in git(
-                            wt, "ls-files", "--unmerged", "-z", decode=probe_decode).split("\0")
-                            if entry]
-                        empty = git(wt, "mktree")
+                            wt, "ls-files", "--unmerged", "-z", env=env,
+                            decode=probe_decode).split("\0") if entry]
+                        empty = git(wt, "mktree", env=env)
                         for stage in ("1", "2", "3"):
                             git(wt, "read-tree", "--empty", env=index)
                             for info, name in entries:

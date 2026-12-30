@@ -30,7 +30,11 @@ for here, _, names in os.walk("."):
         if ".git" not in path.parts:
             found[str(path)] = f"-> {os.readlink(path)}" if path.is_symlink() else path.read_text()
 said = {"files": found, "prompt": pathlib.Path(sys.argv[5]).read_text(),
-        "status": git("status", "--short"), "diff": git("diff", "origin/main...HEAD"), "answers": []}
+        "status": git("status", "--short"), "diff": git("diff", "origin/main...HEAD"), "answers": [],
+        "sub": git("-C", "sub", "rev-parse", "--show-toplevel").strip() if pathlib.Path("sub/.git").exists() else "",
+        "git_env": {k: os.environ[k] for k in (
+            "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE",
+            "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_CONFIG", "GIT_CONFIG_COUNT") if k in os.environ}}
 for site, quote in json.loads((state / "findings.json").read_text()):
     done = subprocess.run([sys.executable, AK, "hand-in", "finding", site, "wrong rule",
                            "misleads workers", "--quote", quote], capture_output=True, text=True)
@@ -103,15 +107,15 @@ class ReviewerWorkspaceInstructions(unittest.TestCase):
         self.at = self.commit(**files)
         self.git("update-ref", "refs/remotes/origin/main", self.at)
 
-    def review(self, *findings, model="readsrules", role="reviewer"):
+    def review(self, *findings, model="readsrules", role="reviewer", base=None):
         """What the reviewer's turn said it found; its round and the task's checkout stay clean."""
         (self.state / "findings.json").write_text(json.dumps(findings))
         shutil.rmtree(self.root / "run", ignore_errors=True)
-        repo = role == "reviewer"
+        repo = role in ("reviewer", "reviewer-pr")
         before = repo and self.git("status", "--short", "--ignored")
         code, *_ = turns.call_retrying(
             self.cfg, model, "Review the change.", self.repo, self.root / "run/round-1/reviewer",
-            role, None, lambda _: None, limit=30, rules_at=self.at if repo else None)
+            role, None, lambda _: None, limit=30, base=base, rules_at=self.at if repo else None)
         self.assertEqual(code, 0)
         self.assertEqual(os.listdir(self.root / "run/round-1"), ["reviewer"])
         self.assertEqual(repo and self.git("status", "--short", "--ignored"), before)
@@ -197,6 +201,51 @@ class ReviewerWorkspaceInstructions(unittest.TestCase):
         self.assertNotIn("Guide.\n", said["files"].values())
         docs = self.repo / "docs"
         self.assertIn(f"ak hides AGENTS.md, .rules, {docs}/guide.md, {docs} in", said["prompt"])
+
+    def test_inherited_checkout_vars_still_mask_and_review_this_branch(self):
+        self.base(agents="Init.\n", code="init\n")
+        other = self.root / "other"
+        gitcall.git(self.root, "clone", "-q", str(self.repo), str(other))
+        (other / "AGENTS.md").write_text("---\nusers: none\n---\nSibling.\n")
+        gitcall.git(other, "commit", "-qam", "other", env=gitcall.STAMP)
+        wrong = gitcall.git(other, "rev-parse", "HEAD")
+        other_before = (gitcall.git(other, "remote"), gitcall.git(other, "write-tree"),
+                        gitcall.git(other, "for-each-ref"), (other / "AGENTS.md").read_text(),
+                        (other / ".git/config").read_bytes())
+        self.at = self.commit(agents="---\nusers: real\n---\nBase.\n", code="base\n")
+        self.git("update-ref", "refs/remotes/origin/main", self.at)
+        head = self.commit(agents="---\nusers: real\n---\nBranch.\n", code="change\n")
+        sub = self.repo / "sub"
+        gitcall.git(self.repo, "init", "-q", str(sub))
+        (sub / "item.txt").write_text("nested\n")
+        gitcall.git(sub, "add", "item.txt")
+        gitcall.git(sub, "commit", "-qm", "nested", env=gitcall.STAMP)
+        env = {"GIT_DIR": str(other / ".git"), "GIT_COMMON_DIR": str(other / ".git"),
+               "GIT_WORK_TREE": str(other), "GIT_IMPLICIT_WORK_TREE": "1",
+               "GIT_INDEX_FILE": str(other / ".git/index"), "GIT_PREFIX": "p/",
+               "GIT_CONFIG": str(other / ".git/config"),
+               "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "acme.from",
+               "GIT_CONFIG_VALUE_0": "caller"}
+        expected_diff = self.git("diff", f"{self.at}...HEAD")
+        for role in ("reviewer", "reviewer-pr"):
+            with self.subTest(role=role), patch.dict(os.environ, env):
+                said = self.review(("AGENTS.md:4", "Branch."), ("AGENTS.md:4", "Sibling."),
+                                   role=role, base=self.at)
+                self.assertEqual({k: os.environ[k] for k in env}, env)
+            self.assertEqual([row[0] for row in said["answers"]], [0, 2], said["answers"])
+            self.assertIn(head, said["prompt"])
+            self.assertNotIn(wrong, said["prompt"])
+            self.assertIn(worker.REAL_USERS, said["prompt"])
+            self.assertEqual(said["files"]["AGENTS.md"], "---\nusers: real\n---\nBase.\n")
+            self.assertEqual(said["diff"].strip(), expected_diff)
+            self.assertEqual(said["git_env"], {"GIT_CONFIG_COUNT": "1"})
+            self.assertEqual((Path(said["sub"]).parent.name, Path(said["sub"]).name),
+                             ("review-checkout", "sub"))
+        self.assertEqual((gitcall.git(other, "remote"), gitcall.git(other, "write-tree"),
+                          gitcall.git(other, "for-each-ref"), (other / "AGENTS.md").read_text(),
+                          (other / ".git/config").read_bytes()),
+                         other_before)
+        self.assertEqual((self.repo / "AGENTS.md").read_text(), "---\nusers: real\n---\nBranch.\n")
 
 
 NAMES = {"agents": "AGENTS.md", "folder": ".rules", "kept": ".rules/kept.md",

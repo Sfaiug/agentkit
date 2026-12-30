@@ -106,7 +106,9 @@ class Loop:
         base = self.base_sha
         if not pr:
             try:
-                code, fork, _ = gitcall.tool_run(["git", "-C", str(checkout), "merge-base", "HEAD", base])
+                code, fork, _ = gitcall.tool_run(
+                    ["git", "-C", str(checkout), "merge-base", "HEAD", base],
+                    env=gitcall._worktree_env(checkout))
                 base = code == 0 and fork.strip() or base
             except OSError:     # a git that cannot start names no fork either
                 pass

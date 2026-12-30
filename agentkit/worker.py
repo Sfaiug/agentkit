@@ -78,7 +78,7 @@ REAL_USERS = ("[worker judgement] This repository has real users: new user-visib
 BASE_ENV = "AK_USERS_BASE"
 
 
-def users_declared(workspace, base=None):
+def users_declared(workspace, base=None, *, env=None):
     """The `users:` answer, `real` or `none`, or None until the owner is asked.
 
     Read at `base`, the target the work lands on, as `gitcall.declared_suite` reads `tests:`:
@@ -88,7 +88,7 @@ def users_declared(workspace, base=None):
     May` says `real`, and a comment or quotes left on the word would quietly drop the
     reviewer's rule for it.
     """
-    value = (gitcall.declared_at(workspace, base, "users") if base
+    value = (gitcall.declared_at(workspace, base, "users", env=env) if base
              else gitcall.declared(workspace, "users"))
     value = re.sub(r"(^|\s)#.*", "", value or "").strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
@@ -888,6 +888,10 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
         cap = shell_timeout_ms()
         extra = {"BASH_DEFAULT_TIMEOUT_MS": cap, "BASH_MAX_TIMEOUT_MS": cap}
     turn_env = {**config.seatless_env(), **extra, **(env or {}), "AK_RUN_CODE": str(config.REPO)}
+    if role in ("reviewer", "reviewer-pr"):
+        # Drop inherited checkout/config-file selectors so git uses the private copy and nested subprojects.
+        for key in (*gitcall.WORKTREE_ENV, "GIT_CONFIG"):
+            turn_env.pop(key, None)
     ok, why = auth_ok(entry["harness"], run_id=turn_env.get(RUN_MARKER),
                       account=turn_env.get(config.ACCOUNT_ENV), provider=entry["provider"])
     if ok is False:
@@ -912,7 +916,8 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     elif (checks or {}).get("asks") is not None:
         preamble = "You are the reviewer listing what the owner asked for. Write asks.md without editing the record."
     elif GATE in preamble:
-        if users_declared(workspace, base) == "real":
+        users_env = gitcall._worktree_env(workspace) if role in ("reviewer", "reviewer-pr") else None
+        if users_declared(workspace, base, env=users_env) == "real":
             preamble = preamble.replace(GATE, f"{GATE}\n{REAL_USERS}")
     prompt = out_dir / "prompt.md"
     line = where(workspace)
