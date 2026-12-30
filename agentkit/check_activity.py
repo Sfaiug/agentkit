@@ -1,4 +1,4 @@
-"""Show live landing commands on every run sharing their answer.
+"""Show a worker's checks and live landing commands on every run sharing their answer.
 
 The check thread prepares the mappings outside history and the gate clock. Only the
 display needs each child's birth ticks. They suffice within a live mapping
@@ -13,10 +13,19 @@ import os
 from queue import SimpleQueue
 import time
 
-from . import activity, behind, gitcall, history, host, record
+from . import activity, behind, gitcall, handback, history, host, record
 
 on_child = ContextVar("on_child", default=None)
 SUSPENDED = ()    # Only an executing command gives running() a truthy (reason, start).
+
+
+class Waiting:
+    """The helper hasn't admitted the piece yet. Only execution is truthy."""
+    def __init__(self, since):
+        self.since = since
+
+    def __bool__(self):
+        return False
 
 
 @contextmanager
@@ -43,6 +52,27 @@ def _attempt(state):
             "interrupted_at": state.get("interrupted_at"), **_owner(state)}
 
 
+@_optional()
+def worker_state(run_dir):
+    """Capture the slot before asking for a helper."""
+    if run_dir is not None:
+        return record.read_state(run_dir, nonblocking=True)
+
+
+def _worker(state):
+    birth = handback._birth(state)
+    if (not birth or state.get("state") != "running" or state.get("slot_waiting")
+            or state.get("launch_pending") or birth[0] <= 0 or birth[2] < 0):
+        return
+    run_id, started, slot = state.get("run_id"), state.get("started_at"), state.get("slot_started_at")
+    if (run_id is not None and not isinstance(run_id, str)
+            or started is not None and not record.finite_number(started)
+            or slot is not None and not record.finite_number(slot)):
+        return
+    return dict(pid=birth[0], boot=birth[1], ticks=birth[2], run_id=run_id,
+                started_at=started, slot_started_at=slot)
+
+
 class _Children:
     """A slow report must never hold up a pipe, a watchdog or another launch."""
 
@@ -53,6 +83,13 @@ class _Children:
     @_optional()
     def bind(self, piece=None, place=None, *, retry=False, share=None):
         return partial(self, piece=piece, place=place, retry=retry or share in self.executed)
+
+    @_optional()
+    def wait(self, piece):
+        @_optional()
+        def queued():
+            self.updates.put((piece, Waiting(activity.time.time())))
+        return queued
 
     @_optional()
     def __call__(self, pid, piece=None, place=None, retry=False):
@@ -72,22 +109,36 @@ class _Children:
             self.executed.add(executed)
 
     def write(self, reports):
-        live = {}
+        live, queued = {}, {}
+        shown_wait = False
         while update := self.updates.get():
             piece, launch = update
-            live.pop(None, None)    # an unsplit command ends before any other starts
-            if launch is None:
-                live.pop(piece, None)
+            if isinstance(launch, Waiting):
+                if piece not in live:
+                    queued.setdefault(piece, launch.since)
             else:
-                live[piece] = launch
+                live.pop(None, None)    # an unsplit command ends before any other starts
+                queued.pop(piece, None)
+                if launch is None:
+                    live.pop(piece, None)
+                else:
+                    live[piece] = launch
             # Catch up with concurrent launches before encoding one snapshot.
-            if not live or not self.updates.empty():
+            if not self.updates.empty():
                 continue
-            children = tuple(child for child, _ in live.values())
-            retries = tuple(child[0] for child, retry in live.values() if retry)
+            # A refused piece has no child whose exit could invalidate its wait.
+            if not (live or queued or shown_wait):
+                continue
+            fields = {}
+            if live:
+                fields["children"] = tuple(child for child, _ in live.values())
+                fields["retries"] = tuple(child[0] for child, retry in live.values() if retry)
+            shown_wait = bool(queued)
+            if queued:
+                fields["waiting"] = min(queued.values())
             for show in reports:
                 with _optional():
-                    show(children=children, retries=retries)
+                    show(**fields)
 
     @contextmanager
     def reporting(self, reports):
@@ -122,7 +173,21 @@ def _same_delivery(saved, state, entry):
         current["finished_at"] = None
     if saved.get("merge_sha") is None and isinstance(current["merge_sha"], str):
         current["merge_sha"] = None
+    return _same(saved, current)
+
+
+def _same(saved, current):
     return saved == current and all(type(saved[k]) is type(v) for k, v in current.items())
+
+
+def prepare_worker(run_dir, snapshot):
+    def own(state):
+        attempt = _worker(state)
+        if (attempt and handback._birth(state) == handback._birth(record.process_owner())
+                and _same(_worker(worker_state(run_dir)), attempt)):
+            return attempt
+
+    return prepare([(run_dir, snapshot)], kind="worker", identify=own, clear_on_error=True)
 
 
 def prepare_behind(runs, left, *, isolating=False):
@@ -140,7 +205,7 @@ def prepare_behind(runs, left, *, isolating=False):
 
 
 @contextmanager
-def prepare(members, *, isolating=False, kind="landing", identify=_attempt):
+def prepare(members, *, isolating=False, kind="landing", identify=_attempt, clear_on_error=False):
     opened = token = children = None
     try:
         with _optional():
@@ -151,7 +216,7 @@ def prepare(members, *, isolating=False, kind="landing", identify=_attempt):
                         continue
                     report = ExitStack()
                     opened.callback(_close, report)
-                    progress = activity.progress(directory, kind, clear_on_error=False,
+                    progress = activity.progress(directory, kind, clear_on_error=clear_on_error,
                                                  attempt=attempt, isolating=isolating)
                     reports.append(report.enter_context(progress))
             children = opened.enter_context(_Children().reporting(reports)) if reports else None
@@ -168,6 +233,22 @@ def prepare(members, *, isolating=False, kind="landing", identify=_attempt):
 def running_behind(directory, state, entries):
     return _running(directory, "behind", lambda saved: any(
         _same_delivery(saved, state, entry) for entry in entries))
+
+
+@_optional()
+def running_worker(run_dir, state):
+    """The current slot's command and start, Waiting, or SUSPENDED."""
+    if not (current := _worker(state)):
+        return
+
+    def matches(saved):
+        if not _same(saved, current):
+            return False
+        stat = host.proc_stat(current["pid"])
+        return (stat and not stat.exited and stat.state not in ("T", "t")
+                and stat.start == current["ticks"] and host.boot_id() == current["boot"])
+
+    return _running(run_dir, "worker", matches)
 
 
 @_optional()
@@ -192,7 +273,7 @@ def _running(directory, kind, matches):
 
 
 def _check(reports, kind, matches):
-    suspended, stale = None, False
+    suspended, waiting, stale = None, None, False
     for work in reports:
         info = work.identity
         if work.kind != kind or not matches(info.get("attempt")):
@@ -223,4 +304,9 @@ def _check(reports, kind, matches):
                 if isinstance(retries, (list, tuple)) and any(type(p) is int and p == pid for p in retries):
                     reason = "retrying tests"
                 return (f"{reason} on {history.machine_name(place)}", started), False
+        since = info.get("waiting")
+        if record.finite_number(since) and since >= 0 and (waiting is None or since < waiting.since):
+            waiting = Waiting(since)
+    if waiting is not None:
+        return waiting, stale
     return suspended, stale
