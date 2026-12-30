@@ -5,7 +5,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from fixtures.sandbox import Sandbox
+from fixtures.sandbox import SHM, Sandbox
 from agentkit import history
 
 SUITE = "python3 suite.py"
@@ -52,6 +52,10 @@ def start(db, command, tree=None, run="fix-api"):
 
 
 class CheckLookup(Sandbox):
+    def setUp(self):
+        # Building the same disposable histories on disk writes about 50 MiB per run.
+        super().setUp(directory=SHM)
+
     def assert_bounded(self, lookup):
         def measure(more):
             runs = [f"other-{n}" for n in more]
