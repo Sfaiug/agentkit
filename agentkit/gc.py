@@ -683,8 +683,7 @@ def stale_worktree(wt, now, paths, left, *, automatic=False):
                             "why": "no run record", "empty": True}
                 return None
         if (retention.expired(last_used(wt), now, retention.EPHEMERAL_AGE)
-                and (not automatic and not os.path.lexists(os.path.join(wt, ".git"))
-                     or not holds_work(wt))):
+                and not holds_work(wt, orch.git_dirs(wt), automatic=automatic)):
             return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
                     "why": "no run record"}
         return None
@@ -746,7 +745,7 @@ def orphan_empty(wt):
         return None
 
 
-def holds_work(wt):
+def holds_work(wt, dirs, *, automatic):
     """Whether removing a Git checkout no run owns could lose work not yet committed, as git
     sees it.
 
@@ -759,9 +758,11 @@ def holds_work(wt):
     a clone, a repository inside it (`inner_repository`), a checkout locked, one detached,
     and one git cannot read.  What else `git status` does not show, gc does not see.
     """
-    dirs = orch.git_dirs(wt)
+    if dirs is None:
+        # Only manual collection takes remnants whose .git is already gone.
+        return automatic or os.path.lexists(wt / ".git")
     known, private = orch.git_in(wt, "rev-parse", "--absolute-git-dir")
-    if dirs is None or not dirs[1] or known != 0:
+    if not dirs[1] or known != 0:
         return True
     private = Path(os.fsdecode(private.removesuffix(b"\n")))
     lock = None
@@ -896,12 +897,14 @@ def stale_worktrees(now, paths, *, automatic=False):
             if (item := stale_worktree(wt, now, paths, left, automatic=automatic))]
 
 
-def clear_tree(tree, report, *, recheck=False, run_dir=None):
+def clear_tree(tree, report, *, protect=None, run_dir=None):
     """Everything of a tree this user can remove, then git's registration of it in the
     repository git names (`orch.git_dirs`), whatever the layout, unlocked first: git never
     prunes a locked one, and one ak was still making is."""
     dirs = orch.git_dirs(tree)
-    if recheck and retention.busy(tree, retention.process_paths()):
+    # A writer can finish and close during registration. Check for saved work first,
+    # then for handles still open after the last Git query.
+    if (protect and protect(tree, dirs)) or retention.busy(tree, retention.process_paths()):
         worktrees.refuse(tree, run_dir)
         return False
     retention.remove(tree, directory=True, ignore_errors=True)
@@ -945,7 +948,7 @@ def left_behind(tree, report, *, run_dir=None):
         return False
     if not clearable(tree) or not unremovable(tree):
         return True
-    if not clear_tree(tree, report, recheck=True, run_dir=run_dir):
+    if not clear_tree(tree, report, run_dir=run_dir):
         return None
     if not retention.present(tree):
         return False
@@ -1674,7 +1677,8 @@ def gc(report, automatic=False):
                                 done = True
                             else:
                                 run_dir = directory if locked else None
-                                if not clear_tree(path, report, recheck=True, run_dir=run_dir):
+                                protect = functools.partial(holds_work, automatic=automatic)
+                                if not clear_tree(path, report, protect=protect, run_dir=run_dir):
                                     continue
                                 done = left_behind(path, report, run_dir=run_dir) is False
                     elif item["kind"] == "run-scratch":
