@@ -1411,10 +1411,52 @@ class SelectionEvidence(Selection):
                 return real_git(cwd, *args, **kw)
             with patch.object(gitcall, "git", stop_head):
                 self.assertRaises(stop, self._receipt, head)
-        # Moving HEAD stops activation on retry without altering the existing receipt.
+        # Moving HEAD stops activation on retry without altering the existing receipt,
+        # including when a concurrent checkout moves HEAD during deferred solo observation.
+        path.unlink(missing_ok=True)
+        self.git(self.wt, "rm", "-q", reader)
+        self._commit({}, "deleted reader")
+        later = self.head()
+        self.git(self.wt, "checkout", "-q", "--detach", head)
+        real_solo = round_tests._solo_matches
+        def move_during_solo(*a):
+            self.git(self.wt, "checkout", "-q", "--detach", later)
+            return real_solo(*a)
+        with patch.object(round_tests, "_solo_matches", move_during_solo):
+            self.assertEqual(self._receipt(head)[0], ordinary)
         path.write_bytes(frozen)
-        self._commit({"note.txt": "later\n"}, "moved")
         self.assertEqual((self._receipt(head), path.read_bytes()), ((ordinary, saved), frozen))
+        # Commit replacements cannot invent a pattern on target or hide a tie on HEAD.
+        for tie in (False, True):
+            self.git(self.wt, "checkout", "-q", "--detach", head)
+            pat = "scan('*.t','color','BLUE')\n"
+            files = {"paint.t": "set(color=BLUE)\n", "one.t": pat if tie else pat.replace("*.t", "*.csv"),
+                     **({"two.t": pat + "# more\n"} if tie else {})}
+            self._commit(files, f"rep-base-{tie}")
+            self.base = self.head()
+            self._commit({"docs": f"t-{tie}\n"}, f"rep-target-{tie}")
+            target_sha = self.head()
+            if not tie:
+                self._commit({"one.t": pat}, "alt-target")
+            alt = self.head()
+            self.git(self.wt, "checkout", "-q", "--detach", self.base)
+            self._commit({"paint.t": "set(color=GREEN)\n"}, f"rep-head-{tie}")
+            rev = self.head()
+            if tie:
+                self._commit({"two.t": pat + "# edited\n"}, "alt-head")
+                alt = self.git(self.wt, "commit-tree", "HEAD^{tree}", "-p", self.base, "-m", "alt")
+                self.git(self.wt, "checkout", "-q", "--detach", rev)
+            self.times = {"paint.t": 1, "limit.py": round_tests.LONGEST, "one.t": 9, "two.t": 10}
+            lp = self.loop(head=rev, target=target_sha)
+            with (patch.dict(os.environ), patch.object(gitcall, "declared_suite", return_value=SHARDED),
+                  patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+                  patch.object(land, "red_tests", return_value=()),
+                  patch.object(history, "round_audit", return_value=({}, []))):
+                os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+                self.assertNotIn("one.t", round_tests.chosen(lp)[1])
+                self.git(self.wt, "replace", rev if tie else target_sha, alt)
+                self.assertNotIn("one.t", round_tests.chosen(lp)[1])
+                self.git(self.wt, "replace", "-d", rev if tie else target_sha)
 
     def test_assignment_references_pair_literal_assignments_and_quoted_names(self):
         v = verification_patterns

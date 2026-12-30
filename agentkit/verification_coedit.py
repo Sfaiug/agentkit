@@ -122,6 +122,7 @@ class Edits(NamedTuple):
     content: list[str]
     unavailable: set[str]
     edited: list[str] = ()
+    present: set[str] = frozenset()
 
 
 def edits(checkout, before, after):
@@ -137,7 +138,8 @@ def edits(checkout, before, after):
                 content=[p for p in edited if landing_history._label(p)],
                 unavailable={p for p, (old, new, *_) in changes.items()
                              if old not in _REGULAR or new not in _REGULAR},
-                edited=edited)
+                edited=edited,
+                present={p for p, entry in changes.items() if entry[-1] != b"D"})
 
 
 def _raw_history(raw, base, width):

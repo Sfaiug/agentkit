@@ -1006,6 +1006,15 @@ def chosen(lp):
             assignment_result = (winner,)
             if not isinstance(body, bytes):
                 return
+            # Reject local replacements that altered the target tree or changed-path inputs to patterns().
+            reviewed = reviewed_edits()
+            target_tree = trees()[0] if commit == lp.base_sha else _observed(verification_history.root, lp.wt, commit)
+            if (not reviewed or target_tree != tree or origins.keys() != reviewed.present
+                    or not moved <= reviewed.unavailable - reviewed.present):
+                return
+            # Measure solo_matches before final validation and before this addition counts as covered.
+            if observing:
+                solo()
             blob = _blob_id(verification_patterns._empty_tree(trees()[1]).name, body)
             if stats := _observed(file_stats, (winner, blob)):
                 ok = bool(_observed(distinct, winner, stats[winner]))
@@ -1014,8 +1023,6 @@ def chosen(lp):
                     return winner
 
         if select_reader and (choice := _observed(assignment_choice)):
-            if observing:
-                solo()
             add(choice, "assignment_reader")
 
         def assignments():
