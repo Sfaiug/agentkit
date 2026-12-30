@@ -13,8 +13,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, gate, history, host, launch_memory, memory_comparison, memory_forecast  # noqa: E402
-from agentkit import orch, record, stuck, turns, waiter, worker  # noqa: E402
+from agentkit import config, gate, history, host, launch_marker, launch_memory, memory_comparison  # noqa: E402
+from agentkit import memory_forecast, orch, record, stuck, turns, waiter, worker  # noqa: E402
 
 NOW = 20 * 86400
 BIRTH = {"boot": "acme", "ticks": 1}
@@ -352,7 +352,7 @@ class CapacityProjectGrowth(Sandbox):
         self.enterContext(patch.object(host, "process_cgroup", return_value=f"/runs.slice/{unit.name}"))
         return unit.stem, self.enterContext(patch.object(host, "held_mb"))
 
-    def starting_peer(self):
+    def starting_peer(self, peak=500):
         self.seed_launch_history(500, 180, 20)
         scope, held = self.local_unit("peer")
         peer = dict(self.add_holder("peer", SMALL_REPO), pid=os.getpid(), scope=scope)
@@ -360,13 +360,13 @@ class CapacityProjectGrowth(Sandbox):
         directory = config.RUNS / "peer"
         touch = Path.touch
 
-        def launch(role, baseline, at):
+        def launch(role, baseline, at, *, step_at=None):
             def stamp(path):
                 touch(path)
                 ns = at * 10**9 + 1
                 os.utime(path, ns=(ns, ns))
 
-            record.save_state(directory, dict(peer, step=role, step_at=at))
+            record.save_state(directory, dict(peer, step=role, step_at=at if step_at is None else step_at))
             held.return_value = baseline
             with patch.object(Path, "touch", stamp):
                 launch_memory.launch(directory, role)
@@ -378,13 +378,42 @@ class CapacityProjectGrowth(Sandbox):
             self.assertFalse(ok)
 
         launch("executor", 80, NOW - 40)
-        held.return_value = 500
-        self.assertEqual(history.sample_rss("peer"), 500)
+        held.return_value = peak
+        self.assertEqual(history.sample_rss("peer"), peak)
         return held, launch, poll
+
+    def test_trial_keeps_the_sample_when_the_peer_advances(self):
+        held, launch, poll = self.starting_peer(200)
+        first = launch_memory.snapshot()
+        saved = []
+        with patch.object(gate, "observe_admission", saved.append):
+            poll()
+            reviewer = launch("reviewer", 110, NOW - 6)
+            held.return_value = 500
+            self.assertEqual(history.sample_rss("peer"), 500)
+            poll()
+
+        # The executor's stamp changed before observation, the reviewer's during the read.
+        read = launch_marker.read
+
+        def advance(owner, stamp):
+            found = read(owner, stamp)
+            launch("reviewer", 150, NOW - 1)
+            return found
+
+        with patch.object(launch_memory, "_current", None):
+            memory_comparison.observe(saved[0])
+            with patch.object(launch_marker, "read", advance):
+                memory_comparison.observe(saved[1])
+        history.time.time.return_value += 1
+        history.finish_run("peer", final_state="pass")
+        self.assertEqual([(r["trial_starting_mb"], r["trial_admitted"], r["starters"][0].get("observed_ns"))
+                          for r in memory_comparison.evaluate(NOW)],
+                         [(81.25, 1, first.observed_ns), (171.875, 0, reviewer.observed_ns)])
 
     def test_trial_rejects_conflicting_launch_evidence(self):
         held, launch, poll = self.starting_peer()
-        reviewer = launch("reviewer", 110, NOW - 6)
+        reviewer = launch("reviewer", 110, NOW - 6, step_at=NOW - 10)
         slot = reviewer.identity.slot_started_at
         for role, at in (("reviewer", slot + 1), ("executor", slot)):
             self.add_launch("peer", role, 0, reviewer.stamp[1], at, 960, reviewer.observed_ns)
@@ -393,12 +422,16 @@ class CapacityProjectGrowth(Sandbox):
 
         held.return_value = 273
         self.assertEqual(history.sample_rss("peer"), 273)
-        # A retry between the cutoff and stat leaves just its predecessor's sample.
-        retry = launch("reviewer", 120, NOW - 6)
-        self.assertEqual(retry.stamp, reviewer.stamp)
-        with patch.object(gate.time, "monotonic_ns", return_value=reviewer.observed_ns), \
+        # A retry can reuse the stamp even across a step or role change.
+        saved = []
+        with patch.object(gate, "observe_admission", saved.append), \
                 patch.object(history, "peaks_so_far", return_value={}):
             poll()
+        for role, step_at in (("reviewer", NOW - 10), ("reviewer", NOW - 6), ("executor", NOW - 6)):
+            retry = launch(role, 120, NOW - 6, step_at=step_at)
+            self.assertEqual(retry.stamp, reviewer.stamp)
+            with patch.object(launch_memory, "_current", None):
+                memory_comparison.observe(saved[0])
 
         # The stamp is one nanosecond past the poll, already visible at the history read.
         launch("reviewer", 110, NOW)
@@ -411,7 +444,8 @@ class CapacityProjectGrowth(Sandbox):
         with patch.object(history, "recent_peak_rss_mb", later):
             poll()
         history.finish_run("peer", final_state="pass")
-        cases = (("wrong slot", 0), ("wrong role", 0), ("same-time retry", 500), ("late launch", 0))
+        cases = (("wrong slot", 0), ("wrong role", 0), ("same-time retry", 500),
+                 ("fresh step", 500), ("changed role", 500), ("late launch", 0))
         for row, (case, live) in zip(memory_comparison.evaluate(NOW), cases, strict=True):
             with self.subTest(case=case):
                 self.assertEqual((row["trial_starting_mb"], row["trial_admitted"]), (live, live == 0))
