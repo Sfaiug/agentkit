@@ -102,22 +102,23 @@ class _Children:
             self.updates.put((piece, Waiting(activity.time.time())))
         return queued
 
+    def _exited(self, pid):
+        reaped = piece_activity.client_exited(pid)
+        if reaped:
+            return True
+        try:
+            status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            return self.admission or reaped is not None
+        # The watchdog can reap the client during waitid.
+        return status or (reaped is not None and piece_activity.client_exited(pid))
+
     @_optional()
     def __call__(self, pid, piece=None, place=None, retry=False):
-        # Leave /proc to the reader so the writer takes no launch descriptors.
+        # Leave birth ticks to the reader so the writer takes no launch descriptors.
         waited = self.spawned.pop(piece, None)
         tick = _tick() if waited is None else waited
-        admitted = piece_activity.client_exited(pid)
-        if admitted:
-            exited = True
-        else:
-            try:
-                exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            except ChildProcessError:
-                exited = self.admission or admitted is False
-            if not exited and admitted is False:
-                exited = piece_activity.client_exited(pid)
-        if exited:
+        if self._exited(pid):
             if self.admission or waited is not None:
                 self.finished(piece)
             return

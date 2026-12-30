@@ -28,10 +28,9 @@ import secrets
 import select
 import shlex
 import subprocess
-import sys
 import threading
 
-from . import gitcall, record
+from . import gitcall, host, record
 
 _PREFIX = "admit="
 _NOTICE_PREFIX = b"\0"
@@ -184,71 +183,31 @@ def piece(remote, image, tail):
 _POPEN = subprocess.Popen
 _FORKED = threading.local()
 _admitting = ContextVar("piece_activity_admitting", default=None)
-_WAIT_CODE = _POPEN._wait.__code__
-_WAITPID_CODES = (_POPEN._try_wait.__code__, _POPEN._internal_poll.__code__)
-_HANDLE_CODE = _POPEN._handle_exitstatus.__code__
 
 
-def _pipes_closed(proc):
-    """Whether every pipe captured from `proc` already reports hangup."""
-    pipes = []
-    for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
-        if stream is not None and not getattr(stream, "closed", False):
-            fd = stream.fileno()
-            if fd not in pipes:
-                pipes.append(fd)
-    if not pipes:
+@_optional()
+def _waiter_reaped(proc):
+    # waitpid can reap ssh before Popen publishes its returncode. A descendant
+    # can keep the pipe open, so compare only the client's own stdout.
+    if not proc._waitpid_lock.locked():
         return False
-    poller = _retry(select.poll)
-    for fd in pipes:
-        _retry(poller.register, fd, select.POLLHUP)
-    events = dict(_retry(poller.poll, 0))
-    return all(events.get(fd, 0) & select.POLLHUP for fd in pipes)
-
-
-def _finishing(proc):
-    """True when another thread already reaped `proc` and has not yet set `returncode`."""
-    lock = getattr(proc, "_waitpid_lock", None)
-    if lock is None or not lock.locked():
-        return False
+    pipe = os.fstat(proc.stdout.fileno())
     try:
-        frames = sys._current_frames().values()
-    except (gitcall.Stopped, record.StopRequested):
-        raise
-    except Exception:
-        # Cross-thread frame inspection can be denied by an audit hook; fall back
-        # to pipe hangup only when frames are unavailable.
-        with _optional():
-            return _pipes_closed(proc)
-        return False
-    for top in frames:
-        frame = top
-        while frame is not None:
-            code = frame.f_code
-            if code is _HANDLE_CODE or code is _WAIT_CODE or code in _WAITPID_CODES:
-                loc = frame.f_locals
-                if loc.get("self") is proc and (
-                        code is _HANDLE_CODE or loc.get("pid") == proc.pid
-                        or getattr(loc.get("e"), "errno", None) == errno.ECHILD
-                        or (code in _WAITPID_CODES and frame is not top)):
-                    return True
-            frame = frame.f_back
-    return False
+        endpoint = os.stat(f"/proc/{proc.pid}/fd/1")
+    except FileNotFoundError:
+        # A live client can close stdout before it exits.
+        return not host.alive(proc.pid)
+    return not os.path.samestat(pipe, endpoint)
 
 
 def client_exited(pid):
-    """Whether the client announcing admission for `pid` has already been reaped.
-
-    Returns None outside an admission callback for `pid`, True once `Popen` has reaped
-    (or is finishing reaping) that exact client, and False while it still owns `pid`.
-    """
+    """Return None outside this client's admission callback."""
     proc = _admitting.get()
-    if proc is None or getattr(proc, "pid", None) != pid:
+    if proc is None or proc.pid != pid:
         return None
-    # Re-check returncode after inspecting frames so a reap finishing concurrently
-    # cannot release _waitpid_lock between the two checks.
+    # A waiter can publish the exit and release its lock between checks.
     return (getattr(proc, "returncode", None) is not None
-            or _finishing(proc)
+            or _waiter_reaped(proc)
             or getattr(proc, "returncode", None) is not None)
 
 

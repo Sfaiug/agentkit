@@ -3,7 +3,7 @@ start there runs its commands here (`gate.run_round`).  In-process, the helper a
 faked, in a temporary directory."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import errno
 import io
 import json
@@ -392,78 +392,81 @@ class RoundOnHelper(unittest.TestCase):
                         resume.set()
                         self._cleanup_group(pgid, client)
 
-        # Mid-reap paused at waitpid's C return (before Popen binds `pid`), with open descendant
-        # pipe or denied frame inspection, across wait(), wait(timeout), and poll().
+        def profiled(method, event, paused, resume):
+            def pause(_frame, ev, fn):
+                if ev == event and fn is os.waitpid:
+                    paused.set()
+                    resume.wait(5)
+
+            sys.setprofile(pause)
+            try:
+                return method()
+            finally:
+                sys.setprofile(None)
+
+        # waitpid has reaped the client but Popen hasn't received the result yet.
         for hold_pipe in (True, False):
             script = (r"printf '\0abcdef0123456789\nok\n'; read -r _ <&0 2>&- &" if hold_pipe
                       else r"printf '\0abcdef0123456789\nok\n'")
             short = piece_activity.Command(["bash", "-c", script], None, "")
             for mode in ("wait", "timed", "poll"):
-                deny = (patch.object(piece_activity.sys, "_current_frames", side_effect=PermissionError)
-                        if not hold_pipe else contextmanager(lambda: (yield))())
-                with (self.subTest(c_return=mode, hold_pipe=hold_pipe), deny,
-                      check_activity.prepare([(self.run_dir, parked)]) as report,
+                with (self.subTest(c_return=mode, hold_pipe=hold_pipe),
+                      patch.object(sys, "_current_frames", side_effect=PermissionError),
+                      check_activity.prepare([(self.run_dir, parked)]) as report, ThreadPoolExecutor(1) as pool,
                       subprocess.Popen(short, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        start_new_session=True) as client):
-                    pgid, reaped, resume = client.pid, threading.Event(), threading.Event()
+                    reaped, resume = threading.Event(), threading.Event()
                     os.waitid(os.P_PID, client.pid, os.WEXITED | os.WNOWAIT)
                     method = {"wait": client.wait, "timed": lambda: client.wait(5), "poll": client.poll}[mode]
-
-                    def reap():
-                        sys.setprofile(lambda _f, ev, fn: (reaped.set(), resume.wait(5))
-                                       if ev == "c_return" and fn is os.waitpid else None)
-                        try:
-                            method()
-                        finally:
-                            sys.setprofile(None)
-
-                    thread = threading.Thread(target=reap)
-                    thread.start()
+                    waiter = pool.submit(profiled, method, "c_return", reaped, resume)
                     try:
                         self.assertTrue(reaped.wait(5))
                         self.assertIsNone(client.returncode)
                         with self._reused_pid(client.pid):
                             self.assertEqual(next(short.log(client, notice, report.bind("1/1", "acme-mac"))), b"ok\n")
                             resume.set()
-                            thread.join(5)
-                            self.assertEqual(client.returncode, 0)
+                            self.assertEqual(waiter.result(timeout=5), 0)
                             self._dark(parked)
                     finally:
                         resume.set()
-                        thread.join(5)
-                        self._cleanup_group(pgid, client)
+                        self._cleanup_group(client.pid, client)
 
-        # Live helpers stay visible with a peer blocked in wait(): closed outputs (1 or 2 pipes)
-        # and denied frame inspection on a worker wait.
-        for pipes, deny_frames in ((1, False), (2, False), (1, True)):
-            script = (r"printf '\0abcdef0123456789\nready\n'; read -r line" if deny_frames
-                      else r"printf '\0abcdef0123456789\n'; exec >&- 2>&-; read -r line")
+        # The same lock is held before waitpid even starts, and while it waits on a
+        # live client that may already have closed both captured streams.
+        for pipes, mode in ((1, "closed"), (2, "closed"), (1, "c_call"), (1, "worker")):
+            closed = mode == "closed"
+            script = (r"printf '\0abcdef0123456789\n'; exec >&- 2>&-; read -r line" if closed
+                      else r"printf '\0abcdef0123456789\nready\n'; read -r line")
             live_cmd = piece_activity.Command(["bash", "-c", script], None, "")
-            ctx = (check_activity.prepare_worker(self.run_dir, state) if deny_frames
+            ctx = (check_activity.prepare_worker(self.run_dir, state) if mode == "worker"
                    else check_activity.prepare([(self.run_dir, parked)]))
-            deny = (patch.object(piece_activity.sys, "_current_frames", side_effect=PermissionError)
-                    if deny_frames else contextmanager(lambda: (yield))())
-            with (self.subTest(pipes=pipes, deny_frames=deny_frames), deny, ctx as report,
-                  ThreadPoolExecutor(1) as pool,
+            deny = patch.object(sys, "_current_frames", side_effect=PermissionError)
+            with (self.subTest(pipes=pipes, mode=mode), deny if mode == "worker" else nullcontext(),
+                  ctx as report, ThreadPoolExecutor(1) as pool,
                   subprocess.Popen(live_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE if pipes == 2 else subprocess.DEVNULL) as client):
-                if deny_frames:
+                if mode == "worker":
                     report.wait("1/1")()
                     self.evidence(state, lambda seen: isinstance(seen, check_activity.Waiting))
                 log = live_cmd.log(client, notice, report.bind("1/1", "acme-mac"))
-                waiter = pool.submit(client.wait)
+                before, resume = threading.Event(), threading.Event()
+                waiter = (pool.submit(profiled, client.wait, "c_call", before, resume)
+                          if mode == "c_call" else pool.submit(client.wait))
                 try:
-                    self._until(client._waitpid_lock.locked)
-                    self.assertEqual(next(log) if deny_frames else b"".join(log), b"ready\n" if deny_frames else b"")
-                    shown = (self.evidence(state, bool) if deny_frames
+                    if mode == "c_call":
+                        self.assertTrue(before.wait(5))
+                    else:
+                        self._until(client._waitpid_lock.locked)
+                    self.assertEqual(b"".join(log) if closed else next(log), b"" if closed else b"ready\n")
+                    shown = (self.evidence(state, bool) if mode == "worker"
                              else self._until(lambda: check_activity.running(self.run_dir, parked)))
                     self.assertEqual(shown[0], "running tests on acme-mac")
                     self.assertFalse(waiter.done())
                 finally:
+                    resume.set()
                     client.stdin.write(b"done\n")
                     client.stdin.close()
-                    if deny_frames:
-                        self.assertEqual(b"".join(log), b"")
+                    self.assertEqual(b"".join(log), b"")
                     self.assertEqual(waiter.result(timeout=5), 0)
         self.assertIsNone(piece_activity.client_exited(client.pid))
         self.assertFalse(client._waitpid_lock.locked())
