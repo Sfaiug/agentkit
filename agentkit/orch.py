@@ -1647,6 +1647,18 @@ def tagged(socket, ids):
             if sid in ids and owner}
 
 
+def _session_tagged(socket, sid):
+    """Whether that one session holds a non-empty owner tag; None if tmux cannot confirm it."""
+    if not re.fullmatch(r"\$[0-9]+", sid):
+        return None
+    rc, out = tmux_out("show-environment", "-t", sid, socket=socket, utf8=True,
+                       errors="surrogateescape")
+    if rc != 0:
+        return None
+    prefix = f"{guard.TMUX_OWNER}="
+    return any(line.startswith(prefix) and bool(line[len(prefix):]) for line in out.split("\n"))
+
+
 def seated(socket, sessions, finding=None, panes=None):
     """Of one tmux server's sessions, each name with its id and mark, the names that are seats.
 
@@ -1674,8 +1686,12 @@ def seated(socket, sessions, finding=None, panes=None):
         with _PROCESSES_LOCK:
             if _PROCESSES.get("table") is None:
                 return seats
-    owned = tagged(socket, set(strangers.values()))
-    untagged = {name for name, sid in strangers.items() if sid not in owned}
+    if panes is None:
+        owned = tagged(socket, set(strangers.values()))
+        untagged = {name for name, sid in strangers.items() if sid not in owned}
+    else:
+        untagged = {name for name, sid in strangers.items()
+                    if _session_tagged(socket, sid) is False}
     if not untagged:
         return seats
     if finding is None or named(finding, untagged) is not None:
@@ -1769,14 +1785,18 @@ def own_seat(name):
         sname, path, created, attached, mark, sid, home_raw, pid_raw, dead_flag = parts
         if sname != name or not re.fullmatch(r"\$[0-9]+", sid) or dead_flag not in ("0", "1"):
             return None
+        session = (path, created, attached, mark, sid, home_raw)
         if row is None:
-            row = (path, created, attached, mark, sid, home_raw)
-        elif row[3:] != (mark, sid, home_raw):
+            row = session
+        elif row != session:
             return None
         if dead_flag == "0":
-            if not re.fullmatch(r"[1-9][0-9]*", pid_raw):
+            if not re.fullmatch(r"[1-9][0-9]{0,9}", pid_raw):
                 return None
-            live_pids.append(int(pid_raw))
+            pid = int(pid_raw)
+            if pid > 2**31 - 1:
+                return None
+            live_pids.append(pid)
     if row is None:
         return None
     path, created, attached, mark, sid, home_raw = row

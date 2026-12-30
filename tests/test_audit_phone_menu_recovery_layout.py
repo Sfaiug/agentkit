@@ -972,11 +972,19 @@ class Phone(Sandbox):
                     (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\tbad\t0"),
                     (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t0\t0"),
                     (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t4294967295\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t{'9' * 4301}\t0"),
                     (0, "acme\t/\t1\t0\t1\t$0\t/foreign/home\t123\t0"),
                     (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t0\n"
                         f"acme\t/\t1\t0\t1\t$1\t{self.home}\t124\t0"),
                     (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t0\n"
-                        f"acme\t/\t1\t0\t1\t$0\t{self.home}\tbad\t0")):
+                        f"acme\t/\t1\t0\t1\t$0\t{self.home}\tbad\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t1\n"
+                        f"acme\t/other\t1\t0\t1\t$0\t{self.home}\t124\t0"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t1\n"
+                        f"acme\t/\t2\t0\t1\t$0\t{self.home}\t124\t1"),
+                    (0, f"acme\t/\t1\t0\t1\t$0\t{self.home}\t123\t1\n"
+                        f"acme\t/\t1\t1\t1\t$0\t{self.home}\t124\t0")):
             with patch.object(orch, "tmux_out", return_value=bad):
                 self.assertIsNone(orch.own_seat("acme"))
                 self.assertIsNone(orch.open_seat("acme"))
@@ -1158,6 +1166,25 @@ class Phone(Sandbox):
             assert_exact("retained-dead")
             self.assertIsNone(orch.open_seat("retained-dead"))
             assert_exact("retained-dead")
+
+        # A tagged side session closing between list-panes and its owner check stays absent,
+        # even when a held process table still holds its harness PID.
+        side_ready = self.root / "agents" / "side.ready"
+        run_tmux(self.env, "new-session", "-d", "-s", "acme-closing",
+                 "-e", "AK_TMUX_OWNER=acme-shell-extra", *agent_cmd,
+                 str(side_ready)).check_returncode()
+        wait_for(side_ready.exists)
+
+        def close_before_tag(*args, **kw):
+            if args[:1] in (("show-environment",), ("source-file",)):
+                run_tmux(self.env, "kill-session", "-t", "=acme-closing").check_returncode()
+            return real_tmux(*args, **kw)
+
+        with orch.one_reading():
+            orch.processes()
+            self.assertIsNone(orch.open_seat("acme-closing"))
+            with patch.object(orch, "tmux_out", side_effect=close_before_tag):
+                self.assertIsNone(orch.open_seat("acme-closing"))
 
         # Dead pane with empty PID is accepted; paired with a live pane it is live.
         dead_line = f"acme\t/\t1\t0\t1\t$0\t{self.home}\t\t1"
