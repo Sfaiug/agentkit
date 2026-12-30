@@ -65,11 +65,15 @@ class WaitEndsWithItsRuns(Sandbox):
         self.receipt(state="running", review_pr=PR + "/")
         self.assertEqual(self.wait(), (0, f"{SEAT}: waiting on PR #26\n", ""))
         watch.wait_over(self.cfg, lambda _line: None)
-        self.assertEqual(watch.waiting_on(SEAT)["on"], PR)
-        self.receipt(state="error", verdict="FAIL", review_pr=PR + "/", finished_at=1_800_000_600)
+        wait = watch.waiting_on(SEAT)
+        self.assertEqual(wait["on"], PR)
+        self.receipt("undated", state="error", review_pr=PR, finished_at="unknown")
+        self.receipt("earlier", state="error", review_pr=PR, finished_at=wait["at"] + 1)
+        self.receipt(state="error", verdict="FAIL", review_pr=PR + "/", finished_at=wait["at"] + 2)
         watch.wait_over(self.cfg, lambda _line: None)
         self.assertIsNone(watch.waiting_on(SEAT))
-        self.assertEqual(watch.seat_read(SEAT)["wait"]["over"], UNWATCHED)
+        wait = watch.seat_read(SEAT)["wait"]
+        self.assertEqual((wait["over"], wait["run"]), (UNWATCHED, RUN))
 
     def test_a_stalled_review_ends_the_wait_with_its_resume(self):
         self.receipt(state="running", review_pr=PR)

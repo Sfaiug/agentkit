@@ -5041,9 +5041,10 @@ def wait_fact(wait):
             return False, "", None
         if facts:
             return facts[0]
-        ended = [state for state in runs if state.get("state") in run_record.ENDED
-                 and (state.get("finished_at") or 0) >= (wait.get("at") or 0)]
-        last = max(ended, key=lambda state: state.get("finished_at") or 0, default=None)
+        ended = (state for state in runs if state.get("state") in run_record.ENDED
+                 and run_record.finite_number(state.get("finished_at"))
+                 and state["finished_at"] >= (wait.get("at") or 0))
+        last = max(ended, key=lambda state: state["finished_at"], default=None)
         return True, (f"PR #{number} is open with no ak run going on it: "
                       f"ak run --review-pr {on} --bg takes it"), last and last["run_id"]
     if data["state"] == "MERGED":
