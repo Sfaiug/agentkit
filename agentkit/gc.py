@@ -1006,6 +1006,31 @@ def clearable(tree):
             and tree.is_dir() and not worktrees.under_code(tree))
 
 
+def _absent(path):
+    """Whether lstat confirms `path` is gone, leaving permission and I/O errors inconclusive."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+def _read_leftovers():
+    """Existing leftovers dict for updating, {} if absent, or None if unreadable."""
+    ledger = config.STATE / "gc-leftovers.json"
+    if _absent(ledger):
+        return {}
+    try:
+        data = json.loads(retention.read_bytes(ledger))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False):
     """Whether a tree gc just tried to remove is still there, or None on refusal.
 
@@ -1014,7 +1039,7 @@ def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False):
     reported once; every planner passes it by from then on, since no daily retry changes
     it.  One still there for any other reason, or one `clearable` refuses, is left as it is.
     """
-    if not retention.present(tree):
+    if _absent(tree):
         return False
     if not clearable(tree) or not unremovable(tree):
         return True
@@ -1024,16 +1049,20 @@ def left_behind(tree, report, *, run_dir=None, cleared=False, had_git=False):
         # remains without trying to distinguish it from a new save or deleting again.
         if retention.busy(tree, retention.process_paths()):
             worktrees.refuse(tree, run_dir)
-            if not (had_git and not os.path.lexists(tree / ".git")):
+            if not (had_git and _absent(tree / ".git")):
                 return None
             # Partial removal took .git, so a later manual pass would see a plain directory
             # and erase a draft written here. Preserve it in leftovers while still refusing it.
             refused = True
     elif not clear_tree(tree, report, run_dir=run_dir):
         return None
-    if not retention.present(tree):
+    if _absent(tree):
         return None if refused else False
-    left = {path: at for path, at in leftovers().items() if retention.present(Path(path))}
+    current = _read_leftovers()
+    if current is None:
+        worktrees.refuse(tree, run_dir)
+        return None
+    left = {path: at for path, at in current.items() if not _absent(Path(path))}
     if str(tree) not in left:
         left[str(tree)] = time.time()
         config._write_json(config.STATE / "gc-leftovers.json", left)

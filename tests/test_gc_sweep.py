@@ -1612,6 +1612,95 @@ class GcSweep(Sandbox):
                 self.assertFalse(any(f"gc: left {resave}:" in line for line in later_logs))
                 self.assertEqual(sum(f"gc: left {locked}:" in line for line in later_logs), 1)
 
+    def test_leftover_update_preserves_prior_entries_and_inconclusive_git_checks(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        self.stack.enter_context(patch.object(gc, "pack_repositories"))
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        (self.repo / ".git" / "info" / "exclude").write_text("build/\n")
+        ledger = config.STATE / "gc-leftovers.json"
+        remove, read_bytes, lstat = retention.remove, retention.read_bytes, os.lstat
+
+        # Neither a transient read error on gc-leftovers.json nor a transient lstat error on an
+        # earlier leftover path may drop a previously protected draft.
+        for failure in ("read", "lstat"):
+            with self.subTest(failure=failure):
+                previous = config.WT / f"previous-{failure}"
+                self.locked_tree(previous)
+                prev_draft = previous / "draft"
+                prev_draft.write_text("previous work")
+                config._write_json(ledger, {str(previous): time.time()})
+                wt = self.seat(self.repo, f"resave-{failure}")
+                self.locked_tree(wt)
+                self.aged(wt, 2 * DAY)
+                writers, errors = [], []
+
+                def save(path, **kw):
+                    remove(path, **kw)
+                    if path == wt and wt.exists() and not writers:
+                        stream = open_files.enter_context((wt / "tracked").open("w"))
+                        stream.write("second draft")
+                        stream.flush()
+                        writers.append(stream)
+
+                def failing_read(path):
+                    if path == ledger and writers and not errors:
+                        errors.append(path)
+                        raise OSError(errno.EIO, "temporary read error")
+                    return read_bytes(path)
+
+                def failing_lstat(path, *args, **kw):
+                    if path == previous and writers and not errors:
+                        errors.append(path)
+                        raise OSError(errno.EIO, "temporary stat error")
+                    return lstat(path, *args, **kw)
+
+                with ExitStack() as open_files:
+                    with (patch.object(retention, "remove", save),
+                          patch.object(retention, "read_bytes",
+                                       failing_read if failure == "read" else read_bytes),
+                          patch.object(os, "lstat",
+                                       failing_lstat if failure == "lstat" else lstat)):
+                        gc.gc(lambda _: None)
+                    self.assertEqual(len(writers), 1)
+                    self.assertEqual(len(errors), 1)
+                    self.assertFalse((wt / ".git").exists())
+                self.assertIn(str(previous), gc.leftovers())
+                self.assertEqual(str(wt) in gc.leftovers(), failure == "lstat")
+                with patch.object(time, "time", return_value=time.time() + 3 * DAY):
+                    gc.gc(lambda _: None)
+                self.assertEqual(prev_draft.read_text(), "previous work")
+                if failure == "lstat":
+                    self.assertEqual((wt / "tracked").read_text(), "second draft")
+
+        # Losing search permission on a read-only checkout makes .git lookup inconclusive;
+        # keep the pass refusal without permanently adding the registered checkout to leftovers.
+        locked = self.seat(self.repo, "temporarily-unsearchable")
+        self.aged(locked, 2 * DAY)
+        locked.chmod(0o555)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o755))
+        clear = gc.clear_tree
+        opened = []
+        with worktrees.removal_pass() as refused, ExitStack() as open_files:
+            def during_clear(tree, *args, **kw):
+                result = clear(tree, *args, **kw)
+                if tree == locked and result:
+                    opened.append(open_files.enter_context((locked / "tracked").open("a")))
+                    locked.chmod(0o444)
+                return result
+
+            with patch.object(gc, "clear_tree", during_clear):
+                gc.gc(lambda _: None)
+            self.assertEqual(len(opened), 1)
+            self.assertIn(locked, refused)
+            self.assertNotIn(str(locked), gc.leftovers())
+            locked.chmod(0o755)
+        self.assertTrue((locked / ".git").is_file())
+        with patch.object(time, "time", return_value=time.time() + 3 * DAY):
+            gc.gc(lambda _: None)
+        self.assertFalse(locked.exists())
+
     def test_orphan_worktree_stays_if_writer_starts_during_final_git_queries(self):
         self.stack.enter_context(patch.object(retention, "process_dirs",
                                               return_value=[Path("/proc") / str(os.getpid())]))
