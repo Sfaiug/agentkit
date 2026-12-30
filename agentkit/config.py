@@ -2912,7 +2912,7 @@ def seat_paused(record):
 
 def seat_paused_at(record):
     """When `seat_paused` last changed on this record, or None when absent or invalid."""
-    at = (record or {}).get("seat_paused_at")
+    at = record.get("seat_paused_at") if isinstance(record, dict) else None
     try:
         return at if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) and at > 0 else None
     except OverflowError:

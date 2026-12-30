@@ -201,7 +201,17 @@ def slot_order(state):
             state.get("run_id") or "")
 
 
-def _slot_sessions(waiting):
+def _seat_paused_at(record):
+    """Display-only pause edge; an unavailable reader leaves it unknown without disturbing admission."""
+    try:
+        return config.seat_paused_at(record)
+    except (run_record.StopRequested, gitcall.Stopped):
+        raise
+    except Exception:
+        return None
+
+
+def _slot_sessions(waiting, *, edge_for=None):
     # A rename may flatten the next alias while we read the first. Check the endpoints
     # afresh even if every launch name originally pointed to itself.
     current = {name: name for state in waiting if (name := transitions.launched_name(state))}
@@ -219,11 +229,14 @@ def _slot_sessions(waiting):
         if step and updated == current:
             break
         current = updated
-    return (current, {name for name, record in records.items() if config.seat_first(record)},
-            {name: config.seat_paused(record) for name, record in records.items()
-             if record is not None},
-            {name: config.seat_paused_at(record) for name, record in records.items()
-             if record is not None})
+    first = {name for name, record in records.items() if config.seat_first(record)}
+    paused = {name: config.seat_paused(record) for name, record in records.items()
+              if record is not None}
+    if edge_for is None:
+        return current, first, paused
+    seat = current.get(edge_for)
+    edge = _seat_paused_at(records[seat]) if paused.get(seat) and records.get(seat) is not None else None
+    return current, first, paused, edge
 
 
 # Memory is what admission guards, and the CPU only once the runs building stand still for it
@@ -348,7 +361,7 @@ def _paused_out(state, sessions=None, paused=None):
     if transitions.slot_started(state):
         return False
     if sessions is None or paused is None:
-        sessions, _, paused, _ = _slot_sessions([state])
+        sessions, _, paused = _slot_sessions([state])
     return paused.get(sessions.get(name)) and bool(slot_order(state)[0])
 
 
@@ -360,9 +373,11 @@ def _slot_census(state, *, green=False):
             holders.append(other)
         elif place == "waiting":
             waiting.append(other)
-    sessions, first, paused, paused_at = _slot_sessions(waiting)
-    seat = sessions.get(transitions.launched_name(state))
-    _REFUSAL.paused_at = paused_at.get(seat) if paused.get(seat) else None
+    own = transitions.launched_name(state)
+    edge_for = own if own and not transitions.slot_started(state) else ""
+    sessions, first, paused, paused_at = _slot_sessions(waiting, edge_for=edge_for)
+    seat = sessions.get(own)
+    _REFUSAL.paused_at = paused_at
     if (capture := _active_capture()) is not None and capture.get("census") is state:
         capture["seat_first"] = seat in first
     # The owner, 17 Dec 2026, on what a pause leaves going: "let them finish their work, btu then

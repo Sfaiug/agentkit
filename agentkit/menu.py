@@ -1536,9 +1536,8 @@ def _slot_wait(state, now):
         name = transitions.launched_name(state)
         can_pause = name and not started and not priority
         if can_pause:
-            sessions, _, marks, edges = gate._slot_sessions([state])
-            seat = sessions.get(name)
-            mark, paused_at = marks.get(seat), edges.get(seat)
+            sessions, _, marks, paused_at = gate._slot_sessions([state], edge_for=name)
+            mark = marks.get(sessions.get(name))
     except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:

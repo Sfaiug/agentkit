@@ -393,6 +393,14 @@ class SeatBar(Sandbox):
             gate._save_queue(1, ["acme"], turns={(False, True, True, "fix-api", ""): (0, ["acme"])})
             self.assertTask(state, (0, "waiting"), "waiting for a slot")
             sessions.assert_not_called()
+        # An unavailable pause-date reader keeps paused with unknown age; stops propagate.
+        gate._save_queue(1, ["other"], poller="other")
+        with self.no_census(), patch.object(config, "seat_paused_at", side_effect=AttributeError("unavailable")):
+            self.assertSlot(dict(state, slot_wait_kind="disk", slot_wait_reason="waiting for disk · 2 G free, needs 5 G"),
+                            "paused", gate.slot_line(None))
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with patch.object(config, "seat_paused_at", side_effect=stop), self.assertRaises(stop):
+                menu.task_projection(state, now=NOW)
 
     def test_put_back_first_place_propagates_git_stop_on_task_and_earlier_contender(self):
         self.seat("fix-api")

@@ -575,6 +575,21 @@ class Slots(unittest.TestCase):
                 clock.return_value = 9200
                 self.assertIsNone(menu.task_projection(later).age, bad_edge)
                 self._refused(later, since=9200)
+            # An unavailable pause-date reader never disturbs peer or paused admission, while stops propagate.
+            seat_path.write_text(json.dumps(raw))
+            clock.return_value = 9250
+            self._refused(later, since=9200)
+            with patch.object(config, "seat_paused_at", side_effect=AttributeError("unavailable")) as reader:
+                self.assertFalse(gate.claim_slot(peer))
+                self.assertEqual((peer["slot_wait_kind"], gate.slot_queue()[2]), ("disk", ["first"]))
+                reader.assert_not_called()
+                clock.return_value = 9260
+                self._refused(later, since=9260)
+                self.assertEqual(later["slot_wait_kind"], "paused")
+                self.assertEqual((menu.task_projection(later).reason, menu.task_projection(later).age), ("paused", None))
+            for stop in (record.StopRequested, gitcall.Stopped):
+                with patch.object(config, "seat_paused_at", side_effect=stop), self.assertRaises(stop):
+                    gate.claim_slot(later)
 
 
 if __name__ == "__main__":
