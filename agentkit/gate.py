@@ -4000,7 +4000,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     publish = check_activity.on_child.get()    # the piece pool does not inherit the check
     split = shard is None and names_shard(command)
     if publish and not split:
-        kwargs["on_child"] = lambda pid: publish(pid, retry=retrying)
+        kwargs["on_child"] = publish.bind(retry=retrying)
     if shard is not None:
         label, share = go_label(shard, only, chosen), shard if only is None else "1/1"
         if log is not None:
@@ -4313,8 +4313,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                                  **prepare}
                         code, killed = None, False
                         if publish:
-                            here["on_child"] = lambda pid: publish(
-                                pid, piece, there and there.alias, retry=not first)
+                            # A lost piece gets first-go limits again, but has already run.
+                            here["on_child"] = publish.bind(
+                                piece, there and there.alias, retry=shard in asked_at)
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)

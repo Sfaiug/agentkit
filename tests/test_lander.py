@@ -983,7 +983,9 @@ class Lander(LanderFixture, unittest.TestCase):
             self.assertEqual(tasks(), [(2, "waiting")] * 2)
             launch(["cat"], limit, stdin=subprocess.PIPE, on_child=on_child, on_spawn=observe)
             self.assertEqual(tasks(), [(2, "waiting")] * 2)
-            return int(remote and env["AK_SHARD"] == "1/2"), "", False
+            # One failed normally, the other was lost and requeued as a first go.
+            code = 1 if env["AK_SHARD"] == "1/2" else helper.LOST
+            return code if remote else 0, "", False
 
         with (patch.object(activity, "time") as display,
               patch.object(worker, "limited", run),
@@ -991,7 +993,7 @@ class Lander(LanderFixture, unittest.TestCase):
               patch.object(helper, "finish"), patch.object(helper, "piece", return_value=["remote"]),
               patch.object(helper, "failed", return_value=[])):
             land.check_line(self.turn)
-        self.assertEqual(places, [away.alias, away.alias, gate.history.machine_name()])
+        self.assertEqual(places, [away.alias] * 2 + [gate.history.machine_name()] * 2)
         self.assertTrue(all("land" in self.wait(d) for d in members))
 
     def test_a_checked_member_claimed_before_the_verdict_ends_the_pass(self):

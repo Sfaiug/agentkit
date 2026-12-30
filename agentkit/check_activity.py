@@ -8,6 +8,7 @@ display needs each child's birth ticks. They suffice within a live mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
+from functools import partial
 import os
 from queue import SimpleQueue
 import time
@@ -41,6 +42,10 @@ class _Children:
 
     def __init__(self):
         self.updates = SimpleQueue()
+
+    @_optional()
+    def bind(self, piece=None, place=None, *, retry=False):
+        return partial(self, piece=piece, place=place, retry=retry)
 
     @_optional()
     def __call__(self, pid, piece=None, place=None, retry=False):

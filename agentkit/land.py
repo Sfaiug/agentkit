@@ -1858,7 +1858,7 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
             done.callback(_put_back, scratch, head)
         elif not alias:
             return None
-        on_child = functools.partial(publish, place=alias) if publish else None
+        on_child = publish.bind(place=alias) if publish else None
         identity = {"head_sha": head, "tree_sha": tree}
         attempt = done.enter_context(landing_history.check(directory, state, identity, "probe", batch))
         with log_path.open("wb") as output, history.check(
