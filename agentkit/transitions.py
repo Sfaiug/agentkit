@@ -906,11 +906,9 @@ def continue_line(state, run_dir=None):
     if failed_at_budget(state):
         # Other runs can only reduce the saved limit and cannot undo a recorded stop.
         # Older records may still need the host's policy or a count of the last findings.
-        if (limit := run_record.kept_policy(state).get("review_rounds")) is not None:
-            rows = state["round_summaries"]
-            last = rows[-1] if isinstance(rows, list) else None
-            if state["rounds"] >= limit or (isinstance(last, dict) and last.get("rescope")):
-                return ""
+        limit = run_record.kept_policy(state).get("review_rounds")
+        if (limit is not None and state["rounds"] >= limit) or recorded_rescope(state):
+            return ""
         cap = lineage_cap(state, run_dir or config.RUNS / state["run_id"])
         if state["rounds"] >= cap or rescoped(state):
             return ""
@@ -2263,8 +2261,10 @@ def change_spent(state):
     if state.get("review_pr") and not state.get("own_pr"):
         return False
     try:
-        return change_budget(state, config.RUNS / (state.get("run_id") or "-"), 1,
-                             rounds_spent(state, reserved=False))[1] is not None
+        own = rounds_spent(state, reserved=False)
+        if 0 < run_record.kept_policy(state).get("review_rounds", 0) <= own:
+            return True
+        return change_budget(state, config.RUNS / (state.get("run_id") or "-"), 1, own)[1] is not None
     except config.Error:
         return False
 
@@ -2329,6 +2329,13 @@ def _rescope(state, count):
         return None
     return (f"The review left {count} blocking finding{'s' * (count != 1)}, at or past "
             f"rescope_findings = {number}: rescope the task.")
+
+
+def recorded_rescope(state):
+    """A saved stop alone settles the next step even when the policy or findings are missing."""
+    rows = state.get("round_summaries")
+    last = rows[-1] if isinstance(rows, list) and rows else None
+    return last.get("rescope") if isinstance(last, dict) else None
 
 
 def rescoped(state):

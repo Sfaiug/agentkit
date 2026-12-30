@@ -1808,7 +1808,7 @@ def next_move(state, way):
     named = way.removeprefix("continue: ") or retry_command(state)
     if named:
         return RESULT_NAMES, f", `{named}`"
-    if _at_budget(state) and review_failed(state):
+    if _at_budget(state) and (review_failed(state) or transitions.recorded_rescope(state)):
         return "split the task", ""
     branch, failed = state.get("branch"), state.get("state") == "fail"
     if state.get("state") == "blocked" or failed and branch and transitions.change_spent(state):

@@ -55,6 +55,22 @@ class DecisionLine(Sandbox):
         self.assertEqual((directory / "result.md").read_text().splitlines()[2], expected)
         self.assertIn(expected + ". Result:", handback.handback_line(state, directory, self.cfg))
 
+    def test_a_saved_stop_decides_the_next_step_without_listing_runs(self):
+        state = dict(run_id="retry", state="fail", verdict="FAIL", rounds=1,
+                     worktree=str(self.root), branch="ak/retry")
+        rescope = dict(state, review_records=[CLAIM, {"kind": "done"}],
+                       round_summaries=[dict(round=1, rescope="split this task")])
+        partial = dict(rescope, policy={"review_rounds": "unreadable"}, review_records=[])
+        spent = dict(state, policy={"review_rounds": 1}, review_records=[{"kind": "done"}],
+                     round_summaries=[dict(round=1, rescope=None, done_when=False)],
+                     review=dict(overridden="the reviewer said PASS while done-when is failing"))
+        with patch.object(record, "run_paths", side_effect=AssertionError):
+            for run_state, step in ((rescope, "split the task"), (partial, "split the task"),
+                                    (spent, "split or redesign the task")):
+                with self.subTest(policy=run_state.get("policy")):
+                    report = handback.decision_line(run_state, config.RUNS / "retry", save=False, report=True)
+                    self.assertIn(f"Next: {step}", report)
+
     def test_a_failed_build_is_never_sent_on_from_a_branch_with_no_review_left(self):
         directory, state = self.ending("late", spent=1, state="fail", verdict="FAIL", recovery_pending=True,
                                        merge_note="done-when or review after the final check did not pass",
