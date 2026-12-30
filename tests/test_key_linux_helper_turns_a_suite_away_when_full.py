@@ -283,6 +283,115 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         self.assertEqual(self.offer(), (1, 57958))
         self.inventory_calls("ps inspect")
 
+    def test_prepare_uses_one_inventory_for_both_reservations(self):
+        state = self.machine / "docker"
+        containers = state / "containers"
+
+        def reset():
+            for path in (*containers.iterdir(), *self.root.glob("*/reserved"),
+                         *state.glob("after-*"), state / "ending", state / "reply",
+                         state / "Memory", state / "calls"):
+                path.unlink(missing_ok=True)
+            (self.machine / "load").write_text("0.00, 0.00, 0.00")
+
+        with self.subTest("empty helper"):
+            self.assertEqual(self.prepare("empty", "3", "", "32768"), 0)
+            self.assertEqual((self.root / "empty/reserved").read_text(), "3 32768\n")
+            self.inventory_calls("ps")
+
+        with self.subTest("single piece, claim handoff and retry"):
+            reset()
+            self.assertEqual(self.prepare("first", "", "", "32768"), 0)
+            self.inventory_calls("ps")
+            self.running("ak-first-1-2", 2, 1)    # replaces first's claim for both prices
+            self.assertEqual(self.prepare("later", "3", "", "32768"), 0)
+            self.assertEqual((self.root / "later/reserved").read_text(), "3 32768\n")
+            self.inventory_calls("ps inspect")
+            self.assertEqual(self.prepare("sibling", "1", "", "1024"), 0)
+            self.inventory_calls("ps inspect")
+            # Retry replaces only later's quote while keeping sibling's intact.
+            self.assertEqual(self.prepare("later", "3", "", "32768"), 0)
+            self.inventory_calls("ps inspect")
+            self.assertEqual((self.root / "later/reserved").read_text(), "3 32768\n")
+            self.assertEqual((self.root / "sibling/reserved").read_text(), "1 1024\n")
+            self.assertEqual(self.prepare("later", "3", "", "57000"), 252)
+            self.inventory_calls("ps inspect")
+            self.assertFalse((self.root / "later/reserved").exists())
+            self.assertEqual((self.root / "sibling/reserved").read_text(), "1 1024\n")
+
+        with self.subTest("split inventory change"):
+            reset()
+            self.running("first", 2, 48)
+            self.arm("after-inspect", 'rm containers/first\n'
+                                      'echo "7000000000 1073741824" >containers/next\n')
+            self.assertEqual(self.prepare("later", "3", "", "32768"), 252)
+            self.assertFalse((self.root / "later/reserved").exists())
+            self.inventory_calls("ps inspect")
+            self.assertEqual(self.prepare("later", "3", "", "32768"), 252)
+            self.assertFalse((self.root / "later/reserved").exists())
+            self.inventory_calls("ps inspect")
+
+        with self.subTest("hold rules with one inventory"):
+            reset()
+            self.running("first", 1, 1)
+            self.assertEqual(self.prepare("half", "", "", "32768"), 0)
+            self.assertEqual((self.root / "half/reserved").read_text(), "4 32768\n")
+            self.inventory_calls("ps inspect")
+            (self.root / "half/reserved").unlink()
+            (self.machine / "load").write_text("2.55, 0.00, 0.00")    # 2.9 spare >= quarter 2
+            self.assertEqual(self.prepare("quoted", "3", "quote", "1024"), 0)
+            self.assertEqual((self.root / "quoted/reserved").read_text(), "3 1024\n")
+            self.inventory_calls("ps inspect")
+            (self.root / "quoted/reserved").unlink()
+            (self.machine / "load").write_text("0.00, 0.00, 0.00")
+            head = (self.root / "half/heads").read_text().strip()
+            warm = io.BytesIO()
+            with tarfile.open(fileobj=warm, mode="w") as tar:
+                for name, data in (("image/Containerfile", b"FROM docker.io/library/alpine:3.20\n"),
+                                   ("heads", f"{head} {head}\n".encode())):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+            saved, self.parcel = self.parcel, warm
+            try:
+                self.assertEqual(self.prepare("warm", "2", "warm", "1024"), 0)
+            finally:
+                self.parcel = saved
+            self.assertEqual((self.root / "warm/reserved").read_text(), "2 1024\n")
+            self.inventory_calls("ps inspect")
+
+        with self.subTest("ending pieces retry and bad inventory leaves no promise"):
+            reset()
+            self.running("kept", 5, 3)
+            (state / "ending").touch()
+            for n in range(2):
+                self.running(f"old-{n}", 1, 7)
+            self.assertEqual(self.prepare("retry", "3", "", "32768"), 0)
+            self.assertEqual((self.root / "retry/reserved").read_text(), "3 32768\n")
+            self.inventory_calls("ps inspect " * 3)
+            (state / "ending").unlink()
+            for reply in ("5000000000\n", "5000000000 ?\n"):
+                (state / "reply").write_text(reply)
+                self.assertEqual(self.prepare("bad", "1", "", "1024"), 253)
+                self.assertFalse((self.root / "bad/reserved").exists())
+                self.inventory_calls("ps inspect")
+
+        with self.subTest("cpu-only path does not require memory"):
+            reset()
+            self.running("other", 1, 1)
+            (state / "Memory").write_text("?\n")
+            (self.machine / "bin/free").write_text("#!/bin/sh\nexit 1\n")
+            self.assertEqual(self.prepare("turn", "2"), 0)
+            self.assertEqual((self.root / "turn/reserved").read_text(), "2\n")
+            self.inventory_calls("ps inspect")
+            self.assertEqual(self.prepare("need-mem", "2", "", "1024"), 253)
+            self.assertFalse((self.root / "need-mem/reserved").exists())
+            self.inventory_calls("ps inspect")
+            (state / "Memory").unlink()
+            self.assertEqual(self.prepare("free-bad", "2", "", "1024"), 253)
+            self.assertFalse((self.root / "free-bad/reserved").exists())
+            self.inventory_calls("ps inspect")
+
     def test_pieces_ending_one_after_another_leave_the_probe_the_rest(self):
         state = self.machine / "docker"
         self.running("kept", 5, 3)

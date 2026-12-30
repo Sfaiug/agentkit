@@ -81,6 +81,18 @@ class TwoSuitesPrepare(unittest.TestCase):
                          ["first", "first", "second", "second"])
         self.git("-C", mirror, "fsck", "--strict")
 
+    def test_memory_only_admission_reserves_memory_and_skips_cpu_only(self):
+        images = ["ak-helper-acme:one", "ak-helper-other:one"]
+        codes = self.prepares(("first", images[0], "acme", "3", "", "3000"),
+                              ("second", images[1], "other", "3", "", "3000"))
+        self.assertCountEqual(codes, [0, 252])
+        winner, loser = ("first", "second") if codes[0] == 0 else ("second", "first")
+        root = self.fake / ".agentkit-helper"
+        self.assertEqual((root / winner / "reserved").read_text(), "0 3000\n")
+        self.assertFalse((root / loser / "reserved").exists())
+        self.assertEqual(self.prepares(("turn", images[0], "acme", "3")), [0])
+        self.assertFalse((root / "turn/reserved").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
