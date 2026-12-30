@@ -973,12 +973,10 @@ def chosen(lp):
             if not any(0 < cost <= cap and name not in taken_paths and _whole_file(name)
                        for name, cost in times.items()):
                 return
-            if not (reviewed := reviewed_edits()):
+            if not (reviewed := reviewed_edits()) or not (changed_tests := timed_edits(reviewed.content)):
                 return
-            changed_tests = timed_edits(reviewed.content)
-            if not changed_tests or not verification_patterns._has_assignment_change(lp.wt, *trees(), changed_tests):
-                return
-            if not (matches := patterns()["pattern_matches"]):
+            if (not verification_patterns._has_assignment_change(lp.wt, *trees(), changed_tests)
+                    or not (matches := patterns()["pattern_matches"])):
                 return
             readers = list(dict.fromkeys(
                 path for name in matches
@@ -1006,11 +1004,10 @@ def chosen(lp):
             assignment_result = (winner,)
             if not isinstance(body, bytes):
                 return
-            # Reject local replacements that altered the target tree or changed-path inputs to patterns().
-            reviewed = reviewed_edits()
+            # Reject local replacements that altered the target tree or origins/rename inputs to patterns().
             target_tree = trees()[0] if commit == lp.base_sha else _observed(verification_history.root, lp.wt, commit)
-            if (not reviewed or target_tree != tree or origins.keys() != reviewed.present
-                    or not moved <= reviewed.unavailable - reviewed.present):
+            diff = _observed(verification_patterns._origins_diff, lp.wt, *trees())
+            if target_tree != tree or diff is None or suite_times._parse_origins(diff) != origins:
                 return
             # Measure solo_matches before final validation and before this addition counts as covered.
             if observing:
@@ -1026,17 +1023,10 @@ def chosen(lp):
             add(choice, "assignment_reader")
 
         def assignments():
-            if assignment_result is None:
-                if not (found := assignment_match()):
-                    return None
-                winner = found[0]
-            elif isinstance(assignment_result, list):
+            if isinstance(assignment_result, list):
                 return assignment_result
-            elif not assignment_result:
-                return None
-            else:
-                winner = assignment_result[0]
-            return [winner] if _regular(lp.wt, winner) and distinct(winner) else None
+            found = assignment_match() if assignment_result is None else assignment_result
+            return [found[0]] if found and _regular(lp.wt, found[0]) and distinct(found[0]) else None
 
         def observe():
             found = solo()

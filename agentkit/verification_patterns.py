@@ -509,6 +509,14 @@ def _assignment_changes(edits):
     return changed, remaining
 
 
+def _origins_diff(checkout, before, after):
+    with local_objects.reader(checkout, _empty_tree(before).name) as (git, matches_format):
+        if not matches_format():
+            return None
+        res = git("diff-tree", "-r", "--find-renames", "--name-status", "-z", before, after, "--")
+    return None if res.returncode or res.stderr else res.stdout.decode("utf-8", "surrogateescape")
+
+
 def _has_assignment_change(checkout, before, after, edited):
     if (not local_objects._oid(before) or not local_objects._oid(after, len(before))
             or not _valid_paths(edited, MAX_CHANGED, suite_maintenance._file) or not edited):
