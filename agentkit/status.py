@@ -509,7 +509,7 @@ def _read_peer(name):
         # The ordinal omits ended records. Only borrow their finish times.
         if snapshot and isinstance(state, dict) and run_record.not_ended(state):
             return
-    if not isinstance(state, dict) or state.get("run_id", name) != name:
+    if not isinstance(state, dict):
         return
     if not run_record.not_ended(state):
         return state, False
@@ -519,7 +519,8 @@ def _read_peer(name):
 
 
 def _peer(name):
-    return look.once((_peer, config.RUNS, name), lambda: _read_peer(name)) or ({}, False)
+    peer = look.once((_peer, config.RUNS, name), lambda: _read_peer(name))
+    return peer if peer and peer[0].get("run_id", name) == name else ({}, False)
 
 
 def _green_peers(line, peers):
@@ -614,6 +615,9 @@ def _landing_view():
                 frozen = {k: v for k, v in state.items() if k != "waiting_on"}
             else:
                 frozen = state
+            # Only the sort sees a continuing delivery as parked. landing_anew needs its real step and state.
+            if frozen is not state and _valid_line(directory.name):
+                look.keep((_peer, root, directory.name), (state, is_member))
             records.append((directory, frozen))
         except (run_record.StopRequested, gitcall.Stopped):
             raise
@@ -716,7 +720,7 @@ def _finish_landing(state, now, note, name, line, requested=None):
         from . import menu
         peers, note = note, ""
         with check_activity._optional():
-            task = menu.verdict_task(state, name, now, peers, order[0] if order else ())
+            task = menu.verdict_task(state, name, now, peers, order[0] if order else None)
             note = " ".join(filter(None, (task.reason, task.age)))
     if ordinal:
         return "waiting", f"{note or 'waiting'} · {ordinal}"

@@ -1699,11 +1699,11 @@ def _parked_wait(state, now):
 def _continuous_wait(since, after, peers, held):
     # A peer rechecked even on the same tree starts a new interval. A peer
     # already gone when the verdict arrived never interrupted this one.
-    if not record.finite_number(since):
+    if not record.finite_number(since) or not after.keys() <= peers.keys():
         return False
-    for name in after:
-        other, _ = peers.get(name, ({}, False))
-        if name in held:
+    # A peer's prerequisites can change its place or release it for delivery.
+    for name, (other, member) in peers.items():
+        if name in held or (name not in after and member):
             at = other.get("verdict_at")
         elif not record.not_ended(other):
             at = other.get("finished_at")

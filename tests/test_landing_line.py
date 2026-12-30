@@ -149,6 +149,8 @@ class LandingLine(Sandbox):
             self.assertEqual((task.reason, task.since), (reason, None))
             self.assertEqual(status.parked_line(state, now=200600),
                              f"{reason} · {place} in line to land on main")
+            with patch.object(status, "_landing_view", return_value=None):
+                self.assertEqual(status.parked_line(state, now=200600), reason)
         self.member("unchecked")
         with patch.object(land, "line", wraps=land.line) as lined, redirect_stdout(io.StringIO()) as out:
             self.assertEqual(status.cmd_status([]), 0)
@@ -191,6 +193,16 @@ class LandingLine(Sandbox):
             state["waiting_on"].update(fix={"line": "required check"})
             self.assertEqual(menu.task_projection(state).reason, "waiting for a fix")
 
+    def test_a_continuing_delivery_can_land_anew_even_after_another_row_read_its_place(self):
+        self.member("anew", state="running", step="merge", worktree=str(self.root), line_pass="a" * 40,
+                    waiting_on={"line": self.line, "joined": 3, "land": "b" * 40, "behind": True})
+        prior = record.read_state(self.checked("prior", 1, {"anew": "a" * 40}))
+        other = record.read_state(self.member("other", joined=2))
+        with look.one_look():
+            self.assertIn("3rd in line", status.parked_line(other))
+            self.assertIn("waiting for an earlier change", status.parked_line(prior))
+            self.assertEqual(menu.task_projection(prior).reason, "waiting for an earlier change")
+
     def test_a_green_peer_held_out_of_delivery_does_not_hold_the_next_place(self):
         tree = "a" * 40
         self.ended("anew", state="running", step="merge", line_pass=tree)
@@ -200,8 +212,10 @@ class LandingLine(Sandbox):
         self.assertEqual(menu.task_projection(state).reason, "waiting to merge")
         self.assertEqual(status.parked_line(state), "waiting to merge · 2nd in line to land on main")
         with record.record(config.RUNS / "anew") as current:
-            current.update(merged=True)
-        self.assertEqual(menu.task_projection(state).reason, "waiting for an earlier change")
+            current.update(state="pass", merged=True, finished_at=200200)
+        task = menu.task_projection(state, now=200260)
+        self.assertEqual((task.reason, task.since), ("waiting for an earlier change", None))
+        self.assertEqual(status.parked_line(state, now=200260), f"{task.reason} · 2nd in line to land on main")
 
     def test_bad_dependencies_cannot_hide_a_good_one_or_a_stop(self):
         tree = "a" * 40
