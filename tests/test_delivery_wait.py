@@ -319,6 +319,37 @@ class DeliveryWait(unittest.TestCase):
             self.assertIn("GitHub retry 2m", plain_row)
             self.assertIn(notice, plain_row)
 
+    def test_status_keeps_model_backoff_until_the_retry_rejoins_the_queue(self):
+        state = self.lp.state
+        state["process_identity"]["started_at"] = 100
+        state.update(state="queued", started_at=100, slot_waiting=False,
+                     slot_wait_reason="model retry backoff",
+                     transient_wait=dict(reason="retry", pid=state["pid"], since=550, until=870))
+        with patch("time.time", return_value=1000), patch.object(status.gate, "slot_note") as slot:
+            self.lp.write()
+            views = ([], ["--plain"], ["--why"], [self.lp.run_dir.name])
+            for args in views:
+                self.assertIn("model retry 7m", " ".join(self._run_block(args)))
+            state["process_identity"]["started_at"] = 560
+            self.lp.write()
+            for args in views:
+                block = self._run_block(args)
+                text = " ".join([block[0], *self._status_notes(block)])
+                self.assertIn("model retry backoff", text)
+                self.assertNotIn("7m", text.split())
+            slot.assert_not_called()
+            state.update(slot_waiting=True, queued_at=870)
+            state.pop("slot_wait_reason")
+            self.lp.write()
+            for ahead in (1, None):
+                slot.return_value = status.gate.slot_line(ahead)
+                for args in views:
+                    block = self._run_block(args)
+                    text = " ".join([block[0], *self._status_notes(block)])
+                    self.assertIn(slot.return_value, text)
+                    self.assertNotIn("7m", text.split())
+                    self.assertEqual(text.split().count("2m"), int(ahead is not None))
+
     def test_status_reads_projection_once_while_transitioning_and_handles_missing_reading(self):
         d, pid = self.lp.run_dir, self.lp.state["pid"]
         self.lp.state.update(

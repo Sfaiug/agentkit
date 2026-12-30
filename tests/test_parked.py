@@ -386,6 +386,71 @@ class Parked(unittest.TestCase):
         self.assertIn(admission, table)
         self.assertIn("exhausted · resumes when a reviewer is eligible", table)
 
+    def test_status_dates_only_the_current_login_resume_or_usage_wait(self):
+        from agentkit import terminal
+        login = dict(state="waiting_login", waiting_for="claude", error="login expired",
+                     finished_at=self.now - 200)
+        self.receipt("login", **login)
+        self.receipt("resume", **login, login_back_at=self.now - 130)
+        self.receipt("quota", state="exhausted", quota_dry=True, error="out of usage",
+                     finished_at=self.now - 260, review_pending={"parked": True})
+        self.receipt("window", state="exhausted", quota_dry=True, error="out of usage",
+                     finished_at=self.now - 310, workers=["astra"])
+        reset = time.strftime("%H:%M", time.localtime(self.now + WEEK))
+        waits = {"login": ("waiting for claude login", "3m"),
+                 "resume": ("waiting to resume", "2m"),
+                 "quota": ("waiting for a provider window", "4m"),
+                 "window": (f"waiting for openai until {reset}", "5m")}
+        with patch.object(time, "time", return_value=self.now), \
+                patch.object(staffing, "_cached_providers", return_value=self.providers(100)) as cache:
+            for args, names, reads in (([], waits, 0), (["--plain"], waits, 1), (["--why"], waits, 1),
+                                       (["login"], ["login"], 0), (["resume", "--plain"], ["resume"], 0),
+                                       (["window"], ["window"], 1), (["quota", "--plain"], ["quota"], 1)):
+                with self.subTest(args=args), redirect_stdout(io.StringIO()) as out, \
+                        patch.object(menu, "task_projection", wraps=menu.task_projection) as project:
+                    cache.reset_mock()
+                    self.assertEqual(status.cmd_status(args), 0)
+                    text = terminal.plain(out.getvalue())
+                    self.assertEqual(project.call_count, len(names))
+                    self.assertEqual(cache.call_count, reads)
+                    for name in names:
+                        reason, age = waits[name]
+                        if not args and name in ("quota", "window"):
+                            reason = "usage exhausted"
+                        self.assertIn(f"{reason} · {age}", text)
+                        self.assertEqual(text.split().count(age), 1)
+
+    def test_status_keeps_the_quota_wait_when_a_meter_is_unreadable(self):
+        from agentkit import terminal
+        directory = self.receipt("acme", state="exhausted", quota_dry=True, step="executor",
+                                 workers=["astra"], error="out of usage", finished_at=self.now - 230)
+        (config.STATE / "usage.json").write_text(json.dumps({"providers": {"openai": {"meters": 1}}}))
+        with patch.object(time, "time", return_value=self.now):
+            for args in ([directory.name], ["--why"], ["--plain"], [directory.name, "--plain"]):
+                with self.subTest(args=args), redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(status.cmd_status(args), 0)
+                    text = terminal.plain(out.getvalue())
+                    self.assertIn("usage exhausted · 3m", text)
+                    self.assertEqual(text.split().count("3m"), 1)
+                    if "--plain" not in args:
+                        self.assertIn(terminal.state_text("working"), text)
+            with patch.object(staffing, "waiting", side_effect=record.StopRequested):
+                with self.assertRaises(record.StopRequested):
+                    status.status_details(directory, record.read_state(directory))
+
+    def test_status_keeps_an_undated_wait_and_propagates_a_stop(self):
+        directory = self.receipt("acme", state="waiting_login", error="login expired",
+                                 finished_at=self.now - 200, login_back_at=self.now + 60)
+        state = record.read_state(directory)
+        reason = "  login expired; waiting to resume"
+        with patch.object(time, "time", return_value=self.now):
+            self.assertIn(reason, status.status_details(directory, state))
+            with patch.object(menu, "task_projection", side_effect=RuntimeError("unavailable")):
+                self.assertIn(reason, status.status_details(directory, state))
+            with patch.object(menu, "task_projection", side_effect=record.StopRequested):
+                with self.assertRaises(record.StopRequested):
+                    status.status_details(directory, state)
+
     def test_status_keeps_the_retry_word_and_reason_together_for_one_draw(self):
         from agentkit import terminal
         at = self.now + 300
