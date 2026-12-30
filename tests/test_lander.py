@@ -669,6 +669,12 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertEqual(len(self.checks), 1)
         self.wake.assert_called_once()
 
+    def until_display(self, condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+
     def assert_display(self, saved, reason, since, age, word="waiting"):
         tasks = menu.own_tasks(saved, now=1120)
         self.assertEqual(tasks, [(2, word)] * len(saved))
@@ -1278,6 +1284,28 @@ class Lander(LanderFixture, unittest.TestCase):
         self.wake.assert_called_once()
         self.assert_cleaned()
 
+    def test_a_piece_waits_from_the_first_blocked_poll_until_it_has_a_turn(self):
+        directory = self.member()
+        saved = [(directory, record.read_state(directory))]
+        polls = []
+
+        def wait(_seconds):
+            polls.append(True)
+            self.until_display(lambda: activity.current(directory))
+            self.assert_display(saved, gate.GATE_WAIT, 800, "5m")
+            display.time.return_value = 1000
+            if len(polls) == 2:
+                hold.give(turn)
+
+        with patch.object(activity, "time") as display, land.check_activity.prepare(saved):
+            hold = gate._GateHold(ExitStack(), [object()])
+            turn = hold.take(lambda: False)
+            display.time.return_value = 800
+            with patch.object(hold.lock, "wait", wait), ThreadPoolExecutor(1) as pool:
+                self.assertIs(pool.submit(hold.take, lambda: False).result(), turn)
+            self.until_display(lambda: not activity.current(directory))
+            self.assertIn("1st in line to land", status.parked_line(saved[0][1]))
+
     def test_a_helper_piece_replayed_here_shows_each_machine_to_the_same_members(self):
         self.helper_replays(1, helper.LOST, "retrying tests")
 
@@ -1297,13 +1325,6 @@ class Lander(LanderFixture, unittest.TestCase):
                 return remote(f'touch "{running}"; until test -e "{release}"; do sleep .02; done')
             return remote("true")
 
-        def until(condition):
-            deadline = time.monotonic() + 10
-            while not condition():
-                self.assertFalse(job.done())
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(.01)
-
         with (patch.object(activity, "time") as display,
               patch.object(gate, "_home_tests", return_value=False),
               patch.object(helper, "start", return_value=(away, "")),
@@ -1312,14 +1333,14 @@ class Lander(LanderFixture, unittest.TestCase):
             display.time.return_value = 800
             job = pool.submit(land.check_line, self.turn)
             try:
-                until(lambda: running.exists() and any(
+                self.until_display(lambda: running.exists() and any(
                     w.identity.get("waiting") == 800 and w.identity.get("children")
                     for w in activity.current(directory)))
                 self.moving(lambda: menu.own_tasks(saved))
                 self.assert_display(saved, "running tests on acme-helper", 800, "5m", "moving")
                 display.time.return_value = 1000
                 release.touch()
-                until(lambda: menu.own_tasks(saved)[0].reason == gate.GATE_WAIT)
+                self.until_display(lambda: menu.own_tasks(saved)[0].reason == gate.GATE_WAIT)
                 self.assert_display(saved, gate.GATE_WAIT, 800, "5m")
             finally:
                 release.touch()
@@ -1366,6 +1387,7 @@ class Lander(LanderFixture, unittest.TestCase):
               patch.object(helper, "start", return_value=(away, "")),
               patch.object(helper, "finish"), patch.object(helper, "piece", return_value=["remote"]),
               patch.object(helper, "failed", return_value=[])):
+            display.time.return_value = 900    # another piece can wait before the first launch
             land.check_line(self.turn)
         self.assertEqual(places, [away.alias] * 2 + [gate.history.machine_name()] * 2)
         self.assertTrue(all("land" in self.wait(d) for d in members))

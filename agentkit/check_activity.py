@@ -170,7 +170,9 @@ class _Children:
 
     @_optional()
     def blocked(self, key):
-        self.updates.put((key, Waiting(activity.time.time())))
+        since = activity.time.time()
+        if record.finite_number(since):
+            self.updates.put((key, Waiting(since)))
 
     def _exited(self, pid):
         return _exited(pid, self.admission)
