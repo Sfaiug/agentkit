@@ -783,6 +783,77 @@ class SuiteHelper(unittest.TestCase):
             with self.assertRaises(gitcall.Stopped):
                 helper.start(1, 512, self.repo, lambda _: None, "true")
 
+    def test_implicit_head_requires_actual_head_commit_while_explicit_tags_work(self):
+        git = lambda *a: gitcall.git(self.repo, *a, env=gitcall.STAMP)
+        calls = self.fake / "calls"
+        first = git("rev-parse", "HEAD")
+        git("tag", "-am", "release", "release", first)
+        (self.repo / helper.RECIPE).write_text("FROM acme/second\n")
+        git("commit", "-qam", "second")
+        second = git("rev-parse", "HEAD")
+
+        # Implicit HEAD ignores a tag named HEAD on a live branch and uses the branch's commit.
+        git("tag", "HEAD", first)
+        away, why = helper.start(1, 512, self.repo, lambda _: None, "true")
+        self.assertIsNotNone(away, why)
+        try:
+            with tarfile.open(self.fake / "parcel.tar") as tar:
+                self.assertEqual((away.branch, tar.extractfile("heads").read().decode().split()[0],
+                                  tar.extractfile("image/Containerfile").read()),
+                                 ("main", second, b"FROM acme/second\n"))
+        finally:
+            helper.finish(away)
+
+        # Mid-setup loss of the current branch is detected even if tag HEAD points to the same commit.
+        git("tag", "-f", "HEAD", second)
+        calls.unlink(missing_ok=True)
+        away, why = helper.start(1, 512, self.repo, lambda _: None, "true",
+                                 useful=lambda _a: (git("update-ref", "-d", "refs/heads/main"), True)[1])
+        self.assertIsNone(away)
+        self.assertEqual(why, "checkout changed during suite helper setup")
+        self.assertNotIn("prepare", calls.read_text().split() if calls.exists() else [])
+        git("update-ref", "refs/heads/main", second)
+
+        # On an unborn branch, colliding tags/branches named HEAD or non-commit HEADs decline.
+        git("switch", "--orphan", "fresh")
+        tree = git("rev-parse", f"{first}^{{tree}}")
+        bad_states = (
+            ("lightweight tag HEAD", lambda: git("tag", "-f", "HEAD", first)),
+            ("annotated tag HEAD", lambda: git("tag", "-f", "-am", "head", "HEAD", first)),
+            ("branch HEAD", lambda: (git("tag", "-d", "HEAD"),
+                                     git("update-ref", "refs/heads/HEAD", first))),
+            ("HEAD symref to annotated tag", lambda: git("symbolic-ref", "HEAD", "refs/tags/release")),
+            ("detached HEAD at tree", lambda: (self.repo / ".git/HEAD").write_text(f"{tree}\n")),
+        )
+        for label, arrange in bad_states:
+            with self.subTest(state=label):
+                arrange()
+                calls.unlink(missing_ok=True)
+                self.assertEqual(helper.start(1, 512, self.repo, lambda _: None, "true"),
+                                 (None, "cannot read HEAD"))
+                self.assertFalse(calls.exists())
+                self.assertEqual(helper.places(1, 512, self.repo), 0)
+                with self.assertRaises(ValueError):
+                    helper._recipe(self.repo, "acme")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    helper._parcel(self.repo, "main", [], {}, io.BytesIO())
+                git("symbolic-ref", "HEAD", "refs/heads/fresh")
+
+        # Explicit tag requests still work on an unborn branch, with no branch attached.
+        git("update-ref", "-d", "refs/heads/HEAD")
+        git("tag", "-f", "-am", "head", "HEAD", first)
+        for ref in ("release", "refs/tags/release", "HEAD", "refs/tags/HEAD"):
+            with self.subTest(explicit_tag=ref):
+                away, why = helper.start(1, 512, self.repo, lambda _: None, "true", commit=ref)
+                self.assertIsNotNone(away, why)
+                try:
+                    with tarfile.open(self.fake / "parcel.tar") as tar:
+                        self.assertEqual((away.branch, tar.extractfile("heads").read().decode().split()[0],
+                                          tar.extractfile("image/Containerfile").read()),
+                                         ("", first, b"FROM acme/base\n"))
+                finally:
+                    helper.finish(away)
+
 
 class HelperMac(unittest.TestCase):
     def setUp(self):
