@@ -9,12 +9,14 @@ merge safe, nor whose change broke it. A run without a proven proposal stays unk
 from contextlib import closing
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
 import zlib
 
-from . import batch_replay, config, history, land, landing_history, suite_times, verification_result
+from . import (batch_replay, config, history, land, landing_history, record, round_tests, suite_times,
+               verification_result)
 
 # What `round_tests.chosen` observes beside its choice. A receipt leaves out one that named nothing
 # or could not look, so a panel's count is what it named, never what it missed.
@@ -41,18 +43,76 @@ def compare(decision_id, *, measured=False):
         return None
     observed = choices = 0
     named = {key: set() for key in ("tests", *PANELS)}
-    for receipt in _receipts(tip, measured):
+    for receipt, _, _ in _receipts(tip, measured):
         observed += 1
         choices += len(receipt["tests"])
         for key, files in receipt.items():
             named[key].update(files)
-    flaky = set(tip["flaky"])
-    alerts = {tip["files"].get(label, label) for label in tip["labels"] if label not in flaky}
+    alerts = _alerts(tip)
     rest = alerts - named["tests"]
     return dict(outcome=tip["outcome"], clean=tip["clean"], members=len(tip["members"]), observed=observed,
                 alerts=len(alerts), selected=len(alerts) - len(rest),
                 extra={key: len(rest & named[key]) for key in PANELS},
                 choices=choices, distinct=len(named["tests"]))
+
+
+def compare_omissions(decision_id):
+    """Compare measured rosters with their recorded omissions. Seconds measure test work.
+    A file is exposed if any member loses it, even when another member retains it."""
+    tip = verification_result.tip_reference(decision_id)
+    if tip is None:
+        return None
+    alerts = _alerts(tip)
+    selected, retained, exposed = set(), set(), set()
+    seconds, omitted = [], []
+    observed = 0
+    for files, saved, times in _receipts(tip, measured=True):
+        positions = _omissions(saved)
+        if positions is None:
+            continue
+        observed += 1
+        tests = saved["tests"]
+        seconds.extend(times.values())
+        omitted.extend(times[tests[i]["name"]] for i in positions)
+        before = alerts.intersection(files["tests"])
+        after = before
+        if before and positions:
+            kept = [test for i, test in enumerate(tests) if i not in positions]
+            after = before.intersection(_files(kept, True))
+        selected.update(before)
+        retained.update(after)
+        exposed.update(before - after)
+    try:
+        return dict(outcome=tip["outcome"], clean=tip["clean"], members=len(tip["members"]), observed=observed,
+                    labels=len(seconds), omitted=len(omitted), seconds=math.fsum(seconds),
+                    omitted_seconds=math.fsum(omitted), alerts=len(alerts), selected=len(selected),
+                    retained=len(retained), exposed=len(exposed))
+    except OverflowError:
+        # Individually valid groups can still be impossible to total across the batch.
+        return None
+
+
+def _alerts(tip):
+    flaky = set(tip["flaky"])
+    return {tip["files"].get(label, label) for label in tip["labels"] if label not in flaky}
+
+
+def _omissions(saved):
+    positions = saved.get("shadow_omissions")
+    if type(positions) is not list:
+        return None
+    tests = saved["tests"]
+    previous = -1
+    for i in positions:
+        if type(i) is not int or not previous < i < len(tests):
+            return None
+        test = tests[i]
+        price = test.get("estimated_seconds")
+        if (test.get("reason") != "ranked" or not record.finite_number(price) or price <= 0
+                or not round_tests._whole_file(test["name"])):
+            return None
+        previous = i
+    return set(positions)
 
 
 def _receipts(tip, measured):
@@ -72,7 +132,7 @@ def _receipts(tip, measured):
 
 
 def _receipt(db, run, suite, began, measured):
-    """The file digests `run`'s last approved proposal named, by key, or None unless it was
+    """File digests by key, the approved proposal and its times if measured, or None unless it was
     decided, written, approved and merged in that order before `began`, and a chosen check of
     `suite` on the same round and head started after it and ended before the merge."""
     try:
@@ -101,12 +161,14 @@ def _receipt(db, run, suite, began, measured):
 
         chosen = ("FROM checks INDEXED BY checks_run_id WHERE run_id=? AND kind='chosen' "
                   "AND round=? AND tree=? ")
+        times = None
         if measured:
             # Filtering on success or time here could hide a second attempt.
             rows = db.execute(
                 "SELECT command, split_id, rerun, exit, narrow, requested_at, started_at, finished_at, "
                 "selected_times " + chosen + "LIMIT ?", (run, number, head, CHECKS + 1))
-            if not _measured(rows, saved["tests"], matches, written, merged):
+            times = _measured(rows, saved["tests"], matches, written, merged)
+            if not times:
                 return None
         else:
             commands = db.execute(
@@ -121,7 +183,7 @@ def _receipt(db, run, suite, began, measured):
         if files["second_matches"] and not any(
                 type(item) is dict and item.get("reason") == "solo_failure" for item in saved["tests"]):
             return None
-        return files
+        return files, saved, times
     # Whatever cannot be read as such a receipt leaves only this run unknown.
     except Exception:
         return None
@@ -133,9 +195,9 @@ def _sha256(text):
 
 def _measured(rows, tests, matches, written, merged):
     """Consume each proposed label exactly once, before folding cases into files."""
-    missing = {test["name"] for test in tests}
-    if not missing or len(missing) != len(tests):
-        return False
+    times = dict.fromkeys(test["name"] for test in tests)
+    if not times or len(times) != len(tests):
+        return None
     splits = set()
     packed = expanded = RECEIPT
     for command, split, rerun, code, narrow, requested, started, finished, blob in rows:
@@ -144,24 +206,27 @@ def _measured(rows, tests, matches, written, merged):
                 or type(rerun) is not int or rerun not in (0, 1)
                 or not batch_replay._in_order(written, requested, started, finished, merged)
                 or type(blob) is not bytes or len(blob) > packed):
-            return False
+            return None
         splits.add(split)
         packed -= len(blob)
-        times, size = _group_times(blob, expanded)
+        group, size = _group_times(blob, expanded)
         expanded -= size
-        if not missing.issuperset(times):
-            return False
-        missing.difference_update(times)
-    if missing:
-        return False
+        for name, seconds in group.items():
+            if name not in times or times[name] is not None:
+                return None
+            times[name] = seconds
+    if None in times.values():
+        return None
     count = len(splits)
     if count == 1 and rerun:
-        return False
+        return None
     if None in splits:
-        return splits == {None}
+        return times if splits == {None} else None
     token = next(iter(splits)).partition(":")[0]
-    return (re.fullmatch("[0-9a-f]{24}", token)
-            and splits == {f"{token}:{k}/{count}" for k in range(1, count + 1)})
+    if (re.fullmatch("[0-9a-f]{24}", token)
+            and splits == {f"{token}:{k}/{count}" for k in range(1, count + 1)}):
+        return times
+    return None
 
 
 def _group_times(blob, remaining):
