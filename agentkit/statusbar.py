@@ -433,11 +433,13 @@ def retell(session, news=False):
     """That seat's word or name changed, or the seat went: every seat's bar counts it again now,
     not at the next tick, and those whose right end moves are written; with `news`, its word
     turned `needs you`, and every other bar's right end on ak's server then lights twice
-    (`_light`).  Never raises."""
+    (`_light`).  Only a stop propagates."""
     try:
         if orch.on_own_server(session):
             if _tell() and news:
                 _light(session["name"])
+    except record.StopRequested:
+        raise
     except Exception:  # noqa: BLE001 - another seat's bar never breaks this seat's announcing
         pass
 
