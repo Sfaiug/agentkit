@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gitcall, look, menu, orch, record, statusbar, watch
+from agentkit import config, gitcall, look, menu, orch, record, statusbar, terminal, watch
 from agentkit.guard import commands
 
 SEATS = ("acme", "beta", "gamma")
@@ -328,6 +328,47 @@ class NamesWhatItTold(Sandbox):
             statusbar.redress({"name": "acme"}, {"word": "needs you", "reason": "Other"}, mine=[])
         self.assertEqual(self.written(), {"=acme:"})
         self.assertNotEqual(self.option("acme", statusbar.SENTENCE), sentence)
+
+    def test_a_transient_theme_read_error_leaves_no_stale_compact_square_colours(self):
+        terminal._keep(terminal.WHITE, "ffffff")
+        tasks = [menu.Task(0, "moving", "fix-api", "building"),
+                 *(menu.Task(0, "waiting", f"fix-{i}", "waiting for a slot") for i in range(6))]
+        kept = str(config.STATE / terminal.KEPT)
+        real_stat = os.stat
+
+        def draw():
+            with patch.object(menu, "own_tasks", return_value=tasks):
+                statusbar.redress({"name": "acme"}, {"word": "idle"}, mine=[])
+
+        hits = []
+        with patch("os.stat", side_effect=lambda p, *a, **kw: (
+                hits.append(p) if p == kept else None, real_stat(p, *a, **kw))[1]):
+            draw()
+        total = len(hits)
+        self.assertGreater(total, 0)
+
+        for miss in range(1, total + 1):
+            statusbar.dress("acme")
+            seen = 0
+
+            def failing(path, *args, **kw):
+                nonlocal seen
+                if path == kept:
+                    seen += 1
+                    if seen == miss:
+                        raise OSError("temporary read error")
+                return real_stat(path, *args, **kw)
+
+            with patch("os.stat", failing):
+                draw()
+            draw()
+            for width, most in ((40, 6), (30, 1)):
+                left = (self.option("acme", statusbar.LEFT)
+                        .replace("#{client_width}", str(width))
+                        .replace(statusbar._TELLS, "#{==:a,a}"))
+                rc, actual = self.tmux("display-message", "-p", "-t", "=acme:", left)
+                self.assertEqual(rc, 0)
+                self.assertEqual(actual, menu.squares(tasks, tmux=True, most=most), (miss, width))
 
 
 if __name__ == "__main__":

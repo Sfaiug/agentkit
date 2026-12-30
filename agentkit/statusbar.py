@@ -328,7 +328,8 @@ def _details(tasks):
 
 def _task_text(tasks):
     from . import menu
-    return menu.squares(tasks, tmux=True), list(_details(tasks))
+    with look.one_look():
+        return menu.squares(tasks, tmux=True), list(_details(tasks))
 
 
 def whys(info):
@@ -347,14 +348,16 @@ def _whys(info, reason=""):
     "if we dont need it, lets remove it"); once a turn runs past it (`in_turn`), the bar says it."""
     from . import menu
     tasks = info.get("tasks") or []
-    drawn = _task_text(tasks)
-    if (info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn"))
-            or info.get("word") == "idle" and info.get("sentence")):
-        reason = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
-    if not tasks:   # no squares to keep over it: cut, never dropped, on the narrowest client
-        return [reason] * len(WHYS), drawn, reason
-    every, details = drawn
-    few, least = (menu.squares(tasks, tmux=True, most=most) for most in (6, 1))
+    # Read the kept theme once across every width so compact squares always match `drawn`.
+    with look.one_look():
+        drawn = _task_text(tasks)
+        if (info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn"))
+                or info.get("word") == "idle" and info.get("sentence")):
+            reason = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
+        if not tasks:   # no squares to keep over it: cut, never dropped, on the narrowest client
+            return [reason] * len(WHYS), drawn, reason
+        every, details = drawn
+        few, least = (menu.squares(tasks, tmux=True, most=most) for most in (6, 1))
     # Each choice carries its own squares: even a redraw between two set-options on a
     # long write cannot put an old explanation beside new squares.
     compact = [version for squares in (every, few, least)
