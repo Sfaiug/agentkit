@@ -53,6 +53,7 @@ from pathlib import Path
 
 from . import (asks, behind, command_help, config, hand_in, harness, history, macbridge, notify, owner,
                plan, record, seat_tokens, staffing, transitions, usage, worker)
+from .look import one_look
 from .turns import shell_foreground_note
 
 # A fault a turn brought about is no gap: over three asks of one live monitor the strictest model's
@@ -648,6 +649,8 @@ def gaps(cfg, name, launch, *, asks_only=False):
             overlap_ids = _overlap_runs(runs)
             proven, task_files = history.run_evidence(
                 merged, overlap_ids if len(overlap_ids) >= 2 else (), now=time.time())
+            with one_look():    # one read: a suite that passes meanwhile clears all its merges or none
+                suites = {run: suite_since(run, state) for run, state in runs.items()}
             for directory, state in included:
                 run = directory.name
                 task = directory / "task.md"
@@ -661,7 +664,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
                     f"merge_sha: {run_field(record.merge_sha(state))}\n"
                     f"live_at: {state.get('live_at') or 'unknown'}\n"
                     f"verified_live_at: {'unknown' if verified is None else verified}\n"
-                    + suite_since(run, state) +
+                    + suites[run] +
                     f"PR: {state.get('pr') or 'none'}\n\n"
                     + (task.read_text(errors="replace") if task.is_file() else ""))
             files["overlap.jsonl"] = overlaps(runs, task_files=task_files)
