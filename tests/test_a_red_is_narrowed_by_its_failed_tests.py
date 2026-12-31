@@ -405,6 +405,19 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
         for here in (True, False):
             self.assertIs(self.probe(both_cmd + "exit 0", only, here=here), False)
             self.assertFalse(history.check_passed(self.directory.name, "landing", head))
+        # An absent enclosing group does not hide a nested failure under a more specific run test.
+        grouped = ("test_new.sh", "test_new.sh::cart", "test_new.sh::cart::price")
+        grouped_cmd = ('echo test_new.sh > "$AK_RAN"; echo test_new.sh::cart::price >> "$AK_RAN"; '
+                       'echo test_new.sh::cart > "$AK_NOT_THERE"; '
+                       'echo test_new.sh::cart::price::USD > "$AK_FAILED"; ')
+        for raw, expected_exit in ((0, 1), (2, 2)):
+            for here in (True, False):
+                with self.subTest(grouped_raw=raw, here=here):
+                    self.assertIs(self.probe(f"{grouped_cmd}exit {raw}", grouped, here=here), False)
+                    checks, decisions = self._recorded()
+                    self.assertEqual(checks[-1], (expected_exit, head))
+                    self.assertEqual(decisions[-1], ("probe", "fail"))
+                    self.assertFalse(history.check_passed(self.directory.name, "landing", head))
         # Failures outside the requested profile keep existing pass/inconclusive/hint behavior.
         other = 'echo test_new.sh > "$AK_RAN"; echo other.sh >> "$AK_RAN"; echo other.sh > "$AK_FAILED"; '
         self.assertIs(self.probe(other + "exit 0", ("test_new.sh",), here=True), True)

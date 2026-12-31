@@ -2076,9 +2076,8 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
             if None in (ran, failed, absent):
                 ended["exit"] = code or None
                 return None
-            lost = [test for test in absent if test not in ran]
             eligible = [test for test in failed if gate._in_tests(test, tests)
-                        and (test in ran or not gate._in_tests(test, lost))]
+                        and (test not in absent or test in ran)]
             if gate._shown_run(tests, ran, eligible):
                 ended["exit"] = code or 1
                 attempt.marks.append(ended["exit"])
