@@ -11,6 +11,7 @@ PR merges on PASS with green checks; anyone else's asks the inbox. With review o
 both enter the landing line on their checks.
 """
 
+import codecs
 import errno
 import functools
 import json
@@ -2399,7 +2400,7 @@ def cmd_merge(argv):
     write_result(run_dir, state, cmds, log, cfg)
     if state.get("state") == "waiting" and (state.get("waiting_on") or {}).get("line"):
         follow = foreground_cli(run_dir)
-        offset = (run_dir / "log.txt").stat().st_size if follow else 0
+        offset = gate.log_end(run_dir) if follow else 0
         release_line(run_dir, note_in(run_dir / "log.txt") if follow else log)
         return follow_run(run_dir, cfg, offset) if follow else 0
     result = finish(state, run_dir, log, cfg)
@@ -3000,7 +3001,7 @@ def resume_run(argv, seen=None):
             return spawn_bg(run_dir, ["resume", *requested], expected=expected, checked=unstarted)
     if (not child and not state.get("no_merge") and not state.get("scratch")
             and foreground_cli(run_dir)):
-        offset = (run_dir / "log.txt").stat().st_size
+        offset = gate.log_end(run_dir)
         with _run_env() if state.get("review_pr") else nullcontext():
             spawn_bg(run_dir, ["resume", *requested], expected=expected)
         return follow_run(run_dir, cfg, offset)
@@ -3235,13 +3236,16 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
 
 def follow_run(run_dir, cfg, offset=0):
     """A foreground terminal follows the record and log, outside the worker's scope."""
-    with (run_dir / "log.txt").open() as output:
-        output.seek(offset)
-        def show():
-            print(output.read(), end="", flush=True)
+    decoder = codecs.getincrementaldecoder("utf-8")()
 
-        state = jobs.job_await(run_dir, poll=show)
-        show()
+    def show(final=False):
+        nonlocal offset
+        data = gate.log_since(run_dir, offset)
+        offset += len(data)
+        print(decoder.decode(data, final), end="", flush=True)
+
+    state = jobs.job_await(run_dir, poll=show)
+    show(final=True)
     if state.get("state") == "error":
         return 2
     if state.get("state") == "not_needed":
@@ -4316,7 +4320,7 @@ def review_pr_main(cfg, opts, flags, argv, resumed):
     if not resumed and foreground_cli(run_dir):
         # as a task run: a worker reviews the PR and parks it in its line, processless, and
         # this terminal follows the record to its real ending
-        offset = (run_dir / "log.txt").stat().st_size
+        offset = gate.log_end(run_dir)
         spawn_bg(run_dir, argv)
         return follow_run(run_dir, cfg, offset)
     opts = dict(opts, **flags)
@@ -4548,7 +4552,7 @@ def main(argv):
             return rc
 
     if not resumed and not opts["--no-merge"] and foreground_cli(run_dir):
-        offset = (run_dir / "log.txt").stat().st_size
+        offset = gate.log_end(run_dir)
         spawn_bg(run_dir, argv)
         return follow_run(run_dir, cfg, offset)
     log = logger(run_dir)
