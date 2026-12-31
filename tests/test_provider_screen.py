@@ -134,7 +134,7 @@ def open_page(screen):
     """Down the matrix to `Subscriptions` and into it: its page."""
     lines = screen.frame()
     for _ in range(40):
-        if "› Subscriptions" in lines:          # no `›` while a meter is lit
+        if any(line.startswith("› Subscriptions") for line in lines):    # none, a meter lit
             # a phone wraps the key line in two
             screen.case.assertTrue(" ".join(" ".join(lines[-2:]).split()).endswith(
                 " ".join(KEYS["row"].split())), lines[-2:])

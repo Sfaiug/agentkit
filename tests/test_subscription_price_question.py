@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 from fixtures.sandbox import Sandbox
 from fixtures.subscriptions import number
-from agentkit import config, history, menu, money, terminal, usage
+from agentkit import config, history, logins, menu, money, terminal, usage
 
 DAY = 86400
 WEEK = {"name": "weekly", "resets_at": 10000 + 3 * DAY, "window_secs": 604800, "used": 50}
@@ -186,6 +186,55 @@ class SubscriptionPriceQuestion(Sandbox):
                     answer = menu.price_field(cfg, "anthropic", plan, None, 6)
                 self.assertEqual((answer, type(answer)), (said, type(said)))
                 self.assertEqual(money.typed(config.load(), "anthropic", plan, "EUR"), left)
+
+    def test_a_login_just_added_asks_only_whether_its_price_is_right(self):
+        self.stack.enter_context(patch.object(terminal, "width", return_value=80))
+        asks, first = "is what I pay another price", {"default": ("pro", None)}
+        add = lambda c, _: c["providers"]["anthropic"]["accounts"].append("new") or config.save(c)
+        self.cfg["providers"]["anthropic"]["accounts"] = [*first]
+        for plan, cost, keys, paid, waits in (
+                ("max 5x", 90, "enter", None, None), ("max 5x", 90, "right enter 9 5 enter", 95, None),
+                ("free", 0, "enter", None, None), ("pro", 18, "enter", None, None),
+                ("max 5x", 90, "down up enter", None, None),    # it stands until answered
+                ("Max 40x", None, "", None, None),              # a plan of no known price
+                ("max 5x", None, "", None, "claude")):          # a run waits for its security key
+            config.save(self.cfg)
+            self.write_state(first, [])
+            frames, frame = [], terminal.frame
+
+            def drawn(title, body, keys, *args, **kw):
+                frames.append(terminal.plain("\n".join([*body, keys])))
+                return frame(title, body, keys, *args, **kw)
+
+            def keyed():
+                yield from map(terminal.Key, ("down", "enter"))
+                if paid:                            # its plan named by its first reading alone
+                    self.assertNotIn(asks, frames[2])
+                    self.write_state({**first, "new": (plan, None)}, [])
+                    yield terminal.Key("resize")
+                for text in (f"€{cost} {asks}", f"⏎ €{cost} is what I pay"):
+                    (self.assertIn if keys else self.assertNotIn)(text, frames[-1])
+                self.assertIn("€ a month", frames[-1])       # what is asked about
+                for k in f"{keys} esc".split():
+                    yield terminal.Key("char", k) if k.isdigit() else terminal.Key(k)
+            with self.subTest(plan=plan, keys=keys, waits=waits), redirect_stdout(io.StringIO()), \
+                    patch.multiple(terminal, frame=drawn, read_key=Mock(side_effect=keyed())), \
+                    patch.object(menu, "config_add_provider", add), \
+                    patch.object(menu, "key_harness", lambda login, _: waits if login == (
+                        "anthropic", "new") else None), \
+                    patch.object(logins, "renewed", lambda *_: self.write_state(
+                        {**first, "new": (None if paid else plan, None)}, [])):
+                menu.config_subscriptions(self.cfg, None)
+                self.assertNotIn(asks, frames[-1])
+                self.assertIn("⏎ sign in" if waits else "⏎ change the price", frames[-1])
+                self.assertEqual(config.load()["money"].get("paid"),
+                                 paid and {"EUR": {"anthropic": {plan: paid}}})
+
+    def test_config_s_row_counts_one_login_and_a_plan_that_costs_nothing(self):
+        self.write_state({"default": ("free", None)}, [])
+        rows = menu.usage_rows(self.cfg)
+        self.assertEqual(menu.subscriptions_value(self.cfg, rows[:1]),
+                         [[("1 login", "muted")], [("€0 a month", "muted")]])
 
     def test_a_table_however_deep_under_money_loads(self):
         with (config.HOME / config.CONFIG_NAME).open("a") as file:

@@ -63,7 +63,7 @@ class SubscriptionsPage(unittest.TestCase):
         window = {"name": "session", "used": 25, "window_secs": 18000, "resets_at": int(now + 3600)}
         self.home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {
             "anthropic": {"accounts": {"default": used(16, window), "two": used(71)}},
-            "openai": {**used(0), "resets": 1}}})
+            "openai": {**used(0), "resets": 1, "plan": "plus"}}})     # changed since it signed in
         def login(email, plan=None, ends=None):
             return {"email": email, "ends": ends, "plan": plan, "checked_at": now}
         ends = int(now + 2 * 86400)       # Claude II's, UTC as the menu reads it
@@ -72,7 +72,7 @@ class SubscriptionsPage(unittest.TestCase):
         self.home.write(".agentkit/state/logins.json", {
             "anthropic": {"default": login("owner@acme.test", "max 20x"),
                           "two": login("two@acme.test", ends=ends)},
-            "openai": {"default": login("owner@acme.test", "plus")}})
+            "openai": {"default": login("owner@acme.test", "pro")}})
         self.term = measured_menu(self, self.home, size=(100, 40), env={"NO_COLOR": "1"},
                                   ready=None)
         self.main = self.term.wait(lambda screen: MAIN_KEYS in lines(screen)
@@ -139,6 +139,9 @@ class SubscriptionsPage(unittest.TestCase):
                     *lines(screen), *(line[:30].rstrip() for line in lines(screen))}
                 and (not typing or self.cursor() == f"{typing} 3"))
             self.assertEqual(akconfig.read(self.home).get("money", {}).get("paid"), paid)
+        self.term.keys("Escape")                    # the same sum on the row that opens the page
+        self.term.wait(lambda screen: re.search(
+            r"› Subscriptions +3 logins  \$220 a month\n", screen))
 
     def test_a_price_is_typed_on_as_the_screen_narrows(self):
         self.term.keys("Enter", "1", "5")
