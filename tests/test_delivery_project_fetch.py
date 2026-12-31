@@ -1,7 +1,7 @@
 """Project fetches overlap across Git stores and publish the defaults seen in each pass."""
 
 from contextlib import ExitStack, contextmanager, nullcontext
-import errno, hashlib, json, os, stat, subprocess, sys, tempfile, threading, time, unittest
+import errno, hashlib, json, os, shutil, stat, subprocess, sys, tempfile, threading, time, unittest
 from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
@@ -678,6 +678,112 @@ class ProjectFetch(Sandbox):
                            (rule, True), (rule + b"\xff\n", False), (rule + b"\0", False)):
             refused.append(verification_history.subject(repo, fetch(data, link)))
         self.assertEqual(refused, [None] * 15)
+
+    def test_subject_discovers_one_bounded_suite_from_committed_objects_only(self):
+        rules = "---\nusers: none\nhealth: none\n---\n"
+        up, repo = self.make_repo("acme-infer", update=rules)
+
+        def commit(files, *, agents=rules):
+            for entry in list(up.iterdir()):
+                if entry.name != ".git":
+                    shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+            if agents is not None:
+                (up / "AGENTS.md").symlink_to(agents[1]) if isinstance(agents, tuple) else (up / "AGENTS.md").write_bytes(agents if isinstance(agents, bytes) else agents.encode())
+            for rel, spec in files.items():
+                dest = up / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(spec, tuple):
+                    dest.symlink_to(spec[1])
+                elif spec == "dir":
+                    dest.mkdir(exist_ok=True); (dest / "keep").write_text("x")
+                else:
+                    dest.write_bytes(spec if isinstance(spec, bytes) else spec.encode())
+            self.git(up, "add", "-A"); self.git(up, "commit", "-qm", "case", "--allow-empty")
+            self.run_fetch(1)
+            return self.git(repo, "rev-parse", "origin/main")
+
+        def write_obj(*args, data):
+            return subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True, check=True).stdout.decode().strip()
+
+        def expect(where, oid, cmd):
+            ids = self.git(where, "rev-parse", f"{oid}^{{tree}}", f"{oid}:AGENTS.md").splitlines()
+            self.assertEqual(verification_history.subject(where, oid), (*ids, cmd))
+
+        sh_body, npm_body = "#!/bin/sh\nnode --test\n", '{"scripts":{"test":"node --test"}}\n'
+        nested = commit({"scripts/test.sh": sh_body})
+        npm = commit({"package.json": npm_body})
+        # Checkout edits never override committed candidates or rules.
+        (repo / "scripts").mkdir(exist_ok=True); (repo / "scripts/test.sh").write_text("checkout\n")
+        (repo / "package.json").write_text("checkout\n")
+        expect(repo, nested, "sh scripts/test.sh")
+        expect(repo, npm, "npm test")
+        self.assertEqual((gitcall.declared_suite(repo, ref=nested), gitcall.declared_suite(repo, ref=npm)),
+                         ("sh scripts/test.sh", "npm test"))
+        # Non-regular siblings (symlink, file-as-parent, dir) are ignored without blocking one regular script.
+        mixed = commit({"test.sh": sh_body, "package.json": ("link", "other"), "scripts": "file", "tests/run.sh": "dir"})
+        expect(repo, mixed, "sh test.sh")
+        # SHA-256 repository with nested script.
+        sha256 = self.root / "sha256-infer"
+        self.git(self.root, "init", "-q", "--object-format=sha256", str(sha256))
+        (sha256 / "AGENTS.md").write_text(rules); (sha256 / "scripts").mkdir()
+        (sha256 / "scripts/test.sh").write_text("#!/usr/bin/env bash\necho ok\n")
+        self.git(sha256, "add", "."); self.git(sha256, "commit", "-qm", "s256")
+        expect(sha256, self.git(sha256, "rev-parse", "HEAD"), "bash scripts/test.sh")
+        # Explicit declarations, duplicates, ambiguity and absent/invalid AGENTS.md are never overridden.
+        explicit = commit({"test.sh": sh_body, "tests/run.sh": sh_body}, agents="---\ntests: sh check.sh\n---\n")
+        expect(repo, explicit, "sh check.sh")
+        refused = [
+            commit({"test.sh": sh_body}, agents="---\ntests: none\n---\n"),
+            commit({"test.sh": sh_body}, agents="---\ntests: a\ntests: b\n---\n"),
+            commit({"test.sh": sh_body, "tests/run.sh": sh_body}),
+            commit({"test.sh": sh_body}, agents=None),
+            commit({"test.sh": sh_body}, agents=("link", "test.sh")),
+            commit({"test.sh": sh_body}, agents=b"---\nusers: none\n---\n\xff"),
+            commit({"test.sh": sh_body}, agents=b"---\nusers: none\n---\n\0"),
+            commit({"test.sh": ("link", "other")}),
+            commit({"scripts": ("link", "other")}),
+        ]
+        # Crafted objects: tag-as-blob, tag/commit-as-subtree, duplicate leaf and duplicate parent dir.
+        rblob = write_obj("hash-object", "-w", "--stdin", data=rules.encode())
+        sblob = write_obj("hash-object", "-w", "--stdin", data=sh_body.encode())
+        sub = write_obj("hash-object", "-t", "tree", "-w", "--stdin", data=b"100644 test.sh\0" + bytes.fromhex(sblob))
+        other_sub = write_obj("hash-object", "-t", "tree", "-w", "--stdin", data=b"100644 keep\0" + bytes.fromhex(sblob))
+        btag = write_obj("mktag", data=f"object {sblob}\ntype blob\ntag b\ntagger A <a@a> 1700000000 +0000\n\nb\n".encode())
+        ttag = write_obj("mktag", data=f"object {sub}\ntype tree\ntag t\ntagger A <a@a> 1700000000 +0000\n\nt\n".encode())
+        csub = self.git(repo, "commit-tree", sub, "-m", "sub")
+        base_entry = b"100644 AGENTS.md\0" + bytes.fromhex(rblob)
+        for entries in (
+            base_entry + b"100644 test.sh\0" + bytes.fromhex(btag),
+            base_entry + b"40000 scripts\0" + bytes.fromhex(ttag),
+            base_entry + b"40000 scripts\0" + bytes.fromhex(csub),
+            base_entry + b"100644 test.sh\0" + bytes.fromhex(sblob) + b"100755 test.sh\0" + bytes.fromhex(sblob),
+            base_entry + b"40000 scripts\0" + bytes.fromhex(other_sub) + b"40000 scripts\0" + bytes.fromhex(sub),
+        ):
+            tid = write_obj("hash-object", "-t", "tree", "--literally", "-w", "--stdin", data=entries)
+            refused.append(self.git(repo, "commit-tree", tid, "-m", "crafted"))
+        self.assertEqual([verification_history.subject(repo, oid) for oid in refused], [None] * len(refused))
+        # Bounded size, missing candidate blob and missing subtree decline verification.
+        padded = commit({"test.sh": sh_body, "package.json": "{}" + " " * 64})
+        pkg_size = len("{}" + " " * 64)
+        with patch.object(verification_history, "RULE_BYTES", pkg_size):
+            expect(repo, padded, "sh test.sh")
+        with patch.object(verification_history, "RULE_BYTES", pkg_size - 1):
+            self.assertIsNone(verification_history.subject(repo, padded))
+        with_sub = commit({"test.sh": sh_body, "scripts/other.sh": "x"})
+        for spec in (f"{padded}:package.json", f"{with_sub}:scripts"):
+            oid = self.git(repo, "rev-parse", spec)
+            obj = repo / ".git/objects" / oid[:2] / oid[2:]
+            saved = obj.rename(self.root / f"gone-{oid[:8]}")
+            self.assertIsNone(verification_history.subject(repo, padded if "package" in spec else with_sub))
+            saved.rename(obj)
+        # Timeouts during candidate discovery propagate as gitcall.Stopped.
+        real_run = subprocess.run
+        def slow_candidates(cmd, *a, **kw):
+            if "--literal-pathspecs" in cmd:
+                raise subprocess.TimeoutExpired(cmd, 1)
+            return real_run(cmd, *a, **kw)
+        with patch.object(subprocess, "run", slow_candidates), self.assertRaises(gitcall.Stopped):
+            verification_history.subject(repo, nested)
 
     def test_broken_notice_times_start_fresh(self):
         _, repo = self.make_repo("acme")

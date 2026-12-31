@@ -111,9 +111,8 @@ def _matches(git, report, trees, later):
     listing = verification_history._checked(git, "ls-tree", "-z", tip, "--", "AGENTS.md")
     if report["command_sha256"] is None:
         return True
-    rule = verification_history._rule(git, trees[tip], listing)
-    commands = gitcall.front_values(rule[2], "tests") if rule else []
-    return len(commands) != 1 or not commands[0] or report["command_sha256"] == _digest(commands[0])
+    subject = verification_history._subject(git, trees[tip], listing)
+    return subject is None or report["command_sha256"] == _digest(subject[2])
 
 
 def _usable(reply, pin):

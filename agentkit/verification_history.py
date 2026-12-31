@@ -12,7 +12,7 @@ import re
 import subprocess
 import tempfile
 
-from . import config, gitcall, local_objects, retention
+from . import config, gitcall, local_objects, retention, suite_entry
 
 CEILING = 10_000    # revisions one window reads at most, whatever limit its caller asks for
 RULE_BYTES = 1 << 20    # AGENTS.md read at most: far past any real one, never a whole store in memory
@@ -132,20 +132,17 @@ def root(checkout, commit):
 
 
 def subject(checkout, commit):
-    """(root tree, AGENTS.md blob, `tests:` command) as commit itself stores them: what a
+    """(root tree, AGENTS.md blob, suite command) as commit itself stores them: what a
     verifier is about to check, never whether that rule is acceptable or enough.
 
     None unless commit is a full commit ID (a tag or tree is never peeled) whose root holds one
-    regular AGENTS.md of at most RULE_BYTES, valid UTF-8 without NUL, declaring `tests:` once
-    and not as none; on another object format or Git trouble.  Only commit's own objects are read,
-    never the checkout's files, and nothing runs.  A git out of time raises gitcall.Stopped.
+    regular AGENTS.md of at most RULE_BYTES, valid UTF-8 without NUL, either declaring `tests:`
+    once and not as none or omitting `tests:` where `suite_entry.discover` finds one suite in
+    regular bounded blobs of commit's own tree; on another object format or Git trouble.  Only
+    commit's own objects are read, never the checkout's files, and nothing runs.  A git out of
+    time raises gitcall.Stopped.
     """
-    read = _stored(checkout, commit, _rule)
-    if read is None:
-        return None
-    tree, blob, text = read
-    suites = gitcall.front_values(text, "tests")
-    return (tree, blob, suites[0]) if len(suites) == 1 and suites[0] else None
+    return _stored(checkout, commit, _subject)
 
 
 def _stored(checkout, commit, step):
@@ -175,6 +172,18 @@ def _stored(checkout, commit, step):
         return None
 
 
+def _blob(git, oid):
+    # cat-file blob would peel a tag stored where the blob belongs.
+    stored = _checked(git, "cat-file", "--batch-check=%(objecttype) %(objectsize)", input=f"{oid}\n".encode())
+    size = re.fullmatch(rb"blob ([0-9]+)\n", stored)
+    if not size or int(size[1]) > RULE_BYTES:
+        raise ValueError("unreadable Git blob")
+    data = _checked(git, "cat-file", "blob", oid)
+    if len(data) != int(size[1]):
+        raise ValueError("truncated Git blob")
+    return data
+
+
 def _rule(git, tree, listed):
     meta, _, name = listed.decode("ascii", "replace").partition("\t")
     fields = meta.split()
@@ -183,12 +192,75 @@ def _rule(git, tree, listed):
             or not local_objects._oid(fields[2], len(tree))):
         return None
     blob = fields[2]
-    # cat-file blob would peel a tag stored where the blob belongs.
-    stored = git("cat-file", "--batch-check=%(objecttype) %(objectsize)", input=f"{blob}\n".encode())
-    size = re.fullmatch(rb"blob ([0-9]+)\n", stored.stdout)
-    if stored.returncode or stored.stderr or not size or int(size[1]) > RULE_BYTES:
+    try:
+        raw = _blob(git, blob)
+        if b"\0" in raw:
+            return None
+        return tree, blob, raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except ValueError:
         return None
-    read = git("cat-file", "blob", blob)
-    if read.returncode or read.stderr or len(read.stdout) != int(size[1]) or b"\0" in read.stdout:
+
+
+def _tree_blobs(git, tree, paths, width):
+    """Map regular candidate paths in verified tree `tree` to their blob OIDs."""
+    groups = {}
+    for path, rest in paths:
+        head, sep, tail = rest.partition("/")
+        if not head or head in (".", "..") or (sep and not tail):
+            raise ValueError("invalid candidate path")
+        groups.setdefault(head, []).append((path, tail))
+    if not groups:
+        return {}
+    listed = _checked(git, "--literal-pathspecs", "ls-tree", "-z", tree, "--", *sorted(groups))
+    if not listed:
+        return {}
+    if not listed.endswith(b"\0"):
+        raise ValueError("malformed tree listing")
+    blobs, subtrees, seen = {}, [], set()
+    for raw in listed[:-1].split(b"\0"):
+        meta, sep, name = raw.decode("utf-8", "surrogateescape").partition("\t")
+        fields = meta.split()
+        if (not sep or name not in groups or name in seen or len(fields) != 3
+                or not local_objects._oid(fields[2], width)):
+            raise ValueError("invalid tree entry")
+        seen.add(name)
+        mode, kind, oid = fields
+        if (mode, kind) not in (("100644", "blob"), ("100755", "blob"), ("120000", "blob"),
+                                ("040000", "tree"), ("160000", "commit")):
+            raise ValueError("unsupported tree entry")
+        leaves = [path for path, tail in groups[name] if not tail]
+        nested = [(path, tail) for path, tail in groups[name] if tail]
+        if leaves and mode in ("100644", "100755"):
+            for path in leaves:
+                blobs[path] = oid
+        if nested and mode == "040000":
+            subtrees.append((oid, nested))
+    if subtrees:
+        oids = list(dict.fromkeys(oid for oid, _ in subtrees))
+        # ls-tree on an OID directly would peel a commit or tag stored as a subtree.
+        if any(line != f"{oid} tree\n" for oid, line in _batch(git, oids)):
+            raise ValueError("unreadable Git tree")
+        for oid, nested in subtrees:
+            blobs.update(_tree_blobs(git, oid, nested, width))
+    return blobs
+
+
+def _candidates(git, tree, paths):
+    blobs = _tree_blobs(git, tree, [(path, path) for path in dict.fromkeys(paths)], len(tree))
+    data = {oid: _blob(git, oid) for oid in dict.fromkeys(blobs.values())}
+    return {path: data[oid] for path, oid in blobs.items()}
+
+
+def _subject(git, tree, listed):
+    rule = _rule(git, tree, listed)
+    if rule is None:
         return None
-    return tree, blob, read.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    tree, blob, text = rule
+    suites = gitcall.front_values(text, "tests")
+    if suites:
+        return (tree, blob, suites[0]) if len(suites) == 1 and suites[0] else None
+    try:
+        command = suite_entry.discover(lambda *paths: _candidates(git, tree, paths))
+    except ValueError:
+        return None
+    return (tree, blob, command) if command else None

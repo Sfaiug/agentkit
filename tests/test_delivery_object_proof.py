@@ -885,5 +885,53 @@ class ObjectProof(Sandbox):
             verification_service.visit(repo, good, prior, "turn", check=lambda *_: (_ for _ in ()).throw(gitcall.Stopped("x")))
         self.assertEqual([good, prior], kept)
 
+    def test_inferred_suite_changes_pin_observer_and_repeat_digest(self):
+        fx, repo = self.fx, self.fx["repo"]
+        run = lambda *args: git(repo, *args, env=gitcall.STAMP)
+        pair = lambda oid: [oid, run("rev-parse", f"{oid}^{{tree}}")]
+        digest = verification_service._digest
+        run("checkout", "-q", fx["tip"])
+        (repo / "AGENTS.md").write_text("---\nusers: none\nhealth: none\n---\n")
+        (repo / "test.sh").write_text("#!/bin/sh\necho ok\n")
+        run("add", "."); run("commit", "-qm", "sh")
+        first = pair(run("rev-parse", "HEAD"))
+        (repo / "test.sh").write_text("#!/bin/bash\necho ok\n")
+        run("add", "test.sh"); run("commit", "-qm", "bash")
+        second = pair(run("rev-parse", "HEAD"))
+        rules = run("rev-parse", f"{first[0]}:AGENTS.md")
+        self.assertEqual(verification_service._binding(repo, first[0]), (first[1], rules, digest("sh test.sh")))
+        self.assertEqual(verification_service._binding(repo, second[0]), (second[1], rules, digest("bash test.sh")))
+        # Changing the inferred command with the same AGENTS.md blob invalidates the earlier digest.
+        reply = lambda c, cmd: {"kind": "whole", "commit": c[0], "tree": c[1], "rules": rules,
+                                "command_sha256": digest(cmd), "seconds": 1, "outcome": "pass"}
+        obs, _ = verification_service.observe(repo, first[0], second[0], None, lambda *_: reply(second, "sh test.sh"))
+        self.assertEqual(obs["outcome"], "unknown")
+        obs, _ = verification_service.observe(repo, first[0], second[0], None, lambda *_: reply(second, "bash test.sh"))
+        self.assertEqual((obs["outcome"], obs["command_sha256"]), ("pass", digest("bash test.sh")))
+        # Same-tip rewind (_matches) accepts matching inferred digest and refuses a stale/wrong one.
+        row = lambda tip, *pending: {"target": "origin/main", "tip": tip[0], "noticed": 1, "incomplete": True, "pending": [*pending]}
+        prior = lambda tip, cmd: {"target": "origin/main", "tip": tip[0], "completed": True, "report": {
+            "v": 1, "target": "origin/main", "commit": tip[0], "tree": tip[1], "command_sha256": digest(cmd),
+            "seconds": 1, "outcome": "pass", "coverage": {"unanswered": [], "failed": None, "incomplete": False},
+            "invoked": True, "passed": [tip]}}
+        calls = []
+        matched = verification_service.visit(repo, row(first, second), prior(first, "sh test.sh"), "turn",
+                                             check=lambda *a: calls.append(a))
+        self.assertEqual((calls, matched["command_sha256"], matched["coverage"]["unanswered"]),
+                         ([], digest("sh test.sh"), [second]))
+        self.assertIsNone(verification_service.visit(repo, row(first, second), prior(first, "bash test.sh"), "turn",
+                                                     check=lambda *a: calls.append(a)))
+        # Signal interruption during candidate discovery in _matches still defers.
+        real_run = subprocess.run
+        def kill_candidates(cmd, *a, **kw):
+            if "--literal-pathspecs" in cmd:
+                return subprocess.CompletedProcess(cmd, -9, b"", b"")
+            return real_run(cmd, *a, **kw)
+        with patch.object(subprocess, "run", kill_candidates), self.assertRaises(verification.Deferred):
+            verification_service.visit(repo, row(first, second), prior(first, "sh test.sh"), "turn",
+                                       check=lambda *a: calls.append(a))
+        # Split-evidence comparisons remain restricted to split-capable commands.
+        self.assertIsNone(verification_service.integrated(repo, first[0], second[0], "line", second[1], "seal"))
+
 if __name__ == "__main__":
     unittest.main()

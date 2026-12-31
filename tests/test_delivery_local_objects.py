@@ -784,6 +784,32 @@ class LocalObjects(Sandbox):
         self.assertEqual((missing.exists(), os.listdir(private_wt), (other / "keep").read_text(),
                           list(config.TMP.iterdir())), (False, ["other"], "old", []))
 
+    def test_verification_worker_runs_discovered_suite_from_committed_revision(self):
+        (self.source / "AGENTS.md").write_text("---\nhealth: none\nusers: none\n---\n")
+        (self.source / "test.sh").write_text('#!/bin/sh\n[ "$(cat result)" = 100 ]\n')
+        heads = []
+        for price in (100, 99):
+            (self.source / "result").write_text(str(price))
+            git(self.source, "add", "."); git(self.source, "commit", "-qm", "price", env=gitcall.STAMP)
+            heads.append(git(self.source, "rev-parse", "HEAD"))
+        (self.source / "result").write_text("100")
+        (self.source / "test.sh").write_text("exit 0")
+        slot = {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
+        for sha, want in zip(heads, ("pass", "fail")):
+            answer = vw.check(self.source, sha, "origin/main", slot)
+            self.assertEqual((answer["outcome"], answer["command_sha256"], answer["rules"]),
+                             (want, vs._digest("sh test.sh"), git(self.source, "rev-parse", f"{sha}:AGENTS.md")))
+        self.assertIsNone(vw.selected(self.source, heads[0], "origin/main", slot, ["dir/test"]))
+        self.assertEqual((self.source / "test.sh").read_text(), "exit 0")
+        # Partial clones never fetch missing candidate blobs during subject discovery.
+        git(self.source, "config", "uploadpack.allowFilter", "true")
+        lean = self.root / "lean-infer"
+        git(self.root, "clone", "-q", "--no-checkout", "--filter=blob:none", self.source.as_uri(), str(lean))
+        git(lean, "cat-file", "blob", f"{heads[0]}:AGENTS.md")
+        before = {p: p.read_bytes() for p in (lean / ".git/objects").rglob("*") if p.is_file()}
+        self.assertIsNone(vw.verification_history.subject(lean, heads[0]))
+        self.assertEqual({p: p.read_bytes() for p in (lean / ".git/objects").rglob("*") if p.is_file()}, before)
+
 
 if __name__ == "__main__":
     unittest.main()
