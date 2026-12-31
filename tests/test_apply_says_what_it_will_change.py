@@ -116,6 +116,18 @@ class ApplySaysWhatItWillChange(Sessions):
         self.click("Opus 5.5 ", mark, nth)
         self.term.wait(lambda s: [n.count("■") for n in lines(s) if n[2:].startswith("Opus 5.5 ")] == [ticked])
 
+    def test_a_model_taken_out_ticks_the_roles_it_was_in_alone(self):
+        akconfig.write(self.home, MODELS, workers=["opus", "fable"], reviewers=["opus", "astra"])
+        self.up({"acme-a": {"model": "fable", "record": CALM}})
+        self.click("Claude Code", "Claude Code")
+        self.term.wait("■ Opus 5.5")
+        self.click("■ Opus 5.5", "■ Opus 5.5")
+        self.term.wait("[□]Opus 5.5")
+        self.term.keys("Escape")
+        self.term.wait("a apply to current sessions")
+        self.term.keys("a")
+        self.term.wait("□ orchestrates › ■ builds   ■ reviews")
+
     def test_a_starts_on_every_role_this_visit_changed(self):
         marks = {"workers": ["opus", "fable"], "reviewers": ["astra"]}
         akconfig.write(self.home, MODELS, **marks)
