@@ -645,12 +645,15 @@ def start_background():
 
 
 def follow_home():
-    """Daily, move ak here to its home's version, as opening ak does: on a Mac that only serves,
-    nobody opens it.  The wait comes first, as each install restarts this process: one that fails
-    is tried again a day later, never in a loop."""
+    """Move ak here to its home's version once a day, as opening ak does: on a Mac that only
+    serves, nobody opens it.  Each install restarts this process, so the day's wait comes first:
+    one that fails is never a loop.  From then on hourly till one restarts it, as a home that
+    moves often is seldom at a final move (`update.follow`)."""
     from . import update    # here, not at the top: `ak fetch` needs none of it
+    wait = 24 * 60 * 60
     while True:
-        time.sleep(24 * 60 * 60)
+        time.sleep(wait)
+        wait = 60 * 60
         try:
             update.start("--agentkit")
         except OSError as exc:

@@ -818,7 +818,7 @@ class Mac(Sandbox):
             menu.main([])
             start.assert_called_once()
 
-    def test_the_bridge_moves_ak_here_a_day_after_its_start_and_then_daily(self):
+    def test_the_bridge_moves_ak_here_a_day_after_its_start_then_hourly_till_restarted(self):
         done, ended = [], threading.Event()
 
         def sleep(seconds):
@@ -836,7 +836,7 @@ class Mac(Sandbox):
                 patch.object(macbridge, "bridge_loop", lambda *_: ended.wait(60)), \
                 self.assertLogs("agentkit.macbridge", "WARNING"):
             self.assertEqual(macbridge.main([]), 0)
-        self.assertEqual(done, [24 * 60 * 60, "--agentkit"] * 2)
+        self.assertEqual(done, [24 * 60 * 60, "--agentkit", 60 * 60, "--agentkit"])
 
     def test_reconnect_backoff_and_retry_consumed_request(self):
         stream = Mock()
