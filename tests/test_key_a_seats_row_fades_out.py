@@ -1,9 +1,8 @@
 """A past session removed from `past sessions` fades out where it stood before it goes: `x` on
-`theta` over `beta` and `Remove` picked, part way through `motion.LEAVES` `theta`'s row and the
-card under it stand as they were, each in an ink and background between its own and the screen's
-background, `beta`'s row as it was; past it no line names `theta` and `beta` has its row.  What
-still moves -- the card coming up, its highlight -- leaves from where it stood; a key typed
-meanwhile is let go; a resize the card answered ends nothing, one meanwhile the fade at once.
+`theta` over `beta` and `yes` picked, part way through `motion.LEAVES` `theta`'s row and the
+question in it stand as they were, each in an ink and background between its own and the screen's
+background, `beta`'s row as it was; past it no line names `theta` and `beta` has its row.  A key
+typed meanwhile is let go; a resize under the question ends nothing, one meanwhile the fade.
 At 8 colours nothing fades.
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) on the
@@ -26,9 +25,9 @@ from fixtures.measured import CSI, UPDATE, pipe
 TZ = f"AKT{time.gmtime().tm_hour - 12:+d}"      # past noon, so both seats closed today
 os.environ["TZ"] = TZ
 time.tzset()
-FADE, LEAVES = 0.15, 0.2        # motion.FADE, motion.LEAVES
-OPENED, PICKED = 1000.0, 1001.0     # the card coming up; at rest, short of a whole-screen redraw
-KEYS = "  ↑↓←→ move   ⏎ reopen   x remove   esc back"
+LEAVES = 0.2        # motion.LEAVES
+OPENED, PICKED = 1000.0, 1001.0     # the question asked; at rest, short of a whole-screen redraw
+KEYS = "  ↑↓←→ move   ⏎ open again   x remove   esc back"
 
 
 def rgb(shown, ground=38):
@@ -46,9 +45,8 @@ def between(colour, start, end):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ARemovedPastSessionFadesOut(unittest.TestCase):
     def removing(self, env, how="rest"):
-        """`Remove` picked on `theta`'s card in a terminal with `env`, `how`: by Enter at `rest`,
-        `resized` after two resizes it was drawn anew for, or as the highlight still `moves` onto
-        it; or by a click as the card still `rises`.  The screen's looks as the pick found them."""
+        """`yes` picked on `theta`'s question in a terminal with `env`, `how`: by Enter at `rest`,
+        or `resized` after two resizes it was drawn anew for.  The screen's looks then."""
         self.home = Home()
         self.addCleanup(self.home.close)
         checkout = self.home.path / "code/acme"
@@ -62,6 +60,7 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
                 "session_title": name})
             self.home.write(f".agentkit/state/seat-{name}.json",
                             {"stopped_at": closed, "closed_by_owner": True})
+        self.home.write(".agentkit/state/plan-theta.md", "- [x] Retries wait\n- [ ] Docs\n")
         clock.standing(self.home, "AK_MOTION_CLOCK", 0.0)
         self.term = Terminal(self.home, size=(100, 30), env={"TZ": TZ, **env})
         self.term.wait("p past")
@@ -70,35 +69,20 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
         self.at(OPENED)
         self.raw = pipe(self, self.home, self.term).raw
         self.raw.touch()
-        self.term.keys("x")
-        self.drawn("› ✓ Keep")
-        if how == "rises":              # part way up
-            self.at(OPENED + FADE / 2)
-            self.drawn("× Remove")
-            before = self.shows(lambda rows: between(rgb(look(rows, "Remove theta")), *(
-                rgb(look(rows, "beta"), ground) for ground in (38, 48))))
-            row = self.row(before, "× Remove")
-            at = f"{plain(before[row]).index('×') + 1};{row + 1}"
-            pick = f"\x1b[<0;{at}M\x1b[<0;{at}m"
-        else:
-            self.term.keys("Down")
-            self.drawn("› × Remove")
-            if how == "moves":          # from Keep, at the clock's first frame of it
-                before = self.shows(lambda rows: rgb(look(rows, "✓ Keep"), 48)
-                                    != rgb(look(rows, "beta"), 48))
-            else:
-                self.at(PICKED)
-                for width in (105, 110) if how == "resized" else ():    # the last, nothing moving
-                    self.term.resize(width, 30)
-                    self.drawn("─" * width)
-                before = self.shows(lambda rows: all(look(rows, text) == look(rows, "beta") for
-                                                     text in ("theta", "Remove theta", "✓ Keep")))
-            pick = "\r"
-        self.term.type(pick)
+        self.term.keys("x", "Left")
+        self.drawn("⏎ yes")
+        self.at(PICKED)
+        for width in (105, 110) if how == "resized" else ():    # the last, nothing moving
+            self.term.resize(width, 30)
+            self.drawn("─" * width)
+        before = self.shows(lambda rows: look(rows, "no") == look(rows, "remove it?"))
+        self.raw.unlink()       # recorded anew: the light's own frames hold the question too
+        pipe(self, self.home, self.term).raw.touch()
+        self.term.type("\r")
         return before
 
     def drawn(self, text):
-        # Down writes the new marker before painting the moving highlight over the card.
+        # Left writes the new key line before painting the moving highlight over the row.
         # Wait for the whole update, then keep only what the next key or clock step writes.
         self.term.wait(lambda screen: text in screen and any(text in u for u in self.updates()))
         self.raw.write_bytes(b"")
@@ -129,8 +113,8 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
             self.raw.read_bytes().decode("utf-8", "replace"))]
 
     def begun(self, _screen=None):
-        """Whether the fade has written its first frame: the card's question, as it stood."""
-        return any("Remove theta" in update for update in self.updates())
+        """Whether the fade has written its first frame: the question, as it stood."""
+        return any("remove it?" in update for update in self.updates())
 
     def row(self, rows, text):
         return next(n for n, line in enumerate(rows) if text in plain(line))
@@ -142,26 +126,17 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
         return plain(rows[n]) == plain(before[n]) and between(
             rgb(look([rows[n]], text), ground), rgb(look([before[n]], text), ground), screen)
 
-    def test_the_row_and_its_card_fade_out_and_then_beta_takes_its_row(self):
+    def test_the_row_and_its_question_fade_out_and_then_beta_takes_its_row(self):
         before = self.removing({"COLORTERM": "truecolor"})
         beta = self.row(before, "beta")
+        self.assertEqual(rgb(look(before, "1 of 2")), (215, 146, 0))    # amber: a line is open
         self.term.wait(self.begun)
         self.at(PICKED + LEAVES / 2)
         self.shows(lambda rows: self.leaving(rows, before, "theta")
-                   and self.leaving(rows, before, "Remove theta")
-                   and self.leaving(rows, before, "× Remove", 48) and rows[beta] == before[beta])
+                   and self.leaving(rows, before, "yes", 48) and rows[beta] == before[beta])
         self.at(PICKED + LEAVES + 0.05)
         after = self.term.wait(lambda screen: "theta" not in screen and KEYS in screen)
         self.assertIn("beta", after.split("\n")[self.row(before, "theta")])
-
-    def test_what_still_moves_leaves_from_where_it_stood(self):
-        for how in ("rises", "moves"):
-            with self.subTest(how):
-                before = self.removing({"COLORTERM": "truecolor"}, how)
-                self.term.wait(self.begun)
-                shown = looks(self.term.screen(colours=True))
-                for text in ("Remove theta", "✓ Keep", "× Remove"):
-                    self.assertEqual(look(shown, text), look(before, text), text)
 
     def test_a_key_typed_meanwhile_is_let_go_and_a_resize_ends_it_at_once(self):
         before = self.removing({"COLORTERM": "truecolor"}, "resized")
@@ -175,8 +150,8 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
         self.term.resize(90, 30)        # the clock never passes LEAVES
         self.term.wait(lambda screen: "theta" not in screen and KEYS in screen)
         self.term.keys("x")             # read after the Escape, had it been kept
-        asked = self.term.wait(lambda screen: "Remove beta" in screen or "esc leave" in screen)
-        self.assertIn("Remove beta", asked)
+        asked = self.term.wait(lambda screen: "remove it?" in screen or "esc leave" in screen)
+        self.assertIn("remove it?", asked)
         self.assertFalse((self.home.path / ".agentkit/state/session-theta.json").exists())
 
     def test_at_eight_colours_the_first_list_after_the_pick_has_no_theta(self):

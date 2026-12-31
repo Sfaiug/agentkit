@@ -753,7 +753,7 @@ class Phone(Sandbox):
         self.fits(screen, width, height)
         self.assertEqual(self.marked(screen), 1)
         phone.press("x")
-        phone.keys("Down", "Enter")       # Remove, on the card it asks on
+        phone.keys("Left", "Enter")       # yes, asked in its row
         screen = phone.until("1   phone-au", "esc leave", absent=["acme", "p past"],
                              prompt="esc leave")
         self.whole_page(screen, width, height)
@@ -880,7 +880,7 @@ class Phone(Sandbox):
         screen = phone.until("past sessions", f"1  {LONG_NAME[:10]}", prompt="esc back")
         self.fits(screen, width, height)
         phone.press("x")
-        phone.keys("Down", "Enter")       # Remove, on the card it asks on
+        phone.keys("Left", "Enter")       # yes, asked in its row
         screen = phone.until("esc leave", absent=[LONG_NAME[:20], "p past"], prompt="esc leave")
         self.whole_page(screen, width, height)
         self.assertFalse(self.has_seat(LONG_NAME))

@@ -90,7 +90,7 @@ click opens a seat, and a click on the key line does what its key does (`loop`,
 `terminal.Keyboard`).  The row the owner points at shows its options (`seat_options`), which
 ← and → go along and Space, Enter or a click presses, the seat left closed.  Its `stop` closes
 a done seat at once, and any other is asked about under its row, `Keep` or `Stop`.  A stopped
-seat leaves its project for the past screen, `p` (`show_past`), listed by the day it closed;
+seat leaves its project for the past screen, `p` (`show_past`), a line under its project;
 Enter reopens it where it stopped and `x` asks before it takes it off.  `c` holds
 the orchestrator, executors and reviewers of new seats, and a row's `models` its seat's: the
 orchestrator moves the seat at once, the roles flip with the same keys
@@ -116,7 +116,6 @@ key uses.
 """
 
 import copy
-import datetime
 import decimal
 import errno
 import hashlib
@@ -145,6 +144,7 @@ from . import (apply_panel, behind, carried, check_activity, current_roles, drop
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, standby, takers, warm
 from . import machines_page, table as tables, week_meters
 from .harness import load as harness_plugin
+from .past_page import show_past
 
 KEYS = "n new   c config   esc leave"
 STOP_ASK = "Stop {} and everything it runs?"   # what stopping a seat that is not done asks first
@@ -2009,7 +2009,6 @@ def grow_line(clock, row, line, span, moving, counted=None):
     plain = "".join(terminal.ANSI.sub("", text)[0] for text in written)     # a letter a cell
     animations, until = moving(written[span])
     clock.span(row, terminal.cells("".join(written[:span.start])) + 1, animations, until)
-    # the last that reads so: a past session's project may be named `lesson 3 of 8`
     if count := re.search(r".*(?<!\S)(\d+ of \d+)(?!\S)", plain):
         cells = written[count.start(1):count.end(1)]
         clock.span(row, terminal.cells(plain[:count.start(1)]) + 1, *(
@@ -2020,12 +2019,11 @@ def grow_line(clock, row, line, span, moving, counted=None):
 
 def line_at(line):
     """Slice of `terminal.cell_texts` holding the rendered progress line, before highlighting:
-    a row ends in it, or on the past screen in its count and more.
+    a row ends in it.
 
     Its coloured spans distinguish it from completion prose holding the same glyphs.
     """
-    count = r" (?:\033\[[\d;]+m)?\d+ of \d+"
-    match = re.search(rf"(?:\033\[[\d;]+m[━╸=─-]+\033\[0m)+(?=$|{count})", line)
+    match = re.search(r"(?:\033\[[\d;]+m[━╸=─-]+\033\[0m)+$", line)
     if match:
         start = len(terminal.cell_texts(line[:match.start()]))
         return slice(start, start + len(terminal.cell_texts(match.group())))
@@ -2622,10 +2620,9 @@ def by_project(infos, stands, unfiled=UNFILED):
     return groups
 
 
-def project_pages(projects, room, apart=True, opens={}):
+def project_pages(projects, room, opens={}):
     """`projects`, (heading, blocks) each in order, a block one seat's lines, each line with its
-    seat's name, in pages of `room` lines, the main screen's and the past screen's alike: a
-    blank line between two projects on a page where `apart`, as on the screen that holds them
+    seat's name, in pages of `room` lines, a blank line between two as on the screen that holds them
     all.  A page keeps free the most lines a seat on it can show, `opens` by name,
     so one seat asking at length takes lines from its own page only."""
     # Seat blocks packed whole under their project header, so a seat's lines never split
@@ -2636,7 +2633,7 @@ def project_pages(projects, room, apart=True, opens={}):
     for header, own in projects:
         for block in own or [[]]:     # a heading with no seat under it still has its place
             need = (block if cur and cur_header == header else
-                    [("", None)] * (bool(cur) and apart) + [header] + block)
+                    [("", None)] * bool(cur) + [header] + block)
             own_opens = opens.get(block[0][1], 0) if block else 0
             if cur and len(cur) + len(need) + max(kept, own_opens) > room:
                 pages.append(cur)
@@ -9383,196 +9380,6 @@ def past_offered(found):
     """Whether the past screen has a row, so `p` is a key and the key line offers it: a seat
     the owner stopped is among `found` (`closed`, `orch.ghost`)."""
     return any(session.get("closed") for session in found)
-
-
-def closed_when(closed, now=None):
-    """`closed`'s day and time: `today` `10:24`, `this week` `Sat 12:31`, `earlier` `20 Oct`."""
-    at = time.localtime(closed)
-    days = max(0, (datetime.date.fromtimestamp(time.time() if now is None else now)
-                   - datetime.date.fromtimestamp(closed)).days)
-    if days > 6:
-        return "earlier", f"{at.tm_mday} {time.strftime('%b', at)}"
-    return ("today", "yesterday", "this week")[min(days, 2)], time.strftime(
-        "%a %H:%M" if days > 1 else "%H:%M", at)
-
-
-def past_said(session):
-    """What a past row opens: its first done line's first sentence, and its restart note."""
-    done = (plan.first_done(session["name"]) or "").strip()
-    return re.match(r".*?[.!?](?=\s|$)|.*", done)[0], session.get("restart") or ""
-
-
-def past_body(past, at=None, room=None, said=None, now=None):
-    """The past screen's (lines, places, moves, page, turns): `past` under the day each closed,
-    `at` lit and opening its `said`, on its page of `room` lines; every row's `said` from a pipe."""
-    width, stands = terminal.content_width(), orch.listed()
-    rows = [(str(number), session["name"], orch.project_name(orch.checkout_of(
-        session.get("repo"), stands=stands), ""), *closed_when(session["closed"], now),
-        seat_progress(session["name"])) for number, session in past]
-    num, name, project, clock = (max(terminal.cells(row[n]) for row in rows) for n in (0, 1, 2, 4))
-    name, project = min(name, 24, width - (2 + num + 2)), min(project, width - 4)
-    free = width - (2 + num + 2 + name + 2 + project + 6 + clock)
-    # no room for a row on one line: what follows its name goes under it
-    fold = free < max(len(f"{done} of {total}") if total else 7 for *_, (done, total) in rows)
-    indent, under = " " * (2 + num + 2), width - (2 + num + 2)
-    opened = {seat: terminal.wrap(sentence, under) + [
-        terminal.styled(line, "dim") for line in terminal.wrap(restart, under)]
-        for seat, (sentence, restart) in (said or {}).items()}
-    lit, days, spans = not terminal.away(), {}, {}
-    for number, seat, home, day, closed, (done, total) in rows:
-        bar = (terminal.plan_bar(done, total, 0 if fold else free, 0, "done" if done == total
-                                 else "idle") if total else terminal.styled("no plan", "dim"))
-        head = "  " + _styled_cell(number, num, "dim", right=True) + "  " + _styled_cell(seat, name)
-        tail = [_styled_cell(home, project, "dim"), bar + " " * max(0, free - terminal.cells(bar)),
-                closed.rjust(clock)]
-        block = ([head + "  " + "  ".join(tail)] if not fold else [head, *(
-            "    " + line for line in packed([part.strip() for part in tail if part.strip()],
-                                             "  ", width - 4))])
-        block += [indent + line for line in opened.get(seat, [])] if at is None else []
-        spans[seat] = line_at(block[0])
-        days.setdefault(day, []).append([(terminal.highlight(line, mark=n == 0)
-                                          if lit and seat == at else line, seat)
-                                         for n, line in enumerate(block)])
-    pages = project_pages([((terminal.styled(day, "bold"), None), blocks)
-                           for day, blocks in days.items()],
-                          # a page holds a heading and its row whatever the row opens
-                          max(1 + max(len(block) for blocks in days.values() for block in blocks),
-                              (room or sys.maxsize) - max(map(len, opened.values()), default=0)),
-                          apart=False)
-    page = next((n for n, lines in enumerate(pages) if any(seat == at for _, seat in lines)), 0)
-    shown = pages[page]
-    where = max((n for n, (_, seat) in enumerate(shown, 1) if seat == at), default=0)
-    # under a card the row stays open, unlit: the card and its answers where they were
-    told = opened.get(at, []) if where and not terminal.off_rows() else []
-    shown = shown[:where] + [(terminal.highlight(indent + line, mark=False) if lit
-                              else indent + line, at) for line in told] + shown[where:]
-    moves = [(n, ("page",), page, motion.fading(line))
-             for n, (line, _) in enumerate(shown)]
-    moves += [(n, ("opened",), at, motion.fading(shown[n][0]))
-              for n in range(where, where + len(told))]
-    rowed = [n for n, (_, seat) in enumerate(shown) if seat and spans[seat]
-             and (n == 0 or shown[n - 1][1] != seat)]
-    moves += [(n, ("bar", shown[n][1]), None, lambda clock, row, since, _, line=shown[n][0],
-               span=spans[shown[n][1]], began=after * motion.STAGGER: grow_line(
-                   clock, row, line, span, lambda cells: motion.growing(cells, since + began),
-                   (0, since + began, motion.GROW))) for after, n in enumerate(rowed)]
-    return ([line for line, _ in shown],
-            {n: (("row", seat), []) for n, (_, seat) in enumerate(shown) if seat},
-            moves, page, [next((seat for _, seat in lines if seat), None) for lines in pages])
-
-
-@terminal.clicks_its_own
-def show_past(cfg, found, dry_run=False, keyboard=None):
-    """`past sessions`, `p` (`past_body`): a digit, Enter or a click reopens one (`open_session`),
-    `x` asks (`terminal.confirm`) before `remove_seat`.  A dry run draws it once."""
-    with _HubWake() if terminal.taken() else nullcontext(_HubWake()) as hub:
-        _past(cfg, found, dry_run, keyboard, hub)
-
-
-def _past(cfg, found, dry_run, keyboard, hub):
-    """show_past's screen, its seats read again on `hub`'s word, or no server each STIR no key is
-    read: the server's read begun after the one drawn ended (`fresh_at`), else `orch.listing`."""
-    here, clock, said, top, of = None, motion.Clock(page=True), {}, 0, {}
-    fresh_at = time.monotonic()   # as with a removal or a listing here: no read begun before it
-    for session in found:
-        clock.touch(("bar", session["name"]))     # news once, as the screen opens
-    while True:
-        past = list(enumerate(sorted((session for session in found if session.get("closed")),
-                                     key=lambda session: -session["closed"]), 1))
-        if not past:
-            return
-        names = [session["name"] for _, session in past]
-        if not terminal.taken():
-            keys = "x remove   esc back"
-            terminal.frame("past sessions", past_body(past, said={
-                session["name"]: past_said(session) for _, session in past})[0], keys)
-            if dry_run:
-                return
-            line = read("> ", "")
-            if not line or terminal.is_esc(line):
-                return
-            if line.isdecimal() and line.isascii() and 1 <= int(line) <= len(past):
-                open_session(cfg, past[int(line) - 1][1], dry_run)
-                return
-            elif line.lower() == "x":
-                choice = terminal.ask("Remove", names[0], names, read=read,
-                                      numbers=[number for number, _ in past])
-                if choice:
-                    remove_seat(choice, dry_run)
-                    found = [session for session in found if session["name"] != choice]
-            else:
-                pause(f"not a key: {line!r}", keys)
-            continue
-        keys = terminal.keys("x remove", "esc back", enter="reopen")
-        here = here if here in names else names[0]
-        was, of = of, {session["name"]: session for _, session in past}
-
-        @look.one_look()                # the names each row's plan is read under, listed once
-        def laid():
-            """The rows at the terminal's size now, `here` lit on its page."""
-            room = matrix_page([], {}, None, 0, [], keys, lead=page_mark(98, 99))[1]
-            return past_body(past, here, room, said)
-        with look.one_look():
-            said = {name: said[name] if was.get(name) == seat else past_said(seat)  # made again
-                    for name, seat in of.items()}   # once its seat reads changed; one gone, gone
-            body, places, moves, page, turns = laid()
-        first = page_mark(page, len(turns)) if len(turns) > 1 else None
-        act, row, _column, top = matrix_key("past sessions", body, places,
-                                            [("row", name) for name in names], ("row", here),
-                                            top, "", keys, clock=clock, moves=moves, lead=first,
-                                            timeout=None if hub.fd is not None else STIR,
-                                            wake=hub.fd, ticks=True)
-        top = top if row[1] == here else 0      # another row is another body, from its start
-        here = row[1]
-        if act in (None, "tick"):   # a resize, the pointer, news or a tick: drawn again
-            if hub.drain() or act:    # news, or with no server a STIR no key was read: read again
-                got = warm.latest_stamped(CODE, wait=_hub_wait())
-                if got is not None and got[1] > fresh_at:
-                    (found, _), fresh_at = got
-                else:
-                    with suppress(config.Error, OSError):    # one that fails: as it was
-                        found, fresh_at = orch.listing(), time.monotonic()
-            continue
-        if act == "back":
-            return
-        if act in ("left", "right"):
-            here = turned(turns, page, here, 1 if act == "right" else -1)
-            continue
-        if act.isdecimal() and act.isascii() and 0 < int(act) * 10 <= len(past):
-            more = terminal.read_key(0.5)      # 1 then 2 within half a second is row 12
-            act += more.char if more and more.name == "char" and more.char.isdecimal() else ""
-        if act == "enter" or act.isdecimal() and act.isascii() and 1 <= int(act) <= len(past):
-            open_session(cfg, past[names.index(here) if act == "enter" else int(act) - 1][1],
-                         dry_run, keyboard=keyboard,
-                         starting=lambda: terminal.doing("past sessions · starting"))
-            return
-        if act == "x" and not terminal.unseen():     # unseen, it only brings the highlight back
-            leaving = []
-
-            def around(card, keys):
-                # the rows laid out anew, a resize's; in what a frame holds unscrolled at this
-                # height (`terminal.written` ends in a newline), the card to its answers, its top
-                # giving way where that is too little, then the rows round it in what is left;
-                # none where the answers are not
-                holds = terminal.height() - 4 - len(terminal.key_line(keys))
-                if holds < 2:
-                    return None
-                body, places = laid()[:2]
-                mine = [line for line, (row, _) in places.items() if row == ("row", here)]
-                at = max(mine) + 1
-                lines, skip = body[:at] + card + body[at:], max(0, at + len(card) - 1 - holds)
-                leaving[:] = range(3 + max(0, min(mine) - skip),
-                                   3 + min(holds, at + len(card) - skip))
-                return framed(clock, "past sessions", lines[skip:skip + holds], at - skip, card,
-                              keys, page_places(places, skip, at - skip))
-            if asking(clock, around)(f"Remove {here} from past sessions?",
-                                     "It can no longer be reopened.", "Remove"):
-                fade_out(clock, leaving)
-                clock.forget()        # another screen: the page back from it is drawn as it is
-                waited(lambda: remove_seat(here, dry_run), "past sessions",
-                       doing=f"removing {here}", back=False)
-                found = [session for session in found if session["name"] != here]
-                fresh_at = time.monotonic()
 
 
 def remove_seat(name, dry_run):

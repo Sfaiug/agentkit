@@ -613,15 +613,21 @@ class Screens(Sandbox):
         seats = [{"name": name, "repo": None, "closed": 1} for name in ("alpha", "beta")]
         closed = self.stack.enter_context(patch.object(menu, "teardown", return_value=[
             sys.executable, "-c", ""]))          # the stop's process, doing nothing here
+        self.stack.enter_context(patch.object(menu, "STIR", 60.0))      # however slow the host
 
         def screen():
             return menu.show_past({}, seats, keyboard=Mock())
         col, row = at(run(screen, ESC)[1][0], "x remove")
         click = f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode()
-        screens = run(screen, move(col, row), click, click, b"\x1b[B", b"\r", ESC)[1]
+        screens = run(screen, move(col, row), click, click, b"\x1b[D", b"\r", ESC)[1]
         hidden = next(number for number, grid in enumerate(screens) if not highlighted(grid))
-        self.assertIn("alpha", highlighted(screens[hidden + 1])[0])     # the first click
+        self.assertRegex(highlighted(screens[hidden + 1])[0], "alpha .*open again")    # the first
         self.assertEqual(closed.call_args_list, [call("alpha", False, forget=True)])  # and the second
+        col, row = at(run(screen, ESC)[1][0], "remove")     # its own, `yes` then under the click
+        screens = run(screen, move(1, 1), b"\x1b[<0;5;4M\x1b[<0;5;4m", move(col, row), f"\x1b[<0;"
+                      f"{col};{row}M\x1b[<0;{col};{row}m".encode(), move(col + 1, row), ESC)[1]
+        self.assertEqual([[*marked(grid, "lit").values()] for grid in screens[1:6]],
+                         [[], ["open again"], ["remove"], ["no"], ["yes"]])
 
     def test_a_click_on_enter_reopen_reopens_the_highlighted_past_session(self):
         seats = [{"name": "alpha", "repo": None, "closed": 1}]
@@ -629,7 +635,7 @@ class Screens(Sandbox):
 
         def screen():
             return menu.show_past({}, seats, keyboard=Mock())
-        col, row = at(run(screen, ESC)[1][0], "⏎ reopen")
+        col, row = at(run(screen, ESC)[1][0], "⏎ open again")
         run(screen, f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode(), ESC)
         self.assertEqual([args for args, _ in opened.call_args_list], [({}, seats[0], False)])
 

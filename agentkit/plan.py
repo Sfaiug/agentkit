@@ -857,16 +857,6 @@ def finished(name):
     return done[-1] if done and not done_check.owed(name, text) else None
 
 
-def first_done(name):
-    """The words of the plan's first done line, what the seat set out to do and did; None for no
-    plan, nothing done or one nothing can read."""
-    try:
-        done = _done(lines(name))
-    except config.Error:
-        return None
-    return done[0] if done else None
-
-
 def _done(text):
     """The words of each done line of a plan's `text`, in order."""
     done = [line.strip() for line in text if BOX.match(line) and not is_open(line)]

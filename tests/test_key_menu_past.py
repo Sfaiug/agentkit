@@ -23,6 +23,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akscreen import words
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
+from test_key_past_sessions_by_day import KEYS as PAST_KEYS, SEATS, opened
 
 ADAPTER = """#!/bin/sh
 [ "$1" = interactive ] || exit 1
@@ -30,7 +31,6 @@ ADAPTER = """#!/bin/sh
 printf '%s' {command}
 """
 HARNESS = "sh -c 'echo the harness is back; exec sleep 300'\n"
-PAST_KEYS = "  ↑↓←→ move   ⏎ reopen   x remove   esc back"
 
 
 class Stopped:
@@ -95,8 +95,11 @@ class PastSessions(unittest.TestCase):
         cls.back = seats.menu.wait(main_screen)
         seats.to_past()
         seats.menu.keys("x")
-        seats.menu.wait("Remove beta from past sessions?")
-        seats.menu.keys("Down", "Enter")
+        seats.menu.wait("remove it?  yes  no")
+        seats.menu.type("\x1b[<35;1;1M\r")      # the pointer off its row, lit still: `no`
+        seats.menu.wait("open again  remove")
+        cls.kept = seats.state("session-beta.json").exists()
+        seats.menu.keys("x", "Left", "Left", "Enter")        # `yes`, the first of the two
         cls.removed = seats.menu.wait(lambda screen: main_screen(screen)
                                       and "p past" not in screen)
 
@@ -105,11 +108,11 @@ class PastSessions(unittest.TestCase):
         self.assertIn("1 fix-api Opus 5.5", words(self.main))
         self.assertIn("p past", last_line(self.main))
 
-    def test_p_lists_it_under_the_day_it_closed_numbered_from_1(self):
+    def test_p_lists_it_under_its_project_numbered_from_1(self):
         lines = [line.rstrip() for line in self.past.split("\n")]
         self.assertTrue(lines[0].startswith("agentkit · past sessions"), lines[0])
-        row = next(n for n, line in enumerate(lines) if line.startswith("› 1  beta  acme  no plan"))
-        self.assertIn(lines[row - 1], ("today", "yesterday"))
+        row = next(n for n, line in enumerate(lines) if line.startswith("› 1  beta  no plan  "))
+        self.assertEqual(lines[row - 1], "acme")
         self.assertNotIn("fix-api", self.past)
         # the usage is the main screen's: no subscription's cell is drawn here
         self.assertNotIn("Claude", self.past)
@@ -121,6 +124,7 @@ class PastSessions(unittest.TestCase):
         self.assertIn("p past", last_line(self.back))
 
     def test_x_removes_the_seat_all_but_its_stop_mark(self):
+        self.assertTrue(self.kept)
         self.assertFalse(self.seats.state("session-beta.json").exists())
         self.assertFalse(self.seats.state("rulebook-beta.md").exists())
         mark = self.seats.mark_now()
@@ -131,6 +135,52 @@ class PastSessions(unittest.TestCase):
         self.assertNotIn("beta", self.removed)
         self.assertNotIn("past sessions", self.removed)
         self.assertNotIn("p past", last_line(self.removed))
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class UnderTheirProject(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.home, menu, first = opened(cls)
+        cls.home.write(".agentkit/state/plan-add-docs.md", "# Docs\n- [x] Ship the docs site with "
+                       "its search, its index and every page it had. And more.\n- [ ] Search\n")
+        cls.shown, size = [first.split("\n")], (100, 30)
+        for keys, shown in (((), " 1 of 2 "), (("Down",), "› 2  add-docs"), (("x",), "remove it?"),
+                            (("Escape",), "x remove"), (("Down",) * 2, "› 4  old-search"),
+                            (("Up",) * 3, "› 1  fix-api")):
+            menu.resize(*size)
+            menu.keys(*keys)
+            cls.shown.append(menu.wait(shown).split("\n"))
+            size = (75, 9) if "Escape" in keys else size
+        for word, then in (("add-docs", "› 2"), ("remove", "yes  no"), ("add-docs", "open again  "),
+                           ("remove", "yes  no"), ("it?", "› 2  fix-web")):
+            row, line = next(at for at in enumerate(menu.screen().split("\n"), 1) if word in at[1])
+            menu.type("\x1b[<0;{0};{1}M\x1b[<0;{0};{1}m".format(line.rindex(word) + 1, row)
+                      + ("\r" if word == "it?" else "\x1b[D"))      # ← lights yes, or goes nowhere
+            menu.wait(then)
+
+    def test_each_project_heads_its_own_newest_first_the_day_each_closed_a_column(self):
+        _, web, docs, search = map(time.localtime, SEATS.values())
+        first, top = self.shown[0], self.shown[-1]
+        self.assertEqual(first[2:3] + first[4:9], [
+            "harbor", f"  2  add-docs    no plan  {time.strftime('%a', docs)}", "", "acme",
+            f"  3  fix-web     no plan  {time.strftime('%a', web)}",
+            f"  4  old-search  no plan  {search.tm_mday} {time.strftime('%b', search)}"])
+        self.assertRegex(first[3], r'^› 1  fix-api      3 of 4  today +Ship "the docs\." '
+                                   r"+open again  remove$")
+        # narrower, the sentence is the first to go
+        self.assertRegex(top[3], r"^› 1  fix-api      3 of 4  today +open again  remove$")
+
+    def test_a_line_a_row_which_its_plan_the_light_a_question_and_a_click_change_alone(self):
+        first, ticked, down, asked, no, last, top = self.shown
+        self.assertRegex(ticked[4], r"^  2  add-docs     1 of 2  \S+ +Ship the docs .* its…$")
+        keys = max(n for n, line in enumerate(first) if line)
+        for before, after, at in ((first, ticked, [4]), (ticked, down, [3, 4]),
+                                  (down, asked, [4, keys]), (down, no, [])):
+            self.assertEqual([n for n, line in enumerate(after) if n and line != before[n]], at)
+        self.assertEqual(*([row[1:42].rstrip() for row in shown[3:5]] for shown in (down, ticked)))
+        self.assertEqual((last.count("harbor"), top[2]), (0, "harbor"))    # scrolled, and back
+        self.assertFalse((self.home.path / ".agentkit/state/session-add-docs.json").exists())
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

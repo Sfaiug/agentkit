@@ -141,7 +141,7 @@ class AkScreen:
                         {"stopped_at": time.time() - 60, "closed_by_owner": True})
         term, _ = self.open()
         term.keys("p")
-        term.wait("⏎ reopen")
+        term.wait("⏎ open again")
         change()
         self.pipe(term)
         term.keys("Escape")

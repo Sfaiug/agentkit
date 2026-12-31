@@ -4,7 +4,7 @@ The owner (27 Oct 2026): "everywhere enter is for like opening, new page and stu
 and space should be select / unselect ... Be thorough. I want it to be consistent."  On the ak
 screen Enter opens the highlighted seat, `⏎ open`, and on the row `n` makes it starts one,
 `⏎ start`.  A yes-or-no card has a key line of its own, Enter named for the answer highlighted
--- `⏎ keep` on Keep, `⏎ stop` or `⏎ remove` on the other -- whatever screen it is asked on.  A
+-- `⏎ keep` on Keep, `⏎ stop` on the other -- and so has one asked in a row, `⏎ no`, `⏎ yes`.  A
 field typed in on `c`'s Discord page saves on Enter, and the arrows move nothing there.
 Black-box: `AK_BIN`'s menu in a person's terminal (tests/fixtures/akterm.py) beside seats of
 tests/fixtures/akseat.py, a second one the owner stopped.
@@ -22,8 +22,8 @@ from fixtures.akterm import Terminal
 
 KEYS = "  ↑↓←→ move   ⏎ open   n new   p past   c config   esc leave"
 ROW_KEYS = "  ⏎ start   tab models   esc back"
-KEEP, STOP, REMOVE = (f"  ↑↓←→ move   ⏎ {word}   esc back"
-                      for word in ("keep", "stop", "remove"))
+KEEP, STOP, NO, YES = (f"  ↑↓←→ move   ⏎ {word}   esc back"
+                       for word in ("keep", "stop", "no", "yes"))
 PAGED = "←  1 / "              # the page mark leading a key line
 NOW = int(time.time())
 
@@ -68,10 +68,9 @@ class EnterNamedEverywhere(unittest.TestCase):
         self.menu.keys("p")
         self.menu.wait(lambda screen: "beta" in screen and key_line(screen).endswith("esc back"))
         self.menu.keys("x")
-        self.menu.wait(lambda screen: "Remove beta from past sessions?" in screen
-                       and ends(KEEP)(screen))
-        self.menu.keys("Down")
-        self.menu.wait(lambda screen: "› × Remove" in screen and ends(REMOVE)(screen))
+        self.menu.wait(lambda screen: "remove it?  yes  no" in screen and ends(NO)(screen))
+        self.menu.keys("Left")
+        self.menu.wait(ends(YES))
         self.menu.keys("Escape")
 
     def test_a_field_typed_in_on_discord_saves_on_enter(self):
@@ -82,14 +81,7 @@ class EnterNamedEverywhere(unittest.TestCase):
         self.menu.wait(ends("  ⏎ save   esc back"))
 
     def test_a_card_over_a_screen_of_pages_turns_none(self):
-        # past sessions and seats both more than a page: the card shows no `←  1 / N  →`
-        for number in range(12):
-            name = f"past-{number:02d}"
-            self.home.write(f".agentkit/state/session-{name}.json", {
-                "orchestrator": "fable", "workers": ["fable"], "cwd": str(self.home.path),
-                "created": NOW - 90000, "session_title": name})
-            self.home.write(f".agentkit/state/seat-{name}.json",
-                            {"stopped_at": NOW - 9000 - number, "closed_by_owner": True})
+        # seats more than a page: the card shows no `←  1 / N  →`
         for number in range(14):
             Seat(self.home, f"acme-{number:02d}", screen="claude-working-pane.txt")
         self.menu.keys("Escape")
@@ -97,12 +89,6 @@ class EnterNamedEverywhere(unittest.TestCase):
         menu.wait(lambda screen: PAGED in key_line(screen))
         menu.press("atoll-fix", "stop")
         menu.wait(lambda screen: "Stop atoll-fix" in screen and ends(KEEP)(screen))
-        menu.keys("Escape")
-        menu.wait(lambda screen: PAGED in key_line(screen) and "p past" in screen)
-        menu.keys("p")
-        menu.wait(lambda screen: PAGED in key_line(screen) and "x remove" in screen)
-        menu.keys("x")
-        menu.wait(lambda screen: "from past sessions?" in screen and ends(KEEP)(screen))
         menu.keys("Escape")
 
 

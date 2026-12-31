@@ -497,7 +497,7 @@ class V5oMenu(Sandbox):
         self.assertTrue(doc.strip())
         for helper in ("header_line", "rule_line", "key_line", "layout_width",
                        "cut", "wrap", "pad", "cells", "plain", "styled",
-                       "state_text", "state_colour", "plan_bar",
+                       "state_text", "state_colour",
                        "format_age", "STATES"):
             self.assertIn(helper, doc, helper)
             self.assertIn(helper, (REPO / "agentkit/menu.py").read_text(), helper)

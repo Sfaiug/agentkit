@@ -1450,7 +1450,7 @@ def read_key(timeout=None, wake=None):
             # away as it was: a draw since may have moved another row under the still pointer,
             # lighting that row and telling the screen nothing, or given a screen its first row
             on = under(key, _SPOTS)
-            moved = (_POINTER is None or on[:2] != _POINTED[:2]
+            moved = (_POINTER is None or on[:2] != _POINTED[:2] or on.name != _POINTED.name
                      or on[:2] != under(_POINTER, _SPOTS)[:2] or _off(on) != _AWAY)
             if not moved:
                 _POINTER = key     # a resize may part what is one spot now
@@ -1882,7 +1882,7 @@ def pointer_spot(spots=None):
     -- moved that under the still pointer, telling the screen nothing, so its highlight and its
     keys stay where they were till the pointer next lands (`read_key`)."""
     spot = under(_POINTER, _SPOTS if spots is None else spots) if _POINTER else Spot()
-    return spot if spot[:2] == _POINTED[:2] else Spot()
+    return spot if spot[:2] == _POINTED[:2] and spot.name == _POINTED.name else Spot()
 
 
 def came(here, places):
