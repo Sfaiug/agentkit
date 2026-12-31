@@ -22,7 +22,7 @@ from unittest.mock import Mock, patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
-from agentkit import config, macbridge, menu
+from agentkit import config, macbridge, menu, update
 from fixtures.clock import Clock
 
 
@@ -818,6 +818,26 @@ class Mac(Sandbox):
             menu.main([])
             start.assert_called_once()
 
+    def test_the_bridge_moves_ak_here_a_day_after_its_start_and_then_daily(self):
+        done, ended = [], threading.Event()
+
+        def sleep(seconds):
+            if len(done) == 4:
+                ended.set()
+                raise SystemExit            # ends that thread alone
+            done.append(seconds)
+
+        def start(name):
+            done.append(name)
+            if len(done) == 2:
+                raise OSError("no process to be had")
+        with patch.object(macbridge.sys, "platform", "darwin"), \
+                patch.object(macbridge.time, "sleep", sleep), patch.object(update, "start", start), \
+                patch.object(macbridge, "bridge_loop", lambda *_: ended.wait(60)), \
+                self.assertLogs("agentkit.macbridge", "WARNING"):
+            self.assertEqual(macbridge.main([]), 0)
+        self.assertEqual(done, [24 * 60 * 60, "--agentkit"] * 2)
+
     def test_reconnect_backoff_and_retry_consumed_request(self):
         stream = Mock()
         stream.stdout = io.StringIO("0123456789abcdef\t/Users/me/logo.png\n")
@@ -888,7 +908,9 @@ class Install(Sandbox):
                          str(self.root / ".local/bin/ak"), "macbridge"])
         self.assertEqual(call.call_args.args[0], ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)])
         stamp = path.stat().st_mtime_ns
+        # the bridge's own daily install adds to the PATH this file gave it, and changes nothing
         with patch.object(macbridge.subprocess, "run", return_value=Mock(returncode=0)) as call, \
+                patch.dict(os.environ, {"PATH": ":".join([os.environ["PATH"]] * 2)}), \
                 redirect_stdout(io.StringIO()):
             macbridge.install_launch_agent()
             self.assertEqual(call.call_count, 2)

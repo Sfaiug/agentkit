@@ -644,6 +644,19 @@ def start_background():
         print(f"ak macbridge: could not start: {exc}", file=sys.stderr)
 
 
+def follow_home():
+    """Daily, move ak here to its home's version, as opening ak does: on a Mac that only serves,
+    nobody opens it.  The wait comes first, as each install restarts this process: one that fails
+    is tried again a day later, never in a loop."""
+    from . import update    # here, not at the top: `ak fetch` needs none of it
+    while True:
+        time.sleep(24 * 60 * 60)
+        try:
+            update.start("--agentkit")
+        except OSError as exc:
+            logging.getLogger("agentkit.macbridge").warning("ak's update did not start: %s", exc)
+
+
 def install_launch_agent(load=True):
     root = directories()
     path = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
@@ -651,7 +664,9 @@ def install_launch_agent(load=True):
     data = plistlib.dumps({
         "Label": LABEL,
         "ProgramArguments": [sys.executable, str(Path.home() / ".local/bin/ak"), "macbridge"],
-        "EnvironmentVariables": {"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        # each entry once: an install `follow_home` starts adds its own to this PATH again
+        "EnvironmentVariables": {"PATH": os.pathsep.join(dict.fromkeys(
+            os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep)))},
         "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
         "StandardOutPath": str(root / "macbridge.log"),
         "StandardErrorPath": str(root / "macbridge.log"),
@@ -700,6 +715,7 @@ def main(argv):
             if apppid is not None:
                 reader_loop(directories(), apppid, log)
             else:
+                threading.Thread(target=follow_home, daemon=True).start()
                 bridge_loop(directories(), log)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise config.Error(str(exc))

@@ -1980,7 +1980,7 @@ def background(name):
 
 
 def start(name):
-    """`background(name)`, detached: it outlives the tick that starts it, gates and all."""
+    """`background(name)`, or `startup` for `--agentkit`, detached: it outlives what starts it."""
     subprocess.Popen([sys.executable, "-m", "agentkit.update", name], cwd=config.REPO,
                      env=owner.unmarked(config.child_env()), stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
