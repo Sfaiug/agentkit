@@ -862,8 +862,11 @@ def follow(alias, progress=None):
               f"[ ! -L {there(config.TMP / versions.KEEP)} ] || exit {UNSETTLED}\n"
               f'[ "$({head})" = "$head" ] || exit {UNSETTLED}\n'
               'echo "$head"')
+    # the ssh file a caller that has checked the home reached it by (tools/linux-machine.sh)
+    known = os.environ.get("AK_HOME_SSH_CONFIG")
     try:
-        asked = subprocess.run(["ssh", alias, shlex.join(["sh", "-c", script])],
+        asked = subprocess.run(["ssh", *(["-F", known] if known else []), alias,
+                                shlex.join(["sh", "-c", script])],
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True, timeout=FETCH_CAP)
         code, commit = asked.returncode, asked.stdout.strip()

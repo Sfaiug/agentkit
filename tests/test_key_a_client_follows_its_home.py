@@ -122,26 +122,49 @@ class AClientFollowsItsHome(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(self.seen(), (commit, 1))
 
-    def test_a_macs_check_of_its_linux_machine_goes_there_once_a_day(self):
+    def test_a_macs_check_of_its_linux_machine_moves_an_ak_a_day_old(self):
+        """Once a day, through Lima's own ssh file alone, and no check waits for the move."""
         self.pair(home="lima-ak")
         here, commit = self.here, self.moved(self.home)
         here.fake("limactl", "#!/bin/sh\necho Running\n")
         (lima := here.path / ".lima/ak").mkdir(parents=True)
+        (here.bin / "ssh").rename(here.bin / "transport")
+        here.fake("ssh", """#!/bin/sh
+case "$*" in
+  "-F $HOME/.lima/ak/ssh.config lima-ak true") ;;
+  "-F $HOME/.lima/ak/ssh.config lima-ak "*)
+    echo >>"$HOME/asked"
+    until [ -e "$HOME/go" ]; do sleep 0.1; done ;;
+  *lima-ak*) exit 255 ;;
+esac
+exec "$(dirname "$0")/transport" "$@"
+""")
 
-        def checked():
-            done = here.run("bash", str(here.install.at / "tools/linux-machine.sh"), timeout=300)
+        def check():
+            done = here.run("bash", str(here.install.at / "tools/linux-machine.sh"), timeout=60)
             self.assertEqual(done.code, 0, done.out + done.err)
-            return self.seen()
+
+        def reaches(seen):
+            deadline = time.monotonic() + 120
+            while self.seen() != seen and time.monotonic() < deadline:
+                time.sleep(0.1)
+            self.assertEqual(self.seen(), seen)
 
         recorded = (server := here.path / ".agentkit/state/server").read_text()
         server.write_text("")
-        self.assertEqual(checked(), (self.first, 0))
+        check()
+        self.assertFalse((lima / "followed").exists())
         server.write_text(recorded)
-        self.assertEqual(checked(), (commit, 1))
+        check()
+        self.assertEqual(self.seen(), (self.first, 0))
+        (here.path / "go").touch()
+        reaches((commit, 1))
         later = self.moved(self.home)
-        self.assertEqual(checked(), (commit, 1))
+        check()
         os.utime(lima / "followed", (time.time() - 86400,) * 2)
-        self.assertEqual(checked(), (later, 2))
+        check()
+        reaches((later, 2))
+        self.assertEqual((here.path / "asked").read_text(), "\n" * 2)
 
 
 if __name__ == "__main__":
