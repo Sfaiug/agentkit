@@ -13,6 +13,7 @@ shortage ends as a meter does: its window resets.
 
 import json
 import os
+import shlex
 import signal
 import sys
 import threading
@@ -23,6 +24,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home, _strays
+from fixtures.clock import WallClock
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
@@ -31,7 +33,7 @@ OFFLINE = {"https_proxy": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:
            "GIT_ALLOW_PROTOCOL": "file"}
 WEEK, HOURS = 604800, 18000
 # long enough for a launch to pick while the shortage lasts
-SHORTAGE = 30
+SHORTAGE = 120
 
 
 def meter(used, resets_at, window=WEEK):
@@ -53,9 +55,15 @@ def staged(case, models, reviewers, meters, files=None, workers=("opus",), **tur
     return home
 
 
-def until(moment):
-    """A turn's `sh` that returns once the shortage is over."""
-    return f"until [ $(date +%s) -gt {int(moment)} ]; do sleep 0.2; done"
+def build_through_reset(case):
+    """The fake builder advances time from inside its box, where it sees its adapter directory."""
+    builder = case.fakes["claude"]
+    clock = WallClock(case.home, builder.dir / "offset")
+    builder.behave({**fakeadapter.WORK, "sh": shlex.join(
+        ["truncate", "-s", str(SHORTAGE + 1), str(clock.offset)])})
+    case.done = case.home.ak("run", str(taskfile.write(case.home, case.rig.path)), "--no-merge",
+                             timeout=300)
+    case.state = record(taskfile.only_run(case.home))
 
 
 def until_true(test, bound=120):
@@ -127,7 +135,7 @@ def fixed_on_landing(case, models, reviewers, *flags):
                 pass
     first.join()
     home.write("cut", "")
-    until_true(lambda: time.time() > over + 1)
+    WallClock(home).advance(SHORTAGE + 1)
     case.checked = home.ak("run", "--lander", case.landing["waiting_on"]["line"], timeout=300)
     # the red wakes the run, which the line checks again once fixed, then merges
     until_true(lambda: record(case.run_dir).get("state") not in ("waiting", "running", "queued"),
@@ -142,13 +150,10 @@ class ShortageEndsBeforeReview(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         over = time.time() + SHORTAGE
-        home = staged(cls, ["opus", "astra"], ["opus", "astra"],
-                      {"codex": [meter(100, over, HOURS), meter(10, time.time() + 86400)]},
-                      claude={**fakeadapter.WORK, "sh": until(over)}, codex="pass")
-        cls.done = home.ak("run", str(taskfile.write(home, cls.rig.path)), "--no-merge",
-                           timeout=300)
-        cls.run_dir = taskfile.only_run(home)
-        cls.state = record(cls.run_dir)
+        staged(cls, ["opus", "astra"], ["opus", "astra"],
+               {"codex": [meter(100, over, HOURS), meter(10, time.time() + 86400)]},
+               claude="work", codex="pass")
+        build_through_reset(cls)
 
     def test_it_launched_self_reviewed(self):
         self.assertEqual(launched(self.done), ("opus", "opus"))
@@ -213,15 +218,11 @@ class CrossPairIsKept(unittest.TestCase):
     def setUpClass(cls):
         over = time.time() + SHORTAGE
         week = time.time() + 86400
-        home = staged(cls, ["opus", "astra", "mimo"], ["astra", "mimo"],
-                      {"codex": [meter(60, week)],
-                       "opencode": [meter(100, over, HOURS), meter(0, week)]},
-                      claude={**fakeadapter.WORK, "sh": until(over)}, codex="pass",
-                      opencode="pass")
-        cls.done = home.ak("run", str(taskfile.write(home, cls.rig.path)), "--no-merge",
-                           timeout=300)
-        cls.run_dir = taskfile.only_run(home)
-        cls.state = record(cls.run_dir)
+        staged(cls, ["opus", "astra", "mimo"], ["astra", "mimo"],
+               {"codex": [meter(60, week)],
+                "opencode": [meter(100, over, HOURS), meter(0, week)]},
+               claude="work", codex="pass", opencode="pass")
+        build_through_reset(cls)
 
     def test_the_reviewer_picked_at_launch_reviews(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)

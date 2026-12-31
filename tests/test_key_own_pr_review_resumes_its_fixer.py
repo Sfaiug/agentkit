@@ -13,18 +13,17 @@ through tests/fixtures/akbin.py, as tests/test_key_own_pr_fix_and_land.py runs a
 import json
 from pathlib import Path
 import sys
-import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
+from fixtures.clock import WallClock
 from fixtures.akseat import Seat
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 from test_key_own_pr_fix_and_land import FIND, FIX, RULES
 
-# refused with a moment ten seconds on, which ak reads against the real clock
 REFUSED = {"final": "You have hit your usage limit. Try again at {in 10}.", "exit": 1}
 
 
@@ -46,10 +45,9 @@ class FixerRanDry(unittest.TestCase):
         seat = {"env": {"AGENTKIT_SESSION": "acme"}, "cwd": rig.path}
         cls.ran = home.ak("run", "--review-pr", gh.open_pr(rig, "contrib", title="Add contrib"),
                           timeout=300, **seat)
-        back = time.time() + 11
         cls.run_dir = taskfile.only_run(home)
         cls.parked = json.loads((cls.run_dir / "run.json").read_text())
-        time.sleep(max(0, back - time.time()))
+        WallClock(home).advance(11)
         cls.tick = home.ak("watch", "--dry-run")
         cls.resumed = home.ak("run", "resume", cls.run_dir.name, timeout=300, **seat)
         cls.state = json.loads((cls.run_dir / "run.json").read_text())

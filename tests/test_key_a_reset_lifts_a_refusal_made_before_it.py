@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
+from fixtures.clock import WallClock
 from fixtures.gitrig import Rig
 from test_key_claude_reset_in_the_menu import (LIT, MAIN_KEYS, METER, UNLIT, lines, offered,
                                                under_grid)    # its tests run in their own file
@@ -105,6 +106,7 @@ class ResetLiftsAnEarlierRefusal(unittest.TestCase):
                 "openai": {"provider": "openai", **reading(10, resets=0)},
                 "anthropic": {"provider": "anthropic", **week}}})
 
+        clock = WallClock(home)
         run = home.spawn("run", str(taskfile.write(home, rig.path)), "--no-merge",
                          "--exec", "opus")
         until(lambda: started.exists() or run.poll() is not None, "turning")
@@ -116,7 +118,7 @@ class ResetLiftsAnEarlierRefusal(unittest.TestCase):
         go.touch()
         until(lambda: held.exists() or run.poll() is not None, "refused")
         self.spend_claudes_reset(home)
-        time.sleep(1.5)     # past Claude's second: its next read asks again
+        clock.advance(2)     # past Claude's second: its next read asks again
         hold.unlink()
         run.wait(timeout=300)
 

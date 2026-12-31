@@ -26,6 +26,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import boxable, Home
+from fixtures.clock import WallClock
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
@@ -47,10 +48,11 @@ def record(run_dir):
 
 def wait_for(test, what, bound=120):
     deadline = time.monotonic() + bound
-    while not test():
+    while not (result := test()):
         if time.monotonic() > deadline:
             raise AssertionError(f"never {what}")
         time.sleep(0.1)
+    return result
 
 
 def staged(case, workers, **turns):
@@ -93,16 +95,13 @@ class WindowRefills(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        # The moment comes from the harness's own words, ten seconds after its turn, and ak
-        # reads it against the real clock, so the test waits it out once the run is back.
         refused = {"final": SPENT + " Try again at {in 10}.", "exit": 1}
         home = staged(cls, ["opus"], claude=[refused, "work"], codex="pass")
         cls.ran = home.ak("run", str(taskfile.write(home, cls.rig.path)), "--no-merge")
-        back = time.time() + 11
         cls.run_dir = taskfile.only_run(home)
         cls.dry = record(cls.run_dir)
         cls.row = row(home, cls.dry["title"])
-        wait_for(lambda: time.time() > back, "reached the moment named", bound=60)
+        WallClock(home).advance(11)
         cls.out = tick(home)
         wait_for(lambda: record(cls.run_dir).get("state") not in WAITING, "ended the resumed run")
         cls.state = record(cls.run_dir)

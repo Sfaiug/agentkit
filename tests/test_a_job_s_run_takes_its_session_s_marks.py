@@ -16,9 +16,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import taskfile
-from test_key_a_job_s_task_continues_on_its_continue_with_marks import JOB_PACE, NOTES, job
+from test_key_a_job_s_task_continues_on_its_continue_with_marks import NOTES, job
 from test_key_a_run_continues_with_its_continue_with_marks import BARE, staged
-from test_key_exhausted_resume import SPENT, record, wait_for
+from test_key_exhausted_resume import SPENT, record
 
 SESSION = ".agentkit/state/session-fix-api.json"
 
@@ -29,12 +29,14 @@ class AJobsRunTakesItsSessionsMarks(unittest.TestCase):
         staged(self, {"claude": 10, "codex": 10}, claude=["work", "pass", NOTES, "pass"],
                codex={"final": f"{SPENT} Try again at {back}.", "exit": 1})
         running = job(self, BARE)
-        wait_for(lambda: [record(run).get("state") for run in taskfile.runs(self.home)]
-                 == ["exhausted"], "parked the first task's run", JOB_PACE)
+        running.waiting(0)
         parked, = taskfile.runs(self.home)
+        self.assertEqual(record(parked)["state"], "exhausted")
         held = json.loads((self.home.path / SESSION).read_text())
         self.home.write(SESSION, {**held, "reviewers": ["acme-two"]})
-        self.assertEqual(running.wait(timeout=JOB_PACE), 0)
+        running.retry()
+        done = running.result()
+        self.assertEqual(done.code, 0, done.out + done.err)
         states = [record(run) for run in taskfile.runs(self.home)]
         self.assertEqual([(state["state"], state["merged"], state["reviewers"],
                            state["review"]["reviewer"]) for state in states],
