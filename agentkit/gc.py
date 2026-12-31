@@ -2225,10 +2225,14 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False, guard=Non
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     changed = (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP)
 
-    def watch_entry(fd, events=0):
+    # IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE
+    activity = 0x1ce
+
+    def watch_entry(queue, fd, events=0):
         # IN_MOVE_SELF stays armed on the folders we descend through.
         # Outside the tree, changes to siblings (e.g. in /tmp) are normal.
-        return libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x800 | events) >= 0
+        return libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(),
+                                      ctypes.c_uint32(0x800 | events))
 
     event = struct.Struct("iIII")
 
@@ -2252,8 +2256,7 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False, guard=Non
         opened = os.open(path.name, flags, dir_fd=parent)
         same = False
         try:
-            # IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE
-            same = (watch_entry(opened, 0x1ce)
+            same = (watch_entry(queue, opened, activity) >= 0
                     and retention._stat_fingerprint(os.fstat(opened)) == expected)
             return opened if same else None
         finally:
@@ -2283,7 +2286,13 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False, guard=Non
                             and info.st_mode == before.st_mode)
                 return retention._stat_fingerprint(info) == retention._stat_fingerprint(before)
 
-            return (guard(matches) if guard else matches()) and unchanged()
+            # A save as the empty read returns consumes the IN_ONESHOT watch,
+            # so disarm fails. A separate queue preserves the walk's watches.
+            # Stay inside the root so unrelated siblings can't stop cleanup.
+            target = entry if path == root else folder
+            wd = watch_entry(oneshot, target, 0x80000000 | activity)
+            return (wd >= 0 and (guard(matches) if guard else matches()) and unchanged()
+                    and libc.inotify_rm_watch(oneshot, wd) == 0)
 
         entry = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
         try:
@@ -2318,9 +2327,13 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False, guard=Non
     if queue < 0:
         return False
     parent_fd = fd = None
+    oneshot = -1
     try:
+        oneshot = libc.inotify_init1(os.O_CLOEXEC)
+        if oneshot < 0:
+            return False
         parent_fd = os.open(root.parent, flags)
-        if not watch_entry(parent_fd):
+        if watch_entry(queue, parent_fd) < 0:
             return False
         fd = open_dir(root, parent_fd)
         if fd is None:
@@ -2359,6 +2372,8 @@ def _remove_observed(root, observed, *, retry=None, best_effort=False, guard=Non
         raise
     finally:
         os.close(queue)
+        if oneshot >= 0:
+            os.close(oneshot)
         if fd is not None:
             os.close(fd)
         if parent_fd is not None:
