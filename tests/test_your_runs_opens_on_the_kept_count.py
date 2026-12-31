@@ -100,9 +100,9 @@ class KeptCountAndOpen(Sandbox):
     def test_the_count_keeps_how_full_each_of_the_four_weeks_before_got(self):
         (prov, plans, teams, worked), now, day = sample_count(self.cfg), 2_000_000_000, 86400
         cases = {                   # probes (at, used, reset), in days from now, of so many days
-            "reset early, one unread": (7, ((-29, 61, -25), (-9, 85, -6), (-2.1, 100, 1), (-1, 6, 5)), [61, None, 85, 100]),
+            "reset early, one unread": (7, ((-29, 61, -25), (-9.1, 85, -6), (-2.1, 100, 1), (-1, 6, 5)), [61, None, 85, 100]),
             "not read since": (7, ((-10, 27, -8),), [None, None, 27, None]),
-            "an hour off, undated": (7, ((-9, 60, -7.96), (-8.5, 70, -8), (-8.2, 99, None), (0, 3, 6)), [None, None, 99, None]),
+            "an hour off, undated, read as its week began": (7, ((-9, 60, -7.96), (-8.5, 70, -8), (-8.2, 99, None), (-1, 3, 6)), [None, None, 99, None]),
             "hours off each way": (7, ((-9, 33, -8), (-1.9, 50, -1), (-1.5, 60, -1.06), (-1.2, 95, -0.94)), [None, None, 33, 95]),
             "an hour later each week": (7, ((-23, 41, -22.12), (-16, 52, -15.08), (-9, 33, -8.04), (-2, 95, -1.04), (0, 3, 6)), [41, 52, 33, 95]),
             "an echo a week later": (7, ((-10, 95, -9), (-8.9, 95, -9), (-3, 40, -2), (0, 5, 5)), [None, None, 95, 40]),

@@ -124,9 +124,9 @@ def before(cfg, until, weeks=4):
         began = ends - WEEK if ends > until else until - (until - ends) % WEEK
         took = [None] * weeks
         for at, _, used in probes:
-            ago = int((began - at) // WEEK) + 1
-            if 0 < ago <= weeks:
-                took[-ago] = max(took[-ago] or 0, used)
+            span = int((at - began) // WEEK)        # -1 the last before its week, 0 the week itself
+            if -weeks <= span < 0:
+                took[span] = max(took[span] or 0, used)
         if took != [None] * weeks:
             found.setdefault(provider, {})[account] = took
     return found
