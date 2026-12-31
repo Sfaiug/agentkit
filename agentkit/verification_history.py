@@ -239,15 +239,15 @@ def _tree_blobs(git, tree, paths, width, *, extra=()):
         if name not in groups:
             continue
         mode, kind, oid = fields
-        if (mode, kind) not in (("100644", "blob"), ("100755", "blob"), ("120000", "blob"),
-                                ("040000", "tree"), ("160000", "commit")):
+        entry = f"{mode} {kind}"
+        if entry not in ("100644 blob", "100755 blob", "120000 blob", "040000 tree", "160000 commit"):
             raise ValueError("unsupported tree entry")
         leaves = [path for path, tail in groups[name] if not tail]
         nested = [(path, tail) for path, tail in groups[name] if tail]
-        if leaves and mode in ("100644", "100755"):
+        if leaves and entry in ("100644 blob", "100755 blob"):
             for path in leaves:
                 blobs[path] = oid
-        if nested and mode == "040000":
+        if nested and entry == "040000 tree":
             subtrees.append((oid, nested))
     for oid, nested in subtrees:
         blobs.update(_tree_blobs(git, oid, nested, width))
