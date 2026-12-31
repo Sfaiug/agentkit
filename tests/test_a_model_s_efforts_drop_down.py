@@ -67,11 +67,11 @@ class Drawn(ConfigBodyHelpers):
                          (["builds", "x", "xhigh"], "+" + "-" * (38 - left) + "+", "| -"))
 
     def test_the_column_names_stay_over_the_last_models_a_list_covers(self):
-        body = [menu.Heads(" " * 12 + "builds"), "  Opus 5.5  ■ low", "│ ■ low", "│ □ high"]
+        body = [menu.Heads(" " * 12 + "builds"), "  Opus 5.5  ■ low", "│ ■ low", "│ □ high", "└"]
         for kind in menu.LISTS:
             for over in ("model", "opus"), ("harness", "claude"):   # one with none left, over all
                 places = {1: (over, []), 2: ((kind, "low"), []), 3: ((kind, "high"), [])}
-                said = [terminal.plain(line) for line in menu.page_said(body, places, 1, 3).values()]
+                said = [terminal.plain(line) for line in menu.page_said(body, places, 1, 4).values()]
                 self.assertEqual([line.split() for line in said], [["↑", "1", "more", "builds"]])
 
     def test_each_effort_is_one_row_no_other_reads_as_and_a_click_on_any_letter_of_it_its_own(self):
