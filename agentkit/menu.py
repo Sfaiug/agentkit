@@ -5780,16 +5780,16 @@ def page_said(body, places, top, room):
     """What covers lines of the `room` from `top` where the models table is on a page too short for
     `body`, by its line there: on the first the column names (Heads) while a model, or a list
     over it, shows under them and how many rows have a line out of view above, on the last how
-    many below, `↓ 4 more`, both counts under the last on a short page (page_least), what an open
-    list hangs from over it (drop_list.Over), and nothing on the lines left of a row whose name is
-    out of view."""
+    many below, `↓ 4 more`, both counts under the last on a short page (page_least) and an open
+    list's own where it is cut, what that hangs from over it (drop_list.Over), and nothing on the
+    lines left of a row whose name is out of view."""
     if not (least := page_least(body, places)):
         return {}
     short, last, end = room < least, top + room - 1, len(body)
 
-    def rows(first, end):
+    def rows(first, end, listed=False):
         return {row for line in range(first, end) for row in rows_on(places, line)
-                if row[0] not in LISTS}
+                if (row[0] in LISTS) == listed}
     hung = drop_list.hung(body)
     owner = {places[line][0] for line in hung}      # its name always shows, so it is never hidden
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
@@ -5799,13 +5799,19 @@ def page_said(body, places, top, room):
     lead = bool(names or not short and rows(0, top))    # whether the first line is theirs
     kept = [line for at, line in enumerate(hung[:room - 1])      # a line left for the lit row
             if line < top + lead + at]
-    above, below = rows(0, top + lead + len(kept)) - owner, rows(last + 1, end) - owner
-    if below and not short:     # and what the count itself covers
-        below |= rows(last, end) - owner
-    if hung:        # no row of the page is lit, so one out of view both ways is hidden, once
-        below -= above
+
+    def hidden(listed):
+        above = rows(0, top + lead + len(kept), listed) - owner
+        below = rows(last + 1, end, listed) - owner
+        if below and not short:     # and what the count itself covers
+            below |= rows(last, end, listed) - owner
+        # a list open, no row of the page is lit, so one out of view both ways is hidden, once
+        return above, below - above if hung else below
+    above, below = counted = hidden(False)
+    if any(own := hidden(True)) or not short and rows(last, end, True):
+        counted = own       # the keys move in the list alone, so what it hides is what they reach
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
-                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (above, below)))
+                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", counted))
     said = {line - top: "" for line in range(top, last + short)
             if places.get(line, (None,))[0] in above}
     if short:
