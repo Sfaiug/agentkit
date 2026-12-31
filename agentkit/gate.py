@@ -6228,8 +6228,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 go = left - (deadline - clock())
                 # The next command or retry can append its header to an unterminated PASS line.
                 if requested is not None or timings is not None:
-                    measured = suite_times.measured(log_path, offset)
-                    observed.update(measured)
+                    reports = suite_times.reported(log_path, offset)
+                    observed.update(reports)
                 cpu[cmd] = cpu.get(cmd, 0) + _local_cpu(ended)
                 if log is not None and run_dir is not None:
                     turns.memory_cap_note(run_dir, log)
@@ -6356,7 +6356,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     deciding["failed"], deciding["unrun"], deciding["explained"] = (
                         last_go or ([], [], False))
             if timings is not None and code == 0 and not killed:
-                timings[cmd] = measured, max(1, len(raw))
+                timings[cmd] = suite_times.resolve_labels(reports), max(1, len(raw))
             if took is not None and code == 0 and not killed:
                 took[cmd] = go, cpu[cmd]
             if marks is not None:
@@ -6413,7 +6413,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             log(stopped_line)
     text = "\n\n".join(chunks)
     if requested is not None:
-        suite_times.keep(cwd, log_path, requested, env=git_env, found=observed)
+        suite_times.keep(cwd, log_path, requested, env=git_env, reports=observed)
     log_path.write_text(text)
     # The gate is over and its children are not the round's: a command that exited 0 may
     # still have left processes behind, and they die with the gate, however detached.
