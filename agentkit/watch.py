@@ -12934,6 +12934,12 @@ def main(argv):
             pid, started = tick_holder()
             holding = max(0.0, time.time() - started)
             minutes = int(holding // 60)
+            # before any line or page, whose own locks a throttled process may hold
+            try:
+                from . import run
+                run.ease_memory(load_state, log)
+            except Exception as exc:    # whatever it was, this firing still ends as a skipped tick
+                log(f"WARN seat headroom did not run: {exc}")
             log(f"tick already running (pid {pid}, for {minutes} min)")
             if holding >= TICK_HUNG:
                 log(f"WARN the tick holding the lock has been running for {minutes} min; "
