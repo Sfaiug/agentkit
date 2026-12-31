@@ -210,7 +210,7 @@ class DeliveryRecoveryReads(Sandbox):
         exh = self.exhausted("z-exh", title="Fix widget")
         err = self.errored("z-err", title="Fix dial", branch="ak/dial")
         self.receipt("z-smoke", title="Fix widget", state="pass", merged=True,
-                     repo=str(config.TMP / "smoke-1" / "acme"), finished_at=self.now - 10,
+                     task=str(config.TMP / "smoke-1" / "acme"), finished_at=self.now - 10,
                      **{"from": "ak/dial"})
         self.receipt("bad-repo", repo={"path": "acme"}, merged=True,
                      finished_at=self.now - 10, **{"from": "ak/dial"})

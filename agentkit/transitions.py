@@ -1195,7 +1195,7 @@ def supersession_index(states):
     without rescanning.
 
     `states` is an iterable of states, or `(run_dir, state)` pairs as `run_records`
-    yields. Answers `{title: [(finished_when, run_id, display)]}` for merged runs
+    yields. Answers `{title: [(finished_when, run_id, display, repo)]}` for merged runs
     with a title, and `{("from", repo, branch): [...]}` for every run relaunched
     `from:` a branch, each with a numeric finish (or start), newest first. Read-only.
     A merged relaunch is also answered under `{("merged-from", repo, branch): [...]}`,
@@ -1212,7 +1212,7 @@ def supersession_index(states):
         title = run_record.text(other, "title")
         if other.get("merged") and title:
             index.setdefault(title, []).append(
-                (when, other.get("run_id"), other.get("run_id") or title))
+                (when, other.get("run_id"), other.get("run_id") or title, run_record.text(other, "repo")))
         repo, branch = _supersession_branch(other, "from")
         if branch:
             entry = (when, other.get("run_id"), other.get("run_id") or branch)
@@ -1222,6 +1222,11 @@ def supersession_index(states):
     for entries in index.values():
         entries.sort(key=lambda entry: entry[0], reverse=True)
     return index
+
+
+def _elsewhere(repo, other):
+    """Whether two runs are of two projects by the repository each records; one that names none may be of any."""
+    return None not in (repo, other) and repo != other
 
 
 def seat_candidates(name, records):
@@ -1241,7 +1246,7 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     """The later run that replaced this one, or None. Read-only.
 
     A `↳` row appears only for a run nobody has replaced: a later merged run of the
-    same title supersedes it, and so does a later run relaunched `from:` its branch in
+    same title and project supersedes it, and so does a later run relaunched `from:` its branch in
     its repository, whatever that run's own ending -- the orchestrator took the work up
     again, and its title often says `(continued from its branch)`.  `r` names the
     replacement as `superseded by <run id>`.
@@ -1251,7 +1256,7 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     draw scans the records once instead of once per run per seat. With `merged_only`
     only a replacement that merged counts: a relaunch still running settles nothing.
     """
-    title = run_record.text(state, "title")
+    title, project = run_record.text(state, "title"), run_record.text(state, "repo")
     repo, branch = _supersession_branch(state, "branch")
     if not (title or branch) or state.get("merged"):
         return None
@@ -1260,8 +1265,8 @@ def superseded_by(state, records=None, index=None, merged_only=False):
         mine = 0
     if index is not None:
         relaunched = ("merged-from" if merged_only else "from", repo, branch)
-        later = [(when, display) for when, run_id, display in (
-                     *index.get(title, ()), *index.get(relaunched, ()))
+        titled = [entry[:3] for entry in index.get(title, ()) if not _elsewhere(project, entry[3])]
+        later = [(when, display) for when, run_id, display in (*titled, *index.get(relaunched, ()))
                  if run_id != state.get("run_id") and when > mine]
         return max(later)[1] if later else None
     found = []
@@ -1280,7 +1285,8 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     for other in found:
         if merged_only and not other.get("merged"):
             continue
-        if not ((title and other.get("merged") and other.get("title") == title) or
+        if not ((title and other.get("merged") and other.get("title") == title
+                 and not _elsewhere(project, run_record.text(other, "repo"))) or
                 (branch and other.get("from") == branch and other.get("repo") == repo)):
             continue
         if other.get("run_id") == state.get("run_id"):

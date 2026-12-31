@@ -320,6 +320,44 @@ class JoinLine(Sandbox):
         self.assertEqual(polls, ["waiting", "waiting"])
         self.assertIn("PASS, merged -> result.md", output.getvalue())
 
+    def test_a_front_wait_receipt_does_not_move_the_terminal_back(self):
+        log = self.directory / "log.txt"
+        start = "Starting · acme\n"
+        log.write_text(start)
+        waiting = start + "waiting for the runs' CPU · 10 cores waiting, 0 running\n"
+        receipt = "waited 0 min for a slot (cpu)\n"
+        admitted = waiting + receipt + "Building · acme\n"
+        roomy = dict(free_mb=50000, mem_total_mb=65536, cpus=8, load=1)
+        busy = dict(roomy, building_cpu_waited=10, building_cpu_used=0)
+        with record.record(self.directory) as state:
+            state.update(state="queued", slot_waiting=True, queued_at=time.time())
+
+        def await_run(directory, poll):
+            def waiting_poll(*_args):
+                with redirect_stdout(shown):
+                    poll()
+                self.assertEqual(shown.getvalue(), waiting)
+
+            with log.open("a") as child, redirect_stdout(child), \
+                    patch.dict(os.environ, {"AK_MAX_RUNS": "1"}), \
+                    patch.object(gate.host, "host_readings", side_effect=[busy, roomy]), \
+                    patch.object(gate, "_sleep_poll", side_effect=waiting_poll):
+                gate.wait_for_slot(directory)
+                print("Building · acme")
+            poll()
+            self.assertEqual(shown.getvalue(), admitted)
+            # A second admission and the ending both land between the last poll and exit.
+            gate._prepend_wait_receipt(log, receipt)
+            with log.open("a") as child:
+                child.write(receipt + "PASS, merged\n")
+            return {"state": "pass", "merged": True}
+
+        with patch.object(job, "job_await", side_effect=await_run), redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(run.follow_run(self.directory, self.cfg), 0)
+        expected = admitted + receipt + "PASS, merged\n"
+        self.assertEqual(shown.getvalue(), expected)
+        self.assertEqual(log.read_text(), receipt * 2 + expected)
+
     def test_foreground_cli_starts_the_worker_then_follows_its_record(self):
         task = self.directory / "task.md"
         task.write_text(f"---\nrepo: {self.wt}\n---\n# Fix API\n\n## Done when\n```bash\ntrue\n```\n")
@@ -368,21 +406,23 @@ class JoinLine(Sandbox):
         with record.record(self.directory) as state:
             state["waiting_on"]["land"] = state["review"]["tree_sha"]
         log = self.directory / "log.txt"
-        log.write_text("Earlier attempt already shown\n")
+        receipt = "waited 0 min for a slot (count)\n"
+        log.write_text(receipt + "Earlier attempt already shown\n")
 
         def finish_now(directory, _args, **_kw):
             with record.record(directory) as state:
                 state.update(state="pass", merged=True)
                 state.pop("waiting_on")
+            gate._prepend_wait_receipt(log, receipt)
             with log.open("a") as output:
-                output.write("PASS, merged -> result.md\n")
+                output.write(receipt + "PASS, merged -> result.md\n")
 
         with patch.object(sys, "argv", [str(REPO / "bin" / "ak"), "run", "resume",
                                        self.directory.name]), \
                 patch.object(run, "spawn_bg", side_effect=finish_now), \
                 redirect_stdout(io.StringIO()) as shown:
             self.assertEqual(run.resume_run([self.directory.name]), 0)
-        self.assertEqual(shown.getvalue(), "PASS, merged -> result.md\n")
+        self.assertEqual(shown.getvalue(), receipt + "PASS, merged -> result.md\n")
 
     def test_detached_resumes_run_once_without_following_their_own_log(self):
         run.merge(self.lp)

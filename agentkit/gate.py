@@ -1571,11 +1571,39 @@ def _take_cpu_handoff(run_id, eligible):
     return keep, carry
 
 
+@contextmanager
+def _log_body(run_dir):
+    """Positions in the append stream exclude all leading wait receipts, even identical ones."""
+    # Keep read-ahead small too: every poll passes the first ordinary line, however long.
+    with (run_dir / "log.txt").open("rb", buffering=128) as log:
+        # A reservation at EOF looks just like the notice stdout will append after the move.
+        fcntl.flock(log, fcntl.LOCK_SH)
+        start = 0
+        while re.match(rb"waited \d+ min for a slot \(", line := log.readline(128)):
+            if not line.endswith(b"\n"):    # a stall can add a long explanation
+                log.readline()
+            start = log.tell()
+        log.seek(start)
+        yield log
+
+
+def log_end(run_dir):
+    with _log_body(run_dir) as log:
+        return os.fstat(log.fileno()).st_size - log.tell()
+
+
+def log_since(run_dir, offset):
+    with _log_body(run_dir) as log:
+        log.seek(offset, os.SEEK_CUR)
+        return log.read()
+
+
 def _prepend_wait_receipt(path, line):
     # Reserve space on the inode shared with stdout. Move only the bytes before
     # our receipt: later appends by the watchdog don't advance this handle's offset.
     receipt = line.encode("utf-8")
     with path.open("r+b") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
         flags = fcntl.fcntl(fh, fcntl.F_GETFL)
         fcntl.fcntl(fh, fcntl.F_SETFL, flags | os.O_APPEND)
         fh.write(receipt)

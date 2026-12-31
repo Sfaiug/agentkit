@@ -1788,6 +1788,14 @@ def held_mb(cgroup, *, swap=False):
     return None if raw is None or cache is None else max(0.0, raw - cache) + swapped
 
 
+def memory_throttle(cgroup):
+    """What says whether a cgroup stands still at its own memory.high: (`held_mb`, that mark in
+    MB, its memory stalls in percent (`_slice_pressure`)), None for each unread or not set."""
+    cgroup = Path(cgroup)
+    return (held_mb(cgroup), _read_number(cgroup / "memory.high", bytes_to_mb=True),
+            _slice_pressure(cgroup, "memory"))
+
+
 def own_cgroup():
     """This process's cgroup where it holds nothing but this process and what it started,
     or None: only there is a change in its memory this process's doing."""

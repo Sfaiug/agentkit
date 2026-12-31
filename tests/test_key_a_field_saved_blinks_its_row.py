@@ -38,7 +38,7 @@ class AFieldSavedBlinksItsRow(unittest.TestCase):
         term = Terminal(self.home, size=(100, 30), env={
             "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
         term.open("Subscriptions")
-        term.wait("a month")
+        term.wait("+ add a subscription")
         return term
 
     def afresh(self, reach):

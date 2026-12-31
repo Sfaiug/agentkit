@@ -32,29 +32,32 @@ def clear(rows, words, width):
                                     for said in words)]) <= width
 
 
-def laid(columns, going, rows, width, lit=None, words=(), on=None, was=None, own=None):
+def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=None, own=None):
     """(lines, `matrix_key`'s places) of `rows`, (row, a text a column), under the names `columns`,
     those numbered in `going` going in that order as `width` narrows.  Rows None, the last, are
-    nobody's, as a sum is.  Row `lit` ends in `words`, (text, identity), number `on` lit: those by
-    `on` that fit beside its name, over other cells, keeping what stood on `was` (`places` of the
-    draw before) while `on` is among them.  With `own`, a column, the first of `words` is that
-    cell of the row itself."""
+    nobody's, as a sum is.  `by_row` maps rows to their words, (text, identity) pairs.  Each row
+    ends in those that fit beside its name, over other cells, keeping what stood on `was` (the
+    previous places) while word `selected` of row `lit` is among them.  With `own`, a column,
+    the first word of the lit row is that cell itself."""
     kept, rows = list(range(len(columns))), [(None, columns), *rows]
     wide = [max(terminal.cells(cells[n]) for _, cells in rows) for n in kept]
     most = width - 4 - min(wide[0], width // 3)     # a name keeps its place, a third at most
-    words = [(terminal.cut(word, most - 2), identity) for word, identity in words]
-    sizes = [terminal.cells(word) + 2 for word, _ in words]
-    if own is not None:
-        sizes[0] = 0
-    prev = next((cells[0][4] for row, cells in (was or {}).values()
-                 if row == lit and cells and cells[0][2] is not None and len(cells[0]) > 4), None)
-    lo = 0 if prev is None else next((n for n, (_, id_) in enumerate(words) if id_ == prev), 0)
     for n in going:
         if sum(wide[each] + 2 for each in kept) > width:
             kept.remove(n)
+    previous = {row: cells[0][4] for row, cells in (was or {}).values()
+                if cells and len(cells[0]) > 4}
     lines, places = [], {}
     for at, (row, cells) in enumerate(rows):
-        shown = [n for n in _shown(sizes, most, on, lo) if sizes[n] and row == lit is not None]
+        active = row == lit is not None
+        on = selected if active else None
+        words = [(terminal.cut(word, most - 2), identity)
+                 for word, identity in (by_row or {}).get(row, ())]
+        sizes = [terminal.cells(word) + 2 for word, _ in words]
+        if active and own is not None:
+            sizes[0] = 0
+        lo = next((n for n, (_, id_) in enumerate(words) if id_ == previous.get(row)), 0)
+        shown = [n for n in _shown(sizes, most, on, lo) if sizes[n]]
         cell, gap = None, "  "
         # each has a cell either side, which its light covers, so none moves as it is lit
         faces = [f"[{words[n][0]}]" if n == on and not terminal.colour_depth() else
@@ -66,15 +69,16 @@ def laid(columns, going, rows, width, lit=None, words=(), on=None, was=None, own
                 break
             line += gap + cells[n] + " " * (wide[n] - terminal.cells(cells[n]))
             gap = "  "
-            if n == own and row == lit is not None:
+            if n == own and active:
                 cell = (end := terminal.cells(line)) - wide[n], end + 1, 0, row, words[0][1]
                 if on == 0 and not terminal.colour_depth():
                     line = line[:-wide[n] - 1] + f"[{cells[n].strip()}".rjust(wide[n] + 1)
                     gap = "] "       # in the blank either side, so no column moves
         line, places[at] = (line + gap).rstrip(), (row, [(1, width, None)])
-        if row == lit is not None:
+        if active:
             line = terminal.highlight(line, band=not shown)
-            line += " " * (start - terminal.cells(line)) * bool(shown)
+        if shown:
+            line += " " * (start - terminal.cells(line))
         for n, face in zip(shown, faces):
             size = terminal.cells(face)
             line += terminal.selected(face, 1, size) if n == on else face
