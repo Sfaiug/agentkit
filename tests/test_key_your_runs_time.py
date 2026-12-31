@@ -1,8 +1,6 @@
-"""Each table of `config · your runs` shows `work` and `wait` per merged task where `time`
-stood (building and reviewing in `work`, the task's own checks and waiting in `wait`, in all for
-a row with none live, its price then ending ` in all`, no `time` column on any table), on 104
-cells, the narrowest where every table stands in columns, the first line says the team's hours as
-`<work> of work and <wait> of wait per merged task`.
+"""Each table of `config · your runs` shows `time` per merged task, a builder's its building and
+a reviewer's its reviewing, in all for a row with none live, its price then ending ` in all`, a
+task's own checks and waits in none; the first line says the hours of the three together.
 Black-box: `AK_BIN` in a terminal over a history whose tasks have known hours of each of the four
 parts, with a dead proxy; fails against /bin/false."""
 
@@ -17,13 +15,11 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
 from test_key_your_runs_screen import HEAD, KEYS, ORCH_KEYS, body_lines, last_line, your_runs_drawn
 
-# Distinct hours for each of ledger.HOURS' four parts so moving or dropping any part changes work
-# or wait:
-# - bolt (20 tasks, 10 live): 1.0 h build + 0.6 h review = 1.6 h work (3.2 h/live);
-#   0.4 h checks + (0.5 + 0.3 + 0.2 + 0.1 = 1.1 h) waiting = 1.5 h wait (3.0 h/live).
-# - gale (20 tasks, 20 live): 0.8 h build + 0.3 h review = 1.1 h work (1.1 h/live);
-#   0.7 h checks + (1.0 + 1.0 + 0.5 + 0.5 = 3.0 h) waiting = 3.7 h wait (3.7 h/live).
-# - echo (20 tasks, 0 live): bolt's hours, 32.0 h work and 30.0 h wait in all.
+# Distinct hours for each of ledger.HOURS' four parts so a part in the wrong role, or a check or
+# wait in any, changes a time:
+# - bolt (20 tasks, 10 live): 1.0 h build (2.0 h/live), 0.6 h review (1.2 h/live);
+# - gale (20 tasks, 20 live): 0.8 h build, 0.3 h review;
+# - echo (20 tasks, 0 live): bolt's hours, 20.0 h build and 12.0 h review in all.
 BOLT_HOURS = {"executor_seconds": 3600, "reviewer_seconds": 2160, "done_when_seconds": 1440,
               "slot_wait_seconds": 1800, "suite_wait_seconds": 1080,
               "merge_wait_seconds": 720, "lander_wait_seconds": 360}
@@ -37,7 +33,7 @@ TEAMS = [("bolt", 20, 10, BOLT_HOURS),
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class YourRunsWorkAndWait(unittest.TestCase):
+class YourRunsTime(unittest.TestCase):
     def setUp(self):
         self.home = home_of(TEAMS)
         self.addCleanup(self.home.close)
@@ -52,50 +48,48 @@ class YourRunsWorkAndWait(unittest.TestCase):
         self.assertEqual(last_line(shown), ORCH_KEYS)
         return term, body_lines(shown)
 
-    def test_each_table_and_the_team_line_say_work_and_wait_per_merged_task(self):
+    def test_each_table_and_the_team_line_say_the_time_per_merged_task(self):
         term, body = self.open_your_runs()
         self.assertEqual(
             body[0],
-            "Your team now: 10 of 20 tasks merged, 3.2 h of work and 3.0 h of wait per merged task")
+            "Your team now: 10 of 20 tasks merged, 3.2 h per merged task")
         headings = [line for line in body if line.startswith(("ORCHESTRATOR", "BUILDER", "REVIEWER"))]
         self.assertEqual(len(headings), 3, body)
         for heading in headings:
-            self.assertNotIn("time", heading.split())
-            self.assertEqual(heading.split()[-3:], ["work", "wait", "$"])
-        # Each role's live rows carry work and wait per merged task; echo (0 live) says them in all
+            self.assertEqual(heading.split()[-2:], ["time", "$"])
+        # Each role's live rows carry its time per merged task; echo (0 live) says it in all
         self.assertEqual(
             [line for line in body if line.startswith(("●", "○", "■", "□"))],
-            [f"● {NOVA} high     20    50% 30–70            -  3.2 h  3.0 h  -",
-             f"■ Bolt 3 max{' ' * 16}20    50% 30–70                35%      2.1  3.2 h  3.0 h  -",
-             f"□ gale high{' ' * 17}20  100% 84–100                75%      1.2  1.1 h  3.7 h  -",
-             f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3           -            -   3.2 h   3.0 h"
+            [f"● {NOVA} high     20    50% 30–70            -     -  -",
+             f"■ Bolt 3 max{' ' * 16}20    50% 30–70                35%      2.1  2.0 h  -",
+             f"□ gale high{' ' * 17}20  100% 84–100                75%      1.2  0.8 h  -",
+             f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3           -            -   1.2 h"
              "         -",
-             f"□ echo medium{' ' * 15}20      0% 0–16     4.0           -            -  32.0 h  30.0 h"
+             f"□ echo medium{' ' * 15}20      0% 0–16     4.0           -            -  12.0 h"
              "  - in all"])
-        # Marking gale beside bolt sums all four parts across both (54 h work, 104 h wait / 30 live)
+        # Marking gale beside bolt sums both's (36 h of building, 18 h of reviewing / 30 live)
         term.keys("Down", "Down", "Space")
         marked = body_lines(lines(term.wait(
             lambda s: "■ gale high" in s and "Marked together:" in s and your_runs_drawn(s, KEYS))))
         self.assertEqual(
             marked[0],
-            "Marked together: 30 of 40 tasks merged, 1.8 h of work and 3.5 h of wait per merged task")
+            "Marked together: 30 of 40 tasks merged, 1.8 h per merged task")
         self.assertIn(
-            f"● {NOVA} high     40    75% 60–86            -  1.8 h  3.5 h  -",
+            f"● {NOVA} high     40    75% 60–86            -     -  -",
             marked)
         self.assertIn(
-            f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4           -           0%   1.8 h   3.5 h"
+            f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4           -           0%   0.6 h"
             "         -",
             marked)
 
-    def test_folded_rows_show_work_and_wait_and_in_all_for_zero_live(self):
+    def test_folded_rows_show_the_time_and_in_all_for_zero_live(self):
         _, body = self.open_your_runs(size=(40, 56))
-        self.assertFalse(any("time" in line.split() for line in body), body)
-        self.assertIn("  work 3.2 h  wait 3.0 h  -", body)
-        self.assertIn("  work 1.1 h  wait 3.7 h  -", body)
+        self.assertIn("  time 2.0 h  -", body)
+        self.assertIn("  time 0.8 h  -", body)
         self.assertEqual(body[-4:], ["□ echo medium",
                                      "  tasks 20  merged 0% 0–16  issues 4.0",
                                      "  taken back -  broke later -",
-                                     "  work 32.0 h  wait 30.0 h  - in all"])
+                                     "  time 12.0 h  - in all"])
 
 
 if __name__ == "__main__":

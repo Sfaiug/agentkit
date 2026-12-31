@@ -64,14 +64,14 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
         self.assertEqual([line.split()[-1] for line in wide if "  tasks  " in line], ["£"] * 3)
         self.assertEqual([line.split()[-1] for line in wide if line.startswith(("●", "■"))],
                          ["0.4%", "£0.25", "0.2%"])
-        self.assertIn("  work 1.5 h  wait 1.2 h  £0.25", self.shown(paid, columns=40))
+        self.assertIn("  time 1.0 h  £0.25", self.shown(paid, columns=40))
 
     def test_a_price_under_money_paid_drops_the_part_and_shows_the_builder_s_amount(self):
         wide = self.shown({"currency": "EUR", "paid": {"EUR": {"openai": {"pro": 180}}}})
         builder = next(line for line in wide if line.startswith("■ Bolt 3 max"))
         self.assertTrue(builder.endswith("  €0.25"), builder)
         self.assertEqual(wide[:4], [
-            f"{USED_TEAM}, €0.60 per merged task",
+            f"{USED_TEAM} €0.60 per merged task",
             "  orchestrating  ━━━━━━╸────  €0.15",
             "  building       ━━━━━━━━━━━  €0.25",
             "  reviewing      ━━━━━━━━╸──  €0.20"])

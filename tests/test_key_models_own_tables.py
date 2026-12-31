@@ -1,21 +1,19 @@
 """`ak models` prints a line on the team now and a table per role as `your runs` opens it.
 It asks no board and needs none held.  The line on top of `ak models`: the team now's tasks, those that merged and per merged task the
-hours of work and of wait and the price of what they took, a share of a week where a plan has
-none; under it, one indented line for each role that took usage (a role
+time its three roles took and their price, a share of a week where a plan has none, all
+in one clause; under it, one indented line for each role that took usage (a role
 that took none left out), with a bar of its share of the largest role's money where every plan is
 priced (dropped first on a narrow width) and its price; then each
 role's rows in `own`'s order, those in use marked, each with its tasks, the share that merged
 then the range its true rate lies in, 95% sure (the Wilson score interval, in whole percents),
-its role's own numbers, work and wait (per merged task, building and reviewing in work, the task's
-own checks and waiting in wait), and price (per merged task,
-of what its model took of its plans in that role over all its tasks, under its currency's sign
-— a share of a week where a plan it took points of has no price, a dash where it holds
-no points): an orchestrator's `missed asks` per done check
+its role's own numbers, and per merged task the time and price of what it did in that role (the
+share of a week alone where a plan it took points of has no price, a dash where it holds
+none): an orchestrator's `missed asks` per done check
 (a dash below 20 checks), a builder's share that passed its first review
 and reviews per task, a reviewer's issues per task, how many disputes it took back out of
 those decided (a dash where none were decided) and the share of tasks live that broke at
 landing (a dash below 20 live).
-A row of fewer than 20 tasks shows its tasks alone; one with no merge says its work, wait and
+A row of fewer than 20 tasks shows its tasks alone; one with no merge says its time and
 price in all, its price ending ` in all`.
 A model is named as every screen names it at its effort, plain whatever its label holds, by the
 name its runs kept once no longer configured or where its label drawn plain is empty.  All three
@@ -32,6 +30,7 @@ and the boards' and the matrix's files left unwritten.  Fails against /bin/false
 """
 
 from contextlib import closing
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -42,7 +41,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import Home
 from fixtures.akscreen import ENV
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
-from test_key_models_json_run_usage import TABLES
+from test_key_models_json_counts_turns_and_done_checks import TABLES
 from test_key_models_json_week_meters import DAY, HOUR, NOW, THEN
 
 # The team now: nova orchestrating at high, bolt building at max, crux reviewing at medium,
@@ -60,41 +59,40 @@ TEAMS = [("now", 24, 18, {}), ("unrecorded", 20, 5, {"orchestrator_effort": None
          ("gale", 19, 10, {"executor": "gale", "executor_effort": "high"}),
          ("echo", 30, 0, {"reviewer": "echo"})]
 NOVA = "Acme Nova 7 Plus"
-HEADS = {"ORCHESTRATOR": "tasks  merged  missed asks  work  wait  $",
-         "BUILDER": "tasks  merged  passed 1st review  reviews  work  wait  $",
-         "REVIEWER": "tasks  merged  issues  taken back  broke later  work  wait  $"}
-# The team now: the first two teams, 23 of 44 live, 66 h of work and 55 h of wait
-TEAM = ["Your team now: 23 of 44 tasks merged,", "2.9 h of work and 2.4 h of wait per",
-        "merged task"]
+HEADS = {"ORCHESTRATOR": "tasks  merged  missed asks  time  $",
+         "BUILDER": "tasks  merged  passed 1st review  reviews  time  $",
+         "REVIEWER": "tasks  merged  issues  taken back  broke later  time  $"}
+# The team now: the first two teams, 23 of 44 live, 44 h of building and 22 h of reviewing
+TEAM = ["Your team now: 23 of 44 tasks merged,", "2.9 h per merged task"]
 # The widest page ak draws, on which the three tables fit as columns with each row's range bar;
 # `OWN` is the same tables without the bar, as on 100 cells (and `tests/test_key_your_runs_screen.py`)
 WIDE = 120
 OWN = [" ".join(TEAM), "",
-       f"ORCHESTRATOR{' ' * 13}tasks     merged  missed asks   work   wait  $",
-       f"● {NOVA} high     24  75% 55–88            -  2.0 h  1.7 h  -",
+       f"ORCHESTRATOR{' ' * 13}tasks     merged  missed asks  time  $",
+       f"● {NOVA} high     24  75% 55–88            -     -  -",
        "",
-       f"BUILDER{' ' * 18}tasks     merged  passed 1st review  reviews   work   wait  $",
-       f"■ Bolt 3 max{' ' * 16}44  52% 38–66                36%      2.1  2.9 h  2.4 h  -",
+       f"BUILDER{' ' * 18}tasks     merged  passed 1st review  reviews   time  $",
+       f"■ Bolt 3 max{' ' * 16}44  52% 38–66                36%      2.1  1.9 h  -",
        "",
-       f"REVIEWER{' ' * 17}tasks     merged  issues  taken back  broke later    work    wait         $",
-       f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2           -           0%   2.9 h   2.4 h         -",
-       f"□ echo medium{' ' * 15}30    0% 0–11     4.0           -            -  45.0 h  37.5 h  - in all"]
+       f"REVIEWER{' ' * 17}tasks     merged  issues  taken back  broke later    time         $",
+       f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2           -           0%   1.0 h         -",
+       f"□ echo medium{' ' * 15}30    0% 0–11     4.0           -            -  15.0 h  - in all"]
 BARS = {3: "──────━━•━─", 6: "────━•━━───", 9: "────━•━━───", 10: "•━─────────"}
 OWN_WIDE = [f"{line[:41]}  {BARS.get(n, ' ' * 11)}{line[41:]}" if n > 1 and line else line
             for n, line in enumerate(OWN)]
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
-          "  tasks 24  merged 75% 55–88", "  missed asks -  work 2.0 h  wait 1.7 h", "  -",
+          "  tasks 24  merged 75% 55–88", "  missed asks -  time -  -",
           "", "BUILDER", "■ Bolt 3 max",
           "  tasks 44  merged 52% 38–66", "  passed 1st review 36%  reviews 2.1",
-          "  work 2.9 h  wait 2.4 h  -",
+          "  time 1.9 h  -",
           "", "REVIEWER", "■ Crux 2[ medium",
           "  tasks 44  merged 52% 38–66  issues 2.2",
-          "  taken back -  broke later 0%", "  work 2.9 h  wait 2.4 h  -",
+          "  taken back -  broke later 0%", "  time 1.0 h  -",
           "□ echo medium",
           "  tasks 30  merged 0% 0–11  issues 4.0", "  taken back -  broke later -",
-          "  work 45.0 h  wait 37.5 h  - in all"]
+          "  time 15.0 h  - in all"]
 
 
 def reviews(run_id, n, live):
@@ -126,7 +124,8 @@ def used_home(*second, merged=20):
     ($200, 180 euros), bolt building 12 of ChatGPT's Pro ($200, no euro price) and 4 of its $500
     plan, crux reviewing none; or the 4 split evenly between turns of 100,000 tokens each in the
     roles `second` names, all run by the model of the last of them (crux taking over a build), as
-    a login's week fits a rate only where one model ran in it."""
+    a login's week fits a rate only where one model ran in it.  Nova's 20 turns took 24
+    minutes each, one from before the window a day."""
     home = home_of([("now", 20, merged, {})])
     logins = {"anthropic": ["default"], "openai": ["default", "second"]}
     week = {"name": "weekly", "used": 50, "window_secs": 7 * DAY, "resets_at": NOW + DAY}
@@ -142,7 +141,9 @@ def used_home(*second, merged=20):
         for ago, used in ((50, 0), (40, rose))],
         "seat_usage": [("claude:event-0", THEN - 45 * HOUR, 100_000, "default", "nova", "nova",
                         "high")],
-        "turn_usage": []}
+        "turn_usage": [],
+        "seat_turns": [(f"claude:{n}", "acme", THEN - ago * DAY, seconds, "default", "nova", "high")
+                       for n, (ago, seconds) in enumerate([(0, 1440)] * 20 + [(40, 86400)])]}
     second = second or ["executor"]
     ran = {"executor": "bolt-3", "reviewer": "crux-2"}
     turns = [("default", "executor", "bolt-3"),
@@ -160,9 +161,8 @@ def used_home(*second, merged=20):
     return home
 
 
-# used_home's team now, before what it took
-USED_TEAM = ("Your team now: 20 of 20 tasks merged, "
-             "1.5 h of work and 1.2 h of wait per merged task")
+# used_home's team now, before what it cost
+USED_TEAM = "Your team now: 20 of 20 tasks merged, 1.9 h and"
 
 
 class ModelsOwnTables(unittest.TestCase):
@@ -193,9 +193,9 @@ class ModelsOwnTables(unittest.TestCase):
         return self.own(columns, home)
 
     def took(self, currency="USD"):
-        """Each row in use's price per merged task in `self.used`, wide, in `currency`, by its
-        model's name's first word."""
-        return {line.split()[1]: line.split("1.2 h")[1].strip()
+        """Each row in use's time and price per merged task in `self.used`, wide, in `currency`, by
+        its model's name's first word."""
+        return {line.split()[1]: "  ".join(re.split(" {2,}", line)[-2:])
                 for line in self.priced(currency) if line.startswith(("●", "■"))}
 
     def test_on_a_wide_page_each_role_s_rows_stand_under_their_headings(self):
@@ -228,31 +228,27 @@ class ModelsOwnTables(unittest.TestCase):
     def test_an_over_wide_folded_pair_s_second_line_starts_under_its_first(self):
         shown = self.own(20)
         at = shown.index("BUILDER")
-        self.assertEqual(shown[at:at + 9], [
+        self.assertEqual(shown[at:at + 8], [
             "BUILDER", "■ Bolt 3 max", "  tasks 44", "  merged 52% 38–66",
-            "  passed 1st review", "  36%", "  reviews 2.1", "  work 2.9 h",
-            "  wait 2.4 h  -"])
+            "  passed 1st review", "  36%", "  reviews 2.1", "  time 1.9 h  -"])
         # a number wider than the screen is cut, its lines kept under its row's: 2**200 h of
-        # building and RUN's half hour of review, summed exactly
+        # building, exactly
         with home_of([("now", 20, 20, {"executor_seconds": 2.0 ** 200 * 3600})]) as home:
             shown = self.own(40, home)
-        at, hours = shown.index("  work"), f"{2 ** 200}.5"
-        self.assertEqual(shown[at:at + 4], ["  work", f"  {hours[:38]}", f"  {hours[38:]} h",
-                                            "  wait 1.2 h  -"])
+        at, hours = shown.index("  time"), f"{2 ** 200}.0"
+        self.assertEqual(shown[at:at + 4],
+                         ["  time", f"  {hours[:38]}", f"  {hours[38:]} h", "  -"])
 
     def test_hours_a_sum_overflowed_are_unknown_and_below_zero_keep_their_minus(self):
         # a REAL column a sum overflowed holds no number of hours, so neither does any sum of it,
-        # however large its exact parts; -1.6 h of building beside RUN's half hour of review
+        # and the line leaves it out; -1.6 h of building beside RUN's half hour of review
         # leaves -1.1 h
         for fields, said in (
-                ({"executor_seconds": float("inf")}, "- of work and 1.2 h"),
-                ({"slot_wait_seconds": 1e308, "suite_wait_seconds": 1e308,
-                  "merge_wait_seconds": float("inf")}, "1.5 h of work and -"),
-                ({"executor_seconds": -5760}, "-1.1 h of work and 1.2 h")):
+                ({"executor_seconds": float("inf")}, ""),
+                ({"executor_seconds": -5760}, ", -1.1 h per merged task")):
             with home_of([("now", 20, 20, fields)]) as home:
                 shown = self.own(WIDE, home)
-            self.assertEqual(shown[0], f"Your team now: 20 of 20 tasks merged, {said} of wait "
-                                       "per merged task")
+            self.assertEqual(shown[0], f"Your team now: 20 of 20 tasks merged{said}")
 
     def test_taken_back_counts_conceded_and_dropped_out_of_decided_disputes(self):
         # crux's 20 tasks each fail once on 2 issues, of the 40 one conceded, one dropped and
@@ -265,11 +261,11 @@ class ModelsOwnTables(unittest.TestCase):
                      findings) as home:
             shown = self.own(WIDE, home)
         # `merged` heads its wider cells, with each row's range bar beside it
-        head = f"REVIEWER{' ' * 17}tasks       merged{' ' * 15}issues  taken back  broke later   work   wait  $"
+        head = f"REVIEWER{' ' * 17}tasks       merged{' ' * 15}issues  taken back  broke later   time  $"
         self.assertEqual(shown[shown.index(head):], [
             head,
-            f"■ Crux 2[ medium{' ' * 12}20  100% 84–100  ────────━━•     2.0         2/3           0%  1.5 h  1.2 h  -",
-            f"□ echo medium{' ' * 15}20  100% 84–100  ────────━━•     0.0           -           0%  1.5 h  1.2 h  -"])
+            f"■ Crux 2[ medium{' ' * 12}20  100% 84–100  ────────━━•     2.0         2/3           0%  0.5 h  -",
+            f"□ echo medium{' ' * 15}20  100% 84–100  ────────━━•     0.0           -           0%  0.5 h  -"])
 
     def test_a_history_of_a_former_builder_alone_prints_all_three_tables(self):
         with home_of(TEAMS[2:3]) as home:
@@ -297,44 +293,46 @@ class ModelsOwnTables(unittest.TestCase):
 
     def test_a_builder_s_two_priced_plans_read_their_money_summed(self):
         # bolt: (12 points * $200 + 4 * $500) / 20 tasks / 100 * 12 / 52, and 16 / 20 points
-        self.assertEqual(self.took(), {"Acme": "$0.16", "Bolt": "$0.51", "Crux": "-"})
+        self.assertEqual(self.took(), {"Acme": "0.4 h  $0.16",
+                                       "Bolt": "1.0 h  $0.51", "Crux": "0.5 h  -"})
 
     def test_a_plan_with_no_price_leaves_the_share_alone(self):
-        self.assertEqual(self.took("EUR")["Bolt"], "0.8%")
+        self.assertEqual(self.took("EUR")["Bolt"], "1.0 h  0.8%")
 
     def test_euros_read_with_the_euro_sign(self):
-        self.assertEqual(self.took("EUR")["Acme"], "€0.15")
+        self.assertEqual(self.took("EUR")["Acme"], "0.4 h  €0.15")
 
     def test_the_team_s_line_says_what_a_merged_task_took_in_all_and_by_role(self):
         # crux reviewing 3 of the $500 plan's 4 points: 3 * $500 / 20 tasks / 100 * 12 / 52 to
         # the cent; the sum is the cents shown, though all of it, $0.669..., would read $0.67
         with used_home("executor", *["reviewer"] * 3) as home:
             self.assertEqual(self.priced(home=home)[:4], [
-                f"{USED_TEAM}, $0.66 per merged task",
+                f"{USED_TEAM} $0.66 per merged task",
                 "  orchestrating  ━━━━━╸─────  $0.16",
                 "  building       ━━━━━━━━━━━  $0.33",
                 "  reviewing      ━━━━━╸─────  $0.17"])
             # on 34 cells the bars drop first and the team line breaks between its clauses
-            self.assertEqual(self.priced(columns=34, home=home)[:8], [
-                "Your team now:", "20 of 20 tasks merged,", "1.5 h of work and 1.2 h of wait",
-                "per merged task,", "$0.66 per merged task",
+            self.assertEqual(self.priced(columns=34, home=home)[:6], [
+                "Your team now:", "20 of 20 tasks merged,",
+                "1.9 h and $0.66 per merged task",
                 "  orchestrating  $0.16",
                 "  building       $0.33",
                 "  reviewing      $0.17"])
 
     def test_a_role_that_took_no_points_is_left_out_of_the_team_s_line(self):
         self.assertEqual(self.priced()[:4], [
-            f"{USED_TEAM}, $0.67 per merged task",
+            f"{USED_TEAM} $0.67 per merged task",
             "  orchestrating  ━━━╸───────  $0.16",
             "  building       ━━━━━━━━━━━  $0.51",
             ""])
 
     def test_a_plan_with_no_price_leaves_the_team_s_line_a_share(self):
         self.assertEqual(self.priced("EUR")[:4], [
-            f"{USED_TEAM}, 1.2% per merged task",
+            f"{USED_TEAM} 1.2% per merged task",
             "  orchestrating  €0.15",
             "  building       0.8%",
             ""])
+
 
 if __name__ == "__main__":
     unittest.main()

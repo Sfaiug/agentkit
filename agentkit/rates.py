@@ -16,11 +16,13 @@ WEIGHTS = {"input": 20, "cache_write": 25, "cache_read": 1, "output": 100}
 
 
 class Usage:
-    """Points by (provider, plan, model) and tokens by model where its plan had no rate."""
+    """Points by (provider, plan, model), tokens by model where its plan had no rate, and a seat's
+    own turns' seconds by the (harness, model) each recorded."""
 
     def __init__(self):
         self.points = Counter()
         self.unrated = Counter()
+        self.seconds = Counter()
 
     def add(self, used, share=1):
         """Add a run's usage, or the exact share of a seat's usage its tasks account for."""
@@ -31,12 +33,13 @@ class Usage:
         # account."  Asked on 13 Dec 2026 whether to estimate tokens with no rate instead of
         # marking the amount that lacks them: "Keep the mark".
         if share:
-            for counts, part in ((self.points, used.points), (self.unrated, used.unrated)):
+            for counts, part in ((self.points, used.points), (self.unrated, used.unrated),
+                                 (self.seconds, used.seconds)):
                 for key, value in part.items():
                     counts[key] += value * share
 
     def by_model(self):
-        """What each model took of this usage, empty for one that took none."""
+        """What each model took of these points and tokens, empty for one that took none."""
         parts = defaultdict(Usage)
         for key, value in self.points.items():
             parts[key[2]].points[key] = value

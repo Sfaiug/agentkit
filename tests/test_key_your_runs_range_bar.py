@@ -99,7 +99,7 @@ class YourRunsRangeBar(unittest.TestCase):
         self.assertEqual(fields(wide, "echo medium"), ["0"])
 
         # Narrower than every column plus the bar: the bar drops first, keeping every number
-        term.resize(100, 40)
+        term.resize(90, 40)
         narrow = settled(term, lambda s: "esc back" in s and "REVIEWER" in s and "•" not in s)
         for name, numbers in expected.items():
             self.assertEqual(fields(narrow, name)[:3], numbers, name)

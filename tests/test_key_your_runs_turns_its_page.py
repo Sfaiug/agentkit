@@ -103,7 +103,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         # mark another orchestrator so the opening folded row becomes ○ (actionable) and stays first
         # a line taller than 40 by 10, for the marked team's line of two
         self.open((40, 11), teams=[("low", 20, 0, {"orchestrator_effort": "low"})])
-        hours = "30.0 h of work and 25.0 h of wait in all"
+        hours = "30.0 h in all"
         settled(self.term, FOLDED_TOP[3:5], [hours, *FOLDED_TOP[1:5]], ORCH_KEYS)
         marked = ["Marked together: 0 of 20 tasks merged,", hours, "", "ORCHESTRATOR",
                   f"○ {NOVA} high", "  tasks 0"]
