@@ -303,6 +303,38 @@ class SeatAccount(unittest.TestCase):
         self.tick()
         self.assertEqual(at(), ("second", 2, []), self.logs)
 
+    def test_a_sign_in_dialog_its_harness_draws_is_a_login_that_ended_and_no_question(self):
+        os.environ["XDG_DATA_HOME"] = str(self.root / ".local/share")
+        self.cfg["models"]["opus"]["harness"] = "muse"
+        config.save(self.cfg)
+        config.update_session(NAME, id_source=muse.SOURCE)
+        folder = muse.sessions() / "2026/12/08" / CONVERSATION
+        folder.mkdir(parents=True)
+        (folder / "session.jsonl").touch()
+        ended = {"default", "second"}
+        self.auth.side_effect = lambda _harness, account=None, **_kw: (
+            (account or "default") not in ended, "fake seat login")
+        self.stack.enter_context(patch.object(orch, "command", side_effect=lambda *_a, **_kw: ["muse", "resume"]))
+        self.stack.enter_context(patch.object(orch, "find", return_value=self.seat))
+        self.stack.enter_context(patch.object(watch, "pane_unread", return_value=False))
+        self.meters(20, 20)
+        dialog = (REPO / "tests/fixtures/muse-auth-pane.txt").read_text()
+        at = lambda: (config.session_records()[NAME]["account"], len(self.commands), self.typed)
+        self.pane = dialog
+        for _ in range(2):      # none is signed in: its owner is asked for that, not to pick a row
+            self.tick()
+            self.assertEqual(self.answer(), {"word": "needs you", "since": self.now,
+                                             "reason": watch.login_reason("muse")})
+        self.assertEqual(at(), ("default", 0, []), self.logs)
+        ended.clear()           # signed in again, the dialog still drawn: it goes on
+        self.tick()
+        self.assertEqual(at(), ("default", 1, []), self.logs)
+        watch.seat_write(NAME, midturn=None)
+        ended.add("default")    # ended once more, with another signed in: it goes on there
+        self.pane = dialog
+        self.tick()
+        self.assertEqual(at(), ("second", 2, []), self.logs)
+
     def test_a_quoted_subscription_refusal_never_moves_or_continues_the_seat(self):
         self.stack.enter_context(patch.object(watch, "recorded_error", READ))
         config.plan_path(NAME).unlink()    # open work would itself ask for a continuation

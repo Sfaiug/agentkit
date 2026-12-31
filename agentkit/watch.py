@@ -2836,6 +2836,12 @@ def screen_state(harness, pane):
     return (rule["state"], rule["id"], evidence) if rule else (None, "", "")
 
 
+def login_chooser(harness, pane):
+    """Whether that pane is its harness's own sign-in dialog, drawn where its composer was: no
+    question of a turn's, and no text typed there to lose."""
+    return screen_state(harness, pane)[0] == "asking" and bool(auth_expired_on(harness, pane_tail(pane)))
+
+
 def _rule_key(harness, rule):
     """Stable identity of one screen rule of `harness`, shared by `classify` and `dismiss`."""
     return hashlib.sha256(json.dumps([harness, {
@@ -3420,7 +3426,8 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
     found["stall"] = (previous.get("stall") if blank else
                       stall_mark(harness, pane, name, lambda _: None, recorded=said) if at_prompt else None)
     found["login"] = (previous.get("login") if blank else
-                      auth_expired_on(harness, pane_tail(pane), name) if at_prompt else None)
+                      auth_expired_on(harness, pane_tail(pane), name)
+                      if at_prompt or found["authority"] == "screen" and login_chooser(harness, pane) else None)
     if saw is not None:
         saw(harness, found, pane, said)
     held = screen_holds(harness, pane_tail(pane))
@@ -4668,7 +4675,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             and not unread and work_live(name, records, mine, index)
             and not _news_owed(name, mine, bool(found.get("authority")), record)[1]):
         waiting = None
-    if harness and not gone and found.get("state") == "asking":
+    # A sign-in dialog over a login that ended asks for that sign-in: its wait says so.
+    signing_in = found.get("login") and (marks.get("usage_wait") or {}).get("signed_out")
+    if harness and not gone and found.get("state") == "asking" and not signing_in:
         # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), so it reads
         # `working` while less than `TICK_HUNG` has passed since `began` and no pass's key left
         # this reading standing (`stood == [rule_key, began]`; legacy seats get no key and stay
@@ -7643,6 +7652,8 @@ def field_clear(harness, pane, last_prompt=None):
     # The owner, 5 Nov 2026: "the text in the input field should never be deleted ... Have the
     # change happen as soon as the input field is empty again, then we never risk that the
     # input gets lost."  A screen's rules can read a tall draft as an empty prompt.
+    if login_chooser(harness, pane):
+        return True
     rule = last_prompt and screen_rule(harness, pane)[0]
     if rule and (rule["picker"] or rule["state"] == "asking"):
         return False    # a picker can hide a draft
@@ -7859,7 +7870,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
 
     if not moved_failed(live.get("midturn")):
         return True
-    if live.get("state") == "asking":
+    asking_login = live.get("state") == "asking" and live.get("login")
+    if live.get("state") == "asking" and not asking_login:
         return True       # a respawn would lose it; an open question is ak's record and stays
     accounts = config.accounts(cfg, provider)
     current = record.get("account") or config.DEFAULT_ACCOUNT
@@ -7883,6 +7895,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     answer = (plugin.seat_auth(current, provider)[0]
               if login_failed or (waiting or {}).get("signed_out") else True)
     signed_out = answer is not True
+    if asking_login and not signed_out and not (waiting or {}).get("signed_out"):
+        return True       # signed in, and never seen out: the dialog is its owner's
     if signed_out:
         talk = orch.seat_conversation(record, harness)
         with orch.for_seat(name):
@@ -8169,6 +8183,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         restored = None
         if (target is not None and (owned or continuing)
                 and (draft := composer_draft(harness, pane)) != ""
+                and not (owned and login_chooser(harness, pane))
                 and not (restores_prompt(harness) and (target != current or moving) and owned
                          and refusal and (until is None or until > now)
                          and (restored := _holds_refused_prompt(current_seat, name, harness, cfg,
