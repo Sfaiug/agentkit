@@ -1,11 +1,10 @@
 """A proposed suite split runs the same named tests as the whole suite, once each: the split
 run's check (`ak pieces`) passes a branch whose `tests:` line, run as pieces 1/3, 2/3 and 3/3,
-names in `AK_RAN` just the tests the line run whole as one piece (`AK_SHARD=1/1`) names, each
-once there and among the pieces, in any order and grouping, a share holding none, a name a line
-as written whatever it holds short of a newline, ending in LF or CRLF, given AK_ONLY an absent
-test named once or more.  It fails pieces omitting a test, a test named
-twice, in two pieces where the totals agree, in one or by the whole run, naming the tests that
-differ; and it fails a whole run that fails, names nothing or names its tests through a link.
+names in `AK_RAN` just the tests the line names with `AK_SHARD` unset and as one piece
+(`AK_SHARD=1/1`), each once per whole run and once among the pieces. Order and grouping can
+vary and a piece may be empty. A name is a line as written, ending in LF or CRLF. Given AK_ONLY,
+the runner may name an absent test more than once. The check names missing or repeated tests
+even when totals agree, and rejects either whole run failing or reporting no tests or a link.
 
 Black-box: `AK_BIN` runs the check in invented project folders whose AGENTS.md declares a shell
 suite, each share naming the tests its own file lists.
@@ -24,6 +23,7 @@ from fixtures.akbin import Home
 SUITE = """if [ -n "${AK_ONLY:-}" ]; then
   cat 1-3 2-3 3-3 | grep -Fxf /dev/stdin "$AK_ONLY" >"$AK_RAN" || true
   cat 1-3 2-3 3-3 | grep -vFxf /dev/stdin "$AK_ONLY" >"$AK_NOT_THERE" || true
+elif [ -z "${AK_SHARD+x}" ]; then cat 1-1 >"$AK_RAN"
 else cat "$(echo "$AK_SHARD" | tr / -)" >"$AK_RAN"; fi
 """
 WHOLE = "login logout signup billing"
@@ -63,6 +63,21 @@ class ASuiteSplitRunsTheWholeSuitesTestsOnceEach(unittest.TestCase):
         done = self.check(("login", "logout", "signup"))
         self.assertNotEqual(done.code, 0)
         self.assertIn("billing", done.err)
+
+    def test_both_whole_runs_must_pass_and_name_the_same_tests_once(self):
+        for action, reason in (
+                ('echo expired >>"$AK_RAN"', "'expired' 0/1"),
+                ('echo login >>"$AK_RAN"', "'login' 1/2"),
+                ('echo login >"$AK_RAN"', "'billing' 1/0"),
+                ('rm "$AK_RAN"', "AK_RAN"),
+                ('rm "$AK_RAN"; ln -s "$PWD/1-1" "$AK_RAN"', "AK_RAN"),
+                ("exit 7", "exit 7")):
+            with self.subTest(action=action):
+                rule = f'if [ -z "${{AK_SHARD+x}}" ]; then {action}; fi\n'
+                done = self.check(SPLIT, suite=SUITE + rule)
+                self.assertNotEqual(done.code, 0)
+                self.assertIn("AK_SHARD unset", done.err)
+                self.assertIn(reason, done.err)
 
     def test_a_test_named_twice_by_the_pieces_or_the_whole_run_fails(self):
         for shares, whole in ((("login logout", "logout", "signup"), WHOLE),
@@ -111,18 +126,19 @@ class ASuiteSplitRunsTheWholeSuitesTestsOnceEach(unittest.TestCase):
         done = self.home.ak("pieces", cwd=project)
         self.assertEqual(done.code, 0, done.err)
         paths = [line for log in project.glob("paths-*.log") for line in log.read_text().splitlines()]
-        self.assertEqual(len(paths), 8 * 4)
-        self.assertEqual(len(set(paths)), 8 * 4)
+        self.assertEqual(len(paths), 9 * 4)
+        self.assertEqual(len(set(paths)), 9 * 4)
 
         empty_mid = ("login logout", "", "signup billing")
-        for trial, shares in (("1/1", SPLIT), ("1/3", SPLIT), ("2/3", empty_mid), ("3/3", SPLIT)):
+        for trial, shares in (("", SPLIT), ("1/1", SPLIT), ("1/3", SPLIT),
+                              ("2/3", empty_mid), ("3/3", SPLIT)):
             for key in ("AK_FAILED", "AK_NOT_THERE", "AK_FLAKY"):
                 with self.subTest(trial=trial, key=key):
                     rule = (f'if [ -z "${{AK_ONLY:-}}" ] && [ "$AK_SHARD" = "{trial}" ]; then '
                             f'printf "login\\r\\n" >>"${key}"; fi\n')
                     done = self.check(shares, suite=SUITE + rule)
                     self.assertNotEqual(done.code, 0, (trial, key))
-                    for token in (trial, key, "login"):
+                    for token in (trial or "AK_SHARD unset", key, "login"):
                         self.assertIn(token, done.err, (trial, key, done.err))
 
     def test_an_unreadable_or_non_regular_report_fails(self):

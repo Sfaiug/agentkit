@@ -174,7 +174,8 @@ class SplitSuiteRun(unittest.TestCase):
                        "conftest", "by position", "no temp dir, port, database or other file",
                        "every test exactly once", "`AK_RAN`", "`AK_FAILED`", "`AK_ONLY`",
                        "`AK_NOT_THERE`", "cannot be loaded in both", "only where its variable is set",
-                       "`AK_SHARD=1/1` without `AK_TIMES`", "each once",
+                       "`AK_SHARD=1/1` without `AK_TIMES`", "`AK_SHARD`, `AK_ONLY` and `AK_TIMES` unset",
+                       "same nonempty set of tests, each once",
                        "possibly empty", "A test without a time there still runs",
                        "`PASS  <file> (<seconds>s)` for each file that passes"):
             self.assertIn(phrase, body)
@@ -268,10 +269,11 @@ if "AK_ONLY" in os.environ:
     name("AK_RAN", [test for test in asked if test in tests])
     name("AK_NOT_THERE", [test for test in asked if test not in tests])
     sys.exit()
-k, n = map(int, os.environ["AK_SHARD"].split("/"))
-if n == 1 and not pathlib.Path("piecemeal").exists():
+if "AK_SHARD" not in os.environ or (
+        os.environ["AK_SHARD"] == "1/1" and not pathlib.Path("piecemeal").exists()):
     name("AK_RAN", tests)
     sys.exit()
+k, n = map(int, os.environ["AK_SHARD"].split("/"))
 assert n == 3
 root = pathlib.Path("proof")
 root.mkdir(exist_ok=True)
@@ -292,7 +294,7 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
                  for test in path.read_text().split()]
         self.assertCountEqual(tests, range(9))
         shutil.rmtree(self.repo / "proof")
-        (self.repo / "piecemeal").touch()     # runs nothing whole: no split proves itself
+        (self.repo / "piecemeal").touch()     # fails only as 1/1
         self.assertNotEqual(proof().returncode, 0)
         (self.repo / "piecemeal").unlink()
         shutil.rmtree(self.repo / "proof")
@@ -300,7 +302,7 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
         self.assertNotEqual(proof().returncode, 0)
         self.assertEqual(len(list((self.repo / "proof").glob("tests-*"))), 3)
 
-    def test_aks_check_hands_all_but_the_whole_run_the_recorded_times(self):
+    def test_aks_check_hands_all_but_the_two_whole_runs_the_recorded_times(self):
         (self.repo / "AGENTS.md").write_text("---\ntests: python3 suite.py # AK_SHARD\n---\n")
         (self.repo / "suite.py").write_text('''import os, pathlib
 tests = ["alpha", "beta", "gamma"]
@@ -316,21 +318,22 @@ if "AK_ONLY" in os.environ:
         "".join(f"{test}\\n" for test in asked if test not in tests))
     mine = [test for test in asked if test in tests]
 else:
-    k, n = map(int, os.environ["AK_SHARD"].split("/"))
+    k, n = map(int, os.environ.get("AK_SHARD", "1/1").split("/"))
     mine = tests[k - 1::n]
     if times and pathlib.Path("drops").exists():
         mine = [test for test in mine if test in times]
 ran.write_text("".join(f"{test}\\n" for test in mine))
 ''')
         self.stack.enter_context(chdir(self.repo))
-        self.stack.enter_context(patch.dict(os.environ, {"AK_TIMES": str(self.root / "caller")}))
+        self.stack.enter_context(patch.dict(os.environ, {
+            "AK_TIMES": str(self.root / "caller"), "AK_SHARD": "99/99", "AK_ONLY": "caller"}))
         given = self.repo / "given"
         given.mkdir()
         for times in ("", json.dumps({"alpha": 8, "gamma": 0.4})):
             with self.subTest(times), patch.object(suite_times, "handed", return_value=times):
                 gate.check_suite_pieces()
                 self.assertEqual({path.name: path.read_text() for path in given.iterdir()}, {
-                    "whole": "None", **dict.fromkeys(
+                    "whole": "None", "unsharded": "None", **dict.fromkeys(
                         ("1", "2", "3", *(f"{trial}-AK_RAN" for trial in
                                           ("one", "two", "missing", "both"))), repr(times))})
                 (self.repo / "drops").touch()

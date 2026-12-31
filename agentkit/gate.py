@@ -3935,10 +3935,9 @@ _PIECE_REPORTS = ("AK_RAN", "AK_FAILED", "AK_NOT_THERE", "AK_FLAKY")
 def check_suite_pieces(_argv=()):
     """`ak pieces`, the split run's check (`split_suite_run`): its branch's `tests:` line, never
     the target's fallback, as pieces 1/3, 2/3 and 3/3 at once, each naming what it ran in a file
-    of its own (`AK_RAN`), then as one piece (1/1), passing and naming its tests in another: each
-    test once there and once among the pieces (`unlike`), so a split proves itself against its
-    own whole run.  All but that whole run get the recorded times as delivery hands them
-    (`AK_TIMES`): a share cut by them that loses a test differs from it.  Every invocation gets
+    of its own (`AK_RAN`), then whole as one piece (1/1) and with `AK_SHARD` unset. Each test
+    must appear once in each whole run and once among the pieces (`unlike`). All but the two
+    whole runs get the recorded times as delivery hands them (`AK_TIMES`). Every invocation gets
     its own report paths (`AK_RAN`, `AK_FAILED`, `AK_NOT_THERE`, `AK_FLAKY`), and any existing
     report unreadable as a regular file or naming unexpected failures, absent tests or flakes
     fails the proof.  Then as one piece with `AK_ONLY` listing named tests (one, and two where
@@ -3997,39 +3996,45 @@ def check_suite_pieces(_argv=()):
             return {key: Path(scratch, f"{name}-{key}" if named_ran or key != "AK_RAN" else name)
                     for key in _PIECE_REPORTS}
 
-        boxes = {name: report_box(name) for name in ("1", "2", "3", "whole")}
+        boxes = {index: report_box(index) for index in "123"}
         pieces = [subprocess.Popen(["bash", "-c", command], env={
             **timed(index), "AK_SHARD": f"{index}/3",
-            **{key: str(path) for key, path in boxes[str(index)].items()}})
-            for index in range(1, 4)]
+            **{key: str(path) for key, path in boxes[index].items()}})
+            for index in boxes]
         codes = [piece.wait() for piece in pieces]
         for index, code in enumerate(codes, 1):
             if code:
                 raise SystemExit(f"Piece {index}/3 failed (exit {code})")
         piece_ran = []
-        for index in "123":
+        for index, box in boxes.items():
             trial = f"piece {index}/3"
-            got = read_reports(trial, boxes[index])
+            got = read_reports(trial, box)
             refuse_unexpected(trial, got)
             piece_ran.extend(got["AK_RAN"])
 
-        whole = subprocess.run(["bash", "-c", command], env={
-            **env, "AK_SHARD": "1/1",
-            **{key: str(path) for key, path in boxes["whole"].items()}}).returncode
-        if whole:
-            raise SystemExit("Run as one piece (AK_SHARD=1/1), the line must pass and name each "
-                             "test it ran in the file AK_RAN names")
-        whole_got = read_reports("whole run (1/1)", boxes["whole"])
-        refuse_unexpected("whole run (1/1)", whole_got)
-        named = whole_got["AK_RAN"]
-        if not named:
-            raise SystemExit("Run as one piece (AK_SHARD=1/1), the line must pass and name each "
-                             "test it ran in the file AK_RAN names")
+        def whole(label, trial, **controls):
+            box = report_box(label)
+            code = subprocess.run(["bash", "-c", command], env={
+                **env, **controls, **{key: str(path) for key, path in box.items()}}).returncode
+            if code:
+                raise SystemExit(f"{trial} failed (exit {code})")
+            got = read_reports(trial, box)
+            refuse_unexpected(trial, got)
+            if not got["AK_RAN"]:
+                raise SystemExit(f"{trial} named no tests in AK_RAN")
+            return got["AK_RAN"]
+
+        named = whole("whole", "whole run (AK_SHARD=1/1)", AK_SHARD="1/1")
         off = unlike(piece_ran, named)
         if off:
             raise SystemExit("Pieces 1/3, 2/3 and 3/3 together, and the line run as one piece "
                              "(1/1), must each name every test once in AK_RAN; times named by "
                              "the pieces/the whole: " + off)
+        unsharded = whole("unsharded", "unsharded run (AK_SHARD unset)")
+        off = unlike(named, unsharded)
+        if off:
+            raise SystemExit("Both whole runs must name every test once in AK_RAN. "
+                             "Counts with AK_SHARD=1/1 and with AK_SHARD unset: " + off)
 
         def only(label, tests):
             box = {"AK_ONLY": Path(scratch, f"{label}-AK_ONLY"),
@@ -4104,10 +4109,11 @@ def split_suite_run(directory, state, command, seconds, path, log):
             "set it runs just the tests that file lists, by those same names, and names each "
             "of them it does not have in the file `AK_NOT_THERE` names. Each file is read or "
             "written only where its variable is set.\n\n"
-            "Keep the check below: it reads this branch's own `tests:` line and runs pieces "
-            "1/3, 2/3 and 3/3 at the same time, then the whole line as one piece, "
-            "`AK_SHARD=1/1` without `AK_TIMES`, which must pass and name each of its tests once: "
-            "the pieces together must name just those, each once. Last, the line as one piece with "
+            "Keep the check below. It runs this branch's own `tests:` line as pieces "
+            "1/3, 2/3 and 3/3 at the same time, then with `AK_SHARD=1/1` without `AK_TIMES`, "
+            "then with `AK_SHARD`, `AK_ONLY` and `AK_TIMES` unset. Both whole runs and the "
+            "pieces together must pass and name the same nonempty set of tests, each once. "
+            "Last, it runs the line as one piece with "
             "`AK_ONLY` listing named tests (which must pass), one none of them named, and "
             "both together.\n")
     try:
