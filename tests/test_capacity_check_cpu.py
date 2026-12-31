@@ -229,6 +229,127 @@ class IdleCpu(CpuPlacement):
             with self.clock(self.usage) as sleep, patch.object(host, "_read_cgroup_file", finish):
                 self.assertIsNone(idle_cpu.measure(self.runs_dir, self.group))
 
+    def _write_stat(self, rows):
+        self.write(self.proc, "stat", "\n".join(rows) + "\n")
+
+    def _stat_rows(self, deltas=None, *, base=100):
+        rows = []
+        for cpu in range(8):
+            fields = [base, 0, base, base, 0, 0, 0, 0, 0, 0]
+            step = () if deltas is None else (deltas[cpu] if cpu < len(deltas) else (0, 0, 0, 100))
+            for index, delta in enumerate(step):
+                fields[index] += delta
+            rows.append(f"cpu{cpu} " + " ".join(map(str, fields)))
+        return rows
+
+    def test_restricted_affinity_and_cpusets_count_idle_ticks_on_eligible_cpus(self):
+        one_idle = [(100, 0, 0, 0), (0, 0, 0, 100)]
+        for use_cpuset in (False, True):
+            self.affinity.return_value = set(range(8)) if use_cpuset else {0, 1}
+            self.write(self.group, "cpuset.cpus.effective", "0-1\n" if use_cpuset else None)
+            self._write_stat(self._stat_rows())
+            with self.clock(self.usage, lambda: self._write_stat(self._stat_rows(one_idle))) as sleep:
+                self.assertEqual(idle_cpu.measure(self.runs_dir, self.group), (1.0, 1.25))
+            sleep.assert_called_once_with(0.1)
+        # Intersect affinity and every effective cpuset along both paths, keeping fractions.
+        self.affinity.return_value = {0, 1, 2, 3}
+        self.write(self.slice_dir.parent, "cpuset.cpus.effective", "1-5\n")
+        self.write(self.runs_dir, "cpuset.cpus.effective", "0-2\n")
+        self.write(self.group, "cpuset.cpus.effective", "1-4\n")
+        fractional = [(0, 0, 0, 100), (75, 0, 0, 25), (50, 0, 0, 50), (0, 0, 0, 100)]
+        self._write_stat(self._stat_rows())
+        self.assertEqual(self.measure(lambda: self._write_stat(self._stat_rows(fractional))), (0.75, 1.25))
+        # Disjoint affinity and cpuset, or oversized cpuset, never invents capacity.
+        for bad_set in ("5-6\n", "0-8\n", "0-99999999999\n"):
+            self.write(self.group, "cpuset.cpus.effective", bad_set)
+            self._write_stat(self._stat_rows())
+            self.assertIsNone(self.measure(lambda: self._write_stat(self._stat_rows(fractional))), bad_set)
+        # Tighter of host raw spare, cgroup cap spare, and eligible idle; guest ticks excluded.
+        for path in (self.slice_dir.parent, self.runs_dir, self.group):
+            self.write(path, "cpuset.cpus.effective", None)
+        self.affinity.return_value = {0, 1}
+        with patch.dict(self.usage, {self.cgroups: 7.5}):
+            self._write_stat(self._stat_rows())
+            self.assertEqual(self.measure(lambda: self._write_stat(self._stat_rows(one_idle))), (0.5, 1.25))
+        self.write(self.group, "cpu.max", "50000 100000\n")
+        self._write_stat(self._stat_rows())
+        self.assertEqual(self.measure(lambda: self._write_stat(self._stat_rows(one_idle))), (0.25, 1.25))
+        self.write(self.group, "cpu.max", None)
+        both_busy = [(100, 0, 0, 0), (100, 0, 0, 0)]
+        self._write_stat(self._stat_rows())
+        self.assertEqual(self.measure(lambda: self._write_stat(self._stat_rows(both_busy))), (0.0, 1.25))
+        with_guest = [(100, 0, 0, 0), (50, 10, 0, 40, 0, 0, 0, 0, 50, 10)]
+        self._write_stat(self._stat_rows())
+        self.assertEqual(self.measure(lambda: self._write_stat(self._stat_rows(with_guest))), (0.4, 1.25))
+        # Unrestricted host ignores /proc/stat altogether.
+        self.affinity.return_value = set(range(8))
+        self.write(self.group, "cpuset.cpus.effective", "0-7\n")
+        self.write(self.proc, "stat", "cpu0 bogus\n")
+        self.assertEqual(self.measure(), (5, 1.25))
+
+    def test_restricted_faults_and_changes_never_invent_capacity(self):
+        one_idle = [(100, 0, 0, 0), (0, 0, 0, 100)]
+        base_rows = self._stat_rows()
+        good_after = self._stat_rows(one_idle)
+        faults = {
+            "missing": [row for row in good_after if not row.startswith("cpu1 ")],
+            "short": [row if not row.startswith("cpu1 ") else " ".join(row.split()[:6]) for row in good_after],
+            "truncated": [row if not row.startswith("cpu1 ") else " ".join(row.split()[:9]) for row in good_after],
+            "duplicate": [*good_after, good_after[1]],
+            "leading_space": [row if not row.startswith("cpu1 ") else " " + row for row in good_after],
+            "leading_zero": [row if not row.startswith("cpu1 ") else row.replace("cpu1 ", "cpu01 ", 1)
+                             for row in good_after],
+            "nul": [row if not row.startswith("cpu1 ") else row + "\0" for row in good_after],
+            "non_digit": [row if not row.startswith("cpu1 ") else "cpu1 ? 0 100 200 0 0 0 0 0 0"
+                          for row in good_after],
+            "u64_overflow": [row if not row.startswith("cpu1 ")
+                             else f"cpu1 100 0 100 {1 << 64} 0 0 0 0 0 0" for row in good_after],
+            "reset_same_sum": [row if not row.startswith("cpu1 ") else "cpu1 90 0 110 200 0 0 0 0 0 0"
+                               for row in good_after],
+            "reset_guest": [row if not row.startswith("cpu1 ") else "cpu1 100 0 100 200 0 0 0 0 0 0"
+                            for row in good_after],
+            "zero_delta": [row if not row.startswith("cpu1 ") else base_rows[1] for row in good_after],
+        }
+        for use_cpuset in (False, True):
+            self.affinity.return_value = set(range(8)) if use_cpuset else {0, 1}
+            self.write(self.group, "cpuset.cpus.effective", "0-1\n" if use_cpuset else None)
+            for name, bad_rows in faults.items():
+                start_rows = (base_rows if name != "reset_guest" else [
+                    row if not row.startswith("cpu1 ") else "cpu1 100 0 100 100 0 0 0 0 50 0"
+                    for row in base_rows])
+                self._write_stat(start_rows)
+                self.assertIsNone(self.measure(lambda r=bad_rows: self._write_stat(r)), (use_cpuset, name))
+        # Read error on either endpoint, or changing affinity, cpuset, idle bit or membership.
+        self.affinity.return_value = {0, 1}
+        self.write(self.group, "cpuset.cpus.effective", None)
+        read = Path.read_text
+        for fail_on in (1, 2):
+            calls = []
+
+            def fail_stat(path, *args, **kw):
+                if path == self.proc / "stat":
+                    calls.append(path)
+                    if len(calls) == fail_on:
+                        raise OSError("stat failed")
+                return read(path, *args, **kw)
+
+            self._write_stat(base_rows)
+            with patch.object(Path, "read_text", fail_stat):
+                self.assertIsNone(self.measure(lambda: self._write_stat(good_after)))
+        for mutate in (
+                lambda: setattr(self.affinity, "return_value", {0, 2}),
+                lambda: setattr(self.affinity, "side_effect", PermissionError),
+                lambda: self.write(self.group, "cpuset.cpus.effective", "0-2\n"),
+                lambda: self.write(self.group, "cpu.idle", "0\n"),
+                lambda: self.membership.write_text("0::/other.scope\n")):
+            self.affinity.side_effect = None
+            self.affinity.return_value = {0, 1}
+            self.write(self.group, "cpuset.cpus.effective", "0-1\n")
+            self.write(self.group, "cpu.idle", "1\n")
+            self.membership.write_text(f"0::{self.worker_rel}\n")
+            self._write_stat(base_rows)
+            self.assertIsNone(self.measure(lambda m=mutate: (self._write_stat(good_after), m())))
+
 
 class CheckCpuCeiling(CpuPlacement):
     def test_background_pairs_each_final_ceiling_with_its_own_use(self):
