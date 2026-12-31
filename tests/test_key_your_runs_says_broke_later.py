@@ -13,7 +13,7 @@ class YourRunsSaysBrokeLater(unittest.TestCase):
         teams = [("red", 1, 1, {"landing_breaks": 1}),
                  ("recovered", 1, 1, {"landing_breaks": 1, "landing_flakes": 0, "changed_lines": None}),
                  ("flake", 1, 1, {"landing_breaks": 0, "landing_flakes": 1, "changed_lines": None}),
-                 ("merged", 1, 1, {"landing_breaks": 0, "broke_after_merge": "tip"}),
+                 ("merged", 1, 1, {"landing_breaks": 0, "broke_after_merge": "tip", "changed_lines": None}),
                  ("both", 1, 1, {"landing_breaks": 1, "broke_after_merge": "health"}),
                  ("sound", 1, 1, {"landing_breaks": 0, "broke_after_merge": ""}),
                  ("rest", 19, 14, {"orchestrator_effort": "low", "landing_breaks": 0}),

@@ -249,6 +249,8 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
                 run_id, "round-2", blocking=1, round=2, verdict="FAIL",
                 records=[finding, *(dict(row, outcome=outcome)
                                     for row, outcome in zip(disputes, pair))], **options)
+            self.assertEqual([row["outcome"] for row in history.run_findings(run_id)],
+                             [None, *(kept if kept == "upheld" else None for kept in pair)])
         counts = history._reviews_read()[2]
         self.assertEqual(counts["fix-api-a"], (1, 0))
         self.assertEqual(counts["fix-api-b"], (1, 0))

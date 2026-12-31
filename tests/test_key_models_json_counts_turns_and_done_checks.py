@@ -52,22 +52,26 @@ class ModelsJsonCountsTurnsAndDoneChecks(WeekMeters):
              "checks": 1, "gaps": 3}])
 
     def told(self, columns, checks):
-        """`seats`' one entry over `checks`, (session, gaps, what `columns` hold) each."""
-        self.rows["done_checks"] = [(session, "vega", "high", THEN - 30 * HOUR, gaps, *kept)
-                                    for session, gaps, *kept in checks]
+        """`seats`' one entry over `checks`, (session, gaps, what `columns` hold) each, an hour
+        apart from 30 before THEN."""
+        self.rows["done_checks"] = [(session, "vega", "high", THEN - (30 - n) * HOUR, gaps, *kept)
+                                    for n, (session, gaps, *kept) in enumerate(checks)]
         seat, = self.answer({**TABLES, "done_checks": f"{TABLES['done_checks']}, {columns}"}
                             )["runs"]["seats"]
         return seat["checks"], seat["gaps"]
 
     def test_a_job_several_models_checked_first_counts_in_none(self):
-        self.assertEqual(self.told("checker", [
-            ("fix-api", 3, "opus"), ("fix-web", 40, "opus, astra"), ("fix-web", 5, "opus"),
-            ("fix-web", 0, "opus"), ("fix-web", 7, "opus")]), (2, 10))
+        one, two = ("opus, fast", "claude"), ("opus, astra", "claude, codex")    # a name's comma
+        self.assertEqual(self.told("checker, checker_harness", [
+            ("fix-api", 3, *one), ("fix-web", 40, *two), ("fix-web", 5, *one),
+            ("fix-web", 0, *one), ("fix-web", 7, *one)]), (2, 10))
 
     def test_another_seat_of_the_same_name_starts_a_job_of_its_own(self):
-        # a seat ended on a gap, two checks from before ak kept their seat; then one of its name
-        self.assertEqual(self.told("seat", [("acme", 5, None), ("acme", 4, 1.0), ("acme", 3, 1.0),
-                                            ("acme", 2, 2.0), ("acme", 1, 2.0)]), (2, 7))
+        # a seat ended on a gap, two checks from before ak kept their seat; then one of its name;
+        # and one of a seat not kept, whose name a seat made since then took
+        self.assertEqual(self.told("seat", [
+            ("acme", 5, None), ("acme", 4, 1.0), ("acme", 3, 1.0), ("acme", 2, 2.0),
+            ("acme", 1, 2.0), ("fix-api", 6, None), ("fix-api", 8, THEN - 24.5 * HOUR)]), (4, 21))
 
     def test_an_orchestrator_with_checks_and_no_usage_has_an_entry_after_those_with_usage(self):
         self.check(30, 0, model="alto", effort="low")
