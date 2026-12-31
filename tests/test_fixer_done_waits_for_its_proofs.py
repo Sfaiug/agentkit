@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import py_compile
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,10 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
         self.command = "python3 -c " + shlex.quote(
             "import api; assert api.answer == 1, 'answer is still wrong'")
         self.findings = [self.finding(self.command)]
+        (self.root / "bin").mkdir()     # no copy can be made here: each proof runs in the checkout
+        (self.root / "bin/bwrap").symlink_to(shutil.which("false"))
         self.env = {**os.environ, "HOME": str(self.root), "AGENTKIT_RUN": "",
+                    "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}",
                     "AGENTKIT_RUN_DIR": "", "AGENTKIT_SESSION": "", "AK_PARENT_RUN": "",
                     "AK_RUN_LOG": "", "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0",
                     "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": ""}
@@ -91,6 +95,25 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
             self.assertIn(message, result.stderr)
         self.assertNotIn("\nstart\n", result.stderr)
         self.assertTrue((self.workspace / "second-proof").exists())
+
+    def test_a_proof_runs_in_a_copy_that_goes_with_it(self):
+        def shell(line):
+            return subprocess.check_output(["bash", "-c", line], cwd=self.workspace, text=True)
+        commit = "git add -A && git -c user.name=a -c user.email=a@localhost commit -qm"
+        shell(f"echo local.env > .gitignore; git init -q; {commit} base; echo mine | tee local.env > new.py")
+        state = "git status --short --ignored; git log --oneline --all; tail -n +1 .gitignore *"
+        self.env["PATH"] = os.environ["PATH"]
+        # both need all the fixer has and nothing more, then write, delete and commit
+        self.findings = [self.finding(
+            f"LC_ALL=C ls -A | xargs | grep -qx '.git .gitignore api.py local.env new.py' && {self.command} || "
+            f"exit 1; echo junk | tee api.py > junk.py; rm local.env; {commit} probe", line) for line in (1, 2)]
+        self.start()
+        for answer, code in ((0, 2), (1, 0)):
+            (self.workspace / "api.py").write_text(f"answer = {answer}\n")
+            before = shell(state)
+            result = self.cli("done")
+            self.assertEqual((result.returncode, result.stderr.count("AssertionError")), (code, code), result.stderr)
+            self.assertEqual(shell(state), before)
 
     def test_a_proof_reads_the_working_file_even_with_stale_bytecode(self):
         path = self.workspace / "api.py"
