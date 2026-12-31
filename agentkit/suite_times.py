@@ -169,8 +169,12 @@ def reported(log, offset=0):
 
 def measured(log, offset=0):
     """The file times in this command's whole output, before the gate caps it."""
-    found, fallback = reported(log, offset), {}
-    # Keep the replacement spelling only when it names a single report label.
+    return resolve_labels(reported(log, offset))
+
+
+def resolve_labels(found):
+    """Use a replacement spelling in place only when it names a single reported label."""
+    fallback = {}
     for name in found:
         if not runner_path(name):
             label = name.encode(errors="surrogateescape").decode(errors="replace")
@@ -398,14 +402,14 @@ def timed(cwd, versions, command):
     return found
 
 
-def keep(cwd, log, requested=(), *, env=None):
-    """Add the times the check whose whole output is the file `log` printed to the record of
-    `cwd`, the checkout it ran on, the latest of a test's winning; a test whose file that
-    checkout no longer has leaves it."""
-    found = measured(log)
+def keep(cwd, log, requested=(), *, env=None, reports=None):
+    """Keep the latest times in `log` or the raw `reports` across attempts, dropping tests
+    whose files the checkout `cwd` no longer has."""
+    # A replacement spelling unique in one command may collide with another command's label.
+    found = measured(log) if reports is None else resolve_labels(reports.copy())
     if requested:
-        # A runner can time a requested case under any enclosing label. The combined log
-        # cannot tell which go timed it whole. No label read by measured can fill LINE.
+        # A runner can time a requested case under any enclosing label. The combined times
+        # cannot tell which go timed it whole. No label read by reported can fill LINE.
         names = sorted(test[:LINE] for test in requested)
         for label in list(found):
             for prefix in (label + "::", label + "#"):

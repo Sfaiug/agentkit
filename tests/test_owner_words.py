@@ -115,7 +115,7 @@ class OwnerWords(unittest.TestCase):
                         raise PermissionError(name)
                 return real(name, *args, **kwargs)
             return opener
-        with patch.object(harness, "open", watching(open), create=True), \
+        with patch.object(harness, "open", watching(getattr(harness, "open", open)), create=True), \
                 patch.object(Path, "open", watching(Path.open)):
             yield opened
 
@@ -659,6 +659,82 @@ class OwnerWords(unittest.TestCase):
                          ["Prior notice", "Respawn notice"])
         self.append(prompt(105, "Respawn notice"))
         self.assertEqual(self.messages(), owner)
+
+    def test_no_later_message_leaves_earlier_conversations_unopened(self):
+        line = "run fix-api finished PASS merged. Decide the next step."
+        question, later_q = "Which schema should acme use?", "Ship the parser today?"
+        old = self.path
+        self.append(prompt(20, "Build the API."))
+        self.assertTrue(self.type(line))
+        self.append(prompt(101, line))
+        current = claude.transcript_path(self.record(), "next")
+        self.append(prompt(100, "Keep the routes."), path=current)
+        config.update_session("lagoon", conversation="next", left=[
+            {"harness": "claude", "conversation": "thread", "cwd": self.record()["cwd"]}])
+        with patch.dict(os.environ, {"AGENTKIT_DISCORD_WEBHOOK": "off", "AK_NOTIFY_SINK": "off"}), \
+                patch.object(notify, "terminal_notice"):
+            # Equal-time prompt: question stays open, earlier conversation unopened, one current read.
+            notify.record("lagoon", "needs", question, time=100)
+            with self.opening(old, refuse=True) as old_opened, self.opening(current) as cur_opened:
+                notify.answer_typed(log=lambda _: None)
+            self.assertEqual((old_opened, len(cur_opened)), ([], 1))
+            self.assertEqual(notify.last("lagoon")["text"], question)
+
+            # Strict reads (including check_lines=False) and whole history reads still read earlier ones.
+            for check_lines in (True, False):
+                with self.subTest(strict=check_lines), self.opening(old, refuse=True) as old_opened:
+                    with harness.strictly(check_lines=check_lines), self.assertRaises(PermissionError):
+                        notify.reply_at("lagoon", 100)
+                    self.assertEqual(len(old_opened), 1)
+            with self.opening(old) as old_opened:
+                self.assertEqual(self.messages(), [{"at": 100, "text": "Keep the routes."}])
+            self.assertEqual(len(old_opened), 1)
+
+            # Native dialog answer with no later typed message still answers, leaving earlier unopened.
+            self.append(
+                {"type": "assistant", "timestamp": stamp(100), "message": {"content": [
+                    {"type": "tool_use", "id": "card-1", "name": "AskUserQuestion"}]}},
+                {"type": "user", "timestamp": stamp(100.5),
+                 "message": {"content": [{"type": "tool_result", "tool_use_id": "card-1"}]},
+                 "toolUseResult": {"questions": [{"question": question, "options": [{"label": "v2"}]}],
+                                   "answers": {question: "v2"}}},
+                path=current)
+            with self.opening(old, refuse=True) as old_opened, self.opening(current) as cur_opened:
+                notify.answer_typed(log=lambda _: None)
+            self.assertEqual((old_opened, len(cur_opened)), ([], 1))
+            self.assertIsNone(notify.last("lagoon"))
+
+            # Copied automatic line after the question reads earlier conversations and is excluded.
+            notify.record("lagoon", "needs", later_q, time=100.8)
+            self.append(prompt(101, line), path=current)
+            with self.opening(old) as old_opened, self.opening(current) as cur_opened:
+                notify.answer_typed(log=lambda _: None)
+            self.assertEqual((len(old_opened), len(cur_opened)), (1, 1))
+            self.assertEqual(notify.last("lagoon")["text"], later_q)
+
+            # Owner repeating that copied automatic line later answers on the tick.
+            self.append(prompt(102, line), path=current)
+            with self.opening(old) as old_opened, self.opening(current) as cur_opened:
+                notify.answer_typed(log=lambda _: None)
+            self.assertEqual((len(old_opened), len(cur_opened)), (1, 1))
+            self.assertIsNone(notify.last("lagoon"))
+            self.assertEqual(self.messages(), [
+                {"at": 100, "text": "Keep the routes."}, {"at": 102, "text": line}])
+
+            # A prompt waiting for its message still reads anew (and skips old while none is later).
+            notify.record("lagoon", "needs", "Deploy acme now?", time=105)
+            clock = iter(range(10))
+
+            def arrives(_delay):
+                with open(current, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(prompt(106, "Yes, deploy.")) + "\n")
+
+            with patch.object(notify.time, "monotonic", side_effect=lambda: next(clock)), \
+                    patch.object(notify.time, "sleep", side_effect=arrives), \
+                    self.opening(old) as old_opened, self.opening(current) as cur_opened:
+                self.assertIs(notify.answer_written("lagoon", at=107, wait=5), True)
+            self.assertEqual((len(old_opened), len(cur_opened)), (1, 2))
+            self.assertIsNone(notify.last("lagoon"))
 
 
 if __name__ == "__main__":

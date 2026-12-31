@@ -13,7 +13,8 @@ import os
 import stat
 
 MAX_ENTRIES = 100_000  # entries frozen at most, root included; a larger checkout is refused
-_DIR = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW  # held by path: only listing needs read access
+# held by path, where there is an O_PATH, which a Mac has not: only listing needs read access
+_DIR = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
 _FAILED = (OSError, ValueError, TypeError, MemoryError)  # anything else, such as a stop, propagates
 
 

@@ -119,15 +119,18 @@ class AtManyHeights(Sandbox):
                             (("opus", 1), (MORE[5], 2), (MORE[-1], 1)), efforts):
                         model, nth, *box = ("model", name), *boxes[name, role]
                         laid = drop_list.laid(body, places, (model, nth, *box), efforts, here)
-                        others = {**rows, here: [line for line, at in laid[1].items() if at[0] == here]}
+                        listed = {row: [line for line, at in laid[1].items() if at[0] == row]
+                                  for row, *_ in efforts}
+                        others = {**rows, here: listed[here]}
                         mine = others.pop(model)        # its name shows, so it is not counted
                         with self.subTest(width=width, height=height, model=name, here=here), \
                                 mock.patch.object(terminal, "height", return_value=height):
-                            top = self.moved(*laid, others, here, top, (mine[0], mine[nth]))
+                            top = self.moved(*laid, others, here, top, (mine[0], mine[nth]), listed)
 
-    def moved(self, body, places, rows, here, top, over=()):
+    def moved(self, body, places, rows, here, top, over=(), listed={}):
         """The top of the page once the highlight comes to `here` from a page at `top`, `over`
-        the lines of the model a list is open for, its name alone on a page of two."""
+        the lines of the model a list is open for, its name alone on a page of two, and `listed`
+        that list's rows, which are what a page cutting it counts."""
         def page(row, top):
             return menu.matrix_page(body, places, row, top, (), "esc back")
         top, room = page(here, top)
@@ -135,9 +138,13 @@ class AtManyHeights(Sandbox):
         if fits := len(rows[here]) <= room:
             self.assertEqual([shown[line - top] for line in rows[here]], [body[line] for line in rows[here]])
         self.assertLessEqual({body[line] for line in over[:room - 1]}, set(shown))
-        whole = [row for row, lines in rows.items() if all(line - top in spots for line in lines)]
+        whole, own = ([row for row, lines in of.items() if all(line - top in spots for line in lines)]
+                      for of in (rows, listed))
         said = [terminal.plain(line, True) for line in shown]
-        if fits:
+        if len(own) < len(listed):
+            at = [list(listed).index(row) for row in own]
+            self.assertEqual(hidden(said), (at[0], len(listed) - 1 - at[-1]))
+        elif fits:
             self.assertEqual(len(whole) + sum(hidden(said)), len(rows))
         else:           # a row taller than the page, its lines out of view counted too
             self.assertTrue(any(hidden(said)), said)

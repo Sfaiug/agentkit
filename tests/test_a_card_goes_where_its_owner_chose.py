@@ -1,13 +1,17 @@
 """Both the bot and the webhook answer on loopback. Only their paths differ."""
 
+from base64 import b64decode, b64encode
 from contextlib import redirect_stderr, redirect_stdout
+from email import message_from_bytes, policy
 import io
 import json
 import os
 from pathlib import Path
+from socketserver import StreamRequestHandler, ThreadingTCPServer
+import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fixtures.sandbox import Sandbox
 from fixtures.sink import Sink
@@ -17,6 +21,12 @@ TOKEN = "123456:acme-token"
 OK = (200, {}, {"ok": True, "result": True})
 BOT = (200, {}, {"ok": True, "result": {"username": "acme_bot"}})
 REFUSED = (200, {}, {"ok": False, "error_code": 403, "description": TOKEN})
+
+ADDRESS, PASSWORD, HELLO = "Me@Acme.test", "acme app password", "EHLO [127.0.0.1]"
+TO = "a.1_b!#$%&'*+/=?^`{|}~-@mail.acme-2.test"     # every plain character an address may have
+LOGIN = "AUTH PLAIN " + b64encode(f"\0{ADDRESS}\0{PASSWORD}".encode()).decode()
+REPLIES = {"HI": "220", "EHLO": "250-acme\r\n250 LOGIN", "AUTH": "235", "DATA": "354",
+           "STARTTLS": "220\r\n250 slipped in before the encryption"}
 
 
 class Cards(Sandbox):
@@ -229,6 +239,131 @@ class Chosen(Cards):
         self.assertEqual(notify.main(["--check"]), 1)
         self.assertIn("notify: fail (AK_NOTIFY_SINK", self.err.getvalue())
         self.assertEqual([r.path for r in self.api.requests], ["/sink"])
+
+
+class Session(StreamRequestHandler):
+    def handle(self):
+        line, end = "HI", b".\r\n"       # the connection itself, and where a mail ends
+        while line:
+            reply = self.server.replies.get(line.split()[0], "250")
+            self.wfile.write((reply and f"{reply}\r\n").encode())
+            if reply[:1] in "45":
+                break       # some servers hang up after a refusal, or without one
+            if line == "DATA":
+                self.server.mails.append(b"".join(iter(lambda: self.rfile.readline() or end, end)))
+                line = "."
+            elif line := self.rfile.readline().decode().strip():
+                self.server.heard.append(line)
+
+
+class Mailbox(Cards):
+    def setUp(self):
+        super().setUp()
+        self.box = self.stack.enter_context(ThreadingTCPServer(("127.0.0.1", 0), Session))
+        self.box.heard, self.box.mails, self.box.replies = [], [], REPLIES
+        threading.Thread(target=self.box.serve_forever, daemon=True).start()
+        self.addCleanup(self.box.shutdown)
+        self.host, self.port = self.box.server_address
+        self.stack.enter_context(patch.multiple(channels, MAIL_DIRECTORY=self.api.url, MAIL_EXCHANGERS=self.api.url))
+        # Only the context that checks certificates is stood in for, as it is: any other fails here.
+        self.stack.enter_context(patch("ssl.create_default_context")).return_value = Mock(
+            spec_set=["wrap_socket"], wrap_socket=lambda sock, server_hostname: (
+                self.box.heard.append(f"TLS {server_hostname}") or sock))
+        self.path.write_text('{"on": "email", "telegram": {"token": "1:acme", "chat": 7}}')
+        self.addCleanup(self.assert_private, PASSWORD)
+
+    def entry(self, first="", **own):
+        tags = {"hostname": self.host, "port": f"0{self.port}", "socketType": "SSL",
+                "authentication": "OAuth2</authentication><authentication>password-cleartext"} | own
+        own = "".join(f"<{tag}> {text}\n</{tag}>" for tag, text in tags.items())
+        return 200, {}, f"<clientConfig>{first}<outgoingServer>{own}</outgoingServer></clientConfig>"
+
+    def connect(self, *replies, password=PASSWORD, **kwargs):
+        self.api.script(*replies)
+        return channels.mail_login(ADDRESS, password, **kwargs)
+
+    def refused(self, says, *replies, **kwargs):
+        before = self.path.read_text()
+        with self.assertRaisesRegex(config.Error, says) as caught:
+            self.connect(*replies, **kwargs)
+        self.assertEqual((self.path.read_text(), PASSWORD in str(caught.exception)), (before, False))
+
+    def test_a_login_found_by_the_domain_sends_nothing_and_a_card_goes_to_the_address_named(self):
+        self.path.unlink()
+        self.connect(self.entry())
+        self.assertFalse(self.path.exists())        # a login alone changes nothing
+        two = self.entry(socketType="plain</socketType><socketType>STARTTLS", username="%EMAILADDRESS%")
+        self.connect(two, to=TO).keep()
+        self.box.replies = REPLIES | {"quit": ""}
+        self.send()
+        starttls = HELLO, "STARTTLS", *(login := (f"TLS {self.host}", HELLO, LOGIN))
+        self.assertEqual(self.box.heard, [*login, "quit", *starttls, "quit", *starttls,
+                                          f"MAIL FROM:<{ADDRESS}>", f"RCPT TO:<{TO}>", "DATA", "quit"])
+        self.assertEqual((self.event()["status"], channels.sample("email"), len(self.box.mails)),
+                         ("delivered", "", 2))
+        hosts = [{"type": 15, "data": f"{each}.test."} for each in ("20 b.spare", "5 a_1.mx.Host", "1 acme")]
+        self.connect(404, (200, {}, {"Status": 0, "Answer": hosts}), 404, 404, 404, self.entry(
+            username="%EMAILLOCALPART%.%EMAILDOMAIN%"), password="üb!d\xa0efgh ijkl\xa0mnop")
+        self.assertEqual([r.path + "".join(r.query.values()) for r in self.api.requests[-6:]], [
+            "/acme.test", "/acme.testMX", "/mx.host.test", "/host.test", "/b.spare.test", "/spare.test"])
+        self.assertEqual(b64decode(self.box.heard[-2][11:]), b"\0Me.acme.test\0\xc3\xbcb!defghijklmnop")
+
+    def test_what_is_wrong_is_said_and_nothing_is_kept(self):
+        self.assertRaisesRegex(config.Error, "cannot read notify.json", channels.configured)
+        for unknown in {"Status": 3}, {"Status": 0, "Answer": [{"type": 15, "data": "0 ."}]}:
+            self.assertFalse(self.connect((200, {}, "<html/>"), (200, {}, unknown)))
+        useless = "".join(self.entry(**{tag: text})[2] for tag, text in (
+            ("hostname", ""), ("port", 65536), ("socketType", "plain</socketType><username>SSL</username><socketType>"),
+            ("authentication", "OAuth2</authentication><username>password-cleartext</username><authentication>")))
+        self.refused("takes no password from a program", (200, {}, f"<a>{useless}</a>"))
+        self.refused(r"no answer from \S+/acme\.test;", (302, {"Location": "/other"}), 404)
+        self.refused(r"no answer from \S+/acme\.test;", (206, {}, "<html/>"))
+        for dns in 503, 404, *((200, {}, each) for each in (
+                "", [], {}, {"Status": False}, {"Status": 2}, {"Status": 0, "TC": 1}, {"Status": 0, "Answer": {}})):
+            self.refused(r"no answer from \S+\?name=acme\.test&type=MX; try again", 404, dns)
+        for typed in PASSWORD, *"a@b .a@b.c a.@b.c a..a@b.c ä@b.c a@-b.c a@b-.c a@b..c a@b.c.".split():
+            self.refused("reads like name@example.com", to=typed)
+        with patch.dict(self.env, AK_NOTIFY_SINK="dry-run"):
+            self.refused("AK_NOTIFY_SINK is set", self.entry())
+        with patch("ssl.create_default_context", side_effect=FileNotFoundError):    # a lost key log
+            self.refused("no encrypted connection", self.entry())
+        self.box.replies = REPLIES | {"AUTH": f"535 {PASSWORD}", "STARTTLS": "502"}
+        self.refused(rf"{self.host}: it did not take the password; .* \(535\)$", self.entry(useless))
+        self.refused(rf"{self.host}: it does not encrypt \(502\)$", self.entry(socketType="STARTTLS"))
+        self.assertEqual(self.box.heard, [f"TLS {self.host}", HELLO, LOGIN, HELLO, "STARTTLS"])
+
+    def test_a_named_server_is_logged_in_to_once_and_only_a_refusal_for_good_blocks(self):
+        with patch.object(channels, "MAIL_PORTS", ((1, "SSL"), *[(self.port, "SSL")] * 2)):
+            for step in "HI", "AUTH":       # once a connection stood, losing it tries no other port
+                self.box.replies = REPLIES | {step: ""}
+                self.refused("no encrypted connection", server=self.host)
+            self.box.replies = REPLIES
+            self.assertTrue(self.connect(server=self.host))
+        self.assertEqual((self.box.heard.count(f"TLS {self.host}"), self.api.requests, channels.MAIL_PORTS),
+                         (3, [], ((465, "SSL"), (587, "STARTTLS"))))
+        self.connect(self.entry(socketType="STARTTLS")).keep()
+        line, subject = "Done:\n  a  =?utf-8?q?line?=\u2028\n", "Done: a =?utf-8?q?line?="
+        for status, *cases in (
+                (None, "RCPT 251"),
+                ("pending", "HI 421", "STARTTLS 502", "AUTH 454", "MAIL 450", "DATA ", ". "),
+                ("blocked", "HI 554", "EHLO 251", "EHLO NO", "DATA 554", ". 552", "AUTH 234",
+                 f"AUTH 250 {PASSWORD}")):      # what a server says is never repeated
+            for case in cases:
+                self.box.replies = REPLIES | dict([case.split(" ", 1)])
+                answer = channels.configured().send(line)
+                self.assertEqual((answer.get("status"), PASSWORD in str(answer)), (status, False), case)
+        self.assertEqual((notify.main(["--check"]), self.send()), (1, 1))
+        self.box.replies = REPLIES
+        notify.retry_pending()
+        self.assertEqual((self.event()["status"], notify.main(["--check"])), ("blocked", 0))
+        self.connect(self.entry(), to=TO).keep()
+        notify.retry_pending()
+        a, _, _, b = [message_from_bytes(each, policy=policy.default) for each in self.box.mails]
+        self.assertEqual((a["From"], a["Subject"], a.get_content()), (ADDRESS, subject, line))
+        self.assertEqual((b["To"], b["Subject"], b.get_content()), (TO, *["✅ Done · acme-api"] * 2))
+        self.assertEqual((self.event()["status"], "telegram" in channels._saved()), ("delivered", True))
+        self.path.write_text(self.path.read_text().replace(TO, "a..b@acme.test"))
+        self.assertRaisesRegex(config.Error, "cannot read notify.json", channels.configured)
 
 
 if __name__ == "__main__":

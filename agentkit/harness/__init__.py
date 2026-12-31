@@ -1072,7 +1072,7 @@ class Harness:
         """Whether its messages name the questions they answer (`replies`)."""
         return self._hook("card_answers") is not None
 
-    def user_messages(self, record, cwd, conversation, *, seat=None):
+    def user_messages(self, record, cwd, conversation, *, seat=None, after=None):
         """Owner messages, oldest first, as {at: Unix seconds, text: original words}.
 
         The plugin rejects its own synthetic input. A queued result must match both its
@@ -1083,6 +1083,8 @@ class Harness:
         names takes it (`grokbuild.follow`).
         Relayed owner replies and identical later prompts stay.
         A native answer may include `replies`, the opaque ids of the questions it answers.
+        With `after`, only messages dated later than it are returned; outside `strictly`,
+        earlier conversations go unread when no candidate message in this one is later.
         """
         hook = self._hook("user_messages")
         if not hook:
@@ -1100,7 +1102,12 @@ class Harness:
 
         said = {conversation: read(record, cwd, conversation)}
         if not seat:
-            return [public(message) for message in said[conversation]]
+            return [public(message) for message in said[conversation]
+                    if after is None or message["at"] > after]
+        # Other conversations can only rule a current message out, never supply one.
+        if (after is not None and not _STRICT.get()[0]
+                and not any(message["at"] > after for message in said[conversation])):
+            return []
         from .. import notify
         seat = config.resolve_session(seat)
         for plugin, *was in notify.conversations_of(seat):
@@ -1148,7 +1155,8 @@ class Harness:
                 if sent.get("source") != "owner":
                     excluded |= same
         return [public(message) for index, message in enumerate(said[conversation])
-                if (conversation, index) not in excluded]
+                if (conversation, index) not in excluded
+                and (after is None or message["at"] > after)]
 
     def receipt(self, record, conversation, text, source="ak"):
         """The typing receipt `user_messages` tells that line by, written before it goes into

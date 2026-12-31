@@ -2,7 +2,8 @@
 does (tests/test_key_standby_install_follows_home.py): `ak update` there, and the update opening
 `ak` starts, move its install from ak's remote, swapped in, its install.sh run once, and never to
 the remote's main past it, whose tests/live.sh only a home's tick checks.  The home is asked on
-its own paths, so one whose HOME is at another path than the client's is followed too.  Only once
+its own paths, so one whose HOME is at another path than the client's is followed too.  A client
+whose Python has none of the names only Linux gives it, as a Mac's, moves like any.  Only once
 the home's move there is final: while its keep link is there (`~/.agentkit/tmp/keep/ak`) the
 client stays where it is.  Forward only: a client ahead of its home stays there.  A home that does
 not answer moves nothing.  Each stay is no failure: `ak update` exits 0 with a line saying why,
@@ -67,6 +68,18 @@ class AClientFollowsItsHome(unittest.TestCase):
 
     def test_a_home_at_another_path_than_the_clients_is_followed_too(self):
         self.pair(homes={"acme-mini": "Users/acme"})
+        commit = self.moved(self.home)
+        self.updated()
+        self.assertEqual(self.seen(), (commit, 1))
+
+    def test_a_client_on_a_mac_moves_too_whose_python_lacks_what_only_linux_has(self):
+        self.pair()
+        here = self.here
+        here.write("python/sitecustomize.py", "import os\n"
+                   "for name in 'O_NOATIME O_PATH O_TMPFILE XATTR_CREATE getxattr memfd_create '"
+                   " 'pidfd_open sched_getaffinity setxattr waitid'.split():\n"
+                   "    vars(os).pop(name, None)\n")
+        here.env["PYTHONPATH"] = f"{here.env['HOME']}/python"
         commit = self.moved(self.home)
         self.updated()
         self.assertEqual(self.seen(), (commit, 1))

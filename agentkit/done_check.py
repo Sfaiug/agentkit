@@ -51,8 +51,9 @@ from datetime import datetime
 from functools import cache, partial
 from pathlib import Path
 
-from . import (asks, command_help, config, hand_in, harness, history, macbridge, notify, owner,
+from . import (asks, behind, command_help, config, hand_in, harness, history, macbridge, notify, owner,
                plan, record, seat_tokens, staffing, transitions, usage, worker)
+from .look import one_look
 from .turns import shell_foreground_note
 
 # A fault a turn brought about is no gap: over three asks of one live monitor the strictest model's
@@ -90,7 +91,8 @@ RECORD = """\
   is when a passing health check in history verified that run and exact `merge_sha` live, or
   `unknown` without matching evidence. A merge alone cannot prove a change is live. An
   unknown time proves neither success nor failure, and deployment health alone does not
-  establish a requested user journey.
+  establish a requested user journey. `whole_suite` is there while the project's whole suite
+  has not passed since that merge, with when it last failed.
 - overlap.jsonl: one shared path and its runs per line, within a repository across distinct
   PRs and merge commits. History's `task_files` lists are partial build-side observations.
   They can come from an earlier head, even before a rebase, and differ from what merged.
@@ -99,8 +101,8 @@ RECORD = """\
 - the finished code of each project its runs merged into, as it is now, in a checkout of yours:
 {code}
   Read there what was built and run what the owner would use, on test data, start to finish
-  where several runs built it. `git show MERGE_SHA` is what one run changed. Every merge
-  passed its project's own suite, so never run that whole again.
+  where several runs built it. `git show MERGE_SHA` is what one run changed. Never run a
+  project's whole suite: ak does, mostly after the merge, and repairs what fails there.
 - pictures/: each picture of a screen it kept with `ak orch look`, an image or a text capture
   of a terminal screen, as the screen was then, oldest first:
 {pictures}
@@ -130,7 +132,7 @@ and look at each in the finished code: run or open it as the owner would. Where 
 than their words, the words count, and they reach every place there is: each screen and width, each
 message, mail and state. Find all of a line's places first, look at each, and name them in your
 answer: the one that comes to mind first is mostly right, what is missing is in the others. A test
-of the project's that passes shows nothing, as all of them passed before you came.
+of the project's that passes shows nothing.
 - It holds: add `N | what you ran or saw` to {holds}, N its line number in asks.md.
 - It does not: `ak hand-in finding asks.md:N "what is missing" "why it matters"`, each difference
   they did not agree to, the small ones too. One cause behind several lines is one gap: hand it
@@ -648,6 +650,8 @@ def gaps(cfg, name, launch, *, asks_only=False):
             overlap_ids = _overlap_runs(runs)
             proven, task_files = history.run_evidence(
                 merged, overlap_ids if len(overlap_ids) >= 2 else (), now=time.time())
+            with one_look():    # one read: a suite that passes meanwhile clears all its merges or none
+                suites = {run: suite_since(run, state) for run, state in runs.items()}
             for directory, state in included:
                 run = directory.name
                 task = directory / "task.md"
@@ -661,6 +665,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
                     f"merge_sha: {run_field(record.merge_sha(state))}\n"
                     f"live_at: {state.get('live_at') or 'unknown'}\n"
                     f"verified_live_at: {'unknown' if verified is None else verified}\n"
+                    + suites[run] +
                     f"PR: {state.get('pr') or 'none'}\n\n"
                     + (task.read_text(errors="replace") if task.is_file() else ""))
             files["overlap.jsonl"] = overlaps(runs, task_files=task_files)
@@ -923,6 +928,15 @@ def going(view):
         return False
     except BlockingIOError:
         return True
+
+
+def suite_since(run, state):
+    """A line on the whole suite that follows a merge, for a run it has not passed for yet; "" for others."""
+    owed = [merge for _, merge in behind.for_run(run, state) or ()]
+    failed = [at for merge in owed if record.finite_number(at := merge.get("failed_at"))
+              and merge["at"] <= at <= time.time()]
+    last = f", last failed {stamp(max(failed))}" if failed else ""
+    return f"whole_suite: not passed since the merge{last}\n" if owed else ""
 
 
 def stamp(at):

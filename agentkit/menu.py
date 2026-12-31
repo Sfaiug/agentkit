@@ -264,6 +264,37 @@ NOT_READ = object()
 CHANGED = "config.toml changed since this screen read it: that key was not taken"
 
 
+class _Presses:
+    """What presses on one visit to `c` changed of new seats' roles, on any page it opened: a press
+    changes the config held in place, another window's save comes in one read anew (holding).
+
+    `a` starts on the roles last worked in (`worked`: those a model taken out was in, if any) and on
+    each that stands changed (`changed`).  No other, though sessions differ in it: the owner, 14 Dec
+    2026, would not have to check every setting first "so not to mess things up"."""
+
+    def __init__(self):
+        self.worked, self.cfg = ["orchestrator"], None
+        self._began, self._had, self._names = {}, {}, ()    # `_began`: a role before its first press
+
+    def read(self, cfg):
+        """Take in what was pressed on the config last held, and go on from `cfg` as it stands."""
+        if self.cfg is not None:
+            now = current_roles.roles_shown(self.cfg)
+            pressed = [role for role in now if self._had[role] != now[role]]
+            if pressed or {*self._names}.difference(config_models(self.cfg)):
+                self.worked = pressed
+            self._began = {role: marks for role, marks in {**self._had, **self._began}.items()
+                           if marks != now[role]}
+        self.cfg, self._had, self._names = cfg, current_roles.roles_shown(cfg), config_models(cfg)
+
+    def changed(self):
+        return [role for role, marks in self._began.items() if marks != self._had[role]]
+
+
+# The presses of the visit to new seats' `c` that is open, None while none is
+_presses = None
+
+
 class Changed(Exception):
     """A save refused over a config.toml changed since it was read (_saved).  It closes the page
     it was made on, whose state was made of the config held, and the screen back says
@@ -278,6 +309,8 @@ def holding(cfg):
     now, mark = configured(cfg, _held[1])
     if now is not cfg:
         _held = now, mark
+    if _presses and _presses.cfg is not now:
+        _presses.read(now)
     return now
 
 
@@ -5780,16 +5813,16 @@ def page_said(body, places, top, room):
     """What covers lines of the `room` from `top` where the models table is on a page too short for
     `body`, by its line there: on the first the column names (Heads) while a model, or a list
     over it, shows under them and how many rows have a line out of view above, on the last how
-    many below, `↓ 4 more`, both counts under the last on a short page (page_least), what an open
-    list hangs from over it (drop_list.Over), and nothing on the lines left of a row whose name is
-    out of view."""
+    many below, `↓ 4 more`, both counts under the last on a short page (page_least) and an open
+    list's own where it is cut, what that hangs from over it (drop_list.Over), and nothing on the
+    lines left of a row whose name is out of view."""
     if not (least := page_least(body, places)):
         return {}
     short, last, end = room < least, top + room - 1, len(body)
 
-    def rows(first, end):
+    def rows(first, end, listed=False):
         return {row for line in range(first, end) for row in rows_on(places, line)
-                if row[0] not in LISTS}
+                if (row[0] in LISTS) == listed}
     hung = drop_list.hung(body)
     owner = {places[line][0] for line in hung}      # its name always shows, so it is never hidden
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
@@ -5799,13 +5832,20 @@ def page_said(body, places, top, room):
     lead = bool(names or not short and rows(0, top))    # whether the first line is theirs
     kept = [line for at, line in enumerate(hung[:room - 1])      # a line left for the lit row
             if line < top + lead + at]
-    above, below = rows(0, top + lead + len(kept)) - owner, rows(last + 1, end) - owner
-    if below and not short:     # and what the count itself covers
-        below |= rows(last, end) - owner
-    if hung:        # no row of the page is lit, so one out of view both ways is hidden, once
-        below -= above
+
+    def hidden(listed):
+        above = rows(0, top + lead + len(kept), listed) - owner
+        below = rows(last + 1, end, listed) - owner
+        # and what the count itself covers: a list's last row too, as the list's side is under it
+        if (below or listed) and not short:
+            below |= rows(last, end, listed) - owner
+        # a list open, no row of the page is lit, so one out of view both ways is hidden, once
+        return above, below - above if hung else below
+    above, below = counted = hidden(False)
+    if any(own := hidden(True)):
+        counted = own       # the keys move in the list alone, so what it hides is what they reach
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
-                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (above, below)))
+                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", counted))
     said = {line - top: "" for line in range(top, last + short)
             if places.get(line, (None,))[0] in above}
     if short:
@@ -6052,16 +6092,16 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     lines of its own under it, whatever the height, until the next key.  The worker token's date
     stands under the rows from TOKEN_WARN_DAYS out.
     """
-    global _held, _stood
-    outer = _held, _stood
-    _stood = {}
+    global _held, _stood, _presses
+    outer = _held, _stood, _presses
+    _stood, _presses = {}, None
     if not born:
         _held = cfg, NOT_READ
     try:
         with _HubWake() as hub:
             return _config_matrix(cfg, keyboard, session, selected or {}, providers, born, hub)
     finally:
-        _held, _stood = outer
+        _held, _stood, _presses = outer
 
 
 def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet=None):
@@ -6069,7 +6109,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     a meter that comes back shows without a key.  With `sheet` it is Apply's (apply_defaults):
     `selected` is its draft of new seats' roles, which no press takes further, and its panel
     stands under the models."""
-    global _stood
+    global _stood, _presses
     from . import watch   # here, not at the top: the menu draws without the tick
     standing = watch.token_standing() or ""     # a file's date, read once a visit
     title, under = ("new session", ()) if born else ("config", ()) if sheet else config_face(session)
@@ -6083,10 +6123,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         lambda changed: defaults_saved(cfg, selected, changed))
     opened = None     # the model whose efforts are dropped open, and the column that opened them
     dropped = got = asked = spot = lists = None    # open harness, catalog, refresh, lit index, lists
-    # `a` starts on the role last worked in (`worked`, its mark's column) and on each that stands changed by
-    # presses here (`began`: what it showed before the first).  No other, though sessions differ in it: the
-    # owner, 14 Dec 2026, would not have to check every setting first "so not to mess things up".
-    worked, began, had = 0, {}, {}
+    presses = _Presses()
+    if under:
+        _presses = presses
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
@@ -6094,11 +6133,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         # a file that will not load is tried each pass (holding); the config held, as a page
         # opened here may have read it again (_reread)
         if not born:
-            if under:       # presses change the `cfg` held; another window's save comes in the one read next
-                now = current_roles.roles_shown(cfg)
-                began = {role: marks for role, marks in {**had, **began}.items() if marks != now[role]}
             previous, cfg = cfg, holding(_held[0])
-            had = under and current_roles.roles_shown(cfg)
+            if under:
+                presses.read(cfg)
             if under and (lists is None or cfg is not previous):
                 lists = model_lists(cfg, keyboard)    # both screens restore what either took out
         if sheet:
@@ -6299,8 +6336,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         try:
             if act == "a" and under:
                 clock.forget()            # what moved ends as the sessions open
-                refused = apply_defaults(cfg, grid, clock, (list(config.ROLE_EFFORTS)[worked],), {
-                    role for role, marks in began.items() if marks != had[role]})
+                refused = apply_defaults(cfg, grid, clock, presses.worked, presses.changed())
                 continue
             if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
@@ -6346,13 +6382,12 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 screen = terminal.on_screen()
                 note = tick_effort(cfg, session, selected, held, *opened, here[1], providers,
                                    ask, born, save)
-                if not note and not isinstance(note, Unchanged):
-                    worked = opened[1] % 3
-                    if terminal.on_screen() == screen:
-                        blink(held_cells(places, here))
+                if not note and not isinstance(note, Unchanged) and terminal.on_screen() == screen:
+                    blink(held_cells(places, here))
             elif act == "enter" and on_page and words:
                 # the first ticked, as drawn
-                here, opened, worked = ("effort", None), (here[1], column), column % 3
+                here, opened = ("effort", None), (here[1], column)
+                presses.worked = [list(config.ROLE_EFFORTS)[column % 3]]
             elif act in ("left", "right"):      # along the line it is on
                 if boxes[here[1], 0][0]:       # the first role is under the name
                     columns = [col for col in columns if col % 3 == column % 3]
@@ -6370,22 +6405,20 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                   born, save))
                 if note != "":      # refused, said or (None) not: the mark shakes
                     clock.touch(("mark", here[1], mark))
-                elif not isinstance(note, Unchanged):
-                    worked = mark
-                    if terminal.on_screen() == screen:
-                        blink(held_cells(places, here, mark))
+                elif not isinstance(note, Unchanged) and terminal.on_screen() == screen:
+                    blink(held_cells(places, here, mark))
             elif can_act and act in ("space", "click"):
                 role = list(config.ROLE_EFFORTS)[column - 3]
                 before = cell_efforts(cfg, as_drawn, here[1], role)
                 hold = effort_hold(shows[here[1]], column)
                 if (act == "click" or len(before) > 1) and listing():
-                    here, opened, worked = ("effort", None), (here[1], column), column % 3
+                    here, opened, presses.worked = ("effort", None), (here[1], column), [role]
                     continue
                 page, screen = seat and (selected, held), terminal.on_screen()
                 note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page, hold=hold,
                                      defaults=None if seat else selected, save=sheet and save)
                 if not note and cell_efforts(cfg, held_over(cfg, selected, held), here[1], role) != before:
-                    worked = column % 3
+                    presses.worked = [role]     # roles_shown has no effort of a model continued with
                     if terminal.on_screen() == screen:
                         blink(held_cells(places, here, column))
             if here[0] == "model" and (act in ("left", "right") or (
@@ -8911,7 +8944,7 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
     # of like a dropdown menu".
     opened, turn, outcome, asked, confirmed, laid = False, True, None, None, True, ()
     said, sheet = {}, SimpleNamespace(clock=clock, save=save, follow=look, targets=[],
-                                      here=("role", *roles))
+                                      here=("role", *[*roles, *changed][:1]))
 
     def lay(page, here, top, make_keys, note):
         """Lay the panel under the models' page; None once no session is left."""

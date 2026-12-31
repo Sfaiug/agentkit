@@ -7,6 +7,7 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
+from test_a_long_models_list_says_what_it_hides import hidden
 from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen, highlighted
 from test_models_page import CHILD, ONE, TWO, models_page, opened
 from agentkit import config, menu, terminal
@@ -16,6 +17,9 @@ SLOW = CHILD.replace("config.catalog = lambda harness, cfg=None: ",
                      "[dict(id='acme/flash', label='DeepSeek V4.1 Flash Free', efforts=['high'])]"
                      " * (harness == 'opencode') + ").replace(        # one login is called off
     'provider) or ""', 'provider) or ("" if provider == "acme" else menu._CANCELLED)')
+OLDER = TWO.replace("[models.flash]", "".join(
+    f'{name} = {{harness = "claude", model = "claude-opus-5-{n}", provider = "acme"}}\n'
+    for name, n in (("a", 4), ("b", 3))) + "[models.flash]")
 
 
 def shown(lines):
@@ -88,11 +92,9 @@ class DropsItsModels(unittest.TestCase):
         """On its line, where the other comes up, or on `␣ on or off`, which the other is lit for."""
         clock = Path(self.enterContext(tempfile.TemporaryDirectory())) / "clock"
         clock.write_text("1000")        # held: no time passes between the two presses
-        older = "".join(f'{name} = {{harness = "claude", model = "claude-opus-5-{n}", '
-                        'provider = "acme"}\n' for name, n in (("a", 4), ("b", 3)))
         for rows, on in (30, "■ Opus 5.4"), (20, "␣ on or off"):    # so few that the key line stays
-            screen = Screen(self, child=CHILD, session=None, rows=rows, text=TWO.replace(
-                "[models.flash]", older + "[models.flash]"), env={"AK_MOTION_CLOCK": str(clock)})
+            screen = Screen(self, child=CHILD, session=None, rows=rows, text=OLDER,
+                            env={"AK_MOTION_CLOCK": str(clock)})
             lines = screen.press(UP + ENTER, shown)
             while "■ Opus 5.4" not in lines[lines.lit[0]]:
                 lines = screen.through(DOWN)
@@ -100,6 +102,37 @@ class DropsItsModels(unittest.TestCase):
             for _ in range(2):
                 screen.click(lines[row - 1].index(on) + 1, row)
             self.assertEqual([*screen.saved()["models"]], ["opus", "b", "flash"])
+
+    def test_a_list_the_screen_cuts_counts_its_own_models(self):
+        full = lambda lines: "□ Haiku 5" in shown(lines)
+        every = shown(Screen(self, child=CHILD, session=None, text=OLDER).press(UP + ENTER, full))
+        for rows in 15, 11:
+            screen = Screen(self, child=CHILD, session=None, rows=rows, text=OLDER)
+            screen.press(UP + ENTER, shown)
+            for name in every:
+                lines = screen.frame(lambda lines: name in lines[lines.lit[0]]
+                                     and {*shown(lines)} <= {*every})       # asked again
+                first, *others = map(every.index, shown(lines))
+                self.assertLess(len(others) + 1, len(every))
+                self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
+                screen.through(DOWN)
+
+    def test_a_model_listed_since_is_counted_with_the_pointer_on_the_last_one_shown(self):
+        child = CHILD.replace("# a login", """catalog, asked = config.catalog, os.path.expanduser("~/asked")
+config.catalog_held = lambda *a, **_kw: catalog(*a)[:2]
+def late(*a):
+    while not os.path.exists(asked):
+        __import__("time").sleep(.02)
+    return catalog(*a)
+config.catalog = late
+# a login""")
+        screen = Screen(self, child=child, session=None, rows=15, text=TWO)
+        lines = screen.press(UP + ENTER, shown)
+        row = max(number for number, line in enumerate(lines, 1) if "│" in line)
+        screen.press(f"\x1b[<35;6;{row}M".encode())
+        (screen.path.parent.parent / "asked").touch()
+        lines = screen.frame(lambda lines: len(shown(lines)) + sum(hidden(lines)) == 3)
+        self.assertEqual(lines.lit[0], row - 1)     # and stays under the pointer
 
     def test_a_press_is_answered_off_the_list_as_drawn_whatever_is_listed_since(self):
         cfg = tomllib.loads(TWO)

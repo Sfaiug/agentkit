@@ -7,6 +7,7 @@ from pathlib import Path
 import shlex
 import sqlite3
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -244,6 +245,21 @@ class EveryAskIsAnswered(unittest.TestCase):
             self.assertEqual(done.code, code, done.out + done.err)
             self.assertIn("line by line, none open,", told)
             self.assertEqual(unseen in told, named, told)
+
+    def test_a_merge_its_whole_suite_has_not_passed_since_says_so(self):
+        app, now = Rig(self.home), time.time()
+        self.home.write(".agentkit/runs/app/run.json", {"run_id": "app", "launched_session": "acme", "merged": True,
+                                                        "merge_sha": app.head(), "project": str(app.path)})
+        owed, since = {"commit": app.head(), "run": "app", "at": now - 60}, "whole_suite: not passed since the merge"
+        failed = f"{since}, last failed {time.strftime('%Y-%m-%d %H:%M', time.gmtime(now))}\n"
+        for merge, line in ((owed, since + "\n"), ({**owed, "failed_at": now}, failed),
+                            ({**owed, "failed_at": 1e99}, since + "\n"), ({**owed, "proven": True}, "")):
+            self.home.write(f".agentkit/runs/.merge-{'a' * 64}.behind", json.dumps([merge]))
+            (self.home.path / ".agentkit/state/answers-acme.json").unlink(missing_ok=True)
+            done = self.check("Retry.", [("Retry.", "a button")],
+                              f"""echo '1 | pressed it' > "$holds"; grep '^whole_suite' runs/app.md > {self.dir}/suite
+                              {HAND_IN} done""")
+            self.assertEqual((done.code, (self.dir / "suite").read_text()), (0, line), done.out + done.err)
 
     def test_a_line_holds_once_a_model_of_each_of_two_labs_says_so(self):
         akconfig.write(self.home, {"opus": "claude", "astra": "codex", "sol": "codex"},
