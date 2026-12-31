@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import hand_in, record, worker
+from agentkit import config, hand_in, record, worker
 
 
 class FixerDoneWaitsForItsProofs(unittest.TestCase):
@@ -102,7 +102,7 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
         commit = "git add -A && git -c user.name=a -c user.email=a@localhost commit -qm"
         shell(f"echo local.env > .gitignore; git init -q; {commit} base; echo mine | tee local.env > new.py")
         state = "git status --short --ignored; git log --oneline --all; tail -n +1 .gitignore *"
-        self.env["PATH"] = os.environ["PATH"]
+        self.env.update(PATH=os.environ["PATH"], TMPDIR=str(self.workspace / ".git"))
         # both need all the fixer has and nothing more, then write, delete and commit
         self.findings = [self.finding(
             f"LC_ALL=C ls -A | xargs | grep -qx '.git .gitignore api.py local.env new.py' && {self.command} || "
@@ -114,6 +114,22 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
             result = self.cli("done")
             self.assertEqual((result.returncode, result.stderr.count("AssertionError")), (code, code), result.stderr)
             self.assertEqual(shell(state), before)
+        # nor does one whose copy ran it and gave no answer, or failed after it, run again in the checkout
+        self.findings = [self.finding("echo junk > junk.py; kill -9 $(cut -d' ' -f4 /proc/$PPID/stat); exit 1")]
+        self.start()
+        result = self.cli("done")
+        self.assertEqual((result.returncode, shell(state)), (0, before), result.stderr)
+        self.findings = [self.finding("echo junk > junk.py; exit 1")]
+        self.start()
+        boxed = worker.boxed
+
+        def full_disk(*args, **kwargs):
+            boxed(*args, **kwargs)
+            raise OSError("no space left")
+        with patch.dict(os.environ, self.env), patch.object(worker, "boxed", full_disk), \
+                self.assertRaisesRegex(config.Error, "exit 1"):
+            hand_in.main(["done"])
+        self.assertEqual(shell(state), before)
 
     def test_a_proof_reads_the_working_file_even_with_stale_bytecode(self):
         path = self.workspace / "api.py"

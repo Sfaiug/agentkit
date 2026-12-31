@@ -641,22 +641,28 @@ def failed_checks(turn, commands, until=None):
 def failed_proofs(turn, proofs):
     """`failed_checks` of a review's proofs, each asked in a copy of the checkout as it stands, which goes
     with what the proof did there (the owner, 23 Dec 2026: `prompts.proof_on`); in the checkout itself
-    where no copy can be made or none answers."""
+    only where no copy starts. A proof that ends its copy before the answer blocks no more than any
+    signalled one (`proof_failed`)."""
     from . import record, worker
     until = time.monotonic() + turn.get("checks", {}).get("limit", record.CEILING_HOURS * 3600)
     ask = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import hand_in; "
+           "print(flush=True); "    # says the copy started: from here on its proof never runs in the checkout
            "print(json.dumps(hand_in.failed_checks(*json.loads(sys.argv[2]))))")
     failed = []
     for proof in proofs:
         left, only = until - time.monotonic(), {key: turn[key] for key in ("workspace", "checks") if key in turn}
-        with tempfile.NamedTemporaryFile() as said:
-            try:
+        # Never TMPDIR, which may lie in the checkout: the box writes beside this file, and a copy holds
+        # no place that outlives it. Every box needs /var/tmp (`box.TRANSIENT`).
+        with tempfile.NamedTemporaryFile(dir="/var/tmp") as said:
+            with suppress(OSError, ValueError, subprocess.SubprocessError, config.Error):
                 worker.boxed([sys.executable, "-I", "-c", ask, str(config.REPO), json.dumps([only, [proof], until])],
                              left, first="true", silence=left, activity=said.name, output=said, cwd=turn["workspace"],
                              env=dict(os.environ), stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                said.seek(0)
-                failed += json.loads(said.read())
-            except (OSError, ValueError, subprocess.SubprocessError, config.Error):
+            said.seek(0)
+            if answer := said.read():
+                with suppress(ValueError):
+                    failed += json.loads(answer)
+            else:
                 failed += failed_checks(turn, [proof], until)
     return failed
 
