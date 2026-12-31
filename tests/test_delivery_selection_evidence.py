@@ -178,6 +178,56 @@ class SelectionEvidence(Selection):
         data = strict_json(self.round_dir / f"selection-{self.head()}.json")
         self.assertEqual((data["tests"], data["budget_seconds"]), ([], 300))
 
+    def test_receipt_fit_requires_every_observation_and_even_empty_omissions(self):
+        from agentkit import verification_selection
+        from copy import deepcopy
+
+        context = round_tests._review(self.loop())
+        path, repo = context[0], "repoid123456"
+        edited = [("梅.t", "edited", None), ("梅.t", "ranked", 4)]
+        ranked = [("a.t", "ranked", 1), ("a.t", "fill", 2), ("b.t", "ranked", 0)]
+        panels = dict(path_matches=[dict(name="通知.t", estimated_seconds=1.5)],
+                      argument_matches=["arg.t"], message_matches=["msg.t"],
+                      assignment_matches=[], second_matches=None)
+        for rows, fields, omissions in ((edited, {}, []), (edited + ranked, panels, [1, 2])):
+            path.unlink(missing_ok=True)
+            round_tests._publish(context, -sys.float_info.max, repo, SHARDED, rows,
+                                 lambda: fields, lambda _: omissions)
+            full = path.read_bytes()
+            self.assertEqual(strict_json(path)["shadow_omissions"], omissions)
+            original = deepcopy((rows, fields))
+            with (patch.object(os.path, "lexists") as exists,
+                  patch.object(round_tests.tempfile, "NamedTemporaryFile") as write,
+                  patch.object(round_tests, "_now") as clock):
+                for limit, expected in ((len(full), True), (len(full) - 1, False), (1, False)):
+                    with patch.object(verification_selection, "RECEIPT", limit):
+                        self.assertIs(round_tests.fits_receipt(context, repo, SHARDED, rows, fields), expected)
+                for call in (exists, write, clock):
+                    call.assert_not_called()
+            self.assertEqual((rows, fields), original)
+            self.assertEqual(path.read_bytes(), full)
+
+    def test_receipt_fit_respects_the_writer_dropping_an_unselected_module(self):
+        from agentkit import verification_selection
+
+        context = round_tests._review(self.loop())
+        path, repo = context[0], "repoid123456"
+        rows = [("梅" * 30 + ".t", "edited", 3)]
+        fields = dict(coedit_matches=["other.t"], module_matches=["other.t"])
+
+        def publish():
+            round_tests._publish(context, -sys.float_info.max, repo, SHARDED, rows,
+                                 lambda: fields, lambda _: [])
+            return strict_json(path)
+
+        self.assertIn("module_matches", publish())
+        # At the compact size the writer drops the unselected reader before trying compact JSON.
+        with patch.object(verification_selection, "RECEIPT", path.stat().st_size):
+            path.unlink()
+            self.assertFalse(round_tests.fits_receipt(context, repo, SHARDED, rows, fields))
+            self.assertFalse(path.exists())
+            self.assertNotIn("module_matches", publish())
+
     def test_a_retry_does_not_replace_a_receipt_moved_during_selection(self):
         self.edit(self.wt, "whole_edit.py", 1, "v1", commit=True)
         self.keep_times({"whole_edit.py": 1.5})
