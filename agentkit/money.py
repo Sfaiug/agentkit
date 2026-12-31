@@ -11,9 +11,7 @@ import sqlite3
 
 from . import config, history, logins
 
-# Each currency `[money] currency` may name, and the table of a harness's manifest holding each
-# plan its `login-end` names at its list price a month in that currency before tax.
-TABLES = {"USD": "plans", "EUR": "plans_eur"}
+TABLES = config.PLAN_TABLES
 MAX_PRICE = 1_000_000
 
 

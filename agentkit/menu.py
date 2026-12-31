@@ -8002,7 +8002,7 @@ def config_audit(cfg):
 
 
 # What each currency `[money] currency` may name (money.TABLES) is called.
-CURRENCY_NAMES = {"USD": "US dollars", "EUR": "euros"}
+CURRENCY_NAMES = {"USD": "US dollars", "EUR": "euros", "GBP": "pounds"}
 
 
 def price_field(cfg, provider, plan, draw, most):

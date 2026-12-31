@@ -58,6 +58,14 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
         self.assertEqual(ascii_lines[-1],
                          "no amount: no price in euros for OpenAI - pro (c, Subscriptions)")
 
+    def test_pounds_head_each_table_and_only_priced_roles_show_money(self):
+        paid = {"currency": "GBP", "paid": {"GBP": {"openai": {"pro": 180}}}}
+        wide = self.shown(paid)
+        self.assertEqual([line.split()[-1] for line in wide if "  tasks  " in line], ["£"] * 3)
+        self.assertEqual([line.split()[-1] for line in wide if line.startswith(("●", "■"))],
+                         ["0.4%", "£0.25", "0.2%"])
+        self.assertIn("  work 1.5 h  wait 1.2 h  £0.25", self.shown(paid, columns=40))
+
     def test_a_price_under_money_paid_drops_the_part_and_shows_the_builder_s_amount(self):
         wide = self.shown({"currency": "EUR", "paid": {"EUR": {"openai": {"pro": 180}}}})
         builder = next(line for line in wide if line.startswith("■ Bolt 3 max"))
