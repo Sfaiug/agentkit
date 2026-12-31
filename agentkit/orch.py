@@ -4777,7 +4777,7 @@ def cmd_stop(argv, forget=True):
                     forget_seat(name, {}, warn)
                     removed = True
             notify.forget_card(name)
-            print(f"removed {name}" if removed else f"stopped {name}; its number reopens it")
+            print(f"{'removed' if removed else 'stopped'} {name}")
     finally:
         signal.signal(signal.SIGHUP, old)
     return 0

@@ -1,5 +1,4 @@
-"""Where stdout takes ASCII alone, `ak models` prints in ASCII: `, ` sets apart the parts of a
-usage cell, whose money takes its currency's ISO code.
+"""Where stdout takes ASCII alone, `ak models` prints in ASCII: money takes its currency's ISO code.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_own_tables.py sets it
 up, in the C locale with Python's UTF-8 mode and locale coercion off, and in a UTF-8 locale
@@ -28,7 +27,7 @@ class ModelsAscii(unittest.TestCase):
         self.assertTrue(done.out.isascii(), done.out)
         return done.out.splitlines()
 
-    def test_usage_takes_its_currency_s_code_and_a_comma_before_its_share(self):
+    def test_a_price_takes_its_currency_s_code(self):
         home = used_home()
         self.addCleanup(home.close)
         akconfig.write(home, MODELS, orchestrator="nova", workers=["bolt"], reviewers=["crux"],
@@ -40,7 +39,7 @@ class ModelsAscii(unittest.TestCase):
             with self.subTest(env):
                 shown = self.models(home, 120, env)
                 self.assertTrue(next(line for line in shown if line.startswith(
-                    "* Acme Nova 7 Plus")).endswith("  EUR 0.15, 0.4%"), shown)
+                    "* Acme Nova 7 Plus")).endswith("  EUR 0.15"), shown)
                 self.assertEqual(shown[-2:], ["", "no amount: no price in euros for OpenAI - pro (c, Subscriptions)"])
 
 

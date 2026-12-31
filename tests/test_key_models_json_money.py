@@ -1,8 +1,8 @@
 """`ak models --json` says what one login of each plan `week_meters` names costs a month (`money`):
-{"currency", "month": {provider: {plan: price}}}, in the config's `[money] currency`, "USD" or
-"EUR", "USD" where it names none; `[money] vat`, a number from 0 to 100 (0 where none), is added
-to each list price, to the cent, a half cent up.  Any other currency or `vat`, or a `money` that
-is no table, is refused as the config loads, exit 2 and one line.
+{"currency", "month": {provider: {plan: price}}}, in the config's `[money] currency`, "USD",
+"EUR" or "GBP", "USD" where it names none.  `[money] vat`, a number from 0 to 100 (0 where none),
+is added to each list price, to the cent, a half cent up.  Any other currency or `vat`, or a
+`money` that is no table, is refused as the config loads, exit 2 and one line.
 
 A plan's price is what config.toml keeps for it in that currency under
 `[money.paid.<currency>.<provider>]`, from 0 to 1,000,000.  Otherwise it is the harness's
@@ -79,11 +79,12 @@ class ModelsJsonMoney(WeekMeters):
         self.assertEqual(self.money("EUR"), {"currency": "EUR", "month": {
             "anthropic": {"max 20x": 180, "team": None}, "openai": {"pro": None}}})
 
-    def test_a_currency_neither_usd_nor_eur_or_no_table_is_refused(self):
+    def test_an_unknown_currency_or_no_table_is_refused(self):
         path = self.home.path / ".agentkit/config.toml"
-        for money, why in (({"currency": "GBP"}, '[money] currency must be "USD" or "EUR"'),
-                           ({"currency": "EUR\n"}, '[money] currency must be "USD" or "EUR"'),
-                           ({"currency": ["USD"]}, '[money] currency must be "USD" or "EUR"'),
+        currency = '[money] currency must be "USD", "EUR" or "GBP"'
+        for money, why in (({"currency": "CAD"}, currency),
+                           ({"currency": "EUR\n"}, currency),
+                           ({"currency": ["USD"]}, currency),
                            ("EUR", "[money] must be a table"),
                            (10 ** 5000, "[money] must be a table")):
             with self.subTest(why):

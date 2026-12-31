@@ -11,7 +11,7 @@ standing in for a model, none for a model's id) and summing the teams it did tha
 builder and reviewer, other than its own role, are the team now's — whoever orchestrated for builders and reviewers
 (zeros and empty usage where none do, their `usage` role by role and plan by plan, exact, of its
 own role only what rows naming its model took, all of it where a name stands in), each
-orchestrator row also carrying the `turns`, `turn_seconds`, `checks` and `gaps` of the
+orchestrator row also carrying the `checks` and `gaps` of the
 `runs.seats` its tasks were orchestrated as; those in use first in the order held,
 then most tasks across the ledger, model, harness, name and effort (none last).
 `team` sums the teams whose builder and reviewer are both the team now's, whoever orchestrated.

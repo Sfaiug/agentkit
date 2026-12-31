@@ -7,16 +7,20 @@ their bytes. Discovery runs no project code and returns only fixed commands.
 import configparser
 import json
 import re
+import tomllib
 
 # Load the installed runner before exposing the checkout and PYTHONPATH to test imports.
 PYTEST = ("python3 -B -E -P -c 'import os, sys, pytest; del sys.argv[0]; "
           'sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]; '
           "sys.exit(pytest.main())' pytest -p no:cacheprovider")
 
+_PYTEST_INI = (("pytest.ini", "pytest"), (".pytest.ini", "pytest"),
+               ("tox.ini", "pytest"), ("setup.cfg", "tool:pytest"))
+
 
 def discover(read):
     shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh")
-    files = read("package.json", *shell, "pytest.ini")
+    files = read("package.json", *shell, *(path for path, _ in _PYTEST_INI), "pyproject.toml")
     commands = []
     if "package.json" in files and _npm_test(files["package.json"]):
         commands.append("npm test")
@@ -25,9 +29,15 @@ def discover(read):
         match = re.fullmatch(r"#!\s*(?:/(?:usr/)?bin/|/usr/bin/env\s+)(bash|sh)\s*", first)
         if match and "\0" not in body and any(_commands(body)):
             commands.append(f"{match[1]} {path}")
-    if not commands and "pytest.ini" in files and _pytest_settings(files["pytest.ini"]):
+    if not commands and _has_pytest(files):
         return PYTEST
     return commands[0] if len(commands) == 1 else None
+
+
+def _has_pytest(files):
+    if any(path in files and _ini_section(files[path], section) for path, section in _PYTEST_INI):
+        return True
+    return "pyproject.toml" in files and _pyproject_pytest(files["pyproject.toml"])
 
 
 class _Ini(configparser.RawConfigParser):
@@ -36,16 +46,33 @@ class _Ini(configparser.RawConfigParser):
     optionxform = staticmethod(str)
 
 
-def _pytest_settings(raw):
+def _ini_section(raw, section):
     # configparser also accepts indented headers, which pytest refuses.
-    if b"\0" in raw or not re.search(rb"^\[pytest\]", raw, re.M):
+    header = rf"^\[{re.escape(section)}\][ \t]*(?:[#;].*)?\r?$".encode()
+    if b"\0" in raw or not re.search(header, raw, re.M):
         return False
     ini = _Ini()
     try:
         ini.read_string(raw.decode())
     except (ValueError, configparser.Error):
         return False
-    return ini.has_section("pytest")
+    return ini.has_section(section)
+
+
+def _pyproject_pytest(raw):
+    if b"\0" in raw:
+        return False
+    try:
+        data = tomllib.loads(raw.decode())
+    except (ValueError, RecursionError):
+        return False
+    tool = data.get("tool")
+    pytest = tool.get("pytest") if isinstance(tool, dict) else None
+    if not isinstance(pytest, dict):
+        return False
+    if "ini_options" in pytest:
+        return isinstance(pytest["ini_options"], dict)
+    return True
 
 
 def _commands(text):

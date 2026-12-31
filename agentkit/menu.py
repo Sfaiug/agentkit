@@ -8028,7 +8028,7 @@ def config_audit(cfg):
 
 
 # What each currency `[money] currency` may name (money.TABLES) is called.
-CURRENCY_NAMES = {"USD": "US dollars", "EUR": "euros"}
+CURRENCY_NAMES = {"USD": "US dollars", "EUR": "euros", "GBP": "pounds"}
 
 
 def price_field(cfg, provider, plan, draw, most):
@@ -8157,7 +8157,7 @@ def machine_short_first(series):
 
 
 def _typical(seconds):
-    """A length of time on a screen (matching own.answers_in's cutoffs): `69 s` below two minutes,
+    """A length of time on a screen: `69 s` below two minutes,
     `4 min` or `4.2 min` below an hour, `1.5 h` from an hour."""
     seconds = max(0.0, seconds)
     if seconds < 119.5:

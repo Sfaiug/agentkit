@@ -88,19 +88,6 @@ def per_task(part):
     return lambda row, _: f"{row[part] / row['tasks']:.1f}"
 
 
-def answers_in(row, _):
-    """Median turn time of an orchestrator row: `69 s` below two minutes, `4.2 min` from there,
-    `1.5 h` from an hour; `-` below FEW turns."""
-    seconds = row["turn_seconds"]
-    if row["turns"] < FEW or seconds is None or not math.isfinite(seconds) or seconds < 0:
-        return "-"
-    if seconds < 120:
-        return f"{round(seconds)} s"
-    if seconds < 3600:
-        return f"{seconds / 60:.1f} min"
-    return f"{seconds / 3600:.1f} h"
-
-
 def missed_asks(row, _):
     """Asks a row's done checks found missing, per check, to a tenth; `-` below FEW checks."""
     return fixed(Fraction(row["gaps"], row["checks"]), 1) if row["checks"] >= FEW else "-"
@@ -116,13 +103,17 @@ def taken_back(row, _):
 # each model's own time a round as the screen of 24 Nov drew it: asked on 16 Dec 2026 whether a
 # row should show that instead, the owner: "Leave all four".
 WORK, WAIT = ("build", "review"), ("checks", "waiting")
+# The last column, headed by its currency's sign (`lines`): one price.  The owner, 25 Dec 2026, of
+# two in a row: "why do we have two separate ones? I don't understand that."
+PRICE = "price"
 
 
 def last(role):
-    """Work, wait and the model's usage in `role` per merged task, or in all (`per_merged`)."""
+    """Work, wait and the price of what the model did in `role` per merged task, or in all
+    (`per_merged`)."""
     return {"work": lambda row, _: per_live(row, WORK),
             "wait": lambda row, _: per_live(row, WAIT),
-            "usage": lambda row, amounts: amounts.took(row, (role,))}
+            PRICE: lambda row, amounts: amounts.took(row, (role,))}
 
 
 # Each role's table: each column its heading and its text of a row of FEW tasks or more at what
@@ -137,8 +128,7 @@ MERGED = "merged"
 LEAD = {"tasks": lambda row, _: str(row["tasks"]), MERGED: likely("live", "tasks")}
 # The owner, 8 Dec 2026: 'What does "left out" mean?'
 # Asked on 12 Dec 2026 whether to rename it: 'Rename to "missed asks"'.
-COLUMNS = {"orchestrator": {**LEAD, "answers in": answers_in, "missed asks": missed_asks,
-                            **last("orchestrator")},
+COLUMNS = {"orchestrator": {**LEAD, "missed asks": missed_asks, **last("orchestrator")},
            "executor": {**LEAD, "passed 1st review": share("first_pass", "tasks"),
                         "reviews": per_task("reviews"), **last("executor")},
            "reviewer": {**LEAD, "issues": per_task("issues"),
@@ -228,8 +218,8 @@ def task_note(cfg, marked):
 def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's own teams `teams`, the
     team or marks `now`, {role: {(harness, model, name, effort or None): whether drawn in use}}
-    in the order held (matrix.team_now), and `work`, turn seconds and check gaps by name, effort,
-    harness and model.  `team` sums the teams matching both roles in PAIR (`teamed`).
+    in the order held (matrix.team_now), and `work`, check gaps by name, effort, harness and
+    model.  `team` sums the teams matching both roles in PAIR (`teamed`).
     Each role lists the models drawn in use in `opened` or `now` and those at a recorded effort
     with FEW tasks or more across `teams`.  `all_rows` includes every model and effort in
     `opened`, `now` or `teams` without changing which tasks count.
@@ -240,14 +230,12 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     # every row `your runs` opened with keeps its opening order, so unmarking everything never
     # empties the page
     first = now if opened is None else opened
-    # A turn or check counts in the release it recorded (`model_of`); one that recorded no model
-    # may have run any model its seat's name or harness picked, so it counts in no row.
+    # A check counts in the release it recorded (`model_of`); one that recorded no model may
+    # have run any model its seat's name or harness picked, so it counts in no row.
     by_row = {}
-    for (_, effort, harness, model), (seconds, gaps) in work.items():
+    for (_, effort, harness, model), gaps in work.items():
         if model:
-            has = by_row.setdefault((harness, model, None, effort), [[], []])
-            has[0] += seconds
-            has[1] += gaps
+            by_row.setdefault((harness, model, None, effort), []).extend(gaps)
     own = {"team": summed(teamed(teams, now, cfg))}
     for role in ROLES:
         # {(harness, model, name, effort): the teams it did role in under the other marked roles
@@ -272,7 +260,7 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
         # drawn cannot be marked.  Asked on 12 Dec 2026 whether it stays or goes, the owner:
         # "Keep name and count".
         rows = {one: {**model_row(one), "in_use": one in in_use, **summed(found),
-                      **(own_work(*by_row.get(one, ((), ()))) if role == "orchestrator" else {})}
+                      **(own_work(by_row.get(one, ())) if role == "orchestrator" else {})}
                 for one, found in did.items() if all_rows or one in lead or one in in_use
                 or one[3] is not None and total.get(one, 0) >= FEW}
         # A press selects one orchestrator, even when several open marked. Only the
@@ -382,7 +370,9 @@ def lines(own, cfg, room, paid, at=None, together=False):
                          numbers(row, COLUMNS[role], amounts)) for row in own[role]]
         notes[role] = amounts.note(room)
     # each table's widths, its names' first; the names' and LEAD's then the widest of the three
-    widths = {role: sizes(WORDS[role], COLUMNS[role], rows) for role, rows in tables.items()}
+    sign = usage.SIGNS[paid["currency"]] if terminal.utf8() else paid["currency"]
+    headed = {role: [sign if head == PRICE else head for head in COLUMNS[role]] for role in ROLES}
+    widths = {role: sizes(WORDS[role], headed[role], rows) for role, rows in tables.items()}
     lead = [max(column) for column in zip(*widths.values())][:1 + len(LEAD)]
     widths = {role: [*lead, *sized[len(lead):]] for role, sized in widths.items()}
     # where a table has a row with a likely range, give it a bar cell after `merged` if every
@@ -394,7 +384,9 @@ def lines(own, cfg, room, paid, at=None, together=False):
     folded = not barred and any(sum(sized) + 2 * (len(sized) - 1) > room
                                 for sized in widths.values())
     for role, rows in tables.items():
-        heads, sized = tuple(COLUMNS[role]), widths[role]
+        heads, sized = headed[role], widths[role]
+        if folded:      # an amount names its own currency
+            heads = [*heads[:-1], ""]
         if barred and ranged[role]:
             cut = len(LEAD)
             heads = (*heads[:cut], "", *heads[cut:])
@@ -528,15 +520,19 @@ class UsageAmounts:
                 for (provider, plan), points in row["usage"][role].plans().items()]
 
     def spent(self, team):
-        """Total money per merged task, or in all (`per_merged`), when every plan drawn on has a
-        price; the sum of the roles' rounded cents so the line adds up from the role lines."""
-        plans = self.priced(team, ROLES)
-        if not plans or any(price is None for _, price in plans):
+        """The roles' prices summed as each shows its own, so the line adds up from the role
+        lines, per merged task or in all (`per_merged`): a share of a week where a plan drawn on
+        has no price."""
+        plans = [part for role in ROLES if (part := self.priced(team, (role,)))]
+        if not plans:
             return []
         divisor, words = per_merged(team)
-        cents = sum(Fraction(round(100 * cost(role_plans, divisor)), 100)
-                    for role in ROLES if (role_plans := self.priced(team, (role,))))
-        return [f"{self.marked(money(cents, self.paid), team, ROLES)} {words}"]
+        if all(price is not None for part in plans for _, price in part):
+            amount = money(sum(round(cost(part, divisor), 2) for part in plans), self.paid)
+        else:
+            share = sum(round(sum(points for points, _ in part) / divisor, 1) for part in plans)
+            amount = f"{fixed(share, 1)}%"
+        return [f"{self.marked(amount, team, ROLES)} {words}"]
 
     def roles(self, team, room):
         """One indented line for each role of `team` that took usage: its name, a `BAR`-cell bar
@@ -575,8 +571,8 @@ class UsageAmounts:
         return out
 
     def took(self, row, roles, *, per=None):
-        """Money and week share per merged task, or in all (`per_merged`), or per `per`; share
-        alone for unpriced plans."""
+        """Money per merged task, or in all (`per_merged`), or money and week share per `per`;
+        share alone for unpriced plans."""
         divisor, words = per_merged(row) if per is None else (per, None)
         plans = self.priced(row, roles)
         if not plans:
@@ -586,7 +582,8 @@ class UsageAmounts:
         else:
             said = f"{fixed(sum(points for points, _ in plans) / divisor, 1)}%"
             if all(price is not None for _, price in plans):
-                said = f"{money(cost(plans, divisor), self.paid)}{terminal.separator()}{said}"
+                said = (money(cost(plans, divisor), self.paid)
+                        + (f"{terminal.separator()}{said}" if words is None else ""))
         # per merged task goes unsaid on a row; in all ends the row's last cell
         return self.marked(said, row, roles) + f" {IN_ALL}" * (words == IN_ALL)
 
@@ -650,7 +647,7 @@ def told(said, room):
     giving way before a word that fits the screen is cut, never past `room`."""
     lines, joins = [], False    # whether the last line takes another pair
     for head, text in said:
-        part = f"{terminal.styled(head, 'muted')} {text}"
+        part = f"{terminal.styled(head, 'muted')} {text}" if head else text
         if not text:
             continue
         if joins and terminal.cells(f"{lines[-1]}  {part}") <= room:

@@ -135,7 +135,7 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
     def test_pointing_at_a_mark_turning_a_folded_page_never_fades_onto_another_model(self):
         clock, next_clock = self.home.root / "clock", self.home.root / "clock.next"
         clock.write_text("1000")
-        term = self.open((40, FULL_40[1] - 4), env={"AK_MOTION_CLOCK": str(clock)})
+        term = self.open((40, FULL_40[1] - 3), env={"AK_MOTION_CLOCK": str(clock)})
         opening = term.wait(lambda screen: ECHO_40[0] in screen and AT_40[0] in screen)
         nova = opening.splitlines().index(NOVA_40[0])
         echo = opening.splitlines().index(ECHO_40[0])
@@ -149,12 +149,12 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         def turned(_):
             frame = looks(term.screen(colours=True, blank=True))
             frames.append(frame)
-            return ([plain(line).rstrip() for line in frame[2:3]] == AT_40[4:5]
-                    and [plain(line).rstrip() for line in frame[27:32]] == ECHO_40
-                    and grounds(frame[27:32]) == {COMES})
+            return ([plain(line).rstrip() for line in frame[2:3]] == AT_40[3:4]
+                    and [plain(line).rstrip() for line in frame[28:32]] == ECHO_40
+                    and grounds(frame[28:32]) == {COMES})
         term.wait(turned)
         frame = frames[-1]
-        self.assertEqual([plain(line).rstrip() for line in frame[nova + 1:nova + 4]], AT_40[10:13])
+        self.assertEqual([plain(line).rstrip() for line in frame[nova + 1:nova + 4]], AT_40[9:12])
         self.assertEqual(grounds(frame[nova + 1:nova + 4]), {BLACK})
 
 
