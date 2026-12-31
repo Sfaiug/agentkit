@@ -14,8 +14,9 @@ class YourRunsSaysBrokeLater(unittest.TestCase):
                  ("recovered", 1, 1, {"landing_breaks": 1, "landing_flakes": 0, "changed_lines": None}),
                  ("flake", 1, 1, {"landing_breaks": 0, "landing_flakes": 1, "changed_lines": None}),
                  ("merged", 1, 1, {"broke_after_merge": "tip", "changed_lines": None, "merge_sha": "a" * 40}),
-                 ("both", 1, 1, {"landing_breaks": 1, "broke_after_merge": "health"}),
-                 ("sound", 1, 1, {"landing_breaks": 0, "broke_after_merge": ""}),
+                 ("both", 1, 1, {"landing_breaks": 1, "broke_after_merge": "health",
+                                  "changed_lines": None, "live_at": 1}),
+                 ("sound", 1, 1, {"broke_after_merge": "", "changed_lines": None, "merge_observed_at": 1}),
                  ("rest", 19, 14, {"orchestrator_effort": "low", "landing_breaks": 0}),
                  ("few", 20, 19, {"reviewer": "echo"})]
         with home_of(teams) as home:

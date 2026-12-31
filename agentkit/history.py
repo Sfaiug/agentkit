@@ -1962,8 +1962,9 @@ def broke_at_landing(row):
 
 def merged(row, receipts=None):
     """Whether the run merged, including after its record is gone."""
-    # Recovery can omit the size; the merge's commit is kept before a break after it is marked.
-    if row.get("changed_lines") is not None or row.get("merge_sha"):
+    # Each is kept of a merged run alone, at a moment of its own, so any one can be all there is.
+    if any(row.get(proof) is not None for proof in (
+            "changed_lines", "merge_sha", "merge_observed_at", "live_at")):
         return True
     # Since flake tracking began, history_ending records breaks and flakes only on merge.
     # Older runs recorded breaks before merging.
