@@ -486,7 +486,7 @@ class OwnPrSizeBeforeSlot(OwnPr):
         self.git("remote", "set-url", "origin", str(remote))
         (config.CODE / "a-new-alias").symlink_to(self.repo)
         with record.record(directory) as saved:
-            saved["repo"] = str(original)
+            saved.update(repo=str(original), **{record.PREFLIGHT_PR_COMMITS: state[record.PREFLIGHT_PR_COMMITS]})
         with patch.object(run, "checkout_for", side_effect=lambda name, _log: run.local_checkout(name)):
             run.preflight(directory, {"--review-pr": URL}, lambda _: None, validate=self.assertIsNotNone)
         aliased = record.read_state(directory)
