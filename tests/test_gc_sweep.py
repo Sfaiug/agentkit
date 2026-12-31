@@ -1394,17 +1394,17 @@ class GcSweep(Sandbox):
         self.assertNotIn(str(wt), self.gc())
         self.assertEqual(gc.gc(lambda _message: None, automatic=True), [])
 
-    def locked_tree(self, wt):
+    def locked_tree(self, wt, output="build"):
         """A directory this user cannot empty inside `wt`, the way root's build output is."""
-        locked = wt / "build" / "cache"
+        locked = wt / output / "cache"
         locked.mkdir(parents=True)
         (locked / "layer").write_text("root's\n")
         locked.chmod(0o500)
         self.addCleanup(locked.chmod, 0o700)
         return locked
 
-    def partial_checkout(self, wt):
-        locked = self.locked_tree(wt)
+    def partial_checkout(self, wt, output="build"):
+        locked = self.locked_tree(wt, output)
         git_out = run.git_out
 
         def remove(repo, *args, **kw):
@@ -1412,14 +1412,14 @@ class GcSweep(Sandbox):
                 return git_out(repo, *args, **kw)
             # Git stops at the first error in filesystem order. Keep the build
             # aside and fail the final rmdir, after Git took .git and tracked.
-            build = (wt / "build").rename(self.root / "build")
+            build = locked.parent.rename(self.root / "build")
             mode = wt.parent.stat().st_mode
             wt.parent.chmod(0o555)
             try:
                 return git_out(repo, *args, **kw)
             finally:
                 wt.parent.chmod(mode)
-                build.rename(wt / "build")
+                build.rename(locked.parent)
 
         self.stack.enter_context(patch.object(run, "git_out", remove))
         return locked
@@ -1484,6 +1484,24 @@ class GcSweep(Sandbox):
         self.assertFalse(ancient.exists())
         self.assertTrue((ancient_wt / "ours.txt").exists())
         self.assertNotIn(str(ancient_wt), out.replace(f"old-run {ancient}", ""))
+
+    def test_automatic_collection_reports_partial_merged_removals_once(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        old = time.time() - 35 * DAY
+        recent = self.receipt("recent", self.repo)
+        expired = self.receipt("expired", self.repo, started_at=old, finished_at=old)
+        for _, wt, _ in (recent, expired):
+            self.partial_checkout(wt, "node_modules")
+        messages = []
+        with patch.object(gc, "pack_repositories"):
+            for _ in range(2):
+                gc.gc(messages.append, automatic=True)
+        for _, wt, branch in (recent, expired):
+            self.assertFalse((wt / ".git").exists())
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            self.assertIn(str(wt), gc.leftovers())
+            self.assertEqual(sum(m.startswith(f"gc: left {wt}:") for m in messages), 1)
 
     def test_missing_gitfile_keeps_draft_and_expired_receipt_for_retry(self):
         if os.geteuid() == 0:
@@ -2159,6 +2177,26 @@ class GcSweep(Sandbox):
             for directory, branch in moved.values():
                 self.assertFalse(directory.exists())
                 self.assertEqual(self.git(self.repo, "show", f"{branch}:tracked"), "only copy")
+
+    def test_automatic_collection_refuses_a_fifo_head_before_asking_git(self):
+        head = self.repo / ".git/HEAD"
+        self._declare_cleanup(f'rm "{head}" && mkfifo "{head}"')
+        directory, wt, branch = self.receipt("fifo", self.repo)
+        original = head.read_bytes()
+        call = gitcall.tool_run
+
+        def guard(cmd, *args, **kw):
+            if cmd[:3] == ["git", "-C", str(self.repo)]:
+                self.assertFalse(head.is_fifo(), cmd)
+            return call(cmd, *args, **kw)
+
+        with patch.object(gc, "pack_repositories"), patch.object(gitcall, "tool_run", guard):
+            gc.gc(lambda _: None, automatic=True)
+            self.assertTrue(head.is_fifo() and wt.is_dir() and directory.is_dir())
+            head.unlink()
+            head.write_bytes(original)
+            gc.gc(lambda _: None, automatic=True)
+        self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
 
     def test_automatic_collection_can_retry_an_unreadable_legacy_tip(self):
         directory, wt, branch = self.receipt("legacy", self.repo, delivery_sha=None)

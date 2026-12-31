@@ -1006,14 +1006,19 @@ def _take_checkout(state, wt, log, keep_branch, *,
     own_locks = (wt,) if locked else ()
 
     def check_activity():
-        # Project cleanup can leave a closed draft. Keep the process scan last.
-        if automatic and not keep_branch and not gc._expired_checkout_eligible(run_dir, state, tip=tip):
-            raise ValueError("it no longer matches its delivery")
         if only_if is not None and not only_if(state, own_locks):
             raise ValueError("it is in use or no longer eligible")
 
+    def check_removal():
+        # Project cleanup can leave a closed draft. Keep the process scan last.
+        if automatic and not keep_branch and not gc._expired_checkout_eligible(run_dir, state, tip=tip):
+            raise ValueError("it no longer matches its delivery")
+        check_activity()
+
     # Even the first process scan can outlast the repository at this path.
     layout = gitcall.checkout_layout(repo) if locked else None
+    if locked and not layout:
+        return _refuse(state, wt, log, "could not confirm its repository", run_dir)
     env = gitcall.project_env(repo) if locked else None
 
     tip = None
@@ -1033,13 +1038,13 @@ def _take_checkout(state, wt, log, keep_branch, *,
             raise _BranchMoved("the run branch moved during removal")
         return common
 
-    check_activity()
+    check_removal()
     if not locked:
         # Git can remove a directory that returned since our failed open.
         verify = gc.retire_missing_checkout(repo, wt, branch)
     else:
         verify = verify_repo
-        if not layout or gitcall.checkout_layout(repo) != layout:
+        if gitcall.checkout_layout(repo) != layout:
             return _refuse(state, wt, log, "its repository changed during cleanup", run_dir)
         if not os.path.samestat(locked, wt.lstat()):
             return _refuse(state, wt, log, "it was replaced during cleanup", run_dir)
@@ -1063,7 +1068,7 @@ def _take_checkout(state, wt, log, keep_branch, *,
             else:
                 if only_if is None:
                     only_if = gc._checkout_idle
-                observed = _unregistered(dot, locked, verify_repo, check_activity, receipt, env)
+                observed = _unregistered(dot, locked, verify_repo, check_removal, receipt, env)
                 if not observed:
                     return _refuse(state, wt, log, out, run_dir)
                 tip = retention.delivered_commit(receipt)
@@ -1090,7 +1095,7 @@ def _take_checkout(state, wt, log, keep_branch, *,
 
     if keep_branch or (not locked and automatic):
         return kept()
-    check_activity()
+    check_removal()
     try:
         dropped = drop_local_branch(repo, branch, log, verify=verify)
     except _BranchMoved as exc:
