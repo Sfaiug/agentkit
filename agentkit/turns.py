@@ -1147,7 +1147,7 @@ def _trim_free_heap():
 def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit=None,
                   fresh_body=None, resume_note=None, handover=None, previous=None, findings=None,
                   base=None, checks=None, where=lambda _checkout: "", carry_records=False,
-                  rules_at=None):
+                  rules_at=None, adds=lambda: None):
     """worker.call, retried while the harness keeps dying on the provider instead of the task.
 
     Returns (code, text, session, dead): `dead` stays False -- a transient answer is resumed
@@ -1201,6 +1201,8 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     A reviewer whose harness loads the checkout's own instruction files (`config.workspace_rules`)
     finds them in its private copy as the commit `rules_at` has them, never as the branch wrote
     them, and may cite the branch's.  With no commit to take them from, its box hides them.
+
+    `adds()` counts the lines the branch's commits add, None where it cannot.
     """
     from . import usage     # here, not at the top: usage reaches turns
     limit = 60 * run_record.SILENCE_MINUTES if limit is None else limit
@@ -1214,19 +1216,21 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     # What the count leaves out stays the hand-in's to say: a summary here would promise more or less.
     # What the branch adds already is said too: 28 of 272 tasks `from:` one began over it (Dec 2026).
     lines = (checks or {}).get("lines", "no limit")
-    budget = "" if lines == "no limit" else (
-        f"A first review takes at most {lines} added lines as `ak hand-in done` counts them before "
-        "you finish, tests included, each formatted as the project formats code. "
-        + ("" if checks.get("adds") is None else f"Before this turn the branch's commits added {checks['adds']}. ")
-        + "A change drops no asked-for behaviour to fit.\n\n")
-    if (checks or {}).get("base"):
-        budget += change_rules.told(checks)
 
     def opened(text):
+        budget = ""
+        if lines != "no limit":
+            added = adds()      # for each attempt: the one before it may have committed
+            budget = (
+                f"A first review takes at most {lines} added lines as `ak hand-in done` counts them before "
+                "you finish, tests included, each formatted as the project formats code. "
+                + ("" if added is None else f"Before this turn the branch's commits added {added}. ")
+                + "A change drops no asked-for behaviour to fit.\n\n")
+        if (checks or {}).get("base"):
+            budget += change_rules.told(checks)
         # the executor and fixer bodies already carry the note in the context header; the
         # reviewer body is built from the task text, so it gets it here, said once either way
         return budget + (text if note in text else f"{note}\n\n{text}")
-    body = opened(body)
     entry = config.model(cfg, name)
     # Mark only the worker child; the loop itself still tells its seat how the run ended.
     # Every role (and retry) lives under <run>/round-N/<role> and inherits this audit log.
@@ -1345,7 +1349,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
             resume_note["restarted"] = True
             resume_note["at"] = time.time()
         if fresh_body is not None:
-            body = opened(fresh_body)
+            body = fresh_body
         session = None
         return True
 
@@ -1355,7 +1359,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         # own first attempt left behind is a fresh turn's, and an empty exit on it is the
         # transport failure the three attempts are for, not a session that cannot be opened.
         asked = session if not calls else None
-        code, text, sid, killed, _leftovers = turn(body, target, session)
+        code, text, sid, killed, _leftovers = turn(opened(body), target, session)
         calls += 1
         if swapped(code, killed, sid or session):
             session = sid or session

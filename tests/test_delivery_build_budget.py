@@ -67,16 +67,28 @@ class DeliveryBuildBudget(unittest.TestCase):
         rig = Rig(home, "widgets", files={"widget": "old\n"})
         rig.git("push", "origin", "main:stable")
         rig.commit({"widget": "theirs\n"})
+        killed = {"write": {"begun.txt": "row\n" * 3}, "commit": "begun", "exit": -9}
         red = {"write": {"part.txt": "row\n" * 5}, "commit": "its check still fails", "final": "## Summary\npart"}
         clash = {**fakeadapter.WORK, "write": {"widget": "mine\n", "retry.txt": "x\n"}}
         solved = {**fakeadapter.PASS, "write": {"widget": "both\n"}, "sh": "git add -A; GIT_EDITOR=true git rebase --continue"}
-        fake = fakeadapter.install(home, claude=[red, clash, solved], codex="pass")["claude"]
+        fake = fakeadapter.install(home, claude=[killed, red, clash, solved], codex="pass")["claude"]
         task = taskfile.write(home, rig.path, front={"base": "stable", "target": "main"})
         done = home.ak("run", str(task), "--no-merge", timeout=300)
         self.assertEqual(done.code, 0, done.out + done.err)
         said = [Path(turn["argv"][3]).read_text() for turn in fake.runs()]
         self.assertEqual([re.findall(r"branch's commits added ([0-9]+)[.] A change", text) for text in said],
-                         [["0"], ["5"], ["7"]])     # the build, its red check's repair, the rebase's conflict
+                         # the build, its restart once killed, its red check's repair, the rebase's conflict
+                         [["0"], ["3"], ["8"], ["10"]])
+
+    def test_a_build_launched_on_a_detached_commit_is_told_what_it_adds(self):
+        home = Home()
+        self.addCleanup(home.close)
+        akconfig.write(home, ["opus", "astra"], settings={"executor_lines": 40})
+        rig = Rig(home, "widgets")
+        rig.git("checkout", "--detach", rig.branch("draft", {"part.txt": "row\n" * 35}))
+        fake = fakeadapter.install(home, claude="blocked", codex="pass")["claude"]
+        home.ak("run", str(taskfile.write(home, rig.path)), "--no-worktree", "--no-merge", timeout=300)
+        self.assertIn("branch's commits added 35. ", Path(fake.runs()[0]["argv"][3]).read_text())
 
     def test_no_limit_and_scratch_say_no_number(self):
         for limit, repo in (("no limit", True), (40, False)):
