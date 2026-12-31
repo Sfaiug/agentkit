@@ -9,6 +9,7 @@ Finally, an edited test accepting a replacement argument can bring in one unchan
 a runner-up too expensive on its current price can follow when 19 matching merges fit that pair's share,
 an edited test replacing an assignment value can bring in the sole unchanged pattern reader quoting it,
 and a moved quoted template can bring in the one unchanged reader quoting its kept test message.
+In that last slot, a sole path and coedit match can run if the full receipt still fits.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -206,26 +207,32 @@ def repair_observations(lp):
         "this change before attributing it, and never treat a path as a command.\n\n" + block)
 
 
+def _terms_of(path):
+    found = set()
+    for run in _WORD_RUN.findall(posixpath.splitext(path)[0]):
+        idx = next((i for i, ch in enumerate(run) if ch.isalpha()), None)
+        if idx is not None:
+            rest = run[idx:]
+            found.update(f for part in (rest, *rest.split("_")) if len(f := part.casefold()) > 2)
+    return found
+
+
+def _literal_relative(name):
+    return (isinstance(name, str) and not name.startswith("/")
+            and not any(ch in "\0:#\\" or ch.isspace() for ch in name)
+            and all(part not in ("", ".", "..") and part.casefold() != ".git"
+                    for part in name.split("/")))
+
+
+def _path_query(edited_paths):
+    return {term for path in edited_paths if _literal_relative(path) for term in _terms_of(path)}
+
+
 def _path_matches(times, edited_paths, excluded):
     """Return the top unambiguous path-term matches from loaded timings without touching disk."""
-    def literal_relative(name):
-        return (isinstance(name, str) and not name.startswith("/")
-                and not any(ch in "\0:#\\" or ch.isspace() for ch in name)
-                and all(part not in ("", ".", "..") and part.casefold() != ".git"
-                        for part in name.split("/")))
-
-    def terms_of(path):
-        found = set()
-        for run in _WORD_RUN.findall(posixpath.splitext(path)[0]):
-            idx = next((i for i, ch in enumerate(run) if ch.isalpha()), None)
-            if idx is not None:
-                rest = run[idx:]
-                found.update(f for part in (rest, *rest.split("_")) if len(f := part.casefold()) > 2)
-        return found
-
-    query = {term for path in edited_paths if literal_relative(path) for term in terms_of(path)}
-    candidates = [(name, cost, terms_of(name)) for name, raw in times.items()
-                  if name not in excluded and literal_relative(name)
+    query = _path_query(edited_paths)
+    candidates = [(name, cost, _terms_of(name)) for name, raw in times.items()
+                  if name not in excluded and _literal_relative(name)
                   and (cost := _finite(raw, non_negative=True)) is not None]
     if not query or not candidates:
         return []
@@ -821,6 +828,10 @@ def chosen(lp):
                 return [readers[found[0]]]
 
         @cache
+        def path_matches():
+            return _observed(_path_matches, times, origins.keys(), excluded)
+
+        @cache
         def coedits():
             return _observed(verification_coedit.matches, lp.wt, lp.base_sha, times, files, excluded)
 
@@ -842,11 +853,13 @@ def chosen(lp):
             if found and len(found) == 1:
                 return [readers[found[0]]]
 
-        def covered():
+        def excused():
             wait = lp.state.get("waiting_on") or {}
-            excused = (wait.get("fix") or {}).get("excused", [])
+            return (wait.get("fix") or {}).get("excused", [])
+
+        def covered():
             # Each # might start a smoke block or belong to a path linking to the reader.
-            for other in _files((*tests, *red, *excused)):
+            for other in _files((*tests, *red, *excused())):
                 while other:
                     yield other
                     other = other.rpartition("#")[0]
@@ -910,15 +923,19 @@ def chosen(lp):
 
         @cache
         def solo():
-            return _observed(_solo_matches, lp.wt, past, times, _files(tests), (*tests, *red),
+            # A retry may first need this panel for receipt fit, after later readers were added.
+            selected = tests[:solo_count]
+            return _observed(_solo_matches, lp.wt, past, times, _files(selected), (*selected, *red),
                              None if changed is None else moved | origins.keys() | changed,
                              lp.state.get("waiting_on"), reviewed_edits)
 
         second = omitted = None
+        solo_count = None
         if sharded:
             if choice := _observed(additional):
                 add(*choice)
                 excluded.add(choice[0])
+                solo_count = len(tests)
             elif matches := solo():
                 # All panels describe the omissions before these additions.
                 add(matches[0], "solo_failure")
@@ -998,12 +1015,12 @@ def chosen(lp):
                 solo()
             add(offer[0], "argument_reader")
 
-        def distinct(path, target_stat=None):
+        def distinct(path, target_stat=None, other_paths=()):
             if not (0 < times[path] <= min(delivery_latency.TARGETS)) or path in map(path_of, (*tests, *held)):
                 return False
             target_path = os.path.join(lp.wt, path)
             target, target_stat = os.path.realpath(target_path), target_stat or os.stat(target_path)
-            for other in dict.fromkeys((*edited_tests, *covered())):
+            for other in dict.fromkeys((*edited_tests, *covered(), *other_paths)):
                 other_path = os.path.join(lp.wt, other)
                 if os.path.realpath(other_path) == target:
                     return False
@@ -1061,6 +1078,13 @@ def chosen(lp):
             if found and len(found) == 1 and found[0] in eligible:
                 return found
 
+        @cache
+        def inputs_match():
+            # A local replacement can change which tests are held, added or renamed.
+            target_tree = trees()[0] if commit == lp.base_sha else _observed(verification_history.root, lp.wt, commit)
+            diff = _observed(verification_patterns._origins_diff, lp.wt, *trees())
+            return target_tree == tree and diff is not None and suite_times._parse_origins(diff) == origins
+
         assignment_result = None
 
         def assignment_choice():
@@ -1072,10 +1096,7 @@ def chosen(lp):
             assignment_result = (winner,)
             if not isinstance(body, bytes):
                 return
-            # Reject local replacements that altered the target tree or origins/rename inputs to patterns().
-            target_tree = trees()[0] if commit == lp.base_sha else _observed(verification_history.root, lp.wt, commit)
-            diff = _observed(verification_patterns._origins_diff, lp.wt, *trees())
-            if target_tree != tree or diff is None or suite_times._parse_origins(diff) != origins:
+            if not inputs_match():
                 return
             # Measure solo_matches before final validation and before this addition counts as covered.
             if observing:
@@ -1113,7 +1134,7 @@ def chosen(lp):
             return {
                 **patterns(),
                 "call_matches": _observed(calls),
-                "path_matches": _observed(_path_matches, times, origins.keys(), excluded),
+                "path_matches": path_matches(),
                 "reintroduced_matches": _observed(verification_coedit.reintroduced,
                                                   lp.wt, lp.base_sha, context[-1], times, excluded),
                 "coedit_matches": coedits(),
@@ -1162,20 +1183,53 @@ def chosen(lp):
 
         publish = fresh or any(reason == "repair_batch_alert" for _, reason, _ in proposals)
 
-        def message_choice():
-            if not (offer := message_offer()):
-                return
+        def final_choice(path, blob, reason, *, executable=None, other_paths=()):
             # Finish any receipt observations that _publish may run before validating and adding this reader.
             if publish:
                 observe()
                 if readers is not None:
                     shadow_omissions()
-            if ((stats := file_stats(offer)) and stats[offer[0]].st_nlink == 1
-                    and distinct(offer[0], stats[offer[0]]) and head_matches()):
-                return offer[0]
+            if stats := file_stats((path, blob)):
+                st = stats[path]
+                if (st.st_nlink == 1 and (executable is None or executable == bool(st.st_mode & stat.S_IXUSR))
+                        and distinct(path, st, other_paths) and head_matches()):
+                    return path, reason
 
-        if select_reader and (choice := _observed(message_choice)):
-            add(choice, "message_reader")
+        def last_choice():
+            if offer := message_offer():
+                return final_choice(*offer, "message_reader")
+            if not isinstance(excused(), (list, tuple)) or isinstance(red, (str, bytes)):
+                return
+            # Avoid both panels on retries with no possible unused match.
+            skip = excluded | files | set(map(os.path.normpath, covered()))
+            query, cap = _path_query(origins), min(delivery_latency.TARGETS)
+
+            def eligible(name):
+                return name not in skip and 0 < times[name] <= cap and _whole_file(name)
+
+            if not query or not any(eligible(name) and not query.isdisjoint(_terms_of(name)) for name in times):
+                return
+            if not (paths := path_matches()):
+                return
+            common = {row["name"] for row in paths}.intersection(coedits() or ())
+            if len(common) != 1:
+                return
+            path, = common
+            if not eligible(path):
+                return
+            # Replacements can change either panel's inputs, including deletions absent from origins.
+            reviewed = reviewed_edits()
+            if not reviewed or files != reviewed.in_place | reviewed.unavailable or not inputs_match():
+                return
+            if entry := verification_patterns.text_file(lp.wt, trees()[1], path):
+                blob, executable = entry
+                reason = "path_coedit"
+                proposed = [*proposals, (path, reason, times[path])]
+                if fits_receipt(context, repository_id, line, proposed, observe()):
+                    return final_choice(path, blob, reason, executable=executable, other_paths=files)
+
+        if select_reader and (choice := _observed(last_choice)):
+            add(*choice)
 
         if publish:
             _publish(context, at, repository_id, line, proposals, observe,
