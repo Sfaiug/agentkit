@@ -4,9 +4,11 @@ pass over them is seconds.  Black-box: the program runs from outside through
 tests/fixtures/akbin.py, every open it makes logged by an audit hook."""
 
 from collections import Counter
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import time
 import unittest
@@ -156,6 +158,25 @@ class ReadsEachRecordOnce(unittest.TestCase):
                                  [*range(1, len(ids)), None][:count])
                 self.assertEqual(history, [str(db.with_suffix(".lock")), reader, reader] if count else [])
             self.assertNotIn("rounds_used", rows[-1])
+
+    def test_json_keeps_the_highest_measured_memory(self):
+        with Home() as home:
+            # History samples the busy worker. Its record can hold only the last, smaller reading.
+            cases = [(381.25, 82, 381.25), (70, 200, 200), (None, 42, 42), (10, None, 10),
+                     ("bad", 10, 10), (24, "bad", 24), (0.25, True, 0.25), (0, 0, 0)]
+            ids = [f"20261204-0900-acme-{n:02d}" for n in range(len(cases))]
+            self.history_rows(home, str(home.path / "acme"), *ids)
+            now = time.time()
+            with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
+                for n, (run_id, (peak, last, _)) in enumerate(zip(ids, cases)):
+                    db.execute("UPDATE runs SET peak_rss_mb=? WHERE run_id=?", (peak, run_id))
+                    home.write(f".agentkit/runs/{run_id}/run.json", {
+                        "run_id": run_id, "launched_session": SEAT, "state": "pass", "merged": True,
+                        "finished_at": now - n, "peak_rss_mb": last, "rounds_used": 20})
+            for args, selected in ((("--history",), cases), ((ids[0],), cases[:1])):
+                rows = json.loads(self.audited(home, *args, "--json")[0])
+                self.assertEqual([(r["peak_rss_mb"], r["rounds_used"]) for r in rows],
+                                 [(expected, 20) for _, _, expected in selected])
 
 
 HISTORY_ROWS = """
