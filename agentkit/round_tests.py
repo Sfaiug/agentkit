@@ -114,17 +114,18 @@ def _new_tests(lp, head, timed, held, env):
     env = {**env, **gitcall.EXACT_PATHS, "GIT_NO_REPLACE_OBJECTS": "1"}
 
     def origins(*options):
-        diff = gitcall.git_bytes(lp.wt, "diff", "--find-renames", *options, "--name-status",
+        diff = gitcall.git_bytes(lp.wt, "diff", *options, "--name-status",
                                  "-z", f"{lp.base_sha}...{head}", "--", env=env)
         return suite_times._parse_origins(diff)
 
-    added = origins("--diff-filter=AT")
+    added = origins("--find-renames", "--diff-filter=AT")
     candidates = {path for path in added if _whole_file(path) and prompts.test_named(path)}
-    candidates.difference_update(map(os.path.normpath, timed | held))
+    held = set(map(os.path.normpath, held))
+    candidates.difference_update(held, map(os.path.normpath, timed))
     if held and (replaced := {path for path in candidates if added[path] is not None}):
-        # Git sees a move onto a link as a deletion and a type change. Splitting the
-        # type change lets rename detection recover the name the target failed on.
-        moves = origins("--break-rewrites", "--diff-filter=R")
+        # Split the type change so Git sees the move onto a link. A link or stub
+        # left at the old path makes the move a copy.
+        moves = origins("--break-rewrites", "--find-copies", "--diff-filter=CR")
         candidates.difference_update(path for path in replaced if moves.get(path) in held)
     if not candidates:
         return set()

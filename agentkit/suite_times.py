@@ -333,7 +333,7 @@ def _parse_origins(diff):
         if not status:
             break       # the NUL ending the last record
         old = new = next(fields)
-        if status.startswith("R"):
+        if status.startswith(("R", "C")):
             new = next(fields)
         if status != "D":
             found[new] = None if status == "A" else old

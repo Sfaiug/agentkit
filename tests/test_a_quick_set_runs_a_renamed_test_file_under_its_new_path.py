@@ -73,7 +73,7 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
     def test_renaming_a_held_test_onto_its_link_keeps_it_out(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         old, new, peer = "old/test_price.py", "tests/test_price.py", "tests/test_volume.py"
-        wt, _ = _repo(tmp, {old: BODY, peer: "def test_volume(): pass\n"})
+        wt, _ = _repo(tmp, {old: "def test_1(): assert False\n", peer: "def test_volume(): pass\n"})
         (wt / new).symlink_to("../" + old)
         _git(wt, "add", new)
         _git(wt, "commit", "-qm", "link to price")
@@ -82,9 +82,20 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
         _git(wt, "mv", old, new)
         _git(wt, "commit", "-qam", "finish the rename")
         times = {old: 1, peer: 1}
-        for held in (old, old + "::test_1"):
-            self.assertEqual(_chosen(wt, base, times, red=[held]), (LINE, [peer]))
         self.assertEqual(_chosen(wt, base, times), (LINE, [new, peer]))
+        for prefix in ("", "./"):
+            record = {prefix + path: cost for path, cost in times.items()}
+            for held in (old, old + "::test_1"):
+                self.assertEqual(_chosen(wt, base, record, red=[prefix + held]), (LINE, [prefix + peer]))
+
+        (wt / old).symlink_to("../" + new)
+        _git(wt, "add", old)
+        _git(wt, "commit", "-qm", "keep a compatibility link")
+        self.assertEqual(_chosen(wt, base, times, red=[old]), (LINE, [peer]))
+        (wt / old).unlink()
+        (wt / old).write_text("from tests.test_price import *\n")
+        _git(wt, "commit", "-qam", "keep a forwarding module")
+        self.assertEqual(_chosen(wt, base, times, red=[old]), (LINE, [peer]))
 
     def test_only_new_tests_beside_timed_tests_join_the_edits_without_spending_time(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
