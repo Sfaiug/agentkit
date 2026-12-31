@@ -5912,10 +5912,13 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
                 return None
             # No line goes into a pane that draws a side chat (`watch.off_composer`): an owner's move
             # would wait there unsaid, the seat's row naming a model it does not run yet.
-            if refused is None and watch.side_chat(
-                    config.model(cfg, model)["harness"],
-                    watch.screen_of(lines[0]["pane"], socket=server) or ""):
-                return f"{name} stays on {record['orchestrator']}: close its side chat first"
+            # A screen tmux did not give, asked twice, may draw one, so it takes no move either.
+            if refused is None:
+                screens = (watch.screen_of(lines[0]["pane"], socket=server) for _ in range(2))
+                screen = next((shown for shown in screens if shown is not None), None)
+                if screen is None or watch.side_chat(config.model(cfg, model)["harness"], screen):
+                    why = "its screen could not be read" if screen is None else "close its side chat first"
+                    return f"{name} stays on {record['orchestrator']}: {why}"
             stuck = record["orchestrator"] != model and questions.stuck(name)
             if (watch.seat_read(name).get("usage_wait") or {}).get("continue"):
                 lines.append({"line": watch.ACCOUNT_LINE})
