@@ -494,6 +494,23 @@ class SeatMove(Sandbox):
             self.assertEqual(self.move("opus"), f"{SEAT} stays on gone-codex: close its side chat first")
         self.assertEqual((self.respawned, self.record()), ([], before))
 
+    def test_a_side_chat_on_its_pane_follows_the_running_harness_when_config_edits_its_model(self):
+        config.update_session(SEAT, orchestrator="astra")
+        self.pane = capture("codex-covered-pane.txt")
+        before = self.record()
+
+        def confirm(_kept):
+            edited = {**self.cfg["models"]["astra"], "harness": "opencode", "model": "openai/gpt-6-astra"}
+            config.save({**self.cfg, "models": {**self.cfg["models"], "astra": edited}})
+            return True
+
+        with patch.object(watch, "pinned", return_value={**self.seat, "pane": "%7", "pid": 42}), \
+                patch.object(orch, "pane_harness", return_value="codex"), \
+                patch.object(harness.Harness, "side_chat_open", return_value=None):
+            note = orch.switch_orchestrator(self.cfg, SEAT, "opus", providers={}, asked=confirm)
+        self.assertEqual(note, f"{SEAT} stays on astra: close its side chat first")
+        self.assertEqual((self.respawned, self.record()), ([], before))
+
     def test_a_launch_that_fails_leaves_the_record_as_it_was(self):
         self.refused = "tmux refused; the old pane is still running"
         self.ended = True

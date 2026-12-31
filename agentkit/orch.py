@@ -3351,11 +3351,11 @@ def side_chat_kept(name, pane="", session=None):
     good, it would keep the seat."""
     from . import watch   # here, not at the top: watch imports this module
     record = config.session_records().get(name) or {}
-    with look.aside():
-        harness = seat_harness(record)
-    if not harness and session and not any(session.get(key) for key in CLOSED):
-        pid = watch.pinned(session).get("pid")
-        harness = pid and pane_harness(pid)
+    pid = session and not any(session.get(key) for key in CLOSED) and watch.pinned(session).get("pid")
+    harness = pid and pane_harness(pid)
+    if not harness:
+        with look.aside():
+            harness = seat_harness(record)
     if harness_plugin(harness).side_chat_open(record):
         return "close its side chat first, then wait a minute"
     return "close its side chat first" if harness and pane and watch.side_chat(harness, pane) else ""
