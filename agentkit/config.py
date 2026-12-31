@@ -295,12 +295,12 @@ def child_env():
     return child_env_from(os.environ)
 
 
-def owner_env():
-    """`child_env` without the seat's name, for a stop the person at the menu's keys asks for --
-    the seat a menu was started in would make every other seat's
+def owner_env(environ=None):
+    """`child_env`, of `environ` where given, without the seat's name, for a stop the person at the
+    menu's keys asks for -- the seat a menu was started in would make every other seat's
     stop a seat's, refused (`check_stop_owner`, the guard for what a seat's own model types) --
     and for a project's features command (`menu.features_run`)."""
-    env = child_env()
+    env = child_env_from(os.environ if environ is None else environ)
     env.pop(SESSION_ENV, None)
     return env
 

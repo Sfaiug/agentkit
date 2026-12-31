@@ -297,9 +297,11 @@ TICK_FOLLOW_ENV = "AK_TICK_FOLLOW"  # set on a tick started by an ending tick: s
 _TICK_TRIED = None                  # continuation marks that already spent a try in this tick
 
 
-def _tick_env():
-    """Ak's own environment for a tick started from a seat's look, free of seat variables."""
-    env, home = versions.unpinned(owner.unmarked(config.owner_env())), os.path.normpath(str(Path.home()))
+def _tick_env(environ=None):
+    """`environ`, this process's unless given, free of seat variables: ak's own, for a tick started
+    from a seat's look and for the menu's warm server."""
+    env = versions.unpinned(owner.unmarked(config.owner_env(environ)))
+    home = os.path.normpath(str(Path.home()))
     dropped = {"TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
                "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
                config.FIRST_PROMPT_ENV, config.PROVIDER_ENV, config.REMOTE_CONTROL_ENV,

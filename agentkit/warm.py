@@ -4,9 +4,9 @@ A cold menu reads every seat, run and plan before it draws: a second or more on 
 `serve` is up with the imports done, one per HOME and checkout, and beside it a reader keeps the
 last read of the seats (`menu.rows`), read again within POLL of what a read reads changing
 (`live_sync.ChangeTracker`), at most DUTY of one core.  A menu asks the server for that last read
-over a socket in STATE (`latest`), where its checkout, its code and what its environment makes a
-seat's of (`orch.seat_env`) are the server's, and draws it at once, reading again behind it as a
-menu back from a seat does (`menu.Live.back`).  An open screen subscribes over that socket as well
+over a socket in STATE (`latest`), where its checkout, its code and what its environment, a seat's
+variables aside, makes a seat's of (`orch.seat_env`) are the server's, and draws it at once, reading
+again behind it as a menu back from a seat does (`menu.Live.back`).  An open screen subscribes there
 (`subscribe`), under the same rule, and hears a byte at each new read, to ask `latest` for it rather
 than poll.  `stop_seat` stops a seat through that socket, under the same rule, in a fork with the
 imports done.  The reader parses the runs before it forks the looker (`looker`), so both reuse
@@ -167,8 +167,9 @@ def serve(lock):
     import math
     import struct
     config.load()                      # what it parses with, imported once here
-    for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", orch.MENU_ENV, *_STRIP):
-        os.environ.pop(name, None)     # the menu's that started it: no seat is the reader's
+    environ = watch._tick_env()        # the menu's that started it: no seat is the reader's
+    os.environ.clear()
+    os.environ.update(environ)
     # each `ak` marks itself (`MARK`), drops any seat's tag (`TMUX_OWNER`) and sets the harnesses'
     # switches (`config.PINS`), which a server started by one from before them lacks: none of
     # these is the reader's to match
@@ -401,8 +402,10 @@ def _environ(items):
 
 
 def _same_env(environ, names, own):
-    return [os.fsdecode(environ[key]) if (key := os.fsencode(name)) in environ else None
-            for name in names] == own
+    from . import watch
+    # free of a seat's variables, as `own` is (`serve`)
+    environ = watch._tick_env({os.fsdecode(key): os.fsdecode(environ[key]) for key in environ})
+    return [environ.get(name) for name in names] == own
 
 
 def _answer(conn, latest, names, own, subs=None, read_at=None):
@@ -444,7 +447,7 @@ def _answer(conn, latest, names, own, subs=None, read_at=None):
                 conn.settimeout(None)   # its go or its end: one given up on as it said go is lost
                 if _exactly(conn, 1) == b"G":
                     _stop(conn, os.fsdecode(fields[2]), _environ(fields[4:]))
-    except (OSError, ValueError, IndexError):
+    except (config.Error, OSError, ValueError, IndexError):
         os._exit(1)        # the client goes cold
     os._exit(0)
 
