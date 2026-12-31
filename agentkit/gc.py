@@ -1530,14 +1530,8 @@ def own_tree(state):
     return tree if tree in (config.WT / run_id, config.WORK / run_id) else None
 
 
-def _merged_delivery(state):
-    """Whether `state` records a merged pass delivery whose local branch may go automatically."""
-    return (state.get("state") == "pass" and state.get("merged") is True
-            and not state.get("scratch"))
-
-
 def kept_checkout(state, *, include_stop=False):
-    if _merged_delivery(state) or state.get("scratch") is True:
+    if worktrees.merged_delivery(state) or state.get("scratch") is True:
         return False
     if state.get("checkout_kept"):
         return True
@@ -1592,7 +1586,7 @@ def old_run_tree(state, left):
 
 def _expired_checkout_eligible(directory, state):
     """Age does not release a merged checkout that holds work beyond its delivery."""
-    if not _merged_delivery(state):
+    if not worktrees.merged_delivery(state):
         return True
     repo, value = record.text(state, "repo"), record.text(state, "worktree")
     if not value or value == repo:
@@ -1736,7 +1730,7 @@ def _unmerged_pass_due(directory, state, now):
 def _retry_kept_old_run(directory, state, now, paths, left, *, automatic):
     """Retry saving a kept checkout during automatic old-run expiry when no dedicated worktree
     retry pass (`ended-worktree` or `unmerged-worktree`) covers it."""
-    if not automatic or _merged_delivery(state):
+    if not automatic or worktrees.merged_delivery(state):
         return False
     tree = own_tree(state)
     if tree is None or str(tree) in left or not clearable(tree):
@@ -1844,7 +1838,7 @@ def gc_candidates(now=None, *, automatic=False, kept=None):
                    "state_identity": retention.fingerprint(directory / "run.json"),
                    **({"retry_save": True} if kept_checkout(state) else {}),
                    **({"remote_branch": pushed[1]} if pushed else {})}
-        if (not _merged_delivery(state)
+        if (not worktrees.merged_delivery(state)
                 or not worktrees.provably_final(state)
                 or state.get("pending_inbox") or state.get("handback_pending")
                 or retention.writer_active(state) or retention.busy(directory, paths)
@@ -2662,7 +2656,7 @@ def gc(report, automatic=False):
                                     continue
                                 # Automatic expiry leaves unmerged local branches alone so saved
                                 # drafts survive; only actual merged deliveries drop theirs here.
-                                keep_branch = automatic and not _merged_delivery(state)
+                                keep_branch = automatic and not worktrees.merged_delivery(state)
                                 if scope == "missing":
                                     if worktrees.stop_checkout(
                                             state, report, keep_branch=keep_branch,
@@ -2699,7 +2693,7 @@ def gc(report, automatic=False):
                         if not retention.safe(directory):
                             continue
                         # Automatic collection keeps unmerged work as expiry does; manual drops it.
-                        keep = ((lambda state: not _merged_delivery(state)) if automatic
+                        keep = ((lambda state: not worktrees.merged_delivery(state)) if automatic
                                 else kept_checkout)
                         done = stop.stop_job(
                             directory, keep=keep, why=item["why"], say=lambda _line: None,
@@ -2741,7 +2735,7 @@ def gc(report, automatic=False):
                             if (retention.busy(directory, paths)
                                     or (isinstance(worktree, str) and retention.busy(Path(worktree), paths))
                                     or (not item.get("loose") and (
-                                        not _merged_delivery(state)
+                                        not worktrees.merged_delivery(state)
                                         or not collectible_worktree(directory, state)))):
                                 continue
                             if item["action"] == "compress":
@@ -2790,7 +2784,7 @@ def sweep_merged_state(directory, paths, left, *, allow_missing=False, check_run
     if retention.present(recovery) and not retention.safe(recovery):
         return None
     state = retention.read_json(directory / "run.json")
-    if (not state or state.get("run_id") != directory.name or not _merged_delivery(state)
+    if (not state or state.get("run_id") != directory.name or not worktrees.merged_delivery(state)
             or kept_checkout(state) or retention.writer_active(state)
             or not worktrees.provably_final(state) or record.writing(directory)):
         return None

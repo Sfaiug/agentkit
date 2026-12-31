@@ -70,6 +70,12 @@ def provably_final(state):
     return isinstance(state, dict) and state.get("state") in run_record.ENDED and pid_gone(state)
 
 
+def merged_delivery(state):
+    """Whether `state` records a confirmed merged pass whose checkout and local branch may go."""
+    return (isinstance(state, dict) and state.get("state") == "pass"
+            and state.get("merged") is True and not state.get("scratch"))
+
+
 def tree_released(state, with_run=False):
     """Whether `drop_checkout` may take this run's tree: the run provably final, or, for the
     collection taking the run directory whole (`with_run`), its loop gone, the collector's own
@@ -166,12 +172,12 @@ def _drop_told(state, log, run_dir=None, told=None):
     if told is None and run_record.after_release(
             run_dir, partial(_drop_released, copy.deepcopy(state), log, run_dir)):
         return
-    if state.get("merged") or state.get("state") == "not_needed":
-        # A merged run's leftovers go with its checkout; a staged deletion or dual-version edit
-        # every other cleanup refuses to lose holds the checkout instead, as does an unreadable index.
+    if merged_delivery(state) or state.get("state") == "not_needed":
+        # A merged or not_needed run's leftovers go with its checkout; a staged deletion or
+        # dual-version edit every other cleanup refuses to lose holds the checkout instead,
+        # as does an unreadable index.
         wt = state.get("worktree")
-        if (state.get("merged") and isinstance(wt, str) and checkout_removable(state)
-                and os.path.lexists(wt)):
+        if isinstance(wt, str) and checkout_removable(state) and os.path.lexists(wt):
             try:
                 artifacts = state.get("artifacts", ())
                 gitcall.refuse_undone_deletions(wt, artifacts)
@@ -198,8 +204,9 @@ def _same_ending(told, current):
     return (handback.same_attempt(told, current)
             and run_record.same_timestamp(told.get("started_at"), current.get("started_at"))
             and all(told.get(key) == current.get(key)
+                    and type(told.get(key)) is type(current.get(key))
                     for key in ("process_identity", "run_id", "repo", "worktree", "branch",
-                                "checkout_kept", "stop_kept", "state", "merged")))
+                                "checkout_kept", "stop_kept", "state", "merged", "scratch")))
 
 
 def _branch_stays(told, current, run_dir):
@@ -216,7 +223,7 @@ def _branch_stays(told, current, run_dir):
         told = {**told, **{key: current.get(key) for key in ("state", "finished_at", "stop_kept")}}
     if not _same_ending(told, current) or not provably_final(current):
         return None
-    if stopped or current.get("merged") or current.get("state") == "not_needed":
+    if stopped or merged_delivery(current) or current.get("state") == "not_needed":
         return False
     return None if resume_holds_tree(current, run_dir) else True
 
@@ -240,7 +247,7 @@ def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None, 
     if not tree_released(state, with_run):
         return False
     if keep_branch is None:
-        keep_branch = not (state.get("state") == "pass" and state.get("merged") is True)
+        keep_branch = not merged_delivery(state)
     worktree = state.get("worktree")
     if not isinstance(worktree, str) or not worktree or under_code(worktree):
         return False
@@ -278,7 +285,8 @@ def settle_run(state, run_dir, log=None):
         browser.close_owned(run=run_id)
     except (OSError, ValueError, TypeError):
         pass
-    if state.get("merged") or state.get("state") == "not_needed" or handback.already_handed_back(state):
+    if (merged_delivery(state) or state.get("state") == "not_needed"
+            or handback.already_handed_back(state)):
         _drop_told(state, log, run_dir)
 
 

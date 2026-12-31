@@ -493,6 +493,52 @@ class GcSweep(Sandbox):
             self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
         self.assertTrue(wt.is_dir() and log.is_file() and self.branch_exists(self.repo, branch))
 
+    def test_unconfirmed_merge_flags_keep_worktree_and_branch_on_settle(self):
+        for name, overrides in (
+                ("string-false", {"state": "pass", "merged": "false"}),
+                ("int-one", {"state": "pass", "merged": 1}),
+                ("string-handed-back", {"state": "pass", "merged": "false", "handed_back": True}),
+                ("fail-merged", {"state": "fail", "merged": True}),
+                ("stopped-merged", {"state": "stopped", "merged": True})):
+            with self.subTest(case=name):
+                directory, wt, branch = self.receipt(name, self.repo, **overrides)
+                state = run_record.read_state(directory)
+                self.assertIs(worktrees._branch_stays(state, state, directory), True)
+                worktrees.settle_run(state, directory)
+                self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+                if overrides["state"] == "pass":
+                    worktrees._drop_told(state, lambda _: None, directory)
+                    self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+
+        directory, wt, branch = self.receipt("fail-handed-back", self.repo, state="fail",
+                                             merged=True, handed_back=True)
+        (wt / "draft.txt").write_text("keep me\n")
+        state = run_record.read_state(directory)
+        with run_record.recovery_lock(directory):
+            worktrees._drop_told(state, lambda _: None, directory)
+            self.assertTrue(wt.is_dir())
+        self.assertFalse(wt.exists())
+        self.assertTrue(self.branch_exists(self.repo, branch))
+        self.assertEqual(self.git(self.repo, "show", f"{branch}:draft.txt"), "keep me")
+        self.assertFalse(worktrees._same_ending({**state, "state": "pass", "merged": True},
+                                                {**state, "state": "pass", "merged": 1}))
+
+        for name, flag in (("not-needed-false", False), ("not-needed-string-false", "false")):
+            with self.subTest(case=name):
+                directory, wt, branch = self.receipt(name, self.repo, state="not_needed",
+                                                     verdict=None, not_needed="already fixed",
+                                                     merged=flag)
+                tracked = wt / "tracked"
+                tracked.write_text("staged change\n")
+                self.git(wt, "add", "tracked")
+                tracked.write_text("later edit\n")
+                logs = []
+                worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+                self.assertEqual(self.git(wt, "show", ":tracked"), "staged change")
+                self.assertEqual(tracked.read_text(), "later edit\n")
+                self.assertTrue(any("staged work" in line for line in logs), logs)
+
     def test_merged_worktree_in_a_second_repo_is_removed(self):
         self.stack.enter_context(patch.object(file_blocks, "estimate", side_effect=AssertionError))
         first, first_wt, first_branch = self.receipt("first", self.repo, dirty=True)
