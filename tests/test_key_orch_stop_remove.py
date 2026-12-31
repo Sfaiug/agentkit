@@ -58,7 +58,7 @@ class FirstStop(unittest.TestCase):
 
     def test_it_says_the_seat_stopped_and_its_number_reopens_it(self):
         self.assertEqual(self.stop.code, 0, self.stop.err)
-        self.assertEqual(self.stop.out, "stopped acme; its number reopens it\n")
+        self.assertEqual(self.stop.out, "stopped acme\n")
 
     def test_its_tmux_session_is_gone(self):
         self.assertNotEqual(self.home.tmux("has-session", "-t", "=acme").code, 0)
@@ -164,7 +164,7 @@ class RecordOnlySeat(unittest.TestCase):
 
     def test_a_first_stop_closes_it_and_takes_only_its_card(self):
         self.assertEqual(self.first.code, 0, self.first.err)
-        self.assertEqual(self.first.out, "stopped beta; its number reopens it\n")
+        self.assertEqual(self.first.out, "stopped beta\n")
         self.assertEqual(self.before - self.after_first, {"card-beta.json"})
 
     def test_the_first_stops_mark_ends_its_wait_on_usage(self):

@@ -780,6 +780,10 @@ def handback_verdict(state, outcome):
     return "PASS merged" if state.get("merged") else "PASS delivered" if state.get("scratch") else "NOT MERGED"
 
 
+def after_rounds(count):
+    return f"after {count} round{'' if count == 1 else 's'}"
+
+
 def handback_reason(state, outcome=None, whole=False):
     """The one line after the verdict: why it ended that way, in the run's own words, from `outcome`,
     its `transitions.delivery`, as the verdict was.  `whole` is `decision_line`'s: uncut, a FAIL's
@@ -810,7 +814,7 @@ def handback_reason(state, outcome=None, whole=False):
     # a FAIL hands back what the next step turns on: the rounds it spent and why they did
     # not pass -- the findings themselves, or the check still failing
     spent = len(state.get("round_summaries") or [])
-    after = "" if whole else f"after {spent} rounds, "
+    after = "" if whole else f"{after_rounds(spent)}, "
     review = state.get("review") if isinstance(state.get("review"), dict) else {}
     if review_failed(state):
         rows = hand_in.Review(state["review_records"]).findings
@@ -818,13 +822,13 @@ def handback_reason(state, outcome=None, whole=False):
             return f"{rows[0]['path']}:{rows[0]['line']} - {rows[0]['what']}"   # its claim; the result has its proof
         said = " ".join("\n".join("- " + hand_in.item_text(row) for row in rows).split())
         if len(said) <= 600:
-            return f"after {spent} rounds, open findings: {said}".rstrip(".")
+            return f"{after_rounds(spent)}, open findings: {said}".rstrip(".")
         # a line cut short must not read as the whole list: a fix of what it shows alone
         # spends the next round on the rest, so it names the reviewer's whole report
         count = f"{len(rows)} open findings" if len(rows) != 1 else "1 open finding"
         where = state.get("findings_file")
         whole = f" (every one in full: {where})" if where else ""
-        return f"after {spent} rounds, {count}, cut short here{whole}: {said[:600]}".rstrip(".")
+        return f"{after_rounds(spent)}, {count}, cut short here{whole}: {said[:600]}".rstrip(".")
     # else a PASS the loop overrode says why it did, and a check still failing names its line
     why = "; ".join(filter(None, (review.get("overridden"), failed_check(state))))
     if why:
