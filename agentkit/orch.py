@@ -5910,8 +5910,10 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
                 return None
             # No line goes into a pane that draws a side chat (`watch.off_composer`): an owner's move
             # would wait there unsaid, the seat's row naming a model it does not run yet.
-            if refused is None and (seat := find(name)) and watch.side_chat(
-                    config.model(cfg, model)["harness"], watch.pane_text(dict(seat, pane=lines[0]["pane"]))):
+            # Read at the pane the lines name, on the server `running_pane` found it on, listed or not.
+            if refused is None and watch.side_chat(
+                    config.model(cfg, model)["harness"],
+                    watch.pane_text(dict(find(name) or {}, pane=lines[0]["pane"]))):
                 return f"{name} stays on {record['orchestrator']}: close its side chat first"
             stuck = record["orchestrator"] != model and questions.stuck(name)
             if (watch.seat_read(name).get("usage_wait") or {}).get("continue"):
