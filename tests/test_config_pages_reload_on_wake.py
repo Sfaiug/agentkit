@@ -1,4 +1,4 @@
-"""Models, Weekly audit and Limits, the pages `c` opens, and Subscriptions show
+"""Models, Weekly audit and Settings, the pages `c` opens, and Subscriptions show
 config.toml as another process saved it while they were open, on the draw the warm server's word
 wakes (`menu._HubWake`); `c` back holds it too, so its next save keeps it.  What a page made of
 the read before goes with it: an open list closes, a field's save is refused (`menu.Changed`) as
@@ -87,7 +87,7 @@ class ReloadOnWake(Sandbox):
                 (menu.AUDIT, lambda: saved(lambda cfg: cfg.update(audit={"workers": []})),
                  lambda text, _: "nobody" in text,
                  lambda cfg: cfg["audit"] == {"workers": []}),
-                (("row", "Limits"), lambda: saved(lambda cfg: cfg.update(review_rounds=5)),
+                (("row", "Settings"), lambda: saved(lambda cfg: cfg.update(review_rounds=5)),
                  lambda text, _: f"default {config.POLICY['review_rounds'][0]}" in text,
                  lambda cfg: cfg["review_rounds"] == 5),
                 (("row", "Subscriptions"), lambda: saved(

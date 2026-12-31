@@ -1,4 +1,4 @@
-"""On `config · limits`, moving the pointer off every row leaves the lit limit and its lines under
+"""On `config · settings`, moving the pointer off every row leaves the lit limit and its lines under
 the rows on the screen, and ← or → typed then steps that limit at once, saved to config.toml; the
 key line's item under the pointer still lights and takes its click, and leaving the page restores
 normal pointer behaviour on `c`.
@@ -21,14 +21,13 @@ from fixtures.aklooks import plain
 from fixtures.akterm import SERVER, Terminal
 import test_key_limits_page as limits_key
 import test_key_one_highlight as one_highlight
-from test_key_limits_evidence_is_its_table import LIMITS
 from test_key_one_highlight import click, lit_rows, point, starts
 
 COLOUR = {"COLORTERM": "truecolor"}
 MODELS = limits_key.MODELS
 NAMES = limits_key.NAMES
-REVIEW_MEANING = LIMITS["review_rounds"][2]
-EXECUTOR_MEANING = LIMITS["executor_lines"][2]
+REVIEW_MEANING = limits_key.LIMITS["review_rounds"][2]
+EXECUTOR_MEANING = limits_key.LIMITS["executor_lines"][2]
 
 
 def flat(shown):
@@ -53,12 +52,12 @@ class LimitsKeepsALimitLit(unittest.TestCase):
         fakeadapter.install(cls.home, claude="pass", codex="pass")
 
     def limits(self, settings=None):
-        """`config · limits` opened from `c`, in a true-colour terminal."""
+        """`config · settings` opened from `c`, in a true-colour terminal."""
         akconfig.write(self.home, MODELS, settings=settings)
         self.term = Terminal(self.home, size=(100, 40), env=COLOUR)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
-        self.term.open("Limits")
+        self.term.open("Settings")
         return self.calm(lambda shown: any("←→ value" in plain(line) for line in shown)
                          and REVIEW_MEANING in flat(shown))
 

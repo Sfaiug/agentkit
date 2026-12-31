@@ -1,4 +1,4 @@
-"""On `config · limits`, ← and → move the limit the pointer is on one step down or up, saved to
+"""On `config · settings`, ← and → move the limit the pointer is on one step down or up, saved to
 config.toml at once: `Review rounds` 0 to 5, `Max lines per executor task` 0 to 1000 in hundreds
 then `no limit`, `Max lines per orchestrator task` 0 to 200 in 25s then `no limit`,
 `Extra rounds with two or fewer findings left` by one from 0 with no top, past the most digits
@@ -60,15 +60,13 @@ class ArrowSteps(unittest.TestCase):
         fakeadapter.install(cls.home, claude="pass", codex="pass")
 
     def limits(self, settings=None, size=(100, 40)):
-        """`config · limits` from `c`, in a window of its own `size` cells, over a config.toml
+        """`config · settings` from `c`, in a window of its own `size` cells, over a config.toml
         setting `settings`."""
         akconfig.write(self.home, MODELS, settings=settings)
         term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.open("Limits")
-        # the page's own key line: the wait while it reads your runs is titled `config · limits`
-        # too, and the keys sent during it are dropped
+        term.open("Settings")
         term.wait(KEY_LINE)
         return term
 

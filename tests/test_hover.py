@@ -465,14 +465,13 @@ class Screens(Sandbox):
         self.assertEqual(marked(last, "reverse"), {})
 
     def test_a_limits_step_arrow_lights_alone_on_a_row_with_no_band(self):
-        # a step's arrows are cells a click acts on, so the keys' row stands on no band;
-        # no_frame_passes + leading b"" sends keys after config_limits' history wait finishes
+        # a step's arrows are cells a click acts on, so the keys' row stands on no band
         self.stack.enter_context(no_frame_passes())
-        first = run(lambda: menu.config_limits(self.cfg), b"", ESC)[1][0]
+        first = run(lambda: menu.config_settings(self.cfg), b"", ESC)[1][0]
         self.assertOneHighlight(first, "Review rounds")
         self.assertEqual(marked(first, "lit"), {})
         arrow = at(first, "◂")
-        last = run(lambda: menu.config_limits(self.cfg), b"", move(*arrow), ESC)[1][-1]
+        last = run(lambda: menu.config_settings(self.cfg), b"", move(*arrow), ESC)[1][-1]
         self.assertOneHighlight(last, "Review rounds")
         self.assertEqual(marked(last, "lit"), {arrow[1]: "◂"})
 

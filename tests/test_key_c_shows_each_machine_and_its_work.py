@@ -97,7 +97,7 @@ class MachinesOnC(unittest.TestCase):
             "this one ● runs ● tests home · 8 cores · 16 GB · 55% busy · 7 of 16 GB used",
             "acme-mac ○ runs ● tests sometimes on · 4 cores · 8 GB · 25% busy · 2 of 8 GB used",
             "acme-linux ● runs ● tests new · 16 cores · 32 GB · 50% busy · 10 of 32 GB used").split())
-        self.assertIn("Machines 3 machines Limits", " ".join(self.config_screen.split()))
+        self.assertIn("Machines 3 machines Settings", " ".join(self.config_screen.split()))
         self.assertLess(shown.index("this one"), shown.index("acme-mac"))
         self.assertLess(shown.index("acme-mac"), shown.index("acme-linux"))
         # This host has no marks; another machine opens its work with Enter.
@@ -207,7 +207,7 @@ class MachinesOnC(unittest.TestCase):
         self.term.keys("c")
         screen = self.term.wait(lambda screen: "agentkit · config " in screen
                                 and "Machines" in screen and "esc back" in screen)
-        self.assertIn("Machines 1 machine Limits", " ".join(screen.split()))
+        self.assertIn("Machines 1 machine Settings", " ".join(screen.split()))
         self.term.keys("Escape", "Escape")
         self.assertEqual(self.term.exit_code(), 0)
 

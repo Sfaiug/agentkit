@@ -203,14 +203,6 @@ def model_row(one):
     return {"harness": one[0], "model": one[1], "name": one[2], "effort": one[3]}
 
 
-def task_note(cfg, marked):
-    """Whose tasks `teamed` counts under the marks on `config · limits`."""
-    def models(role):
-        return " or ".join(named(cfg, model_row(one)) for one in marked[role]) or "any model"
-
-    return f"tasks: built by {models('executor')}, reviewed by {models('reviewer')}, whoever planned"
-
-
 def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's own teams `teams`, the
     team or marks `now`, {role: {(harness, model, name, effort or None): whether drawn in use}}
@@ -268,7 +260,7 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
         # in for a harness's pick has no model to tell by and keeps all.  The owner, told on
         # 20 Nov 2026 that a run whose executor changed model mid-run counts under one model:
         # "Fix all four".  What another model spent on a row's tasks is in no model's row: its
-        # turn kept no effort to say which.  It stays in the team's line and on Limits.  Asked on
+        # turn kept no effort to say which.  It stays in the team's line.  Asked on
         # 15 Dec 2026 whether to record each turn's effort and count it in that model's row, or
         # leave it, the owner: "Leave it".
         # A turn counts by the release it recorded, one that recorded none in each row it wrote for.
@@ -510,14 +502,13 @@ class UsageAmounts:
         self.missing.update(missing)
         return amount + self.MARK if missing else amount
 
-    def note(self, room, indent=""):
+    def note(self, room):
         if not self.missing:
             return []
         names = sorted({terminal.plain(config.model_label("", model or "")) or "an unknown model"
                         for model in self.missing})
         text = f"{self.MARK} Usage leaves out tokens with no rate yet for {', '.join(names)}."
-        return [indent + terminal.styled(line, "muted")
-                for line in terminal.wrap(text, room - len(indent))]
+        return [terminal.styled(line, "muted") for line in terminal.wrap(text, room)]
 
     def priced(self, row, roles):
         return [(points, self.paid["month"].get(provider, {}).get(plan))
@@ -576,20 +567,16 @@ class UsageAmounts:
                 out += indented(label, room) + indented(amount, room)
         return out
 
-    def took(self, row, roles, *, per=None):
-        """Money per merged task, or in all (`per_merged`), or money and week share per `per`;
-        share alone for unpriced plans."""
-        divisor, words = per_merged(row) if per is None else (per, None)
+    def took(self, row, roles):
+        """Money per merged task, or in all (`per_merged`); a week's share for unpriced plans."""
+        divisor, words = per_merged(row)
         plans = self.priced(row, roles)
         if not plans:
             said = "-"
-        elif divisor <= 0:
-            return ""
+        elif all(price is not None for _, price in plans):
+            said = money(cost(plans, divisor), self.paid)
         else:
             said = f"{fixed(sum(points for points, _ in plans) / divisor, 1)}%"
-            if all(price is not None for _, price in plans):
-                said = (money(cost(plans, divisor), self.paid)
-                        + (f"{terminal.separator()}{said}" if words is None else ""))
         # per merged task goes unsaid on a row; in all ends the row's last cell
         return self.marked(said, row, roles) + f" {IN_ALL}" * (words == IN_ALL)
 

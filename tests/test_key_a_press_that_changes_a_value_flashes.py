@@ -1,7 +1,7 @@
 """A press on a `c` page that changed something blinks where it landed while the clock stands:
 Space on Weekly audit's `On`, highlighted or clicked with the highlight on `Orchestrator`, that row on the
-accent, column 1 to the layout's last; → or ← on Limits' `Review rounds` its `▸` or `◂`; the rest
-as before; of → twice the second ends the first's blink.  Past motion.FADE and what moves after,
+accent, column 1 to the layout's last; → or ← on Settings' `Review rounds` its `▸` or `◂`; the rest
+as before; of Space twice the second ends the first's blink.  Past motion.FADE and what moves after,
 the page as opened afresh (the owner, 12 and 28 Nov 2026); a press that changes nothing is held
 in tests/test_a_press_that_changes_nothing_blinks_nothing.py.
 Black-box (tests/fixtures/akterm.py): each screen whole from tmux, the clock in AK_MOTION_CLOCK."""
@@ -131,7 +131,7 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
         self.assertEqual(plain(self.past(on)[on]), plain(first[on]))
 
     def test_a_step_blinks_the_arrow_it_went_through(self):
-        off = self.opened("config_limits", review_rounds=0)
+        off = self.opened("config_settings", review_rounds=0)
         rounds = next(n for n, row in enumerate(off) if "Review rounds" in plain(row))
         self.term.keys("Right")
         self.blinks(off, rounds, [plain(off[rounds]).index("▸")])
@@ -140,12 +140,19 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
         self.term.keys("Left")
         self.blinks(one, rounds, [plain(one[rounds]).index("◂")])
         self.assertEqual(plain(self.past(rounds)[rounds]), plain(off[rounds]))
-        self.term.keys("Right")                 # the clock standing throughout
-        self.blinks(off, rounds, [plain(off[rounds]).index("▸")])
+
+    def test_a_second_press_ends_the_first_s_blink(self):
+        first = self.opened("config_audit")
+        on = next(n for n, row in enumerate(first) if plain(row).startswith("› On "))
+        self.term.keys("Space")
+        self.blinks(first, on, range(100))
+        flipped = self.past(on)
+        self.term.keys("Space")                 # the clock standing throughout
+        self.blinks(flipped, on, range(100))
         # pressed once the first's save is over: a key sent during a save past motion.WAIT
         # is let go (menu._saving)
-        self.term.keys("Right")
-        self.blinks(one, rounds, [plain(one[rounds]).index("▸")])
+        self.term.keys("Space")
+        self.blinks(first, on, range(100))
 
     def test_settled_waits_for_a_moving_highlight_to_land(self):
         # Two identical mid-glow captures 0.2 s apart on a loaded host must not fool settled().

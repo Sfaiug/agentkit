@@ -139,10 +139,10 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import channels, command_help, config, gitcall, handback, history, ledger, matrix, motion, notifications_page, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
+from . import channels, command_help, config, gitcall, handback, history, matrix, motion, notifications_page, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import (apply_panel, behind, carried, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, parsed)
-from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
+from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, standby, takers, warm
 from . import table as tables, week_meters
 from .harness import load as harness_plugin
 
@@ -4689,30 +4689,27 @@ def show_notices(messages):
 # The rows under the models, each running its own step.  Owner, 10 Nov 2026: "Remove the weekly
 # audit feature for now. Dont delete it, but remove it."  `Weekly audit` (AUDIT), its value
 # audit_value's, stood between `Notifications` and `Machines`.
-CONFIG_ROWS = ("Models", "Subscriptions", "Notifications", "Machines", "Limits",
+CONFIG_ROWS = ("Models", "Subscriptions", "Notifications", "Machines", "Settings",
                "Continue after safety pause", "Your runs")
 AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (config.audit)
 MACHINES = ("row", "Machines")
-LIMITS = ("row", "Limits")       # config.POLICY's numbers (config_limits)
+SETTINGS = ("row", "Settings")   # config.POLICY's numbers (config_settings)
 SAFETY_PAUSE = ("row", "Continue after safety pause")  # flipped in place: one value, no page
 SAFETY_PAUSE_NOTE = ("On, ak declines a safety pause's model switch and the seat continues; off, "
                      "it waits for you.")     # its line under it
 YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_screen)
 GRID = "usage", "model", "effort"    # what a row over Apply's panel is: a meter, a model, its efforts
-# The config.POLICY numbers on `Limits`: each one's name there, how `Limits`' value on `c` says
-# it, before the number and its unit after, None where `c` leaves it out, and the steps ← and →
-# move it through (limit_step), None where they count by one from 0 with no top, as config.toml
-# has none.  `c`'s line holds the first four at the widest layout, a fifth passing it.
+# The config.POLICY numbers on `Settings`: each one's name there and the steps ← and → move it
+# through (limit_step), None where they count by one from 0 with no top, as config.toml has none.
 # Owner, 3 Nov 2026: the keys' own names were unclear to users; 5 Nov 2026: "The executor cap
 # moves in steps of 100, the orchestrator's in steps of 25."; 22 Nov 2026: "Let the page count on."
-LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6)),
-               "executor_lines": ("Max lines per executor task", "executor", "lines",
+LIMIT_NAMES = {"review_rounds": ("Review rounds", range(0, 6)),
+               "executor_lines": ("Max lines per executor task",
                                   (*range(0, 1001, 100), "no limit")),
-               "orchestrator_lines": ("Max lines per orchestrator task", "orchestrator", "lines",
+               "orchestrator_lines": ("Max lines per orchestrator task",
                                       (*range(0, 201, 25), "no limit")),
-               "extra_rounds": ("Extra rounds with two or fewer findings left", "extra", "rounds",
-                                None),
-               "rescope_findings": ("Rescoping threshold", None, None, None)}
+               "extra_rounds": ("Extra rounds with two or fewer findings left", None),
+               "rescope_findings": ("Rescoping threshold", None)}
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
 # Its line opens lit on `sign in` or `keep`, else on a price offered, and on nothing else: `reset`
@@ -4885,7 +4882,7 @@ def packed(parts, gap, room):
 def your_runs_screen(cfg):
     """`Your runs` on `c`, `config · your runs`: the lines
     `ak models` prints (own.lines) for the team the page's own marks make, as it opens those
-    `c` draws, read as `config · limits` reads history
+    `c` draws, read from the history
     (matrix.counted) without touching the network.
     ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and the
     pointer onto a row's mark that a click acts on (not the orchestrator drawn in use,
@@ -4919,7 +4916,7 @@ def your_runs_screen(cfg):
 
 def team_over(cfg, selected):
     """The team of the marks `selected` over `cfg`, as matrix.team_now has it, what `your runs`
-    and `config · limits` open on for new seats' [defaults]; and the marks `your runs` opens
+    opens on for new seats' [defaults]; and the marks `your runs` opens
     with, its models drawn in use: a role with none marked constrains nothing (own.ours), so
     what is marked on screen always matches what is counted."""
     now = matrix.team_now(cfg, selected)
@@ -5157,7 +5154,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     (config_columns): words, ranges or their count (effort_row.cell).  With
     no `selected` the marks are new seats'; `moves` gets marks' and efforts' clock moves.
     A model `providers` read as spent is dim.  Then `Models`,
-    `Subscriptions`, `Notifications`, `Machines`, `Limits`, `Continue after safety
+    `Subscriptions`, `Notifications`, `Machines`, `Settings`, `Continue after safety
     pause`, what it does under it, and `Your runs`, with their values, as a page's rows
     (page_body), unless `rows` is empty (a session's screen).  A row is `("model", name)`
     or `("row", one of CONFIG_ROWS)`, so a model that
@@ -5277,7 +5274,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     except config.Error as exc:
         pause = str(exc)
     values = ("", subscriptions_value(cfg, usage_rows(cfg)), notifications_page.value(),
-              machines_value(), limits_value(cfg), pause, "")
+              machines_value(), settings_value(cfg), pause, "")
     drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
              for row, value in zip(CONFIG_ROWS, values)]
     # what it does, a line of the row's own under it
@@ -6047,7 +6044,7 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     A harness on `c` drops its models open the same way (model_lists).
     A model's label takes no click: only its marks and efforts do.  Enter or a
     click on `Models` opens its page (models_page), on `Subscriptions` its page
-    (config_subscriptions), on `Limits` its page (config_limits), and on `Your runs` the
+    (config_subscriptions), on `Settings` its page (config_settings), and on `Your runs` the
     tables of your own runs (your_runs_screen).
     ↑ past the first model, and the pointer, reach, and ←/→ go along,
     the meters over the page: one is lit as the main screen lights it, and Enter or a click
@@ -6334,8 +6331,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                         config_audit(cfg)
                     elif here == MACHINES:
                         config_machines(cfg)
-                    elif here == LIMITS:
-                        config_limits(cfg)
+                    elif here == SETTINGS:
+                        config_settings(cfg)
                     elif here == YOUR_RUNS:
                         your_runs_screen(cfg)
                     else:
@@ -8366,7 +8363,7 @@ def config_machines(cfg):
             return home_page(carried.value(now), *args) if name == machines.HERE else work_page(name, *args)
 
         def open_page(draw):
-            # the history and readings read once as the page opens, as `Limits` reads it
+            # the history and readings read once as the page opens
             try:
                 page = waited(read, f"config · machines · {label}",
                               doing=f"reading {label}'s history")
@@ -8411,64 +8408,40 @@ def config_machines(cfg):
 
 
 def limit_shown(value):
-    """One of config.POLICY's numbers as `Limits` says it, as config.toml writes a number
+    """One of config.POLICY's numbers as `Settings` says it, as config.toml writes a number
     (config.whole): 0, the limit off, as `off`."""
     return config.whole(value) if value else "off"
 
 
-def limits_value(cfg):
-    """`Limits`' value on `c`: each of config.POLICY's numbers in force (config.host_policy) with
-    a short name (LIMIT_NAMES) under it, `review 3 rounds · executor 300 lines · orchestrator
-    off`."""
-    numbers = config.host_policy(cfg)
-    return terminal.separator().join(f"{short} {limit_shown(numbers[key])}" + (
-        f" {unit[:-1] if numbers[key] == 1 else unit}" if type(numbers[key]) is int and numbers[key] else "")
-        for key, (_, short, unit, _) in LIMIT_NAMES.items() if short)
+def settings_value(cfg):
+    """`Settings`' value on `c`, the two limits a task meets first: `300 lines a task, 3 reviews`."""
+    held = config.host_policy(cfg)
+    lines, reviews = held["executor_lines"], held["review_rounds"]
+    return (f"{'no line limit' if lines == 'no limit' else config.whole(lines) + ' lines a task'}"
+            f", {config.whole(reviews)} review{'s' * (reviews != 1)}")
 
 
 def limit_step(key, held, step):
     """`key`'s step (LIMIT_NAMES) next from `held` up, `step` 1, or down, -1, `no limit` over
     every number: one between steps, as typed by hand, moves onto the next; None past an end.
     A number with no steps moves onto the whole number beside `held`, none under 0."""
-    if LIMIT_NAMES[key][3] is None:
+    if LIMIT_NAMES[key][1] is None:
         return held + step if held + step >= 0 else None
     rank = lambda value: (value == "no limit", value)
-    return next((value for value in LIMIT_NAMES[key][3][::step]
+    return next((value for value in LIMIT_NAMES[key][1][::step]
                  if (rank(held) < rank(value) if step > 0 else rank(value) < rank(held))), None)
 
 
-def config_limits(cfg):
-    """`Limits`: each of LIMIT_NAMES' numbers a row (config_page) under its name there,
+def config_settings(cfg):
+    """`Settings`: each of LIMIT_NAMES' numbers a row (config_page) under its name there,
     its value and `default N` where that is not ak's default, then under each what it means,
-    at 0 what off does (config.POLICY), and how its runs did (size_table):
-    the tasks `your runs`' first line counts as it opens, and every own change,
-    which has no builder and no reviewer. Read as the
-    page opens and drawn again as the value moves, each explanation before its evidence.  ← and
-    → move the pointed one a step (limit_step), saved to config.toml at once where
-    config.host_policy takes it.  The owner's design of 5 Nov 2026."""
-    from . import own     # here, not at the top: own imports menu
-    # That design also said, after each table, what your runs would have done at its value,
-    # counting finished runs where the tables count tasks (matrix.counted): one page showed two
-    # counts that did not agree, the table already holding the evidence at every value.  Asked
-    # on 1 Dec 2026 whether those sentences stay, the owner: "Remove them".
-    # what the tables count is read off config.toml as it stands, as `your runs` reads it
-    # (holding): one saved since `c` drew is in
-    fresh = configured(cfg, NOT_READ)[0]
-    # Counted over every task, a table mixed reviewers whose tasks went live 84% and 50% of the
-    # time.  Asked on 8 Dec 2026 whether the tables count the tasks `your runs` counts, the
-    # owner: "Build it".
-    now, marked = team_over(fresh, fresh["defaults"])
-    # back=False: a read left running would go on reading cfg while c changes it
-    runs, _, paid, teams, *_ = waited(lambda: matrix.counted(fresh, with_own=True),
-                                     "config · limits", doing=RUNS_DID, back=False)
-    tasks = ledger.summed(own.teamed(teams, marked, fresh, now))
-    whose = own.task_note(fresh, marked)
-
-    def under(key, held, table, width, note):
+    at 0 what off does (config.POLICY).  ← and → move the pointed one a step (limit_step), saved
+    to config.toml at once where config.host_policy takes it.  The owner's design of 5 Nov 2026."""
+    def under(key, held):
         _, _, meaning, off = config.POLICY[key]
         said = [f"{meaning[0].upper()}{meaning[1:]}.", *[off] * (held == 0)]
-        return ["", *("  " + part for text in said for part in terminal.wrap(text, width - 2)),
-                *table, *([] if key == "orchestrator_lines" else note)]
+        return ["", *("  " + part for text in said
+                      for part in terminal.wrap(text, terminal.layout_width() - 2))]
 
     def take(key, value):
         try:
@@ -8483,26 +8456,14 @@ def config_limits(cfg):
         nonlocal cfg
         cfg = _reread(cfg)
         numbers = config.host_policy(cfg)
-        width = terminal.layout_width()
-        note = ["", *(terminal.styled(line, "muted") for line in own.indented(whose, width))]
-        tables = {"review_rounds": size_table.rounds(
-                      tasks["rounds"], numbers["review_rounds"], width, paid),
-                  "executor_lines": size_table.lines(
-                      tasks["sizes"], numbers["executor_lines"], width, paid),
-                  "orchestrator_lines": size_table.own_lines(
-                      runs["own_sizes"], numbers["orchestrator_lines"], width, paid),
-                  "extra_rounds": size_table.extra_rounds(
-                      tasks["extra_rounds"], numbers["extra_rounds"], width, paid),
-                  "rescope_findings": size_table.issues(
-                      tasks["first_issues"], numbers["rescope_findings"], width, paid)}
         return [(LIMIT_NAMES[key][0],
                  [(limit_shown(numbers[key]), None),
                   *([] if numbers[key] == default else [(f"default {default}", "dim")])],
                  ("step", lambda step, key=key: limit_step(key, numbers[key], step),
                   lambda value, key=key: take(key, value)),
-                 "", under(key, numbers[key], tables[key], width, note))
+                 "", under(key, numbers[key]))
                 for key, (default, *_) in config.POLICY.items()], ""
-    config_page("limits", page, move=("limit", "value"))
+    config_page("settings", page, move=("limit", "value"))
 
 
 def show_config(dry_run=False, keyboard=None, session=None):

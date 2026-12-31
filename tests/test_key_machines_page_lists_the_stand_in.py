@@ -74,7 +74,7 @@ class TheMachinesPageListsTheStandIn(unittest.TestCase):
         self.assertNotIn(GOES_BACK, shown)
         self.assertLess(shown.index("acme-mac"), shown.index("acme-vm"))
         self.assertLess(shown.index("acme-vm"), shown.index("+ add a machine"))
-        self.assertIn("Machines 2 machines Limits", " ".join(self.config_screen.split()))
+        self.assertIn("Machines 2 machines Settings", " ".join(self.config_screen.split()))
         self.term.keys("Down", "Down")
         row = self.term.wait("› acme-vm")
         keys = next(line for line in reversed(row.splitlines()) if line.strip())

@@ -98,7 +98,7 @@ class TheTerminalPicksTheShades(unittest.TestCase):
         menu = self.open()
         menu.wait("esc leave", 60)
         menu.keys("c")
-        self.assertNotIn("Theme", menu.wait(lambda text: "Limits" in text and "esc back" in text))
+        self.assertNotIn("Theme", menu.wait(lambda text: "Settings" in text and "esc back" in text))
 
     def test_b_what_cannot_ask_is_black_till_a_menu_keeps_an_answer(self):
         self.assert_others(BLACK, "#ffffff")
