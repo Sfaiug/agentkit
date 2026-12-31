@@ -2138,10 +2138,11 @@ def _asked_beside(rollout):
     return bool(last) and last["payload"]["type"] != "thread_goal_updated"
 
 
-def _goal_on(client, thread, refused=None):
+def _goal_on(client, thread, refused=None, spent=False):
     """What sets that thread's goal going again (method and params): None where it has none
     unfinished, False where its owner stopped it, but None where they paused it before the message
-    whose turn the rollout `refused` ends on (`_asked_beside`)."""
+    whose turn the rollout `refused` ends on (`_asked_beside`).  With `spent`, None unless the usage
+    stopped it: any other is its owner's, or a safety check's."""
     # Measured on Codex 0.179.0, 22 Dec 2026: a safety refusal leaves a goal `blocked`, a queued
     # line then runs one turn and leaves it so, and setting it `active` goes on turn after turn.
     try:
@@ -2153,15 +2154,15 @@ def _goal_on(client, thread, refused=None):
             raise
         return None
     status = "complete" if found is None else found["status"]
-    if status in ("blocked", "usageLimited", "active"):    # its owner stopped none of these
+    if status == "usageLimited" or not spent and status in ("blocked", "active"):    # its owner stopped none of these
         return "thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"}
-    return None if status == "complete" or (
+    return None if spent or status == "complete" or (
         status == "paused" and refused and _asked_beside(refused)) else False
 
 
-def continue_submission(name, expected, *args, refused=False, **kwargs):
+def continue_submission(name, expected, *args, refused=False, spent=False, **kwargs):
     return queue_submission(name, expected, *args, goal=lambda client, target: _goal_on(
-        client, expected, refused and target.rollout), **kwargs)
+        client, expected, refused and target.rollout, spent), **kwargs)
 
 
 def goal_stopped(record):
@@ -2282,7 +2283,7 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
     return _with_main(name, expected, deadline, on_known=read)
 
 
-def _asked(record, read, own=True):
+def _asked(record, read, own=True, deadline=None):
     """What `read(client, thread)` gives of that seat's thread, asked of its own app server through
     the connection its launch writes in the seat's home (tools/codex-seat.py `connected`), or
     None where that server cannot be asked.  `own` False asks past that thread, whether proven or not."""
@@ -2291,7 +2292,7 @@ def _asked(record, read, own=True):
     if not sock:
         return None
     try:
-        with contextlib.closing(Client(sock)) as client:
+        with contextlib.closing(Client(sock, deadline=deadline)) as client:
             return read(client, thread)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, config.Error):
         return None
@@ -2347,8 +2348,10 @@ def side_chat_open(record):
     def source(client, thread):
         with contextlib.suppress(config.Error):     # unloaded since it was listed, or not said: no side chat
             return client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"].get("threadSource")
+    # A relaunch's last look asks this too, and has the seat's keys held for `orch.FROZEN_MOST` alone.
     return _asked(record, lambda client, _: "tui_side_chat" in (
-        source(client, thread) for thread in client.call("thread/loaded/list", {})["data"]), own=False)
+        source(client, thread) for thread in client.call("thread/loaded/list", {})["data"]),
+        own=False, deadline=time.monotonic() + 5)
 
 
 def goal(record):

@@ -6739,8 +6739,10 @@ def _offer_main(session, mark, receipt, stale, cfg):
 
             receipt or kept_asked_first(dict(session, name=held), plugin.name)
             offer = plugin.queue_result
-            if text != CONTINUE_LINE and text == keystroke(plugin.name, text):
-                offer, text = plugin.continue_main, CONTINUE_LINE   # to its server a command is words
+            if not receipt and text == keystroke(plugin.name, text):
+                # To its server a command is words; and beside a goal the usage stopped, `continue` runs
+                # one turn and leaves it so.  A goal set going brings no line for a `receipt` to await.
+                offer, text = functools.partial(plugin.continue_main, spent=text == CONTINUE_LINE), CONTINUE_LINE
             deadline = time.monotonic() + SENT_WAIT     # the offer's and the look's after it
             answer = offer(held, thread, text, mark["message_id"], allow, deadline=deadline)
             if answer == "unsent":
@@ -7712,7 +7714,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         return False
     if config.seat_paused(record):
         return "paused"
-    live, prompted = seat_read(name), prompted_at(name)
+    live, heard = seat_read(name), hook_facts(name)
     moved = None    # (words, when, prompt) of the failed turn that cleared an account move mark
 
     def failed_turn():
@@ -8009,24 +8011,25 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 (None, None))
     plugin = orch.harness_plugin(harness)
 
-    def beside():
-        """Whether a restart on this login would end an open side chat, while its server takes the line
-        for the main chat, whatever that side chat types or draws; None where no such restart is due or
-        that server cannot say.  Asked of the launch read above: by a relaunch's last look the seat's
-        record names the next one."""
-        return (plugin.side_chat_open(record) if target == current and not moving
-                and plugin.queues_on(record) is not False else None)
+    def beside(pane):
+        """Whether a restart on this login would end an open side chat, drawn in `pane` or behind it,
+        while its server takes the line for the main chat, whatever that side chat types or draws; None
+        where no such restart is due or that server does not say.  Asked of the launch read above: by a
+        relaunch's last look the seat's record names the next one."""
+        if target == current and not moving and plugin.queues_on(record) is not False:
+            return side_chat(harness, pane) or plugin.side_chat_open(record)
+        return None
 
-    side, sent = beside(), (waiting or {}).get("sent")
+    side, sent = beside(pane), (waiting or {}).get("sent")
+    arrived = offer_arrived(name, sent, cfg) if sent else False
+    if side:
+        owned, cue = False, ""      # its server knows the main chat's goal, whatever is drawn
     if side or sent:
-        # Only a goal the usage stopped is set going again: any other is its owner's, or a safety check's.
-        owned, cue = owned and not side, (plugin.goal(record) or "").partition(":")[0]
-        # A turn there since the wait ends it, over by now too: its owner's, stopped or not, or that of
-        # the line or goal whose server never answered (`sent`).
-        arrived = offer_arrived(name, sent, cfg) if sent else False
-        own_turn = own_turn or not refusal and (
-            prompted > waiting["since"] or arrived
-            or sent and cue and sent["line"] != keystroke(harness, cue))
+        # The owner's Escape there ends the wait, and so does a turn since, over by now too, that the
+        # usage did not refuse: theirs, or that of the line or goal whose server never answered (`sent`).
+        stopped = hook_state(harness, heard)[1] in marked_events(harness, "interrupt")
+        own_turn = own_turn or not refusal and bool(
+            stopped or prompted_at(name) > waiting["since"] or arrived or sent and sent["refused"])
         if arrived is None and side is not None and not own_turn:
             return True       # it may still come
 
@@ -8162,7 +8165,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             seat_write(name, usage_refusal=observed)
         owed = bool((waiting or {}).get("owed"))     # a line held for it (`type_at_prompt`)
         wait = {"since": waiting["since"] if waiting else now, "continue": continuing,
-                **({"owed": True} if owed else {})}
+                **({"owed": True} if owed else {}), **({"sent": sent} if arrived is not False else {})}
         if target is not None:
             checked = False
             try:
@@ -8181,8 +8184,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                                                               prompt=restored[1], end=True))
                                    and not pane_unread(target_seat)
                                    if restored else nothing_to_lose(target_seat, harness))
-                              # a server silent before the freeze would outlast it
-                              and (side is None or not beside()))
+                              # a server silent both times holds none back, as in `orch.side_chat_kept`
+                              and beside(pane_text(target_seat)) in (False, side))
                         return ok
                     try:
                         _resume_on(cfg, name, log, target, continuing, still, moving)
@@ -8192,11 +8195,11 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                             _seat_put(name, seat_read(name), {"usage_refusal": live.get("usage_refusal")})
                         return True
                 elif continuing:
-                    sent = type_into(       # none behind a prompt its owner sent meanwhile
+                    sent = type_into(       # none behind its owner's prompt or Escape meanwhile
                         current_seat, keystroke(harness, cue), log,
-                        lambda held: side and prompted_at(held) != prompted, asked=True)
+                        lambda held: side and hook_facts(held) != heard, asked=True)
                     if isinstance(sent, dict):
-                        seat_write(name, usage_wait={**waiting, "sent": sent})
+                        seat_write(name, usage_wait={**waiting, "sent": {**sent, "refused": refusal}})
                     if sent is not True:
                         return True
             except (config.Error, OSError) as exc:

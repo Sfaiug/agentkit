@@ -390,10 +390,9 @@ error_marks = ["■ ", "• stream error: "]
 # its words, which came three ways in two days (19-21 Dec 2026): `Harness.safety_paused` reads it.
 safety_kinds = ["cyber_policy"]
 
-# Codex in goal mode resumes its goal rather than the turn.  `usageLimited` is its server's own word
-# for a goal that stopped as the usage ran out (`Harness.goal`).
+# Codex in goal mode resumes its goal rather than the turn.
 [resume]
-when = 'goal stalled|goal mode|/goal|^usageLimited$'
+when = 'goal stalled|goal mode|/goal'
 key = "/goal resume"
 
 # No `remedy`: Codex has no login inside a seat, and no seat needs reopening.  Measured on Codex

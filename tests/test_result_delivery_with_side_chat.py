@@ -9,7 +9,7 @@ from unittest.mock import patch
 from fixtures.sandbox import REPO
 from fixtures.seats import SEAT, Seats
 from test_codex_main_result import MainResult, frame, unframe
-from test_seat_error_record import codex_event, failed
+from test_seat_error_record import codex_event, failed, started
 from agentkit import config, handback, job as jobs, looker, notify, orch, record, watch
 from agentkit.harness import codex
 
@@ -67,7 +67,7 @@ class SideChat(MainResult):
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
-            return {"goal": None if self.goal is None else {"status": self.goal, "objective": "ship it"}}
+            return {"goal": None if self.goal is None else {"status": self.goal}}
         if method == "thread/queue/add" and self.overloaded:
             error = {"code": -32001, "message": "Server overloaded; retry later."}
             return self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "error": error}))
@@ -477,10 +477,19 @@ class SideChat(MainResult):
     def test_a_session_whose_usage_is_back_goes_on_without_a_restart(self):
         prompt = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text()
         covered = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().split("\n")[0] + "\n" + self.pane
-        room, moved, asked, answer = {"default": {}}, [], [], self.answer
-        self.answer = lambda method, **kw: asked.append(method) or (
-            None if self.lost and method == "thread/goal/set" else answer(method, **kw))
-        preparing = QUIET
+        spent = failed("codex", "usage_limit_exceeded", None, "You have hit your usage limit.")
+        room, moved, asked, unanswered, answer, preparing = {"default": {}}, [], [], [], self.answer, QUIET
+
+        def server(method, **kw):
+            asked.append(method)
+            if method in unanswered:
+                return unanswered.remove(method)
+            return None if self.lost and method == "thread/goal/set" else answer(method, **kw)
+        self.answer = server
+
+        def write(*entries):
+            with self.path.open("a") as out:
+                out.writelines(json.dumps(entry) + "\n" for entry in entries)
 
         def relaunch(_cfg, _name, _log, login, _continuing, still, _model):
             preparing()
@@ -488,7 +497,7 @@ class SideChat(MainResult):
                 raise orch.Kept
             moved.append(login)
         for owner, name, fake in ((watch.usage, "collect", lambda *_a, **_kw: {"openai": {"accounts": room}}),
-                                  (watch, "spent_on", lambda *args: args[3] == "spent"),
+                                  (watch, "spent_on", lambda *args: "out" in args[3]),
                                   (watch, "pane_unread", lambda *_a: False),
                                   (orch.harness_plugin("codex"), "seat_auth", lambda *_a: (True, "")),
                                   (watch, "_resume_on", relaunch)):
@@ -510,36 +519,57 @@ class SideChat(MainResult):
             self.assertEqual(back(covered), (lines, sets, [], False))
         with patch.object(codex, "result_thread", return_value=None):       # its launch's receipt is held
             self.assertEqual(back(prompt), (0, 0, [], True))
-        self.lost = True        # no answer: looked for, and sent once more only where it never came
-        for self.goal, went_on, line, goal in (None, None, 1, 0), ("usageLimited", "complete", 0, 1):
+        self.goal, listing = "usageLimited", "thread/loaded/list"
+        for unanswered[:] in ["thread/goal/get"], [listing]:        # a later look asks again
+            self.assertEqual(back(prompt), (0, 0, [], True))
+            self.assertEqual(look(prompt), (0, 1, [], False))
+        unanswered[:] = listing, listing
+        self.assertEqual(back(covered), (0, 1, [], False))      # the pane shows it
+        self.assertEqual(back(prompt), (0, 0, ["default"], False))      # silent for good, it would keep the seat
+        self.lost = True        # the send unanswered: looked for, and sent once more only where it never came
+        for self.goal, line, goal in (None, 1, 0), ("usageLimited", 0, 1):
+            write(*spent)
             self.starts, watch.time.time.return_value = False, 10000
             self.assertEqual(back(covered), (line, goal, [], True))
+            room = {"default": {"out": True}}       # and the usage out again meanwhile
+            self.assertEqual(look(covered), (line, goal, [], True))
+            room = {"default": {}}
             for watch.time.time.return_value, sent in (10300, 1), (10301, 2):
                 self.assertEqual(look(covered), (sent * line, sent * goal, [], True))
-            self.goal, self.starts = went_on, True
+            write(started("turn-2"))        # it came, whatever became of that turn since
             self.assertEqual(look(covered), (2 * line, 2 * goal, [], False))
-        self.goal, self.lost, watch.time.time.return_value = None, False, 10000
-        self.after_read = lambda: config.stop_path("acme").write_text(json.dumps({"turn": 10001}))
-        self.assertEqual(back(covered), (0, 0, [], True))       # its owner prompts it now
-        self.after_read = QUIET
-        self.assertEqual(look(covered), (0, 0, [], False))      # that turn is over: nothing is sent after it
-        spent = failed("codex", "usage_limit_exceeded", None, "You have hit your usage limit.")
-        with self.path.open("a") as out:
-            out.writelines(json.dumps(entry) + "\n" for entry in spent)
-        self.assertEqual(back(covered), (1, 0, [], False))      # unless the usage refused that one too
+        self.goal, watch.time.time.return_value = None, 10000
+        self.assertEqual(back(covered), (1, 0, [], True))
+        self.starts = True      # as its server says
+        self.assertEqual(look(covered), (1, 0, [], False))
+        self.lost = False
+        for event, at in ("Interrupt", 10002), ("UserPromptSubmit", 10004):     # its owner's, as the line is to go
+            def heard():
+                config.record_hook_fact("acme", {"event": event, "at": at})
+                event == "Interrupt" or config.stop_path("acme").write_text(json.dumps({"turn": at}))
+            config.record_hook_fact("acme", {"event": "Stop", "at": at - 1})
+            self.after_read = heard
+            self.assertEqual(back(covered), (0, 0, [], True))
+            self.after_read = QUIET
+            self.assertEqual(look(covered), (0, 0, [], False))      # and none after it
+        write(*spent)
+        self.assertEqual(back(covered), (1, 0, [], False))      # unless the usage refused that turn too
         # restarted as before: no side chat, a server that takes no line, another login that has room
         self.cfg["providers"]["openai"]["accounts"] = ["default", "second"]
         for self.loaded, queues, room, login in (({}, True, {"default": {}}, "default"),
                                                  ({"side": "tui_side_chat"}, None, {"default": {}}, "default"),
-                                                 ({"side": "tui_side_chat"}, True, {"default": "spent", "second": {}}, "second")):
+                                                 ({"side": "tui_side_chat"}, True, {"default": {"out": True}, "second": {}}, "second")):
             config.update_session("acme", codex_queues=queues)
             self.assertEqual(back(prompt), (0, 0, [login], False))
 
-        def preparing():        # as `orch.launch` does before its last look; its owner opens one meanwhile
-            codex.prepare("acme", self.root, "main")
-            self.loaded = {"side": "tui_side_chat"}
-        self.loaded, room = {}, {"default": {}}
-        self.assertEqual(back(prompt), (0, 0, [], True))
+        room, launch = {"default": {}}, config.session_record("acme")["codex_launch"]
+        for change in lambda: self.loaded.update(side="tui_side_chat"), lambda: unanswered.append(listing):
+            def preparing():        # as `orch.launch` does before its last look: one opens meanwhile, or no answer
+                codex.prepare("acme", self.root, "main")
+                change()
+            self.loaded = {}
+            config.update_session("acme", codex_launch=launch, codex_queues=True)
+            self.assertEqual(back(prompt), (0, 0, [], True))
 
     def test_beside_a_goal_paused_before_the_refused_turn_the_line_is_queued(self):
         cfg, answer, asked = self.cfg.copy(), self.answer, []
