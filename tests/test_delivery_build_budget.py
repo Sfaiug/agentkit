@@ -80,15 +80,23 @@ class DeliveryBuildBudget(unittest.TestCase):
                          # the build, its restart once killed, its red check's repair, the rebase's conflict
                          [["0"], ["3"], ["8"], ["10"]])
 
-    def test_a_build_launched_on_a_detached_commit_is_told_what_it_adds(self):
+    def test_a_run_launched_on_a_detached_commit_is_told_what_it_adds(self):
         home = Home()
         self.addCleanup(home.close)
         akconfig.write(home, ["opus", "astra"], settings={"executor_lines": 40})
-        rig = Rig(home, "widgets")
-        rig.git("checkout", "--detach", rig.branch("draft", {"part.txt": "row\n" * 35}))
-        fake = fakeadapter.install(home, claude="blocked", codex="pass")["claude"]
-        home.ak("run", str(taskfile.write(home, rig.path)), "--no-worktree", "--no-merge", timeout=300)
-        self.assertIn("branch's commits added 35. ", Path(fake.runs()[0]["argv"][3]).read_text())
+        rig = Rig(home, "widgets", files={"widget": "old\n"})
+        rig.git("push", "origin", "main:stable")
+        draft = rig.branch("draft", {"part.txt": "row\n" * 30})
+        rig.commit({"widget": "theirs\n"})
+        rig.git("checkout", "--detach", draft)
+        clash = {**fakeadapter.WORK, "write": {"widget": "mine\n", "retry.txt": "x\n"}}
+        solved = {**fakeadapter.PASS, "write": {"widget": "both\n"}, "sh": "git add -A; GIT_EDITOR=true git rebase --continue"}
+        fake = fakeadapter.install(home, claude=[clash, solved], codex="pass")["claude"]
+        task = taskfile.write(home, rig.path, front={"base": "stable", "target": "main"})
+        done = home.ak("run", str(task), "--no-worktree", "--no-merge", timeout=300)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        for turn, added in zip(fake.runs(), (30, 32), strict=True):     # the build, the rebase's conflict
+            self.assertIn(f"branch's commits added {added}. ", Path(turn["argv"][3]).read_text())
 
     def test_no_limit_and_scratch_say_no_number(self):
         for limit, repo in (("no limit", True), (40, False)):
@@ -114,15 +122,17 @@ class DeliveryBuildBudget(unittest.TestCase):
         def call(_cfg, _model, body, _workspace, out, _role, session, **_kw):
             bodies.append((session, body))
             out.mkdir(parents=True, exist_ok=True)
-            # the conversation the host ended is gone: its resume exits at once, saying nothing
-            return (1, "", None, False) if session else (0, "## Summary\nbuilt", "fresh-sid", False)
+            # the conversation the host ended is gone: its resume exits at once, saying nothing;
+            # then the provider fails once
+            return [(1, "", None, False), (1, 'API Error: 500 {"type":"error"}', "fresh-sid", False),
+                    (0, "## Summary\nbuilt", "fresh-sid", False)][len(bodies) - 1]
 
-        with patch.object(worker, "call", side_effect=call):
+        with patch.object(worker, "call", side_effect=call), patch.object(turns, "transient_wait"):
             turns.call_retrying(config.load(), "opus", turns.host_ended_prompt({}), root,
                                 root / "run/round-1/executor", "executor", "lost-sid", lambda _line: None,
                                 fresh_body="Build the widgets.",
                                 checks={"lines": 40, "base": "HEAD", "at_ceiling": True})
-        self.assertEqual([session for session, _ in bodies], ["lost-sid", None])
+        self.assertEqual([session for session, _ in bodies], ["lost-sid", None, "fresh-sid"])
         self.assertIn("Build the widgets.", bodies[1][1])
         for _session, body in bodies:
             for text in (f"{SAID} {COUNTED}", PROSE, CEILING):

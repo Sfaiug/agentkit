@@ -415,6 +415,16 @@ def in_progress(wt, *hows):
     return any((own / name).exists() for how in hows for name in STOPS[how])
 
 
+def work_tip(wt):
+    """The commit that holds the checkout's work: HEAD, or while a rebase waits on a conflict the
+    one it began from, as HEAD then holds the target and only the commits replayed so far."""
+    for name in STOPS["rebase"]:
+        began = Path(wt) / git(wt, "rev-parse", "--git-path", f"{name}/orig-head")
+        if began.exists():
+            return began.read_text().strip()
+    return "HEAD"
+
+
 def own_git_dir(wt, env):
     """The git directory `env` pins for `wt`, once git's own discovery from `wt` finds it too.
     Only discovery refuses a checkout of dubious ownership, whose config may run commands on

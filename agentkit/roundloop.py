@@ -1844,11 +1844,9 @@ def execute(lp, role, text, name):
         upstream = "" if integrating and not lp.scratch else getattr(lp, "upstream", None)
 
         def adds():
-            # by name, as HEAD is on no branch amid a rebase; a run launched detached recorded HEAD
-            branch = lp.state.get("branch")
             with suppress(config.Error):
                 return transitions.seat_lines(lp.wt, gitcall.integrated_base(lp.wt, base, upstream),
-                                              branch if branch == "HEAD" else f"refs/heads/{branch}", "no limit")[0]
+                                              gitcall.work_tip(lp.wt), "no limit")[0]
         try:
             code, summary, lp.exec_sid, dead = turns.call_retrying(lp.cfg, lp.executor, body, lp.wt,
                                                              out, lp.role(role), lp.exec_sid,

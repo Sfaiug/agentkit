@@ -1215,10 +1215,8 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     # it writes: builders never told it reached the size gate at 511 and 1089 lines (Dec 2026).
     # What the count leaves out stays the hand-in's to say: a summary here would promise more or less.
     # What the branch adds already is said too: 28 of 272 tasks `from:` one began over it (Dec 2026).
-    lines = (checks or {}).get("lines", "no limit")
-
     def opened(text):
-        budget = ""
+        budget, lines = "", (checks or {}).get("lines", "no limit")
         if lines != "no limit":
             added = adds()      # for each attempt: the one before it may have committed
             budget = (
