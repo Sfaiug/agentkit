@@ -347,7 +347,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual(row(lines, "haiku")[0], row(lines, "opus")[0] + 1)   # under Claude
         tail = [line.strip() for line in lines]
         self.assertIn("Models", tail)
-        self.assertIn("Subscriptions", tail)          # each subscription is its meter, above
+        self.assertTrue(any(re.fullmatch("Subscriptions +6 logins", line) for line in tail), tail)
         self.assertTrue(any(line.startswith("Notifications") and line.endswith("not connected")
                             for line in tail), tail)
         # the build under the last row, nothing said of the highlighted model

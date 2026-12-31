@@ -4715,9 +4715,10 @@ LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6
                "rescope_findings": ("Rescoping threshold", None, None, None)}
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
-# Its line opens lit on `sign in`, else on its price, where offered, and on nothing else: `reset`
+# Its line opens lit on `sign in` or `keep`, else on a price offered, and on nothing else: `reset`
 # spends at once (config_spend_reset), so Enter lands on it only after a move or a click there.
-SUBSCRIPTION_ACTS = {"login": "sign in", "price": "price", "spend": "reset {}", "remove": "remove"}
+SUBSCRIPTION_ACTS = {"login": "sign in", "price": "price", "keep": "{} is what I pay",
+                     "other": "another price", "spend": "reset {}", "remove": "remove"}
 
 
 def act_word(choice):
@@ -5275,8 +5276,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
         pause = on_value(config.continue_safety_pause(cfg))
     except config.Error as exc:
         pause = str(exc)
-    values = ("", "", notifications_page.value(), machines_value(), limits_value(cfg),
-              pause, "")
+    values = ("", subscriptions_value(cfg, usage_rows(cfg)), notifications_page.value(),
+              machines_value(), limits_value(cfg), pause, "")
     drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
              for row, value in zip(CONFIG_ROWS, values)]
     # what it does, a line of the row's own under it
@@ -7073,7 +7074,8 @@ def config_subscriptions(cfg, keyboard, whose=None):
     new seat's models alike, else on the first.  The row the keys or the pointer are on shows
     its meter, then its acts (subscription_acts), ←/→ or the pointer moving, Enter or a click
     running one, the key line naming it.  One an act adds is asked whose it is (_renewed),
-    then pointed at.  The page comes up as `c` does, and anew once a login is removed on it.
+    then pointed at, its row asking whether its plan's price is right (`fresh`).  The page
+    comes up as `c` does, and anew once a login is removed on it.
     The act lit (`on`) is kept by what it is, so one going from under
     it lights nothing in its place.  A meter glides to a new reading on its line as drawn here
     (`meter_moves`).
@@ -7098,6 +7100,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
     opened, on, top, said, seen, places, flash = None, None, 0, "", None, None, None
+    fresh = None                      # the login just added, until its question is answered
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -7119,8 +7122,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         now = time.time()
         ending, cells = login_notes(subs, now), usage_cells(cfg, now, subs)
         told, beside, offers, none = [], [], [], "–" if terminal.utf8() else "-"
-        prices, total = price_cells(cfg, subs, [plan for *_, plan in ending], none)
-        named = [("", "plan", prices[0])]
+        costs, total = plan_costs(cfg, subs, ending)
+        prices, total = price_cells(cfg, [plan for *_, plan in ending], costs, total, none)
+        named, visible = [("", "plan", prices[0])], {}
         for number, sub in enumerate(subs, 1):
             name, label, prov, _ = sub
             login, (week, why, *_) = subscription(sub), reading(cfg, name, prov, now)
@@ -7153,24 +7157,33 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 def draw(line, empty=False):      # a resize too, whatever `body` was drawn for
                     size, room = terminal.cells(line), terminal.layout_width()
                     lines, spots = drawn(cells, typed=" " * (wide - size) + line, empty=empty)
-                    lines += [text for text in body[under:] if terminal.cells(text) <= room]
+                    lines += [text for text in footer() if terminal.cells(text) <= room]
                     first, room = matrix_page(lines, spots, here, top, (), keys)
                     terminal.frame("config · subscriptions", lines[first:first + room], keys)
                     return 3 + lit - first, spots[lit][1][0][1] - size * empty
                 return price_field(cfg, provider, plan, draw, wide)
 
-            offers.append((was_plan, waits, subscription_acts(
-                cfg, keyboard, sub, ends, on_spent, key=waits,
-                price=(raw_plan, enter_price) if raw_plan else None)))
+            cost = costs[number - 1]
+            if login == fresh and (waits or raw_plan and cost is None):
+                fresh = None
+            if login == fresh and cost is not None:
+                acts = visible[ids[number - 1]] = {
+                    ("keep", usage.amount(money.currency(cfg), cost)): lambda: "",
+                    ("other", None): enter_price}
+            else:
+                acts = subscription_acts(cfg, keyboard, sub, ends, on_spent, key=waits,
+                                         price=(raw_plan, enter_price) if raw_plan else None)
+            offers.append((was_plan, waits, acts))
 
         def filled(cells, last=3):        # `last` of the columns before its bar
             return [(*named[0][:last], "left this week", "new week"), *(
                 (*name[:last], week_cell(*cell[2:], warn, month), when)
                 for name, cell, (warn, month, when) in zip(named[1:], cells, beside))]
         # a price is pressed in its own cell; its column goes before `new week` does or any row's
-        # words cover its bar, and the sum before the page is too short for the lines under it
-        priced = tables.clear(filled(cells), [[act_word(act) for act in acts if act[0] != "price"]
-                                              for _, _, acts in offers], width)
+        # words cover its bar, but for the question's, which ask about it, and the sum before the
+        # page is too short for the lines under it
+        priced = tables.clear(filled(cells), [[act_word(act) for act in acts if act[0] not in (
+            "price", "keep", "other")] for _, _, acts in offers], width)
         tall = max([1, *map(len, told)])
         if not priced or len(named + total) + tall + 3 > page_room(note_lines(said), "esc back"):
             total = []
@@ -7180,20 +7193,24 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             # its price's cell comes before its words; gone, only one asked for is offered, a word
             acts = {act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
                     if priced or asked or act[0] != "price"}
-            if not opened or whose != opened[0]:
-                on = min((act for act in acts if act[0] in ("login", "price")), default=None)
+            line = whose, at in visible     # the question and the usual acts each open once
+            if not opened or line != opened[0]:
+                on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
             elif (on and on[0] == "login") or (on is None and key and key != opened[1]):
                 on = ("login", key)     # a new key request lights sign-in only once
-            opened = whose, key
+            opened = line, key
             on = on if on in acts else None
+            visible[at] = acts
         choices, lights, coming = list(acts), {}, set()
         # `typed`: its price's cell, however narrow, lit unless `empty`, its list price dim there
         def drawn(cells, was=None, typed=None, empty=False):
             last = 3 if priced or typed else 2
             head, *rows = filled(cells, last)
-            words = [(act_word(act), (whose, act)) for act in choices]
+            words = {row: [(act_word(act), (subscription(subs[row[1] - 1]), act)) for act in offered]
+                     for row, offered in visible.items()}
             if typed:
-                rows[lit - 1], words = (*rows[lit - 1][:2], typed, *rows[lit - 1][3:]), words[:1]
+                rows[lit - 1] = (*rows[lit - 1][:2], typed, *rows[lit - 1][3:])
+                words[at] = words[at][:1]
             return tables.laid(
                 head, (last + 1, 1, *[3] * bool(typed)),
                 [*zip(ids, rows), *((None, ("", "", text, "", "")) for text in total)],
@@ -7201,7 +7218,6 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 choices.index(on) if on in acts else None, was,
                 own=2 if typed or priced and choices and choices[0][0] == "price" else None)
         body, places = drawn(cells, places)
-        under = len(body)
         moves = meter_moves(subs, cells, range(1, len(subs) + 1),
                             lambda shown, kept=places: dict(enumerate(drawn(shown, kept)[0])))
         # lit by a reset spent on it, after its meter's moves so a running glide goes first
@@ -7238,11 +7254,13 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             return start
         moves += [(spot, key := ("added", subscription(sub)), True, came(key, body[spot]))
                   for spot, sub in enumerate(subs, 1)]
-        body += ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] if subs else []
-        body.append("")
-        places[len(body)] = (("row", "add"), [(1, width, None)])
-        add = "  + add a subscription"
-        body.append(terminal.highlight(add) if at == ("row", "add") else add)
+
+        def footer():
+            lines = ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] if subs else []
+            add = "  + add a subscription"
+            return [*lines, "", terminal.highlight(add) if at == ("row", "add") else add]
+        body += footer()
+        places[len(body) - 1] = (("row", "add"), [(1, width, None)])
         keys = terminal.keys("esc back", enter="open" if here[0] == "row" else
                              "change the " * (priced and on[0] == "price") + act_word(on)
                              if on in acts else None)
@@ -7261,6 +7279,11 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              if (key[0] != "spent" or key in lights)
                              and (key[0] != "added" or key in coming)}
         if clicked is not None:
+            if moved != at:           # a standing answer can be pressed from another row
+                at, lit, acts = moved, moved[1], visible[moved]
+                visible = {at: acts}
+                choices = list(acts)
+                opened = (fresh, True), None
             on = choices[clicked]
         here, flash = moved, None
         if act is None:
@@ -7283,8 +7306,10 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             for number in added:      # whose login it is, for its line, then coming up on draw
                 _renewed(cfg, *after[number - 1], rows[number - 1][1])
                 clock.touch(("added", after[number - 1]))
+            if here[0] == "sub" and on[0] in ("keep", "other"):
+                fresh = None
             if added:
-                here = ("sub", added[0])
+                here, fresh = ("sub", added[0]), after[added[0] - 1]
             # a login removed on its own card is never on screen as it goes, so the page comes
             # up anew instead of fading its row: the owner, 2 Dec 2026, "Keep as built", the
             # old page drawn back to fade it having put clicks a row off through five reviews
@@ -7292,22 +7317,38 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 clock = motion.Clock(page=True)
 
 
-def price_cells(cfg, rows, plans, none):
-    """What each of `rows`' `plans` costs a month (money.price), under the column's name: `none`
-    with no plan read, `?` with no price known; and, of several known, the lines of their sum."""
-    code = money.currency(cfg)
-    costs = [money.price(cfg, row[0], plan, code) if plan else None
-             for row, plan in zip(rows, plans)]
+def plan_costs(cfg, rows, ending):
+    """What each of `rows` costs a month (money.price) on the plan `ending` (login_notes) names,
+    None with no plan read or no price known, and the sum of those known, None of none."""
+    costs = [money.price(cfg, row[0], plan, money.currency(cfg)) if plan else None
+             for row, (*_, plan) in zip(rows, ending)]
     known = [decimal.Decimal(str(cost)) for cost in costs if cost is not None]    # cents add up
+    return costs, sum(known) if known else None
+
+
+def subscriptions_value(cfg, rows):
+    """`Subscriptions`' value on `c`: how many logins `rows` (usage_rows) are, and the sum its page
+    ends its prices with."""
+    _, total = plan_costs(cfg, rows, login_notes(rows))
+    said = [f"{len(rows)} login{'' if len(rows) == 1 else 's'}"]
+    if total is not None:
+        said.append(f"{usage.amount(money.currency(cfg), total)} a month")
+    return [[(text, "muted")] for text in said]
+
+
+def price_cells(cfg, plans, costs, total, none):
+    """The `costs` of `plans` and their `total` (`plan_costs`) under the column's name: `none` with
+    no plan read, `?` with no price known; and, of several known, the lines of their sum."""
+    code = money.currency(cfg)
     cells = [f"{usage.SIGNS[code] if terminal.utf8() else code} a month",
              *(none if not plan else "?" if cost is None
                else usage.amount("", cost) for plan, cost in zip(plans, costs)),
-             usage.amount("", sum(known))]
+             usage.amount("", total or 0)]
     wide = max(map(terminal.cells, cells))
     *cells, total = [terminal.pad(cell, wide, right=True).replace(
         "?", terminal.styled("?", "amber")) for cell in cells]
     rule = terminal.styled(terminal.share_parts(0, wide)[1], "border")
-    return cells, [rule, total] if len(known) > 1 else []
+    return cells, [rule, total] if len(costs) - costs.count(None) > 1 else []
 
 
 def week_cell(left, said, warn, month):

@@ -89,7 +89,7 @@ class RowsKeepTheirSize(Sandbox):
         words = [("reset weekly", "w"), ("reset Fable", "f"), ("remove", "r")]
         rows = [(1, ("Claude", "max", "60%", "Sun"))]
         draw = lambda width, on, was=None: table.laid(
-            ("", "plan", "left this week", "new week"), (3, 1), rows, width, 1, words, on, was)
+            ("", "plan", "left this week", "new week"), (3, 1), rows, width, 1, {1: words}, on, was)
         with patch.object(terminal, "colour_depth", return_value=0):
             _, places = draw(40, None)
             self.assertEqual([cell[4] for cell in places[1][1][:-1]], ["w", "f"])

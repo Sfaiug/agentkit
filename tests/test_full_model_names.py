@@ -73,6 +73,7 @@ class FullNames(Sandbox):
                  for plan in tomllib.loads(path.read_text()).get("plans", {})}
         # as in the table of `Subscriptions` the owner chose, 25 Dec 2026
         self.assertEqual([named["promax"], named["Google AI Ultra"]], ["Pro Max", "AI Ultra"])
+        self.assertEqual(named["Antigravity Starter Quota"], "Starter")
         self.assertLessEqual(max(map(len, named.values())), 14, named)
         # `free` is also what a login refused as unpaid is on: no other plan takes its name
         self.assertEqual([plan for plan, name in named.items() if name == "free"], ["free"])

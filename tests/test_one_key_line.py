@@ -57,7 +57,7 @@ class OneKeyLine(unittest.TestCase):
             ENTER, lambda lines: "subscriptions" in lines[0])
         self.assertIn("› Models", stops)
         # Space where a model's mark is, Enter where a row or a meter opens
-        opens = [where for where in stops if where.split()[-1] in ("Models", "Subscriptions")]
+        opens = [where for where in stops if where.split()[1] in ("Models", "Subscriptions")]
         marks = "␣ main   w ▒ continue with"     # new seats' marks' own keys
         self.assertEqual({where: lines[-1] for where, lines in stops.items()},
                          {**dict.fromkeys(stops, NEW_KEYS),
