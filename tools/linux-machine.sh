@@ -93,6 +93,11 @@ linux_machine_up() {
     limactl autostart enable --condition=boot "$LINUX_INSTANCE" || return 1
     echo "linux: this Mac's Linux machine starts when the Mac does"
   fi
+  # The python3 this install runs on, for the daily move (linux_machine_follow): launchd's PATH may
+  # hold only an older one.  A link here, not a folder in the plist, whose changes ask for sudo.
+  local python
+  python=$(command -v python3) &&
+    { [ "$python" -ef "$dir/python3" ] || ln -sfn -- "$python" "$dir/python3"; } || return 1
   # Lima's daemon runs only at boot.  ak's own runs the check every minute; launchd reads a
   # changed plist only as it loads it, so one loaded is booted out before its plist changes: one
   # that will not go fails the install and keeps the old plist, which the next install finds
@@ -241,23 +246,21 @@ linux_machine_mount() {
 }
 
 # The Mac's ak, this file with it, goes where `ak update` takes any client's: to the version of its
-# recorded home, asked through Lima's own ssh file, as linux_machine_answers asks, so it is this
-# machine whatever the account's ssh setup calls lima-ak.  Nobody need type `ak` on a Mac whose
+# home, where that is this machine, asked through Lima's own ssh file, as linux_machine_answers
+# asks, whatever the account's ssh setup calls lima-ak.  Nobody need type `ak` on a Mac whose
 # sessions are opened from elsewhere: one set up on 14 Nov 2026 never got what came later, such as
 # its machine's free-space folder.  Once a day whatever came of the last try: each move runs
 # install.sh, the home moves many times a day, and an install that needs the Mac's password fails
 # here every time.
-# On no client, `ak update` upgrades the harnesses.  ~/.local/bin holds install.sh's python3.
 # It outlives the check, as launchd starts no next one while this one runs: a machine that stops
-# meanwhile still starts within a minute.  Nor does a pipe in a record's place hold the check:
-# `touch` waits for no reader.
+# meanwhile still starts within a minute.
 linux_machine_follow() {
-  local tried="$(linux_dir)/followed" server=$HOME/.agentkit/state/server
-  [ -f "$server" ] && [ "$(cat "$server")" = "$LINUX_MACHINE" ] || return 0
-  [ -z "$(find "$tried" -mmin -1440)" ] || return 0
+  local tried="$(linux_dir)/followed"
+  [ -z "$(find -L "$tried" -mmin -1440)" ] || return 0
   touch "$tried" || return 0
-  PATH=$HOME/.local/bin:$PATH AK_HOME_SSH_CONFIG=$(linux_dir)/ssh.config \
-    "$HOME/agentkit/bin/ak" update &
+  # the machine's folder holds the install's python3 (linux_machine_up)
+  PATH=$(linux_dir):$PATH "$HOME/agentkit/bin/ak" update --follow "$LINUX_MACHINE" \
+    "$(linux_dir)/ssh.config" &
 }
 
 # Whether the machine runs `true` within 30 s, asked through Lima's own ssh file, which Lima

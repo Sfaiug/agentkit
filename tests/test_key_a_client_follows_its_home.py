@@ -151,9 +151,10 @@ exec "$(dirname "$0")/transport" "$@"
             self.assertEqual(self.seen(), seen)
 
         recorded = (server := here.path / ".agentkit/state/server").read_text()
-        server.write_text("")
-        check()
-        self.assertFalse((lima / "followed").exists())
+        for other in ("", "acme-mini\n"):
+            server.write_text(other)
+            done = here.ak("update", "--follow", "lima-ak", str(here.at / "unread"), timeout=300)
+            self.assertEqual((done.code, done.out), (0, ""), done.err)
         server.write_text(recorded)
         check()
         self.assertEqual(self.seen(), (self.first, 0))
@@ -161,7 +162,11 @@ exec "$(dirname "$0")/transport" "$@"
         reaches((commit, 1))
         later = self.moved(self.home)
         check()
-        os.utime(lima / "followed", (time.time() - 86400,) * 2)
+        (tried := lima / "followed").rename(lima / "elsewhere")
+        tried.symlink_to("elsewhere")
+        for path in (tried, lima / "elsewhere"):
+            os.utime(path, (time.time() - 86400,) * 2, follow_symlinks=False)
+        check()
         check()
         reaches((later, 2))
         self.assertEqual((here.path / "asked").read_text(), "\n" * 2)

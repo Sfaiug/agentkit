@@ -845,12 +845,13 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
         return 0
 
 
-def follow(alias, progress=None):
+def follow(alias, progress=None, ssh_file=None):
     """Move ~/agentkit, on a client of `alias`, to the commit ~/agentkit is at on that home, as
     every move of ak goes (`update_agentkit`), once the home's move there is final
     (`versions.final`), its install.sh run again while it is owed: (exit code, "") once ~/agentkit
     is that commit, its install.sh passed, else (exit code, why not).  Clients, including
-    standbys, follow the home's final moves even while its live checks are running."""
+    standbys, follow the home's final moves even while its live checks are running.  `ssh_file`
+    is the one ssh config that names the home, else the account's own do."""
     # The home's own paths, which its shell resolves under its HOME: a Mac's under /Users follows
     # a Linux home's under /home.  The home is no client, so its keep link is where
     # `versions.keep_link` names it there.  A move links before it swaps, and a put-back swaps
@@ -862,10 +863,8 @@ def follow(alias, progress=None):
               f"[ ! -L {there(config.TMP / versions.KEEP)} ] || exit {UNSETTLED}\n"
               f'[ "$({head})" = "$head" ] || exit {UNSETTLED}\n'
               'echo "$head"')
-    # the ssh file a caller that has checked the home reached it by (tools/linux-machine.sh)
-    known = os.environ.get("AK_HOME_SSH_CONFIG")
     try:
-        asked = subprocess.run(["ssh", *(["-F", known] if known else []), alias,
+        asked = subprocess.run(["ssh", *(["-F", ssh_file] if ssh_file else []), alias,
                                 shlex.join(["sh", "-c", script])],
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True, timeout=FETCH_CAP)
@@ -912,20 +911,20 @@ def self_unavailable():
     return ""
 
 
-def update_self():
+def update_self(alias=None, ssh_file=None):
     """Fast-forward agentkit itself; the exit code.
 
     No checkout where one belongs is a skipped line rather than a failure: the harness
     result already reported stands either way.  A client follows its home (`follow`), and a
-    line says why where it stays, no failure either.
+    line says why where it stays, no failure either.  `alias` and `ssh_file` are as there.
     """
     why = self_unavailable()
     if why:
         print(f"update: agentkit: skipped: {why}")
         return 0
-    alias = config.server_alias()
+    alias = alias or config.server_alias()
     if alias:
-        code, why = follow(alias)
+        code, why = follow(alias, ssh_file=ssh_file)
         if why and not code:    # a move that failed said why already
             say(f"update: agentkit: does not follow {machines.label(alias)} yet: {why}")
         return code
@@ -2201,6 +2200,12 @@ def keep_current(log, now=None):
 def main(argv):
     if command_help.show("update", argv):
         return 0
+    if argv[:1] == ["--follow"] and len(argv) == 3:
+        # A Mac's daily move (tools/linux-machine.sh): to this home by this ssh file or nowhere.
+        # An install may be writing the record meanwhile, and with none a plain `ak update` is a
+        # server's, harnesses and gates with it.
+        config.ensure_dirs()
+        return update_self(*argv[1:]) if config.server_alias() == argv[1] else 0
     dry_run = argv[:1] == ["--dry-run"]
     if argv and not (dry_run and len(argv) == 1):
         raise config.Error(f"usage: ak update [--dry-run]  (got {argv[0]!r})")

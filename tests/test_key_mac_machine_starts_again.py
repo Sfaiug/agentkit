@@ -26,6 +26,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 import unittest
 
@@ -342,6 +343,31 @@ class RunningBefore(unittest.TestCase):
         calls = [[call[0] for call in mac.check(BOOT + 3600 + minute * 60)]
                  for minute in range(11)]
         self.assertEqual(calls, [[]] * 10 + [["stop", "edit", "start"]])
+
+class ItsOwnPython(unittest.TestCase):
+    """A Mac whose python3 new enough for ak is in a folder of its own, which launchd names to no
+    daemon."""
+
+    def test_its_check_runs_ak_on_the_python_the_install_ran_on(self):
+        mac = Watched()
+        self.addCleanup(mac.close)
+        home = mac.home
+        (own := home.path / "python").mkdir()
+        (own / "python3").write_text('#!/bin/sh\n[ "$1" != "$HOME/agentkit/bin/ak" ] ||'
+                                     ' { echo "$2" >"$HOME/ran"; exit; }\n'
+                                     f'exec {shlex.quote(sys.executable)} "$@"\n')
+        (own / "python3").chmod(0o755)
+        home.env["PATH"] = f"{own}:{home.env['PATH']}"
+        mac.install()
+        ak = home.path / "agentkit/bin/ak"
+        ak.parent.mkdir(parents=True)
+        ak.write_text("#!/usr/bin/env python3\n")
+        ak.chmod(0o755)
+        self.assertEqual(mac.check(BOOT + 3600), [])
+        deadline = time.monotonic() + 60
+        while not (ran := home.path / "ran").exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(ran.exists())
 
 class ItsOwnStore(unittest.TestCase):
     """A Mac whose Lima keeps its machines where LIMA_HOME names, which launchd passes on to
