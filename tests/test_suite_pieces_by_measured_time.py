@@ -316,11 +316,12 @@ class SilentLandings(LiveRuns):
         suite_times.keep(self.repo, self.log)
         self.assertEqual(self.silent(), (False, True, False))
         self.declare("new check")
+        rules = gitcall.git(self.other, "rev-parse", f"{config.RULES_REF}:AGENTS.md")
         spawn, prompts, shown = subprocess.Popen, set(), []
 
         def observe(cmd, *args, **kw):
             prompts.add((kw["env"].get("GIT_TERMINAL_PROMPT"), kw["env"].get("GH_PROMPT_DISABLED")))
-            if "show" in cmd:     # may fetch in a partial clone: with the caller's credentials
+            if list(cmd[-3:]) == ["cat-file", "blob", rules]:  # may fetch in a partial clone
                 shown.append((kw["env"].get("GIT_ASKPASS"), kw["env"].get("GIT_CONFIG_COUNT")))
             return spawn(cmd, *args, **kw)
 
