@@ -17,8 +17,9 @@ can give the menus'.  A server up later binds the hook socket in that looker's p
 Anything amiss goes cold: with no server, or one silent for WAIT, a menu reads for itself, and
 starts a server behind its first frame (`start`) where an install is stamped -- only there can one
 tell its code is old (`update.outdated`).  A server leaves once the install is newer than its
-code, starting the next, or once its socket is not its own or its checkout is gone: an update
-never serves old code, and a dead server costs one slow open, never a broken one.  It stays one
+code, starting the next -- but where it turned a login's menu away, which then starts one in its
+own environment -- or once its socket is not its own or its checkout is gone: an update never
+serves old code, and a dead server costs one slow open, never a broken one.  It stays one
 thread, so each fork is a whole copy of it: the reads, whose feature switches run in threads of
 their own, are the reader's, a process apart.  And it stays in memory (`_resident`): a server idle
 for hours is what a busy host swaps out first, and a fork of it read it back page by page before
@@ -43,7 +44,7 @@ NICE = 10       # ... and it gives way to the rest of the host meanwhile
 MAX_SUBSCRIBERS = 64   # the most screens a server wakes (`subscribe`): the oldest goes for another
 MARK = "AK_OWNER"   # what an `ak` command marks all it starts with (`owner`): the menu's too
 TMUX_OWNER = "AK_TMUX_OWNER"   # the seat that tagged a side session (`guard`), no start of ak's
-READ = "AK_MENU_READ"   # the descriptor a menu starting itself again leaves its last read on
+READ = "AK_MENU_READ"   # the descriptor a menu or server leaves its last read on for the next
 _STRIP = (MARK, TMUX_OWNER)
 
 
@@ -75,24 +76,33 @@ def _exactly(conn, size, deadline=None):
     return data
 
 
-def _start(repo, what="serve"):
+def _start(repo, what="serve", handing={}):
     """A server, or for `look` a looker alone, unmarked: it outlives whatever `ak` started it.
-    Beside another it ends at once."""
+    Beside another it ends at once.  `handing` is what `hand_on` adds for it."""
     import subprocess
     try:
         subprocess.Popen([sys.executable, os.path.join(repo, "agentkit", "warm.py"), what],
-                         env={key: value for key, value in os.environ.items() if key not in _STRIP},
+                         env={**{key: value for key, value in os.environ.items()
+                                 if key not in _STRIP}, **handing},
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+                         stderr=subprocess.DEVNULL, start_new_session=True,
+                         pass_fds=[int(fd) for fd in handing.values()])
     except OSError:
         pass             # the menu opens all the same, and the next one starts one
 
 
+def _login(environ):
+    """Whether `environ`, in bytes, is a login's: no seat's, nor of an account a seat runs on."""
+    from . import config
+    return not any(environ.get(os.fsencode(name))
+                   for name in (config.SESSION_ENV, config.ACCOUNT_ENV))
+
+
 def start(what="serve"):
-    """A server for the menus to come, or for `look` a looker alone for the seats' events, by the
-    live checkout alone and where an install is stamped."""
+    """A server for the menus to come, in a login's environment alone, or for `look` a looker
+    alone for the seats' events, by the live checkout alone and where an install is stamped."""
     from . import config, notify, update
-    if notify.installed_at() and update.publishes():
+    if (what == "look" or _login(os.environb)) and notify.installed_at() and update.publishes():
         _start(str(config.REPO), what)
 
 
@@ -124,8 +134,8 @@ def crossed(variable):
 
 
 def hand_on(last, code):
-    """What to add to the environment for `handed` to find `last`, a menu's last read made by
-    `code`, past an exec; a read not handed on is only a cold start."""
+    """What to add to the environment for `handed` to find `last`, a menu's or a server's last read
+    made by `code`, past an exec; a read not handed on is only a cold start."""
     import pickle
     try:
         return cross(READ, pickle.dumps([code, *last]))
@@ -167,6 +177,8 @@ def serve(lock):
     import math
     import struct
     config.load()                      # what it parses with, imported once here
+    # until the reader's first, the last read of the server an install ended
+    latest, read_at = handed(menu.CODE) or (None, None)
     for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", orch.MENU_ENV, *_STRIP):
         os.environ.pop(name, None)     # the menu's that started it: no seat is the reader's
     # each `ak` marks itself (`MARK`), drops any seat's tag (`TMUX_OWNER`) and sets the harnesses'
@@ -218,7 +230,7 @@ def serve(lock):
     # Made after the reader's fork so only the server and its forks hold them. A fork hands
     # the server each subscriber it lets in (`_answer`).
     sub_rx, sub_tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
-    subscribers = []                   # oldest first
+    subscribers, refused = [], False   # oldest first, and whether a login's menu was turned away
     watched = selectors.DefaultSelector()   # no FD_SETSIZE cap on its descriptors, as select has
     for each in (listener, reads, sub_rx):
         watched.register(each, selectors.EVENT_READ)
@@ -229,7 +241,7 @@ def serve(lock):
         subscriber.close()
 
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each fork reaped as it ends
-    latest, read_at, heard, moved = None, None, b"", False
+    heard, moved = b"", False
     while True:
         _resident()
         ready = {key.fileobj for key, _ in watched.select(menu.STIR)}
@@ -262,7 +274,9 @@ def serve(lock):
                     except OSError:
                         drop(subscriber)
         if sub_rx in ready:
-            for fd in socket.recv_fds(sub_rx, 1, 1)[1]:
+            word, fds, *_ = socket.recv_fds(sub_rx, 1, 1)
+            refused = refused or word == b"R"
+            for fd in fds:
                 try:
                     subscriber = socket.socket(fileno=fd)   # refuses, unwritten, what is no socket
                 except OSError:
@@ -290,6 +304,7 @@ def serve(lock):
                 os.close(reads)
                 _answer(conn, latest, names, own, sub_tx, read_at=read_at)
             conn.close()
+    moved = moved and not refused      # the menu turned away starts the next, in its environment
     try:
         if os.stat(sock).st_ino == ino:
             os.unlink(sock)            # the next menu goes cold rather than wait on this one
@@ -308,7 +323,7 @@ def serve(lock):
     # the new code's, but for an install stamped ahead of the clock: the next would be as stale
     # as this one, and start another
     if moved and notify.installed_at() <= time.time():
-        _start(str(config.REPO))
+        _start(str(config.REPO), handing=hand_on([latest, read_at], menu.CODE))
     os._exit(0)
 
 
@@ -409,8 +424,8 @@ def _answer(conn, latest, names, own, subs=None, read_at=None):
     """In a fork of the server: answer a menu's `read` with `latest`, and its `read_stamped` with
     `read_at`, when that read began, before it, where this checkout and its compared environment
     (`names`, `own`) match; hand a screen's `subscribe` to the server on `subs` where they do and
-    its code is this one's; stop a seat for `stop` where they do, once its client says go
-    (`_stop`).  Never returns."""
+    its code is this one's, or say there a login's was turned away; stop a seat for `stop` where
+    they do, once its client says go (`_stop`).  Never returns."""
     import math
     import signal
     import socket
@@ -430,9 +445,12 @@ def _answer(conn, latest, names, own, subs=None, read_at=None):
                 frame = os.fsencode(menu.CODE) + b"\0" + stamp + latest
                 conn.sendall(len(frame).to_bytes(4, "big") + frame)
         elif fields[1] == b"subscribe":
-            if (_same_uid(conn) and len(fields) >= 3 and os.fsdecode(fields[2]) == menu.CODE
-                    and _same_env(_environ(fields[3:]), names, own)):
-                socket.send_fds(subs, [b"S"], [conn.fileno()])
+            if _same_uid(conn) and len(fields) >= 3 and os.fsdecode(fields[2]) == menu.CODE:
+                environ = _environ(fields[3:])
+                if _same_env(environ, names, own):
+                    socket.send_fds(subs, [b"S"], [conn.fileno()])
+                elif _login(environ):
+                    subs.send(b"R")
         elif fields[1] == b"stop":
             # a dry run prints what it would stop, which nobody behind the menu reads
             if (_same_uid(conn) and len(fields) >= 4 and fields[2] and fields[3] == b"0"

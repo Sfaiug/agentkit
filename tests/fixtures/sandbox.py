@@ -143,7 +143,8 @@ class Sandbox(unittest.TestCase):
                                  # picks as marked, never by the minute a run's id holds
                                  "AK_PICK_DRAW": ""}))
         # the owner's commands, never those of the seat the suite happens to be started in
-        os.environ.pop(config.SESSION_ENV, None)
+        for name in (config.SESSION_ENV, config.ACCOUNT_ENV):
+            os.environ.pop(name, None)
         for name in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
             self.stack.enter_context(patch.object(config, name, self.root / name.lower()))
         # no live harness listing in a throwaway HOME: a background `_keep` child outlives

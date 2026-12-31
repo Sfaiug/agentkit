@@ -116,6 +116,30 @@ class ApplySaysWhatItWillChange(Sessions):
         self.click("Opus 5.5 ", mark, nth)
         self.term.wait(lambda s: [n.count("■") for n in lines(s) if n[2:].startswith("Opus 5.5 ")] == [ticked])
 
+    def test_a_model_taken_out_ticks_the_roles_it_was_in_alone(self):
+        spare = {name: {"harness": "claude", "label": label} for name, label in (
+            ("neon", "4 Neon"), ("cafe", "3 Cafe"))}
+        akconfig.write(self.home, {**MODELS, **spare}, workers=["opus", "fable"], reviewers=["opus", "astra"],
+                       extra='[defaults.continue_with]\nworkers = ["cafe"]')
+        self.up({"acme-a": {"model": "fable", "record": CALM}})
+        self.term.keys("Enter")             # the orchestrator's efforts looked at first: worked in before
+        self.term.wait("■ xhigh")
+        self.term.keys("Escape")
+        self.term.wait("a apply to current sessions")
+        for label, ticked in (("4 Neon", "› □ orchestrates   □ builds   □ reviews"),     # in no role
+                              ("3 Cafe", "□ orchestrates › ■ builds   □ reviews"),      # continued with
+                              ("Opus 5.5", "□ orchestrates › ■ builds   ■ reviews")):
+            self.click("Claude Code", "Claude Code")
+            self.term.wait(f"■ {label}")
+            self.click(f"■ {label}", f"■ {label}")
+            self.term.wait(f"[□]{label}")
+            self.term.keys("Escape")
+            self.term.wait("a apply to current sessions")
+            self.term.keys("a")
+            self.term.wait(ticked)
+            self.term.keys("Escape")
+            self.term.wait("a apply to current sessions")
+
     def test_a_starts_on_every_role_this_visit_changed(self):
         marks = {"workers": ["opus", "fable"], "reviewers": ["astra"]}
         akconfig.write(self.home, MODELS, **marks)
