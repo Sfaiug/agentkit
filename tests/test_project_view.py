@@ -137,7 +137,7 @@ class ProjectView(Sandbox):
         original = self.root / "t.md"
         original.write_text("---\nfiles: menu.py\n---\n# fix the menu\n")
         self.add_run("r1", "design", state="queued", task_file=str(original))
-        expected = [("design", [], {"menu.py"}, set(), set())]
+        expected = [("design", [], {"menu.py"}, set(), set(), set())]
         original.write_text("---\nfiles: billing.py\n---\n# the next task\n")
         self.assertEqual(orch.in_flight("fix-api", self.acme), expected)
         original.unlink()
@@ -154,7 +154,7 @@ class ProjectView(Sandbox):
         task.write_text("---\nfiles: docs/guide.md\n---\n# t\n")
         self.add_run("r1", "design", state="queued", task_file=str(task))
         self.assertEqual(orch.in_flight("fix-api", self.acme),
-                         [("design-ui", ["current line"], {"docs/guide.md"}, set(), set())])
+                         [("design-ui", ["current line"], {"docs/guide.md"}, set(), set(), set())])
         self.plan("design-ui", "- [ ] new line\n")
         self.assertEqual(orch.in_flight("fix-api", self.acme)[0][1], ["new line"])
 
@@ -169,7 +169,7 @@ class ProjectView(Sandbox):
         self.add_run("r1", "builder", state="running", worktree=str(tree), base_sha=base)
         self.assertEqual(orch.in_flight("fix-api", self.acme),
                          [("builder", [], {"added.py", "app.py", "kept.py", "moved.py", *names},
-                           set(), set())])
+                           set(), set(), set())])
 
     def test_view_leaves_seat_records_plans_and_runs_unchanged(self):
         self.plan("design", "- [ ] current line\n")
@@ -209,7 +209,34 @@ class ProjectView(Sandbox):
     def test_an_open_line_keeps_its_words_however_its_box_is_spelled(self):
         self.plan("design", "- [ ]\tpreserve the export\n* [X]  tidy the menu\n")
         self.assertEqual(orch.in_flight("fix-api", self.acme),
-                         [("design", ["preserve the export", "tidy the menu"], set(), set(), set())])
+                         [("design", ["preserve the export", "tidy the menu"], set(), set(), set(), set())])
+
+    def test_preflight_pr_files_stay_separate_wrap_and_clear_with_a_worktree(self):
+        tree, wt_base = self.clean_worktree()
+        (self.acme / ".git").rmdir()
+        git(self.acme, "clone", "-q", str(tree), str(self.acme))
+        base = git(self.acme, "rev-parse", "HEAD")
+        (self.acme / "my  dir").mkdir()
+        (self.acme / "my  dir/a.py").write_text("new\n")
+        (self.acme / "kept.py").write_text("two\n")
+        git(self.acme, "add", ".")
+        git(self.acme, "commit", "-qm", "pr")
+        head = git(self.acme, "rev-parse", "HEAD")
+        (tree / "app.py").write_text("wip\n")
+        (tree / "kept.py").write_text("wip\n")
+        self.plan("builder", "- [ ] update the menu\n")
+        self.add_run("r1", "builder", state="running", worktree=str(tree), base_sha=wt_base)
+        self.add_run("r2", "builder", state="queued", review_pr="https://github.com/acme/widget/pull/7",
+                     own_orchestrator="opus", **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": base, "head_sha": head}})
+        heading = ["filed fix-api under acme", "in flight on acme, plan around it:", "  builder", "    plan: update the menu"]
+        with patch.object(terminal, "layout_width", return_value=36):
+            self.assertEqual(self.file().splitlines(), heading + [
+                "    PR files at preflight: kept.py,", "    my  dir/a.py", "    changing: app.py, kept.py"])
+        clean_wt = self.root / "wt-pr-clean"
+        git(self.acme, "worktree", "add", "-q", "--detach", str(clean_wt), base)
+        with run_record.record(config.RUNS / "r2") as saved:
+            saved.update(state="running", worktree=str(clean_wt), base_sha=base)
+        self.assertEqual(self.file().splitlines(), heading + ["    changing: app.py, kept.py"])
 
     def test_nothing_in_flight_says_so(self):
         self.plan("idle", "- [x] all done\n")

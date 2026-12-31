@@ -9,7 +9,8 @@ whatever their size.  A new launch takes its seat's turn, as a task's does.
 Offline, on the `fixtures.own_pr` stage.
 """
 
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+import io
 import os
 from pathlib import Path
 import sqlite3
@@ -432,6 +433,98 @@ class OwnPrSizeBeforeSlot(OwnPr):
         self.assertEqual((why, spawned, own_state["state"]), (None, 1, "running"))
         self.assertEqual(own_state["repo"], str(self.repo))
         self.assertNotIn(memory_forecast.TRIAL_REPO, own_state)
+
+    def test_a_queued_review_shows_the_files_seen_at_preflight(self):
+        os.environ.pop("AK_MAX_RUNS")
+        os.environ["AK_HOST_READINGS"] = "{}"
+        for name in (".slots.lock", ".slots.queue"):
+            (config.RUNS / name).touch()
+        config.CODE.mkdir(parents=True, exist_ok=True)
+        original = config.CODE / "acme"
+        original.symlink_to(self.repo)
+        config.save_session(self.cfg, "design", "opus", ["opus"])
+        base_sha = self.git("rev-parse", "origin/main")
+        heading = ["filed design under acme", "in flight on acme, plan around it:", "  fix-api"]
+        empty = ["filed design under acme", "nothing else in flight on acme"]
+
+        def project(seat="design"):
+            with patch.dict(os.environ, {"COLUMNS": "80"}), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(orch.main(["project", seat, "acme"]), 0)
+            return out.getvalue().splitlines()
+
+        why, spawned, state = self.launch()
+        self.assertEqual((why, spawned, state["state"], state["repo"], state[record.PREFLIGHT_PR_COMMITS]),
+                         (None, 1, "queued", str(self.repo), {"base_sha": base_sha, "head_sha": self.heads[0]}))
+        self.assertTrue({"own_pr", "base_sha", "head_sha"}.isdisjoint(state))
+        self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt"])
+        self.assertEqual(project("fix-api"), ["filed fix-api under acme", "nothing else in flight on acme"])
+
+        # Running before a worktree (even after a shallow fetch) still shows the preflight snapshot.
+        directory = config.RUNS / state["run_id"]
+        with record.record(directory) as saved:
+            saved.update(state="running", own_pr=True)
+        self.git("fetch", "-q", "--depth=1", "origin", "fix-api")
+        self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt"])
+        self.git("fetch", "-q", "--unshallow", "origin")
+        # A later push keeps the prior snapshot until rejudgement (unchanged path and symlink alias).
+        self.git("checkout", "-q", self.heads[0])
+        (self.repo / "later.txt").write_text("added\n")
+        self.git("add", "later.txt")
+        self.git("commit", "-qm", "Later push")
+        later = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "--force", "origin", f"{later}:refs/heads/fix-api")
+        with record.record(directory) as saved:
+            saved["state"] = "queued"
+        self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt"])
+        run.preflight(directory, {"--review-pr": URL}, lambda _: None, validate=self.assertIsNotNone)
+        both = heading + ["    PR files at preflight: fence.txt, later.txt"]
+        self.assertEqual((record.read_state(directory)[record.PREFLIGHT_PR_COMMITS], project()),
+                         ({"base_sha": base_sha, "head_sha": later}, both))
+        remote = self.root / "mirrors/acme/widget.git"
+        remote.parent.mkdir(parents=True)
+        remote.symlink_to(self.remote)
+        self.git("remote", "set-url", "origin", str(remote))
+        (config.CODE / "a-new-alias").symlink_to(self.repo)
+        with record.record(directory) as saved:
+            saved.update(repo=str(original), **{record.PREFLIGHT_PR_COMMITS: state[record.PREFLIGHT_PR_COMMITS]})
+        with patch.object(run, "checkout_for", side_effect=lambda name, _log: run.local_checkout(name)):
+            run.preflight(directory, {"--review-pr": URL}, lambda _: None, validate=self.assertIsNotNone)
+        aliased = record.read_state(directory)
+        self.assertEqual((aliased["repo"], aliased[record.PREFLIGHT_PR_COMMITS], project()),
+                         (str(original), {"base_sha": base_sha, "head_sha": later}, both))
+        # Replacement refs never alter the saved snapshot; different/non-string repos stay safe.
+        self.git("update-ref", f"refs/local-history/{later}", base_sha)
+        with patch.dict(os.environ, {"GIT_REPLACE_REF_BASE": "refs/local-history/"}):
+            self.assertEqual(project(), both)
+        self.git("replace", later, base_sha)
+        self.assertEqual(project(), both)
+        self.git("replace", "-d", later)
+        with patch.object(run, "started_on", return_value="new"), \
+                patch.object(run, "installed_head", return_value="new"):
+            for bad_repo in (str(self.root / "other" / self.repo.name), [], {}):
+                with record.record(directory) as saved:
+                    saved.update(repo=bad_repo, judged_on="old")
+                self.assertEqual(run.judge_queued(directory, {"--review-pr": URL}, lambda _: None,
+                                                  self.cfg, validate=self.assertIsNotNone), 0)
+                after = record.read_state(directory)
+                self.assertEqual((after["repo"], after["judged_on"], record.PREFLIGHT_PR_COMMITS in after),
+                                 (bad_repo, "new", False))
+        # Absent/broken hints stay quiet; once a worktree exists, use the ordinary view alone.
+        for bad in (None, {"base_sha": base_sha, "head_sha": "0" * 40}):
+            with record.record(directory) as saved:
+                saved["repo"] = str(self.repo)
+                saved.pop(record.PREFLIGHT_PR_COMMITS, None) if bad is None else saved.__setitem__(record.PREFLIGHT_PR_COMMITS, bad)
+            self.assertEqual(project(), empty)
+        wt = self.root / "wt-pr"
+        self.git("worktree", "add", "-q", "--detach", str(wt), base_sha)
+        with record.record(directory) as saved:
+            saved.update(state="running", worktree=str(wt), base_sha=base_sha,
+                         **{record.PREFLIGHT_PR_COMMITS: {"base_sha": base_sha, "head_sha": later}})
+        self.assertEqual(project(), empty)
+        (wt / "fence.txt").write_text("edited\n")
+        self.assertEqual(project(), heading + ["    changing: fence.txt"])
+        self.pr.update(author="stranger")
+        self.assertNotIn(record.PREFLIGHT_PR_COMMITS, self._launch_external(session="fix-api"))
 
 
 if __name__ == "__main__":
