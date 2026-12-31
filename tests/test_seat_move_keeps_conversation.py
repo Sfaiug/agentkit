@@ -458,6 +458,16 @@ class SeatMove(Sandbox):
             self.assertTrue(moves(None))
             self.assertEqual((self.record()["orchestrator"], launch.call_count), ("opus", 2))
 
+    def test_a_side_chat_on_its_pane_keeps_a_codex_seat_running_without_its_server(self):
+        config.update_session(SEAT, orchestrator="astra")
+        self.pane = capture("codex-covered-pane.txt")
+        before = self.record()
+        with patch.object(harness.Harness, "side_chat_open", return_value=None):
+            self.assertEqual(self.move("opus"), f"{SEAT} stays on astra: close its side chat first")
+        self.assertEqual((self.respawned, self.record()), ([], before))
+        self.pane = capture("codex-prompt-pane.txt")
+        self.assertEqual(self.move("opus"), "")
+
     def test_a_launch_that_fails_leaves_the_record_as_it_was(self):
         self.refused = "tmux refused; the old pane is still running"
         self.ended = True
