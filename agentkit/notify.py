@@ -2340,10 +2340,24 @@ def dialog_answers(name, seat=None):
     return [(at, replies, asked) for at, (replies, asked) in dialogs.items() if replies]
 
 
+def _ak_alone(plugin, *seat):
+    """Did ak write every prompt of that conversation, none of its owner's (`owner_words`) being
+    there? A line cut short or a prompt with no time can be the owner's, which their readers
+    leave out, and the model's answers alone show that a prompt is lost, unless the conversation
+    goes on from a compaction's summary."""
+    if names := plugin.read_by(*seat):
+        for _ in harness.objects(names, check_lines=True):
+            pass
+    said = plugin.said(*seat)
+    typed = sum(turn["who"] == "user" for turn in said or ())
+    return (typed == len(plugin.user_messages(*seat))
+            and bool(typed or said and plugin.compacted(*seat)))
+
+
 def _intent(name, done_at):
     """Record the done on the finishing conversation. Of the owner's words the done checker
     reads, the first after the latest done starts this delivery. We may miss an earlier start
-    where a conversation cannot be read, holds nothing or has their first word after this done.
+    where a conversation has their first word after this done, or none and is not `_ak_alone`.
     Even a done with an unknown start or unchanged work bounds the next delivery."""
     from . import done_check, menu, plan
 
@@ -2360,9 +2374,9 @@ def _intent(name, done_at):
     with suppress(OSError, ValueError, config.Error), harness.strictly():
         said = done_check.owner_words(name, seats)
         first = {key(seat): at for at, *_, seat in reversed(said)}
-        # where ak moved the seat, all that was said can be its own line and the model's answers
+        # where ak moved the seat, the owner need not write again
         whole = said and all(first[key(seat)] <= done_at if key(seat) in first
-                             else seat[0].said(*seat[1:]) for seat in seats)
+                             else _ak_alone(*seat) for seat in seats)
     records = menu.run_records()
     merged = sorted(directory.name for directory, state in records
                     if state.get("merged") and transitions.launched_session(state) == name)
@@ -2375,7 +2389,7 @@ def _intent(name, done_at):
         if None in known:
             return
         last, since, then = max(known, key=lambda row: (row[0] is not None, row[0]))
-        began = next((at for at, *_ in said if (last or 0) < at <= done_at), None)
+        began = next((at for at, *_ in said if at <= done_at and (last is None or at > last)), None)
         if work == then or (last is None and began < since):
             began = None
     # the runs the seat started for it, whose going live is the intent's

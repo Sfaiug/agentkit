@@ -98,12 +98,33 @@ class DeliveryIntentLink(Sandbox):
         self.done(40)
         self.assertEqual(self.receipts(), ([("claude:c", 40, 10)], [("claude:c", 40, "run")]))
         path = claude.transcript_path(left[1], "b")
-        for at, damage in ((60, lambda: path.write_text("{\n")), (70, path.unlink)):
+        whole = claude.transcript_path(left[1], "c").read_text()     # ak's line, then an answer
+        ours = whole + json.dumps({"type": "assistant", "timestamp": 31, "message": {
+            "role": "assistant", "content": [{"type": "text", "text": "Working on it"}]}}) + "\n"
+        summary = json.dumps({"type": "user", "isCompactSummary": True, "timestamp": 30,
+                              "message": {"role": "user", "content": "Where it stood"}}) + "\n"
+        path.write_text(ours.replace(whole, summary))
+        self.said("c", 50)
+        self.ended("run-55", owner="fix-api", started_at=55, merged=True)
+        self.done(55)
+        self.assertEqual(self.receipts()[0][-1], ("claude:c", 55, 50))
+        undated = whole.replace("30", "null")
+        for at, damage in ((60, lambda: path.write_text("{\n")),
+                           (62, lambda: path.write_text(ours.replace(whole, undated))),
+                           (63, lambda: path.write_text(ours.replace(whole, ""))),
+                           (64, lambda: path.write_text(whole[:-2] + "\n" + ours)),
+                           (70, path.unlink)):
             damage()
             self.said("c", at - 1)
             self.ended(f"run-{at}", owner="fix-api", started_at=at, merged=True)
             self.done(at)
             self.assertEqual(self.receipts()[0][-1], ("claude:c", at, None))
+
+    def test_a_first_word_at_time_zero_starts_the_delivery(self):
+        self.said("a", 0)
+        with patch.object(history, "last_done", lambda _conversation: (None, 0, None)):
+            self.done(30)
+        self.assertEqual(self.receipts(), ([("claude:a", 30, 0)], []))
 
     def done_during_change(self, at, **fields):
         read = notify.conversation_of
