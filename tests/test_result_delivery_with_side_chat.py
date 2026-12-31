@@ -478,7 +478,7 @@ class SideChat(MainResult):
         prompt = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text()
         covered = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().split("\n")[0] + "\n" + self.pane
         spent = failed("codex", "usage_limit_exceeded", None, "You have hit your usage limit.")
-        room, moved, asked, unanswered, answer, preparing = {"default": {}}, [], [], [], self.answer, QUIET
+        room, moved, asked, unanswered, answer, meanwhile = {"default": {}}, [], [], [], self.answer, QUIET
 
         def server(method, **kw):
             asked.append(method)
@@ -492,8 +492,12 @@ class SideChat(MainResult):
                 out.writelines(json.dumps(entry) + "\n" for entry in entries)
 
         def relaunch(_cfg, _name, _log, login, _continuing, still, _model):
-            preparing()
-            if not still("%7"):
+            launch = config.session_record("acme")["codex_launch"]
+            codex.prepare("acme", self.root, "main")        # as `orch.launch` does before its last look
+            meanwhile()
+            kept = not still("%7")
+            config.update_session("acme", codex_launch=launch)
+            if kept:
                 raise orch.Kept
             moved.append(login)
         for owner, name, fake in ((watch.usage, "collect", lambda *_a, **_kw: {"openai": {"accounts": room}}),
@@ -513,7 +517,7 @@ class SideChat(MainResult):
             watch.seat_write("acme", usage_wait={"since": 9000, "until": 9999, "continue": True, "reason": "spent"})
             return look(pane)
 
-        self.loaded = {"side": "tui_side_chat"}
+        self.loaded, self.cfg["providers"]["openai"]["accounts"] = {"side": "tui_side_chat"}, ["default"]
         for self.goal, lines, sets in ((None, 1, 0), ("paused", 1, 0), ("usageLimited", 0, 1),
                                        ("blocked", 1, 0)):      # not by its usage: that goal is left
             self.assertEqual(back(covered), (lines, sets, [], False))
@@ -532,7 +536,8 @@ class SideChat(MainResult):
             self.starts, watch.time.time.return_value = False, 10000
             self.assertEqual(back(covered), (line, goal, [], True))
             room = {"default": {"out": True}}       # and the usage out again meanwhile
-            self.assertEqual(look(covered), (line, goal, [], True))
+            self.assertEqual(look(prompt), (line, goal, [], True))
+            self.assertNotEqual(watch.seat_read("acme")["usage_wait"]["reason"], "spent")
             room = {"default": {}}
             for watch.time.time.return_value, sent in (10300, 1), (10301, 2):
                 self.assertEqual(look(covered), (sent * line, sent * goal, [], True))
@@ -556,19 +561,19 @@ class SideChat(MainResult):
         self.assertEqual(back(covered), (1, 0, [], False))      # unless the usage refused that turn too
         # restarted as before: no side chat, a server that takes no line, another login that has room
         self.cfg["providers"]["openai"]["accounts"] = ["default", "second"]
+        self.lost, self.starts = True, False
+        self.assertEqual(back(covered), (1, 0, [], True))
+        write(started("turn-3"))        # an unanswered line that came keeps it from no other login
+        room = {"default": {"out": True}, "second": {}}
+        self.assertEqual(look(prompt), (1, 0, ["second"], False))
         for self.loaded, queues, room, login in (({}, True, {"default": {}}, "default"),
                                                  ({"side": "tui_side_chat"}, None, {"default": {}}, "default"),
                                                  ({"side": "tui_side_chat"}, True, {"default": {"out": True}, "second": {}}, "second")):
             config.update_session("acme", codex_queues=queues)
             self.assertEqual(back(prompt), (0, 0, [login], False))
-
-        room, launch = {"default": {}}, config.session_record("acme")["codex_launch"]
-        for change in lambda: self.loaded.update(side="tui_side_chat"), lambda: unanswered.append(listing):
-            def preparing():        # as `orch.launch` does before its last look: one opens meanwhile, or no answer
-                codex.prepare("acme", self.root, "main")
-                change()
+        room = {"default": {}}      # not where one opens as that is prepared, or its server says no more
+        for meanwhile in lambda: self.loaded.update(side="tui_side_chat"), lambda: unanswered.append(listing):
             self.loaded = {}
-            config.update_session("acme", codex_launch=launch, codex_queues=True)
             self.assertEqual(back(prompt), (0, 0, [], True))
 
     def test_beside_a_goal_paused_before_the_refused_turn_the_line_is_queued(self):

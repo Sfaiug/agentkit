@@ -5812,7 +5812,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     return False
 
 
-def type_into(session, text, log, stale=lambda held: False, *, source="ak", asked=False):
+def type_into(session, text, log, stale=lambda held: False, *, source="ak", asked=False, spent=False):
     """One line and Enter into a seat, the way the inbox is asked its question.
 
     `stale` is asked beside the owner's question, under the same lock and with the name the
@@ -5820,13 +5820,14 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     `asked` types it past an open question too: the line goes on with a turn it never stopped.
     None goes in before a relaunch's own (`relaunch_first`).
     Queued on the seat's main conversation where its server takes lines (`_offer_main`): None not
-    yet, and its mark where that server never answered.
+    yet, and its mark where that server never answered.  With `spent`, a goal the usage stopped there
+    is set going again instead, as the line would run one turn and leave it stopped.
     """
     refused = lambda held: (not asked and holds_typing(held)
                             or stale(held) or relaunch_first(held, text))
     plugin, thread = _main_route(session["name"], None)
     if thread is not False:
-        return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
+        return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None, spent) or None
     return type_checked(session, refused_too(plugin, session["name"], text, None), log, None,
                         guard=lambda: notify.session_lock(session["name"]),
                         veto=refused, source=source)
@@ -6712,7 +6713,7 @@ def offer_arrived(name, mark, cfg=None, deadline=None):
     return arrived
 
 
-def _offer_main(session, mark, receipt, stale, cfg):
+def _offer_main(session, mark, receipt, stale, cfg, spent=False):
     """Queue the line of that mark on the seat's main conversation: keys go to whichever chat its
     pane has open.  True once a turn there has it.  `receipt` keeps the mark before the line goes,
     and is handed None where it did not; without one, True once its server took it, and the mark,
@@ -6739,10 +6740,9 @@ def _offer_main(session, mark, receipt, stale, cfg):
 
             receipt or kept_asked_first(dict(session, name=held), plugin.name)
             offer = plugin.queue_result
-            if not receipt and text == keystroke(plugin.name, text):
-                # To its server a command is words; and beside a goal the usage stopped, `continue` runs
-                # one turn and leaves it so.  A goal set going brings no line for a `receipt` to await.
-                offer, text = functools.partial(plugin.continue_main, spent=text == CONTINUE_LINE), CONTINUE_LINE
+            if spent or text != CONTINUE_LINE and text == keystroke(plugin.name, text):
+                # to its server a command is words
+                offer, text = functools.partial(plugin.continue_main, spent=spent), CONTINUE_LINE
             deadline = time.monotonic() + SENT_WAIT     # the offer's and the look's after it
             answer = offer(held, thread, text, mark["message_id"], allow, deadline=deadline)
             if answer == "unsent":
@@ -8024,13 +8024,13 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     arrived = offer_arrived(name, sent, cfg) if sent else False
     if side:
         owned, cue = False, ""      # its server knows the main chat's goal, whatever is drawn
-    if side or sent:
+    if side or sent and side is not None:
         # The owner's Escape there ends the wait, and so does a turn since, over by now too, that the
         # usage did not refuse: theirs, or that of the line or goal whose server never answered (`sent`).
         stopped = hook_state(harness, heard)[1] in marked_events(harness, "interrupt")
         own_turn = own_turn or not refusal and bool(
             stopped or prompted_at(name) > waiting["since"] or arrived or sent and sent["refused"])
-        if arrived is None and side is not None and not own_turn:
+        if arrived is None and not own_turn:
             return True       # it may still come
 
     def said(text):
@@ -8197,7 +8197,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 elif continuing:
                     sent = type_into(       # none behind its owner's prompt or Escape meanwhile
                         current_seat, keystroke(harness, cue), log,
-                        lambda held: side and hook_facts(held) != heard, asked=True)
+                        lambda held: side and hook_facts(held) != heard, asked=True, spent=bool(side))
                     if isinstance(sent, dict):
                         seat_write(name, usage_wait={**waiting, "sent": {**sent, "refused": refusal}})
                     if sent is not True:
