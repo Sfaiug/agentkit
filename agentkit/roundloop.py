@@ -541,7 +541,8 @@ def replay_checkout(lp, head=None, paths=(), *, base=None):
 def regression_reads(lp):
     """What the run's regression.sh reads on base: base, the script with the files beside it, and
     the changed checks overlaid; None without a script. Kept as `regression_checked` once it failed
-    there, it stands for no other base, script or checks.
+    there, it stands for no other base, script or checks, nor for another `exit`: a run resumed from
+    an ak that took any failure there has a record without one, and is probed again.
 
     A branch that changes only checks fixes a defect in a check itself; overlaying them
     would make base the branch, so its regression runs on base as it is.
@@ -557,7 +558,7 @@ def regression_reads(lp):
     beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
     files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
              if path.is_file() and "__pycache__" not in path.parts]
-    return {"base_sha": lp.base_sha,
+    return {"base_sha": lp.base_sha, "exit": 1,
             "script_sha256": hashlib.sha256(repr(files).encode()).hexdigest(),
             "tests_sha256": hashlib.sha256(repr(overlaid).encode()).hexdigest() if overlaid else None}
 
