@@ -135,9 +135,40 @@ class ClaimStamp(unittest.TestCase):
             settled, _ = hold.take(lambda: False), hold.take(lambda: False)
             self.stamp([settled])
             sampled = gate._room_readings    # the settled piece ends while the next asks for more
-            with patch.object(gate, "_room_readings", lambda: hold.give(settled) or sampled()), self.stamps() as stamps:
+            with patch.object(gate, "_room_readings", lambda owned: hold.give(settled) or sampled(owned)), \
+                    self.stamps() as stamps:
                 grown = hold.take(lambda: False, wanted=lambda: 2)
             self.assertEqual((hold.idle, self.starting(grown, settled), stamps), ([settled], [True, False], [True]))
+
+    def test_looking_for_more_keeps_each_price_vouched_for(self):
+        read = host.host_readings
+
+        def sample(**modes):
+            modes["cpu_peers"]()    # a check sharing its caller's CPU limits
+            return read(**modes)
+
+        def check(expected):    # closing a probe here would drop our own record lock
+            child = os.fork()
+            if not child:
+                try:
+                    with gate._place_costs():
+                        prices = gate._held_prices(2, vouched=True)
+                    os._exit(int(prices != expected))
+                finally:
+                    os._exit(1)
+            self.assertEqual(os.waitpid(child, 0), (child, 0))
+
+        price = (*fixture.COST, None, 0)
+        with self.request() as hold:
+            with patch.object(host, "host_readings", sample):
+                self.assertEqual(hold.more(hold.slots, len(hold.idle), hold.cost)[0], [])
+            check({0: price, 1: price})
+            with patch.object(os, "ftruncate", side_effect=OSError(errno.ENOSPC, "full")):
+                hold.suite((1, 600))
+            check({0: None, 1: None})
+            hold.suite(fixture.COST)
+            check({0: price, 1: price})
+        check({})
 
     def test_a_price_said_starts_no_piece(self):
         self.sample(free=1550)
@@ -169,7 +200,7 @@ class ClaimStamp(unittest.TestCase):
             (pieces := gate._Pieces(range(3))).hold, pieces.there = hold, 1
             first, _ = (pieces.next(lambda: False, None) for _ in range(2))
             read, waits = gate._room_readings, []
-            def alongside_sample():
+            def alongside_sample(owned):
                 with patch.object(gate, "_room_readings", read), \
                         patch.object(gate, "suite_cost", return_value=(None, 1, 1500)):
                     remote = pieces.next(lambda: False, "helper")
@@ -178,7 +209,7 @@ class ClaimStamp(unittest.TestCase):
                     rival = self.enterContext(self.request())
                     self.assertEqual([s.name for s in rival.slots], [first[1].name])
                     pieces.done(remote[0], gate.helper.FULL, remote[1], "helper")
-                    return read()
+                    return read(owned)
             with patch.object(gate, "_room_readings", alongside_sample), patch.object(hold.lock, "wait", waits.append):
                 self.assertIsNone(pieces.next(lambda: bool(waits), None))
             self.assertEqual(sorted(cost[1] for cost in gate._heavy_held()), [500, 1500])
@@ -211,7 +242,7 @@ class ClaimStamp(unittest.TestCase):
                 self.sample(total=20000, free=1050 + 500 * grown)
                 opened = fds()
                 # one piece ends while the next grows the hold, then takes the turn it gave back
-                with patch.object(gate, "_room_readings", lambda: hold.give(active[0]) or read()):
+                with patch.object(gate, "_room_readings", lambda owned: hold.give(active[0]) or read(owned)):
                     self.assertIs(hold.take(lambda: False), active[0])
                 self.assertEqual((set(hold.slots), hold.idle), (set(active), []))
                 with descriptors(opened + 2 - fds()):    # a stop check's two above the turns kept
