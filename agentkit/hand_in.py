@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -599,13 +600,13 @@ def check_disputes(turn, records):
                            + '\nor concede with `ak hand-in concede path:line "why"`.')
 
 
-def failed_checks(turn, commands):
+def failed_checks(turn, commands, until=None):
     from . import record, worker
     timeout = shutil.which("timeout")
     if not timeout:
         return []
     checks = turn.get("checks", {})
-    deadline = time.monotonic() + checks.get("limit", record.CEILING_HOURS * 3600)
+    deadline = until or time.monotonic() + checks.get("limit", record.CEILING_HOURS * 3600)
     env = dict(os.environ)
     for key in (ENV, CONTINUE, FINDINGS_ENV, CHECKS_ENV):
         env.pop(key, None)
@@ -637,9 +638,38 @@ def failed_checks(turn, commands):
     return failed
 
 
+def failed_proofs(turn, proofs):
+    """`failed_checks` of a review's proofs, each asked in a copy of the checkout as it stands, which goes
+    with what the proof did there (the owner, 23 Dec 2026: `prompts.proof_on`); in the checkout itself
+    only where no copy starts. A proof that ends its copy before the answer blocks no more than any
+    signalled one (`proof_failed`)."""
+    from . import record, worker
+    until = time.monotonic() + turn.get("checks", {}).get("limit", record.CEILING_HOURS * 3600)
+    ask = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import hand_in; "
+           "print(flush=True); "    # says the copy started: from here on its proof never runs in the checkout
+           "print(json.dumps(hand_in.failed_checks(*json.loads(sys.argv[2]))))")
+    failed = []
+    for proof in proofs:
+        left, only = until - time.monotonic(), {key: turn[key] for key in ("workspace", "checks") if key in turn}
+        # Never TMPDIR, which may lie in the checkout: the box writes beside this file, and a copy holds
+        # no place that outlives it. Every box needs /var/tmp (`box.TRANSIENT`).
+        with tempfile.NamedTemporaryFile(dir="/var/tmp") as said:
+            with suppress(OSError, ValueError, subprocess.SubprocessError, config.Error):
+                worker.boxed([sys.executable, "-I", "-c", ask, str(config.REPO), json.dumps([only, [proof], until])],
+                             left, first="true", silence=left, activity=said.name, output=said, cwd=turn["workspace"],
+                             env=dict(os.environ), stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            said.seek(0)
+            if answer := said.read():
+                with suppress(ValueError):
+                    failed += json.loads(answer)
+            else:
+                failed += failed_checks(turn, [proof], until)
+    return failed
+
+
 def check_fixer_proofs(turn, records):
     disputed = {(row["path"], row["line"]) for row in records if row["kind"] == "dispute"}
-    failed = failed_checks(turn, [
+    failed = failed_proofs(turn, [
         (f"{finding['path']}:{finding['line']} - {finding['what']}", command)
         for finding in turn.get("findings", [])
         if (command := finding["evidence"].get("run"))
