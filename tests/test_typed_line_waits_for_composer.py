@@ -252,6 +252,49 @@ at_composer = true
                 self.assertEqual(self.panes, [full, empty])
         self.assertEqual(self.sends("Enter"), [])
 
+    def test_an_undrawn_line_still_unread_gets_one_more_wait_for_the_whole_of_it_alone(self):
+        self.configure_seat()
+        polls = int(watch.SENT_WAIT / watch.SENT_POLL)
+        line = "Check the build. Check the build."
+        empty = framed("Ask Codex to do anything") + "\n  ? for shortcuts"
+        full, part = framed(line), framed("Check the")
+        covered = fixture("codex", "covered")
+        tabs = covered.splitlines()[0]
+        wait = [empty] * (polls - 1)
+        taken = [full, full, full, empty]
+        read = [False] * 2
+        for name, polled, late, unread, sent in (
+                ("whole at once", wait, taken, [True, *read], True),
+                ("whole on the last poll", wait, wait + taken, [True, *read], True),
+                ("grown", wait, [empty, part, *taken], [True, *read], True),
+                ("never drawn", wait, [empty] * polls + taken, [True], False),
+                ("keys all read", wait, taken, [False], False),
+                ("keys unread beside it", wait, taken, [True, True], False),
+                ("keys unread at Enter", wait, taken, [True, False, True], False),
+                ("changed at Enter", wait, [full, framed(line + " owner")], [True, False], False),
+                ("gone at Enter", wait, [full, empty], [True, False], False),
+                ("lost after a prefix", wait, [part, empty, *taken], [True], False),
+                ("an ending", wait, [framed("the build."), *taken], [True], False),
+                ("cropped", wait, [full.split("\n", 1)[1], *taken], [True], False),
+                ("joined", wait, [framed(line + " owner"), *taken], [True], False),
+                ("a dialog", wait, [fixture("codex", "dialog"), *taken], [True], False),
+                ("a side chat", wait, [covered, *taken], [True], False),
+                ("an empty side chat", wait, [tabs + "\n" + empty, *taken], [True], False),
+                ("no capture", wait, ["", *taken], [True], False),
+                ("a poll unknown", ["", *wait[1:]], taken, [], False),
+                ("a poll in a side chat", [tabs + "\n" + empty, *wait[1:]], taken, [], False),
+                ("a poll with other text", [framed("owner"), *wait[1:]], taken, [], False)):
+            with self.subTest(name):
+                self.events.clear()
+                entered = []
+                with (self.fake_tmux([empty, empty, *polled, *late], typed=empty),
+                      patch.object(watch, "pane_unread", side_effect=[False, *unread]) as asked):
+                    self.assertEqual(watch.type_checked(
+                        self.session, line, self.logs.append, "codex", entered=entered.append), sent)
+                self.assertEqual([args[-1] for args in self.sends()], [line] + ["Enter"] * sent)
+                self.assertEqual(entered, [[line]] * sent)
+                self.assertEqual(asked.call_count, 1 + len(unread))
+
     def test_no_extra_poll_on_a_pending_line_or_another_harness(self):
         polls = int(watch.SENT_WAIT / watch.SENT_POLL)
         line = "Review the build."

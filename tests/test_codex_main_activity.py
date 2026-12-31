@@ -8,7 +8,7 @@ from test_codex_client_deadline import LocalPeer, frame, unframe
 from test_codex_live_questions import COMPOSER, PANES, QUEUED
 from test_codex_main_target import FreshStart
 from test_codex_seat_states import REPO, tail
-from agentkit import config, harness, watch
+from agentkit import config, harness, terminal, watch
 from agentkit.harness import codex
 
 SEAT = {"name": "acme", "legacy": False}
@@ -230,6 +230,23 @@ class CodexMainActivity(LocalPeer, FreshStart):
         self.assertTrue(watch.unsent("acme", "codex", live := self.observe(draft)[0], SEAT))     # text left there is marked
         watch.seat_write("acme", word_from=watch.word_from(live), looked_from=watch.word_from(live))
         self.assertEqual([watch.unseen("acme", "codex", pane) for pane in (draft, draft.replace("redirect", "page"))], [False, True])
+
+    def test_words_typed_in_either_chat_side_by_side_keep_the_session(self):     # rows as 0.180.0 draws them
+        asks = "\x1b[2mAsk Codex to do anything\x1b[0m"
+        def split(own=asks, side=asks, more="", keys="side"):
+            rows = (("  Worked for 3s • 00:42", " why        ×          +  ›"), ("", "─" * 28),
+                    ("\x1b[1m›\x1b[0m " + own, "\x1b[1m›\x1b[0m " + side), ("  " + more, "─" * 28),
+                    ("  GPT-6-Luna low · /home/acme/app", "  GPT-6-Luna low · why · Agent"),
+                    ("", "  Side from main thread · ^/ to switch"))
+            faint = lambda chat, text: text if keys == chat else f"\x1b[2m{watch.strip_sgr(text)}\x1b[0m"
+            return "\n".join(faint("own", own + " " * (40 - terminal.cells(watch.strip_sgr(own)))) + "\x1b[2m│\x1b[0m"
+                             + faint("side", side) for own, side in rows)
+        for pane, draft in ((split(""), ""), (split(side="", keys="own"), ""),     # no placeholder without the keys
+                            (split("日本語 page"), "日本語page"), (split("fix", more="it"), "fixit"),
+                            (split("fix", "", keys="own"), "fix"), (split(side="why", keys="own"), "why"),
+                            (split("", "why"), "why"), (split("│"), "│"), (split("", "a │ b"), "a│b")):
+            self.assertEqual((watch.composer_draft("codex", pane), watch.field_clear("codex", pane)),
+                             (draft, not draft), pane)
 
     def test_beside_a_side_chat_a_question_it_queued_needs_its_owner(self):     # its hook kept it: no server or pane says so
         works = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().rstrip()

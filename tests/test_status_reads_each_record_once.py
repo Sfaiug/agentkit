@@ -156,7 +156,7 @@ class ReadsEachRecordOnce(unittest.TestCase):
                 self.assertEqual([row["run_id"] for row in rows], ids[:count])
                 self.assertEqual([row.get("rounds_used") for row in rows],
                                  [*range(1, len(ids)), None][:count])
-                self.assertEqual(history, [str(db.with_suffix(".lock")), reader, reader] if count else [])
+                self.assertEqual(history, [reader] if count else [])
             self.assertNotIn("rounds_used", rows[-1])
 
     def test_json_keeps_the_highest_measured_memory(self):

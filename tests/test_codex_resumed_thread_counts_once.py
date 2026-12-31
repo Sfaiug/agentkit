@@ -1,6 +1,6 @@
 """Offline: Codex's running thread totals buy each token once, including old history."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -197,6 +197,50 @@ class CodexTokens(unittest.TestCase):
             db.execute(history.SCHEMA)
             db.execute("INSERT INTO runs (run_id, reviewer_tokens) VALUES ('fix-api',1000)")
         self.assertEqual(history.get("fix-api")["reviewer_tokens"], 1000)
+
+    def test_recount_retries_a_busy_read_on_each_side_of_a_restore(self):
+        self.turn(1, (100, 0))
+        self.turn(2, (150, 0))
+        with closing(sqlite3.connect(history.path())) as db, closing(sqlite3.connect(":memory:")) as old:
+            db.execute(history.SCHEMA)
+            db.execute("PRAGMA user_version=1")
+            db.execute("INSERT INTO runs (run_id, reviewer_tokens) VALUES ('fix-api', 250), ('other', 3)")
+            db.commit()
+            db.backup(old)
+            db.execute("UPDATE runs SET reviewer_tokens=150 WHERE run_id='fix-api'")
+            db.commit()
+            writing, connect = history.waiter.writing, sqlite3.connect
+            attempts = 0
+
+            @contextmanager
+            def handoff(database):
+                nonlocal attempts
+                attempts += 1
+                with writing(database):
+                    if attempts in (1, 3):
+                        db.execute("BEGIN EXCLUSIVE")
+                    try:
+                        yield
+                    finally:
+                        db.rollback()
+                if attempts in (2, 5, 6):
+                    with writing(database):
+                        old.backup(db)
+
+            def no_wait(*args, **kw):
+                return connect(*args, **{**kw, "timeout": 0})
+
+            with patch.object(history.waiter, "writing", handoff), patch.object(sqlite3, "connect", no_wait), \
+                    history.run_reader() as lookup:
+                self.assertEqual(lookup("other")["reviewer_tokens"], 3)
+                self.assertEqual(attempts, 4)
+                self.assertEqual(lookup("fix-api")["reviewer_tokens"], 150)
+                # Restored again after both passes: no unchecked count, and the next lookup repairs it.
+                old.backup(db)
+                self.assertIsNone(lookup("fix-api"))
+                self.assertEqual(attempts, 6)
+                self.assertEqual(lookup("fix-api")["reviewer_tokens"], 150)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
 
     def test_recount_on_read_preserves_an_old_databases_schema(self):
         for number, counts in enumerate(TOTALS, 1):

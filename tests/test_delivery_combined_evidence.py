@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import test_owner_words as fixture
-from agentkit import config, done_check, gitcall, hand_in, history, parsed, record, worker
+from agentkit import behind, config, deliver, done_check, gitcall, hand_in, history, parsed, record, worker
 
 
 class CombinedEvidence(unittest.TestCase):
@@ -107,6 +107,35 @@ class CombinedEvidence(unittest.TestCase):
             done_check.gaps(self.cfg, "lagoon", self.record())
         check.assert_called_once()
         connect.assert_called_once_with(readonly=True)
+
+    def test_a_suite_that_passes_meanwhile_clears_all_its_merges_or_none(self):
+        self.append(fixture.prompt(20, "Send reports."))
+        origin, shas = "https://github.com/acme/reports", {"daily": "a" * 40, "weekly": "b" * 40}
+        line, read, told = deliver.merge_lock_path(origin, "origin/main"), behind.read_receipt, []
+        for name, sha in shas.items():
+            directory = config.RUNS / name
+            directory.mkdir()
+            (directory / "run.json").write_text(json.dumps({
+                "run_id": name, "launched_session": "lagoon", "state": "pass", "merged": True,
+                "merge_sha": sha, "target": "main", "delivery_origin": origin}))
+            behind.owe(line, sha, name)
+
+        def settled_once_read(path):
+            rows = read(path)
+            behind.settle(line, shas)
+            return rows
+
+        def turn(_cfg, _model, _ask, workspace, out, **_kw):
+            told.extend("whole_suite: not passed since the merge\n" in
+                        (workspace / f"runs/{name}.md").read_text() for name in shas)
+            out.mkdir()
+            hand_in.write(out / hand_in.FILE, [{"kind": "turn"}, {"kind": "done"}])
+
+        with patch.object(behind, "read_receipt", side_effect=settled_once_read), \
+                patch.object(worker, "turn", side_effect=turn):
+            done_check.gaps(self.cfg, "lagoon", self.record())
+        self.assertEqual(told, [True, True])
+        self.assertEqual(behind.owed(line), [])
 
     def test_only_the_verified_merge_has_live_proof(self):
         self.append(fixture.prompt(20, "Send daily reports."))
