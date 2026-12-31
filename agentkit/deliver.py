@@ -1373,6 +1373,28 @@ def _saved_line_pass(state, suite):
             and (not suite or isinstance(checks, list) and suite in checks))
 
 
+def _added_tests_ran(lp, tip, reviewed, suite):
+    """Whether the review ran, whole and as it is on HEAD, each test file HEAD adds to `tip`.
+
+    It leaves out one with no timed test beside it (`round_tests`), which only the suite runs."""
+    def changes(since, *how):
+        return gitcall.git_bytes(lp.wt, "diff-tree", "-r", "-z", "--no-renames", *how, since, "HEAD", "--",
+                                 env={"GIT_NO_REPLACE_OBJECTS": "1"}).split("\0")[:-1]
+
+    # A move counts as an addition: its new path can break a test, or first make one of it.
+    fields = changes(tip, "--raw", "--diff-filter=A")
+    added = {path: entry.split()[1] for entry, path in zip(fields[::2], fields[1::2], strict=True)
+             if prompts.test_named(path)}
+    if not added:
+        return True
+    from . import verification_selection
+    # A link's name says nothing of the file behind it, and a rebase after the review can bring
+    # the target's edits into a moved test.
+    return (all(mode in ("100644", "100755") for mode in added.values())
+            and added.keys().isdisjoint(changes(reviewed, "--name-only"))
+            and added.keys() <= verification_selection.whole_files(lp.run_dir, reviewed, suite))
+
+
 def _merges_ahead(lp, tip, line, *, checked=False):
     """Whether the review's checks let it merge ahead of the suite on `tip`.
 
@@ -1401,7 +1423,8 @@ def _merges_ahead(lp, tip, line, *, checked=False):
             reviewed = lp.state["review"].get("reviewed_head_sha")
             if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
                               and verification_result.suite_passed(
-                                  line, history.suite_repository(lp.state.get("repo")), suite)):
+                                  line, history.suite_repository(lp.state.get("repo")), suite)
+                              and _added_tests_ran(lp, tip, reviewed, suite)):
                 return False, ""
         # Only the line runs task # once checks.
         return all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)), ""
