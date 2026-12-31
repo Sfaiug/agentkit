@@ -3322,9 +3322,10 @@ def launch_pane(name, server):
     return None
 
 
-def running_pane(name):
-    """That seat's `launch_pane` while its harness runs in it, else None."""
-    server = seat_socket(find(name))
+def running_pane(name, server=None):
+    """That seat's `launch_pane` while its harness runs in it, else None; on `server` where given,
+    for a caller that goes on to read that pane: its id names another pane on another server."""
+    server = seat_socket(find(name)) if server is None else server
     pane = launch_pane(name, server)
     ended = pane and tmux_out("display-message", "-p", "-t", pane, "#{pane_dead}", socket=server)
     return pane if ended == (0, "0") else None
@@ -5899,7 +5900,8 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     try:    # in one hold, so no look follows the old model's last answer back meanwhile
         name = config.resolve_session(name)
         with notify.session_lock(name), watch.announcing(name):
-            lines = switch_lines(cfg, name, model, effort)
+            server = seat_socket(find(name))
+            lines = switch_lines(cfg, name, model, effort, lambda seat: running_pane(seat, server))
             if not lines:
                 return None
             record = config.session_records()[name]
@@ -5908,6 +5910,15 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
             if ("account" not in chosen and config.model(cfg, record["orchestrator"])["provider"]
                     != config.model(cfg, model)["provider"]):
                 return None
+            # No line goes into a pane that draws a side chat (`watch.off_composer`): an owner's move
+            # would wait there unsaid, the seat's row naming a model it does not run yet.
+            # A screen tmux did not give, asked twice, may draw one, so it takes no move either.
+            if refused is None:
+                screens = (watch.screen_of(lines[0]["pane"], socket=server) for _ in range(2))
+                screen = next((shown for shown in screens if shown is not None), None)
+                if screen is None or watch.side_chat(config.model(cfg, model)["harness"], screen):
+                    why = "its screen could not be read" if screen is None else "close its side chat first"
+                    return f"{name} stays on {record['orchestrator']}: {why}"
             stuck = record["orchestrator"] != model and questions.stuck(name)
             if (watch.seat_read(name).get("usage_wait") or {}).get("continue"):
                 lines.append({"line": watch.ACCOUNT_LINE})

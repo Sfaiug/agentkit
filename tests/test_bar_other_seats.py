@@ -377,7 +377,7 @@ class OnTmux(Sandbox):
         # asks on (`statusbar.bindings`)
         added, gone = sorted({*self.mouse_keys()} - {*default}), {*default} - {*self.mouse_keys()}
         self.assertEqual([line.split()[2:4] for line in (*added, *gone)],
-                         [*(["ak-stop", f"MouseDown1{on}"] for on in (
+                         [*([table, f"MouseDown1{on}"] for table in statusbar.ASKING for on in (
                              "Border", "Pane", "Status", "StatusDefault", "StatusRight")),
                           *(["root", f"MouseDown1{on}"] for on in (
                               "Status", "StatusRight", "Status"))])
