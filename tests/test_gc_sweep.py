@@ -532,25 +532,102 @@ class GcSweep(Sandbox):
         self.assertNotIn(str(stale_wt), self.listed(self.repo))
         self.assertFalse(self.branch_exists(self.repo, stale_branch))
 
-    def test_unregistered_directories_with_broken_git_pointers_go_with_their_branches(self):
+    def test_unregistered_checkout_needs_the_whole_delivered_tree_before_retry(self):
+        (self.repo / "sub").mkdir()
+        (self.repo / "sub/file").write_text("original")
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "nested")
+        old = time.time() - 35 * DAY
+        directory, wt, branch = self.receipt("topic", self.repo, started_at=old, finished_at=old)
+        shutil.rmtree(self.repo / ".git/worktrees/topic")
+        git_out = run.git_out
+
+        def publish(repo, *args, **kw):
+            result = git_out(repo, *args, **kw)
+            if args[:2] == ("worktree", "remove"):
+                (wt / "sub").rename(self.root / "saved")
+                (wt / "sub").mkdir()
+                (wt / "sub/file").write_text("original")
+                (wt / "sub/draft").write_text("only copy")
+            return result
+
+        with patch.object(run, "git_out", publish):
+            gc.sweep(lambda _: None)
+        self.assertEqual((wt / "sub/draft").read_text(), "only copy")
+        (wt / "sub/draft").unlink()
+        (wt / "sub/file").write_text("revision")
+        gc.gc(lambda _: None)
+        self.assertEqual((wt / "sub/file").read_text(), "revision")
+        self.assertTrue((directory / "run.json").is_file())
+        self.assertNotIn(str(wt), gc.leftovers())
+        (wt / "sub/file").write_text("original")
+        self.assert_checkout_retry(directory, wt, branch)
+
+    def test_unregistered_direct_drop_keeps_a_file_opened_during_git(self):
+        directory, wt, branch = self.receipt("topic", self.repo)
+        shutil.rmtree(self.repo / ".git/worktrees/topic")
+        git_out = run.git_out
+        opened = []
+
+        def writer(repo, *args, **kw):
+            result = git_out(repo, *args, **kw)
+            if args[:2] == ("worktree", "remove"):
+                opened.append(held.enter_context((wt / "tracked").open("a")))
+            return result
+
+        with (ExitStack() as held, patch.object(run, "git_out", writer),
+              patch.object(retention, "process_dirs", return_value=[Path("/proc/self").resolve()])):
+            self.assertIsNone(worktrees.drop_checkout(run_record.read_state(directory)))
+            opened[0].write("draft")
+        self.assertEqual((wt / "tracked").read_text(), "base\ndraft")
+        self.assertTrue(self.branch_exists(self.repo, branch))
+
+    def test_unregistered_checkout_stops_on_a_save_after_inventory(self):
+        directory, wt, branch = self.receipt("topic", self.repo)
+        shutil.rmtree(self.repo / ".git/worktrees/topic")
+        remove = gc._remove_observed
+
+        def save(tree, observed, **kw):
+            (tree / "tracked").write_text("draft")
+            return remove(tree, observed, **kw)
+
+        with patch.object(gc, "_remove_observed", save):
+            self.assertIsNone(worktrees.drop_checkout(run_record.read_state(directory)))
+        self.assertEqual((wt / "tracked").read_text(), "draft")
+        self.assertTrue((wt / ".git").is_file())
+        self.assertTrue(self.branch_exists(self.repo, branch))
+
+    def test_unregistered_checkout_needs_a_commit_in_the_locked_receipt(self):
+        directory, wt, branch = self.receipt("topic", self.repo)
+        shutil.rmtree(self.repo / ".git/worktrees/topic")
+        state = run_record.read_state(directory)
+        with run_record.record(directory) as current:
+            del current["delivery_sha"]
+        self.assertIsNone(worktrees.drop_checkout(state))
+        self.assertTrue(self.branch_exists(self.repo, branch))
+        with run_record.record(directory) as current:
+            current["review"] = {"head_sha": state["delivery_sha"]}
+        self.assert_checkout_retry(directory, wt, branch)
+
+    def test_unregistered_directories_with_broken_git_pointers_keep_their_branches(self):
+        admins = self.repo / ".git/worktrees"
         for name, pointer in (("empty", ""), ("malformed", "broken\n"),
                               ("file", "gitdir: tracked/sub\n"), ("directory", "gitdir: .\n"),
-                              ("long", "gitdir: " + "x" * 256), ("dangling", None)):
+                              ("long", f"gitdir: {admins}/" + "x" * 256 + "\n"), ("dangling", None)):
             with self.subTest(name=name):
                 _, wt, branch = self.receipt(name, self.repo)
-                admin = self.repo / ".git/worktrees" / name
-                shutil.rmtree(admin)
+                shutil.rmtree(admins)
                 dot = wt / ".git"
                 if pointer is None:
                     dot.unlink()
-                    dot.symlink_to(admin)
+                    dot.symlink_to(admins / name)
                 else:
                     dot.write_text(pointer)
                 gc.sweep(lambda _: None)
-                self.assertFalse(wt.exists())
-                self.assertFalse(self.branch_exists(self.repo, branch))
+                self.assertEqual((wt / "tracked").read_text(), "base\n")
+                self.assertTrue(self.branch_exists(self.repo, branch))
 
-    def test_unregistered_directories_go_even_with_remnants_in_worktrees(self):
+    def test_unregistered_directories_wait_for_remnants_in_worktrees(self):
         _, old, branch = self.receipt("old", self.repo)
         _, cycle, other = self.receipt("cycle", self.repo)
         admins = self.repo / ".git/worktrees"
@@ -559,6 +636,11 @@ class GcSweep(Sandbox):
         (admins / "old").mkdir(parents=True)
         (admins / "old/HEAD").write_bytes(head)
         (admins / "cycle").symlink_to("cycle")
+        gc.sweep(lambda _: None)
+        for wt, ref in ((old, branch), (cycle, other)):
+            self.assertTrue(wt.exists())
+            self.assertTrue(self.branch_exists(self.repo, ref))
+        shutil.rmtree(admins)
         gc.sweep(lambda _: None)
         for wt, ref in ((old, branch), (cycle, other)):
             self.assertFalse(wt.exists())
@@ -626,7 +708,6 @@ class GcSweep(Sandbox):
         self.receipt("zulu", self.repo, merged=False)
         common = self.repo / ".git"
         shutil.rmtree(common / "worktrees/alpha")
-        (wt / "draft").write_text("only copy")
         original = config.open_regular
         for name in ("HEAD", "objects", "refs", "config"):
             with self.subTest(name=name):
@@ -654,7 +735,7 @@ class GcSweep(Sandbox):
                     self.assertTrue(scanned)
                 finally:
                     path.chmod(mode)
-                self.assertEqual((wt / "draft").read_text(), "only copy")
+                self.assertEqual((wt / "tracked").read_text(), "base\n")
                 self.assertTrue(self.branch_exists(self.repo, branch))
         self.assertTrue(worktrees.stop_checkout(run_record.read_state(directory), self.fail))
         self.assertFalse(wt.exists())
@@ -662,16 +743,13 @@ class GcSweep(Sandbox):
 
     def assert_checkout_retry(self, directory, wt, branch):
         self.assertEqual((wt / "tracked").read_text(), "base\n")
-        self.assertEqual((wt / "draft").read_text(), "only copy")
         self.assertTrue(self.branch_exists(self.repo, branch))
         self.assertTrue(worktrees.stop_checkout(run_record.read_state(directory), self.fail))
         self.assertFalse(wt.exists())
-        self.assertFalse((wt / "draft").exists())
         self.assertFalse(self.branch_exists(self.repo, branch))
 
     def test_locked_registration_returns_during_last_scan_even_without_worktrees_directory(self):
         directory, wt, branch = self.receipt("topic", self.repo)
-        (wt / "draft").write_text("only copy")
         self.git(self.repo, "worktree", "lock", str(wt))
         admins = self.repo / ".git/worktrees"
         saved = admins.rename(self.root / "offline")
@@ -700,14 +778,12 @@ class GcSweep(Sandbox):
         for name in ("restored", "alias"):
             with self.subTest(name):
                 directory, wt, branch = self.receipt(name, self.repo)
-                (wt / "draft").write_text("only copy")
                 self.git(self.repo, "worktree", "lock", str(wt))
                 admin = (admins / name).rename(admins / f"offline-{name}")
                 alias = self.root / name
                 backlink = admin / "gitdir"
                 saved = backlink.rename(self.root / f"{name}-gitdir")
-                if name == "alias":
-                    backlink.write_text(str(alias / ".git") + "\n")
+                backlink.write_text(str(alias / ".git") + "\n")
 
                 def restore(path, **kw):
                     if path == admins / "sibling/gitdir":
@@ -726,7 +802,6 @@ class GcSweep(Sandbox):
 
     def test_inaccessible_backlink_parent_cannot_rule_out_an_alias(self):
         directory, wt, branch = self.receipt("topic", self.repo)
-        (wt / "draft").write_text("only copy")
         self.git(self.repo, "worktree", "lock", str(wt))
         admins = self.repo / ".git/worktrees"
         admin = (admins / "topic").rename(admins / "other")
@@ -744,7 +819,6 @@ class GcSweep(Sandbox):
 
     def test_unreadable_moved_registration_stays_until_the_pointer_is_stale(self):
         directory, wt, branch = self.receipt("topic", self.repo)
-        (wt / "draft").write_text("only copy")
         moved = self.repo.rename(self.root / "moved")
         self.git(moved, "worktree", "repair", str(wt))
         self.git(moved, "worktree", "lock", str(wt))
@@ -757,7 +831,10 @@ class GcSweep(Sandbox):
         finally:
             admin.chmod(0o755)
         self.assertTrue(self.branch_exists(moved, branch))
-        shutil.rmtree(admin)
+        self.repo.rename(self.other)
+        moved.rename(self.repo)
+        self.git(self.repo, "worktree", "repair", str(wt))
+        shutil.rmtree(self.repo / ".git/worktrees/topic")
         self.assert_checkout_retry(directory, wt, branch)
 
     def test_repaired_checkout_stays_when_the_recorded_repository_was_replaced(self):
@@ -1818,6 +1895,7 @@ class GcSweep(Sandbox):
                 self.assertTrue((directory / "run.json").is_file())
                 self.assertTrue(self.branch_exists(self.repo, branch))
                 self.assertNotIn(str(wt), gc.leftovers())
+                (wt / "work").unlink()
                 collect(lambda _: None)
                 self.assertFalse(wt.exists())
                 self.assertFalse(self.branch_exists(self.repo, branch))
@@ -2211,6 +2289,8 @@ class GcSweep(Sandbox):
         directory, wt, _ = self.receipt("old", self.repo, started_at=old, finished_at=old)
         locked = self.locked_tree(wt)
         pointer = (wt / ".git").read_bytes()
+        admin = self.repo / ".git/worktrees/old"
+        saved = shutil.copytree(admin, self.root / "registration")
         scratch_dir, work = self.scratch("old-scratch", 35 * DAY)
         scratch_locked = self.locked_tree(work)
         orphan = config.WT / "old-orphan"
@@ -2260,7 +2340,9 @@ class GcSweep(Sandbox):
         for record_dir in (directory, scratch_dir):
             self.assertTrue((record_dir / "run.json").is_file())
         self.assertTrue((orphan_locked / "layer").exists())
-        # Restore the old pointer so the now-idle copy can be identified on retry.
+        # Restore the registration so Git can retry. A stale pointer alone
+        # cannot establish that the remaining output is disposable.
+        shutil.copytree(saved, admin, dirs_exist_ok=True)
         (wt / ".git").write_bytes(pointer)
         removed = gc.gc(lambda _: None)
         self.assertCountEqual(removed, [str(directory), str(scratch_dir)])
@@ -3331,6 +3413,7 @@ class GcSweep(Sandbox):
             self.assertTrue(self.branch_exists(self.repo, pruned_branch))
             self.assertEqual(gc.leftovers(), {})
         os.utime(box, (time.time() - 2 * DAY, time.time() - 2 * DAY))
+        (pruned_wt / "tracked").write_text("base\n")
         self.gc()
         self.assertFalse(pruned_wt.exists())
         self.assertFalse(self.branch_exists(self.repo, pruned_branch))

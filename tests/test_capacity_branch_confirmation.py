@@ -111,8 +111,8 @@ class BranchConfirmation(Sandbox):
         self.assertEqual(self.stop("old"), "stopped old: branch ak/old removal unconfirmed\n")
 
     def test_release_retries_unconfirmed_branches_of_registered_and_unregistered_checkouts(self):
-        runs = [self.running(name, launched_session="acme-api", state="error", finished_at=1)
-                for name in ("fix", "api")]
+        runs = [self.running(name, launched_session="acme-api", state="error", finished_at=1,
+                             delivery_sha=self.git("rev-parse", "HEAD")) for name in ("fix", "api")]
         shutil.rmtree(self.repo / ".git/worktrees/api")
         with patch.object(run, "git", return_value=""):
             stop.release_session("acme-api")
