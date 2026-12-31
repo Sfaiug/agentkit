@@ -37,9 +37,11 @@ class GateInventoryFailure(unittest.TestCase):
             self.enterContext(patch.object(config, name, self.root / name.lower()))
         self.enterContext(patch.dict(os.environ, {
             "HOME": str(self.root), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            # A checkout containing the temporary directory is outside this fixture.
+            "GIT_CEILING_DIRECTORIES": str(self.root.parent),
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0", "AGENTKIT_RUN": "", "AGENTKIT_RUN_DIR": "",
             "AGENTKIT_SESSION": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": ""}))
-        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"):
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
             os.environ.pop(name, None)
         self.enterContext(patch.object(worker, "kill_marked"))
         config.ensure_dirs()
