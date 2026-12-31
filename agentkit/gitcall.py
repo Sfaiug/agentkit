@@ -557,7 +557,7 @@ def _tracked_agents(repo, ref, env):
     return _tracked_files(repo, ref, env, "AGENTS.md").get("AGENTS.md", "")
 
 
-def _tracked_files(repo, ref, env, *paths):
+def _tracked_files(repo, ref, env, *paths, decode=None):
     """Regular files only. A fetch can move ref, so read the listed blobs directly."""
     entries = git(repo, "ls-tree", "-z", "--full-tree", ref, "--", *paths,
                   env={**env, **EXACT_PATHS})
@@ -567,7 +567,7 @@ def _tracked_files(repo, ref, env, *paths):
         if name in paths:
             mode, kind, oid = meta.split()
             if mode in ("100644", "100755") and kind == "blob":
-                files[name] = git(repo, "cat-file", "blob", oid, env=env)
+                files[name] = git(repo, "cat-file", "blob", oid, env=env, decode=decode)
     return files
 
 
@@ -605,11 +605,7 @@ def declared_suite(wt, target=None, *, ref=None, env=None):
         ref = f"refs/remotes/origin/{target.removeprefix('origin/')}"
     if not ref:
         return declared(wt, "tests") or None
-    suite = declared_at(wt, ref, "tests", env=env)
-    if suite is None:
-        # Keep the explicit checkout fallback, but never infer from a different tree.
-        suite = _checkout_value(wt, "tests")
-    return suite or None
+    return _suite_at(wt, ref, env, checkout=True) or None
 
 
 def is_suite(cmd, suite):
@@ -2749,7 +2745,7 @@ def _checkout_value(wt, key, *, strict=False, infer=False):
         try:
             mode = path.lstat().st_mode
         except (FileNotFoundError, NotADirectoryError):
-            if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            if isinstance(exc, NotADirectoryError):
                 return None
             raise
         if isinstance(exc, IsADirectoryError) and stat.S_ISDIR(mode):
@@ -2782,11 +2778,8 @@ def _suite_oid(wt, ref, env):
     # Neither show-ref --verify nor peeling the ref distinguishes a missing commit
     # from a missing ref. Only the latter leaves the suite up to the checkout.
     if ref.startswith("refs/") and not re.search(r"[~^:]|@\{", ref):
-        try:
-            listing = git(wt, "for-each-ref", "--count=1", "--format=%(refname) %(objectname)",
-                          ref, env=env)
-        except (Stopped, OSError):
-            return None
+        listing = git(wt, "for-each-ref", "--count=1", "--format=%(refname) %(objectname)",
+                      ref, env=env)
         name, _, oid = listing.partition(" ")
         return oid if name == ref else None  # the pattern also matches descendants
     code, oid = git_out(wt, "rev-parse", "--verify", "--quiet", "--end-of-options", ref, env=env)
@@ -2802,7 +2795,24 @@ def suite_at_tip(wt, oid, env, text):
     line = front_value(text, "tests")
     if line is not None:
         return line
-    return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths))
+    return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes))
+
+
+def _suite_at(wt, ref, env, *, checkout=False):
+    """Only an explicit checkout line can stand in for a target without a suite."""
+    if (env or {}).get("GIT_DIR") or os.path.lexists(Path(wt) / ".git"):
+        env = {**_worktree_env(wt), **(env or {}), "GIT_NO_REPLACE_OBJECTS": "1"}
+        try:
+            oid = _suite_oid(wt, ref, env)
+        except (Stopped, OSError):
+            if checkout and ref.startswith("refs/") and (line := _checkout_value(wt, "tests")) is not None:
+                return line
+            raise
+        if oid:
+            suite = suite_at_tip(wt, oid, env, _tracked_agents(wt, oid, env))
+            if suite is not None:
+                return suite
+    return _checkout_value(wt, "tests") if checkout else None
 
 
 def declared_at(wt, ref, key, env=None):
@@ -2812,11 +2822,7 @@ def declared_at(wt, ref, key, env=None):
     Other keys still treat a failed read as no declaration.
     """
     if key == "tests":
-        if not (env or {}).get("GIT_DIR") and not os.path.lexists(Path(wt) / ".git"):
-            return None
-        env = {**_worktree_env(wt), **(env or {}), "GIT_NO_REPLACE_OBJECTS": "1"}
-        oid = _suite_oid(wt, ref, env)
-        return suite_at_tip(wt, oid, env, _tracked_agents(wt, oid, env)) if oid else None
+        return _suite_at(wt, ref, env)
     try:
         text = git(wt, "show", f"{ref}:AGENTS.md", check=False, env=env)
     except Exception:

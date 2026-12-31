@@ -23,7 +23,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
-from agentkit import config, gate as check_gate, gc, gitcall, handback, host, run, worker
+from agentkit import config, gate as check_gate, gc, gitcall, handback, host, roundloop, run, worker
 
 SUITE = 'test -f AGENTS.md && printf "piece %s\\n" "${AK_SHARD:-all}"'
 
@@ -122,6 +122,7 @@ class RepoSuiteFixture:
 
 class RepoSuite(RepoSuiteFixture, unittest.TestCase):
     def test_one_tracked_shell_suite_runs_at_landing(self):
+        self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
         for name, shell, expected in (("scripts/test.sh", "/usr/bin/env bash", "bash"),
                                       ("test.sh", "/bin/sh", "sh"),
                                       ("tests/run.sh", "/bin/bash", "bash"),
@@ -133,7 +134,6 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                 self.git("add", name)
                 self.commit("---\nusers: none\nhealth: none\n---\nSuite-Passed-Tree\n")
                 self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-                self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
                 path.write_text("#!/usr/bin/python3\n")
                 suite = f"{expected} {name}"
                 self.assertEqual(gitcall.declared(self.repo, "tests"), suite)
@@ -144,12 +144,26 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                     self.assertEqual(self.finals(), [["true"], [suite]])
                 self.git("rm", "-f", name)
 
+    def test_inferred_suite_stops_a_broken_change(self):
+        rules = "---\nusers: none\nhealth: none\n---\nSuite-Passed-Tree\n"
+        (self.repo / "test.sh").write_text("#!/bin/sh\ntest ! -f broken.txt\n")
+        self.git("add", "test.sh")
+        self.commit(rules)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        (self.repo / "broken.txt").touch()
+        self.git("add", "broken.txt")
+        self.commit(rules)
+        with (patch.object(roundloop, "CONFLICT_ROUNDS", 0),
+              patch.object(handback, "start_followups", return_value=None)):
+            state = self.launch("broken", ["true"], from_branch="main", expected="waiting")
+        self.assertEqual(self.finals(), [["true"], ["sh test.sh"]])
+        self.assertEqual(state["final_check"]["outcome"], "failed")
+
     def test_discovery_stays_on_the_target(self):
         rules = "---\nusers: none\nhealth: none\n---\n"
         self.commit(rules)
         self.git("branch", "fix-api")
-        package = self.repo / "package.json"
-        package.write_text('{"scripts":{"test":"touch ran && exit 1"}}')
+        (self.repo / "package.json").write_text('{"scripts":{"test":"touch ran && exit 1"}}')
         self.git("add", "package.json")
         self.commit(rules)
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -163,27 +177,37 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         self.assertEqual(gitcall.declared_suite(self.repo, "main"), "npm test")
         run.require_project_contract(self.repo)
         self.assertFalse((self.repo / "ran").exists())
+        with (patch.object(gitcall, "git", side_effect=gitcall.Stopped("timeout")),
+              self.assertRaises(gitcall.Stopped)):
+            gitcall.declared_suite(self.repo, "main")
         oid = self.git("rev-parse", "origin/main:package.json")
         (self.repo / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
         with self.assertRaises(config.Error):
             gitcall.declared_suite(self.repo, "main")
+        with self.assertRaises(config.Error):
+            run.require_project_contract(self.repo)
 
     def test_unrelated_or_placeholder_files_do_not_declare_a_suite(self):
         other = self.repo / "other"
         other.mkdir()
         (other / "package.json").write_text('{"scripts":{"test":"node check.js"}}')
         (self.repo / "package.json").symlink_to("other/package.json")
-        (self.repo / "test.sh").write_text("#!/bin/sh\n  # TODO\n")
         (self.repo / "scripts").mkdir()
         (self.repo / "scripts/test.sh").write_text("#!/usr/bin/env python3\nprint(42)\n")
         (self.repo / "tests").mkdir()
         (self.repo / "tests/test.sh").symlink_to("../other/test.sh")
+        (self.repo / "tests/run.sh").write_text("\n#!/bin/bash\nexit 1\n")
         (other / "test.sh").write_text("#!/bin/sh\nexit 1\n")
         self.git("add", ".")
         self.commit("---\nhealth: none\n---\n")
-        (self.repo / "tests/run.sh").write_text("#!/bin/bash\nexit 1\n")
+        (self.repo / "test.sh").write_text("#!/bin/bash\nexit 1\n")
         self.assertIsNone(gitcall.declared_suite(self.repo))
+        self.git("add", "test.sh")
+        self.git("commit", "-qm", "add runner")
+        self.assertEqual(gitcall.declared_suite(self.repo), "bash test.sh")
         self.assertIsNone(gitcall.declared_suite(other))
+        (self.repo / "test.sh").write_text("#!/bin/sh\n  # TODO\n")
+        self.git("add", "test.sh")
         package = self.repo / "package.json"
         package.unlink()
         for test in ('"echo \\"Error: no test specified\\" && exit 1"', '"  "', 'true', 'broken'):
