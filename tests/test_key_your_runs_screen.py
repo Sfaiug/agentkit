@@ -87,7 +87,8 @@ class YourRunsScreen(unittest.TestCase):
         term, c_shown = self.open_c((40, 50))     # c shows its `Your runs` row on 50 lines
         row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)
         term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
-        folded = lines(term.wait(lambda s: "esc back" in s and "- in all" in s))
+        # During the draw the longer config page can still have keys below this footer.
+        folded = lines(term.wait(lambda s: "- in all" in s and last_line(lines(s)) == ORCH_KEYS))
         self.assertTrue(folded[0].startswith(HEAD), folded[0])
         self.assertEqual(body_lines(folded), AT_40)
 
