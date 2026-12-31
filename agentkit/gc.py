@@ -2661,7 +2661,7 @@ def gc(report, automatic=False):
                                 keep_branch = automatic and not worktrees.merged_delivery(state)
                                 tree = own_tree(state)
                                 if scope == "missing" or (
-                                        scope == "whole" and tree is not None
+                                        automatic and scope == "whole" and tree is not None
                                         and str(tree) in left and _present_state(tree) is False):
                                     if worktrees.stop_checkout(
                                             state, report, keep_branch=keep_branch,

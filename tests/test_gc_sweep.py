@@ -2183,25 +2183,32 @@ class GcSweep(Sandbox):
                     self.assertEqual(self.git(self.repo, "show", f"{b}:draft"), f"only copy {name}")
         for name, (d, _w, b, admin) in reg_cases.items():
             protected = name != "left-clean"
-            self.assertEqual((d.exists(), admin.exists(), self.branch_exists(self.repo, b)),
-                             (protected, protected, True), name)
+            self.assertEqual(
+                (d.exists(), admin.exists(), (admin / "index").is_file(), self.branch_exists(self.repo, b)),
+                (protected, protected, protected, True), name)
             if not protected:
                 self.git(self.repo, "switch", "-q", b)
                 self.git(self.repo, "switch", "-q", "main")
             if "ambig" in name:
                 shutil.rmtree(admin.with_name(f"{name}-copy"))
 
-        # Manual GC still drops branches for missing merged checkouts and leftovers.
+        # Manual GC keeps its prior leftover behavior: drops unregistered branches,
+        # while leaving branches still held by a registered absent leftover intact.
         man_d, man_w, man_b = self.receipt("manual-gone", self.repo, started_at=old, finished_at=old)
         self.git(self.repo, "worktree", "remove", str(man_w))
         man_left_d, man_left_w, man_left_b = self.receipt(
             "manual-left", self.repo, started_at=old, finished_at=old)
         self.git(self.repo, "worktree", "remove", str(man_left_w))
-        config._write_json(config.STATE / "gc-leftovers.json", {str(man_left_w): old})
+        man_reg_d, man_reg_w, man_reg_b = self.receipt(
+            "manual-left-reg", self.repo, started_at=old, finished_at=old)
+        shutil.rmtree(man_reg_w)
+        config._write_json(config.STATE / "gc-leftovers.json",
+                           {str(man_left_w): old, str(man_reg_w): old})
         gc.gc(lambda _: None)
-        self.assertFalse(man_d.exists() or man_left_d.exists())
+        self.assertFalse(man_d.exists() or man_left_d.exists() or man_reg_d.exists())
         self.assertFalse(self.branch_exists(self.repo, man_b)
                          or self.branch_exists(self.repo, man_left_b))
+        self.assertTrue(self.branch_exists(self.repo, man_reg_b))
 
     def test_automatic_stale_plans_keep_branches_when_checkout_is_already_gone(self):
         old = time.time() - 40 * DAY
