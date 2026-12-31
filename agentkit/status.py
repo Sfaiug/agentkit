@@ -1423,7 +1423,9 @@ def cmd_status(argv):
                                      reverse=True):
             finished = _date(job.get("finished_at"))
             # finished jobs older than the run history window are history, like old runs
-            if not show_history and finished is not None and now - finished > gc.GC_AGE:
+            if not (show_history or pending) and finished is not None and now - finished > gc.GC_AGE:
+                continue
+            if pending and not job.get("handback_pending"):
                 continue
             alive = jobs.reap_job(directory, job)
             shown = jobs.job_now(job, alive, job_cfg, index, reap=_reap)
@@ -1433,6 +1435,8 @@ def cmd_status(argv):
             for task in shown["tasks"]:
                 if task.get("verdict_line"):
                     print(f"  {task['verdict_line']}")
+            if pending:     # its seat can be in a turn for hours, which leaves no reason
+                print("  " + (handback_waiting(job) or "hand-back waiting"))
             shown_jobs += 1
     if not found and not shown_jobs:
         print(f"no current runs in {config.RUNS}")
