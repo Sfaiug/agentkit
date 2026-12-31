@@ -5,7 +5,8 @@ address, and every credential file and folder of the account reads empty inside 
 logins, Git's stores and caches (the default ones, those the environment names and one a
 credential helper names), SSH keys, keys linked into `~/.ssh` and the agent's socket, each
 through a link too.  So does a file or folder the harness reads on its own, under its
-manifest's `[instructions] unswitched`.  A `~/.ssh` that loops or is a file stops no turn.  ak
+manifest's `[instructions] unswitched`, and of ak's secrets and the repositories' variables all but
+its login's own token.  A `~/.ssh` that loops or is a file stops no turn.  ak
 asks Git which stores to hide with no token in its environment, and asks its own Git, never
 one the workspace puts on PATH.  The turn's workspace here is HOME itself, so only the box
 hides what is planted there.  Black-box: the program `AK_BIN` names runs from outside through
@@ -170,6 +171,25 @@ class AWorkerTurnReachesNoCredential(unittest.TestCase):
         paths = [self.plant(".acme/AGENTS.md"), self.plant(".acme/rules/style.md").parent]
         self.assertNothing(self.turn(*paths, paths[1] / "style.md"), *paths,
                            paths[1] / "style.md")
+
+    def test_of_ak_s_secrets_and_the_repositories_variables_a_turn_reads_its_own_token(self):
+        """A named login's here, through a link to the folder and one in the token's place too."""
+        with self.fake.manifest.open("a") as manifest:
+            manifest.write('\n[worker_token]\nfile = "acme_token"\nremedy = "sign in"\n')
+        secrets = self.home.path / ".agentkit/secrets"
+        others = [self.plant(path) for path in (secrets / "machines-ssh", secrets / "acme_token", ".agentkit/env/api.env")]
+        token = self.plant(secrets / "acme_token.work")
+        for link, place in (None, None), (secrets, "vault"), (token, "kept"):
+            if link:
+                link.rename(self.home.path / place)
+                link.symlink_to(self.home.path / place)
+            with self.subTest(place):
+                self.fake.behave({"sh": shlex.join([sys.executable, "-I", "-c", PROBE, *map(str, (token, *others))])})
+                done = self.home.run(sys.executable, "-c", TURN, env={"PYTHONPATH": str(REPO)})
+                self.assertEqual(done.code, 0, done.err)
+                seen = json.loads((self.home.path / "seen.json").read_text())
+                self.assertEqual(seen["paths"].pop(str(token)), SECRET)
+                self.assertNothing(seen, *others)
 
     def test_git_s_credential_query_sees_no_token(self):
         # The git first on ak's PATH says what each call was given, then is the real one.

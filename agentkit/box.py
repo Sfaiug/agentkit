@@ -692,7 +692,7 @@ def _shown(view, placed, writable, hidden, scratch):
 @contextmanager
 def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=(), hidden=(),
             home_overlay=False, thrown=False, drain=False, offline=False, frozen_times=None,
-            worktree_view=False):
+            worktree_view=False, token=None):
     """Yield spawn arguments; wait for teardown, and with drain, a check's, for its output EOF.
 
     `state` names a manifest's paths, expanded from the environment; `places` are literal
@@ -701,8 +701,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     /run is copied without services or /run/user, and temporary and runtime directories are the
     box's own, empty. Everything
     else is read-only; `home_overlay` gives checks throwaway writes in the account's home and
-    HOME without child mounts, beneath the writable places and credential masks, and ak's own keys
-    and the repositories' variables as empty folders. `offline` gives
+    HOME without child mounts, beneath the writable places and credential masks. ak's own keys and
+    the repositories' variables are empty folders, but for the file `token` names. `offline` gives
     the box a network of its own, holding only loopback. `frozen_times`, with `offline=True` and
     an out dir, mounts those exact UTF-8 bytes read-only at a box-controlled `AK_TIMES` path. A
     sync to disk returns at once (`syncs`), so spawn with the `pass_fds` yielded.
@@ -748,7 +748,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     writable = _writable(clean, cwd, out_dir, state, places, logins, thrown=thrown)
     try:
         homes = {path.resolve() for path in _homes(clean, cwd)} if home_overlay else set()
-        keys = _keys(clean, cwd, cwd, out_dir) if home_overlay else set()
+        keys = _keys(clean, cwd, cwd, out_dir)
         # Mount the real target too: a sandbox HOME often links the account's login.
         targets = keys | _real([*_credentials(clean, cwd, env.get("SSH_AUTH_SOCK")), *map(Path, hidden)])
     except PermissionError as exc:
@@ -765,7 +765,11 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             continue
         # A folder the command also writes takes its writes, which go when the box ends.
         if path in folders:
-            cmd.extend(["--tmpfs", str(path), *(() if path in writable | keys else ("--remount-ro", str(path)))])
+            cmd.extend(["--tmpfs", str(path)])
+            if token and token.is_file() and token.parent.resolve() == path:
+                cmd.extend(["--ro-bind", str(token.resolve()), str(path / token.name)])
+            if path not in writable and not (home_overlay and path in keys):
+                cmd.extend(["--remount-ro", str(path)])
         elif not path.is_char_device():    # /dev/null, where a store is told to keep nothing, stays one
             files.append(path)
     from . import syncs

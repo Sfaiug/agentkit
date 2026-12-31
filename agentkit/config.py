@@ -4026,6 +4026,13 @@ def account_env(account):
     return {ACCOUNT_ENV: "" if account in (None, DEFAULT_ACCOUNT) else account}
 
 
+def worker_token(harness, account):
+    """The file among ak's secrets that holds that login's own worker token (`[worker_token]`): a
+    named login's is the usual one's with its name appended.  None for a harness without one."""
+    file, named = manifest(harness).get("worker_token", {}).get("file"), account_env(account)[ACCOUNT_ENV]
+    return f"{file}.{named}" if file and named else file
+
+
 def remote_control(cfg):
     """`remote_control` at the top of config.toml, true unless written false: off, a seat's
     launch tells its adapter `off` in $AGENTKIT_REMOTE_CONTROL (orch.command), and `ak orch
