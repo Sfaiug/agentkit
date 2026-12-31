@@ -31,9 +31,8 @@ def finding(path):
 
 
 ONE = {"final": "Found one.", "hand_in": [finding("contrib.txt"), ["done"]]}
-UPHOLD = {"final": "Upheld.", "hand_in": [["uphold", "contrib.txt:1", "Required"], ["done"]]}
-THREE = {"final": "Found three.", "hand_in": [UPHOLD["hand_in"][0], finding("other.txt"),
-                                             finding("third.txt"), ["done"]]}
+UPHOLD = fakeadapter.uphold("contrib.txt")
+THREE = fakeadapter.uphold("contrib.txt", finding("other.txt"), finding("third.txt"))
 # a fixer that fixes nothing: its done waits on the finding's proof, so it disputes the finding
 DISPUTE = {"final": "Disputed.", "hand_in": [
     ["dispute", "contrib.txt:1", "not a defect", "--run", "true"], ["done"]]}

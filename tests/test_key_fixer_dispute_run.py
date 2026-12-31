@@ -3,9 +3,9 @@
 A fixer handed a blocking finding may answer it with `ak hand-in dispute` and a passing proof
 instead of changing code; it may not file findings of its own, and no other turn may dispute.
 ak gives the next reviewer the dispute and ak's own run of its proof beside the finding and
-re-proves the original finding when the reviewer upholds it. Explicit concessions and refused silence have their own key. Black-box:
-the program `AK_BIN` names runs `ak run --no-merge` from
-outside through tests/fixtures/akbin.py, on a project from gitrig.py with scripted harnesses
+re-proves the original finding when the reviewer upholds it. Explicit concessions and refused
+silence have their own key. Black-box: the program `AK_BIN` names runs `ak run --no-merge`
+from outside through tests/fixtures/akbin.py, on a project from gitrig.py with scripted harnesses
 from fakeadapter.py; the reviewer's finding is fakeadapter's `fail`.
 """
 
@@ -29,7 +29,7 @@ FIXER = {"final": "Disputed.", "hand_in": [
     ["dispute", "retry.txt:1", "it is right", "--run", "true"], ["done"]]}
 REVIEWER_DISPUTES = {"final": "Looks right.", "hand_in": [
     ["dispute", "retry.txt:1", "a reviewer's dispute", "--run", "true"],
-    *fakeadapter.UPHOLD["hand_in"]]}
+    *fakeadapter.uphold("retry.txt")["hand_in"]]}
 
 
 def start(cls, reviews, rounds=None, fixer=FIXER, env=None):

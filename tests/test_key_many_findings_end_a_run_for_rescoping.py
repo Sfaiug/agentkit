@@ -169,8 +169,7 @@ class FourLeftUnderAProjectsFour(Ends, unittest.TestCase):
 class TwoLeftAtTheThirdRoundUnderTwo(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        two = {"final": "Found two.", "hand_in": [extra.THREE["hand_in"][0],
-                                                  extra.finding("other.txt"), ["done"]]}
+        two = fakeadapter.uphold("retry.txt", extra.finding("other.txt"))
         extra.run(cls, [extra.WORK, extra.DISPUTE, extra.DISPUTE_ADDING],
                   [extra.ONE, "uphold", two, "pass"], {"rescope_findings": 2}, "--no-merge")
 

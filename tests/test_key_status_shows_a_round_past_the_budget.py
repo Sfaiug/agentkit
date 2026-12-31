@@ -23,29 +23,7 @@ from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home, owner
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
-
-
-def finding(path):
-    """A blocking finding on `path`'s first line, proven until the line reads `ready`."""
-    return ["finding", f"{path}:1", "setting is wrong", "breaks callers", "--run",
-            f"grep -qx ready {path}"]
-
-
-ONE = {"final": "Found one.", "hand_in": [finding("retry.txt"), ["done"]]}
-THREE = {"final": "Found three.", "hand_in": [fakeadapter.UPHOLD["hand_in"][0], finding("other.txt"),
-                                             finding("third.txt"), ["done"]]}
-# words but no verdict: the reviewer never answers, asked once more or not
-SILENT = {"final": "Looks fine."}
-WORK = {"write": {"retry.txt": "wrong\n"}, "commit": "add retry.txt",
-        "final": "## Summary\nwrote retry.txt", "hand_in": [["done"]]}
-# a fixer that fixes nothing: its done waits on the finding's proof, so it disputes the finding
-DISPUTE = {"final": "Disputed.", "hand_in": [
-    ["dispute", "retry.txt:1", "not a defect", "--run", "true"], ["done"]]}
-# ... and one that adds lines of its own, which the next review's further findings are on
-DISPUTE_ADDING = {**DISPUTE, "write": {"other.txt": "wrong\n", "third.txt": "wrong\n"},
-                  "commit": "add other.txt and third.txt"}
-FIX = {"write": {"retry.txt": "ready\n"}, "commit": "fix retry.txt",
-       "final": "## Summary\nfixed retry.txt", "hand_in": [["done"]]}
+from test_key_one_finding_left_gets_extra_rounds import DISPUTE, DISPUTE_ADDING, FIX, ONE, SILENT, THREE, WORK
 
 
 def record(run_dir):

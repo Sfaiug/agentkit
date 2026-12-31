@@ -16,13 +16,13 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import fakeadapter
 from test_key_one_finding_left_gets_extra_rounds import finding, rounds, run
 
 TWO = {"final": "Found two.", "hand_in": [finding("retry.txt"), finding("other.txt"), ["done"]]}
 OTHER = ["uphold", "other.txt:1", "Required"]
-BOTH = [["uphold", "retry.txt:1", "Required"], OTHER]
-UPHOLD = {"final": "Upheld.", "hand_in": [*BOTH, ["done"]]}
-THREE = {"final": "Found three.", "hand_in": [*BOTH, finding("third.txt"), ["done"]]}
+UPHOLD = fakeadapter.uphold("retry.txt", OTHER)
+THREE = fakeadapter.uphold("retry.txt", OTHER, finding("third.txt"))
 WORK = {"write": {"retry.txt": "wrong\n", "other.txt": "wrong\n"}, "commit": "add two files",
         "final": "## Summary\nwrote retry.txt and other.txt", "hand_in": [["done"]]}
 # a fixer that fixes nothing: its done waits on the findings' proofs, so it disputes both
@@ -57,7 +57,7 @@ class NoneLeftAfterThree(unittest.TestCase):
             ["dispute", "other.txt:1", "not a defect", "--run", "true"], ["done"]]}
         # the fix of the finding takes away the file the task's check asks for
         breaks = {**FIX, "sh": "printf 'ready\\n' > other.txt; rm retry.txt", "write": {}}
-        run(cls, [WORK, dispute, breaks, "pass", FIX], [other, {"hand_in": [OTHER, ["done"]]}, "pass", "pass"])
+        run(cls, [WORK, dispute, breaks, "pass", FIX], [other, fakeadapter.uphold("other.txt"), "pass", "pass"])
 
     def test_a_fourth_round_mends_the_check_and_the_change_merges(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)

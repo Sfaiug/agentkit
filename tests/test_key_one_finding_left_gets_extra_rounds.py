@@ -32,8 +32,7 @@ def finding(path):
 
 
 ONE = {"final": "Found one.", "hand_in": [finding("retry.txt"), ["done"]]}
-THREE = {"final": "Found three.", "hand_in": [fakeadapter.UPHOLD["hand_in"][0], finding("other.txt"),
-                                             finding("third.txt"), ["done"]]}
+THREE = fakeadapter.uphold("retry.txt", finding("other.txt"), finding("third.txt"))
 # words but no verdict: the reviewer never answers, asked once more or not
 SILENT = {"final": "Looks fine."}
 WORK = {"write": {"retry.txt": "wrong\n"}, "commit": "add retry.txt",

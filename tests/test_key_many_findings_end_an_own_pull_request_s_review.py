@@ -143,8 +143,7 @@ class SixLeftWithRescopeOff(GoesOn, unittest.TestCase):
 class TwoLeftAtTheThirdRoundUnderTwo(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        two = {"final": "Found two.", "hand_in": [extra.THREE["hand_in"][0],
-                                                  extra.finding("other.txt"), ["done"]]}
+        two = fakeadapter.uphold("contrib.txt", extra.finding("other.txt"))
         reviewed(cls, [extra.DISPUTE, extra.DISPUTE_ADDING],
                  [extra.ONE, extra.UPHOLD, two, "pass"], settings={"rescope_findings": 2})
 

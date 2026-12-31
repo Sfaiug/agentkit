@@ -76,11 +76,13 @@ FAIL = {"final": "Found one.", "hand_in": [
      "test ! -f retry.txt"], ["done"]]}
 DISPUTE = {"final": "Disputed.", "hand_in": [
     ["dispute", "retry.txt:1", "not a defect", "--run", "true"], ["done"]]}
-UPHOLD = {"final": "Upheld.", "hand_in": [
-    ["uphold", "retry.txt:1", "The requirement stands."], ["done"]]}
 CONCEDE = {"final": "Conceded.", "hand_in": [
     ["concede", "retry.txt:1", "The task requires this file."], ["done"]]}
 LENT = ".fake/login.json"
+
+
+def uphold(path, *more):
+    return {"final": "Upheld.", "hand_in": [["uphold", f"{path}:1", "Required"], *more, ["done"]]}
 
 
 def missing_receipt(ak, request, checked=None):
@@ -124,7 +126,7 @@ def _every(step):
 WORDS = {"work": {**_every(WORK), "reviewer": PASS}, "pass": _every(PASS),
          "fail": {**_every(WORK), "reviewer": FAIL},
          "dispute": {"executor": WORK, "fixer": DISPUTE, "reviewer": PASS},
-         "uphold": _every(UPHOLD),
+         "uphold": _every(uphold("retry.txt")),
          "concede": _every(CONCEDE),
          "blocked": _every({"final": "Blocked.",
                             "hand_in": [["blocked", "the fixture needs the owner"]]}),

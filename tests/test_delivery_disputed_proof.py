@@ -154,6 +154,7 @@ class DisputedProof(unittest.TestCase):
 
     def test_scratch_replays_only_the_finding_still_upheld(self):
         self.lp.scratch = True
+        self.lp.validation = {}
         self.dispute_at_shared_line("api.py:2@1", "api.py:2@2")
         self.assertEqual(self.review(["uphold", "api.py:2@1", "Required"],
                                      ["concede", "api.py:2@2", "Agreed"],
