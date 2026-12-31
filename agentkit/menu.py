@@ -5803,12 +5803,13 @@ def page_said(body, places, top, room):
     def hidden(listed):
         above = rows(0, top + lead + len(kept), listed) - owner
         below = rows(last + 1, end, listed) - owner
-        if below and not short:     # and what the count itself covers
+        # and what the count itself covers: a list's last row too, as the list's side is under it
+        if (below or listed) and not short:
             below |= rows(last, end, listed) - owner
         # a list open, no row of the page is lit, so one out of view both ways is hidden, once
         return above, below - above if hung else below
     above, below = counted = hidden(False)
-    if any(own := hidden(True)) or not short and rows(last, end - 1, True):
+    if any(own := hidden(True)):
         counted = own       # the keys move in the list alone, so what it hides is what they reach
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
                 for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", counted))

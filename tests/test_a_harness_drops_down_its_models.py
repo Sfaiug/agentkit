@@ -117,6 +117,23 @@ class DropsItsModels(unittest.TestCase):
                 self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
                 screen.through(DOWN)
 
+    def test_a_model_listed_since_is_counted_with_the_pointer_on_the_last_one_shown(self):
+        child = CHILD.replace("# a login", """catalog, asked = config.catalog, os.path.expanduser("~/asked")
+config.catalog_held = lambda *a, **_kw: catalog(*a)[:2]
+def late(*a):
+    while not os.path.exists(asked):
+        __import__("time").sleep(.02)
+    return catalog(*a)
+config.catalog = late
+# a login""")
+        screen = Screen(self, child=child, session=None, rows=15, text=TWO)
+        lines = screen.press(UP + ENTER, shown)
+        row = max(number for number, line in enumerate(lines, 1) if "│" in line)
+        screen.press(f"\x1b[<35;6;{row}M".encode())
+        (screen.path.parent.parent / "asked").touch()
+        lines = screen.frame(lambda lines: len(shown(lines)) + sum(hidden(lines)) == 3)
+        self.assertEqual(lines.lit[0], row - 1)     # and stays under the pointer
+
     def test_a_press_is_answered_off_the_list_as_drawn_whatever_is_listed_since(self):
         cfg = tomllib.loads(TWO)
         page, listed, _ = menu.model_lists(cfg, None)

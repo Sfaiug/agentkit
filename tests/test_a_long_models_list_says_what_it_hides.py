@@ -141,8 +141,7 @@ class AtManyHeights(Sandbox):
         whole, own = ([row for row, lines in of.items() if all(line - top in spots for line in lines)]
                       for of in (rows, listed))
         said = [terminal.plain(line, True) for line in shown]
-        if listed and (len(own) < len(listed) or room >= menu.page_least(body, places)
-                       and top + room - 1 in [*listed.values()][-1]):     # its last side out of view
+        if len(own) < len(listed):
             at = [list(listed).index(row) for row in own]
             self.assertEqual(hidden(said), (at[0], len(listed) - 1 - at[-1]))
         elif fits:
