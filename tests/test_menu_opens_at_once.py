@@ -1,8 +1,8 @@
 """`ak` draws its main screen at once and Esc leaves at once, however slow what is behind it,
 and opening `ak` or a session leaves dead runs and old seats to the tick.
 
-Slow seat reads stay blocked while the menu draws and leaves on Esc. A busy host can deschedule
-the menu for longer than a frame, so count its own CPU and the sleeps it asks for.
+Slow seat reads stay blocked while the menu draws and leaves on Esc. Count the menu thread's
+work and blocking waits, excluding time queued for CPU on a busy host.
 Offline, in a throwaway HOME: the update, the Mac bridge and the boot resume do nothing, the
 probe is never started, and every thread the menu leaves behind is waited for before the fakes
 go.
@@ -11,13 +11,13 @@ go.
 from contextlib import redirect_stdout
 import io
 import os
+from pathlib import Path
 import select
 import threading
 import time
 from unittest.mock import patch
 import unittest
 
-from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox, menu_input
 from agentkit import config, macbridge, menu, orch, record as run_record, terminal, transitions, watch
 
@@ -49,7 +49,7 @@ class OpensAtOnce(Sandbox):
                       for name in ("fix-api", "tidy-docs", "web-portal")]
         self.gone = threading.Event()         # the test is over: every fake returns at once
         self.reads, self.reading = 0, threading.Event()    # set once a read is behind the menu
-        self.readers, self.waited_out = set(), []
+        self.readers, self.waits = set(), set()
         self.threads = set(threading.enumerate())
 
         def slow(what, started=None):
@@ -57,7 +57,7 @@ class OpensAtOnce(Sandbox):
             if started is not None:
                 started.set()
             if not self.gone.wait(SLOW):
-                self.waited_out.append(what)
+                self.waits.add(what + " timed out")
 
         def listing(*args, **kwargs):
             self.reads += 1
@@ -98,43 +98,54 @@ class OpensAtOnce(Sandbox):
             self.assertFalse(thread.is_alive(), thread)
 
     def elapsed(self):
-        return time.thread_time() + self.slept
+        def queued():
+            return int(Path("/proc/thread-self/schedstat").read_bytes().split()[1])
+
+        # A preemption between reading the two clocks would charge it to the wrong frame.
+        while True:
+            before = queued()
+            now = time.monotonic_ns()
+            if queued() == before:
+                return (now - before) / 1e9 - self.bootstrap
 
     def menu(self, answer):
-        """`ak`, each wait answered by `answer()`, or waited out on the wake pipe for a twentieth
-        of a second when it answers None; what main answered, and when it started (`began`)."""
+        """Run `ak` with each wait answered by `answer()`, waiting on the wake pipe for a
+        twentieth of a second when it answers None."""
         def wait_key(prompt, timeout=None, wake=None):
             key = answer()
             if key is None:
                 select.select([wake] if wake is not None else [], [], [], 0.05)
             return key
 
-        ui, join = threading.current_thread(), threading.Thread.join
-        self.slept = 0
+        ui, start, join = threading.current_thread(), threading.Thread.start, threading.Thread.join
+        self.bootstrap = 0
 
-        def sleep(seconds):
-            if threading.current_thread() is ui:
-                self.slept += seconds
-            else:
-                time.sleep(seconds)
+        def starting(thread):
+            if threading.current_thread() is not ui:
+                return start(thread)
+            # Thread.start waits for the new thread to get CPU on its own run queue.
+            began = self.elapsed() - time.thread_time()
+            start(thread)
+            self.bootstrap += self.elapsed() - time.thread_time() - began
 
         def joining(thread, timeout=None):
             if timeout != 0 and threading.current_thread() is ui and thread in self.readers:
-                self.fail("menu waited for a slow read")
+                # Let Live.close finish signalling the watcher before failing the test.
+                self.waits.add("menu waited for a slow read")
+                return
             return join(thread, timeout)
 
-        self.began = self.elapsed()
-        with patch.object(menu, "time", Clock(sleep)), patch.object(threading.Thread, "join", joining), \
+        with patch.object(threading.Thread, "start", starting), \
+                patch.object(threading.Thread, "join", joining), \
                 menu_input(wait=wait_key, return_value=""), \
                 redirect_stdout(io.StringIO()):
-            self.live = menu.Live(self.cfg)
-            with patch.object(menu, "Live", return_value=self.live):
-                return menu.main([])
+            self.began = self.elapsed()
+            self.assertEqual(menu.main([]), 0)
+            self.assertFalse(self.waits)
 
     def test_the_first_frame_comes_at_once(self):
         waits = []
-        self.assertEqual(self.menu(lambda: waits.append(self.elapsed()) or Key("esc")), 0)
-        self.assertEqual(self.waited_out, [])
+        self.menu(lambda: waits.append(self.elapsed()) or Key("esc"))
         self.assertLess(waits[0] - self.began, FRAME, "the first frame")
 
     def test_esc_leaves_at_once_with_a_read_going(self):
@@ -148,10 +159,9 @@ class OpensAtOnce(Sandbox):
             pressed.append(self.elapsed())
             return Key("esc")
 
-        self.assertEqual(self.menu(answer), 0)
+        self.menu(answer)
         left = self.elapsed()
         self.assertEqual(self.reads, 2)
-        self.assertEqual(self.waited_out, [], "the read is still going as the menu leaves")
         self.assertLess(left - pressed[-1], FRAME, "Esc")
 
     def test_a_mocked_live_cannot_request_a_restart(self):
@@ -188,7 +198,7 @@ class OpensAtOnce(Sandbox):
                 patch.object(orch, "sessions", return_value=[live_seat]), \
                 patch.object(orch, "tmux_out", return_value=(1, "no server running on /tmp/x")), \
                 patch.object(orch, "attach", return_value=0) as attach:
-            self.assertEqual(self.menu(lambda: Key("esc")), 0)
+            self.menu(lambda: Key("esc"))
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(orch.main(["fix-api"]), 0)
             attach.assert_called_once_with("fix-api")
