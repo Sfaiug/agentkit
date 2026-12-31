@@ -1,4 +1,4 @@
-"""On `ak models` a row of 20 tasks or more with no merge says its work, wait and usage in all,
+"""On `ak models` a row of 20 tasks or more with no merge says its work, wait and price in all,
 its last cell ending ` in all`, and the team line says them likewise in its own words, so what
 tasks that never merged took is on a screen, split across the three roles (the owner, 24 Nov
 2026: "with thrown away rounds as well, all spend we do shall flow in the calcualtion and
@@ -21,12 +21,12 @@ from test_key_models_own_tables import MODELS, NOVA, WIDE, used_home
 # each week 12/52 of a month, over all 20 tasks
 TEAM = ["Your team now: 0 of 20 tasks merged, 30.0 h of work and 25.0 h of wait in all, "
         "$13.39 in all",
-        "  orchestrating  ━━━━━━╸────  $3.23 · 7.0% in all",
-        "  building       ━━━━━━━━━━━  $5.54 · 12.0% in all",
-        "  reviewing      ━━━━━━━━━──  $4.62 · 4.0% in all"]
-ROWS = [f"● {NOVA} high 20 0% 0–16 - - 30.0 h 25.0 h $3.23 · 7.0% in all",
-        "■ Bolt 3 max 20 0% 0–16 0% 3.0 30.0 h 25.0 h $5.54 · 12.0% in all",
-        "■ Crux 2[ medium 20 0% 0–16 4.0 - - 30.0 h 25.0 h $4.62 · 4.0% in all"]
+        "  orchestrating  ━━━━━━╸────  $3.23 in all",
+        "  building       ━━━━━━━━━━━  $5.54 in all",
+        "  reviewing      ━━━━━━━━━──  $4.62 in all"]
+ROWS = [f"● {NOVA} high 20 0% 0–16 •━━──────── - 30.0 h 25.0 h $3.23 in all",
+        "■ Bolt 3 max 20 0% 0–16 •━━──────── 0% 3.0 30.0 h 25.0 h $5.54 in all",
+        "■ Crux 2[ medium 20 0% 0–16 •━━──────── 4.0 - - 30.0 h 25.0 h $4.62 in all"]
 
 
 class YourRunsRowNoneMergedSaysItsTotal(unittest.TestCase):

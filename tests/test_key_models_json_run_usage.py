@@ -4,7 +4,7 @@ took (`runs`' `usage` and `seats`):
  "reviewer": {"points": {provider: {plan: points}}, "unrated": tokens},
  "orchestrator": {"points": {provider: {plan: points}}, "unrated": tokens}}
 and [{"name", "effort", "points": {provider: {plan: points}}, "unrated": tokens, ...}], the rest
-of an entry counting its own turns and done checks
+of an entry counting its done checks
 (tests/test_key_models_json_counts_turns_and_done_checks.py).
 
 - A build or review role's usage is that of the `turn_usage` rows naming a run and that role,
@@ -43,7 +43,7 @@ TABLES = {**BASE,
 EMPTY = {"executor": {"points": {}, "unrated": 0},
          "reviewer": {"points": {}, "unrated": 0},
          "orchestrator": {"points": {}, "unrated": 0}}
-IDLE = {"turns": 0, "turn_seconds": None, "checks": 0, "gaps": 0}   # no own turn, no done check
+IDLE = {"checks": 0, "gaps": 0}     # the rest of an entry of `seats` with no done check
 
 
 class ModelsJsonRunUsage(WeekMeters):

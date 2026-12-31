@@ -46,7 +46,7 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
         builder = next(line for line in wide if line.startswith("■ Bolt 3 max"))
         reviewer = next(line for line in wide if line.startswith("■ Crux 2[ medium"))
         self.assertTrue(builder.endswith("  0.6%"), builder)
-        self.assertTrue(reviewer.endswith("  €0.20 · 0.2%"), reviewer)
+        self.assertTrue(reviewer.endswith("  €0.20"), reviewer)
         self.assertEqual(wide[wide.index(reviewer) + 1:], [
             "", "no amount: no price in euros for OpenAI · pro (c, Subscriptions)"])
         narrow = self.shown({"currency": "EUR"}, columns=40)
@@ -61,12 +61,12 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
     def test_a_price_under_money_paid_drops_the_part_and_shows_the_builder_s_amount(self):
         wide = self.shown({"currency": "EUR", "paid": {"EUR": {"openai": {"pro": 180}}}})
         builder = next(line for line in wide if line.startswith("■ Bolt 3 max"))
-        self.assertTrue(builder.endswith("  €0.25 · 0.6%"), builder)
+        self.assertTrue(builder.endswith("  €0.25"), builder)
         self.assertEqual(wide[:4], [
             f"{USED_TEAM}, €0.60 per merged task",
-            "  orchestrating  ━━━━━━╸────  €0.15 · 0.4%",
-            "  building       ━━━━━━━━━━━  €0.25 · 0.6%",
-            "  reviewing      ━━━━━━━━╸──  €0.20 · 0.2%"])
+            "  orchestrating  ━━━━━━╸────  €0.15",
+            "  building       ━━━━━━━━━━━  €0.25",
+            "  reviewing      ━━━━━━━━╸──  €0.20"])
         self.assertTrue(wide[-1].startswith("■ Crux 2[ medium"), wide)
 
 

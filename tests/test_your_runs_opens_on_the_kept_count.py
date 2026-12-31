@@ -20,7 +20,7 @@ def sample_count(cfg, tasks=20, points=Fraction(100, 3)):
             **{v: [{"k": 1}] for v, *_ in ledger.VIEWS}}
     team["usage"]["executor"].points[prov, "pro", opus["model"]] = points
     team["usage"]["executor"].unrated[None] = Fraction(5, 3)
-    return prov, {prov: {"pro": {"points": 10}}}, [team], {("opus", "xhigh", opus["harness"], opus["model"]): ([12.5, 30.0] * 10, [0, 1] * 10)}
+    return prov, {prov: {"pro": {"points": 10}}}, [team], {("opus", "xhigh", opus["harness"], opus["model"]): [0, 1] * 10}
 
 
 class KeptCountAndOpen(Sandbox):
@@ -44,7 +44,9 @@ class KeptCountAndOpen(Sandbox):
         self.assertEqual((tracker.poll()["runs"], raw["version"], raw["plans"], any(v in raw["teams"][0] for v, *_ in ledger.VIEWS)),
                          (True, kept_count.VERSION, {prov: ["pro"]}, False))
         (r_plans, r_teams, r_worked), _ = kept_count.read()
-        self.assertLess(abs(r_teams[0]["hours"]["build"] - Fraction(20, 3)), Fraction(1, 10**9))
+        # every number as exact as it was counted, so no page rounds another way than `ak models`
+        self.assertEqual((r_teams[0]["hours"], r_teams[0]["usage"]["executor"].points),
+                         (teams[0]["hours"], teams[0]["usage"]["executor"].points))
         self.assertEqual((r_teams[0]["hours"]["waiting"], None in r_teams[0]["usage"]["executor"].unrated), (None, True))
         now, opened = menu.team_over(self.cfg, self.cfg["defaults"])
         self.cfg.setdefault("money", {}).setdefault("paid", {}).setdefault("USD", {})[prov] = {"pro": 130}
@@ -61,7 +63,7 @@ class KeptCountAndOpen(Sandbox):
         self.assertEqual((kept_count.path().read_bytes(), list(config.STATE.glob(".*.tmp"))), (before, []))
         self.assertTrue(any("20" in line for line in self.open_page(
             patch.object(matrix, "counted", side_effect=AssertionError("counted")), patch.object(menu, "waited", side_effect=AssertionError("waited")))))
-        kept_count.path().write_text(json.dumps({**raw, "version": 1}))     # kept as read before
+        kept_count.path().write_text(json.dumps({**raw, "version": 2}))     # kept as read before
         calls = []
         for _ in range(2):
             self.open_page(patch.object(matrix, "counted", lambda _c, with_own=False: calls.append(1) or (None, plans, {}, teams, worked, [])))

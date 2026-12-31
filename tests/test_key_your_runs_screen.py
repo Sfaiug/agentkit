@@ -26,15 +26,15 @@ TEAMS = [OWN_TEAMS[0], ("low", 20, 5, {"orchestrator_effort": "low"}),
          ("gale", 20, 10, OWN_TEAMS[2][3]), OWN_TEAMS[3]]
 # `ak models` on 100 cells and on 40 over TEAMS, as the screen draws it
 AT_100 = [*OWN[:4],
-          f"○ {NOVA} low      20  25% 11–47           -            -  6.0 h  5.0 h      -",
+          f"○ {NOVA} low      20  25% 11–47            -  6.0 h  5.0 h  -",
           *OWN[4:7],
-          f"□ gale high{' ' * 17}20  50% 30–70                35%      2.1  3.0 h  2.5 h      -",
+          f"□ gale high{' ' * 17}20  50% 30–70                35%      2.1  3.0 h  2.5 h  -",
           *OWN[7:]]
 AT_40 = [*FOLDED[:9], f"○ {NOVA} low", "  tasks 20  merged 25% 11–47",
-         "  answers in -  missed asks -", "  work 6.0 h  wait 5.0 h  usage -",
+         "  missed asks -  work 6.0 h  wait 5.0 h", "  -",
          *FOLDED[9:15], "□ gale high", "  tasks 20  merged 50% 30–70",
-         "  passed 1st review 35%  reviews 2.1", "  work 3.0 h  wait 2.5 h  usage -", *FOLDED[15:]]
-NOVA_40, BOLT_40, CRUX_40, ECHO_40 = AT_40[5:9], AT_40[15:19], AT_40[25:29], AT_40[29:34]
+         "  passed 1st review 35%  reviews 2.1", "  work 3.0 h  wait 2.5 h  -", *FOLDED[15:]]
+NOVA_40, BOLT_40, CRUX_40, ECHO_40 = AT_40[5:9], AT_40[15:19], AT_40[25:29], AT_40[29:33]
 FULL_40 = (40, len(AT_40) + 6)
 
 

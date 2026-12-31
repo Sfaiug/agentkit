@@ -1,6 +1,6 @@
 """Each table of `config · your runs` shows `work` and `wait` per merged task where `time`
 stood (building and reviewing in `work`, the task's own checks and waiting in `wait`, in all for
-a row with none live, its usage then ending ` in all`, no `time` column on any table), on 104
+a row with none live, its price then ending ` in all`, no `time` column on any table), on 104
 cells, the narrowest where every table stands in columns, the first line says the team's hours as
 `<work> of work and <wait> of wait per merged task`.
 Black-box: `AK_BIN` in a terminal over a history whose tasks have known hours of each of the four
@@ -61,13 +61,13 @@ class YourRunsWorkAndWait(unittest.TestCase):
         self.assertEqual(len(headings), 3, body)
         for heading in headings:
             self.assertNotIn("time", heading.split())
-            self.assertEqual(heading.split()[-3:], ["work", "wait", "usage"])
+            self.assertEqual(heading.split()[-3:], ["work", "wait", "$"])
         # Each role's live rows carry work and wait per merged task; echo (0 live) says them in all
         self.assertEqual(
             [line for line in body if line.startswith(("●", "○", "■", "□"))],
-            [f"● {NOVA} high     20    50% 30–70           -            -  3.2 h  3.0 h      -",
-             f"■ Bolt 3 max{' ' * 16}20    50% 30–70                35%      2.1  3.2 h  3.0 h      -",
-             f"□ gale high{' ' * 17}20  100% 84–100                75%      1.2  1.1 h  3.7 h      -",
+            [f"● {NOVA} high     20    50% 30–70            -  3.2 h  3.0 h  -",
+             f"■ Bolt 3 max{' ' * 16}20    50% 30–70                35%      2.1  3.2 h  3.0 h  -",
+             f"□ gale high{' ' * 17}20  100% 84–100                75%      1.2  1.1 h  3.7 h  -",
              f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3           -            -   3.2 h   3.0 h"
              "         -",
              f"□ echo medium{' ' * 15}20      0% 0–16     4.0           -            -  32.0 h  30.0 h"
@@ -80,7 +80,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
             marked[0],
             "Marked together: 30 of 40 tasks merged, 1.8 h of work and 3.5 h of wait per merged task")
         self.assertIn(
-            f"● {NOVA} high     40    75% 60–86           -            -  1.8 h  3.5 h      -",
+            f"● {NOVA} high     40    75% 60–86            -  1.8 h  3.5 h  -",
             marked)
         self.assertIn(
             f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4           -           0%   1.8 h   3.5 h"
@@ -90,12 +90,12 @@ class YourRunsWorkAndWait(unittest.TestCase):
     def test_folded_rows_show_work_and_wait_and_in_all_for_zero_live(self):
         _, body = self.open_your_runs(size=(40, 56))
         self.assertFalse(any("time" in line.split() for line in body), body)
-        self.assertIn("  work 3.2 h  wait 3.0 h  usage -", body)
-        self.assertIn("  work 1.1 h  wait 3.7 h  usage -", body)
-        self.assertEqual(body[-5:], ["□ echo medium",
+        self.assertIn("  work 3.2 h  wait 3.0 h  -", body)
+        self.assertIn("  work 1.1 h  wait 3.7 h  -", body)
+        self.assertEqual(body[-4:], ["□ echo medium",
                                      "  tasks 20  merged 0% 0–16  issues 4.0",
                                      "  taken back -  broke later -",
-                                     "  work 32.0 h  wait 30.0 h", "  usage - in all"])
+                                     "  work 32.0 h  wait 30.0 h  - in all"])
 
 
 if __name__ == "__main__":

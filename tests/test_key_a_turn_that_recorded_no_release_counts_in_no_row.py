@@ -1,4 +1,4 @@
-"""A turn or done check that recorded no release counts in no orchestrator row, only its seat's."""
+"""A done check that recorded no release counts in no orchestrator row, only its seat's."""
 
 from contextlib import closing
 import json
@@ -13,7 +13,7 @@ from test_key_models_own_tables import WIDE, home_of
 
 
 class UnrecordedRelease(unittest.TestCase):
-    def test_only_the_recorded_turns_and_checks_count_in_the_row(self):
+    def test_only_the_recorded_checks_count_in_the_row(self):
         release = ("claude", "nova-7")
         teams = [("now", 20, 20, {"orchestrator_harness": release[0],
                                   "orchestrator_model": release[1]})]
@@ -43,15 +43,15 @@ class UnrecordedRelease(unittest.TestCase):
                       for line in shown.out.splitlines()
                       if line.startswith(("ORCHESTRATOR", "○ Nova 7 high")))
         cells = dict(zip(heads, row))
-        self.assertEqual((cells["answers in"], cells["missed asks"]), ("60 s", "0.0"))
+        self.assertEqual(cells["missed asks"], "0.0")
         # no other row counts any; the seat's own row still counts every one, as it did
         data = json.loads(done.out)
-        self.assertEqual([(row["model"], row["turns"], row["checks"])
-                          for row in data["own"]["orchestrator"] if row["turns"] or row["checks"]],
-                         [("nova-7", 20, 20)])
+        self.assertEqual([(row["model"], row["checks"])
+                          for row in data["own"]["orchestrator"] if row["checks"]],
+                         [("nova-7", 20)])
         seat, = data["runs"]["seats"]
-        self.assertEqual((seat["name"], seat["effort"], seat["turns"], seat["checks"],
-                          seat["gaps"]), ("nova", "high", 50, 50, 90))
+        self.assertEqual((seat["name"], seat["effort"], seat["checks"],
+                          seat["gaps"]), ("nova", "high", 50, 90))
 
 
 if __name__ == "__main__":
