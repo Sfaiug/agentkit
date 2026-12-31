@@ -21,7 +21,7 @@ class OrchestratorReleases(unittest.TestCase):
                      "orchestrator_harness": harness, "orchestrator_model": model,
                      "started_at": at - 600, "finished_at": at})
                  for harness, model, at, _, _ in releases[:3]]
-        none = {"orchestrator_harness": None, "orchestrator_model": None}     # no release recorded
+        none = {"orchestrator_harness": "claude", "orchestrator_model": None}     # claude's pick
         with home_of([*teams, ("none", 20, 20, none)]) as home:
             with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
                 db.execute(f"CREATE TABLE seat_turns ({TABLES['seat_turns']})")
@@ -51,11 +51,12 @@ class OrchestratorReleases(unittest.TestCase):
         rows = data["own"]["orchestrator"]
         self.assertEqual({(row["harness"], row["model"]): (row["checks"], row["gaps"])
                           for row in rows if row["tasks"]},
-                         {release[:2]: (20, 20 * release[4]) for release in releases[:3]})
+                         {release[:2]: (20, 20 * release[4]) for release in releases[:3]}
+                         | {("claude", "nova"): (0, 0)})
         # a release's turns over its 20 tasks and the 20 of no release, the turn of none over all
-        # 80; nova-9's over all too, which only the team's line says
-        self.assertEqual(re.findall(r"Nova (\d) high.* (\S+) h", shown),
-                         [("1", "1.0"), ("2", "1.5"), ("2", "2.5")])
+        # 80, all the pick's row says; nova-9's over all too, which only the team's line says
+        self.assertEqual(re.findall(r"[Nn]ova ?(\d?) high.* (\S+) h", shown),
+                         [("", "0.5"), ("1", "1.0"), ("2", "1.5"), ("2", "2.5")])
         self.assertIn("80 of 80 tasks merged, 5.0 h per merged task", shown)
         seat, = data["runs"]["seats"]
         self.assertEqual((seat["name"], seat["effort"],

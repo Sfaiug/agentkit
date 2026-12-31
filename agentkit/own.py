@@ -25,6 +25,7 @@ whether to build exactly this: "Build it".
 """
 
 import codecs
+from collections import Counter
 from fractions import Fraction
 import math
 import re
@@ -272,10 +273,11 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
         # leave it, the owner: "Leave it".
         # A turn counts by the release it recorded, one that recorded none in each row it wrote for.
         for (harness, model, name, _), row in rows.items():
+            used = row["usage"][role]
             if name is None:
-                used, row["usage"][role] = row["usage"][role], row["usage"][role].by_model()[model]
-                row["usage"][role].seconds.update({ran: took for ran, took in used.seconds.items()
-                    if ran[1] is None or same_release(ran, (harness, model))})
+                row["usage"][role] = used.by_model()[model]
+            row["usage"][role].seconds = Counter({ran: took for ran, took in used.seconds.items()
+                if ran[1] is None or same_release(ran, (harness, model))})
         own[role] = [*(rows.pop(one) for one in lead), *(rows[one] for one in sorted(
             rows, key=lambda one: (-total.get(one, 0), one[1], *(
                 (part is None, part or "") for part in (one[0], one[2], one[3])))))]
