@@ -1388,7 +1388,9 @@ def _added_tests(lp, tip, tested):
     fields = changes(tip, "--raw", "--diff-filter=A")
     added = {path: entry.split()[1] for entry, path in zip(fields[::2], fields[1::2], strict=True)
              if prompts.test_named(path)}
-    if added and not (tested and all(mode in ("100644", "100755") for mode in added.values())
+    # Any name but a full object ID, such as HEAD, can mean another tree now than it did then.
+    if added and not (prompts.commit_sha(tested)
+                      and all(mode in ("100644", "100755") for mode in added.values())
                       and added.keys().isdisjoint(changes(tested, "--name-only"))):
         return None
     return added.keys()
