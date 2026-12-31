@@ -189,9 +189,9 @@ class TwoLines(Sandbox):
         self.assertIn("client_width", top)
         left = self.options[statusbar.LEFT]
         self.assertIn(f"…:{statusbar.WHYS[-1]}}}", left)
-        # the one option read as a format is ak's own pick; each text is drawn as it is
+        # the options read as formats are ak's own picks; each text is drawn as it is
         self.assertNotRegex(top + left, "E[:;]")
-        self.assertEqual(set(re.findall(r"E:(@\w+)", bottom)), {statusbar.LEFT})
+        self.assertEqual(set(re.findall(r"E:(@\w+)", bottom)), {statusbar.LEFT, statusbar.ANSWERS})
         self.assertLess(len(bottom), 1000)      # short enough to read
 
     def test_h_the_bar_has_one_home_and_no_run_tally(self):
