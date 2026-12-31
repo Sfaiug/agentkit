@@ -191,14 +191,9 @@ class RepoCleanup(unittest.TestCase):
 
     def test_declared_only_raises_io_errors_when_strict(self):
         wt, _, _ = self.make_run("declared-strict", "---\ntests: echo ok\ncleanup: true\n---\n")
-        read = Path.read_text
-
-        def io_error(path, *args, **kw):
-            if path == wt / "AGENTS.md":
-                raise OSError(5, "Input/output error")
-            return read(path, *args, **kw)
-
-        with patch.object(Path, "read_text", io_error):
+        error = OSError(5, "Input/output error")
+        with (patch.object(config, "open_regular", side_effect=error),
+              patch.object(Path, "read_text", side_effect=error)):
             self.assertIsNone(gitcall.declared(wt, "tests"))
             with self.assertRaises(OSError):
                 gitcall.declared(wt, "cleanup", strict=True)
