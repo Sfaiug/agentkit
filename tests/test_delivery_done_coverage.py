@@ -54,6 +54,8 @@ class DeliveryDoneCoverage(unittest.TestCase):
                              "not in its work\n" + expected.replace("é", r"\xe9"))
             with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db:
                 self.assertEqual(db.execute("SELECT gaps FROM done_checks").fetchall(), [(5,)])
+            saved = json.loads((home.path / f".agentkit/state/answers-{seat.name}.json").read_text())["gaps"]
+            self.assertEqual(sum(map(len, saved.values())), len(kept))      # each reason, for the next check
 
 
 if __name__ == "__main__":

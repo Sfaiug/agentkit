@@ -292,14 +292,26 @@ class EveryAskIsAnswered(unittest.TestCase):
         akconfig.write(self.home, {"opus": "claude", "astra": "codex"}, orchestrator="opus", workers=["opus"])
         self.seat = Seat(self.home, "acme", alive=False, record={"reviewers": ["opus", "astra"]})
         opus, self.fake = self.fake, fakeadapter.install(self.home, codex="pass")["codex"]
-        found = lambda what: f"{HAND_IN} finding asks.md:1 '{what}' 'asked for'; {HAND_IN} done"
-        opus.behave({"sh": found("no button")})
-        done = self.check("Add a retry button.", [("Add a retry button.", "a button")], found("the button is missing"))
-        said = '''acme: 1 thing its owner asked not in its work\n- %s\n  the owner: "Add a retry button."%s\n'''
-        self.assertIn(done.out, [said % (both, "") for both in ("no button\n  the button is missing",
-                                                                "the button is missing\n  no button")], done.err)
-        opus.behave({"sh": found("no button")})
-        self.assertEqual(self.again(found("no button"))[0].out, said % ("no button", ", open since an earlier check"))
+        first = lambda sh: self.check("Print it. Email it.", [("Print it.", "a print"), ("Email it.", "an email")], sh)
+        again = lambda sh: self.again(sh)[0]
+
+        def finds(what, line, other):
+            return f"{HAND_IN} finding asks.md:{line} '{what}' 'asked for'; echo '{other}' >> \"$holds\"; {HAND_IN} done"
+        for look, one, two, whats, words in (
+                # one cause of two lines, each model naming it on the other line
+                (first, finds("no receipt", 1, "2 | gap at line 1"), finds("nothing comes", 2, "1 | gap at line 2"),
+                 {"no receipt", "nothing comes"}, '"Print it."'),
+                (again, finds("no email", 2, "1 | printed"), finds("the email is lost", 2, "1 | printed"),
+                 {"no email", "the email is lost"}, '"Email it.", open since an earlier check'),
+                # the email alone was open: a print that broke since is no older for going with it
+                (again, *[finds("no paper", 1, "2 | gap at line 1")] * 2, {"no paper"}, '"Print it."')):
+            with self.subTest(whats=whats):
+                opus.behave({"sh": TOLD + one})
+                done = look(two)
+                self.assertEqual(done.code, 1, done.out + done.err)
+                counted, *missing, said = done.out.splitlines()
+                self.assertEqual((counted, {line[2:] for line in missing}, said),
+                                 ("acme: 1 thing its owner asked not in its work", whats, f"  the owner: {words}"))
 
     def test_a_turn_sees_no_others_answers_and_points_to_its_own_gap_alone(self):
         # outside /tmp, which a turn's box shows empty in any case

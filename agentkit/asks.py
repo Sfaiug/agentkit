@@ -228,8 +228,9 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
     """What a check leaves the next of `lines` (`again`): {"held": {line: what was run or seen},
     "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, is
     one on each line its turn said goes with it too (`also`), gets a line of its own where it stood on
-    none (one quote can ask for several things), and a line nobody came to an answer on stays as `before`,
-    the check before, left it.  Each of `found` is told the lines it is `on`, its own first."""
+    none, and a line nobody came to an answer on stays as `before`, the check before, left it.
+    Each of `found` is told the `first` of its lines, whichever its turn named it on, and whether
+    `before` left its own line open, or one made for a gap that stood on none (`again`)."""
     lines, on, was = [*lines], {}, before or {"held": {}, "gaps": {}}
     for row in found:
         n = row["line"]
@@ -244,7 +245,8 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
                 lines.append(line)
             n = lines.index(line) + 1
         numbers = dict.fromkeys((n, *row.get("also", ())))
-        row["on"] = [lines[m - 1] for m in numbers]
+        row["first"] = min(numbers)
+        row["again"] = any(was["gaps"].get(lines[m - 1]) for m in numbers if m == n or MENDED in lines[m - 1])
         for m in numbers:
             on.setdefault(m, []).append([row["what"], row["why"], commits])
     held, gaps = {}, {}
