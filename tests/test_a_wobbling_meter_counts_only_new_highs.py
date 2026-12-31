@@ -91,16 +91,23 @@ class AWobblingMeterCountsOnlyNewHighs(WeekMeters):
         for ago, used, plan, ends in (
                 (90, 10, "Max", -3), (80, 20, "Max", -3), (70, 30, "Free", 9),
                 (68, 90, "Max", -3), (60, 45, "Free", 9),       # an echo past its own reset
-                (50, 0, "Max", None), (48, 90, "Max", -3),           # no reset yet, then an echo
-                (40, 20, None, 8), (30, 25, "Max", 8), (20, 45, "Max", 8),
+                (50, 0, "Max", 8), (40, 20, "Max", 8),          # back, its reset before Free's
+                (30, 25, None, 8), (20, 45, "Max", 8),
                 (15, 95, "Max", 3)):                            # a late echo of its own plan
-            self.read(ago, used, plan, resets_at=ends and THEN + ends * DAY)
+            self.read(ago, used, plan, resets_at=THEN + ends * DAY)
         for n, ago in enumerate((85, 75, 65, 55, 45, 35, 25, 10)):
             self.seat(ago, 2 ** n * 1_000)
+        # Back with no reset yet, then an echo past its own.
+        for ago, used, plan, ends in (
+                (60, 90, "Pro", -3), (50, 10, "Flat", 9), (40, 11, "Pro", None),
+                (30, 90, "Pro", -3), (20, 15, "Pro", 8)):
+            self.read(ago, used, plan, account="second", resets_at=ends and THEN + ends * DAY)
+        for ago, tokens in ((35, 1_000), (25, 2_000)):
+            self.seat(ago, tokens, account="second")
         found = self.week_meters()["acme"]
         self.assertEqual({plan: (kept["points"], kept["tokens"]["anvil-1"]["input"])
                           for plan, kept in found.items()},
-                         {"Max": (30, 65_000), "Free": (15, 4_000)})
+                         {"Max": (30, 17_000), "Free": (15, 4_000), "Pro": (4, 3_000)})
 
     def test_unusable_resets_at_changes_no_week_and_plan_or_nameless_rules_hold(self):
         t1, t2 = THEN + DAY, THEN + 8 * DAY
