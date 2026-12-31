@@ -143,7 +143,7 @@ from . import channels, command_help, config, gitcall, handback, history, ledger
 from . import (apply_panel, behind, carried, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, parsed)
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
-from . import table as tables, week_meters
+from . import machines_page, table as tables, week_meters
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -1116,6 +1116,13 @@ def listed_seats(ordered):
     another project has not stood as it was."""
     return [(project["checkout"], info["name"])
             for project in ordered for info in project["seats"]]
+
+
+def came_in_view(clock):
+    """A row arriving off the page is not kept to come up late on a later draw (a resize)."""
+    if clock.up is not None:
+        clock.touched = {key: since for key, since in clock.touched.items()
+                         if key[0] != "came" or since < math.inf}
 
 
 def alone(fewer, more):
@@ -7641,10 +7648,7 @@ def _config_page(name, page, move, hub):
                                         clock=clock, moves=moves, under=below, room_keys=sized,
                                         flash=flashing, placed=None if opened else placed,
                                         wake=hub.fd)
-        # a row arriving off the page is not kept to come up late on a later draw (a resize)
-        if clock.up is not None:
-            clock.touched = {key: since for key, since in clock.touched.items()
-                             if key[0] != "came" or since < math.inf}
+        came_in_view(clock)
         # the pointer on a row off-list, unless it clicked it, which closes an open list
         here = moved if moved in ids or act in ("enter", "space") else here
         opened = opened if len(here) == 3 else None
@@ -8116,36 +8120,6 @@ def machines_value():
     return f"{count} machine{'' if count == 1 else 's'}"
 
 
-def machine_value(machine, stand_in=None):
-    """What the tick last found, then `stand_in`, its words as the stand-in where it is one;
-    another machine on battery or with a closed lid takes no work now (machines.helpers), its row
-    ending `on battery · no work until on power` or `lid closed · no work until open`."""
-    here, said = machine.name == machines.HERE, machine.said
-    also = [stand_in] if stand_in else []
-    words = ["home" if here else machine.kind]
-    if said:
-        total, free = said["memory_mb"], said["free_mb"]
-        words += [f"{said['cores']} cores · {machines._gb(total)}"]
-    if machine.checks and not machine.checks[-1][1]:
-        since = machine.checks[-1][0]
-        for at, answered in reversed(machine.checks):
-            if answered:
-                break
-            since = at
-        words += [f"not answering since {machines._when(since)}"]
-    elif said:
-        busy = min(100, max(0, round(100 * said["load"] / max(1, said["cores"]))))
-        used = machines._gb(total - free).removesuffix(" GB")
-        words += [f"{busy}% busy · {used} of {machines._gb(total)} used"]
-        if not here and machines.on_battery(said):
-            return " · ".join([*words, *also, "on battery · no work until on power"])
-        if not here and machines.lid_closed(said):
-            return " · ".join([*words, *also, "lid closed · no work until open"])
-    else:
-        words += ["never answered"]
-    return " · ".join([*words, *also])
-
-
 def stand_in_value(age, takes, own=True):
     """A machine that copies this one, from its record (standby.copies): its copy's age, or why
     that cannot be said, and on a row of its `own` whether it takes over and home goes back to
@@ -8219,11 +8193,11 @@ def machine_work(name, now):
 
 
 def config_machines(cfg):
-    """Recorded machines; Enter opens each one's page with its work marks (mark_row), its 7-day
+    """machines_page's rows; Enter opens each one's page with its work marks (mark_row), its 7-day
     shortage (machine_short_first), the home's sessions at once (carried.value), its last 24
     hours (machine_hours) and last 7 days (machine_work).  Each machine that copies
     this one (standby.copies) is said on the row of the first listed machine but the home whose
-    last reading names its host (machine_value), one machine one row, else under them on a row of
+    last reading names its host, one machine one row, else under them on a row of
     its own; why they cannot be read under the rows.  One whose record says it takes over ends its
     machine's page with the row that makes it home (home_rows), and its own row opens a page of
     that row alone, else nothing.
@@ -8262,17 +8236,6 @@ def config_machines(cfg):
         cfg.setdefault("machines", {}).update({name: {} for name in names})
         return _saved(cfg, cfg, before)
 
-    def stand_ins(known):
-        """Each record here (standby.copies) as (machine, host, age, takes), `machine` the first
-        of `known` but the home whose last reading names its host, else None; and why not."""
-        try:
-            found, why = standby.copies(), ""
-        except config.Error as exc:
-            found, why = [], str(exc)
-        return [(next((machine.name for machine in known if machine.name != machines.HERE
-                       and (machine.said or {}).get("name") == host), None), host, age, takes)
-                for host, age, takes in found], why
-
     def home_rows(listed, host=None):
         """The row making home the stand-in whose record takes over, joined to machine `listed`,
         else, `listed` None, `host` on a row of its own, from `cfg` and the record as each draw
@@ -8281,7 +8244,7 @@ def config_machines(cfg):
         out the one naming it, the row blinking (config_page); once the record no longer takes
         over, it writes nothing and says so."""
         def takers():
-            return [found for same, found, _, takes in stand_ins(machines.known())[0]
+            return [found for same, found, _, takes in machines_page.stand_ins(machines.known())[0]
                     if takes in standby.OVER and same == listed and (listed or found == host)]
 
         def row(found):
@@ -8376,38 +8339,12 @@ def config_machines(cfg):
             return ""
         return open_page
 
-    def page():
+    def read():
         nonlocal cfg
         cfg = _reread(cfg)
-        known = machines.known()
-        record = {machine.name: {"said": machine.said} for machine in known if machine.said}
-        found, why = stand_ins(known)
-        joined = {same: stand_in_value(age, takes, own=False)
-                  for same, _, age, takes in found if same}
-        apart_hosts = [host for same, host, _, _ in found if not same]
-        apart = [((shown := machines.label(host, apart_hosts, cfg=cfg, record=record, host=host),
-                   ("stand-in", host)), stand_in_value(age, takes),
-                  stand_in_opens(host, shown) if takes in standby.OVER else None)
-                 for same, host, age, takes in found if not same]
-        def row_value(machine):
-            work = machines.work(machine.name, cfg)
-            # kept as one unit so runs and tests stay on one line and fold together on narrow rows
-            marks = []
-            for word, label in (("turns", "runs"), ("tests", "tests")):
-                marks += [("  ", None)] * bool(marks) + [
-                    (on, "accent") if word in work else (off, "dim"), (f" {label}", None)]
-            return [marks, (machine_value(machine, joined.get(machine.name)), None)]
-        names = [machine.name for machine in known]
-        taken = {shown for (shown, _), _, _ in apart}
-        rows = [((label := machines.label(machine.name, names, taken, cfg=cfg, record=record),
-                  machine.name),
-                 row_value(machine), opens(machine.name, label))
-                for machine in known] + apart
-        # a file that will not load closes the page, saying why on `c`; read last, so one
-        # breaking under the reads above does too
-        config.load()
-        return [*rows, ("+ add a machine", "", add_field)], why
-    config_page("machines", page)
+        return cfg
+    machines_page.show(read, lambda key, label: (
+        opens if key[0] == "machine" else stand_in_opens)(key[1], label), add_field)
 
 
 def limit_shown(value):

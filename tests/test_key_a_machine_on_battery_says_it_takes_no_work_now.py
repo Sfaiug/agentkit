@@ -1,6 +1,6 @@
 """`config · machines` says of a listed machine that answers on battery that it takes no work now:
-its row ends `on battery · no work until on power`, as ak gives it none until a check finds it on
-power, after its stand-in words where it is the stand-in too.  The same machine on power, and one
+its row says `on battery` where its bars stand, as ak gives it none until a check finds it on
+power, before its stand-in words where it is the stand-in too.  The same machine on power, and one
 on battery that does not answer, do not; its own page shows its marks.
 
 Black-box: AK_BIN runs under a terminal in a temporary HOME, with invented machines and recorded
@@ -20,7 +20,7 @@ from fixtures.akterm import Terminal
 
 MINUTE = 60
 LISTED = ("acme-laptop", "acme-plugged", "acme-shut")
-USED = "sometimes on · 4 cores · 8 GB · 25% busy · 2 of 8 GB used"
+USED = "━━╸─────── 25% ━━╸─────── 25% 100 GB □ builds ■ tests"
 TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at the stand-in's request
 LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is drawn
 
@@ -60,12 +60,12 @@ class AMachineOnBatterySaysItTakesNoWorkNow(unittest.TestCase):
         rows = self.rows()
         self.assertEqual(
             rows["acme-laptop"],
-            f"acme-laptop ○ runs ● tests {USED} · on battery · no work until on power")
-        self.assertEqual(rows["acme-plugged"], f"acme-plugged ○ runs ● tests {USED}")
+            "acme-laptop on battery 100 GB □ builds ■ tests")
+        self.assertEqual(rows["acme-plugged"], f"acme-plugged {USED}")
         self.assertRegex(
             rows["acme-shut"],
-            r"^acme-shut ○ runs ● tests sometimes on · 4 cores · 8 GB · "
-            r"not answering since (?:\d{1,2} [A-Z][a-z]{2} )?\d{2}:\d{2}$")
+            r"^acme-shut "
+            r"not answering since (?:\d{1,2} [A-Z][a-z]{2} )?\d{2}:\d{2} 100 GB □ builds ■ tests$")
         # its own page holds its marks as ever
         self.term.keys("Down", "Enter")
         page = self.term.wait(lambda screen: "config · machines · acme-laptop" in screen
@@ -74,7 +74,7 @@ class AMachineOnBatterySaysItTakesNoWorkNow(unittest.TestCase):
         self.term.keys("Escape")
         self.leave()
 
-    def test_on_battery_as_the_stand_in_its_row_ends_so_after_its_copy(self):
+    def test_on_battery_as_the_stand_in_its_row_says_so_before_its_copy(self):
         self.home.env["AK_NOW"] = TOLD
         began = self.home.ak("standby", "--began")
         self.assertEqual(began.code, 0, began.out + began.err)
@@ -83,9 +83,8 @@ class AMachineOnBatterySaysItTakesNoWorkNow(unittest.TestCase):
         rows = self.rows(AK_NOW=LATER)
         self.assertEqual(
             rows["acme-laptop"],
-            f"acme-laptop ○ runs ● tests {USED} · stand-in · copy 3m old · "
-            "on battery · no work until on power")
-        self.assertEqual(rows["acme-plugged"], f"acme-plugged ○ runs ● tests {USED}")
+            "acme-laptop on battery 100 GB □ builds ■ tests stand-in · copy 3m old")
+        self.assertEqual(rows["acme-plugged"], f"acme-plugged {USED}")
         self.leave()
 
     def leave(self):
