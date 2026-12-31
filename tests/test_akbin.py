@@ -130,6 +130,8 @@ class Runner(unittest.TestCase):
                 for _ in range(2):
                     self.assertEqual(boxable(pid_box), pid_box in allowed)
                     self.assertEqual(boxable(), _BOX in allowed)
+                    self.assertEqual(boxable(_BOX), _BOX in allowed)
+                    self.assertEqual(boxable(list(_BOX)), _BOX in allowed)
             self.assertEqual(probed, [(*pid_box, "--", "true"), (*_BOX, "--", "true")])
 
     @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
