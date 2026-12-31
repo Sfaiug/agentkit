@@ -42,7 +42,7 @@ darwin() {
     load=$(sysctl -n vm.loadavg | awk '{print $2}')
     room=$(room)
   }
-  # hold_cpus [CPUS [quote|warm [MEMORY_MB]]]: a Mac shares its VMs by memory alone.
+  # hold_cpus [CPUS [KIND [MEMORY_MB]]]: a Mac shares its VMs by memory alone.
   hold_cpus() { held=; [ -z "$3" ] || room=$(room) || return 253; }
   preparing() { :; }    # only a machine ak rents is asked how long it has held nothing
   # left: the MiB ak's VMs here may still be given. Together they get at most half of what would
@@ -522,10 +522,11 @@ history() {
 # already. It changes no other ref, and pins them only once whole: a pin on history with a gap
 # would fail `healthy`, and with it every later suite of the repository.
 reuse() {
-  verified=$(healthy "$2") && read -r tree base <"$ROOT/$1/heads" &&
-    git -C "$2" rev-list --quiet --objects "$tree^{commit}" "$base^{commit}" --not --all &&
-    printf "update refs/suites/$1/%s %s\n" tree "$tree" base "$base" |
-      git -C "$2" update-ref --stdin &&
+  [ -e "$2" ] || [ -L "$2" ] || return 3
+  verified=$(healthy "$2") && read -r tree base <"$ROOT/$1/heads" || return 253
+  git -C "$2" rev-list --quiet --objects "$tree^{commit}" "$base^{commit}" --not --all || return 3
+  printf "update refs/suites/$1/%s %s\n" tree "$tree" base "$base" |
+    git -C "$2" update-ref --stdin &&
     touch -c "$2" && healthy "$2" "$verified" >/dev/null
 }
 # fetch PROGRAM URLFILE, under its version's lock: a turn's harness program, unless a turn before
@@ -625,7 +626,7 @@ keep)      # KEY REPO: a list's next command runs on the suite's tree, so the tr
     local_paths "$M" && [ -d "$M" ] && try_locked "$M.lock" pinned "$M" "$2" "$tree" "$base" &&
     locked "$ROOT/suites.lock" intact "$ROOT/$2"
   } 2>/dev/null || exit 253 ;;
-prepare)   # KEY IMAGE REPO [CPUS [quote|warm [MEMORY_MB]]], the parcel on stdin
+prepare)   # KEY IMAGE REPO [CPUS [quote|warm|reuse [MEMORY_MB]]], the parcel on stdin
   # A VM starting may be larger than its quote. Wait for it before pricing memory, in the
   # same lock order as `started`. Neither lock waits for the parcel.
   mkdir -p "$ROOT" || exit 253
@@ -639,13 +640,17 @@ prepare)   # KEY IMAGE REPO [CPUS [quote|warm [MEMORY_MB]]], the parcel on stdin
   # A parcel lacking what a piece reads prepares as before: `keep` finds the files missing too.
   sealed "$ROOT/$2" >"$ROOT/$2/seal" 2>/dev/null || rm -f "$ROOT/$2/seal"
   M="$MIRRORS/$4"
-  # A warm suite takes the image and commits already here or is refused, before anything is built,
-  # fetched or swept. Never with `history`'s 3, which has helper.py send the whole history.
-  [ "$6" != warm ] || {
-    [ ! -e "$ROOT/$2/repo.bundle" ] && [ ! -e "$ROOT/$2/harness" ] &&
-      locked "$ROOT/build.lock" has_image "$image" && locked "$M.lock" reuse "$2" "$M" || exit 253
-    exit 0
-  }
+  # Only a later group can fall back to ordinary preparation. A warm probe always declines
+  # a missing image or history, before anything is built, fetched or swept.
+  if [ "$6" = warm ] || [ "$6" = reuse ]; then
+    [ ! -e "$ROOT/$2/repo.bundle" ] && [ ! -e "$ROOT/$2/harness" ] || exit 253
+    if [ -d "$MIRRORS" ] && locked "$ROOT/build.lock" has_image "$image"; then
+      locked "$M.lock" reuse "$2" "$M" && exit 0
+      [ "$?" = 3 ] || exit 253
+    fi
+    [ "$6" = reuse ] && exit 3
+    exit 253
+  fi
   # A turn's harness program is $ROOT/harness/<harness>/<version>/<program>; a suite names none.
   # macOS on Apple silicon reports arm64 where the Linux VM's fetch files name aarch64.
   [ ! -f "$ROOT/$2/harness" ] || {

@@ -1581,16 +1581,81 @@ class HelperMac(unittest.TestCase):
                 self.assertEqual((self.root / away.key / "context/data").read_bytes(), b"old\n")
                 helper.finish(away)
 
-    def test_a_suite_whose_history_there_went_since_known_sends_it_all(self):
-        self.startable(1)
-        known, logs = helper._known, []
+    def test_selected_groups_can_prepare_from_the_same_commits(self):
+        self.startable(3)
+        git = ("-C", str(self.repo))
+        groups, keys = {}, set()
+
+        def send(name, prepared=groups, *, full=False):
+            command, files = gate.pinned("true", f"{name} 2\n", [name])
+            with patch.object(helper, "_remote", wraps=helper._remote) as asked, \
+                    patch.object(subprocess, "run", wraps=subprocess.run) as ran:
+                away, why = helper.start(1, 512, self.repo, lambda _: None, command,
+                                         one=True, files=files, prepared=prepared)
+            calls = [call.args for call in asked.call_args_list if call.kwargs]
+            verbs = [args[1] for args in calls]
+            parcels = [args[2:] for args in calls if args[1] == "prepare"]
+            key, image, repo = parcels[0][:3]
+            self.assertNotIn(key, keys)
+            keys.add(key)
+            for attempt in parcels:
+                self.assertEqual(attempt[:4], (key, image, repo, 2))
+            if full:
+                self.assertEqual((away, why), (None, "helper acme-mac has no room"))
+                self.assertFalse((self.root / key).exists())
+            else:
+                self.assertIsNotNone(away, why)
+                self.assertEqual(away.key, key)
+                tree = self.root / key
+                mirror = self.root / "mirrors" / repo
+                for path, text in files.items():
+                    self.assertEqual((tree / path).read_text(), text)
+                self.assertEqual((tree / "reserved").read_text(), "0 512\n")
+                for ref, source in (("tree", "HEAD"), ("base", "origin/main")):
+                    pinned = self.git("-C", str(mirror), "rev-parse", f"refs/suites/{key}/{ref}")
+                    self.assertEqual(pinned, self.git(*git, "rev-parse", source))
+                helper.finish(away)
+            bundles = sum("bundle" in call.args[0] for call in ran.call_args_list)
+            return verbs, bundles
+
+        normal = (["known", "prepare"], 1)
+        with patch.object(helper, "room", return_value=((1, 2, 8192, 1), "")):
+            self.assertEqual(send("refused", full=True), (["known", "prepare", "finish"], 1))
+        self.assertEqual(send("first"), normal)
+        self.assertEqual(send("second"), (["prepare"], 0))
+        self.assertEqual(send("new-set", {}), normal)
+        with patch.object(helper, "room", return_value=((1, 2, 8192, 1), "")):
+            self.assertEqual(send("busy", full=True), (["prepare", "finish"], 0))
+
+        shutil.rmtree(self.root / "mirrors")
+        self.assertEqual(send("missing"), (["prepare", "known", "prepare"], 1))
+        # Lose the image, then the copy just after discovery. Only the last parcel is full.
+        image, = self.fake.glob("has-ak-helper-*")
+        image.unlink()
+        with self.lose_after_known():
+            self.assertEqual(send("retry"), (["prepare", "known", "prepare", "prepare"], 2))
+        self.git(*git, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(send("new-base"), (["prepare"], 0))
+        base = self.git(*git, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "upstream")
+        self.git(*git, "update-ref", "refs/remotes/origin/main", base)
+        self.assertEqual(send("missing-base"), (["prepare", "known", "prepare"], 1))
+        self.git(*git, "commit", "-q", "--allow-empty", "-m", "next")
+        self.assertEqual(send("new-head"), normal)
+
+    def lose_after_known(self):
+        known = helper._known
 
         def gone(alias, repo, **kw):    # another suite deletes the copy once it has answered
             answer = known(alias, repo, **kw)
             shutil.rmtree(self.root / "mirrors" / repo, ignore_errors=True)
             return answer
 
-        with patch.object(helper, "_known", side_effect=gone):
+        return patch.object(helper, "_known", side_effect=gone)
+
+    def test_a_suite_whose_history_there_went_since_known_sends_it_all(self):
+        self.startable(1)
+        logs = []
+        with self.lose_after_known():
             for _ in range(2):
                 with patch.object(gitcall, "base_env", wraps=gitcall.base_env) as read:
                     away, reason = helper.start(1, 512, self.repo, logs.append, "true")
