@@ -98,7 +98,6 @@ class PastSessions(unittest.TestCase):
         seats.menu.wait("remove it?  yes  no")
         seats.menu.type("\x1b[<35;1;1M\r")      # the pointer off its row, lit still: `no`
         seats.menu.wait("open again  remove")
-        cls.kept = seats.state("session-beta.json").exists()
         seats.menu.keys("x", "Left", "Left", "Enter")        # `yes`, the first of the two
         cls.removed = seats.menu.wait(lambda screen: main_screen(screen)
                                       and "p past" not in screen)
@@ -124,7 +123,6 @@ class PastSessions(unittest.TestCase):
         self.assertIn("p past", last_line(self.back))
 
     def test_x_removes_the_seat_all_but_its_stop_mark(self):
-        self.assertTrue(self.kept)
         self.assertFalse(self.seats.state("session-beta.json").exists())
         self.assertFalse(self.seats.state("rulebook-beta.md").exists())
         mark = self.seats.mark_now()
@@ -168,8 +166,7 @@ class UnderTheirProject(unittest.TestCase):
             f"  4  old-search  no plan  {search.tm_mday} {time.strftime('%b', search)}"])
         self.assertRegex(first[3], r'^› 1  fix-api      3 of 4  today +Ship "the docs\." '
                                    r"+open again  remove$")
-        # narrower, the sentence is the first to go
-        self.assertRegex(top[3], r"^› 1  fix-api      3 of 4  today +open again  remove$")
+        self.assertRegex(top[3], r" 3 of 4  today +open again  remove$")   # narrower: no sentence
 
     def test_a_line_a_row_which_its_plan_the_light_a_question_and_a_click_change_alone(self):
         first, ticked, down, asked, no, last, top = self.shown

@@ -191,9 +191,10 @@ class Keys(unittest.TestCase):
 
     def test_the_keys_bring_a_first_rows_heading_too_and_the_pointer_scrolls_nothing(self):
         reads, _ = self.x((100, 9), *(lambda _, key=key: terminal.Key(*key) for key in (
-            ("down",), ("down",), ("point", None, 1, 3), ("down",), ("up",))))
-        self.assertEqual([screen[2][:14] for screen, _ in reads[3:7]], [
-            "  1  fix-api-1", "› 1  fix-api-1", "  1  fix-api-1", "acme"])
+            ("down",), ("down",), ("point", None, 1, 3), ("up",))))
+        self.assertEqual([screen[2][:14] for screen, _ in reads[3:6]], [
+            "  1  fix-api-1", "› 1  fix-api-1", "acme"])
+        self.assertNotIn(" yes ", "\n".join(reads[2][0]))      # another row lit left the question
 
     def test_p_lists_it_with_its_number_and_enter_reopens_it(self):
         shown = Menu(self, {"alpha": "working", "omega": "stopped"})       # a child on a pty
@@ -231,10 +232,6 @@ class Keys(unittest.TestCase):
     def test_1_then_2_reopens_row_12(self):
         seats = [dict(name=f"fix-api-{n}", repo="/x/acme", closed=NOW - n) for n in range(1, 13)]
         self.assertEqual(self.drive(seats, [("char", "1"), ("char", "2")])[1], ["fix-api-12"])
-
-    def test_another_row_lit_leaves_the_question(self):
-        seats = [dict(name=name, repo="/x/acme", closed=NOW - 100) for name in ("alpha", "beta")]
-        self.assertEqual(self.drive(seats, [("char", "x"), ("down",), ("enter",)])[1], ["beta"])
 
 
 if __name__ == "__main__":

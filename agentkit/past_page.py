@@ -118,9 +118,9 @@ def _past(cfg, found, dry_run, keyboard, hub):
                                             room_keys=sized,
                                             timeout=None if hub.fd is not None else STIR,
                                             wake=hub.fd, ticks=True)
+        if act in ("up", "k", "wheel-up", "down", "j", "wheel-down"):   # they bring its heading
+            top = min(top, list(places)[names.index(row[1])] - 1)
         if row[1] != here or act == "enter" and not lit:    # another row lit, its first word
-            if act not in (None, "enter"):  # the keys bring its heading, the pointer moves nothing
-                top = min(top, list(places)[names.index(row[1])] - 1)
             here, on, asked, act = row[1], 0, False, None
         elif clicked is not None or act == "enter" and terminal.pointer():
             on = 2 * asked if clicked is None else clicked      # beside its words: the first, or no

@@ -625,9 +625,10 @@ class Screens(Sandbox):
         self.assertEqual(closed.call_args_list, [call("alpha", False, forget=True)])  # and the second
         col, row = at(run(screen, ESC)[1][0], "remove")     # its own, `yes` then under the click
         screens = run(screen, move(1, 1), b"\x1b[<0;5;4M\x1b[<0;5;4m", move(col, row), f"\x1b[<0;"
-                      f"{col};{row}M\x1b[<0;{col};{row}m".encode(), move(col + 1, row), ESC)[1]
-        self.assertEqual([[*marked(grid, "lit").values()] for grid in screens[1:6]],
-                         [[], ["open again"], ["remove"], ["no"], ["yes"]])
+                      f"{col};{row}M\x1b[<0;{col};{row}m".encode(), move(col + 1, row), ESC,
+                      RIGHT, b"\x1b[<0;15;7M\x1b[<0;15;7m", ESC, ESC)[1]      # on `⏎ remove`
+        self.assertEqual([", ".join(marked(grid, "lit").values()) for grid in screens[1:9]],
+                         ["", "open again", "remove", "no", "yes", "open again", "remove", "no"])
 
     def test_a_click_on_enter_reopen_reopens_the_highlighted_past_session(self):
         seats = [{"name": "alpha", "repo": None, "closed": 1}]

@@ -961,7 +961,9 @@ def keep_lit(on=True):
     rows carry lines of their own under them (`menu.config_page`) has a body only while a row is
     lit, so leaving its rows neither hides the highlight (`away`, `off_rows`) nor makes the next
     key spend a press bringing it back (`unseen`)."""
-    global _KEEP, _AWAY
+    global _KEEP, _AWAY, _POINTER
+    if _KEEP != bool(on) and _POINTED.what is None:
+        _POINTER = None     # its key-line item does another thing now: unlit till it moves
     _KEEP = bool(on)
     if _KEEP:
         _AWAY = False
