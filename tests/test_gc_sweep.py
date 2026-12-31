@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import SHM, Sandbox
-from agentkit import config, file_blocks, gc, gitcall, land, orch, retention, run, worktrees
+from agentkit import browser, config, file_blocks, gc, gitcall, land, orch, retention, run, stop, worktrees
 from agentkit import record as run_record
 
 DAY = 86400
@@ -2171,6 +2171,132 @@ class GcSweep(Sandbox):
         continued = subprocess.run(["git", "-C", str(self.repo), "rebase", "--continue"],
                                    capture_output=True, text=True)
         self.assertEqual(continued.returncode, 0, continued.stderr)
+
+    def test_automatic_gone_job_keeps_unmerged_work_through_later_passes(self):
+        base_now = time.time()
+        unmerged = dict(merged=False, job_id="acme", verdict=None, delivery_sha=None)
+        saved_d, saved_w, saved_b = self.receipt("saved", self.repo, state="error", **unmerged)
+        (saved_w / "draft").write_text("only copy")
+        self.assertTrue(worktrees.drop_checkout(run_record.read_state(saved_d), self.fail,
+                                                keep_branch=True, run_dir=saved_d))
+        self.assertEqual(self.git(self.repo, "show", f"{saved_b}:draft"), "only copy")
+
+        live_d, live_w, live_b = self.receipt("live", self.repo, state="running", finished_at=None,
+                                              **unmerged)
+        (live_w / "draft").write_text("live copy")
+
+        unsavable_d, unsavable_w, unsavable_b = self.receipt("unsavable", self.repo, state="error",
+                                                             **unmerged)
+        (unsavable_w / "tracked").write_text("staged\n")
+        self.git(unsavable_w, "add", "tracked")
+        (unsavable_w / "tracked").write_text("disk\n")
+
+        merged_d, merged_w, merged_b = self.receipt("merged", self.repo, job_id="acme")
+
+        job = config.JOBS / "acme"
+        job.mkdir()
+        gc.jobs.save_job(job, dict(job_id=job.name, started_at=base_now, pid=DEAD, tasks=[
+            dict(name="saved.md", state="running", run_id=saved_d.name),
+            dict(name="live.md", state="running", run_id=live_d.name),
+            dict(name="unsavable.md", state="running", run_id=unsavable_d.name),
+            dict(name="merged.md", state="merged", run_id=merged_d.name),
+            dict(name="queued.md", state="queued", run_id=None),
+        ]))
+
+        @contextmanager
+        def env(days):
+            with (patch.object(gc, "pack_repositories"),
+                  patch.object(time, "time", return_value=base_now + days * DAY),
+                  patch.object(gc.stop, "_stop_processes"),
+                  patch.object(orch, "stop_scope"),
+                  patch.object(run_record, "process_active", return_value=False),
+                  patch.object(gc.handback, "redress_seat"),
+                  patch.object(browser, "close_owned")):
+                yield
+
+        # A write arriving after planning vetoes the automatic stop under the job lock.
+        with env(35):
+            stale = [item for item in gc.gc_plan(automatic=True) if item["kind"] == "gone-job"]
+            self.assertEqual([item["job"] for item in stale], [str(job)])
+            log = job / "log.txt"
+            log.write_text("resumed\n")
+            os.utime(log, (base_now + 35 * DAY, base_now + 35 * DAY))
+            said = []
+            with patch.object(gc, "gc_candidates", return_value=iter(stale)):
+                self.assertEqual(gc.gc(said.append, automatic=True), [])
+            self.assertFalse(any("gone-job" in line for line in said))
+            self.assertIsNone(gc.jobs.read_job(job).get("finished_at"))
+            os.utime(log, (base_now, base_now))
+            os.utime(job, (base_now, base_now))
+
+            said = []
+            removed = gc.gc(said.append, automatic=True)
+        self.assertIn(str(job), removed)
+        self.assertIn(f"gc: stop gone-job {job}: the job's launcher gone and nothing "
+                      "written for 30 days", said)
+        receipt = gc.jobs.read_job(job)
+        self.assertEqual(receipt["finished_at"], base_now + 35 * DAY)
+        self.assertEqual([task["state"] for task in receipt["tasks"]],
+                         ["stopped", "stopped", "stopped", "merged", "stopped"])
+        for directory in (saved_d, live_d, unsavable_d):
+            state = run_record.read_state(directory)
+            self.assertEqual(state["state"], "stopped")
+            self.assertTrue(state["stop_kept"])
+        self.assertTrue(self.branch_exists(self.repo, saved_b))
+        self.assertEqual(self.git(self.repo, "show", f"{saved_b}:draft"), "only copy")
+        self.assertEqual((live_w / "draft").read_text(), "live copy")
+        self.assertEqual((unsavable_w / "tracked").read_text(), "disk\n")
+        self.assertEqual(self.git(unsavable_w, "show", ":tracked"), "staged")
+        # Normal merged cleanup still drops the merged task's checkout, branch and record.
+        self.assertFalse(merged_d.exists() or merged_w.exists()
+                         or self.branch_exists(self.repo, merged_b))
+
+        # Eight days later: the finished job goes, the live checkout saves to its branch,
+        # and the unsavable checkout stays put for recovery.
+        with env(43):
+            gc.gc(lambda _: None, automatic=True)
+        self.assertFalse(job.exists() or live_w.exists())
+        self.assertEqual(self.git(self.repo, "show", f"{saved_b}:draft"), "only copy")
+        self.assertEqual(self.git(self.repo, "show", f"{live_b}:draft"), "live copy")
+        self.assertTrue(run_record.read_state(unsavable_d)["checkout_kept"])
+        self.assertEqual((unsavable_w / "tracked").read_text(), "disk\n")
+        self.assertEqual(self.git(unsavable_w, "show", ":tracked"), "staged")
+
+        # Thirty-five days after the stop: expired run records drop without losing saved branches,
+        # while the unsavable checkout remains until resolved.
+        with env(70):
+            gc.gc(lambda _: None, automatic=True)
+        self.assertFalse(saved_d.exists() or live_d.exists())
+        self.assertEqual(self.git(self.repo, "show", f"{saved_b}:draft"), "only copy")
+        self.assertEqual(self.git(self.repo, "show", f"{live_b}:draft"), "live copy")
+        self.assertTrue(unsavable_d.is_dir() and unsavable_w.is_dir())
+        (unsavable_w / "tracked").write_text("resolved\n")
+        self.git(unsavable_w, "add", "tracked")
+        with env(70):
+            for _ in range(2):
+                gc.gc(lambda _: None, automatic=True)
+        self.assertFalse(unsavable_d.exists() or unsavable_w.exists())
+        self.assertEqual(self.git(self.repo, "show", f"{unsavable_b}:tracked"), "resolved")
+
+        # Manual collection and manual stops still drop branches when not kept.
+        for label in ("manual-gc", "manual-stop"):
+            with self.subTest(label):
+                d, w, b = self.receipt(label, self.repo, state="error", merged=False,
+                                       job_id=label, verdict=None, delivery_sha=None)
+                (w / "draft").write_text("only copy")
+                self.assertTrue(worktrees.drop_checkout(run_record.read_state(d), self.fail,
+                                                        keep_branch=True, run_dir=d))
+                j = config.JOBS / label
+                j.mkdir()
+                gc.jobs.save_job(j, dict(job_id=j.name, started_at=base_now, pid=DEAD, tasks=[
+                    dict(name=f"{label}.md", state="running", run_id=d.name)]))
+                with env(35):
+                    if label == "manual-gc":
+                        self.assertIn(str(j), gc.gc(lambda _: None))
+                    else:
+                        with redirect_stdout(io.StringIO()):
+                            self.assertEqual(stop.cmd_stop([j.name]), 0)
+                self.assertFalse(self.branch_exists(self.repo, b))
 
     @contextmanager
     def closed_sibling(self, tag):
