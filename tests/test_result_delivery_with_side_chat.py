@@ -523,8 +523,9 @@ class SideChat(MainResult):
         self.assertEqual(back(covered), (0, 0, [], True))       # its owner prompts it now
         self.after_read = QUIET
         self.assertEqual(look(covered), (0, 0, [], False))      # that turn is over: nothing is sent after it
+        spent = failed("codex", "usage_limit_exceeded", None, "You have hit your usage limit.")
         with self.path.open("a") as out:
-            out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", "usage_limit_exceeded", None, "You have hit your usage limit."))
+            out.writelines(json.dumps(entry) + "\n" for entry in spent)
         self.assertEqual(back(covered), (1, 0, [], False))      # unless the usage refused that one too
         # restarted as before: no side chat, a server that takes no line, another login that has room
         self.cfg["providers"]["openai"]["accounts"] = ["default", "second"]
