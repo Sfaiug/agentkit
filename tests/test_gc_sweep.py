@@ -1987,6 +1987,135 @@ class GcSweep(Sandbox):
             self.assertEqual(gc.gc(lambda _: None, automatic=True), [str(directory)])
         self.assertFalse(wt.exists() or directory.exists() or self.branch_exists(self.repo, branch))
 
+    def test_automatic_expiry_keeps_unmerged_local_branches(self):
+        old = time.time() - 35 * DAY
+        base = dict(merged=False, state="error", started_at=old, finished_at=old,
+                    verdict=None, delivery_sha=None)
+        saved_d, saved_w, saved_b = self.receipt("saved", self.repo, **base)
+        (saved_w / "draft").write_text("only copy\n")
+        self.assertTrue(worktrees.drop_checkout(run_record.read_state(saved_d), self.fail,
+                                                keep_branch=True, run_dir=saved_d))
+        same_d, same_w, same_b = self.receipt("same", self.repo, **base)
+        draft_d, draft_w, draft_b = self.receipt("draft", self.repo, **base)
+        (draft_w / "draft").write_text("unsaved copy\n")
+        local_d, local_w, local_b = self.receipt("local", self.repo, **base)
+        changed_d, changed_w, changed_b = self.receipt("changed", self.repo, **base)
+        missing_d, missing_w, missing_b = self.receipt("missing", self.repo, **base)
+        arg_d, arg_w, arg_b = self.receipt("missing-arg", self.repo, **base)
+        for d, w in ((local_d, local_w), (changed_d, changed_w), (missing_d, missing_w), (arg_d, arg_w)):
+            (w / "tracked").write_text("only copy\n")
+            self.git(w, "commit", "-qam", "independent work")
+        run_record.save_state(changed_d, {**run_record.read_state(changed_d),
+                                          "delivery_sha": self.git(changed_w, "rev-parse", "HEAD")})
+        for w in (missing_w, arg_w):
+            self.git(self.repo, "worktree", "remove", str(w))
+        proc = self.root / "123"
+        proc.mkdir()
+        (proc / "cmdline").write_bytes(b"editor\0" + os.fsencode(arg_w / "tracked") + b"\0")
+        left_d, left_w, left_b = self.receipt("leftover", self.repo, **base)
+        (left_w / "tracked").write_text("only copy\n")
+        self.git(left_w, "commit", "-qam", "saved before leftover")
+        (left_w / "ours.txt").write_text("kept\n")
+        (left_w / ".git").unlink()
+        self.git(self.repo, "worktree", "prune")
+        config._write_json(config.STATE / "gc-leftovers.json", {str(left_w): old})
+        int_d, int_w, int_b = self.receipt("interrupted", self.repo, merged=False, state="interrupted",
+                                           started_at=old, finished_at=None, interrupted_at=old,
+                                           verdict=None, delivery_sha=None, slot_waiting=True)
+        (int_w / "half").write_text("wip\n")
+        scratch_d, scratch_w = self.scratch("scratch", 35 * DAY)
+        merged_d, merged_w, merged_b = self.receipt("merged", self.repo, started_at=old, finished_at=old)
+
+        with patch.object(gc, "pack_repositories"), \
+                patch.object(retention, "process_dirs", return_value=[proc]):
+            for _ in range(2):
+                gc.gc(lambda _: None, automatic=True)
+        for d in (saved_d, same_d, draft_d, local_d, changed_d, missing_d, arg_d, left_d, int_d,
+                  scratch_d, merged_d):
+            self.assertFalse(d.exists(), d)
+        for w in (saved_w, same_w, draft_w, local_w, changed_w, missing_w, arg_w, int_w,
+                  scratch_w, merged_w):
+            self.assertFalse(w.exists(), w)
+        self.assertTrue((left_w / "ours.txt").is_file())
+        self.assertFalse(self.branch_exists(self.repo, merged_b))
+        for b, path, text in ((saved_b, "draft", "only copy"), (same_b, "tracked", "base"),
+                              (draft_b, "draft", "unsaved copy"), (local_b, "tracked", "only copy"),
+                              (changed_b, "tracked", "only copy"), (missing_b, "tracked", "only copy"),
+                              (arg_b, "tracked", "only copy"), (left_b, "tracked", "only copy"),
+                              (int_b, "half", "wip")):
+            self.assertTrue(self.branch_exists(self.repo, b), b)
+            self.assertEqual(self.git(self.repo, "show", f"{b}:{path}"), text)
+
+        # Manual GC keeps deleting unmerged branches on old-run expiry, including leftovers.
+        man_d, man_w, man_b = self.receipt("manual-left", self.repo, **base)
+        (man_w / ".git").unlink()
+        self.git(self.repo, "worktree", "prune")
+        config._write_json(config.STATE / "gc-leftovers.json", {str(man_w): old})
+        man_ok_d, man_ok_w, man_ok_b = self.receipt("manual-ok", self.repo, **base)
+        gc.gc(lambda _: None)
+        self.assertFalse(man_d.exists() or man_ok_d.exists() or man_ok_w.exists())
+        self.assertFalse(self.branch_exists(self.repo, man_b) or self.branch_exists(self.repo, man_ok_b))
+
+    def test_automatic_expiry_keeps_receipt_and_checkout_when_save_fails(self):
+        old = time.time() - 35 * DAY
+        cases = (
+            ("unsavable", dict(merged=False, state="error", verdict=None, delivery_sha=None)),
+            ("nonpass-merged", dict(merged=True, state="error", verdict=None)),
+            ("malformed-merged", dict(merged="false", state="pass")),
+        )
+        planted = []
+        for name, extra in cases:
+            d, w, b = self.receipt(name, self.repo, started_at=old, finished_at=old, **extra)
+            (w / "tracked").write_text("staged\n")
+            self.git(w, "add", "tracked")
+            (w / "tracked").write_text("disk\n")
+            planted.append((name, d, w, b))
+        with patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+            for name, d, w, b in planted:
+                self.assertTrue(run_record.read_state(d)["checkout_kept"], name)
+                self.assertEqual(self.git(w, "show", ":tracked"), "staged")
+                self.assertEqual((w / "tracked").read_text(), "disk\n")
+                self.assertTrue(self.branch_exists(self.repo, b))
+                self.assertNotIn(str(w), gc.leftovers())
+            # Normal unmerged failure flows into the existing retry_save preservation path.
+            _, d, w, b = planted[0]
+            plan = [item for item in gc.gc_plan(automatic=True) if item.get("run") == str(d)]
+            self.assertEqual([(item["kind"], item.get("retry_save")) for item in plan],
+                             [("ended-worktree", True)])
+            (w / "tracked").write_text("resolved\n")
+            self.git(w, "add", "tracked")
+            self.assertIn(str(w), gc.gc(lambda _: None, automatic=True))
+            self.assertFalse(w.exists())
+            self.assertTrue(d.is_dir())
+            self.assertIn(str(d), gc.gc(lambda _: None, automatic=True))
+            self.assertFalse(d.exists())
+            self.assertEqual(self.git(self.repo, "show", f"{b}:tracked"), "resolved")
+
+    def test_automatic_expiry_leaves_branch_during_update_refs_rebase(self):
+        old = time.time() - 35 * DAY
+        (self.repo / "tracked").write_text("second\n")
+        self.git(self.repo, "commit", "-qam", "second")
+        d, w, b = self.receipt("topic", self.repo, state="error", merged=False,
+                               started_at=old, finished_at=old, verdict=None, delivery_sha=None)
+        self.git(self.repo, "worktree", "remove", str(w))
+        self.git(self.repo, "switch", "-qc", "feature")
+        (self.repo / "extra").write_text("feature\n")
+        self.git(self.repo, "add", "extra")
+        self.git(self.repo, "commit", "-qm", "feature")
+        paused = subprocess.run(["git", "-C", str(self.repo), "rebase", "--force-rebase",
+                                 "--update-refs", "--exec", "test -e extra", "main^"],
+                                capture_output=True, text=True)
+        self.assertNotEqual(paused.returncode, 0)
+        self.assertIn(f"refs/heads/{b}", (self.repo / ".git/rebase-merge/update-refs").read_text())
+        with patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [str(d)])
+        self.assertFalse(d.exists())
+        self.assertTrue(self.branch_exists(self.repo, b))
+        continued = subprocess.run(["git", "-C", str(self.repo), "rebase", "--continue"],
+                                   capture_output=True, text=True)
+        self.assertEqual(continued.returncode, 0, continued.stderr)
+
     @contextmanager
     def closed_sibling(self, tag):
         if os.geteuid() == 0:

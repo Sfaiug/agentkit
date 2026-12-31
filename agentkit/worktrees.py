@@ -545,11 +545,11 @@ def _check_preservation(state, current, wt, *, need_branch=True):
     if not isinstance(current, dict):
         raise ValueError("its run changed or cannot be verified")
     keys = ("worktree", "branch", "repo") if need_branch else ("worktree", "repo")
-    # A parked interrupted run may still carry `slot_waiting` or `launch_pending` from the
-    # dead attempt gc is retiring; any other removal or a new launch changing them stays out.
+    # A parked interrupted run may still carry `slot_waiting` or `launch_pending` from its
+    # dead attempt; a new launch changing them or the run's state still stays out.
     flags_ok = all(
         (current.get(key) is None or current.get(key) is False)
-        or (not need_branch and current.get("state") == "interrupted"
+        or (current.get("state") == "interrupted"
             and state.get(key) == current.get(key)
             and current.get("launch_started_at") == state.get("launch_started_at")
             and current.get("launch_owner") == state.get("launch_owner"))

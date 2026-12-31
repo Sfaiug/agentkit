@@ -1429,7 +1429,7 @@ class CheckoutRemoval(unittest.TestCase):
                         self.assertIn(str(directory), removed)
                         self.assertFalse(directory.exists())
                         self.assertFalse(admin.exists())
-                        self.assertFalse(self._branch_exists(branch))
+                        self.assertEqual(self._branch_exists(branch), mode == "clean")
                     else:
                         self.assertNotIn(str(directory), removed)
                         self.assertTrue(directory.is_dir())

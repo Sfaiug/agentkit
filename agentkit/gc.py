@@ -1534,8 +1534,14 @@ def own_tree(state):
     return tree if tree in (config.WT / run_id, config.WORK / run_id) else None
 
 
+def _merged_delivery(state):
+    """Whether `state` records a merged pass delivery whose local branch may go automatically."""
+    return (state.get("state") == "pass" and state.get("merged") is True
+            and not state.get("scratch"))
+
+
 def kept_checkout(state, *, include_stop=False):
-    if state.get("merged") is True or state.get("scratch") is True:
+    if _merged_delivery(state) or state.get("scratch") is True:
         return False
     if state.get("checkout_kept"):
         return True
@@ -1588,7 +1594,7 @@ def old_run_tree(state, left):
 
 def _expired_checkout_eligible(directory, state):
     """Age does not release a merged checkout that holds work beyond its delivery."""
-    if state.get("state") != "pass" or not state.get("merged") or state.get("scratch"):
+    if not _merged_delivery(state):
         return True
     repo, value = record.text(state, "repo"), record.text(state, "worktree")
     if not value or value == repo:
@@ -2620,9 +2626,13 @@ def gc(report, automatic=False):
                                 scope = old_run_scope(directory, state, paths, held)
                                 if not scope:
                                     continue
+                                # Automatic expiry leaves unmerged local branches alone so saved
+                                # drafts survive; only actual merged deliveries drop theirs here.
+                                keep_branch = automatic and not _merged_delivery(state)
                                 if scope == "missing":
                                     if worktrees.stop_checkout(
-                                            state, report, run_dir=directory, missing_only=True) is None:
+                                            state, report, keep_branch=keep_branch,
+                                            run_dir=directory, missing_only=True) is None:
                                         continue
                                 elif scope == "whole":
                                     eligible = _expired_checkout_eligible if automatic else None
@@ -2633,12 +2643,15 @@ def gc(report, automatic=False):
                                     tree = own_tree(state)
                                     remote_tree = old_run_tree(state, leftovers())
                                     if tree is not None and str(tree) in leftovers():
-                                        worktrees.drop_local_branch(state.get("repo"), state.get("branch"),
-                                                                    report)
-                                    elif drop_tree(state, tree, report, keep_branch=False,
-                                                   with_run=True, run_dir=directory,
-                                                   eligible=eligible) is None:
-                                        continue
+                                        if not keep_branch:
+                                            worktrees.drop_local_branch(state.get("repo"), state.get("branch"),
+                                                                        report)
+                                    else:
+                                        dropped = drop_tree(state, tree, report, keep_branch=keep_branch,
+                                                            with_run=True, run_dir=directory,
+                                                            eligible=eligible)
+                                        if dropped is None or (keep_branch and kept_checkout(state)):
+                                            continue
                                     if remote_tree is not None and not retention.present(remote_tree):
                                         remote_branch_state = state
                             _remove_run(directory)
