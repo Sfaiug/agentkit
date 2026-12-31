@@ -307,7 +307,7 @@ def _load(value):
 def _run_readings(**modes):
     if not modes.get("shared_memory"):
         modes["inherit_cpu"] = modes.get("check") or (lambda: not orch.user_manager())
-        modes["cpu_peers"] = _cpu_peers
+        modes.setdefault("cpu_peers", _cpu_peers)
     return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup,
                               **{mode: on for mode, on in modes.items()
                                  if on or mode == "task_peers" and on is not None})
@@ -1807,12 +1807,12 @@ def _heavy_max_existing():
         return -1
 
 
-def _cpu_peers():
+def _cpu_peers(owned=()):
     # Even a shared probe makes a free turn look taken to a grant. These hints
     # can be skipped if the pool is empty or admission is busy.
     if count := _heavy_max_existing() + 1:
         with suppress(OSError), _place_costs(wait=False):
-            return {c[2] for c in _held_prices(count).values() if c and c[2]}
+            return {c[2] for c in _held_prices(count, owned=owned).values() if c and c[2]}
     return set()
 
 
@@ -1823,9 +1823,9 @@ def _heavy_held(since=math.inf):
         return list(_held_prices(_heavy_max_existing() + 1, since=since).values())
 
 
-def _held_prices(count, vouched=False, since=math.inf):
+def _held_prices(count, vouched=False, since=math.inf, owned=()):
     """{index: what one piece of its holder costs (`_held_cost`)} for each of the first `count`
-    turns held now, read inside `_place_costs`; `vouched`, None for one no holder vouches for
+    turns held by others, read inside `_place_costs`; `vouched`, None for one no holder vouches for
     (`_vouch`).
 
     Slot files persist after their suites finish; only a lock still held counts.
@@ -1837,7 +1837,10 @@ def _held_prices(count, vouched=False, since=math.inf):
     held = {}
     for index in range(count):
         try:
-            with gate_lock(None, index).open("r") as slot:
+            path = gate_lock(None, index)
+            if str(path) in owned:    # closing even a reader drops our record lock (`_vouch`)
+                continue
+            with path.open("r") as slot:
                 try:
                     fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
@@ -1938,7 +1941,7 @@ def _unlock(slot):
 def _unseen(at, since):
     """Whether a turn granted, or a piece started, at `at` (`_stamp`) shows its memory in no sample
     begun at `since` yet: that takes a poll.  One a poll ahead is from before the clock was set back."""
-    return since - GATE_POLL < at / 1e9 < time.time() + GATE_POLL
+    return at is None or since - GATE_POLL < at / 1e9 < time.time() + GATE_POLL
 
 
 def _held_cost(slot, since):
@@ -1958,7 +1961,7 @@ def _held_cost(slot, since):
     cost, group = (said.get("cpus"), said.get("mem_mb")), said.get("cgroup")
     if not all(map(_a_cost, cost)):
         return None
-    starting = said.get("measured") is True and ((at := _stamp(slot)) is None or _unseen(at, since))
+    starting = said.get("measured") is True and _unseen(_stamp(slot), since)
     return (*cost, Path(group) if isinstance(group, str) and group and "\0" not in group else None,
             cost[1] if starting else 0)
 
@@ -2814,10 +2817,10 @@ def _check_cpu_limit(readings):
     return limit if limit is not None and math.isfinite(limit) and limit > 0 else None
 
 
-def _room_readings():
+def _room_readings(owned=()):
     """The run readings a check reads its room in: at the top CPU weight (the line's checker) the
     use lower-weighted runs hold is its own (`host.kept_cpu`)."""
-    return _run_readings(check=True, priority=True)
+    return _run_readings(check=True, priority=True, cpu_peers=lambda: _cpu_peers(owned))
 
 
 def _reserve(total):
@@ -3203,9 +3206,12 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 if before is not None and _stamp(fh) == grant:
                     with suppress(OSError):
                         os.utime(fh.fileno(), ns=(before, before))
-                _unlock(fh)
-                with suppress(OSError):    # a price left unwritten (`_say_cost`) fails no wait
-                    owned.pop(fh.name).close()
+                del owned[fh.name]    # another holder can set its price as soon as we unlock
+                try:
+                    _unlock(fh)
+                finally:
+                    with suppress(OSError):    # a price left unwritten (`_say_cost`) fails no wait
+                        fh.close()
             return []
 
         def admit(mine=(), idle=(), cost=cost, seen=None):
@@ -3220,7 +3226,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 pinned = None
             # CPU sampling sleeps; locking free slots across it would count them as running.
             since = time.time()
-            readings = _room_readings() if pinned is None and not spare else None
+            readings = _room_readings(owned) if pinned is None and not spare else None
             # A shed must finish unlocking before growth can reuse or close the same handle.
             # Keep membership for _say_cost before turns fill the table. A spare rechecks it live.
             with slot_lock, _place_costs(wait=not spare), \
@@ -3231,7 +3237,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 reserve = (None if readings is None or _memory_pressure_reason(readings)[0]
                            else _reserve(_total_mb(readings)))
                 # holders say theirs only under this lock
-                prices = _held_prices(total, vouched=bool(spare), since=since)
+                prices = _held_prices(total, vouched=bool(spare), since=since, owned=owned)
                 opened = []
 
                 def open_slot(index):
@@ -3264,8 +3270,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                             readings, held - len(idle), *cost, unit=pieces, others=others,
                             check=True, seen=seen, reserve=reserve,
                             landing_since=landing_since if rank[3] else None,
-                            starting_mb=_starting_mb(prices.get(index) for index, fh in enumerate(
-                                slots) if fh in mine and fh not in idle))
+                            starting_mb=sum(cost[1] for fh in mine if fh not in idle
+                                            and _measured(cost) and _unseen(_stamp(fh), since)))
                     while len(slots) < new_limit:
                         slots.append(open_slot(len(slots)))
                     seen_slots = len(slots)
