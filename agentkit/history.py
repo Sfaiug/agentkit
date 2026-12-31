@@ -534,19 +534,24 @@ def _drop_forked_codex_totals(connection):
 
 def _ensure_tokens_recounted():
     """Recount on a read only when a repair is proven, without migrating unrelated schema."""
+    # Retry a failed open, but don't repeat a whole scan for an unreadable row
+    # or a repair we can't write.
+    scan_started = False
     try:
         if not path().exists():
-            return
+            return False
         with _writing():
             with contextlib.closing(_connect(readonly=True)) as connection:
                 if connection.execute("PRAGMA user_version").fetchone()[0] >= 2:
-                    return
+                    return True
+                scan_started = True
                 repairs = list(_recount_tokens(connection))
             if repairs:
                 with contextlib.closing(waiter.connect(path())) as connection:
                     _apply_token_recounts(connection, repairs)
     except (OSError, sqlite3.Error, TypeError, ValueError):
         pass
+    return scan_started
 
 
 @contextlib.contextmanager
@@ -2557,23 +2562,79 @@ def _run_fields(row, omit=()):
 @contextlib.contextmanager
 def run_reader():
     """Share one connection for status lookups, leaving writers free between rows."""
-    _ensure_tokens_recounted()
-    try:
+    connection = opened = checked = None
+
+    def close():
+        nonlocal connection
+        if connection is not None:
+            connection.close()
+            connection = None
+
+    def identity():
+        try:
+            info = path().stat()
+        except OSError as exc:
+            if exc.errno != errno.ELOOP:
+                return None
+            # Like _connect, follow valid chains longer than stat's symlink limit.
+            try:
+                info = path().resolve().stat()
+            except RuntimeError:
+                return None
+        return info.st_dev, info.st_ino
+
+    def reader():
+        nonlocal connection, opened
+        before = identity()
+        if connection is not None and before is not None and before == opened:
+            return connection
+        close()
         connection = _connect(readonly=True)
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        yield lambda run_id: None
-        return
+        # A standby restore can publish or withdraw the file during the open itself.
+        if before is None or before != identity():
+            raise OSError("history changed during open")
+        opened = before
+        connection.row_factory = sqlite3.Row
+        return connection
 
     def lookup(run_id):
-        try:
-            row = connection.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
-            return _run_fields(row, MEASURES) if row else None
-        except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
-            return None
+        nonlocal checked
+        attempts = {}
+        retry = True
+        while True:
+            try:
+                # In rollback mode even this short snapshot can block a local writer.
+                with _LOCK, reader() as db:
+                    db.execute("BEGIN")
+                    snapshot = None
+                    if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+                        # SQLite's data_version is comparable only on the same connection.
+                        snapshot = db, db.execute("PRAGMA data_version").fetchone()[0]
+                    row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
+                close()
+                if not retry:
+                    return None
+                retry = False
+                continue
 
-    with contextlib.closing(connection):
-        connection.row_factory = sqlite3.Row
+            if snapshot is None or snapshot == checked:
+                break
+            # Allow one restored snapshot and one failed open on each. A row from a further
+            # restore was never checked, so its counts can't be trusted.
+            if snapshot not in attempts and len(attempts) == 2:
+                return None
+            if attempts.get(snapshot) == 2:
+                break
+            attempts[snapshot] = attempts.get(snapshot, 0) + 1
+            if _ensure_tokens_recounted():
+                checked = snapshot
+        return _run_fields(row, MEASURES) if row else None
+
+    try:
         yield lookup
+    finally:
+        close()
 
 
 def get(run_id):
