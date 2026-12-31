@@ -556,6 +556,172 @@ class Detached(Slice):
         self.assertEqual(popen.call_args.args[0][-3:], ["run", "resume", run_id])
         self.assertTrue(any("started plainly" in line for line in said), said)
 
+    @staticmethod
+    def _fake_clock():
+        class Clock:
+            tick = 0.0
+            def monotonic(self):
+                return self.tick
+            def sleep(self, delay):
+                self.tick += delay
+        return Clock()
+
+    def _probe_marked(self, arrival, stalls, *, wait=30, exit_at=None, parent=True):
+        clock, reads = self._fake_clock(), []
+        marker = self.root / "probe.launched"
+        marker.unlink(missing_ok=True)
+
+        def poll():
+            if arrival is not None and clock.tick >= arrival:
+                marker.write_text("654\n")
+            return 1 if exit_at is not None and clock.tick >= exit_at else None
+
+        def read_pressure(path, **_kw):
+            reads.append((clock.tick, path))
+            return stalls(clock.tick)
+
+        with patch.object(host, "_pressure_total", side_effect=read_pressure), \
+                patch.object(orch, "time", clock):
+            pid = orch.marked_pid(marker, wait=wait, parent=Mock(poll=poll) if parent else None)
+        return pid, clock.tick, reads, marker.exists()
+
+    def test_u_a_pending_scope_gets_bounded_grace_under_cpu_stalls(self):
+        busy = lambda t: int(100_000 + 0.8 * t * 1_000_000)
+        full = lambda t: int(100_000 + 1.0 * t * 1_000_000)
+        mild = lambda t: int(100_000 + 0.2 * t * 1_000_000)
+        for arrival in (43, 59):
+            pid, elapsed, reads, leftover = self._probe_marked(arrival, busy)
+            self.assertEqual(pid, 654)
+            self.assertFalse(leftover)
+            self.assertEqual(len(reads), 2)
+            self.assertEqual([p for _, p in reads], [host.PROC / "pressure/cpu"] * 2)
+            self.assertEqual(reads[0][0], 0.0)
+            self.assertTrue(30 <= reads[1][0] < 31, reads)
+        # Even continuous full pressure stops after at most one extra original interval.
+        for label, stalls in (("80%", busy), ("100%", full)):
+            with self.subTest(label):
+                pid, elapsed, reads, leftover = self._probe_marked(77, stalls)
+                self.assertIsNone(pid)
+                self.assertFalse(leftover)
+                self.assertTrue(60 <= elapsed < 61, elapsed)
+                self.assertEqual(len(reads), 2)
+        # Moderate stalls scale proportionally: 20% stall gives 30 / 0.8 = 37.5s total.
+        pid, _, _, _ = self._probe_marked(35, mild)
+        self.assertEqual(pid, 654)
+        pid, elapsed, reads, _ = self._probe_marked(40, mild)
+        self.assertIsNone(pid)
+        self.assertTrue(37.5 <= elapsed < 38, elapsed)
+        self.assertEqual(len(reads), 2)
+        # A normal launch reads pressure once at start and never polls it per tick.
+        pid, elapsed, reads, _ = self._probe_marked(1, busy)
+        self.assertEqual(pid, 654)
+        self.assertTrue(1 <= elapsed < 2, elapsed)
+        self.assertEqual(len(reads), 1)
+
+    def test_v_healthy_missing_reset_malformed_and_error_pressure_add_no_time(self):
+        def boom(_t):
+            raise OSError("unreadable")
+
+        def boom_late(t):
+            if t > 0:
+                raise OSError("unreadable")
+            return 100_000
+
+        cases = (
+            ("missing", lambda t: None),
+            ("healthy", lambda t: 1000),
+            ("reset", lambda t: 30_000 if t < 15 else 3),
+            ("string", lambda t: "bad"),
+            ("bool", lambda t: True),
+            ("negative", lambda t: -5),
+            ("overflow", lambda t: 2 ** 64),
+            ("nan", lambda t: float("nan")),
+            ("error", boom),
+            ("error-at-deadline", boom_late),
+        )
+        for name, stalls in cases:
+            with self.subTest(name):
+                pid, elapsed, _, leftover = self._probe_marked(43, stalls)
+                self.assertIsNone(pid)
+                self.assertFalse(leftover)
+                self.assertTrue(30 <= elapsed < 31, elapsed)
+        # A pressure read error never breaks a launch that marks in time.
+        pid, elapsed, _, _ = self._probe_marked(1, boom)
+        self.assertEqual(pid, 654)
+        self.assertTrue(1 <= elapsed < 2, elapsed)
+        # Malformed /proc/pressure/cpu text parsed through host._pressure_total adds no time.
+        proc = self.root / "bad-proc"
+        (proc / "pressure").mkdir(parents=True)
+        (proc / "pressure/cpu").write_text("some avg10=99.00 total=notanumber\n")
+        clock = self._fake_clock()
+        marker = self.root / "bad-psi.launched"
+        with patch.object(host, "PROC", proc), patch.object(orch, "time", clock):
+            pid = orch.marked_pid(marker, wait=30, parent=Mock(poll=lambda: None))
+        self.assertIsNone(pid)
+        self.assertTrue(30 <= clock.tick < 31, clock.tick)
+
+    def test_w_early_exit_no_parent_and_nonpositive_wait_skip_stall_grace(self):
+        busy = lambda t: int(100_000 + 0.8 * t * 1_000_000)
+        # Parent exits during initial wait, then during the grace period.
+        pid, elapsed, reads, _ = self._probe_marked(77, busy, exit_at=1)
+        self.assertIsNone(pid)
+        self.assertLess(elapsed, 2)
+        self.assertEqual(len(reads), 1)
+        pid, elapsed, reads, _ = self._probe_marked(77, busy, exit_at=35)
+        self.assertIsNone(pid)
+        self.assertTrue(35 <= elapsed < 36, elapsed)
+        self.assertEqual(len(reads), 2)
+        # Service wait (no parent) and non-positive budgets never read pressure or extend.
+        pid, elapsed, reads, _ = self._probe_marked(43, busy, wait=30, parent=False)
+        self.assertIsNone(pid)
+        self.assertTrue(30 <= elapsed < 31, elapsed)
+        self.assertEqual(reads, [])
+        for wait in (0, -5):
+            pid, elapsed, reads, _ = self._probe_marked(1, busy, wait=wait)
+            self.assertIsNone(pid)
+            self.assertEqual(elapsed, 0.0)
+            self.assertEqual(reads, [])
+
+    def test_x_start_in_slice_keeps_scope_when_witness_arrives_during_stall_grace(self):
+        busy = lambda t: int(100_000 + 0.8 * t * 1_000_000)
+        for name, arrival, expect_scope in (("lands-at-43s", 43, True), ("never-starts", None, False)):
+            with self.subTest(name):
+                clock = self._fake_clock()
+                self.killed.clear()
+                unit = f"agentkit-stall-{name}"
+                out = self.root / f"{name}.log"
+                placement = {}
+
+                def spawned(command, **_kw):
+                    marker = next((a for a in command if a.endswith(".launched")), None)
+                    proc = MagicMock(pid=4242 if marker else 5353)
+                    def poll():
+                        if marker and arrival is not None and clock.tick >= arrival:
+                            Path(marker).write_text("4242\n")
+                        return None
+                    proc.poll.side_effect = poll
+                    return proc
+
+                self.assertTrue(orch.user_manager())
+                with patch.object(orch.subprocess, "Popen", side_effect=spawned) as popen, \
+                        patch.object(host, "_pressure_total", side_effect=lambda *a, **kw: busy(clock.tick)), \
+                        patch.object(orch, "time", clock):
+                    pid = orch.start_in_slice(["work"], unit, {"PATH": os.environ["PATH"]}, out,
+                                              placement=placement)
+                self.assertFalse((config.TMP / f"{unit}.placed").exists())
+                self.assertFalse((config.TMP / f"{unit}.launched").exists())
+                if expect_scope:
+                    self.assertEqual(pid, 4242)
+                    self.assertEqual(placement["scope"], unit)
+                    self.assertEqual(popen.call_count, 1)
+                    self.assertEqual(self.killed, [])
+                else:
+                    self.assertEqual(pid, 5353)
+                    self.assertEqual(placement["scope"], "none")
+                    self.assertEqual(popen.call_count, 2)
+                    self.assertEqual(self.killed, [4242])
+                    self.assertTrue(60 <= clock.tick < 61, clock.tick)
+
 
 class Installer(Slice):
     """The ceiling `install.sh` writes, in a HOME of this test's own and nowhere else."""
