@@ -195,7 +195,7 @@ class SubscriptionPriceQuestion(Sandbox):
     def test_a_currency_is_read_off_the_price_typed_with_it(self):
         for typed, read in (("$200", ("USD", "200")), ("180 €", ("EUR", "180")),
                             ("eur 180.5", ("EUR", "180.5")), ("180", (None, "180")),
-                            ("€", ("EUR", "")), ("£9", (None, "£9"))):
+                            ("€", ("EUR", "")), ("£9", ("GBP", "9"))):
             self.assertEqual(usage.amount_typed(typed), read)
 
     def test_never_asked_cases_stay_quiet_and_priced_skips_history(self):

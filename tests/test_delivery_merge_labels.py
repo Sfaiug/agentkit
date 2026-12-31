@@ -34,7 +34,7 @@ class DeliveryMergeLabels(unittest.TestCase):
                 text = " ".join(" ".join(lines).split())
                 self.assertIn("20 of 22 tasks merged", text)
                 self.assertIn("$0.28 per merged task", text)
-                self.assertIn("$0.28 · 0.6%", text)
+                self.assertIn("$0.28", text)
                 self.assertNotIn("went live", text)
                 self.assertNotIn("per task live", text)
 

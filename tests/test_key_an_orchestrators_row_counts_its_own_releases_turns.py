@@ -40,12 +40,11 @@ class OrchestratorReleases(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         data = json.loads(done.out)
         rows = data["own"]["orchestrator"]
-        self.assertEqual({row["model"]: (row["turns"], row["turn_seconds"], row["checks"],
-                                         row["gaps"]) for row in rows if row["tasks"]},
-                         {"nova-1": (20, 10, 20, 0), "nova-2": (20, 100, 20, 40)})
+        self.assertEqual({row["model"]: (row["checks"], row["gaps"])
+                          for row in rows if row["tasks"]}, {"nova-1": (20, 0), "nova-2": (20, 40)})
         seat, = data["runs"]["seats"]
-        self.assertEqual((seat["name"], seat["effort"], seat["turns"], seat["turn_seconds"],
-                          seat["checks"], seat["gaps"]), ("nova", "high", 40, 55, 41, 41))
+        self.assertEqual((seat["name"], seat["effort"],
+                          seat["checks"], seat["gaps"]), ("nova", "high", 41, 41))
 
 
 if __name__ == "__main__":

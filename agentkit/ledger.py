@@ -19,7 +19,6 @@ from collections import Counter, defaultdict
 from fractions import Fraction
 import json
 import math
-from statistics import median
 import time
 
 from . import history, record
@@ -205,20 +204,16 @@ def sum_usage(by_run):
     return out
 
 
-def own_work(seconds=(), gaps=()):
-    """{"turns", "turn_seconds", "checks", "gaps"}: the own turns taking `seconds` and their median
-    (None with none), the done checks finding `gaps` and their whole gaps summed."""
-    return {"turns": len(seconds), "turn_seconds": median(seconds) if seconds else None,
-            "checks": len(gaps), "gaps": sum(gap for gap in gaps if _whole(gap))}
+def own_work(gaps=()):
+    """{"checks", "gaps"} of the done checks finding `gaps`: how many, their whole gaps summed."""
+    return {"checks": len(gaps), "gaps": sum(gap for gap in gaps if _whole(gap))}
 
 
 def sum_seats(by_seat, work):
-    """([{"name", "effort", "points", "unrated", "turns", "turn_seconds", "checks", "gaps"}],
-    Usage) from `by_seat`,
-    `week_meters.seat_usage`'s, `work`, {(orchestrator, effort): ([each own turn's seconds],
-    [each done check's gaps])}: one entry per key of either, those of usage most points first (all
-    plans summed), then name and effort, null last, with its `own_work`; and the usage's exact
-    sum."""
+    """([{"name", "effort", "points", "unrated", "checks", "gaps"}], Usage) from `by_seat`,
+    `week_meters.seat_usage`'s, `work`, {(orchestrator, effort): [each done check's gaps]}: one
+    entry per key of either, those of usage most points first (all plans summed), then name and
+    effort, null last, with its `own_work`; and the usage's exact sum."""
     total, empty = Usage(), Usage()
     rows = []
     for name, effort in sorted(
@@ -228,7 +223,7 @@ def sum_seats(by_seat, work):
                              key[0] is None, key[0] or "", key[1] is None, key[1] or "")):
         used = by_seat.get((name, effort), empty)
         rows.append({"name": name, "effort": effort, **used.as_json(),
-                     **own_work(*work.get((name, effort), ((), ())))})
+                     **own_work(work.get((name, effort), ()))})
         total.add(used)
     return rows, total
 
@@ -307,8 +302,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     first run's `own_orchestrator` and `own_orchestrator_effort` name (`_share`), each own
     change one share, sized or not; `usage` over every run (`executor`, `reviewer`) and seat
     (`orchestrator`), including final checks under `reviewer`; and `seats`, per orchestrator
-    and effort (`sum_seats`), with the own turns and done checks of each, those of no effort under
-    `_seat`'s.  `seats` is `week_meters.seat_usage`'s `(usage, turns, checks)`.
+    and effort (`sum_seats`), with the done checks of each, those of no effort under `_seat`'s.
+    `seats` is `week_meters.seat_usage`'s `(usage, turns, checks)`.
     `with_own` adds each own team, the seats' work by release and every launch (`_launches`)."""
     until = time.time() if until is None else until
     since = until - WINDOW
@@ -431,13 +426,12 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     for team in (*teams.values(), *crews.values(), *own_teams.values()):
         for view, key, _ in VIEWS:
             team[view] = [{key: bucket, **count} for bucket, count in sorted(team[view].items())]
-    work, by_release = {}, {}   # each seat's turn seconds and check gaps, together and by release
-    for at, found in enumerate((turns, checks)):
-        for name, effort, harness, model, value in found:
-            seat = _seat(name, effort)
-            work.setdefault(seat, ([], []))[at].append(value)
-            if with_own:
-                by_release.setdefault((*seat, harness, model), ([], []))[at].append(value)
+    work, by_release = {}, {}   # each seat's check gaps, together and by release
+    for name, effort, harness, model, gaps in checks:
+        seat = _seat(name, effort)
+        work.setdefault(seat, []).append(gaps)
+        if with_own:
+            by_release.setdefault((*seat, harness, model), []).append(gaps)
     seat_rows, orch_usage = sum_seats(by_seat, work)
     window = sum_usage(usage)
     for used in checked.values():

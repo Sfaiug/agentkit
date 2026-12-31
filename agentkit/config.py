@@ -504,6 +504,10 @@ def in_power10(value, power):
     return mag < power or (mag == power and coeff == 1)
 
 
+# Each [money] currency and its table of monthly list prices in a harness manifest.
+PLAN_TABLES = {"USD": "plans", "EUR": "plans_eur", "GBP": "plans_gbp"}
+
+
 def _read_toml(path, read=None):
     """Parse one TOML file, or None when there is no such file."""
     try:
@@ -530,7 +534,7 @@ def _read_toml(path, read=None):
                    for provider, plans in providers.items()
                    if isinstance(plans, dict)
                    and any(isinstance(value, float) for value in plans.values())]
-    plan_tables = [name for name in ("plans", "plans_eur")
+    plan_tables = [name for name in PLAN_TABLES.values()
                    if isinstance(data.get(name), dict)
                    and any(isinstance(value, float) for value in data[name].values())]
     if has_vat or paid_tables or plan_tables:
@@ -827,8 +831,8 @@ def _load(check_defaults=True):
     # prints the value, since a newline would span lines and a huge int has no repr
     if not isinstance(cfg.get("money", {}), dict):
         raise Error(f"{held('money')}: [money] must be a table")
-    if cfg.get("money", {}).get("currency", "USD") not in ("USD", "EUR"):
-        raise Error(f'{held("money")}: [money] currency must be "USD" or "EUR"')
+    if cfg.get("money", {}).get("currency", "USD") not in tuple(PLAN_TABLES):
+        raise Error(f'{held("money")}: [money] currency must be "USD", "EUR" or "GBP"')
     if "vat" in cfg.get("money", {}) and not in_power10(cfg["money"]["vat"], 2):
         raise Error(f"{held('money')}: [money] vat must be a number from 0 to 100")
     # [defaults] may name a model removed since by hand: passed over here, as a default nobody
