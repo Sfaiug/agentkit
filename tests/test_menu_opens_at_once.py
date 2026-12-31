@@ -18,8 +18,9 @@ import time
 from unittest.mock import patch
 import unittest
 
-from fixtures.sandbox import Sandbox, menu_input
-from agentkit import config, macbridge, menu, orch, record as run_record, terminal, transitions, watch
+from fixtures.sandbox import SHM, Sandbox, menu_input
+from agentkit import config, macbridge, menu, open_runs, orch, terminal, transitions, watch
+from agentkit import record as run_record
 
 SLOW = 15         # what a look or a later read takes, unless the test is over first
 FRAME = 0.1       # what the first frame and Esc may take
@@ -41,7 +42,7 @@ class Keyboard:
 
 class OpensAtOnce(Sandbox):
     def setUp(self):
-        super().setUp()
+        super().setUp(directory=SHM)
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}))
         repo = config.CODE / "acme"
         (repo / ".git").mkdir(parents=True)
@@ -74,6 +75,8 @@ class OpensAtOnce(Sandbox):
         for target, name, fake in (
                 (orch, "listing", listing),
                 (menu, "run_records", lambda **_kw: []),
+                # Scan inline so the menu clock counts the scan but excludes its CPU queue time.
+                (open_runs._Listing, "__call__", staticmethod(open_runs._scan)),
                 (menu, "seat_row_state", row_state),
                 (menu, "seat_progress", lambda name: (1, 3)),
                 (orch, "job_notices", lambda: []),
