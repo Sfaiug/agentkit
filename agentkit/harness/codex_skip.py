@@ -184,6 +184,9 @@ def observer(seat, capture, receipt=None):
                         data[KEY] = list(dict.fromkeys([*seen, qid]))
         done = skipped(record, unasked, blocking=False)
         drawn = [q for q in kept if q["id"] not in done]
+        turn = lambda q: q.get("native_turn", q.get("prompted_at"))
+        # those the seat took back are drawn too, till their turn ends
+        back = [q for q in watch.questions_kept(state.get("taken_back")) if isinstance(q["id"], str) and turn(q) == turn(kept[-1])]
         # A side chat queues cards of its own: beside one no skip is read, and its question stands meanwhile.
         if watch.side_chat("codex", (pane := capture()) or ""):
             return None
@@ -198,6 +201,9 @@ def observer(seat, capture, receipt=None):
             # alone tells apart those that read alike.
             place = lambda cards: cards[::-1][of - at:][:1]
             one = found if of < len(drawn) else [q for q in place(drawn) if q in found]
+            # Those taken back may be drawn behind it.  Where they are the rest and read otherwise, its words tell.
+            if not one and of <= len(drawn + back) and not any(asks(q["text"]) for q in back):
+                one = found
             # More drawn than are left may be those before the last skip, and this the one skipped.
             before = [q for q in kept if q in drawn or q["id"] in done[-1:]]
             if of > len(drawn) and any(q in same and q not in found for q in place(before)):
@@ -215,6 +221,9 @@ def observer(seat, capture, receipt=None):
                    if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
         # one skipped is drawn no more once a look names it no more
         matched = [q for q in kept if (q in drawn or q["id"] in allowed) and _matches_title(q["text"], title)]
+        # Where one taken back reads the same, nothing here tells which of the two this is.  A card drawn without its keys
+        # shows a choice, so it is none that is all title.
+        matched += [q for q in back if (asks(q["text"]) if asks else q["text"] != title and _matches_title(q["text"], title))]
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and option:
             matches = _match_option(matched, title, option)

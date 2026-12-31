@@ -215,6 +215,28 @@ class CodexQueueSkip(Sandbox):
         watch.seat_write(SEAT, unasked={"questions": [{"text": shape, "id": "[" * 200_000}]})     # an id nothing can read
         self.assertEqual(skip(alone)[1], [])
 
+    def test_one_taken_back_is_skipped_for_itself(self):
+        """Codex draws its card on till the turn ends.  Only the place tells it from the same question asked since."""
+        text, other = "Which shape? Options: 1. Circle · 2. Square", "Which shape? Options: 1. Round · 2. Flat"
+        low, second = [FULL[0], *FULL[2:]], [row.replace("1 of 2", "2 of 2") for row in FULL]      # too low for its place
+        option_2 = [row.replace("1. Circle", "2. Square") for row in CLIP_SPLIT]
+        asked = lambda turn, *question: watch.keep_questions(SEAT, [question], (["acme", turn], False))
+        for step, (back, since, turn, pane, skipped) in enumerate((
+                (text, text, "1", CLIP_SPLIT, None), (text, text, "1", low, None), (text, text, "1", FULL, None), (text, text, "1", second, [Q_COLOR]),
+                (text, text, "2", CLIP_SPLIT, [Q_COLOR]), (text, other, "1", CLIP_SPLIT, None), (text, other, "1", low, None),      # "2": a turn later
+                (other, text, "1", CLIP_SPLIT, [Q_COLOR]), (other, text, "1", low, [Q_COLOR]), ("Which shape?", text, "1", option_2, [Q_COLOR]))):
+            self.receipt = codex.prepare(SEAT, self.root, None)
+            with self.subTest(step), patch.dict(os.environ, {config.SESSION_ENV: SEAT}), redirect_stdout(io.StringIO()):
+                self.seat(queued_questions=[Q_COLOR])
+                asked("1", back, Q_SHAPE), notify.settled(), asked("1", "Which size?", Q_OTHER), notify.settled(), asked(turn, since, Q_COLOR)
+                self.observe(pane)
+                self.assertEqual(codex.read(config.session_record(SEAT)).get("skipped_questions"), skipped)
+        for back, of, skipped in (("Which size?", "1 of 2", [Q_COLOR]), (text, "1 of 2", None), ("Which size?", "1 of 3", None)):      # asked after it
+            self.receipt = codex.prepare(SEAT, self.root, None)
+            self.seat(**{key: {"questions": [{"text": q, "id": card}]} for key, q, card in (("unasked", text, Q_COLOR), ("taken_back", back, Q_OTHER))})
+            self.observe([row.replace("1 of 2", of) for row in FULL])
+            self.assertEqual(codex.read(config.session_record(SEAT)).get("skipped_questions"), skipped, (back, of))
+
     def test_stop_skip(self):
         shape, color, size = (q["text"] for q in UNASKED["questions"])
         row = lambda title, opt1, opt2: [*FULL[:2], f"  \x1b[38;5;75m{title}\x1b[39m   ", FULL[3],

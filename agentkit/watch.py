@@ -2957,17 +2957,22 @@ def _prompt_turn(name):
     return turn, config.native_turn(data.get("native_turn"))
 
 
-def _turn_questions(name, data=None):
-    """Kept native questions owned by the current turn (native id when available, else `prompted_at`),
-    not yet answered, by a reply to its card or any message the owner typed since (`notify.AGAIN`),
-    nor explicitly skipped.  A goal's own next turn has the last prompt's stamp."""
+def in_turn(name, kept):
+    """Those native questions `kept` that the current turn owns (native id when available, else `prompted_at`).
+    A goal's own next turn has the last prompt's stamp."""
     turn, native = _prompt_turn(name)
     current = native if native is not None else turn
-    unasked = (seat_read(name) if data is None else data).get("unasked")
-    kept = [q for q in questions_kept(unasked)
+    return [q for q in questions_kept(kept)
             if isinstance(q.get("id"), str) and q["id"] and not q.get("ended")
             and (q.get("native_turn", q.get("prompted_at")) == current or q.get("native_turn")
                  and q.get("prompted_at") == turn and (not native or q["native_turn"][0] == native[0]))]
+
+
+def _turn_questions(name, data=None):
+    """Kept native questions owned by the current turn (`in_turn`), not yet answered, by a reply to
+    its card or any message the owner typed since (`notify.AGAIN`), nor explicitly skipped."""
+    unasked = (seat_read(name) if data is None else data).get("unasked")
+    kept = in_turn(name, unasked)
     if kept:
         record = config.session_record(name)
         skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
