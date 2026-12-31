@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from fixtures.clock import Clock
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import (config, done_check, hand_in, harness, menu, notify, orch, questions,
+from agentkit import (config, done_check, hand_in, harness, look, menu, notify, orch, questions,
                       turn_end, watch, worker)
 from agentkit.harness import claude
 
@@ -467,6 +467,32 @@ class SeatMove(Sandbox):
         self.assertEqual((self.respawned, self.record()), ([], before))
         self.pane = capture("codex-prompt-pane.txt")
         self.assertEqual(self.move("opus"), "")
+
+    def test_a_side_chat_check_reads_models_added_while_confirming(self):
+        config.update_session(SEAT, orchestrator="astra")
+
+        def confirm(_kept):
+            luna = {**self.cfg["models"]["astra"], "model": "gpt-5.6-luna"}
+            config.save({**self.cfg, "models": {**self.cfg["models"], "luna": luna}})
+            config.update_session(SEAT, orchestrator="luna")
+            self.pane = capture("codex-covered-pane.txt")
+            return True
+
+        with look.one_look(), patch.object(harness.Harness, "side_chat_open", return_value=None):
+            orch.loaded()   # primes the pass with pre-confirmation config
+            note = orch.switch_orchestrator(self.cfg, SEAT, "opus", providers={}, asked=confirm)
+        self.assertEqual(note, f"{SEAT} stays on astra: close its side chat first")
+        self.assertEqual((self.respawned, self.record()["orchestrator"]), ([], "luna"))
+
+    def test_a_side_chat_on_its_pane_keeps_a_seat_whose_model_left_config(self):
+        config.update_session(SEAT, orchestrator="gone-codex")
+        self.pane = capture("codex-covered-pane.txt")
+        before = self.record()
+        with patch.object(watch, "pinned", return_value={**self.seat, "pane": "%7", "pid": 42}), \
+                patch.object(orch, "pane_harness", return_value="codex"), \
+                patch.object(harness.Harness, "side_chat_open", return_value=None):
+            self.assertEqual(self.move("opus"), f"{SEAT} stays on gone-codex: close its side chat first")
+        self.assertEqual((self.respawned, self.record()), ([], before))
 
     def test_a_launch_that_fails_leaves_the_record_as_it_was(self):
         self.refused = "tmux refused; the old pane is still running"

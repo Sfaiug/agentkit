@@ -3345,13 +3345,17 @@ class Kept(config.Error):
     """A harness `_start_harness`'s last look kept: nothing failed, unless a put-back raises."""
 
 
-def side_chat_kept(name, pane="", *, cfg=None):
+def side_chat_kept(name, pane="", session=None):
     """Why no restart ends that seat's program now, or "": a side chat is open in it, which nothing keeps.
     A server that does not say, of a chat or at all, holds none back unless `pane` draws one: silent for
     good, it would keep the seat."""
     from . import watch   # here, not at the top: watch imports this module
     record = config.session_records().get(name) or {}
-    harness = seat_harness(record, cfg=cfg)
+    with look.aside():
+        harness = seat_harness(record)
+    if not harness and session and not any(session.get(key) for key in CLOSED):
+        pid = watch.pinned(session).get("pid")
+        harness = pid and pane_harness(pid)
     if harness_plugin(harness).side_chat_open(record):
         return "close its side chat first, then wait a minute"
     return "close its side chat first" if harness and pane and watch.side_chat(harness, pane) else ""
@@ -6137,7 +6141,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 return f"{name} stays on {old_model}: tmux named no pane of it"
         pane = (watch.pane_capture(session)
                 if session and not any(session.get(key) for key in CLOSED) else "")
-        if still is None and (why := side_chat_kept(name, pane, cfg=cfg)):     # ak's own move judges it itself
+        if still is None and (why := side_chat_kept(name, pane, session)):     # ak's own move judges it itself
             return f"{name} stays on {old_model}: {why}"
         # asking what the seat kept back for its turn's end, as a typer does, before the harness
         # it restarts can open another turn
