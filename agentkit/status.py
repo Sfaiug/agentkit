@@ -108,7 +108,7 @@ def handback_waiting(state):
     mid-turn leaves the same flag without a reason, and shows no line: the tick types it at the
     next quiet prompt.
     """
-    if not state.get("handback_pending"):
+    if not handback.undelivered(state):
         return ""
     why = state.get("handback_wait_reason")
     if not why:
