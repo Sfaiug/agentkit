@@ -21,6 +21,7 @@ from fixtures.tick import only_passes  # noqa: E402
 # The passes of the tick this test runs, in its order: the name a raise of each is told by
 # (GitHub's follow the table, under none), and whether a dry run runs it too.
 PASSES = (
+    (run, "give_way", "seat headroom", False),
     (watch, "after_merge_checks", "merge checks", True),
     (notify, "retry_pending", "notification retry", True),
     (watch, "resume_after_boot", "boot resume", True),
@@ -87,6 +88,7 @@ class TickPasses(unittest.TestCase):
 
     def test_a_pass_that_raises_is_its_warn_line_and_every_other_pass_still_runs(self):
         for name, what, error in (
+                ("agentkit.run.give_way", "seat headroom", OSError("cgroup")),
                 ("agentkit.notify.retry_pending", "notification retry", OSError("disk")),
                 ("agentkit.watch.health", "seat health", TypeError("torn seat file")),
                 ("agentkit.browser.tidy", "browser tidy", KeyError("tab"))):

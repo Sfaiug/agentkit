@@ -64,7 +64,7 @@ class LiveAtWithoutGitHub(unittest.TestCase):
         self.assertTrue(record.read_state(directory).get("live_at"))
         self.assertNotIn("incoming", self.reached)
 
-    def test_with_gh_api_user_passing_only_this_pass_moved_first(self):
+    def test_merge_checks_run_after_headroom_and_before_seats_even_when_github_answers(self):
         def github(*_args, **_kw):
             self.reached.append("gh api user")
             return {"login": "me"}, ""
@@ -74,7 +74,7 @@ class LiveAtWithoutGitHub(unittest.TestCase):
             self.tick()
         follow.assert_called_once()
         table = [what for what, _, _ in watch.local_passes({}, False, print)]
-        self.assertEqual(table[:3], [AFTER_MERGE, "warm looker", "boot resume"])
+        self.assertEqual(table[:4], ["seat headroom", AFTER_MERGE, "warm looker", "boot resume"])
         self.assertEqual(table[-1], "harness upgrade")
         self.assertEqual(self.reached, [*table, "gh api user", "incoming", "outgoing"])
 

@@ -12722,9 +12722,11 @@ def local_passes(state, dry_run, log):
                      else usage.collect(config.load(), refresh=True))
 
     return (
-        # First, and outside the `gh api user` gate: a merged change's `health:` needs no GitHub,
-        # and the seats' passes below read its `live_at` this tick (`awaiting_live`).  The pass's
-        # own gh calls fail on their own, and the next tick asks again.
+        # Merge checks can wait on a history writer throttled by the runs' old MemoryHigh.
+        ("seat headroom", lambda: run.give_way(state, log), False),
+        # A merged change's `health:` needs no GitHub, and the seats' passes below read its
+        # `live_at` this tick (`awaiting_live`).  The pass's own gh calls fail on their own,
+        # and the next tick asks again.
         ("merge checks", lambda: after_merge_checks(state, dry_run, log), True),
         # Up before the seats a reboot closed are back, though no menu was opened since: each event
         # of theirs would else be looked at by a Python of its own, which reads every run.
@@ -12753,7 +12755,6 @@ def local_passes(state, dry_run, log):
         # Silent runs are recovered from outside the loop, whatever it is doing: nothing new
         # has to be started.
         ("stall recovery", lambda: recover_runs(config.load(), dry_run, log), True),
-        ("seat headroom", lambda: run.give_way(state, log), False),
         # A seat whose own shell holds a core is owed a line saying so, before "owed lines".
         ("seat cores", lambda: cores.tell(state, log), False),
         ("state save", lambda: save_state(state), False),
