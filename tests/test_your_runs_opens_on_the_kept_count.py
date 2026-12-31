@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox  # noqa: E402
-from agentkit import config, kept_count, ledger, live_sync, matrix, menu, money, own, terminal, warm  # noqa: E402
+from agentkit import config, history, kept_count, ledger, live_sync, matrix, menu, money, own, terminal, warm  # noqa: E402
 
 
 def sample_count(cfg, tasks=20, points=Fraction(100, 3)):
@@ -96,6 +96,34 @@ class KeptCountAndOpen(Sandbox):
             ran = subprocess.run([sys.executable, "-m", "agentkit.kept_count"],
                                  cwd=REPO, capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": str(sub)})
             self.assertEqual((ran.returncode, db_path.read_bytes() == before_db), (0, True), ran.stderr)
+
+    def test_the_count_keeps_how_full_each_of_the_four_weeks_before_got(self):
+        (prov, plans, teams, worked), now, day = sample_count(self.cfg), 2_000_000_000, 86400
+        cases = {                   # probes (at, used, reset), in days from now, of so many days
+            "reset early, one unread": (7, ((-29, 61, -25), (-9, 85, -6), (-2.1, 100, 1), (-1, 6, 5)), [61, None, 85, 100]),
+            "not read since": (7, ((-10, 27, -8),), [None, None, 27, None]),
+            "an hour off, undated": (7, ((-9, 60, -7.96), (-8.5, 70, -8), (-8.2, 99, None), (0, 3, 6)), [None, None, 99, None]),
+            "hours off each way": (7, ((-9, 33, -8), (-1.9, 50, -1), (-1.5, 60, -1.06), (-1.2, 95, -0.94)), [None, None, 33, 95]),
+            "an hour later each week": (7, ((-23, 41, -22.12), (-16, 52, -15.08), (-9, 33, -8.04), (-2, 95, -1.04), (0, 3, 6)), [41, 52, 33, 95]),
+            "an echo a week later": (7, ((-10, 95, -9), (-8.9, 95, -9), (-3, 40, -2), (0, 5, 5)), [None, None, 95, 40]),
+            "last used over five weeks ago": (7, ((-35.5, 80, -33.5), (-8, 0, -1), (-4, 0, 3)), [None, None, 0, 0]),
+            "unused for three days": (7, ((-10.5, 33, -10), (-8, 95, -3), *((-at / 20, 0, 7 - at / 20) for at in range(60))), [None, None, 33, 95]),
+            "unused": (7, [(-at / 20, 0, 7 - at / 20) for at in range(600)], [0, 0, 0, 0]),
+            "new": (7, ((0, 8, 4),), None), "monthly": (30, ((-20, 50, -4), (0, 25, 3)), None)}
+        with patch.object(history.time, "time", return_value=now), patch.object(matrix, "counted", return_value=(None, plans, {}, teams, worked, [])):
+            # a plan before measured five hours under this name, and a model has a cap of its own
+            history.keep_readings([(prov, "not read since", "weekly_all", 85, now - at * day + 9000, spans, now - at * day, "probe", None, scope)
+                                   for at, spans, scope in ((34, 18000, None), (9, 18000, None), (11, 7 * day, "Opus"))])
+            history.keep_readings([(prov, login, "weekly_all", used, reset and now + reset * day, spans * day, now + at * day, "probe", None, None)
+                                   for login, (spans, probes, _) in cases.items() for at, used, reset in probes])
+            kept_count.build(self.cfg)
+        self.assertEqual(kept_count.used_before(), {prov: {login: took for login, (*_, took) in cases.items() if took}})
+        for damaged in ('{"at": 1}', '{"before": [4]}', '{"', *('{"before": {"mac": {"one": [%s]}}}' % weeks for weeks in (
+                "1, 2, 3", "null, null, null, null", "1, 2, 3, 101", "1, 2, 3, 1" + "0" * 400))):
+            kept_count.path().write_text(damaged)           # one before the key, of no figure, or broken
+            self.assertEqual(kept_count.used_before(), {}, damaged)
+        kept_count.path().unlink()
+        self.assertEqual(kept_count.used_before(), {})
 
 
 if __name__ == "__main__":
