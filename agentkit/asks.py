@@ -86,6 +86,11 @@ def quote(line, said):
     return None
 
 
+def _mended(line, said):
+    """Whether `line` is one `answered` made for a gap that stood on none."""
+    return (words := quote(line, said)) is not None and line.split(" | ", 1)[1][len(words):].startswith(MENDED)
+
+
 def _problems(lines, said):
     problems, seen = [], set()
     for n, line in enumerate(lines, 1):
@@ -246,7 +251,8 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
             n = lines.index(line) + 1
         numbers = dict.fromkeys((n, *row.get("also", ())))
         row["first"] = min(numbers)
-        row["again"] = any(was["gaps"].get(lines[m - 1]) for m in numbers if m == n or MENDED in lines[m - 1])
+        # An empty list in `gaps` is an unchecked or dropped line, not a gap the check before named.
+        row["again"] = any(was["gaps"].get(lines[m - 1]) for m in numbers if m == n or _mended(lines[m - 1], owner))
         for m in numbers:
             on.setdefault(m, []).append([row["what"], row["why"], commits])
     held, gaps = {}, {}
@@ -284,7 +290,7 @@ def again(name, lines, owner):
         before = {"code": code,
                   "held": {line: saw for line, saw in kept["held"].items() if saw.strip()},
                   "gaps": {line: [gap(*row) for row in rows] for line, rows in kept["gaps"].items()}}
-        made = [line for line in (*before["held"], *before["gaps"]) if MENDED in line and quote(line, owner)]
+        made = [line for line in (*before["held"], *before["gaps"]) if _mended(line, owner)]
     lines = [*dict.fromkeys([*lines, *made])]
     left = before and [n for n, line in enumerate(lines, 1) if line not in before["held"]]
     return before, lines, left

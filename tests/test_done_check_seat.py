@@ -286,6 +286,26 @@ class ManualSeat(Seats):
                                        [gap(1, "a broke", path=asks.FILE, also=[2])], owner, left, new),
                          {"held": {}, "gaps": {**left["gaps"], "a": [["a broke", "asked for", new]],
                                                "b": [["a broke", "asked for", new]]}})
+        # A normal ask whose quote holds ` | mended: ` is not a generated line and lends no age,
+        # while a genuinely generated mended line does; an empty [] from a failed turn is not a prior gap.
+        mended_owner = {"owner/1.md": "Print counts. Show broken: N | mended: M on screen."}
+        mended_lines = ["owner/1.md | Print counts. | print",
+                        "owner/1.md | Show broken: N | mended: M on screen. | show counts"]
+        first = asks.answered(mended_lines, [(1, "printed")],
+                              [gap(2, "missing counts", path=asks.FILE),
+                               gap(1, "page blank", "Print counts.")], mended_owner, None, old)
+        mended_line = next(line for line in first["gaps"] if line not in mended_lines)
+        linked_normal = gap(1, "broken print", path=asks.FILE, also=[2])
+        linked_mended = gap(1, "still blank", path=asks.FILE, also=[3])
+        asks.answered([*mended_lines, mended_line], [(2, "gap at line 1"), (3, "gap at line 1")],
+                      [linked_normal, linked_mended], mended_owner, first, new)
+        self.assertEqual((linked_normal["again"], linked_mended["again"]), (False, True))
+        # A failed turn leaves [] in gaps; finding it missing on the next check is not "again".
+        unchecked = asks.answered(mended_lines, [], [gap(2, "missing counts", path=asks.FILE)],
+                                  mended_owner, None, old)
+        first_seen = gap(1, "no print", path=asks.FILE)
+        asks.answered(mended_lines, [(2, "shown")], [first_seen], mended_owner, unchecked, new)
+        self.assertFalse(first_seen["again"])
 
     def test_whatever_stops_one_model_the_next_takes_its_turn(self):
         def turn(model):
