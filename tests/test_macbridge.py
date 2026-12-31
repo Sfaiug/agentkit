@@ -904,7 +904,6 @@ class Mac(Sandbox):
 
 class Install(Sandbox):
     def test_launch_agent_is_well_formed_loaded_and_idempotent(self):
-        os.environ["LIMA_HOME"] = "/Volumes/acme/lima"
         with patch.object(macbridge.subprocess, "run", return_value=Mock(returncode=1)) as call, \
                 redirect_stdout(io.StringIO()):
             macbridge.install_launch_agent()
@@ -912,7 +911,6 @@ class Install(Sandbox):
         data = plistlib.loads(path.read_bytes())
         self.assertTrue(data["KeepAlive"])
         self.assertTrue(data["RunAtLoad"])
-        self.assertEqual(data["EnvironmentVariables"]["LIMA_HOME"], "/Volumes/acme/lima")
         self.assertEqual(data["ProgramArguments"], [sys.executable,
                          str(self.root / ".local/bin/ak"), "macbridge"])
         self.assertEqual(call.call_args.args[0], ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)])

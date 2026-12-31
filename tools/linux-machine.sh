@@ -18,11 +18,16 @@ LINUX_CHECK=com.agentkit.linux-machine
 # The Mac account's own name and /home/<name>, Lima's default being /home/<name>.linux: a server
 # moved in from a Linux VM with the same user keeps the absolute paths its run records hold.
 linux_user() { printf '%s' "${USER:-$(id -un)}"; }
-# Lima keeps its machines in the store LIMA_HOME names, else ~/.lima.  A relative one counts from
-# the folder of this install: launchd, ssh and an install the Mac's bridge starts run in others.
-case ${LIMA_HOME:-/} in /*) ;; *) LIMA_HOME=$PWD/$LIMA_HOME ;; esac
-linux_store() { printf '%s' "${LIMA_HOME:-$HOME/.lima}"; }
-linux_dir() { printf '%s' "$(linux_store)/$LINUX_INSTANCE"; }
+# Lima keeps its machines in the store LIMA_HOME names, a relative one counted from the folder of
+# this install.  An install started without it, as by ak's own update, keeps the machine this Mac
+# has: the one its alias reaches, by the Include linux_machine_up writes.  Else it is ~/.lima.
+if [ -z "${LIMA_HOME:-}" ]; then
+  LIMA_HOME=$(sed -n "s|^Include \(/.*\)/$LINUX_INSTANCE/ssh\.config\$|\1|p" \
+    "$HOME/.ssh/config" 2>/dev/null | head -n 1) || true
+fi
+case ${LIMA_HOME:=$HOME/.lima} in /*) ;; *) LIMA_HOME=$PWD/$LIMA_HOME ;; esac
+export LIMA_HOME
+linux_dir() { printf '%s' "$LIMA_HOME/$LINUX_INSTANCE"; }
 # The one folder the machine sees, its own folder's `free-space`, empty and read-only, through
 # which ak in it counts its disk as full as the Mac's volume under it (host.disk_use): its mount as
 # the machine's file names it, which Lima makes as the machine starts.
@@ -160,7 +165,7 @@ linux_check_daemon() {   # linux_check_daemon <name>
   <dict>
     <key>HOME</key><string>$(linux_xml "$HOME")</string>
     <key>PATH</key><string>$(linux_xml "$path")</string>
-    <key>LIMA_HOME</key><string>$(linux_xml "$(linux_store)")</string>
+    <key>LIMA_HOME</key><string>$(linux_xml "$LIMA_HOME")</string>
   </dict>
   <key>StartInterval</key><integer>60</integer>
   <key>AbandonProcessGroup</key><true/>

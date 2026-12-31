@@ -667,11 +667,9 @@ def install_launch_agent(load=True):
     data = plistlib.dumps({
         "Label": LABEL,
         "ProgramArguments": [sys.executable, str(Path.home() / ".local/bin/ak"), "macbridge"],
-        # what an install `follow_home` starts needs of this one's: PATH, each entry once, as it
-        # adds its own again, and Lima's store, or it would make a second Linux machine
+        # each entry once: an install `follow_home` starts adds its own to this PATH again
         "EnvironmentVariables": {"PATH": os.pathsep.join(dict.fromkeys(
-            os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep))),
-            **({"LIMA_HOME": store} if (store := os.environ.get("LIMA_HOME")) else {})},
+            os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep)))},
         "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
         "StandardOutPath": str(root / "macbridge.log"),
         "StandardErrorPath": str(root / "macbridge.log"),

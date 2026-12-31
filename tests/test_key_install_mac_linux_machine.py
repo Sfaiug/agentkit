@@ -21,7 +21,6 @@ a directory, `<root>/guest`, in the state `<root>/machine` names.
 
 import json
 import os
-import plistlib
 import shlex
 import shutil
 import subprocess
@@ -277,10 +276,13 @@ class FreshMac(unittest.TestCase):
         [create] = [call for call in mac.lima() if call[0] == "create"]
         self.assertIn(mounts, create[create.index("--set") + 1])
         self.assertTrue((where / "store/ak/lima.yaml").is_file())
-        # launchd starts what installs again elsewhere, and it finds the same machine
-        agent = mac.home.path / "Library/LaunchAgents/com.agentkit.macbridge.plist"
-        self.assertEqual(plistlib.loads(agent.read_bytes())["EnvironmentVariables"]["LIMA_HOME"],
-                         str(where / "store"))
+        # what installs again elsewhere, without LIMA_HOME, keeps that machine and its alias
+        del mac.home.env["LIMA_HOME"]
+        ssh = mac.home.path / ".ssh/config"
+        reached = ssh.read_text()
+        mac.install()
+        self.assertEqual([call for call in mac.lima() if call[0] == "create"], [create])
+        self.assertEqual(ssh.read_text(), reached)
 
     def test_it_is_sized_from_the_mac_leaving_macos_its_share(self):
         [create] = self.created()
@@ -423,6 +425,10 @@ class Client(unittest.TestCase):
                 self.assertEqual(mac.lima(), [])
                 self.assertEqual(mac.inside(), [])
                 self.assertEqual(mac.server(), alias)
+                # its record lost, an install that does not say which guesses no server of its own
+                (mac.home.path / ".agentkit/state/server").unlink()
+                self.assertNotEqual(mac.home.run("bash", str(mac.script)).code, 0)
+                self.assertEqual((mac.lima(), mac.server()), ([], None))
 
 
 if __name__ == "__main__":

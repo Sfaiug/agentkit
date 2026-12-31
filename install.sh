@@ -8,7 +8,8 @@
 #   ./install.sh --prepare              exits 0: an ak older than 3 Dec 2026 runs it on the version
 #                                       it switches to, and puts none live where it fails
 # Without a saved server record every host defaults to server; on a Mac the server is a Linux
-# machine of ak's own on it (tools/linux-machine.sh), and the Mac its client.
+# machine of ak's own on it (tools/linux-machine.sh), and the Mac its client.  A Mac that lost its
+# record says which, as an install guessing would take it from the server holding its sessions.
 # --link-doctrine and --vm are accepted for old callers and do nothing: the VM steps are
 # part of every run, and the rulebook reaches a session at launch instead of being linked.
 # Under a HOME that is not the account's own -- the smoke suite's throwaway HOME -- nothing
@@ -148,7 +149,15 @@ is_server_box() {
     grep -o '"HostName":[[:space:]]*"[^"]*"' | cut -d '"' -f 4 | grep -Fxq -- "$server"
 }
 if [ -z "$ROLE" ]; then
-  [ ! -s "$AK/state/server" ] || ALIAS=$(head -n 1 -- "$AK/state/server")
+  if [ -s "$AK/state/server" ]; then
+    ALIAS=$(head -n 1 -- "$AK/state/server")
+  # every install writes the bridge's file, and only after the record
+  elif [ "$SANDBOX" = 0 ] && [ -e "$HOME/Library/LaunchAgents/com.agentkit.macbridge.plist" ]; then
+    echo "install.sh: this Mac's record of its server, $AK/state/server, is gone; run" \
+      "$INSTALL_SELF_CMD --client ALIAS with that server's ssh alias, or $INSTALL_SELF_CMD" \
+      "--server where it is ak's Linux machine on this Mac" >&2
+    exit 1
+  fi
   # a Mac whose record names its own Linux machine installs that server again
   if [ -z "$ALIAS" ] || { [ "$OS" = Darwin ] && [ "$ALIAS" = "$LINUX_MACHINE" ]; } ||
      is_server_box "$ALIAS"; then
