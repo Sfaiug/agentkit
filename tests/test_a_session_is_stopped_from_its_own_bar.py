@@ -76,6 +76,7 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
         Path(tty).write_text("\x1b[?1003h\x1b[?1006h")    # the harness asks for every move
         for ask, keep in ((lambda: self.click(term, "stop"), lambda: term.keys("Enter")),
                           (lambda: self.click(term, "stop"), lambda: term.keys("y")),
+                          (lambda: self.click(term, "stop"), lambda: term.keys("q")),  # `Any`'s
                           (lambda: term.keys("C-b", "x"), lambda: self.click(term, None, 3)),
                           (lambda: term.keys("C-b", "x"), lambda: self.click(term, None, border)),
                           (lambda: self.click(term, "stop"), lambda: self.click(term, None)),
@@ -92,7 +93,7 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
             self.assertEqual(term.screen().splitlines()[-1], ASKS)
             keep()
             self.two(term, buttons)
-        self.assertNotIn("y", self.seats["acme"].typed())
+        self.assertNotRegex(self.seats["acme"].typed(), "[qy]")
         # A seat with a record and a bar, opened by hand without the launch mark.
         self.assertEqual(self.home.tmux("set-option", "-u", "-t", "=acme:", "@ak_orch").code, 0)
         term.keys("C-b", "x")
