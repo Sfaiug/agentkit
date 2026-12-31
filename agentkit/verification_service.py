@@ -108,10 +108,9 @@ def _matches(git, report, trees, later):
     for commit, line in verification_history._batch(git, present, "^{tree}"):
         if line != f"{trees[commit]} tree\n":
             return False
-    listing = verification_history._checked(git, "ls-tree", "-z", tip, "--", "AGENTS.md")
     if report["command_sha256"] is None:
-        return True
-    subject = verification_history._subject(git, trees[tip], listing)
+        return verification_history._root(git, tip, trees[tip]) is not None
+    subject = verification_history._subject(git, trees[tip])
     return subject is None or report["command_sha256"] == _digest(subject[2])
 
 

@@ -715,6 +715,19 @@ class ObjectProof(Sandbox):
         quiet = put("quiet", "none")
         self.assertEqual(visit(row(quiet, a, b, c, d, e, other, e, quiet), at(e, repaired)), report(
             quiet, "unknown", cover(b, c, d, other, quiet, failed=b), [a, e], command_sha256=None, seconds=None, invoked=False))
+        # A path-filtered ls-tree stops at z and hides the second rule, even on a repeat.
+        rules, disabled = (bytes.fromhex(run("rev-parse", f"{tip[0]}:AGENTS.md")) for tip in (a, quiet))
+        entry = b"100644 AGENTS.md\0"
+        tree = write_loose(repo, "tree", entry + rules + b"100644 z\0" + disabled + entry + disabled)
+        imported = [run("commit-tree", tree, "-m", "import"), tree]
+        self.assertIsNone(verification_history.subject(repo, imported[0]))
+        self.assertEqual(visit(row(imported)), report(
+            imported, "unknown", cover(imported, incomplete=True), command_sha256=None, seconds=None, invoked=False))
+        self.assertIsNone(visit(row(imported, a), at(imported, report(imported, "pass", cover(), [imported]))))
+        with patch.object(verification_history, "TREE_BYTES", 1):
+            self.assertEqual(visit(row(a)), report(
+                a, "unknown", cover(a, incomplete=True), command_sha256=None, seconds=None, invoked=False))
+
         # Back at a reported tip no worker runs, even when Git cannot walk: its answer, costs and failure
         # stand, what was published meanwhile is owed once after its debt, never a credit, and history
         # turns incomplete.
