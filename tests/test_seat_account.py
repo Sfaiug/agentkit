@@ -266,6 +266,15 @@ class SeatAccount(unittest.TestCase):
             "since": self.now, "continue": True, "signed_out": True, "reason": "", "until": self.now + 60})
         self.tick()
         self.assertEqual((account(), len(self.commands)), ("default", 3), self.logs)
+        config.update_session(NAME, account="second")       # none could take it when it ended: it waits too
+        watch.seat_write(NAME, midturn=None)
+        self.pane, unanswered = words, {"default"}
+        self.tick()
+        self.assertTrue(watch.usage_out(NAME))
+        self.assertEqual((account(), len(self.commands), self.typed), ("second", 3, []), self.logs)
+        self.pane, unanswered = "❯", set()
+        self.tick()
+        self.assertEqual((account(), len(self.commands)), ("default", 4), self.logs)
         self.assertTrue(all(CONVERSATION in cmd for cmd in self.commands))
 
     def test_a_quoted_subscription_refusal_never_moves_or_continues_the_seat(self):

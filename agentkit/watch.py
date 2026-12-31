@@ -7814,9 +7814,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     readings = (prov.get("accounts") or {}) if accounts else {current: prov}
     # A login that ended takes no turn until it is signed in again: once a turn failed on it, it reads
     # as one whose plan is over and that turn as refused there, so what holds for a spent login holds,
-    # among the others signed in that find this conversation.  Its wait keeps that whatever the screen
-    # shows since, and only a yes ends it: no answer is none.  Not the usual one, whose end holds
-    # every seat of its harness (`record_auth`).
+    # among the others signed in that find this conversation, or with none.  Its wait keeps that
+    # whatever the screen shows since, and only a yes ends it: no answer is none.  Not the usual
+    # one, whose end holds every seat of its harness (`record_auth`).
     plugin = orch.harness_plugin(harness)
     login_failed = bool(accounts and current != config.DEFAULT_ACCOUNT and config.lists(cfg, provider, current)
                         and auth_expired_on(harness, pane_tail(pane), name))
@@ -7828,8 +7828,6 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             accounts = [a for a in accounts if a != current and a in readings and orch.resumable(record)
                         and orch.opened(harness, record.get("cwd"), talk, a)
                         and plugin.seat_auth(a, provider)[0] is True]
-        if not accounts:
-            return True         # none can take it now: it stays, and `health` types nothing there
         readings = {**{a: readings[a] for a in accounts}, current: {"expired": True}}
 
     def spent(account):
