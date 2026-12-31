@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 import every_file
-from agentkit import host
+from agentkit import gate, host
 
 CALM = {"cpus": 8, "load": 50, "cpu_pressure": 12, "free_mb": 4600}
 # Each run of the file notes itself in the checkout; it passes from its second run on.
@@ -38,6 +38,8 @@ class EveryFilePool(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(
             prefix=".ak-test-every-file-pool-", dir=REPO)))
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.root)}))
+        for key in gate.SUITE_CONTROLS:
+            os.environ.pop(key, None)
 
     def test_waiters_can_outnumber_cores_and_scale_with_memory(self):
         small = every_file.pool_limit(CALM)

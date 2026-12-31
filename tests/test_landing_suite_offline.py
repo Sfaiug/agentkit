@@ -16,7 +16,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 import suite_shares
-from agentkit import gitcall, run
+from agentkit import gate, gitcall, run
 
 SMOKE = (REPO / "tests/smoke.sh").read_text()
 
@@ -79,7 +79,8 @@ class LandingSuiteOffline(unittest.TestCase):
             with self.subTest(verdict=verdict, required=required):
                 work = self.root / f"work-{verdict}-{required}"
                 work.mkdir()
-                env = dict(os.environ, ACME_LOG=str(self.log), ACME_WORK=str(work),
+                env = {k: v for k, v in os.environ.items() if k not in gate.SUITE_CONTROLS}
+                env.update(ACME_LOG=str(self.log), ACME_WORK=str(work),
                            ACME_VERDICT=verdict, AGENTKIT_ACCEPTANCE_REQUIRED=required)
                 env.pop("AGENTKIT_SMOKE_LIVE", None)
                 proc = subprocess.run(["bash", "tests/live.sh"], cwd=self.root, env=env,
@@ -116,7 +117,8 @@ class LandingSuiteOffline(unittest.TestCase):
         for extra, code, where in cases:
             with self.subTest(**extra):
                 self.log.unlink(missing_ok=True)
-                env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
+                env = {k: v for k, v in os.environ.items() if k not in gate.SUITE_CONTROLS}
+                env.update(PATH=f"{tools}:{os.environ['PATH']}",
                            ACME_LOG=str(self.log), **extra)
                 env.pop("AGENTKIT_ACCEPTANCE_REQUIRED", None)
                 proc = subprocess.run(["bash", "-c", line], cwd=self.root, env=env,

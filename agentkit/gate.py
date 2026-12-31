@@ -4417,6 +4417,52 @@ def _in_tests(test, tests):
     return any(test == item or test.startswith((f"{item}::", f"{item}#")) for item in tests)
 
 
+def _norm_test_label(name):
+    """Normalize raw bytes and `./` segments conservatively for comparing PASS and AK_FAILED."""
+    text = name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    parts = re.split(r"(::|#)", text, maxsplit=1)
+    path, rest = parts[0], "".join(parts[1:])
+    segments = [part for part in path.split("/") if part not in ("", ".")]
+    norm = ("/" if path.startswith("/") else "") + "/".join(segments)
+    return (norm or ("." if path else "")) + rest
+
+
+def _without_failed_reports(reports, failed):
+    """Drop PASS timings contradicted by tests the same invocation named in AK_FAILED."""
+    if not reports or not failed:
+        return reports
+    bad = list(dict.fromkeys(_norm_test_label(test) for test in failed))
+    return {label: seconds for label, seconds in reports.items()
+            if not (_in_tests(norm := _norm_test_label(label), bad)
+                    or any(_in_tests(item, (norm,)) for item in bad))}
+
+
+def _output_pos(output):
+    try:
+        return output.tell()
+    except (AttributeError, OSError):
+        return None
+
+
+def _needs_newline(output, start):
+    """Whether `output` grew past `start` without ending in a newline."""
+    if start is None:
+        return False
+    try:
+        if hasattr(output, "getvalue"):
+            end = output.tell()
+            return end > start and output.getvalue()[end - 1:end] != b"\n"
+        output.flush()
+        end = output.tell()
+        if end <= start or not isinstance(getattr(output, "name", None), (str, os.PathLike)):
+            return False
+        with open(output.name, "rb") as stream:
+            stream.seek(end - 1)
+            return stream.read(1) != b"\n"
+    except (AttributeError, OSError):
+        return False
+
+
 def _shown_run(only, ran, failed):
     """Of the `failed` tests, those `ran`, the tests named as run (`AK_RAN`), shows ran: each so
     named itself or by a part of it, or inside one so named among `only` or their parts.  A test
@@ -4691,12 +4737,25 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 measured.sample()
             return aborting() if aborting else False
         failed = []
+        start = _output_pos(output)
         result = worker.boxed(["bash", "-c", command], limit, cwd=str(cwd), activity=activity,
                               output=output, env=env, times=times, abort=abort,
                               cpu=measured.cpu if measured else None,
                               quiet=measured.quiet if measured else None, failed=failed,
                               flaky=flaky, used=used, **prepare, **kwargs)
         observed("", result[0], result[2])
+        if failed and not result[2] and result[0] == 0:
+            note = f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(failed))}]\n"
+            if output is not None:
+                prefix = "\n" if _needs_newline(output, start) else ""
+                output.write((prefix + note).encode("utf-8", "surrogateescape"))
+                output.flush()
+            else:
+                prefix = "\n" if result[1] and not result[1].endswith("\n") else ""
+                result = (result[0], result[1] + prefix + note, result[2])
+            result = (1, result[1], False)
+        if failures is not None:
+            failures[:] = failed
         confirmed["1/1"] = failed if result[0] > 0 else []
         if named is not None and result[0] > 0:
             named.extend(failed)
@@ -6196,6 +6255,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                                    and checked[2] == "chosen" else None)
                     first_attempt = False
                     clashed = [] if deciding is not None else None
+                    attempt_failed = [] if shard is None and not split(cmd) and not chosen else None
                     # The summary loses raw filename bytes. Write it only after timing the log.
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest, append_summary=False,
@@ -6211,7 +6271,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing,
-                        failures=failures, replayed=[] if night else replayed, used=ended,
+                        failures=attempt_failed if attempt_failed is not None else failures,
+                        replayed=[] if night else replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
                         helper_free=helper_free, clean_start=clean_start, split_attempts=split_attempts,
@@ -6229,6 +6290,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 # The next command or retry can append its header to an unterminated PASS line.
                 if requested is not None or timings is not None:
                     reports = suite_times.reported(log_path, offset)
+                    if attempt_failed:
+                        reports = _without_failed_reports(reports, attempt_failed)
                     observed.update(reports)
                 cpu[cmd] = cpu.get(cmd, 0) + _local_cpu(ended)
                 if log is not None and run_dir is not None:
