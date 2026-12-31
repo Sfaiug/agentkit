@@ -15,6 +15,84 @@ from agentkit import config, deliver, gitcall, handback, land, record, roundloop
 
 
 class FinalCheckFromTarget(RepoSuiteFixture, unittest.TestCase):
+    def test_a_missing_target_object_cannot_drop_the_suite(self):
+        self.commit("---\nusers: real\ntests: sh run.sh\n---\n")
+        commit, tree, blob = self.git("rev-parse", "HEAD", "HEAD^{tree}", "HEAD:AGENTS.md").splitlines()
+        self.git("update-ref", "refs/remotes/origin/main", commit)
+        self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
+        self.commit("---\ntests: none\n---\n")
+        for ref in (commit, tree, config.RULES_REF):
+            self.assertEqual(gitcall.with_suite(["true"], self.repo, ref=ref), ["true", "sh run.sh  # once"])
+        for oid in (commit, tree, blob):
+            path = self.repo / self.git("rev-parse", "--git-path", f"objects/{oid[:2]}/{oid[2:]}")
+            held = path.rename(self.root / "held")
+            try:
+                self.assertEqual(self.git("rev-parse", "--verify", config.RULES_REF), commit)
+                self.assertIsNone(gitcall.declared_at(self.repo, commit, "users"))
+                for ref in (commit, config.RULES_REF, None):
+                    with self.subTest(missing=oid, ref=ref), self.assertRaises(config.Error):
+                        gitcall.with_suite(["true"], self.repo, "main", ref=ref)
+            finally:
+                held.rename(path)
+
+    def test_a_replacement_cannot_substitute_the_checkouts_suite(self):
+        self.commit("---\ntests: sh run.sh\n---\n")
+        target = self.git("rev-parse", "HEAD")
+        self.commit("---\ntests: none\n---\n")
+        for suffix in ("", "^{tree}", ":AGENTS.md"):
+            with self.subTest(object=suffix):
+                oid = self.git("rev-parse", target + suffix)
+                self.git("replace", oid, "HEAD" + suffix)
+                self.assertEqual(gitcall.declared_suite(self.repo, ref=target), "sh run.sh")
+                self.git("replace", "-d", oid)
+
+    def test_only_a_regular_file_can_declare_tests(self):
+        rules = self.repo / "AGENTS.md"
+        other = self.root / "other.md"
+        other.write_text("---\ntests: echo other project\n---\n")
+        rules.symlink_to(other)
+        self.assertIsNone(gitcall.declared_suite(self.repo))
+        rules.unlink()
+        # A link's own path can look like front matter even without following it.
+        rules.symlink_to("---\ntests: echo link\n---\n")
+        self.git("add", "AGENTS.md")
+        self.git("commit", "-qm", "link")
+        rules.unlink()
+        rules.write_bytes(b"---\r\n  tests: echo local\r\n---\r\n")
+        self.assertIsNone(gitcall.declared_at(self.repo, "HEAD", "tests"))
+        self.assertEqual(gitcall.declared_suite(self.repo, ref="HEAD"), "echo local")
+
+    def test_missing_ref_file_or_line_leaves_the_checkout_suite(self):
+        self.git("commit", "--allow-empty", "-qm", "no file")
+        self.commit("---\nusers: none\n---\n")
+        (self.repo / "AGENTS.md").write_text("---\ntests: echo local\n---\n")
+        for ref in ("missing", "HEAD^", "HEAD"):
+            with self.subTest(ref=ref):
+                self.assertIsNone(gitcall.declared_at(self.repo, ref, "tests"))
+                self.assertEqual(gitcall.declared_suite(self.repo, ref=ref), "echo local")
+
+    def test_a_fetch_during_the_read_only_changes_the_next_suite(self):
+        self.commit("---\ntests: none\n---\n")
+        self.git("checkout", "-qb", "fix-api")
+        self.commit("---\ntests: echo local\n---\n")
+        self.git("checkout", "-q", "main")
+        self.commit("  ---\r\n  tests: echo updated\r\n---\r\n")
+        self.git("update-ref", config.RULES_REF, "HEAD")
+        self.commit("---\ntests: echo later\n---\n")
+        self.git("checkout", "-q", "fix-api")
+        env = {"GIT_DIR": str(self.repo / ".git"), "GIT_ICASE_PATHSPECS": "1"}
+        git = gitcall.git
+
+        def fetched(wt, *args, **kw):
+            answer = git(wt, *args, **kw)
+            if config.RULES_REF in args:
+                self.git("update-ref", config.RULES_REF, "main")
+            return answer
+
+        with patch.object(gitcall, "git", side_effect=fetched):
+            self.assertEqual(gitcall.declared_suite(self.root, ref=config.RULES_REF, env=env), "echo updated")
+        self.assertEqual(gitcall.declared_suite(self.repo, ref=config.RULES_REF), "echo later")
+
     def test_target_none_does_not_fall_back_to_the_branch_suite(self):
         self.commit("---\ntests: none\n---\n")
         target = self.git("rev-parse", "HEAD")

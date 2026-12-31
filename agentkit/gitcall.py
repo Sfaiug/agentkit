@@ -11,6 +11,7 @@ import codecs
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -546,17 +547,23 @@ def agents_text(repo, ref, env=None):
         return ""
     env = base_env(repo) if env is None else env
     try:
-        # the top tree listed whole, never through a pathspec: ls-tree refuses every one under
-        # an inherited GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS, `--literal-pathspecs` too
-        entries = (entry.partition("\t") for entry in
-                   git(repo, "ls-tree", "-z", "--full-tree", ref, check=False, env=env).split("\0"))
-        listed = next((meta.split() for meta, _, name in entries if name == "AGENTS.md"), [])
-        # the blob the listing names, never `ref` read twice: a fetch between the two reads
-        # could put a link where the listing saw a file
-        return (git(repo, "cat-file", "blob", listed[2], check=False, env=env)
-                if listed and listed[0].startswith("100") else "")
+        return _tracked_agents(repo, ref, env)
     except Exception:
         return ""
+
+
+def _tracked_agents(repo, ref, env):
+    """The regular AGENTS.md at ref, empty if absent. A failed read raises."""
+    # The top tree listed whole: ls-tree refuses pathspecs under GIT_GLOB_PATHSPECS
+    # or GIT_ICASE_PATHSPECS. A fetch can move ref, so read the listed blob directly.
+    entries = git(repo, "ls-tree", "-z", "--full-tree", ref, env=env)
+    for entry in entries.split("\0"):
+        meta, _, name = entry.partition("\t")
+        if name == "AGENTS.md":
+            mode, kind, oid = meta.split()
+            if mode in ("100644", "100755") and kind == "blob":
+                return git(repo, "cat-file", "blob", oid, env=env)
+    return ""
 
 
 def agents_body(text):
@@ -585,15 +592,12 @@ def declared_suite(wt, target=None, *, ref=None, env=None):
     """The target's `tests:` suite at a pinned ref or its tracking branch, else the checkout's.
 
     A change cannot loosen its own landing checks; its line applies after it merges.  The
-    branch is read by `show-ref --verify`, that exact ref: git's own lookup takes a tag named
+    branch is read by its exact ref: git's own lookup takes a tag named
     `origin/<target>` first, and one named `refs/remotes/origin/<target>` where it is missing.
     `env` changes git's environment (`tool_run`).
     """
     if not ref and target:
-        # a lookup that fails or runs slow is no declaration, as `declared_at` reads one
-        with suppress(Exception):
-            ref = git(wt, "show-ref", "--verify", "--hash",
-                      f"refs/remotes/origin/{target.removeprefix('origin/')}", check=False, env=env)
+        ref = f"refs/remotes/origin/{target.removeprefix('origin/')}"
     suite = declared_at(wt, ref, "tests", env=env) if ref else None
     if suite is None:
         suite = declared(wt, "tests")
@@ -2719,7 +2723,12 @@ def declared(wt, key, *, strict=False):
     """`key`'s declared value (`front_value`) in the checkout's AGENTS.md."""
     path = Path(wt) / "AGENTS.md"
     try:
-        text = path.read_text(errors="replace")
+        if key == "tests":
+            with (config.open_regular(path, nofollow=True) as raw,
+                  io.TextIOWrapper(raw, errors="replace") as file):
+                text = file.read()
+        else:
+            text = path.read_text(errors="replace")
     except OSError as exc:
         if not strict:
             return None
@@ -2752,15 +2761,35 @@ def front_value(text, key):
     return next(iter(front_values(text, key)), None)
 
 
-def declared_at(wt, ref, key, env=None):
-    """`key`'s value in the front matter of AGENTS.md at `ref`, or None; git's environment as
-    `env` changes it (`tool_run`).
+def _suite_oid(wt, ref, env):
+    # Neither show-ref --verify nor peeling the ref distinguishes a missing commit
+    # from a missing ref. Only the latter leaves the suite up to the checkout.
+    if ref.startswith("refs/") and not re.search(r"[~^:]|@\{", ref):
+        try:
+            listing = git(wt, "for-each-ref", "--count=1", "--format=%(refname) %(objectname)",
+                          ref, env=env)
+        except (Stopped, OSError):
+            return None
+        name, _, oid = listing.partition(" ")
+        return oid if name == ref else None  # the pattern also matches descendants
+    code, oid = git_out(wt, "rev-parse", "--verify", "--quiet", "--end-of-options", ref, env=env)
+    if code == 1:
+        return None
+    if code:
+        raise config.Error(f"git rev-parse failed in {wt}: {diagnostic(oid, env)}")
+    return oid
 
-    A read that fails or runs slow is no declaration, never a failed run: the ref may
-    not exist yet, the file may not be there, or git may be waiting on a prompt or a
-    network nobody here can answer, and any of those leaves the run with what its own
-    checkout says.
+
+def declared_at(wt, ref, key, env=None):
+    """`key`'s value in the front matter of AGENTS.md at `ref`, or None.
+
+    Once the target resolves, losing its tests to a failed read must stop the check.
+    Other keys still treat a failed read as no declaration.
     """
+    if key == "tests":
+        env = {**(env or {}), "GIT_NO_REPLACE_OBJECTS": "1"}
+        oid = _suite_oid(wt, ref, env)
+        return front_value(_tracked_agents(wt, oid, env), key) if oid else None
     try:
         text = git(wt, "show", f"{ref}:AGENTS.md", check=False, env=env)
     except Exception:
