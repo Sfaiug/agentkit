@@ -223,7 +223,7 @@ class CodexTokens(unittest.TestCase):
                         yield
                     finally:
                         db.rollback()
-                if attempts == 2:
+                if attempts in (2, 5, 6):
                     with writing(database):
                         old.backup(db)
 
@@ -234,6 +234,11 @@ class CodexTokens(unittest.TestCase):
                     history.run_reader() as lookup:
                 self.assertEqual(lookup("other")["reviewer_tokens"], 3)
                 self.assertEqual(attempts, 4)
+                self.assertEqual(lookup("fix-api")["reviewer_tokens"], 150)
+                # Restored again after both passes: no unchecked count, and the next lookup repairs it.
+                old.backup(db)
+                self.assertIsNone(lookup("fix-api"))
+                self.assertEqual(attempts, 6)
                 self.assertEqual(lookup("fix-api")["reviewer_tokens"], 150)
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
 

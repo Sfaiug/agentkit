@@ -2617,9 +2617,10 @@ def run_reader():
 
             if snapshot is None or snapshot == checked:
                 break
-            # Allow one restored snapshot and one failed open on each.
+            # Allow one restored snapshot and one failed open on each. A row from a further
+            # restore was never checked, so its counts can't be trusted.
             if snapshot not in attempts and len(attempts) == 2:
-                break
+                return None
             if attempts.get(snapshot) == 2:
                 break
             attempts[snapshot] = attempts.get(snapshot, 0) + 1
