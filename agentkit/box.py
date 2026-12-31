@@ -154,6 +154,18 @@ def _homes(env, cwd):
     return homes
 
 
+def _keys(env, cwd, *kept):
+    """The real folders ak keeps its keys and the repositories' variables in, for every home a box
+    covers: a command finds its repository's variables in its environment. A link that leads to a
+    folder around ak's own or one of `kept` hides nothing."""
+    from . import config
+    roots = [config.HOME, *(home / ".agentkit" for home in _homes(env, cwd))]
+    kept = [Path(os.path.realpath(path)) for path in (*roots, *filter(None, kept))]
+    found = {Path(os.path.realpath(root / config.PLACES[name])) for root in roots for name in ("SECRETS", "ENV")}
+    return {path for path in found
+            if os.path.isdir(path) and not any(inner.is_relative_to(path) for inner in kept)}
+
+
 def _credentials(env, cwd, agent=None):
     # The turn reads a relative path in its environment from its own directory.
     base = Path(cwd or os.getcwd())
@@ -670,7 +682,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     /run is copied without services or /run/user, and temporary and runtime directories are the
     box's own, empty. Everything
     else is read-only; `home_overlay` gives checks throwaway writes in the account's home and
-    HOME without child mounts, beneath the writable places and credential masks. `offline` gives
+    HOME without child mounts, beneath the writable places and credential masks, and ak's own keys
+    and the repositories' variables as empty folders. `offline` gives
     the box a network of its own, holding only loopback. `frozen_times`, with `offline=True` and
     an out dir, mounts those exact UTF-8 bytes read-only at a box-controlled `AK_TIMES` path. A
     sync to disk returns at once (`syncs`), so spawn with the `pass_fds` yielded.
@@ -733,6 +746,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
                       if path == real or not os.access(path, os.R_OK | os.X_OK))
         raise config.Error(f"{closed} is closed to you, so the worker box cannot see what it must "
                            f"hide there; run `chmod u+rx {shlex.quote(str(closed))}`") from None
+    targets |= (keys := _keys(clean, cwd, cwd, out_dir) if home_overlay else set())
     folders, files = {path for path in targets if path.is_dir()}, []
     for path in sorted(targets):
         # Inside a hidden folder it is gone already, and no mount point can be made there.
@@ -740,7 +754,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             continue
         # A folder the command also writes takes its writes, which go when the box ends.
         if path in folders:
-            cmd.extend(["--tmpfs", str(path), *(() if path in writable else ("--remount-ro", str(path)))])
+            cmd.extend(["--tmpfs", str(path), *(() if path in writable | keys else ("--remount-ro", str(path)))])
         elif not path.is_char_device():    # /dev/null, where a store is told to keep nothing, stays one
             files.append(path)
     from . import syncs
