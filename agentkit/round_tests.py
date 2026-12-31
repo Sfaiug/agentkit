@@ -25,6 +25,9 @@ which no round can fix, an edited one too (a renamed one by its old name): the c
 to it are checked by the whole suite at landing; one it was red on and repaired runs again.  A
 project with no record runs none: only a runner that reports to ak keeps one, and nothing is
 declared. Landing still runs the suite even when every timed test fit in the round.
+
+For replay, `fits_receipt` checks a proposed list against observations already collected
+by the review, without reading or replacing the receipt for that head.
 """
 
 from collections import Counter
