@@ -2529,20 +2529,32 @@ def _run_fields(row, omit=()):
     return {key: row[key] for key in row.keys() if key != "has_shards" and key not in omit}
 
 
-def get(run_id):
-    """Return one row as a plain mapping for machine-readable run status, but its `MEASURES`."""
+@contextlib.contextmanager
+def run_reader():
+    """Share one connection for status lookups, leaving writers free between rows."""
     _ensure_tokens_recounted()
     try:
-        with _LOCK:
-            connection = _connect(readonly=True)
-            connection.row_factory = sqlite3.Row
-            try:
-                row = connection.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
-                return _run_fields(row, MEASURES) if row else None
-            finally:
-                connection.close()
+        connection = _connect(readonly=True)
     except (OSError, sqlite3.Error, TypeError, ValueError):
-        return None
+        yield lambda run_id: None
+        return
+
+    def lookup(run_id):
+        try:
+            row = connection.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            return _run_fields(row, MEASURES) if row else None
+        except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
+            return None
+
+    with contextlib.closing(connection):
+        connection.row_factory = sqlite3.Row
+        yield lookup
+
+
+def get(run_id):
+    """Return one row as a plain mapping for machine-readable run status, but its `MEASURES`."""
+    with run_reader() as lookup:
+        return lookup(run_id)
 
 
 def _utf8_ids(run_ids):

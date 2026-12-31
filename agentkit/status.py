@@ -1402,9 +1402,11 @@ def cmd_status(argv):
     found.sort(key=lambda pair: status_key(pair, machine), reverse=True)
     if machine:
         rows = []
-        for directory, state in found:
-            row = history.get(state.get("run_id") or directory.name) or {}
-            rows.append({**row, **state, "paths": result_paths(directory, state)})
+        if found:
+            with history.run_reader() as lookup:
+                for directory, state in found:
+                    row = lookup(state.get("run_id") or directory.name) or {}
+                    rows.append({**row, **state, "paths": result_paths(directory, state)})
         print(json.dumps(rows, indent=2))
         return 0
     owed = owed_lines(found, caller, wanted)

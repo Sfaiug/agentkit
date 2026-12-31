@@ -4,6 +4,7 @@ pass over them is seconds.  Black-box: the program runs from outside through
 tests/fixtures/akbin.py, every open it makes logged by an audit hook."""
 
 from collections import Counter
+import json
 import os
 from pathlib import Path
 import sys
@@ -15,13 +16,16 @@ from fixtures.akbin import AK, REPO, Home, owner
 
 DAY = 86400
 SEAT, OTHER = "fix-api", "tidy-logs"
-# the program under a hook logging each run.json it opens
+# the program under a hook logging record, history lock and database opens
 AUDIT = r"""
 import os, runpy, sys
 def _opened(event, args, log=os.open(os.environ["RUN_OPENS"], os.O_WRONLY | os.O_APPEND)):
-    if event == "open" and isinstance(args[0], (str, os.PathLike)):
+    if event == "sqlite3.connect" and "/history.db" in str(args[0]):
+        os.write(log, (str(args[0]) + "\n").encode())
+    elif event == "open" and isinstance(args[0], (str, os.PathLike)):
         path = os.fspath(args[0])
-        if path.endswith("/run.json") and "/.agentkit/runs/" in path:
+        if path.endswith("/.agentkit/history.lock") or (
+                path.endswith("/run.json") and "/.agentkit/runs/" in path):
             os.write(log, (path + "\n").encode())
 sys.addaudithook(_opened)
 del sys.argv[0]
@@ -30,13 +34,20 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
 
 class ReadsEachRecordOnce(unittest.TestCase):
-    def status(self, home, run_id, *args):
+    def audited(self, home, *args):
         opens = home.write("opens.log", "")
-        done = home.run(sys.executable, "-c", AUDIT, AK, "run", "status", run_id, *args,
+        done = home.run(sys.executable, "-c", AUDIT, AK, "run", "status", *args,
                         env={"AGENTKIT_SESSION": SEAT, "RUN_OPENS": str(opens)})
         self.assertEqual(done.code, 0, done.err)
-        self.assertIn(run_id, done.out)
-        return done.out, {Path(line).parent.name for line in opens.read_text().splitlines()}
+        records, history = [], []
+        for line in opens.read_text().splitlines():
+            (records if line.endswith("/run.json") else history).append(line)
+        return done.out, records, history
+
+    def status(self, home, run_id, *args):
+        out, records, _ = self.audited(home, run_id, *args)
+        self.assertIn(run_id, out)
+        return out, {Path(line).parent.name for line in records}
 
     def test_one_active_run_needs_no_supersession_search(self):
         with Home() as home:
@@ -101,17 +112,18 @@ class ReadsEachRecordOnce(unittest.TestCase):
                 merged=True)
             others = [run(f"20261104-0900-acme-cleanup-{n:02d}", OTHER, 30 * DAY, state="pass",
                           verdict="PASS", merged=True) for n in range(40)]
-            opens = home.write("opens.log", "")
-            done = home.run(sys.executable, "-c", AUDIT, AK, "run", "status",
-                            env={"AGENTKIT_SESSION": SEAT, "RUN_OPENS": str(opens)})
-            self.assertEqual(done.code, 0, done.err)
-            counted = Counter(Path(line).parent.name for line in opens.read_text().splitlines())
+            out, records, _ = self.audited(home)
+            counted = Counter(Path(line).parent.name for line in records)
             self.assertEqual({run_id: counted[run_id] for run_id in others
                               if counted[run_id] > 1}, {})
-            self.assertIn(running, done.out)
-            self.assertIn(failed, done.out)
+            self.assertIn(running, out)
+            self.assertIn(failed, out)
             for run_id in others:
-                self.assertNotIn(run_id, done.out)
+                self.assertNotIn(run_id, out)
+
+    def history_rows(self, home, repo, *ids):
+        done = home.run(sys.executable, "-c", HISTORY_ROWS, repo, *ids, env={"PYTHONPATH": str(REPO)})
+        self.assertEqual(done.code, 0, done.err)
 
     def test_the_history_under_the_listing_opens_no_record_again(self):
         with Home() as home:
@@ -120,24 +132,38 @@ class ReadsEachRecordOnce(unittest.TestCase):
                 "run_id": run_id, "launched_session": OTHER, "state": "pass", "merged": True,
                 "repo": repo, "finished_at": time.time() - 10})
             # its history row, which the scoreboard and the repository summaries ask its record of
-            done = home.run(sys.executable, "-c", HISTORY_ROW, run_id, repo,
-                            env={"PYTHONPATH": str(REPO)})
-            self.assertEqual(done.code, 0, done.err)
-            opens = home.write("opens.log", "")
-            done = home.run(sys.executable, "-c", AUDIT, AK, "run", "status", "--history",
-                            env={"AGENTKIT_SESSION": SEAT, "RUN_OPENS": str(opens)})
-            self.assertEqual(done.code, 0, done.err)
-            self.assertIn("1 runs ended", done.out)
-            self.assertEqual(opens.read_text().splitlines(),
-                             [str(home.path / f".agentkit/runs/{run_id}/run.json")])
+            self.history_rows(home, repo, run_id)
+            out, records, _ = self.audited(home, "--history")
+            self.assertIn("1 runs ended", out)
+            self.assertEqual(records, [str(home.path / f".agentkit/runs/{run_id}/run.json")])
+
+    def test_one_history_reader_per_json_listing(self):
+        with Home() as home:
+            db = home.path / ".agentkit/history.db"
+            ids = [f"20261204-0900-acme-{n:02d}" for n in range(40)]
+            self.history_rows(home, str(home.path / "acme"), *ids[:-1])
+            reader = db.as_uri() + "?mode=ro"
+            now = time.time()
+            for count in (0, 1, len(ids)):
+                for n, run_id in enumerate(ids[:count]):
+                    home.write(f".agentkit/runs/{run_id}/run.json", {
+                        "run_id": run_id, "launched_session": SEAT, "state": "pass",
+                        "merged": True, "finished_at": now - n})
+                out, _, history = self.audited(home, "--history", "--json")
+                rows = json.loads(out)
+                self.assertEqual([row["run_id"] for row in rows], ids[:count])
+                self.assertEqual([row.get("rounds_used") for row in rows],
+                                 [*range(1, len(ids)), None][:count])
+                self.assertEqual(history, [str(db.with_suffix(".lock")), reader, reader] if count else [])
+            self.assertNotIn("rounds_used", rows[-1])
 
 
-HISTORY_ROW = """
+HISTORY_ROWS = """
 import sys
 from agentkit import history
-run_id, repo = sys.argv[1:]
-history.start_run(run_id, repo=repo, kind="task")
-history.finish_run(run_id, final_state="pass", verdict="PASS", rounds_used=1)
+for n, run_id in enumerate(sys.argv[2:], 1):
+    history.start_run(run_id, repo=sys.argv[1], kind="task")
+    history.finish_run(run_id, final_state="pass", verdict="PASS", rounds_used=n)
 """
 
 

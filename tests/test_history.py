@@ -517,6 +517,20 @@ class HistoryTests(unittest.TestCase):
             history.start_run("r1", log=lambda _: None)
             history.update_run("r1", verdict="FAIL", log=lambda _: None)
 
+    def test_run_reader_isolates_bad_rows_and_releases_each_read(self):
+        # An older database without WAL needs every read to end before a writer can commit.
+        with closing(sqlite3.connect(history.path(), timeout=0)) as writer:
+            writer.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY, verdict TEXT)")
+            writer.execute("INSERT INTO runs VALUES ('good', 'FAIL'), ('bad', CAST(x'80' AS TEXT))")
+            writer.commit()
+            with history.run_reader() as lookup:
+                self.assertEqual(lookup("good")["verdict"], "FAIL")
+                self.assertIsNone(lookup(["bad id"]))
+                self.assertIsNone(lookup("bad"))
+                writer.execute("UPDATE runs SET verdict='PASS' WHERE run_id='good'")
+                writer.commit()
+                self.assertEqual(lookup("good")["verdict"], "PASS")
+
     def test_symlink_loop_history_db_fails_soft_on_reads_and_valid_symlink_reads(self):
         db = history.path()
         db.symlink_to(db.name)
