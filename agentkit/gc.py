@@ -1407,7 +1407,7 @@ def _report_leftover(tree, report):
            "Check the remaining files. gc will not try again.")
 
 
-def _observe_checkout(tree):
+def _observe_checkout(tree, *, best_effort=False):
     # _remove_observed takes siblings in reverse order. Leave .git until last
     # so a changed file can stop removal while the checkout is still registered.
     dot = tree / ".git"
@@ -1422,7 +1422,7 @@ def _observe_checkout(tree):
                     return None
                 children = {folder / entry.name: entry.stat(follow_symlinks=False) for entry in entries}
         except PermissionError:
-            if folder == tree:
+            if not best_effort or folder == tree:
                 return None
             # An inaccessible build directory stays. Its siblings can still go.
             del observed[folder]
@@ -1430,6 +1430,8 @@ def _observe_checkout(tree):
         for child, info in children.items():
             if stat.S_ISDIR(info.st_mode):
                 if info.st_uid != os.getuid():
+                    if not best_effort:
+                        return None
                     continue
                 pending.append(child)
             observed[child] = info
@@ -1443,7 +1445,7 @@ def remove_orphan(tree, report, known, *, automatic, run_dir):
         # A save during the listing must face the final Git and process checks.
         # After those checks only the entries we saw are candidates for unlink.
         with suppress(OSError):
-            observed = _observe_checkout(tree)
+            observed = _observe_checkout(tree, best_effort=True)
         if observed is None:
             worktrees.refuse(tree, run_dir)
             return False

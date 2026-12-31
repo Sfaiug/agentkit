@@ -1151,15 +1151,12 @@ if not review:
         output.write_text("unique build output")
         # Unknown output after node_modules in traversal order still avoids dependency
         # traversal and tracked-blob hashing. These are cost assertions, not timing guesses.
-        original_reading, original_hash = retention.reading, retention.git_hash
+        original_reading = retention.reading
         def reading(path, **kwargs):
             self.assertFalse(path == dependencies or dependencies in path.parents)
             return original_reading(path, **kwargs)
-        def hashing(kind, data):
-            self.assertNotEqual(kind, b"blob")
-            return original_hash(kind, data)
         with patch.object(retention, "reading", side_effect=reading), \
-                patch.object(retention, "git_hash", side_effect=hashing):
+                patch.object(retention, "matches_blob", side_effect=AssertionError("hashed a blob")):
             self.assertEqual(gc.gc_plan(), [])
         with patch.object(run.subprocess, "Popen") as launch, \
                 patch.object(gc, "gc_candidates", side_effect=AssertionError("scanned in foreground")):

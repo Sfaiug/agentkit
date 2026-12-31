@@ -87,7 +87,8 @@ def reading(path, directory=False):
     flags = read_flags(directory)
     if not safe(path):
         raise OSError(f"cannot read without changing metadata: {path}")
-    fd = os.open(path, flags)
+    # A FIFO can replace a regular file after safe() returns.
+    fd = os.open(path, flags | os.O_NONBLOCK)
     with _closing(lambda: os.close(fd)):
         yield fd
 
@@ -315,6 +316,30 @@ def index_tree(entries):
     return digest(root).hex()
 
 
+def delivered_commit(state):
+    review = state.get("review")
+    return state.get("delivery_sha") or (review.get("head_sha") if isinstance(review, dict) else None)
+
+
+def matches_blob(path, info, mode, oid):
+    """Check the observed regular file against Git, reading at most its observed size."""
+    if (mode not in (0o100644, 0o100755) or not stat.S_ISREG(info.st_mode)
+            or bool(info.st_mode & 0o111) != (mode == 0o100755)):
+        return False
+    remaining = info.st_size
+    digest = hashlib.new("sha1" if len(oid) == 20 else "sha256", f"blob {remaining}\0".encode())
+    with reading(path) as fd:
+        if _stat_fingerprint(os.fstat(fd)) != _stat_fingerprint(info):
+            return False
+        while remaining:
+            chunk = os.read(fd, min(remaining, 1 << 20))
+            if not chunk:
+                return False
+            digest.update(chunk)
+            remaining -= len(chunk)
+    return digest.digest() == oid
+
+
 def clean_worktree(repo, wt, state, junk):
     """Prove checkout ownership and contents using no-atime reads, without running Git."""
     import fnmatch
@@ -333,7 +358,7 @@ def clean_worktree(repo, wt, state, junk):
         if not head or not re.fullmatch("[0-9a-f]{40}", head):
             return False
         review = state.get("review") or {}
-        delivered = state.get("delivery_sha") or review.get("head_sha")
+        delivered = delivered_commit(state)
         if delivered:
             if head != delivered:
                 return False
@@ -369,9 +394,7 @@ def clean_worktree(repo, wt, state, junk):
             return False
         for name, (mode, oid) in entries.items():
             path = wt / os.fsdecode(name)
-            if not safe(path) or not path.is_file() or bool(path.stat().st_mode & 0o111) != (mode == 0o100755):
-                return False
-            if git_hash(b"blob", read_bytes(path)) != oid:
+            if not matches_blob(path, path.lstat(), mode, oid):
                 return False
         return tree(wt, permitted=permitted) == snapshot
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, struct.error, zlib.error):

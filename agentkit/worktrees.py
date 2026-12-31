@@ -3,7 +3,6 @@
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 import copy
-import errno
 import fcntl
 from functools import partial
 import os
@@ -873,7 +872,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                 if not cleaned and (run_dir / "cleanup.log").exists():
                     worker.kill_marked(_line_mark(wt))
                 removed = _take_checkout(current, wt, log, keep_branch,
-                                         locked=locked, only_if=only_if, run_dir=run_dir)
+                                         locked=locked, only_if=only_if, receipt=current)
                 if "branch_removed" in current:
                     state["branch_removed"] = current["branch_removed"]
                 return removed
@@ -883,33 +882,15 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
         if keep_branch and cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
             return False
         return _take_checkout(state, wt, log, keep_branch,
-                              locked=locked, only_if=only_if, run_dir=run_dir)
+                              locked=locked, only_if=only_if, receipt=current)
 
 
-def _gitfile_target(dot):
-    if dot.is_symlink():
-        return dot
-    with config.open_regular(dot, nofollow=True) as file:
+def _git_path(path):
+    with config.open_regular(path, nofollow=True) as file:
         data = file.read(gitcall.METADATA_CAP + 1)
-    if len(data) > gitcall.METADATA_CAP:
-        raise ValueError("oversized gitfile")
-    with suppress(ValueError):  # a malformed gitfile names no directory
-        return retention.git_pointer(dot.parent, data)
-
-
-def _stale_target(target, dot):
-    # Git failing to open a moved repository doesn't prove its registration
-    # is gone. Allow a broken pointer or a remnant without a repository or link.
-    if target is None:
-        return True
-    try:
-        target.stat()
-    except OSError as exc:
-        if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG, errno.ELOOP):
-            raise
-        return True
-    return target != dot and all(tree_missing(target / name)
-                                 for name in ("gitdir", "commondir", "objects"))
+    if len(data) > gitcall.METADATA_CAP or b"\0" in data:
+        raise ValueError(f"invalid Git path in {path}")
+    return data
 
 
 def _backlinks(common):
@@ -917,50 +898,92 @@ def _backlinks(common):
     folder = common / "worktrees"
     if tree_missing(folder):
         return {}
+    if not retention.safe(folder):
+        raise ValueError(f"unsafe worktree directory {folder}")
     links = {}
     for admin in folder.iterdir():
         path = admin / "gitdir"
-        try:
-            links[path] = retention.fingerprint(path)
-        except OSError as exc:
-            if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-                raise
+        if not retention.safe(admin):
+            raise ValueError(f"unsafe registration {admin}")
+        links[path] = retention.fingerprint(path)
     return links
 
 
-def _unregistered(dot, locked, verify_repo, check_activity):
-    common = verify_repo()
-    target = _gitfile_target(dot)
-    if not _stale_target(target, dot):
+def _matches_delivery(receipt, wt, observed, env):
+    # With the private index gone, only the delivered commit can account for
+    # every entry. Even ignored files and empty extra directories veto removal.
+    repo, branch = receipt["repo"], run_record.text(receipt, "branch")
+    delivered = retention.delivered_commit(receipt)
+    env = {**env, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
+    if (not delivered or not branch or not branch.startswith("ak/")
+            or gitcall.ref_tip(repo, f"refs/heads/{branch}", env=env) != delivered):
         return False
+    listing = gitcall._listing(repo, "ls-tree", "-r", "-t", "-l", "-z", "--full-tree",
+                               delivered, env=env, check=True)
+    paths = {str(path.relative_to(wt)): path for path in observed if path != wt}
+    del paths[".git"]
+    for entry in listing.split("\0"):
+        if not entry:
+            continue
+        header, name = entry.split("\t", 1)
+        mode, kind, oid, size = header.split()
+        path = paths.pop(name, None)
+        if path is None:
+            return False
+        info = observed[path]
+        if stat.S_ISDIR(info.st_mode):
+            if kind != "tree":
+                return False
+            continue
+        if (kind != "blob" or size != str(info.st_size)
+                or not retention.matches_blob(path, info, int(mode, 8), bytes.fromhex(oid))):
+            return False
+    return not paths
+
+
+def _unregistered(dot, locked, verify_repo, check_activity, receipt, env):
+    from . import gc
+    wt = dot.parent
+    if (receipt is None or wt.parent != config.WT or wt.name != receipt.get("run_id")
+            or not retention.safe(dot)):
+        return None
+    common = verify_repo()
+    target = common / "worktrees" / wt.name
+    # ENOENT on a missing parent proves nothing about an arbitrary gitfile.
+    if _git_path(dot) != b"gitdir: " + os.fsencode(target) + b"\n" or not tree_missing(target):
+        return None
     links = _backlinks(common)
     folders = []
     for path in links:
-        with config.open_regular(path, nofollow=True) as file:
-            back = file.read().rstrip()
+        back = _git_path(path).rstrip(b"\r\n")
         if not back.endswith(b"/.git"):
             raise ValueError(f"invalid backlink in {path}")
         folders.append((path.parent / os.fsdecode(back)).parent)
 
+    observed = gc._observe_checkout(wt)
+    if (not observed or not os.path.samestat(locked, observed[wt])
+            or not _matches_delivery(receipt, wt, observed, env)):
+        return None
     check_activity()
     verify_repo()
     # A sibling read or process scan can outlast a repair. Even an unchanged
     # backlink may now reach the locked folder through a different alias.
-    if _backlinks(common) != links or not _stale_target(target, dot):
-        return False
+    if _backlinks(common) != links or not tree_missing(target):
+        return None
     for folder in folders:
         # Stat the folder, not its .git: a closed sibling can still be ruled out.
         with suppress(FileNotFoundError):
             if os.path.samestat(locked, folder.stat()):
-                return False
-    return True
+                return None
+    return observed
 
 
 def _take_checkout(state, wt, log, keep_branch, *,
-                   locked, only_if=None, run_dir=None):
+                   locked, only_if=None, receipt=None):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
     from . import gc, run
     repo, branch = state.get("repo"), state.get("branch")
+    run_dir = receipt.run_dir if receipt is not None else None
     own_locks = (wt,) if locked else ()
 
     def check_activity():
@@ -976,6 +999,8 @@ def _take_checkout(state, wt, log, keep_branch, *,
         common = gitcall.common_dir(repo, env)
         if common != layout[2] or gitcall.checkout_layout(repo) != layout:
             raise ValueError("could not confirm the same repository")
+        if code != 0 and commit is not None and commit != retention.delivered_commit(receipt):
+            raise ValueError("the run branch moved during removal")
         return common
 
     check_activity()
@@ -1005,21 +1030,24 @@ def _take_checkout(state, wt, log, keep_branch, *,
             partial = tree_missing(dot)
             if partial:
                 check_activity()
-            elif not _unregistered(dot, locked, verify_repo, check_activity):
-                return _refuse(state, wt, log, out, run_dir)
+            else:
+                if only_if is None:
+                    only_if = gc._checkout_idle
+                observed = _unregistered(dot, locked, verify_repo, check_activity, receipt, env)
+                if not observed:
+                    return _refuse(state, wt, log, out, run_dir)
             if (wt.parent != config.WT or not retention.safe(wt)
                     or not os.path.samestat(locked, wt.lstat())):
                 return _refuse(state, wt, log, "could not confirm the same checkout", run_dir)
             if partial:
                 if not stat.S_ISREG(before.st_mode) or not tree_missing(dot):
                     return _refuse(state, wt, log, out, run_dir)
-            elif retention._stat_fingerprint(before) == retention.fingerprint(dot):
-                shutil.rmtree(wt, ignore_errors=True)
-            else:
-                return _refuse(state, wt, log, "its gitfile changed during cleanup", run_dir)
-            if partial or retention.present(wt):
                 log(f"WARN could not remove worktree {wt}: {out}")
                 return False
+            if retention._stat_fingerprint(before) != retention.fingerprint(dot):
+                return _refuse(state, wt, log, "its gitfile changed during cleanup", run_dir)
+            if not gc._remove_observed(wt, observed) or not tree_missing(wt):
+                return _refuse(state, wt, log, "it changed during removal", run_dir)
     if keep_branch:
         return True
     check_activity()
