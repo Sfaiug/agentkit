@@ -57,8 +57,7 @@ class StopRequested(Exception):
 
 def branch_gone(state):
     """Whether the run's local branch went with its checkout. A confirmed deletion wins
-    even if an earlier cleanup saved the branch. Otherwise infer from the ending only
-    when cleanup recorded no exception for this branch."""
+    over an earlier save. Only infer from the ending without a recorded outcome."""
     if state.get("branch_removed"):
         return True
     if state.get("branch_kept") and state["branch_kept"] == state.get("branch"):

@@ -213,6 +213,9 @@ class Cleanup(Sandbox):
                 self.assertTrue(self.branch_exists(branch))
                 self.assertEqual(status.workspace_location(state, False), "removed; branch/PR retained")
                 self.assertEqual(transitions.change_on(branch, self.repo), name)
+                self.assertTrue(worktrees.drop_checkout(state, self.fail, keep_branch=False, run_dir=directory))
+                self.assertFalse(self.branch_exists(branch))
+                self.assertIsNone(transitions.change_on(branch, self.repo))
 
     def test_clean_cannot_claim_a_reused_branch_for_a_missing_checkout(self):
         directory, wt, branch = self.receipt("merged")
