@@ -564,18 +564,86 @@ class GcSweep(Sandbox):
             self.assertFalse(wt.exists())
             self.assertFalse(self.branch_exists(self.repo, ref))
 
-    def test_broken_pointers_go_when_the_recorded_repository_is_gone(self):
+    def test_unavailable_repositories_keep_checkouts_and_expired_receipts_for_retry(self):
         then = time.time() - 35 * DAY
         _, merged, _ = self.receipt("merged", self.repo)
         directory, old, _ = self.receipt("expired", self.other, state="stopped", merged=False,
                                          started_at=then, finished_at=then)
-        shutil.rmtree(self.repo)
-        shutil.rmtree(self.other / ".git")
+        moved = self.repo.rename(self.root / "moved")
+        dot = (self.other / ".git").rename(self.root / "offline")
+        self.assertEqual(gc.sweep(lambda _: None), [])
+        gc.gc(lambda _: None)
+        for wt in (merged, old):
+            self.assertTrue((wt / "tracked").is_file())
+            self.assertNotIn(str(wt), gc.leftovers())
+        self.assertTrue((directory / "run.json").is_file())
+        moved.rename(self.repo)
+        dot.rename(self.other / ".git")
         gc.sweep(lambda _: None)
         self.assertFalse(merged.exists())
         gc.gc(lambda _: None)
         self.assertFalse(old.exists())
         self.assertFalse(directory.exists())
+
+    def test_repository_swapped_during_first_locked_scan_keeps_both_branches(self):
+        directory, wt, branch = self.receipt("topic", self.repo)
+        self.git(self.repo, "worktree", "lock", str(wt))
+        (wt / "draft").write_text("only copy")
+        self.git(self.other, "branch", branch)
+        moved = self.root / "moved"
+        scans = retention.process_paths
+
+        def swap(**kw):
+            if wt in kw.get("own_locks", ()) and not moved.exists():
+                self.repo.rename(moved)
+                self.other.rename(self.repo)
+            return scans(**kw)
+
+        with patch.object(retention, "process_paths", swap):
+            self.assertEqual(gc.sweep(lambda _: None), [])
+        self.assertTrue(self.branch_exists(moved, branch))
+        self.assertTrue(self.branch_exists(self.repo, branch))
+        self.assertEqual((wt / "draft").read_text(), "only copy")
+        self.assertTrue((directory / "run.json").is_file())
+
+    def test_fallback_requires_git_to_open_the_repository_after_the_last_scan(self):
+        directory, wt, branch = self.receipt("alpha", self.repo)
+        self.receipt("zulu", self.repo, merged=False)
+        common = self.repo / ".git"
+        shutil.rmtree(common / "worktrees/alpha")
+        (wt / "draft").write_text("only copy")
+        original = config.open_regular
+        for name in ("HEAD", "objects", "refs", "config"):
+            with self.subTest(name=name):
+                path = common / name
+                mode = path.stat().st_mode
+                scanned = False
+
+                def read(entry, **kw):
+                    nonlocal scanned
+                    if entry == common / "worktrees/zulu/gitdir":
+                        scanned = True
+                        if name != "config":
+                            path.chmod(0)
+                    return original(entry, **kw)
+
+                def idle(state, locks):
+                    if scanned and name == "config":
+                        path.chmod(0)
+                    return True
+
+                try:
+                    with patch.object(config, "open_regular", read):
+                        self.assertIsNone(worktrees.stop_checkout(
+                            run_record.read_state(directory), lambda _: None, only_if=idle))
+                    self.assertTrue(scanned)
+                finally:
+                    path.chmod(mode)
+                self.assertEqual((wt / "draft").read_text(), "only copy")
+                self.assertTrue(self.branch_exists(self.repo, branch))
+        self.assertTrue(worktrees.stop_checkout(run_record.read_state(directory), self.fail))
+        self.assertFalse(wt.exists())
+        self.assertFalse(self.branch_exists(self.repo, branch))
 
     def test_repaired_checkout_stays_when_the_recorded_repository_was_replaced(self):
         _, wt, branch = self.receipt("repaired", self.repo)

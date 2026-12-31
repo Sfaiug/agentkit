@@ -105,23 +105,47 @@ class BranchConfirmation(Sandbox):
         self.assertNotIn("branch", [call.args[1] for call in calls.call_args_list])
         self.assertEqual(self.stop("fix"), UNCONFIRMED)
 
-    def test_a_repo_git_cannot_read_leaves_the_branch_unconfirmed_whatever_a_release_marked(self):
+    def test_a_legacy_release_mark_leaves_removal_unconfirmed(self):
+        self.ended("old", state="stopped", stop_kept=False, branch="ak/old", branch_removed=True)
+        self.assertEqual(self.stop("old"), "stopped old: branch ak/old removal unconfirmed\n")
+
+    def test_a_moved_repository_keeps_the_checkouts_until_release_can_retry(self):
+        self.offline_release(plain=False)
+
+    def test_a_plain_directory_keeps_the_checkouts_until_release_can_retry(self):
+        self.offline_release(plain=True)
+
+    def offline_release(self, plain):
         self.running("fix", launched_session="acme-api")
         self.running("api", launched_session="acme-api", job_id="batch", state="error",
                      finished_at=time.time() - 30)
         self.job("batch", "api")
-        self.ended("old", state="stopped", stop_kept=False, branch="ak/old", branch_removed=True)
-        self.repo.rename(self.root / "moved")
+        paths = [config.WT / name for name in ("fix", "api")]
+        for wt in paths:
+            self.git("worktree", "lock", str(wt))
+            (wt / "draft").write_text("only copy")
+        moved = self.repo.rename(self.root / "moved")
+        if plain:
+            self.repo.mkdir()
         self.assertEqual(self.stop("fix"), UNCONFIRMED)
         stop.release_session("acme-api")
-        self.assertIs(record.read_state(config.RUNS / "api")["branch_removed"], True)
+        for wt in paths:
+            self.assertNotIn("branch_removed", record.read_state(config.RUNS / wt.name))
         self.assertEqual(self.stop("fix"), UNCONFIRMED)
         self.assertEqual(self.stop("batch"),
                          "stopped api: branch ak/api removal unconfirmed\nstopped batch\n")
         self.assertEqual(self.stop("api"), "stopped api: branch ak/api removal unconfirmed\n")
-        self.assertEqual(self.stop("old"), "stopped old: branch ak/old removal unconfirmed\n")
-        (self.root / "moved").rename(self.repo)
-        self.assertTrue(self.branch_exists("ak/fix") and self.branch_exists("ak/api"))
+        if plain:
+            self.repo.rmdir()
+        moved.rename(self.repo)
+        for wt in paths:
+            self.assertEqual((wt / "draft").read_text(), "only copy")
+            self.assertTrue(self.branch_exists("ak/" + wt.name))
+            self.git("worktree", "unlock", str(wt))
+        stop.release_session("acme-api")
+        for wt in paths:
+            self.assertFalse(wt.exists())
+            self.assertFalse(self.branch_exists("ak/" + wt.name))
 
     def test_a_deletion_git_refuses_or_never_answers_keeps_the_branch(self):
         self.running("fix")

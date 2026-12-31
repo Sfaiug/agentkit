@@ -885,16 +885,14 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                               locked=locked, only_if=only_if, run_dir=run_dir)
 
 
-def _has_checkout(repo, wt, env):
+def _has_checkout(common, wt, env):
     # A moved repository can still have a working checkout at the recorded path.
     code, _ = gitcall.git_out(wt, "rev-parse", "--resolve-git-dir", ".git", env=env)
     if code == 0:
         return True
-    if tree_missing(Path(repo) / ".git"):
-        return False
     # During repairs only the repository may still name the checkout. Git's
     # worktree listing silently skips registrations it cannot read.
-    registrations = gitcall.common_dir(repo, env) / "worktrees"
+    registrations = common / "worktrees"
     if tree_missing(registrations):
         return False
     target = wt.resolve()
@@ -917,13 +915,25 @@ def _take_checkout(state, wt, log, keep_branch, *,
         if only_if is not None and not only_if(state, own_locks):
             raise ValueError("it is in use or no longer eligible")
 
+    # Even the first process scan can outlast the repository at this path.
+    layout = gitcall.checkout_layout(repo) if locked else None
     env = gitcall.project_env(repo) if locked else None
+
+    def verify_repo(*, commit=None):
+        # A readable layout alone cannot tell whether Git can still open it.
+        common = gitcall.common_dir(repo, env)
+        if not layout or common != layout[2] or gitcall.checkout_layout(repo) != layout:
+            raise ValueError("could not confirm the same repository")
+        return common
+
     check_activity()
     verify = None
     if not locked:
         # Git can remove a directory that returned since our failed open.
         verify = gc.retire_missing_checkout(repo, wt, branch)
     else:
+        if gitcall.checkout_layout(repo) != layout:
+            return _refuse(state, wt, log, "its repository changed during cleanup", run_dir)
         if not os.path.samestat(locked, wt.lstat()):
             return _refuse(state, wt, log, "it was replaced during cleanup", run_dir)
         dot = wt / ".git"
@@ -937,9 +947,12 @@ def _take_checkout(state, wt, log, keep_branch, *,
             # Git can take the gitfile before failing on build output. A second
             # removal could then take files written after Git finished.
             partial = tree_missing(dot)
-            if not partial and _has_checkout(repo, wt, env):
+            if not partial and _has_checkout(verify_repo(), wt, env):
                 return _refuse(state, wt, log, out, run_dir)
             check_activity()
+            if not partial:
+                verify_repo()
+                verify = verify_repo
             if (wt.parent != config.WT or not retention.safe(wt)
                     or not os.path.samestat(locked, wt.lstat())):
                 return _refuse(state, wt, log, "could not confirm the same checkout", run_dir)
