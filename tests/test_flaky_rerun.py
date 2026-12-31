@@ -522,12 +522,11 @@ class FlakyRerun(unittest.TestCase):
         self.assertEqual(flaky, ["b"])
         self.assertEqual(run("b::case")[3], [["a", "b", "c"], ["b::case", "c"], ["a", "b", "c"]])
 
-    def test_a_chosen_go_naming_a_test_run_and_failed_is_red_whatever_it_exited(self):
+    def test_a_selection_naming_a_test_run_and_failed_is_red_whatever_it_exited(self):
         # Exiting 0 naming `a` both as run and as failed, a chosen go is red as a runner's red
         # is, its raw exit kept: on its first go, its narrowed one (handed only what failed), its
         # whole one, and where it names `a`, or `a` handed alone and its part `a[x]` failing, as
-        # not there too; one later passing recovers as any red does.  A check not chosen still
-        # reads its exit.
+        # not there too; one later passing recovers as any red does.
         q, seen, goes = shlex.quote, self.root / "seen", self.root / "goes.txt"
 
         def run(body, chosen=True, only=("a", "b")):
@@ -557,13 +556,17 @@ class FlakyRerun(unittest.TestCase):
                 answer, text = run(body)
                 self.assertEqual(answer, expected, text)
                 if not answer[0]:
-                    self.assertIn("[named as run (AK_RAN) and as failed (AK_FAILED): a]", text)
+                    self.assertIn("[shown run (AK_RAN) and named as failed (AK_FAILED): a]", text)
         answer, text = run('echo a >"$AK_NOT_THERE"; echo "a[x]" | tee "$AK_RAN" >"$AK_FAILED"',
                            only=["a"])
         self.assertEqual(answer, (False, [[0]], [["a"]], []), text)
-        self.assertIn("[named as run (AK_RAN) and as failed (AK_FAILED): a[x]]", text)
-        self.assertEqual(run('echo a >"$AK_FAILED"', chosen=False)[0],
-                         (True, [[0]], [["a", "b"]], []))
+        self.assertIn("[shown run (AK_RAN) and named as failed (AK_FAILED): a[x]]", text)
+        for failed in ("a", "a::case", "a#case"):
+            with self.subTest(failed=failed):
+                body = f'echo {failed} >"$AK_FAILED"'
+                self.assertEqual(run(body)[0], (False, [[0, 0]], [["a", "b"], [failed]], []))
+                self.assertEqual(run(body, chosen=False)[0],
+                                 (False, [[0, 0]], [["a", "b"]] * 2, []))
 
 
 if __name__ == "__main__":

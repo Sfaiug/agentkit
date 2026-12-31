@@ -302,6 +302,31 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
                                    ["test_new.sh"], lambda _: None)
         self.assertEqual(answer["fix"]["tests"], ["test_new.sh"])
 
+    def test_a_missing_case_excuses_no_failure_in_the_file_that_ran(self):
+        history.start_run(self.directory.name, repo=self.repo)
+        head = self.state["review"]["head_sha"]
+        only = ["test_new.sh", "test_new.sh::gone"]
+        command = ('echo test_new.sh > "$AK_RAN"; if grep -qx test_new.sh::gone "$AK_ONLY"; then '
+                   'echo test_new.sh::gone | tee "$AK_NOT_THERE" > "$AK_FAILED"; fi; ')
+
+        def narrow(end, tests=only):
+            return land._check_tests(self.directory, self.state, self.scratch, "tree",
+                                     command + end, "1/1", tests, lambda _: None)
+
+        self.assertEqual(narrow("exit 0"), {"land": "tree"})
+        for tests, code in ((only[:1], 0), (only, 0), (only, 2)):
+            with self.subTest(tests=tests, code=code):
+                red = f'echo test_new.sh#price >> "$AK_FAILED"; exit {code}'
+                self.assertNotIn("land", narrow(red, tests))
+                self.assertEqual(self._recorded()[0][-2:], [(code or 1, head)] * 2)
+        self.assertNotIn("land", narrow('echo test_new.sh::gone >> "$AK_RAN"; exit 0'))
+        self.assertEqual(narrow('echo other.sh | tee -a "$AK_RAN" >> "$AK_FAILED"; exit 0'),
+                         {"land": "tree"})
+        ok, text = self.gate_run([command + "exit 0"], self.scratch, self.directory / "quick.log",
+                                 set(), only=only, shard="1/1", chosen=True)
+        self.assertTrue(ok, text)
+        self.assertNotIn("flaky:", text)
+
     def test_names_the_helper_does_not_hand_back_prove_nothing(self):
         red = 'echo t_tax >> "$AK_RAN"; echo t_tax >> "$AK_FAILED"; ' + GONE + "exit 1"
         self.assertIs(self.probe(red, ("t_tax", "test_new.sh")), False)
