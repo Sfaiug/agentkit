@@ -20,6 +20,7 @@ import re
 import unittest
 from unittest.mock import patch
 
+from test_a_long_models_list_says_what_it_hides import hidden
 from test_config_matrix import DOWN, ENTER, ESC, Screen, highlighted
 from test_provider_screen import (ADD, GIVE, ONE, PAGE, SHIPPED, TAKE, back, open_providers, pick,
                                   providers, subscriptions, title)
@@ -243,6 +244,21 @@ class AddOpenCodeProvider(unittest.TestCase):
         self.assertEqual(screen.path.read_bytes(), before)
         back(screen)
         screen.leave()
+
+    def test_a_list_past_the_screen_counts_its_rows_out_of_view(self):
+        named = lambda lines: [row[0] for row in listed(lines)]
+        every = ["Rocket 1", "Zeta Free", "Zeta Cloud", "MiMo", "Anthropic", "OpenAI"]
+        screen = Screen(self, child=CHILD, text=ONE, rows=10)
+        lines = through(screen)
+        for name in every:
+            self.assertIn(name, highlighted(lines))
+            first, *others = map(every.index, named(lines))
+            self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
+            lines = screen.through(DOWN)
+        short = Screen(self, child=CHILD, text=ONE, rows=9)      # one line, the one typed in
+        through(short)
+        short.press(ENTER, lambda lines: "  effort" in lines)
+        short.press(b"/zz", lambda lines: "  effort  /zz" in lines and "holds zz" in lines[-3])
 
     def test_esc_while_opencode_s_list_is_asked_goes_back_one_list(self):
         held = CHILD.replace("update.version =", "import threading\n"

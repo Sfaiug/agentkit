@@ -6481,7 +6481,7 @@ def _through_choices(cfg, harness, listed, screen, seen=None):
 
 
 def add_body(picked, choices, at, finding=None):
-    """`add a subscription`'s lines, and the choice each list row is: {line: index}.
+    """`add a subscription`'s lines and the row each is, {line: (("listed", index), [])}.
 
     Each step chosen so far on a line of its own -- `model  Rocket 1 · Relay` -- and under
     them the step being chosen, its name -- and `/` with what is being found in it, while
@@ -6504,10 +6504,11 @@ def add_body(picked, choices, at, finding=None):
     for number in range(len(columns) - (len(columns) > 1)):   # the label, then the id
         widths[number] = min(widths[number], max(0, left))
         left -= widths[number]
-    places = {}
+    # with none, the line typed in after `/` is kept in view as the lit one would be, on nothing
+    places = {} if choices else {len(lines) - 1: (("listed", 0), [(1, 0, None)])}
     for number, (_, texts) in enumerate(choices):
         line = terminal.table_row(texts, widths, indent="    ", kinds=(None, "dim", "dim"))
-        places[len(lines)] = number
+        places[len(lines)] = ("listed", number), []
         lines.append(terminal.highlight(line) if number == at else line)
     return lines, places
 
@@ -6585,33 +6586,28 @@ def config_add(cfg, keyboard, through):
                                     and choices[at][0][1].get("older"))
         keys = terminal.keys("esc back", enter=None if not choices or older else "add" if adding
                              else "log in" if choices[at][0][1] is None else "open")
-        terminal.rows_are({number: choice for number, (choice, _) in enumerate(choices)})
+        terminal.rows_are({("listed", number): choice for number, (choice, _) in enumerate(choices)})
         body, places = add_body(picked, choices, None if terminal.away() else at,
                                 finding=finding)
-        said = ["", *(terminal.styled("  " + part, "dim")
-                      for part in terminal.wrap(note, terminal.layout_width() - 2))] if note else []
-        room = max(1, terminal.height() - 5 - len(terminal.key_line(keys)) - len(said))
-        if finding is None and len(body) > room:      # a list past the screen: find in it
+        said, here = note_lines(note), ("listed", at)
+        if finding is None and len(body) > page_room(said, keys):    # past the screen: find in it
             keys = keys.replace("   esc back", "   / find   esc back")
-            room = max(1, terminal.height() - 5 - len(terminal.key_line(keys)) - len(said))
-        drawn = next((line for line, number in places.items() if number == at), len(body) - 1)
-        top = max(0, min(max(top, drawn - room + 1), drawn, len(body) - room))
-        shown = body[top:top + room]
-        spots = terminal.frame(title, shown + said, keys, places={
-            line - top: (number, []) for line, number in places.items()
-            if top <= line < top + room}, drawn=lambda: clock.drawn((), None))
+        top, room = matrix_page(body, places, here, top, said, keys)
+        shown, visible = page_shown(body, places, here, top, room)
+        spots = terminal.frame(title, shown + said, keys, said=page_rule(body, places, top, room),
+                               places=visible, drawn=lambda: clock.drawn((), None))
         key = terminal.read_key() if clock.wait() is None else moving(clock)
         if key is None:
             continue                  # a resize, or a while with no key: drawn again
         spot = terminal.under(key, spots)
         if key.name == "point":
-            ats[-1] = at if spot.what is None else spot.what     # the highlight on its choice
+            ats[-1] = spot.what[1] if spot.what else at     # the highlight on its choice
             continue
         clock.settle()                # a key ends its coming up on its last frame
         act, note = key.name, ""
         if act == "click":
             if spot.what is not None:
-                at, act = spot.what, "enter"
+                at, act = spot.what[1], "enter"
             else:
                 act = {"⏎": "enter", "enter": "enter", "esc": "esc"}.get(spot.cell, act)
         if act == "eof":
