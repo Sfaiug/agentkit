@@ -130,7 +130,7 @@ class AtManyHeights(Sandbox):
     def moved(self, body, places, rows, here, top, over=(), listed={}):
         """The top of the page once the highlight comes to `here` from a page at `top`, `over`
         the lines of the model a list is open for, its name alone on a page of two, and `listed`
-        that list's rows, which are what a page cutting it counts."""
+        that list's rows, the only ones counted while it is open."""
         def page(row, top):
             return menu.matrix_page(body, places, row, top, (), "esc back")
         top, room = page(here, top)
@@ -141,7 +141,7 @@ class AtManyHeights(Sandbox):
         whole, own = ([row for row, lines in of.items() if all(line - top in spots for line in lines)]
                       for of in (rows, listed))
         said = [terminal.plain(line, True) for line in shown]
-        if len(own) < len(listed):
+        if listed:
             at = [list(listed).index(row) for row in own]
             self.assertEqual(hidden(said), (at[0], len(listed) - 1 - at[-1]))
         elif fits:
