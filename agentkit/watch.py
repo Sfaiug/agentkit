@@ -3991,7 +3991,8 @@ def announce_state(session, cfg=None, look=False, **facts):
     the one the newest facts say.  `held` says the caller holds the seat's lock, under which
     that look asks a question the seat kept back (`look_at`).  `read` reads the runs there too, so
     a run a draw before this one saw is in them; where it fails, the decision and the bar each
-    read them.
+    read them.  `observed`, where given, receives the effective `session` and `live` dict that
+    decision read, so a caller explaining the row reads that same look rather than the file.
     """
     name = session["name"]
     read = facts.pop("read", None)
@@ -4000,6 +4001,7 @@ def announce_state(session, cfg=None, look=False, **facts):
     dismissed = facts.pop("dismissed", None)
     held = facts.pop("held", False)
     recheck = facts.pop("recheck", False)
+    observed = facts.pop("observed", None)
     with announcing(name), ExitStack() as stack:
         if recheck:
             stack.enter_context(_outside_stale_look())
@@ -4028,6 +4030,8 @@ def announce_state(session, cfg=None, look=False, **facts):
         # (`unseen`)
         decided = word_from(facts["live"], _first_asks(name, previous))
         answer = session_state(name, session=session, cfg=cfg, previous=previous, for_bar=facts, **facts)
+        if observed is not None:
+            observed.update(session=session, live=dict(facts["live"]))
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")
                 or previous.get("word_since") != answer["since"]

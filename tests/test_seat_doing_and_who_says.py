@@ -230,6 +230,80 @@ class SeatStates(unittest.TestCase):
         with self.assertRaises(config.Error):
             orch.cmd_why([])
 
+    def test_a_listed_state_and_its_explanation_share_one_look(self):
+        ended = time.time() - 5400
+        self.fact("Stop", at=ended)
+        real_announce = watch.announce_state
+
+        def list_why(width, after=None):
+            announced = []
+
+            def wrapped(session, *args, **kwargs):
+                announced.append(session["name"])
+                result = real_announce(session, *args, **kwargs)
+                if after is not None and len(announced) == 1:
+                    after()
+                return result
+
+            out = io.StringIO()
+            with patch.object(watch, "announce_state", side_effect=wrapped), \
+                    patch.object(terminal, "width", return_value=width), \
+                    redirect_stdout(out):
+                self.assertEqual(orch.cmd_list(["--why"]), 0)
+            body = "\n".join(line for line in out.getvalue().splitlines()
+                             if not line.startswith("  path:"))
+            return body, announced
+
+        def flip_to_dialog():
+            self.pane = self.fixture("claude", "dialog")
+            config.hook_facts_path("seat").unlink(missing_ok=True)
+            watch.seat_write("seat", word="needs you", authority="screen",
+                             rule="asking.trust", evidence="Enter to confirm")
+
+        def flip_to_stop():
+            self.pane = self.fixture("claude", "prompt")
+            self.fact("Stop", at=ended)
+            watch.seat_write("seat", word="idle", authority="hook",
+                             rule="Stop", evidence="turn ended")
+
+        # Wide (80): row and explanation keep the idle Stop look despite pane/file changes after it.
+        first, seen = list_why(80, after=flip_to_dialog)
+        self.assertEqual(seen, ["seat"])
+        self.assertIn("idle", first)
+        self.assertIn("  authority: hook  rule: Stop", first)
+        self.assertRegex(first, r"since:\s+\d{4}-\d\d-\d\d \d\d:\d\d \(1h ago\)")
+        self.assertNotIn("needs you", first)
+        self.assertNotIn("asking.trust", first)
+        self.assertNotIn("Enter to confirm", first)
+        self.assertEqual(self.options["set-titles-string"], "seat · idle")
+
+        # Next invocation at 40 columns takes a fresh look and keeps it despite a later flip back.
+        second, seen = list_why(40, after=flip_to_stop)
+        self.assertEqual(seen, ["seat"])
+        self.assertIn("needs you", second)
+        self.assertIn("  authority: screen  rule: asking.trust", second)
+        self.assertIn("Enter to confirm", second)
+        self.assertNotIn("idle", second)
+        self.assertNotIn("rule: Stop", second)
+        self.assertEqual(self.options["set-titles-string"], "seat · needs you")
+
+        # A stale record-only seat found open gets its live explanation; a gone seat keeps gone.
+        self.pane = self.fixture("claude", "dialog")
+        config.hook_facts_path("seat").unlink(missing_ok=True)
+        config.save_session(self.cfg, "gone", "opus", ["astra"])
+        self.seats = [{**self.seat, "resumable": True},
+                      {**self.seat, "name": "gone", "resumable": True}]
+        with patch.object(orch, "open_seat",
+                          side_effect=lambda name: self.seat if name == "seat" else None):
+            third, seen = list_why(80)
+        self.assertEqual(seen, ["seat", "gone"])
+        head, tail = third.split("\ngone ", 1)
+        self.assertIn("needs you", head)
+        self.assertIn("  authority: screen  rule: asking.trust", head)
+        self.assertIn("Enter to confirm", head)
+        self.assertNotIn("the process is gone", head)
+        self.assertIn("  authority: -     the process is gone; nothing here read its screen", tail)
+
     # --- the row still fits, with the longest word on it --------------------
     def test_the_longest_live_word_is_drawn_whole_at_forty_and_a_hundred_columns(self):
         rows = [["1", "atoll-fix", "fable", "needs you", "", "3h"],
