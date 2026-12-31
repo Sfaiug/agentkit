@@ -477,6 +477,22 @@ class GcSweep(Sandbox):
                 with self.subTest(args=args), self.assertRaises(config.Error):
                     gc.cmd_gc(args)
 
+    def test_a_string_merge_flag_cannot_authorize_merged_cleanup(self):
+        directory, wt, branch = self.receipt("topic", self.repo)
+        log = directory / "log.txt"
+        log.write_bytes(b"events\n" * os.statvfs(log).f_frsize)
+        plan = gc.gc_plan(automatic=True)
+        self.assertTrue({str(wt), str(log)} <= {item["path"] for item in plan})
+
+        run_record.save_state(directory, {**run_record.read_state(directory), "merged": "false"})
+        for args in (["--dry-run"], ["--dry-run", "--automatic"]):
+            preview = self.gc(*args)
+            self.assertNotIn(str(wt), preview)
+            self.assertNotIn(str(log), preview)
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertTrue(wt.is_dir() and log.is_file() and self.branch_exists(self.repo, branch))
+
     def test_merged_worktree_in_a_second_repo_is_removed(self):
         self.stack.enter_context(patch.object(file_blocks, "estimate", side_effect=AssertionError))
         first, first_wt, first_branch = self.receipt("first", self.repo, dirty=True)
