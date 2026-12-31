@@ -4,6 +4,7 @@ changed on `c`.  Black-box: `AK_BIN` in a person's terminal over `Sessions`
 
 from pathlib import Path
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from test_key_apply_to_all_lists_its_sessions import Sessions
 from test_key_defaults_apply_to_all import CALM, MODELS, key_line, lines
+import test_key_removed_subscription_signs_out as signs_out
 
 NAMES = ("acme-a", "acme-b", "acme-c")
 BOTH = {**CALM, "workers": ["opus", "fable"]}
@@ -139,6 +141,27 @@ class ApplySaysWhatItWillChange(Sessions):
             self.term.wait(ticked)
             self.term.keys("Escape")
             self.term.wait("a apply to current sessions")
+
+    def test_a_provider_removed_on_subscriptions_ticks_the_roles_it_was_in_alone(self):
+        week = {"meters": [{"name": "weekly", "used": 40, "window_secs": 604800}], "error": None}
+        for name, opened_on in ("acme-a", "Subscriptions"), ("acme-b", "ChatGPT"):    # its row, then a meter
+            with self.subTest(opened_on):
+                self.home.write(".agentkit/state/usage.json", {
+                    "fetched_at": time.time(), "providers": {"anthropic": week, "openai": week}})
+                akconfig.write(self.home, MODELS, workers=["astra", "fable"], reviewers=["opus"])
+                self.up({name: {"model": "opus", "record": CALM}})
+                self.term.wait(opened_on)
+                self.click(opened_on, opened_on)
+                self.term.wait("+ add a subscription")
+                # another window's save, read on that page, is no press
+                akconfig.write(self.home, MODELS, workers=["astra", "fable"], reviewers=["fable"])
+                signs_out.Subscriptions.remove(self, "ChatGPT", "  Remove ChatGPT and its models?")
+                self.term.keys("Escape")
+                self.term.wait("a apply to current sessions")
+                self.term.keys("a")
+                self.term.wait("□ orchestrates › ■ builds   □ reviews")
+
+    to = signs_out.Subscriptions.to
 
     def test_a_starts_on_every_role_this_visit_changed(self):
         marks = {"workers": ["opus", "fable"], "reviewers": ["astra"]}
