@@ -2115,12 +2115,38 @@ class GcSweep(Sandbox):
                 self.assertTrue(run_record.read_state(d)["checkout_kept"])
                 self.assertIn(f"would retry saving old-run {d}", preview)
                 lock.unlink()
+            # A stale retry plan still spares a pending run.tmp or delivery.tmp write.
+            stale = gc.gc_plan(automatic=True)
+            held = [(cases[0][0], cases[0][1], cases[0][0] / "run.tmp"),
+                    (cases[1][0], cases[1][1], cases[1][0] / "delivery.tmp")]
+            for _, _, tmp in held:
+                tmp.write_text("{}")
+            with patch.object(gc, "gc_candidates", return_value=iter(stale)):
+                gc.gc(lambda _: None, automatic=True)
+            for d, w, tmp in held:
+                self.assertTrue(tmp.is_file() and d.is_dir() and w.is_dir(), tmp)
+                tmp.unlink()
             for _ in range(2):
                 gc.gc(lambda _: None, automatic=True)
             for d, w, b, _ in cases:
                 self.assertFalse(d.exists() or w.exists(), b)
                 self.assertTrue(self.branch_exists(self.repo, b), b)
             self.assertEqual(gc.gc_plan(automatic=True), [])
+
+            # A stale merged-worktree plan whose receipt turns unmerged keeps checkout and branch.
+            d, w, b = self.receipt("retracted", self.repo)
+            (w / "draft").write_text("only copy")
+            self.git(w, "add", "draft")
+            self.git(w, "commit", "-qm", "delivery")
+            s = {**run_record.read_state(d), "delivery_sha": self.git(w, "rev-parse", "HEAD")}
+            run_record.save_state(d, s)
+            plan = [x for x in gc.gc_plan(automatic=True) if x["kind"] == "merged-worktree"]
+            with run_record.recovery_lock(d):
+                run_record.save_state(d, {**s, "merged": False})
+            with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+                self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+            self.assertTrue(w.is_dir() and self.branch_exists(self.repo, b))
+            self.assertEqual(self.git(self.repo, "show", f"{b}:draft"), "only copy")
 
     def test_automatic_expiry_leaves_branch_during_update_refs_rebase(self):
         old = time.time() - 35 * DAY

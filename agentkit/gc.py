@@ -2641,6 +2641,7 @@ def gc(report, automatic=False):
                             if item.get("whole"):
                                 if (retention.writer_active(state or {})
                                         or retention.busy(directory, paths)
+                                        or record.writing(directory)
                                         or scratch_lives(directory)
                                         or not state or uncertain_checkout(state)):
                                     continue
@@ -2744,9 +2745,12 @@ def gc(report, automatic=False):
                             elif item.get("loose") and not ended_worktree_due(directory, state, time.time()):
                                 continue
                             else:
+                                if not item.get("loose") and not _merged_delivery(state):
+                                    continue
                                 had_tree = retention.present(path)
                                 done = drop_tree(state, path, report,
-                                                 keep_branch=bool(item.get("loose")),
+                                                 keep_branch=True if item.get("loose")
+                                                 else not _merged_delivery(state),
                                                  run_dir=directory)
                                 if done and had_tree and not retention.present(path):
                                     remote_branch_state = state
