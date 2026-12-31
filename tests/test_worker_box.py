@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -833,6 +833,44 @@ for path in (Path("/dev/shm"), Path("/dev/pts")):
             box._copy_run(source, destination, set())
         box._copy_run(source, destination, set())
         self.assertEqual((destination / "file").read_text(), "ordinary")
+
+    def test_checks_take_turns_only_during_the_runtime_copy(self):
+        run = Path("/run").resolve()
+        mkdir = Path.mkdir
+
+        def make_directory(path, *args, **kwargs):
+            if lock.acquire.return_value:
+                self.assertEqual(lock.acquire.call_count, lock.release.call_count)
+            return mkdir(path, *args, **kwargs)
+
+        def launch(name, check=True):
+            lock.reset_mock()
+            scratch = self.root / name
+            hidden = {scratch / "hidden"}
+            binds = box._own(scratch, {}, self.root, set(), hidden, check=check)
+            self.assertEqual(binds[run].parent, scratch)
+            return call.copy(run, binds[run], hidden)
+
+        with patch.object(box, "spilled", return_value=self.root / "spill"), \
+                patch.object(box, "_check_copy_lock", create=True) as lock, \
+                patch.object(box, "_copy_run", lock.copy), \
+                patch.object(Path, "mkdir", make_directory):
+            lock.acquire.return_value = True
+            copy = launch("check")
+            self.assertEqual(lock.mock_calls, [call.acquire(timeout=2), copy, call.release()])
+
+            lock.acquire.return_value = False
+            copy = launch("busy")
+            self.assertEqual(lock.mock_calls, [call.acquire(timeout=2), copy])
+
+            copy = launch("ordinary", check=False)
+            self.assertEqual(lock.mock_calls, [copy])
+
+            lock.acquire.return_value = True
+            lock.copy.side_effect = OSError("copy failed")
+            with self.assertRaisesRegex(OSError, "copy failed"):
+                launch("error")
+            lock.release.assert_called_once_with()
 
     def test_a_runtime_directory_that_is_the_workspace_refuses_the_box(self):
         # The box keeps its runtime directory empty and writes through to its workspace: one
