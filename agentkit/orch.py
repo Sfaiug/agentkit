@@ -2481,7 +2481,8 @@ def server_conf():
 def hook_options():
     """The server's options that run ak: what brings back a seat whose harness ended without ak
     ending it, what puts the seat a client is in first (`front`), and what puts a seat's windows
-    back to `SEAT_SIZE` once its last client leaves.
+    back to `SEAT_SIZE` once its last client leaves; and what closes a box over a seat as its
+    client changes size, which tmux would leave where it stood, over the bar or away from it.
 
     tmux runs `pane-died` when a pane's program exits or is killed under `remain-on-exit`, and
     never for `respawn-pane -k` or `kill-session`, the ways ak ends one: so the owner's `/exit`,
@@ -2546,13 +2547,14 @@ def hook_options():
     return {"pane-died": job("ended #{q:session_name} #{pane_dead_time}"),
             "remain-on-exit-format": WAY_BACK,
             "client-attached": front,
+            "client-resized": "run-shell -C 'display-popup -C -c \"#{hook_client}\"'",
             **dict.fromkeys(("client-detached", "client-session-changed"), left),
             **dict.fromkeys(("session-created", "session-closed", "session-renamed"), moved)}
 
 
 def look_options():
     """What tmux itself marks in a seat -- copy mode's selection, a search's matches and its mark,
-    its menu's pick, the pane borders, the clock, the pane numbers -- in the look's colours, in
+    its menu's pick, pane and box borders, the clock, the pane numbers -- in the look's colours, in
     the look kept as the lines are made (`terminal.kept_look`).  The server's defaults, so
     every window of every seat takes them, one opened by hand or linked in among them, and none
     is written over; a theme or colour kept since reaches the server at its next load.  A tmux
@@ -2567,7 +2569,8 @@ def look_options():
             "copy-mode-mark-style": f"fg={ink},bg={warning}",
             "pane-active-border-style": f"fg={accent}",
             **dict.fromkeys(("clock-mode-colour", "display-panes-active-colour"), accent),
-            "pane-border-style": f"fg={border}", "display-panes-colour": border}
+            **dict.fromkeys(("pane-border-style", "popup-border-style"), f"fg={border}"),
+            "display-panes-colour": border}
 
 
 def set_hook_options():
@@ -6609,6 +6612,9 @@ def main(argv):
         from . import statusbar   # here, not at the top: it imports this module
         statusbar.press(*argv[1:])
         return 0
+    if argv[:1] == ["box"]:
+        from . import menu   # here, not at the top: it imports this module
+        return menu.box(*argv[1:])
     if argv[:1] == ["rename"]:
         return cmd_rename(argv[1:])
     if argv[:1] == ["project"]:
