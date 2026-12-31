@@ -3,6 +3,7 @@
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 import copy
+import errno
 import fcntl
 from functools import partial
 import os
@@ -885,23 +886,74 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                               locked=locked, only_if=only_if, run_dir=run_dir)
 
 
-def _has_checkout(common, wt, env):
-    # A moved repository can still have a working checkout at the recorded path.
-    code, _ = gitcall.git_out(wt, "rev-parse", "--resolve-git-dir", ".git", env=env)
-    if code == 0:
+def _gitfile_target(dot):
+    if dot.is_symlink():
+        return dot
+    with config.open_regular(dot, nofollow=True) as file:
+        data = file.read(gitcall.METADATA_CAP + 1)
+    if len(data) > gitcall.METADATA_CAP:
+        raise ValueError("oversized gitfile")
+    with suppress(ValueError):  # a malformed gitfile names no directory
+        return retention.git_pointer(dot.parent, data)
+
+
+def _stale_target(target, dot):
+    # Git failing to open a moved repository doesn't prove its registration
+    # is gone. Allow a broken pointer or a remnant without a repository or link.
+    if target is None:
         return True
-    # During repairs only the repository may still name the checkout. Git's
-    # worktree listing silently skips registrations it cannot read.
-    registrations = common / "worktrees"
-    if tree_missing(registrations):
+    try:
+        target.stat()
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG, errno.ELOOP):
+            raise
+        return True
+    return target != dot and all(tree_missing(target / name)
+                                 for name in ("gitdir", "commondir", "objects"))
+
+
+def _backlinks(common):
+    # Git's worktree listing silently skips registrations it cannot read.
+    folder = common / "worktrees"
+    if tree_missing(folder):
+        return {}
+    links = {}
+    for admin in folder.iterdir():
+        path = admin / "gitdir"
+        try:
+            links[path] = retention.fingerprint(path)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                raise
+    return links
+
+
+def _unregistered(dot, locked, verify_repo, check_activity):
+    common = verify_repo()
+    target = _gitfile_target(dot)
+    if not _stale_target(target, dot):
         return False
-    target = wt.resolve()
-    for admin in registrations.iterdir():
-        if admin.is_dir() and (entry := _read_regular(admin / "gitdir")):
-            path = os.fsdecode(entry[1].rstrip().removesuffix(b"/.git"))
-            if (admin / path).resolve() == target:
-                return True
-    return False
+    links = _backlinks(common)
+    folders = []
+    for path in links:
+        with config.open_regular(path, nofollow=True) as file:
+            back = file.read().rstrip()
+        if not back.endswith(b"/.git"):
+            raise ValueError(f"invalid backlink in {path}")
+        folders.append((path.parent / os.fsdecode(back)).parent)
+
+    check_activity()
+    verify_repo()
+    # A sibling read or process scan can outlast a repair. Even an unchanged
+    # backlink may now reach the locked folder through a different alias.
+    if _backlinks(common) != links or not _stale_target(target, dot):
+        return False
+    for folder in folders:
+        # Stat the folder, not its .git: a closed sibling can still be ruled out.
+        with suppress(FileNotFoundError):
+            if os.path.samestat(locked, folder.stat()):
+                return False
+    return True
 
 
 def _take_checkout(state, wt, log, keep_branch, *,
@@ -947,11 +999,11 @@ def _take_checkout(state, wt, log, keep_branch, *,
             # Git can take the gitfile before failing on build output. A second
             # removal could then take files written after Git finished.
             partial = tree_missing(dot)
-            if not partial and _has_checkout(verify_repo(), wt, env):
-                return _refuse(state, wt, log, out, run_dir)
-            check_activity()
-            if not partial:
-                verify_repo()
+            if partial:
+                check_activity()
+            else:
+                if not _unregistered(dot, locked, verify_repo, check_activity):
+                    return _refuse(state, wt, log, out, run_dir)
                 verify = verify_repo
             if (wt.parent != config.WT or not retention.safe(wt)
                     or not os.path.samestat(locked, wt.lstat())):
@@ -959,7 +1011,7 @@ def _take_checkout(state, wt, log, keep_branch, *,
             if partial:
                 if not stat.S_ISREG(before.st_mode) or not tree_missing(dot):
                     return _refuse(state, wt, log, out, run_dir)
-            elif os.path.samestat(before, dot.lstat()):
+            elif retention._stat_fingerprint(before) == retention.fingerprint(dot):
                 shutil.rmtree(wt, ignore_errors=True)
             else:
                 return _refuse(state, wt, log, "its gitfile changed during cleanup", run_dir)
