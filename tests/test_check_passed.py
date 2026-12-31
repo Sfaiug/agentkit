@@ -29,7 +29,7 @@ class CheckPassed(Sandbox):
         history.start_run("r1", repo="acme")
         self.insert("r1", "chosen", None, 0)
         for args in (("r1", "chosen", None), ("r1", "chosen", ""), (None, "chosen", SHA),
-                     ("r1", None, SHA), ("r1", "chosen", 123)):
+                     (123, "chosen", SHA), ("r1", None, SHA), ("r1", "chosen", 123)):
             self.assertFalse(history.check_passed(*args), args)
         history.path().unlink()
         history.path().mkdir()
@@ -58,8 +58,15 @@ class CheckPassed(Sandbox):
         self.assertFalse(history.check_passed("r1", "chosen", SHA))
         self.insert("r1", "chosen", SHA, 0, 5.0)
         self.assertTrue(history.check_passed("r1", "chosen", SHA))
+        self.assertTrue(history.check_passed("r1", "chosen", SHA, command="python3 suite.py"))
+        for bad in ("python3 other.py", "", "   ", 123):
+            self.assertFalse(history.check_passed("r1", "chosen", SHA, command=bad), bad)
+        self.insert("r1", "chosen", SHA, 1, 5.5, cmd="python3 other.py")
+        self.assertTrue(history.check_passed("r1", "chosen", SHA, command="python3 suite.py"))
+        self.assertFalse(history.check_passed("r1", "chosen", SHA, command="python3 other.py"))
         self.insert("r1", "chosen", SHA, None, None)
         self.assertFalse(history.check_passed("r1", "chosen", SHA))
+        self.assertFalse(history.check_passed("r1", "chosen", SHA, command="python3 suite.py"))
 
     def test_unnamed_exit_zero_records_red_and_answers_false(self):
         history.start_run("r1", repo="acme")

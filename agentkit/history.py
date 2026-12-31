@@ -1099,43 +1099,60 @@ def complete_chosen_groups(splits):
             and set(splits) == {f"{token}:{k}/{count}" for k in range(1, count + 1)})
 
 
-def check_passed(run_id, kind, tree):
-    """Whether the last `checks` row for `(run_id, kind, tree)` ended green (`exit == 0`,
-    `finished_at` set, and not a narrowed re-run): False on no row, a red, narrow, or open one,
-    None inputs, or any read error.
+def check_passed(run_id, kind, tree, command=None):
+    """Whether the last `checks` row for `(run_id, kind, tree)` (and `command`, when given) ended
+    green (`exit == 0`, `finished_at` set, and not a narrowed re-run): False on no row, a red,
+    narrow, or open one, None inputs, or any read error.
 
     Each `chosen` go (`roundloop.chosen_tests`) runs one command as one piece (`shard="1/1"`),
     recording the gate's exit after `gate.unnamed` (`None` on a kill) per attempt in insertion
     order (`rowid`), so the last row by `rowid` is the last go's outcome; a grouped go
-    (`<token>:<k>/<N>` in `split_id`) passes only once every group `1..N` of that token ended green.
+    (`<token>:<k>/<N>` in `split_id`) passes only once every group `1..N` of that token and
+    command ended green.
     """
-    if not run_id or not isinstance(kind, str) or not kind or not isinstance(tree, str) or not tree:
+    if (not run_id or not isinstance(run_id, (str, os.PathLike))
+            or not isinstance(kind, str) or not kind or not isinstance(tree, str) or not tree
+            or (command is not None and (not isinstance(command, str) or not command.strip()))):
         return False
     try:
-        run = Path(run_id).name if isinstance(run_id, os.PathLike) else str(run_id)
+        run = Path(run_id).name if isinstance(run_id, os.PathLike) else run_id
         if not run:
             return False
+        where, params = "WHERE run_id=? AND kind=? AND tree=?", (run, kind, tree)
+        if command is not None:
+            where += " AND command=?"
+            params += (command,)
         with _LOCK:
             connection = _connect(readonly=True)
             try:
                 have = {row[1] for row in connection.execute("PRAGMA table_info(checks)")}
+                if command is not None and "command" not in have:
+                    return False
                 narrow = "narrow" if "narrow" in have else "0"
                 split = "split_id" if "split_id" in have else "NULL"
+                cmd_col = "command" if "command" in have else "NULL"
                 row = connection.execute(
-                    f"SELECT exit, finished_at, {narrow}, {split} FROM checks "
-                    "WHERE run_id=? AND kind=? AND tree=? "
-                    "ORDER BY rowid DESC LIMIT 1",
-                    (run, kind, tree)).fetchone()
+                    f"SELECT exit, finished_at, {narrow}, {split}, {cmd_col} FROM checks "
+                    f"{where} ORDER BY rowid DESC LIMIT 1",
+                    params).fetchone()
                 sid = row and row[3]
-                if isinstance(sid, str) and ":" in sid:
+                if sid is not None:
+                    if not isinstance(sid, str):
+                        return False
                     match = re.fullmatch(r"([^:\s/]+):([1-9][0-9]*)/([1-9][0-9]*)", sid)
                     if not match or int(match[2]) > (total := int(match[3])):
                         return False
                     prefix = f"{match[1]}:"
+                    group_where, group_params = where, params
+                    if command is None and "command" in have:
+                        group_where += " AND command IS ?"
+                        group_params += (row[4],)
                     latest = {gid: out for gid, *out in connection.execute(
                         f"SELECT split_id, exit, finished_at, {narrow} FROM checks "
-                        "WHERE run_id=? AND kind=? AND tree=? AND substr(split_id, 1, ?)=? "
-                        "ORDER BY rowid", (run, kind, tree, len(prefix), prefix))}
+                        f"{group_where} AND substr(split_id, 1, ?)=? "
+                        "ORDER BY rowid", (*group_params, len(prefix), prefix))}
+                    if len(latest) != total:
+                        return False
                     want = {f"{prefix}{i}/{total}" for i in range(1, total + 1)}
                     return latest.keys() == want and all(
                         out[0] == 0 and out[1] is not None and not out[2] for out in latest.values())
