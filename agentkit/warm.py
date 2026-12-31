@@ -17,8 +17,10 @@ can give the menus'.  A server up later binds the hook socket in that looker's p
 Anything amiss goes cold: with no server, or one silent for WAIT, a menu reads for itself, and
 starts a server behind its first frame (`start`) where an install is stamped -- only there can one
 tell its code is old (`update.outdated`).  A server leaves once the install is newer than its
-code, starting the next, or once its socket is not its own or its checkout is gone: an update
-never serves old code, and a dead server costs one slow open, never a broken one.  It stays one
+code, starting the next, or once its socket is not its own or its checkout is gone, or as a menu
+opens outside any seat in another environment, as where a seat's menu started it, and so starts
+the next in its own: an update never serves old code, and a dead server or another environment
+costs one slow open, never a broken one.  It stays one
 thread, so each fork is a whole copy of it: the reads, whose feature switches run in threads of
 their own, are the reader's, a process apart.  And it stays in memory (`_resident`): a server idle
 for hours is what a busy host swaps out first, and a fork of it read it back page by page before
@@ -262,7 +264,10 @@ def serve(lock):
                     except OSError:
                         drop(subscriber)
         if sub_rx in ready:
-            for fd in socket.recv_fds(sub_rx, 1, 1)[1]:
+            word, fds, *_ = socket.recv_fds(sub_rx, 1, 1)
+            if word == b"L":
+                break                  # for the server of the menu it refused (`_answer`)
+            for fd in fds:
                 try:
                     subscriber = socket.socket(fileno=fd)   # refuses, unwritten, what is no socket
                 except OSError:
@@ -408,7 +413,8 @@ def _same_env(environ, names, own):
 def _answer(conn, latest, names, own, subs=None, read_at=None):
     """In a fork of the server: answer a menu's `read` with `latest`, and its `read_stamped` with
     `read_at`, when that read began, before it, where this checkout and its compared environment
-    (`names`, `own`) match; hand a screen's `subscribe` to the server on `subs` where they do and
+    (`names`, `own`) match, else have the server leave, on `subs`, for a menu that opens (`read`)
+    in no seat; hand a screen's `subscribe` to the server there where they do and
     its code is this one's; stop a seat for `stop` where they do, once its client says go
     (`_stop`).  Never returns."""
     import math
@@ -423,9 +429,13 @@ def _answer(conn, latest, names, own, subs=None, read_at=None):
         if os.fsdecode(fields[0]) != str(config.REPO):
             raise OSError("not this checkout's")
         if fields[1] in (b"read", b"read_stamped"):
-            stamped = fields[1] == b"read_stamped"
-            if (latest and (not stamped or read_at is not None and math.isfinite(read_at))
-                    and _same_uid(conn) and _same_env(_environ(fields[2:]), names, own)):
+            stamped, environ = fields[1] == b"read_stamped", _environ(fields[2:])
+            if not _same_uid(conn):
+                pass
+            elif not _same_env(environ, names, own):
+                if not stamped and os.fsencode(config.SESSION_ENV) not in environ:
+                    subs.send(b"L")
+            elif latest and (not stamped or read_at is not None and math.isfinite(read_at)):
                 stamp = struct.pack("!d", read_at) if stamped else b""
                 frame = os.fsencode(menu.CODE) + b"\0" + stamp + latest
                 conn.sendall(len(frame).to_bytes(4, "big") + frame)

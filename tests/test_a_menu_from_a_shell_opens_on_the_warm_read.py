@@ -170,6 +170,28 @@ class ShellWarmRead(Sandbox):
         self.assertEqual(shown, [])
         read_now.assert_called_once_with(look=True, began=ANY)
 
+    def test_a_server_in_a_seat_s_environment_leaves_for_a_login_s_menu_and_no_seat_s(self):
+        for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):    # this test's own, run in a seat
+            os.environ.pop(name, None)
+        started = {"CLAUDE_CONFIG_DIR": str(self.root / ".claude-second")}      # by its menu
+
+        def answers():
+            with patch.dict(os.environ, started):
+                return warm.latest(menu.CODE) == READ
+        with patch.dict(os.environ, started):
+            self.start_server()
+        with patch.object(warm, "WAIT", None):
+            for name in {config.SESSION_ENV: "docs"}, {}:
+                self.assertTrue(answers(), "it left for a seat's")
+                with patch.dict(os.environ, name):
+                    self.assertEqual(self.watch_cold()[0], [])
+                # what a menu open already asks
+                self.assertIsNone(warm.latest_stamped(menu.CODE))
+            deadline = time.monotonic() + 30
+            while answers():
+                self.assertLess(time.monotonic(), deadline, "it stayed")
+                time.sleep(0.01)
+
     def test_a_read_made_by_other_code_reads_first(self):
         self.start_server(code="other-code")
         with patch.object(warm, "WAIT", None):
