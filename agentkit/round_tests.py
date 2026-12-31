@@ -14,13 +14,13 @@ In that last slot, a sole path and coedit match can run if the full receipt stil
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
 spells it -- or by its new path as git names it for a renamed file whose old path the record
-names as git does; a test file the change adds has no time yet: the task's own check names it,
-and landing runs it. Failures count for the name the record times, else its file's for a
+names as git does. New untimed tests also run beside a timed test of the same extension in
+the same directory. Failures count for the name the record times, else its file's for a
 runner that times a file and names the test that failed (`tests/a.py::test_b`). The highest
 scores go first, quickest then by name on ties, as many as fit in LONGEST recorded seconds.
 A test taken by its own name whose file is taken too is not handed, as the file runs it; its
 time goes to no other.
-Left out are one the record times by neither name, one whose file is gone, and one the
+Left out are other untimed tests, one whose file is gone, and one the
 target is red on now by its landing line's record (`land.red_tests`), a file by a test of it,
 which no round can fix, an edited one too (a renamed one by its old name): the change's own edits
 to it are checked by the whole suite at landing; one it was red on and repaired runs again.  A
@@ -103,6 +103,49 @@ def _regular(checkout, name):
 def _whole_file(name):
     return (len(name) <= landing_history._TEST_BYTES and landing_history._label(name)
             and not re.search(r"[\s:\\]", name))
+
+
+def _new_tests(lp, head, timed, held, env):
+    """Only infer a runner spelling from conventional tests alongside the addition on HEAD."""
+    from . import prompts
+
+    # A replacement can make a rename look like an addition. Keep this optional read
+    # independent of the runner's existing choices, and detect renames across directories.
+    env = {**env, **gitcall.EXACT_PATHS, "GIT_NO_REPLACE_OBJECTS": "1"}
+    added = gitcall.git_bytes(lp.wt, "diff", "--find-renames", "--diff-filter=A", "--name-only",
+                              "-z", f"{lp.base_sha}...{head}", "--", env=env)
+    if not added:
+        return set()
+    candidates = {path for path in added.split("\0") if _whole_file(path) and prompts.test_named(path)}
+    candidates.difference_update(map(os.path.normpath, timed | held))
+    if not candidates:
+        return set()
+
+    def group(path):
+        return posixpath.dirname(path), posixpath.splitext(path)[1]
+
+    # With core.symlinks off, even a clean checkout can have regular files for links.
+    prefixes = {group(path): set() for path in candidates}
+    directories = {(directory or ".") + "/" for directory, _ in prefixes}
+    listing = gitcall.git_bytes(lp.wt, "--literal-pathspecs", "ls-tree", "-z", head, "--",
+                                *directories, env=env)
+    regular = {entry.partition("\t")[2] for entry in listing.split("\0")
+               if entry.startswith(("100644 blob ", "100755 blob "))}
+    for path in regular:
+        if (styles := prefixes.get(group(path))) is None:
+            continue
+        for prefix in ("", "./"):
+            if (prefix not in styles and prefix + path in timed and _whole_file(path)
+                    and prompts.test_named(path) and _regular(lp.wt, path)):
+                styles.add(prefix)
+
+    new = set()
+    for path in candidates & regular:
+        styles = prefixes[group(path)]
+        if len(styles) == 1 and _regular(lp.wt, path) and (Path(lp.wt) / path).lstat().st_nlink == 1:
+            prefix, = styles
+            new.add(prefix + path)
+    return new
 
 
 def _blob_id(algorithm, body):
@@ -615,6 +658,8 @@ def chosen(lp):
     edited_in_place = {file for file in timed - held if os.path.normpath(file) in same}
     renamed_tests = {new for new, old in renamed.items() if old in timed}
     edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
+    head = context[-1] if context else "HEAD"
+    edited_in_place.update(_observed(_new_tests, lp, head, timed, held, env) or ())
     remaining = Decimal(LONGEST)
     tests = sorted(filter(suite_times.runner_path, edited_in_place | edited_renamed))
     edited_tests = tuple(tests)
