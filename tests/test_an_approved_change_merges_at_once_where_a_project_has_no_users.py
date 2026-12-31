@@ -1,4 +1,4 @@
-"""Approval on a target without users delivers now, even after a conflict or an interruption."""
+"""Approval with passing chosen tests can deliver now, even after a conflict or an interruption."""
 
 import fcntl
 import json
@@ -17,6 +17,19 @@ RULES = whole.RULES.replace("health:", "users: none\nhealth:")
 class Approved(unittest.TestCase):
     line = whole.EveryChangeLandsThroughTheWholeSuite.line
     start = whole.EveryChangeLandsThroughTheWholeSuite.start
+
+    def test_without_timings_the_first_change_passes_the_whole_suite_before_merging(self):
+        line = self.line(**{"AGENTS.md": RULES})
+        timings, = (line.home.path / ".agentkit/state").glob("test-times-*.json")
+        timings.unlink()
+        directory = self.start(line, whole.PROSE)
+        state = json.loads((directory / "run.json").read_text())
+        self.assertTrue(state["merged"], state)
+        self.assertEqual(state["final_check"]["where"], "landing")
+        self.assertEqual(line.whole(), 1)
+        self.assertNotIn(("alone", ""), line.runs())
+        turn = directory.parent / deliver.merge_lock_path(str(line.rig.bare), "origin/main").name
+        self.assertFalse(turn.with_suffix(".behind").exists())
 
     def test_chosen_tests_then_merge_then_whole_suite(self):
         line = self.line(**{"AGENTS.md": RULES})
@@ -49,7 +62,12 @@ class JoinBench(unittest.TestCase):
     setUp = step.MergeStep.setUp
     review_call = step.MergeStep.review_call
 
-    def passed(self, users="none", kit="", once="true", body="", **files):
+    def chosen(self, lp, command="true"):
+        head = run.git(lp.wt, "rev-parse", "HEAD")
+        with history.check((lp.run_dir, lp.rnd, "chosen", head), command, time.time()) as check:
+            check.update(exit=0, selected={"t/ok.sh": 1})
+
+    def passed(self, users="none", kit="", once="true", body="", chosen="true", **files):
         _, self.owner, wt = step.make_repos(self.root)
         (self.owner / "AGENTS.md").write_text(f"---\nusers: {users}\ntests: true\n---\n{body}")
         (self.owner / "release.py").write_text(kit)
@@ -63,6 +81,11 @@ class JoinBench(unittest.TestCase):
             run.git(wt, "add", ".")
             run.git(wt, "commit", "-m", "change")
         lp, directory, _ = step.make_loop(self.root, wt)
+        review = lp.state["review"]
+        review["reviewed_head_sha"] = review["head_sha"]
+        history.start_run(directory.name, repo="acme")
+        if chosen:
+            self.chosen(lp, chosen)
         (directory / "task.md").write_text(
             f"# Work\n\n## Done when\n```bash\ntest -f work.txt\n{once}  # once\n```\n")
         return lp
@@ -82,6 +105,44 @@ class JoinBench(unittest.TestCase):
 
 
 class Join(JoinBench):
+    def test_an_old_review_without_a_known_head_waits_only_if_there_is_a_suite(self):
+        lp = self.passed(once="")
+        del lp.state["review"]["reviewed_head_sha"]
+        self.parked(lp)
+        lp.state.pop("waiting_on")
+        (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: none\n---\n")
+        self.advance()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_saved_early_decision_needs_the_target_command_even_on_the_same_tip(self):
+        lp = self.passed(chosen="other")
+        lp.state["waiting_on"] = {"line": deliver.turn_path(lp, lp.upstream).name, "joined": 1,
+                                  "land": lp.state["review"]["tree_sha"], "behind": True, "tip": lp.base_sha}
+        self.parked(lp)
+
+    def test_a_green_selection_survives_a_clean_rebase_and_restart(self):
+        lp = self.passed()
+        (self.owner / "other").write_text("another change")
+        self.advance()
+        with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        lp.state = record.read_state(lp.run_dir)
+        review = lp.state["review"]
+        self.assertNotEqual(review["head_sha"], review["reviewed_head_sha"])
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_conflict_fix_cannot_use_the_previous_reviews_selection(self):
+        lp = self.passed(shared="ours")
+        lp.once = ["true"]    # the previous approval remains the probe head
+        (self.owner / "shared").write_text("theirs")
+        self.advance()
+        with patch.object(roundloop, "execute", side_effect=lambda *args: step.resolve(lp.wt)):
+            self.parked(lp)
+        review = lp.state["review"]
+        self.assertNotEqual(review["reviewed_head_sha"], review["passed_head_sha"])
+
     def test_github_is_asked_ever_later_while_it_calls_an_up_to_date_head_behind(self):
         lp, asked, waits = self.passed(), [], []
         clock, run_id = Clock(waits.append), lp.state["run_id"]
@@ -239,7 +300,9 @@ class Join(JoinBench):
         def resolve(*args):
             with (config.RUNS / wait["line"]).open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return step.resolve(lp.wt)
+            summary = step.resolve(lp.wt)
+            self.chosen(lp)
+            return summary
 
         merge = Mock(return_value=True)
         with patch.object(roundloop, "execute", side_effect=resolve) as fixer:
@@ -319,7 +382,7 @@ class RealUsers(JoinBench):
         self.assertIn("payments or access (author.py)", lp.state["error"])
 
     def checked(self, **files):
-        lp = self.approved(**{"app/Sign_In.py": "work", **files})
+        lp = self.approved(chosen=None, **{"app/Sign_In.py": "work", **files})
         self.parked(lp)
         tree = lp.state["review"]["tree_sha"]
         lp.state["waiting_on"].update(land=tree, after={})
