@@ -102,7 +102,7 @@ class AllGreenThere(Round, unittest.TestCase):
 
     def test_the_reviewer_reads_what_ran_and_where(self):
         self.assertIn("On the suite helper acme-mac, as one piece: [exit 0]\n"
-                      f"--- $ {self.done_when[0]} ---\n--- $ {self.done_when[1]} ---", self.checks)
+                      f"--- $ {self.done_when[0]} ---\n\n--- $ {self.done_when[1]} ---", self.checks)
         for cmd in self.done_when:
             self.assertIn(f"\n\n$ {cmd}\n[exit 0]", self.checks)
 
