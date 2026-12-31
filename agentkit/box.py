@@ -452,6 +452,17 @@ def spilled(cwd):
     return config.STATE / f"checks-on-disk-{gitcall.repository_id(cwd, env=dict.fromkeys(gitcall.LOCAL_ENV))}"
 
 
+_check_copy_lock = threading.Lock()
+
+
+def _after_fork_child():
+    global _check_copy_lock
+    _check_copy_lock = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_after_fork_child)
+
+
 def _own(scratch, clean, cwd, writable, hidden, check=False):
     """A copy of /run without services, and empty temporary and runtime directories: each in
     scratch, but /dev/shm and a capped check's temporary ones (None) in memory, counted against
@@ -478,7 +489,13 @@ def _own(scratch, clean, cwd, writable, hidden, check=False):
     for source in filter(None, binds.values()):
         source.mkdir(parents=True, exist_ok=True)
     run = Path("/run").resolve()
-    _copy_run(run, binds[run], hidden)
+    # Concurrent walks of /run cost more CPU and time, but a stalled copy mustn't hold up its peers.
+    acquired = check and _check_copy_lock.acquire(timeout=2)
+    try:
+        _copy_run(run, binds[run], hidden)
+    finally:
+        if acquired:
+            _check_copy_lock.release()
     runtime = Path("user", str(os.getuid()))
     (binds[run] / runtime).mkdir(mode=0o700, parents=True)
     binds[run / runtime] = binds[run] / runtime
