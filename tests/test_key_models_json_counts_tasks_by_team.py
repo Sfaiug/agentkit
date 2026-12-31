@@ -173,6 +173,8 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
             run("fix-api", 5),
             run("fix-docs", 4),
             run("fix-legacy", 3.5),
+            run("fix-text", 3.2),
+            run("fix-neg", 3.1),
             run("write-cache", 3, executor_effort="low", **FAILED),
             run("finish-cache", 2, change="write-cache", executor="crux", landing_breaks=2),
             run("fix-api-again", 1, kind="follow-up"),
@@ -183,6 +185,9 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
             ("fix-docs", 2, "high", "PASS", "two"),        # blocking counts no issues
             ("fix-legacy", None, None, "FAIL", 5),         # no round: counts nothing
             ("fix-legacy", 1, "high", "PASS", 0),          # first review at high
+            ("fix-text", 1, "medium", "FAIL", "two"),      # malformed first blocking still counts
+            ("fix-text", 2, "medium", "PASS", 0),          # the task in its team, with 0 issues
+            ("fix-neg", 1, "medium", "FAIL", -1),
             ("write-cache", 1, "medium", "FAIL", 3),       # relaunch's reviews join its team
             ("finish-cache", 1, "high", "FAIL", 1),
             ("finish-cache", 2, "high", "PASS", 0),
@@ -191,7 +196,7 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
         done = counted(runs, reviews)
         self.assertEqual(done.code, 0, done.err)
         self.assertCountEqual(json.loads(done.out)["runs"]["teams"], [
-            team("max", 2, 2, 2, 2.0, 1, 3, 2),
+            team("max", 4, 4, 4, 4.0, 1, 6, 2),
             team("max", 1, 1, 1, 1.0, 1, 1, 0, reviewer_effort="high"),
             team("low", 1, 0, 1, 2.0, 0, 3, 4, broke=1)])
 
@@ -259,9 +264,11 @@ class ModelsJsonTeamUsage(WeekMeters):
     # `seat_as` writes the orchestrator and effort `TABLES` holds; `seat` neither, as `METER_TABLES`
     seat_as, turn = run_usage.ModelsJsonRunUsage.seat, run_usage.ModelsJsonRunUsage.turn
 
-    def teams(self, runs):
-        """`runs`, each reviewed once in round 1, and `ak models --json`'s `runs`."""
-        raw_history(self.home, runs, [(row["run_id"], 1, "medium") for row in runs])
+    def teams(self, runs, reviews=None):
+        """`runs`, each reviewed once in round 1 unless `reviews` says, and `ak models --json`'s
+        `runs`."""
+        raw_history(self.home, runs,
+                    [(row["run_id"], 1, "medium") for row in runs] if reviews is None else reviews)
         return self.answer(TABLES)["runs"]
 
     def test_each_team_s_usage_sums_its_tasks_and_relaunches_not_follow_ups(self):
@@ -282,9 +289,13 @@ class ModelsJsonTeamUsage(WeekMeters):
             run("fix-old", 31),
             run("fix-old-again", 1, change="fix-old"),
         ]
-        reviews = [(row["run_id"], 1, "medium") for row in runs if row["run_id"] != "finish-cache"]
-        # team max: build (10 pts + 2,000 unrated) and review summing exactly to 10 + 1/300
-        self.turn(35, (100_000, 0, 0, 0), run_id="fix-api", role="executor")
+        reviews = [("fix-docs", 1, "medium", "FAIL", "two") if row["run_id"] == "fix-docs"
+                   else (row["run_id"], 1, "medium")
+                   for row in runs if row["run_id"] != "finish-cache"]
+        # team max: build (10 pts + 2,000 unrated, half on fix-docs with malformed first blocking)
+        # and review summing exactly to 10 + 1/300
+        self.turn(35, (50_000, 0, 0, 0), run_id="fix-api", role="executor")
+        self.turn(35, (50_000, 0, 0, 0), run_id="fix-docs", role="executor")
         self.turn(35, (2_000, 0, 0, 0), model="anvil-9", run_id="fix-api", role="executor")
         self.turn(35, (100_000, 0, 0, 0), model="bolt-1", harness="chime",
                   run_id="fix-api", role="reviewer")
@@ -310,7 +321,7 @@ class ModelsJsonTeamUsage(WeekMeters):
         raw_history(self.home, runs, reviews)
         found = self.answer(METER_TABLES)["runs"]
         self.assertCountEqual(found["teams"], [
-            team("max", 2, 2, 2, 2.0, 2, 2, usage={**EMPTY,
+            team("max", 2, 2, 2, 2.0, 1, 2, usage={**EMPTY,
                 "executor": {"points": {"acme": {"Max": 10}}, "unrated": 2_000},
                 "reviewer": {"points": {"brine": {"Plus": 10.0033}}, "unrated": 0}}),
             team("low", 1, 0, 1, 2.0, 1, 1, usage={**EMPTY,
@@ -328,11 +339,14 @@ class ModelsJsonTeamUsage(WeekMeters):
         self.seat_as(45, 100_000, orchestrator="nova", effort="high")
         self.read(40, 20)
         self.seat_as(35, 2_002, model="anvil-9", orchestrator="nova", effort="high")
-        found = self.teams([run("fix-api", 5), run("fix-docs", 4), run("fix-cache", 3),
-                            run("fix-login", 2, executor_effort="low")])
-        # 3/4 and 1/4: 1,501.5 and 500.5 tokens
+        runs = [run("fix-api", 5), run("fix-docs", 4), run("fix-cache", 3),
+                run("fix-login", 2, executor_effort="low")]
+        reviews = [("fix-cache", 1, "medium", "FAIL", -1) if row["run_id"] == "fix-cache"
+                   else (row["run_id"], 1, "medium") for row in runs]
+        found = self.teams(runs, reviews)
+        # 3/4 and 1/4: 1,501.5 and 500.5 tokens; fix-cache's -1 blocking still takes its share
         self.assertCountEqual(found["teams"], [
-            team("max", 3, 3, 3, 3.0, 3, 3, usage=took({"acme": {"Max": 7.5}}, 1_501.5)),
+            team("max", 3, 3, 3, 3.0, 2, 3, usage=took({"acme": {"Max": 7.5}}, 1_501.5)),
             team("low", 1, 1, 1, 1.0, 1, 1, usage=took({"acme": {"Max": 2.5}}, 500.5))])
 
     def test_teams_of_no_orchestrator_effort_share_the_seats_of_no_name(self):
