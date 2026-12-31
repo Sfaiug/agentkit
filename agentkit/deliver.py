@@ -1373,11 +1373,13 @@ def _saved_line_pass(state, suite):
             and (not suite or isinstance(checks, list) and suite in checks))
 
 
-def _merges_ahead(lp, tip, *, checked=False):
+def _merges_ahead(lp, tip, line, *, checked=False):
     """Whether the review's checks let it merge ahead of the suite on `tip`.
 
     The owner: every new project gets the fastest deployment automatically (25 Dec 2026); where
     real people use one, "Yes, except risky ones" (25 Dec, again 28 Dec)."""
+    from . import verification_result
+
     def grep(stamp):
         code, error = gitcall.git_out(lp.wt, "grep", "-qFi", stamp, tip, "--")
         if error or code not in (0, 1):
@@ -1397,7 +1399,9 @@ def _merges_ahead(lp, tip, *, checked=False):
                 return False, "waiting for the whole suite: " + gitcall.shown(reason)
             # The probe head can predate a conflict fix, and HEAD can be a later rebase.
             reviewed = lp.state["review"].get("reviewed_head_sha")
-            if suite and not history.check_passed(lp.run_dir, "chosen", reviewed, command=suite):
+            if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
+                              and verification_result.suite_passed(
+                                  line, history.suite_repository(lp.state.get("repo")), suite)):
                 return False, ""
         # Only the line runs task # once checks.
         return all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)), ""
@@ -1483,7 +1487,7 @@ def _join(lp, upstream, tip):
         lp.state["delivery_fetch_digest"] = fetch_digest
     tip = lp.state.get("target_sha") or upstream
     wait = {"line": line, "joined": time.time()}
-    ahead, reason = _merges_ahead(lp, tip)
+    ahead, reason = _merges_ahead(lp, tip, line)
     if ahead:
         wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
     else:
@@ -1673,7 +1677,7 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 if tip is None:
                     return False
                 if (not wait.get("behind")
-                        and _merges_ahead(lp, tip,
+                        and _merges_ahead(lp, tip, turn.name,
                                           checked=(checks := _line_checks(lp, turn, wait, tip)) is not None)[0]
                         and roundloop.current_review(lp) and _predecessors_landed(wait)):
                     # A moving target could cost the same approval a whole suite forever.
@@ -1727,7 +1731,7 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
                 # set_base has already saved the new target, even on a retry after a crash.
                 if wait.get("behind") and (resuming or wait.get("tip", tip) != tip or lp.state.get("line_pass")):
-                    ahead, reason = _merges_ahead(lp, tip)
+                    ahead, reason = _merges_ahead(lp, tip, turn.name)
                     if not ahead:
                         wait.pop("behind")
                         reason = reason or "the target now requires the suite before merging"

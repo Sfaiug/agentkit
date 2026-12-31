@@ -8092,6 +8092,17 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                          and refusal and (until is None or until > now)
                          and (restored := _holds_refused_prompt(current_seat, name, harness, cfg,
                                                                 pane=pane, end=True)))):
+            if _beside(harness, pane):
+                # closed as for a line, for good where its program restarts
+                with notify.session_lock(name):
+                    drawn = pane_text(current_seat)
+                    aside = _beside(harness, drawn)
+                    if not aside or not (config.paused(name) or asking(name, harness, drawn)
+                                         or pane_unread(current_seat)) and _put_away(
+                                             current_seat, harness, aside):
+                        return "redrawn"
+                if waiting and seat_editor(current_seat, cfg):
+                    return "deferred"   # a later pass closes it; without ak's editor only its owner can
             if (waiting and target == current and not moving and continuing and draft
                     and restores_prompt(harness)
                     and _resend_refused_prompt(current_seat, name, harness, cfg, log)):
@@ -9522,7 +9533,7 @@ def tell_parked(run_id, step, seat, log):
         except (config.Error, OSError):
             alive = False
         if alive:
-            found = orch.find(seat) or {"name": seat}
+            found = _harness_session(orch.find(seat) or {"name": seat})
             try:
                 run_dir = config.RUNS / run_id
                 line = handback.seat_notice(
@@ -9530,8 +9541,10 @@ def tell_parked(run_id, step, seat, log):
                     f"run {run_id} stalled three times; parked.",
                     f"Resume: ak run resume {run_id}.")
                 told = type_into(found, line, log)
-                if (told or marked_line(found["name"])
-                        or told is None and _main_route(found["name"], None)[1]):
+                harness = orch.seat_plugin(config.session_record(found["name"]) or {}).name
+                if (told or marked_line(found["name"]) or told is None and (
+                        _main_route(found["name"], None)[1]
+                        or _beside(harness, pane_text(found)) and seat_editor(found))):
                     return bool(told)   # not yet: the seat takes it on a later tick
             except (config.Error, OSError):
                 pass

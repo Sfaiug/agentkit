@@ -77,9 +77,11 @@ class EveryChangeLandsThroughTheWholeSuite(unittest.TestCase):
                                                "commit": "look"}, codex="pass")
         task = taskfile.write(line.home, line.rig.path, "Change the looks",
                               done_when=tuple(f"test -s {path}" for path in files))
+        before = set(taskfile.runs(line.home))
         done = line.home.ak("run", *flags, str(task), timeout=300)
         self.assertEqual(done.code, 0, done.out + done.err)
-        return taskfile.only_run(line.home)
+        directory, = set(taskfile.runs(line.home)) - before
+        return directory
 
     def until(self, run_dir, done):
         """The run's record once `done` holds of it."""

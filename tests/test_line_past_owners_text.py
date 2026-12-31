@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.editor_seat import PANE, EditorSeat
-from fixtures.seats import LINE, REPO
-from agentkit import aside_editor, config, notify, watch
+from fixtures.seats import LINE, NOW, REPO
+from agentkit import aside_editor, config, notify, orch, watch
 
 DRAFT = "and add these posts"
 DOCS = "The docs finished."
@@ -108,6 +108,77 @@ class LinePastOwnersText(EditorSeat):
                 self.pane = drawn[before]
                 self.assertFalse(send())
                 self.assertEqual((self.keys, self.typed), ([], []))
+
+    def test_an_open_answer_keeps_no_seat_from_the_usage_that_is_back(self):
+        """It closes as for any line, and the seat goes on: its owner is asked to clear no screen
+        but one ak cannot.  What came up while the look waited for the lock leaves it standing."""
+        press, seat, real, came = self.press, self.seat["name"], notify.session_lock, []
+
+        @contextmanager
+        def waited(*args, **kwargs):
+            with real(*args, **kwargs) as held:
+                [up() for up in came]
+                yield held
+        config.record_hook_fact(seat, {"event": "StopFailure", "at": NOW - 300})
+        spent = {"since": NOW - 600, "continue": True, "until": NOW - 1, "reason": "spent"}
+        watch.seat_write(seat, state="at_prompt", usage_wait=spent)
+        self.show(""), setattr(self, "pane", ANSWER)
+        with patch.object(self, "press", side_effect=lambda *key: (press(*key), setattr(self, "pane", self.base))), \
+                patch.object(watch.usage, "collect", return_value={"anthropic": {"meters": [], "resets": 0}}), \
+                patch.object(watch, "_resume_on") as resumed, patch.object(watch, "_announce_health"), \
+                patch.object(notify, "session_lock", waited):
+            def settled():
+                watch.usage_waits(self.cfg, watch.load_state(), lambda _: None)
+                return resumed.call_count, self.keys, watch.seat_read(seat).get("usage_wait")
+            self.untouched(watch.DRAFT_STILL - 1)
+            self.assertEqual(settled(), (0, [], spent))
+            self.untouched(watch.DRAFT_STILL)
+            for up, over in ((lambda: setattr(self, "unread", True), lambda: setattr(self, "unread", False)),
+                             (lambda: config.set_seat_paused(seat, True), lambda: config.set_seat_paused(seat, False)),
+                             (lambda: config.record_hook_fact(seat, {"event": "PermissionRequest", "at": NOW}),
+                              lambda: config.record_hook_fact(seat, {"event": "StopFailure", "at": NOW}))):
+                came[:] = [up]
+                self.assertEqual(settled(), (0, [], spent))
+                came.clear(), over()
+            self.launched = False       # opened without ak's editor
+            self.assertIs(settled()[2]["field_deferred"], True)
+            self.launched = True
+            watch.seat_write(seat, usage_wait=spent)
+            self.assertEqual(settled(), (1, ["Space"], None))
+
+    def test_an_open_answer_keeps_no_refusal_from_being_booked(self):
+        """No login takes the seat's own model, and one takes a model it continues with."""
+        seat, self.cfg["offered"] = self.seat["name"], ["opus", "sonnet"]
+        self.cfg["models"]["sonnet"] = {**self.cfg["models"]["opus"], "model": "claude-sonnet-4-6"}
+        self.cfg["providers"]["anthropic"] = {"mode": "subscription", "accounts": ["default", "second"]}
+        config.save(self.cfg)
+        config.update_session(seat, account="default", continue_with={"orchestrator": ["sonnet"]})
+        words = "You hit your limit · resets 9pm"
+        config.record_hook_fact(seat, {"event": "StopFailure", "at": NOW - 10, "text": words})
+        watch.seat_write(seat, state="at_prompt")
+        self.show(""), setattr(self, "pane", ANSWER), self.untouched(1)
+        full = {"name": "opus", "scope": ["opus"], "used": 100, "resets_at": NOW + 3600}
+        with patch.object(watch.usage, "collect", return_value={"anthropic": {"accounts": {
+                "default": {"meters": [], "resets": 0}, "second": {"meters": [full], "resets": 0}}}}), \
+                patch.object(orch.harness_plugin("claude"), "seat_auth", return_value=(True, "")), \
+                patch.object(watch, "_continue_in_place", return_value=False), \
+                patch.object(watch, "_turn_failure", return_value=(words, watch.SPENT, "continue")), \
+                patch.object(watch.usage, "mark_exhausted", return_value=NOW + 3600) as marked:
+            watch.seat_account(self.cfg, self.seat, "claude", "anthropic", self.pane, False, lambda _: None)
+        marked.assert_called_once()
+        self.assertEqual((self.keys, watch.seat_read(seat)["usage_wait"]["until"]), ([], NOW + 3600))
+
+    def test_an_open_answer_makes_no_card_of_a_parked_run(self):
+        """The seat's own chat hears it once its owner is done, whichever pane they select: a card
+        says it only where ak cannot close that answer."""
+        self.show(""), setattr(self, "pane", ANSWER), self.untouched(1)
+        self.selected = "%9"
+        with patch.object(orch, "launch_pane", return_value=PANE), patch.object(
+                watch, "pane_text", side_effect=lambda seat: ANSWER if seat.get("pane") == PANE else "$ \n"), \
+                patch.object(notify, "shaped", return_value=0) as card:
+            for self.launched in (True, False):
+                told = watch.tell_parked("20260101-0900-api", "review", self.seat["name"], lambda _: None)
+                self.assertEqual((told, card.called), (not self.launched, not self.launched))
 
     def test_text_comes_back_at_once_though_the_line_s_enter_was_the_last_key_its_terminal_took(self):
         press = self.press

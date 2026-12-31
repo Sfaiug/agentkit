@@ -13,8 +13,9 @@ the seat needs you for where its chat cannot say it: an expired login, a parked 
 a failed move (`whys`); its question is the chat's last message or card.  Spare cells explain
 what each task is doing or waiting for and for how long.  At its right end stand
 its buttons, a click away (`seat_options.on_bar`): the options the main screen has at this seat's
-name, `↑`, `↓` and `menu`, as many whole ones from the right as fit; the owner, 25 Dec 2026: "we
-replace the control B menu, etc, with buttons".  Its `stop`, and `Ctrl-b x`, ask there whether
+name, `↑`, `↓` and `menu`, all of them on a client as wide as that screen gets, else as many whole
+ones from the right as fit; the owner, 25 Dec 2026: "we replace the control B menu, etc, with
+buttons".  Its `stop`, and `Ctrl-b x`, ask there whether
 to stop the seat, on the client that pressed it alone, while tmux holds that client in `ASKING`
 (`bindings`), so the question costs no process while it stands.  The seat is where the owner
 reads and types, so the bar moves at one moment alone, and only line one's right end: when a
@@ -73,6 +74,7 @@ _MENU, *_LONGER = seat_options.runs()
 # An older tmux would cut the key from the left, making `Ctrl-b m` read as just `m`.
 _KEY_CELLS = terminal.cells(HINT) + 1     # the blank at the edge
 _KEY_FITS = "#{e|<=:" + str(_KEY_CELLS) + ",#{client_width}}"
+_WIDE = "#{e|>=:#{client_width},120}"     # a client as wide as the main screen gets (layout_width)
 AT = "#{e|-:#{client_width},#{mouse_x}}"    # where the pointer is, in cells from the right edge
 CLICK = ("bind-key", "-n", "MouseDown1StatusRight", "if-shell", "-F", "#{E:" + HIT + "}",
          # a target is not a format, and the command run-shell -C runs is
@@ -187,14 +189,17 @@ def _line_one():
 
 
 def _left():
-    """Line two's left part, up to `menu`, or the key in its place, so that stays whole on every
-    client, a phone's included: the most squares that fit, then the reason -- whole where it fits,
+    """Line two's left part, up to the buttons where the client is `_WIDE`, so nothing it says moves
+    one, else up to `menu`, or the key in its place, so that stays whole on every client, a
+    phone's included: the most squares that fit, then the reason -- whole where it fits,
     else cut where the three cells after the squares and one of its own fit, so its `…` never
     reads as a cut square, else not drawn; the fewest squares cut where not even they fit."""
     def beside(buttons, cut=0):
         # Count the ellipsis here, saving another subtraction at each width in the tmux message.
-        key = "#{?" + _KEY_FITS + "," + str(_KEY_CELLS + 1 + cut) + "," + str(_MENU + cut) + "}"
-        return "#{e|-:#{client_width},#{?" + _TELLS + "," + str(buttons + cut) + "," + key + "}}"
+        every, stand, key = (str(cells + cut) for cells in (_LONGER[-1], buttons, _KEY_CELLS + 1))
+        if stand != every:
+            stand = "#{?" + _WIDE + "," + every + "," + stand + "}"
+        return "#{e|-:#{client_width},#{?" + _TELLS + "," + stand + "," + key + "}}"
 
     room = beside(_MENU)
     short = beside(_MENU, cut=1)

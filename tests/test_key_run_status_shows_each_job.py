@@ -8,7 +8,8 @@ other word a task's run gave.  A job whose launcher is no longer alive says so o
 and whose it is to go on.  Then each task that has a verdict says it, indented: a task that
 ended reads its run as it stands now, a blocked one with the error its run recorded.  Blocks go
 newest started first; one that finished more than seven days ago is history, shown only with
-`--history`; and run from a seat, only that seat's jobs show.
+`--history`; and run from a seat, only that seat's jobs show.  With `--pending` only the jobs whose
+result still waits for their seat show, however old, each with why where its receipt says so.
 
 Black-box: runs and receipts are records written by hand where ak keeps them, and the program
 `AK_BIN` names runs from outside through tests/fixtures/akbin.py; this test fails against
@@ -155,6 +156,17 @@ class RunStatusShowsEachJob(unittest.TestCase):
         self.assertEqual(self.heads(), ["job 20261101-090000-ship-recent: 1 merged"])
         self.assertEqual(self.heads("--history"), ["job 20261101-090000-ship-recent: 1 merged",
                                                    "job 20261030-090000-ship-old: 1 merged"])
+
+    def test_pending_shows_each_job_whose_result_still_waits_however_old(self):
+        now = time.time()
+        ended(self.home, "20261107-090000-ship-told", now - 7200, now - 6000)
+        ended(self.home, "20261107-093000-ship-closed", now - 5400, now - 4800, handback_pending="done",
+              handback_wait_reason="session closed by the owner")
+        ended(self.home, "20261030-090000-ship-old", now - 8 * DAY - 600, now - 8 * DAY, handback_pending="done")
+        self.assertEqual([(head, last) for head, *_, last in self.status("--pending")],
+                         [("job 20261107-093000-ship-closed: 1 merged",
+                           "  hand-back waiting: session closed by the owner"),
+                          ("job 20261030-090000-ship-old: 1 merged", "  hand-back waiting")])
 
     def test_run_from_a_seat_only_that_seats_jobs_show(self):
         now = time.time()

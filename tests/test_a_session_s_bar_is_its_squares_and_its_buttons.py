@@ -1,6 +1,7 @@
 """Line two of a seat's bar: at the left the most of its tasks' squares that fit, then what needs
 you outside the chat, cut with one `…` after the squares and the three cells between, never in
-them; at the right its buttons, which go from the left, whole, as the room does, `menu` never.
+them; at the right its buttons, all of them from 120 columns, where the text gives way, else they
+go from the left, whole, as the room does, `menu` never.
 Reads line two the way tmux draws it, on a server of its own.
 """
 
@@ -45,13 +46,13 @@ class SquaresAndButtons(Sandbox):
         watch.seat_write("fix-api", word="working", reason="", word_since=None)
         self.picks = dict(statusbar.layout())[statusbar.LEFT]
 
-    def dress(self, tasks, word="needs you", paused=False, first=False):
+    def dress(self, tasks, word="needs you", paused=False, first=False, reason=REASON):
         """Dress fix-api's bar the way every write does (`statusbar.redress`)."""
         with patch.object(menu, "seat_progress", return_value=(0, 0)), \
                 patch.object(menu, "seat_tasks", return_value=tasks), \
                 patch.object(seat_options, "on_bar", wraps=seat_options.on_bar) as buttons, \
                 patch.object(config, "marks", return_value={"paused": paused, "first": first}):
-            statusbar.redress({"name": "fix-api"}, {"word": word, "reason": REASON})
+            statusbar.redress({"name": "fix-api"}, {"word": word, "reason": reason})
         buttons.assert_called_once()
 
     def line(self, width, version="3.4", utf8="version"):
@@ -100,6 +101,16 @@ class SquaresAndButtons(Sandbox):
         with patch.dict(os.environ, {"LC_ALL": "C"}):     # the writer is not the client
             self.dress([], "working")
         self.assertEqual(self.line(12)[1], " ↑  ↓  menu ")
+
+    def test_no_text_moves_a_button_on_a_client_as_wide_as_the_main_screen_gets(self):
+        """The owner, 25 Dec 2026: "inside of the session, be able to press the buttons"."""
+        for tasks in [], TASKS, TASKS * 15:
+            self.dress(tasks, reason="Which price goes first? " * 12)
+            for width in (120, 146, 240):
+                left, right = self.line(width)
+                self.assertEqual(right, BUTTONS, (len(tasks), width))
+                self.assertTrue("   Which" in " " + left and left.endswith("…"), left)
+            self.assertEqual(self.line(119)[1], " menu ")
 
     def test_d_no_button_moves_as_a_mark_is_turned_or_a_seat_ends(self):
         self.dress([], "done", paused=True, first=True)
