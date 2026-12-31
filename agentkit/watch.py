@@ -1447,6 +1447,12 @@ def logged_in(harness, auth_out):
     return bool(isinstance(found, dict) and found.get("ok") is True)
 
 
+def several_logins(cfg, provider):
+    """Whether that provider lists several logins: one that ended holds its own seats alone, until another
+    takes them (`seat_account`), and the harness's one answer (`record_auth`) none of them."""
+    return bool(config.accounts(cfg, provider))
+
+
 def record_auth(state, harness, *, fresh=False, now=None, answers=None):
     """Ask that harness's `auth` verb, once per pass, and keep the answer in `auth_out`.
 
@@ -4615,7 +4621,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # pane, which a queued input redraws between ticks, and which is how `needs login` and
     # `moving again` used to take turns all night.
     out = logged_out(harness, auth_out)
-    if out:
+    if out and not several_logins(cfg := config.load() if cfg is None else cfg, seat_model(cfg, name)[1]):
         return {"word": "needs you", "reason": login_reason(harness), "since": out.get("at")}
     last = notify.last(name)
     # 1a. ... and a run of this seat's parked on one is the same news about a login he has to
@@ -7869,13 +7875,14 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     # A login that ended takes no turn until it is signed in again: once a turn failed on it, it reads
     # as one whose plan is over and that turn as refused there, so what holds for a spent login holds,
     # among the others signed in that find this conversation, or with none.  Its wait keeps that
-    # whatever the screen shows since, and only a yes ends it: no answer is none.  Not the usual
-    # one, whose end holds every seat of its harness (`record_auth`).
+    # whatever the screen shows since, and only a yes ends it: no answer is none.  A provider's one
+    # login holds every seat of its harness instead (`record_auth`).
     plugin = orch.harness_plugin(harness)
-    login_failed = bool(accounts and current != config.DEFAULT_ACCOUNT and config.lists(cfg, provider, current)
+    login_failed = bool(accounts and config.lists(cfg, provider, current)
                         and auth_expired_on(harness, pane_tail(pane), name))
-    signed_out = ((login_failed or bool((waiting or {}).get("signed_out")))
-                  and plugin.seat_auth(current, provider)[0] is not True)
+    answer = (plugin.seat_auth(current, provider)[0]
+              if login_failed or (waiting or {}).get("signed_out") else True)
+    signed_out = answer is not True
     if signed_out:
         talk = orch.seat_conversation(record, harness)
         with orch.for_seat(name):
@@ -8285,10 +8292,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             until, guessed = now + usage.DRY_FOR, True
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
         reason = f"{provider} out of usage until {when}"
+        ends = {"until": until, **({"guessed": True} if guessed else {})}
+        if signed_out and not accounts and (answer is False or waiting and not waiting.get("until")):
+            reason, ends = login_reason(harness), {}    # none other is signed in: its owner alone ends it
         if not waiting:
             log(f"{name}: {reason}")
-        seat_write(name, usage_wait={**wait, "reason": reason, "until": until,
-                                     **({"guessed": True} if guessed else {})})
+        seat_write(name, usage_wait={**wait, "reason": reason, **ends})
         # Said here, under every look above, as a restart elsewhere respawns the pane: its own
         # conversation (a handover reads it), a turn to go on or a line owed, no turn the owner
         # began since, no text outside the handover and no question of its own open (the restart
@@ -9036,16 +9045,16 @@ def health(cfg, state, dry_run, log, names=None):
             # A login its provider lists no more was signed out on purpose (menu._signed_out):
             # nobody is asked to log into it, nor are its words the harness's, as seat_account
             # moves the seat off it.
-            listed = config.lists(cfg, provider,
-                                  (config.session_records().get(name) or {}).get("account"))
+            login = (config.session_records().get(name) or {}).get("account") or config.DEFAULT_ACCOUNT
+            listed, several = config.lists(cfg, provider, login), several_logins(cfg, provider)
             signature = None if blank or not listed else auth_expired_on(harness, tail, name)
-            if signature or stalls.get(name, {}).get("kind") == "auth":
+            if not several and (signature or stalls.get(name, {}).get("kind") == "auth"):
                 record_auth(state, harness, fresh=bool(signature), now=now, answers=answers)
             # And which login is out for this seat: its own harness, as the verb answered it,
             # else the one a run of its own parked on -- the same ladder `session_state`
             # climbs, so the card the tick sends and the word the row shows can never name
             # different harnesses.
-            out = logged_out(harness, state.get("auth_out"))
+            out = None if several else logged_out(harness, state.get("auth_out"))
             blocked, since, why = ((harness, out["at"], out["why"]) if out else
                                    (parked_for.get(name) or [(None, None, "")])[0])
             evidence = "verb" if out else "run"
@@ -9091,7 +9100,7 @@ def health(cfg, state, dry_run, log, names=None):
                 # A latch a run raised has already had its answer -- nothing of this seat's
                 # waits on that login any more (`owed_login`), which is the only thing that
                 # was ever claimed.
-                if (entry.get("evidence") != "run"
+                if (entry.get("evidence") != "run" and not several
                         and not logged_in(latched, state.get("auth_out"))):
                     continue
                 # every login this seat was blocked on passes again: the episode is over
@@ -9131,7 +9140,8 @@ def health(cfg, state, dry_run, log, names=None):
             # Its harness's own login words, that login asked this pass and passing: a login that
             # failed and came back is a passing error, typed past once while the words stand,
             # however the screen around them is redrawn.
-            if signature and logged_in(harness, state.get("auth_out")):
+            if signature and (orch.harness_plugin(harness).seat_auth(login, provider)[0] is True if several
+                              else logged_in(harness, state.get("auth_out"))):
                 if entry.get("kind") != "login":
                     entry = stalls[name] = {"kind": "login", "signature": signature, "since": now}
                 if continued or entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:

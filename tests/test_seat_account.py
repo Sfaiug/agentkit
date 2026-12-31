@@ -277,6 +277,32 @@ class SeatAccount(unittest.TestCase):
         self.assertEqual((account(), len(self.commands)), ("default", 4), self.logs)
         self.assertTrue(all(CONVERSATION in cmd for cmd in self.commands))
 
+    def test_a_login_that_ended_holds_its_own_sessions_alone_until_another_takes_them(self):
+        (self.root / ".claude-second").mkdir()
+        (self.root / ".claude-second/projects").symlink_to(self.root / ".claude/projects")
+        ended, silent = {"default"}, set()
+        self.auth.side_effect = lambda _harness, account=None, **_kw: (
+            None if (account or "default") in silent else (account or "default") not in ended, "fake seat login")
+        at = lambda: (config.session_records()[NAME]["account"], len(self.commands), self.typed)
+        self.meters(20, 20)
+        self.pane = words = "● Login expired · Please run /login\n❯"
+        watch.settle_account(self.cfg, self.seat, self.logs.append)     # the usual one is left as any other
+        self.assertEqual(at(), ("second", 1, []), self.logs)
+        # what the harness says of the usual one holds no seat on another
+        watch.save_state({**watch.load_state(), "auth_out": {"claude": {"ok": False, "why": "", "at": self.now}}})
+        watch.seat_write(NAME, midturn=None)
+        self.tick()
+        self.assertNotIn("login", self.answer()["reason"] + str(watch.load_state()["stalls"]))
+        ended.add("second")
+        self.pane = words
+        for silent in (set(), {"second"}):      # none can take it: its owner is asked, till a yes
+            self.tick()
+            self.assertEqual(self.answer(), {"word": "needs you", "since": self.now,
+                                             "reason": "claude login expired: open it and run /login"})
+        ended, silent = set(), set()
+        self.tick()
+        self.assertEqual(at(), ("second", 2, []), self.logs)
+
     def test_a_quoted_subscription_refusal_never_moves_or_continues_the_seat(self):
         self.stack.enter_context(patch.object(watch, "recorded_error", READ))
         config.plan_path(NAME).unlink()    # open work would itself ask for a continuation
