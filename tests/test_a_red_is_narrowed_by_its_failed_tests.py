@@ -339,6 +339,95 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
         self.assertEqual(run.git(self.scratch, "rev-parse", "HEAD"), head)
         self.assertIs(self.probe(GONE + "exit 1", here=True), True)
 
+    def _recorded(self):
+        with closing(history._connect(readonly=True)) as db:
+            checks = db.execute("SELECT exit, tree FROM checks WHERE run_id=? ORDER BY rowid",
+                                (self.directory.name,)).fetchall()
+            decisions = db.execute(
+                "SELECT decision, outcome FROM landing_decisions WHERE run_id=? ORDER BY rowid",
+                (self.directory.name,)).fetchall()
+        return checks, decisions
+
+    def test_a_zero_exit_probe_never_records_a_pass_on_reported_failure_or_lost_report(self):
+        history.start_run(self.directory.name, repo=self.repo)
+        head = self.state["review"]["head_sha"]
+        # A clean zero-exit pass keeps exit 0 and check_passed.
+        self.assertIs(self.probe('echo test_new.sh > "$AK_RAN"; exit 0', here=True), True)
+        self.assertTrue(history.check_passed(self.directory.name, "landing", head))
+        # Ran and failed with exit 0: fails both locally and on a helper, never check_passed.
+        red = 'echo test_new.sh > "$AK_RAN"; echo test_new.sh > "$AK_FAILED"; exit 0'
+        for here in (True, False):
+            self.assertIs(self.probe(red, here=here), False)
+            checks, decisions = self._recorded()
+            self.assertEqual(checks[-1], (1, head))
+            self.assertEqual(decisions[-1], ("probe", "fail"))
+            self.assertFalse(history.check_passed(self.directory.name, "landing", head))
+        # Non-zero raw exit is preserved on confirmed failure.
+        self.assertIs(self.probe(red.replace("exit 0", "exit 2"), here=False), False)
+        self.assertEqual(self._recorded()[0][-1], (2, head))
+        # A lost helper report or an unreported exit 0 is inconclusive, never a recorded pass.
+        for command, unread, expected_exit in (
+                (red, ("not-there",), None),
+                ('echo test_new.sh > "$AK_RAN"; exit 0', ("failed",), None),
+                ('echo test_new.sh > "$AK_RAN"; exit 2', ("not-there",), 2),
+                ("exit 0", (), None)):
+            with self.subTest(command=command, unread=unread):
+                self.assertIsNone(self.probe(command, unread=unread, here=not unread))
+                checks, decisions = self._recorded()
+                self.assertEqual(checks[-1], (expected_exit, head))
+                self.assertEqual(decisions[-1], ("probe", None))
+                self.assertFalse(history.check_passed(self.directory.name, "landing", head))
+
+    def test_a_nested_failure_counts_while_absent_parts_and_other_profiles_stay_separate(self):
+        history.start_run(self.directory.name, repo=self.repo)
+        head = self.state["review"]["head_sha"]
+        # Nested case failing under a requested file that ran counts even on exit 0.
+        for part in ("test_new.sh::price", "test_new.sh#price"):
+            cmd = f'echo test_new.sh > "$AK_RAN"; echo {part} > "$AK_FAILED"; exit 0'
+            for here in (True, False):
+                with self.subTest(part=part, here=here):
+                    self.assertIs(self.probe(cmd, ("test_new.sh",), here=here), False)
+                    checks, decisions = self._recorded()
+                    self.assertEqual(checks[-1], (1, head))
+                    self.assertEqual(decisions[-1], ("probe", "fail"))
+                    self.assertFalse(history.check_passed(self.directory.name, "landing", head))
+        # Parent running does not prove an absent requested case ran.
+        only = ("test_new.sh", "test_new.sh::gone")
+        absent_cmd = ('echo test_new.sh > "$AK_RAN"; echo test_new.sh::gone > "$AK_NOT_THERE"; '
+                      'echo test_new.sh::gone > "$AK_FAILED"; ')
+        for code in (0, 1):
+            for here in (True, False):
+                with self.subTest(absent_code=code, here=here):
+                    self.assertIs(self.probe(f"{absent_cmd}exit {code}", only, here=here), True)
+                    self.assertEqual(self._recorded()[0][-1], (code, head))
+        # Explicitly run and failed still counts even if also marked absent.
+        both_cmd = absent_cmd + 'echo test_new.sh::gone >> "$AK_RAN"; '
+        for here in (True, False):
+            self.assertIs(self.probe(both_cmd + "exit 0", only, here=here), False)
+            self.assertFalse(history.check_passed(self.directory.name, "landing", head))
+        # An absent enclosing group does not hide a nested failure under a more specific run test.
+        grouped = ("test_new.sh", "test_new.sh::cart", "test_new.sh::cart::price")
+        grouped_cmd = ('echo test_new.sh > "$AK_RAN"; echo test_new.sh::cart::price >> "$AK_RAN"; '
+                       'echo test_new.sh::cart > "$AK_NOT_THERE"; '
+                       'echo test_new.sh::cart::price::USD > "$AK_FAILED"; ')
+        for raw, expected_exit in ((0, 1), (2, 2)):
+            for here in (True, False):
+                with self.subTest(grouped_raw=raw, here=here):
+                    self.assertIs(self.probe(f"{grouped_cmd}exit {raw}", grouped, here=here), False)
+                    checks, decisions = self._recorded()
+                    self.assertEqual(checks[-1], (expected_exit, head))
+                    self.assertEqual(decisions[-1], ("probe", "fail"))
+                    self.assertFalse(history.check_passed(self.directory.name, "landing", head))
+        # Failures outside the requested profile keep existing pass/inconclusive/hint behavior.
+        other = 'echo test_new.sh > "$AK_RAN"; echo other.sh >> "$AK_RAN"; echo other.sh > "$AK_FAILED"; '
+        self.assertIs(self.probe(other + "exit 0", ("test_new.sh",), here=True), True)
+        self.assertIsNone(self.probe(other + "exit 1", ("test_new.sh",), here=True))
+        self.assertEqual(self._recorded()[0][-1], (1, head))
+        parent = 'echo test_new.sh > "$AK_RAN"; echo test_new.sh::case > "$AK_FAILED"; '
+        self.assertIsNone(self.probe(parent + "exit 0", ("test_new.sh::case",), here=True))
+        self.assertEqual(self.probe(parent + "exit 2", ("test_new.sh::case",), here=True), "hint")
+        self.assertEqual(self._recorded()[0][-1], (2, head))
+
 
 # A suite command a selected probe can split.
 SPLIT = ': "$AK_SHARD"; sh suite.sh'
