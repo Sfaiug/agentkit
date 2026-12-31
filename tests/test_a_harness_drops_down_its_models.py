@@ -104,13 +104,14 @@ class DropsItsModels(unittest.TestCase):
             self.assertEqual([*screen.saved()["models"]], ["opus", "b", "flash"])
 
     def test_a_list_the_screen_cuts_counts_its_own_models(self):
-        full = lambda lines: "□ Haiku 5" in shown(lines)        # asked again
+        full = lambda lines: "□ Haiku 5" in shown(lines)
         every = shown(Screen(self, child=CHILD, session=None, text=OLDER).press(UP + ENTER, full))
         for rows in 15, 11:
             screen = Screen(self, child=CHILD, session=None, rows=rows, text=OLDER)
             screen.press(UP + ENTER, shown)
             for name in every:
-                lines = screen.frame(lambda lines: name in lines[lines.lit[0]])
+                lines = screen.frame(lambda lines: name in lines[lines.lit[0]]
+                                     and {*shown(lines)} <= {*every})       # asked again
                 first, *others = map(every.index, shown(lines))
                 self.assertLess(len(others) + 1, len(every))
                 self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)

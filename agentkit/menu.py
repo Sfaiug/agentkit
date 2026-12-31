@@ -5808,7 +5808,7 @@ def page_said(body, places, top, room):
         # a list open, no row of the page is lit, so one out of view both ways is hidden, once
         return above, below - above if hung else below
     above, below = counted = hidden(False)
-    if any(own := hidden(True)) or not short and rows(last, end, True):
+    if any(own := hidden(True)) or not short and rows(last, end - 1, True):
         counted = own       # the keys move in the list alone, so what it hides is what they reach
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
                 for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", counted))
