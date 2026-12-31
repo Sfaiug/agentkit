@@ -224,6 +224,7 @@ class ShellWarmRead(Sandbox):
             os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
             self.assertEqual(self.next.exists(), not login)
             self.installed.unlink()
+            self.next.unlink(missing_ok=True)
 
     def test_a_silent_or_trickling_server_never_waits_past_wait_and_reads_first(self):
         clock = FakeClock()
