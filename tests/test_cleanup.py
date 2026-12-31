@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import browser, config, gc, gitcall, handback, orch, retention, run, stop, transitions, watch, worktrees
-from agentkit import job as jobs, record as run_record
+from agentkit import job as jobs, record as run_record, status
 
 DAY = 86400
 DEAD = 99999999
@@ -170,6 +170,7 @@ class Cleanup(Sandbox):
             worktrees.settle_run(state, directory, lambda _message: None)
         self.assertFalse(wt.exists())
         self.assertFalse(self.branch_exists(branch))
+        self.assertTrue(run_record.branch_gone(run_record.read_state(directory)))
         for name in ("result.md", "run.json", "task.md"):
             self.assertTrue((directory / name).is_file(), name)
         # A second merged checkout the loop did not reach is collected on the first pass,
@@ -179,6 +180,56 @@ class Cleanup(Sandbox):
         self.assertIn(str(left_wt), gc.gc(lambda _message: None))
         self.assertFalse(left_wt.exists())
         self.assertTrue((leftover / "result.md").is_file())
+
+    def test_clean_keeps_work_after_delivery_until_the_session_removes_the_branch(self):
+        directory, wt, branch = self.receipt("delivered", owner="atoll")
+        (wt / "later").write_text("follow up\n")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(stop.cmd_clean([directory.name]), 0)
+            self.assertEqual(status.cmd_status(["--plain", directory.name]), 0)
+        self.assertFalse(wt.exists())
+        self.assertEqual(self.git(self.repo, "show", f"{branch}:later"), "follow up")
+        saved = run_record.read_state(directory)
+        self.assertEqual(saved["delivery_sha"], self.head)
+        self.assertTrue(run_record.branch_gone({**saved, "branch": "ak/other"}))
+        self.assertTrue(run_record.branch_gone({**saved, "branch_removed": True}))
+        self.assertIn(f"branch {branch} kept", out.getvalue())
+        self.assertIn("removed; branch/PR retained", out.getvalue())
+        self.assertEqual(transitions.change_on(branch, self.repo), directory.name)
+
+        stop.release_session("atoll")
+        self.assertFalse(self.branch_exists(branch))
+        self.assertTrue(run_record.branch_gone(run_record.read_state(directory)))
+        self.assertIsNone(transitions.change_on(branch, self.repo))
+
+    def test_unconfirmed_merge_keeps_the_change_on_its_branch(self):
+        self.assertFalse(run_record.branch_gone({"state": "fail", "merged": "false"}))
+        for name, merged in (("draft", "false"), ("failed", True), ("unmerged", False)):
+            with self.subTest(merged=merged):
+                directory, wt, branch = self.receipt(name, state="fail", verdict="FAIL", merged=merged)
+                state = run_record.read_state(directory)
+                before = (directory / "run.json").read_bytes()
+                self.assertTrue(worktrees.drop_checkout(state, self.fail, run_dir=directory))
+                if merged is not True:
+                    self.assertEqual((directory / "run.json").read_bytes(), before)
+                self.assertFalse(wt.exists())
+                self.assertTrue(self.branch_exists(branch))
+                self.assertEqual(status.workspace_location(state, False), "removed; branch/PR retained")
+                self.assertEqual(transitions.change_on(branch, self.repo), name)
+                self.assertTrue(worktrees.drop_checkout(state, self.fail, keep_branch=False, run_dir=directory))
+                self.assertFalse(self.branch_exists(branch))
+                self.assertIsNone(transitions.change_on(branch, self.repo))
+
+    def test_clean_cannot_claim_a_reused_branch_for_a_missing_checkout(self):
+        directory, wt, branch = self.receipt("merged")
+        worktrees.settle_run(run_record.read_state(directory), directory)
+        self.assertFalse(wt.exists())
+        self.git(self.repo, "branch", branch)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(stop.cmd_clean([directory.name]), 0)
+        self.assertIn(f"branch {branch} removed", out.getvalue())
+        self.assertTrue(run_record.branch_gone(run_record.read_state(directory)))
+        self.assertIsNone(transitions.change_on(branch, self.repo))
 
     def test_failed_run_worktree_is_gone_after_handback(self):
         directory, wt, branch = self.receipt("failed", state="fail", merged=False, age=60,

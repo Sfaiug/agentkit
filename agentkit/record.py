@@ -56,11 +56,14 @@ class StopRequested(Exception):
 
 
 def branch_gone(state):
-    """Whether the run's local branch went with its checkout: a stop without `--keep`, a merge,
-    a `not_needed` ending, or a branch a session stop took.  Every other cleanup keeps it."""
-    return bool((state.get("state") == "stopped" and not state.get("stop_kept"))
-                or state.get("state") == "not_needed"
-                or state.get("merged") or state.get("branch_removed"))
+    """Whether the run's local branch went with its checkout. A confirmed deletion wins
+    over an earlier save. Only infer from the ending without a recorded outcome."""
+    if state.get("branch_removed"):
+        return True
+    if state.get("branch_kept") and state["branch_kept"] == state.get("branch"):
+        return False
+    return ((state.get("state") == "stopped" and not state.get("stop_kept"))
+            or state.get("state") == "not_needed" or state.get("merged") is True)
 
 
 def text(state, *keys):
