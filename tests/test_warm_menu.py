@@ -14,10 +14,11 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import warm
+from agentkit import menu, warm
 
 # `python warm.py serve` with no WAIT: a host that descheduled a client past it would have a
 # healthy server let it go
@@ -42,7 +43,9 @@ class Home:
         self.state.mkdir(parents=True)
         tmux = self.root / "bin" / "tmux"
         tmux.parent.mkdir()
-        tmux.write_text("#!/bin/sh\necho 'no server running on acme-warm' >&2\nexit 1\n")
+        self.hold = self.root / "hold"               # while it is there, no read lands
+        tmux.write_text('#!/bin/sh\nwhile [ -e "$HOME/hold" ]; do sleep 0.05; done\n'
+                        "echo 'no server running on acme-warm' >&2\nexit 1\n")
         tmux.chmod(0o755)
         self.stamp = self.state / "installed-at"     # what an install leaves, and when
         if stamped:
@@ -102,6 +105,20 @@ class Served(unittest.TestCase):
         home.stamp.write_text(str(time.time()))
         self.assertEqual(server.wait(), 0)
         home.up()                               # the one it started
+
+    def test_the_server_after_an_install_answers_with_the_last_read_before_it(self):
+        home = Home(self)
+        server = home.serve()
+        with patch.dict(os.environ, home.env, clear=True), patch.object(warm, "WAIT", None):
+            while not (was := warm.latest_stamped(menu.CODE)):
+                time.sleep(0.02)
+            home.hold.touch()                   # before the next one makes a read of its own
+            home.stamp.write_text(str(time.time()))
+            self.assertEqual(server.wait(), 0)
+            home.up()
+            read, read_at = warm.latest_stamped(menu.CODE) or (None, 0)
+        self.assertEqual(read, was[0])
+        self.assertGreaterEqual(read_at, was[1])
 
 
 if __name__ == "__main__":
