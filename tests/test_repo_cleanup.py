@@ -56,7 +56,7 @@ class RepoCleanup(unittest.TestCase):
         run_dir.mkdir()
         state = {"run_id": name, "repo": str(self.repo), "worktree": str(wt),
                  "branch": branch, "state": "stopped", "verdict": "STOPPED",
-                 "pid": os.getpid()}
+                 "stop_kept": True, "pid": os.getpid()}
         (run_dir / "run.json").write_text(json.dumps(state))
         (run_dir / "log.txt").write_text("")
         return wt, run_dir, state
@@ -102,12 +102,13 @@ class RepoCleanup(unittest.TestCase):
         for name, cmd in (("cleanup-fails", "exit 3"),
                           ("cleanup-missing", "ak-missing-cleanup-tool-99 --drop")):
             with self.subTest(cmd=cmd):
-                wt, run_dir, _ = self.make_run(
+                wt, run_dir, state = self.make_run(
                     name, f"---\ncleanup: {cmd}\n---\n# acme\n")
                 before = (run_dir / "run.json").read_bytes()
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(stop.cmd_clean([name]), 0)
                 self.assertFalse(wt.exists())
+                self.git("show-ref", "--verify", "--quiet", f"refs/heads/{state['branch']}")
                 self.assertEqual((run_dir / "run.json").read_bytes(), before)
                 self.assertTrue((run_dir / "cleanup.log").exists())
                 [line] = self.cleanup_lines(run_dir)
