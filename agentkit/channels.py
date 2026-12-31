@@ -2,10 +2,13 @@
 
 A page connects a Telegram bot by two calls: `telegram_bot` names it, for the link its owner
 opens, and `telegram_chat`, asked again until it finds their chat, sends the cards there.
+If `mail_login` returns a mailbox while the page is still open, the page calls `keep()` on it.
 """
 
+from base64 import b64encode
+from contextlib import suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import asdict, astuple, dataclass, field
 import hashlib
 import json
 import math
@@ -24,6 +27,12 @@ UA = "agentkit/1 (+https://github.com)"
 TELEGRAM_API = "https://api.telegram.org"
 TELEGRAM_TOKEN = re.compile("[0-9]+:[A-Za-z0-9_-]+")
 NTFY_API = "https://ntfy.sh"
+MAIL_DIRECTORY = "https://autoconfig.thunderbird.net/v1.1"
+MAIL_EXCHANGERS = "https://dns.google/resolve"
+MAIL_PORTS = ((465, "SSL"), (587, "STARTTLS"))   # RFC 8314's, for a server only named
+# Words, then the names of a domain, each joined by single dots; no name has a hyphen at its edge.
+_WORD, _NAME = r"[\w!#$%&'*+/=?^`{|}~-]+", r"\b[a-z0-9-]+\b"
+ADDRESS = re.compile(rf"{_WORD}(\.{_WORD})*@({_NAME}\.)+{_NAME}", re.ASCII | re.IGNORECASE)
 TOPIC_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"
 WEBHOOK_ENV = "AGENTKIT_DISCORD_WEBHOOK"
 USER_ID_ENV = "AGENTKIT_DISCORD_USER_ID"
@@ -50,6 +59,11 @@ def _channel(service, login):
         case "push", {"topic": str(topic)}:
             if len(login) == 1 and re.fullmatch(rf"ak(-[{TOPIC_CHARS}]{{4}}){{3}}", topic):
                 return Push(topic)
+        case "email", {"address": str(address), "password": str(), "to": str(to), "server": str(server),
+                       "port": port, "encryption": "SSL" | "STARTTLS", "user": str()}:
+            if (len(login) == 7 and server and ADDRESS.fullmatch(address) and ADDRESS.fullmatch(to)
+                    and type(port) is int and 0 < port < 65536):
+                return Mail(**login)
     return None
 
 
@@ -71,7 +85,7 @@ def _saved():
     except (ValueError, RecursionError):
         return {}
     good = (isinstance(data, dict)
-            and all(_channel(name, data[name]) for name in ("telegram", "push") if name in data)
+            and all(_channel(key, data[key]) for key in {"telegram", "push", "email"} & data.keys())
             and all(type(data.get(mark, True)) is bool for mark in MARKS))
     return data if good else {}
 
@@ -96,7 +110,7 @@ def _settings(saved):
     if saved is None:
         return {"on": "discord", **MARKS}
     on = saved.get("on")
-    if on in ("discord", "push") or on == "telegram" and on in saved:
+    if on in ("discord", "push") or on in ("telegram", "email") and on in saved:
         return {**MARKS, **saved}
     raise config.Error("cannot read notify.json")
 
@@ -172,7 +186,9 @@ def sample(name):
 
 
 def fingerprint(place):
-    # No UTF-8 webhook, even a malformed one, can start with either byte.
+    # No UTF-8 webhook, even a malformed one, can start with any of these bytes.
+    if isinstance(place, Mail):
+        return hashlib.sha256(b"\xfd" + json.dumps(astuple(place)).encode()).hexdigest()
     if isinstance(place, Push):
         return hashlib.sha256(b"\xfe" + place.topic.encode()).hexdigest()
     if isinstance(place, Telegram):
@@ -333,6 +349,148 @@ def telegram_chat(token, code):
     return None
 
 
+@dataclass(frozen=True)
+class Mail:
+    address: str
+    password: str = field(repr=False)
+    to: str
+    server: str
+    port: int
+    encryption: str
+    user: str
+
+    def _call(self, mail=""):
+        """Stop at the first refusal. Only repeat its code, as the text can quote the login."""
+        from . import notify
+        if notify.sink():
+            return {"status": "pending", "error": f"{notify.SINK_ENV} is set"}
+        import smtplib
+        import ssl
+        here, step, means = "[127.0.0.1]", "", "it takes no mail"       # names no machine
+        hello, unsent = (f"EHLO {here}", (250,), means), "it did not take the mail"
+        try:
+            tls = ssl.create_default_context()
+            login = b64encode(f"\0{self.user}\0{self.password}".encode()).decode()
+            steps = [hello, ("STARTTLS", (220,), "it does not encrypt")] * (self.encryption != "SSL")
+            steps += [hello, (f"AUTH PLAIN {login}", (235,),
+                              "it did not take the password; most mailboxes want an app password")]
+            if mail:
+                steps += [
+                    (f"MAIL FROM:<{self.address}>", (250,), f"{self.address} was refused"),
+                    (f"RCPT TO:<{self.to}>", (250, 251), f"{self.to} was refused"),     # 251: sent on
+                    ("DATA", (354,), unsent), (smtplib.quotedata(mail) + "\r\n.", (250,), unsent)]
+            smtp = (smtplib.SMTP_SSL(self.server, self.port, here, timeout=15, context=tls)
+                    if self.encryption == "SSL"
+                    else smtplib.SMTP(self.server, self.port, here, timeout=15))
+            try:
+                for step, wanted, means in steps:
+                    smtp.send(f"{step}\r\n")
+                    if (code := smtp.getreply()[0]) not in wanted:
+                        break
+                    if step == "STARTTLS":
+                        smtp.sock = tls.wrap_socket(smtp.sock, server_hostname=self.server)
+                        smtp.file = None    # what came before the encryption counts for nothing
+                else:
+                    return {}
+            finally:
+                with suppress(OSError):     # a failed goodbye must not send a delivered card again
+                    smtp.quit()
+        except smtplib.SMTPResponseException as exc:    # its greeting, or a line too long
+            code = exc.smtp_code
+        except (OSError, ValueError) as exc:
+            # smtplib's own tell of a connection that stood and was lost, any other of none
+            return {"status": "pending", "error": f"no encrypted connection ({type(exc).__name__})",
+                    **({"code": None} if isinstance(exc, smtplib.SMTPException) else {})}
+        return {"status": "pending" if code // 100 == 4 or step == "STARTTLS" else "blocked",
+                "code": code, "error": f"{means} ({code})"}
+
+    def send(self, line):
+        from email import header, utils
+        from email.mime.text import MIMEText
+        mail = MIMEText(line, "plain", "utf-8")
+        mail["From"], mail["To"], mail["Date"] = self.address, self.to, utils.formatdate()
+        # Encoded whole: receivers decode what only looks encoded.
+        mail["Subject"] = header.Header(" ".join(line.split()), "utf-8", header_name="Subject")
+        # Gmail refuses a mail without an id, and the default one names this machine.
+        mail["Message-ID"] = utils.make_msgid(domain=self.address.split("@")[1])
+        return self._call(mail.as_string(maxheaderlen=75))
+
+    def keep(self):
+        """From now on cards go out from this mailbox."""
+        _save(lambda was: dict(was or {}, on="email", email=asdict(self)))
+
+    def check(self):
+        if refused := self._call():
+            print(f"notify: fail ({self.server}: {refused['error']})", file=sys.stderr)
+            return 1
+        print(f"notify: ok ({self.server} took the login)")
+        return 0
+
+
+def mail_login(address, password, to=None, server=None):
+    """The mailbox to keep, or None if the owner must name the server."""
+    to = to or address
+    if not (ADDRESS.fullmatch(address) and ADDRESS.fullmatch(to)):
+        raise config.Error("a mail address reads like name@example.com")    # it may be a password
+    # An app password is shown in four groups, on Google's page with no-break spaces.
+    password = re.sub(r"\A(\S{4})\s(\S{4})\s(\S{4})\s(\S{4})\Z", r"\1\2\3\4", password)
+    places = [(server, *at, address) for at in MAIL_PORTS] if server else _outgoing(address)
+    for place in places:
+        mail = Mail(address, password, to, *place)
+        if not (refused := mail._call()):
+            return mail
+        if "code" in refused or place is places[-1]:    # a connection that stood decides
+            raise config.Error(f"{mail.server}: {refused['error']}")
+    return None
+
+
+def _outgoing(address):
+    """[(server, port, encryption, user)] of this mailbox by Thunderbird's directory, where a
+    company's own domain stands under its mail exchangers'; [] where nobody knows."""
+    def listed(at):
+        from xml.etree.ElementTree import fromstring
+        return _ask(f"{MAIL_DIRECTORY}/{at}", lambda xml: [*fromstring(xml).iter("outgoingServer")])
+    def exchangers(answer):     # their domains, the preferred first; a host's own name can hold `_`
+        reply = json.loads(answer)
+        records = reply.get("Answer", [])
+        if (type(reply["Status"]) is not int or reply["Status"] not in (0, 3) or reply.get("TC")
+                or not isinstance(records, list)):     # 3: no such name, TC: cut short
+            raise ValueError
+        hosts = sorted((int(number), host.lower().rstrip(".")) for number, host in (
+            each["data"].split() for each in records if each["type"] == 15))
+        names = (host.split(".", at)[-1] for _, host in hosts for at in range(host.count(".")))
+        return [each for each in dict.fromkeys(names) if each != domain and ADDRESS.fullmatch(f"a@{each}")]
+    name, domain = address.split("@")[0], address.split("@")[1].lower()
+    servers = listed(domain) or next(filter(None, map(listed, _ask(
+        f"{MAIL_EXCHANGERS}?name={domain}&type=MX", exchangers))), ())
+    known = {"%EMAILADDRESS%": address, "%EMAILLOCALPART%": name, "%EMAILDOMAIN%": domain}
+    for each in servers:
+        host, port, user = (re.sub("|".join(known), lambda part: known[part[0]], text.strip())
+                            for text in map(each.findtext, ("hostname", "port", "username"), [""] * 3))
+        said = [(part.tag, (part.text or "").strip()) for part in each]
+        kinds = [text for tag, text in said if tag == "socketType" and text in ("SSL", "STARTTLS")]
+        if (host and kinds and ("authentication", "password-cleartext") in said
+                and port.lstrip("0") in map(str, range(1, 65536))):
+            return [(host, int(port.lstrip("0")), kinds[0], user or address)]
+    if servers:
+        raise config.Error(f"{domain} takes no password from a program over an encrypted connection")
+    return []
+
+
+def _ask(url, read):
+    """What `read` makes of the answer, or None where the directory has no such page."""
+    from urllib.request import Request, urlopen
+    try:
+        with urlopen(Request(url, headers={"User-Agent": UA}), timeout=15) as response:
+            if response.status == 200:
+                return read(response.read())
+    except Exception as exc:    # no answer, or one of a wrong shape
+        if (isinstance(exc, urllib.error.HTTPError) and exc.code == 404
+                and exc.url == url and url.startswith(MAIL_DIRECTORY + "/")):
+            return None
+    raise config.Error(f"no answer from {url}; try again")
+
+
 def _secret(env_var, filename):
     """$env_var, else the one-line secrets file, else None."""
     value = os.environ.get(env_var)
@@ -415,7 +573,7 @@ def _plain(payload):
 def post(url, payload, message, receipt=None):
     """POST; optionally collect a message id without putting the webhook secret in state."""
     result = receipt if receipt is not None else {}
-    if isinstance(url, (Telegram, Push)):
+    if isinstance(url, (Telegram, Push, Mail)):
         answer = url.send(_plain(payload))
         if "error" in answer:
             result.update(answer)
@@ -534,7 +692,7 @@ def check():
     except config.Error as exc:
         print(f"notify: fail ({exc})", file=sys.stderr)
         return 1
-    if isinstance(url, (Telegram, Push)):
+    if isinstance(url, (Telegram, Push, Mail)):
         return url.check()
     if not url:
         raise config.Error("--check: no webhook configured; put one in "
