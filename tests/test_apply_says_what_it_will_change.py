@@ -132,11 +132,11 @@ class ApplySaysWhatItWillChange(Sessions):
             self.term.keys("Escape")
             self.term.wait("a apply to current sessions")
         self.assertEqual(self.records()["acme-a"]["workers"], ["fable"])
-        self.opus("□", 1, 2)                # builds put back; another window has Astra orchestrate
-        akconfig.write(self.home, MODELS, orchestrator="astra", workers=["fable", "opus"],
+        self.opus("□", 1, 2)                # builds put back; another window changes it and who orchestrates
+        akconfig.write(self.home, MODELS, orchestrator="astra", workers=["fable"],
                        reviewers=["astra", "opus"])
         self.term.wait("6 Astra              ■")
-        self.opus("■", 1, 1)
+        self.opus("■", 0, 0)
         self.term.keys("a")
         self.term.wait("□ orchestrates   □ builds › ■ reviews")
 

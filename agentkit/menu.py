@@ -6095,7 +6095,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         if not born:
             if under:       # presses change the `cfg` held; another window's save comes in the one read next
                 now = current_roles.roles_shown(cfg)
-                began = {**{role: marks for role, marks in had.items() if marks != now[role]}, **began}
+                began = {role: marks for role, marks in {**had, **began}.items() if marks != now[role]}
             previous, cfg = cfg, holding(_held[0])
             had = under and current_roles.roles_shown(cfg)
             if under and (lists is None or cfg is not previous):
