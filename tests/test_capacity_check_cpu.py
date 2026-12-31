@@ -155,7 +155,8 @@ class IdleCpu(CpuPlacement):
             self.write(path, "cpu.max", f"{quota} 100000\n")
             self.assertEqual(self.measure(), (spare, 1.25), path)
 
-    def test_requires_full_affinity_and_readable_stable_ceilings(self):
+    def test_requires_counted_processors_and_readable_stable_ceilings(self):
+        # Nothing here writes tick counts, so a restricted mask has none to go by.
         for mask in ({0, 1}, set()):
             self.affinity.return_value = mask
             self.assertIsNone(self.measure())
@@ -291,34 +292,33 @@ class IdleCpu(CpuPlacement):
         one_idle = [(100, 0, 0, 0), (0, 0, 0, 100)]
         base_rows = self._stat_rows()
         good_after = self._stat_rows(one_idle)
-        faults = {
-            "missing": [row for row in good_after if not row.startswith("cpu1 ")],
-            "short": [row if not row.startswith("cpu1 ") else " ".join(row.split()[:6]) for row in good_after],
-            "truncated": [row if not row.startswith("cpu1 ") else " ".join(row.split()[:9]) for row in good_after],
-            "duplicate": [*good_after, good_after[1]],
-            "leading_space": [row if not row.startswith("cpu1 ") else " " + row for row in good_after],
-            "leading_zero": [row if not row.startswith("cpu1 ") else row.replace("cpu1 ", "cpu01 ", 1)
-                             for row in good_after],
-            "nul": [row if not row.startswith("cpu1 ") else row + "\0" for row in good_after],
-            "non_digit": [row if not row.startswith("cpu1 ") else "cpu1 ? 0 100 200 0 0 0 0 0 0"
-                          for row in good_after],
-            "u64_overflow": [row if not row.startswith("cpu1 ")
-                             else f"cpu1 100 0 100 {1 << 64} 0 0 0 0 0 0" for row in good_after],
-            "reset_same_sum": [row if not row.startswith("cpu1 ") else "cpu1 90 0 110 200 0 0 0 0 0 0"
-                               for row in good_after],
-            "reset_guest": [row if not row.startswith("cpu1 ") else "cpu1 100 0 100 200 0 0 0 0 0 0"
-                            for row in good_after],
-            "zero_delta": [row if not row.startswith("cpu1 ") else base_rows[1] for row in good_after],
+        steady, good = base_rows[1], good_after[1]
+        faults = {    # processor 1's rows at the end; `starts` has its row at the start where it differs
+            "missing": [],
+            "short": ["cpu1 100 0 100 200 0"],
+            "truncated": ["cpu1 100 0 100 200 0 0 0 0"],
+            "duplicate": [good, good],
+            "duplicate_short": ["cpu1 100", good],
+            "leading_space": [" " + good],
+            "leading_zero": [good.replace("cpu1", "cpu01")],
+            "nul": [good + "\0"],
+            "non_digit": ["cpu1 ? 0 100 200 0 0 0 0 0 0"],
+            "negative": ["cpu1 100 0 100 200 0 0 0 0 0 -1"],
+            "u64_overflow": [f"cpu1 100 0 100 {1 << 64} 0 0 0 0 0 0"],
+            "reset_same_sum": ["cpu1 90 0 110 200 0 0 0 0 0 0"],
+            "reset_guest": [good],
+            "zero_delta": [steady],
         }
+        starts = {"short": "cpu1 100 0 100 100 0",
+                  "negative": "cpu1 100 0 100 100 0 0 0 0 0 -1",
+                  "reset_guest": "cpu1 100 0 100 100 0 0 0 0 50 0"}
         for use_cpuset in (False, True):
             self.affinity.return_value = set(range(8)) if use_cpuset else {0, 1}
             self.write(self.group, "cpuset.cpus.effective", "0-1\n" if use_cpuset else None)
-            for name, bad_rows in faults.items():
-                start_rows = (base_rows if name != "reset_guest" else [
-                    row if not row.startswith("cpu1 ") else "cpu1 100 0 100 100 0 0 0 0 50 0"
-                    for row in base_rows])
-                self._write_stat(start_rows)
-                self.assertIsNone(self.measure(lambda r=bad_rows: self._write_stat(r)), (use_cpuset, name))
+            for name, rows in faults.items():
+                self._write_stat([base_rows[0], starts.get(name, steady), *base_rows[2:]])
+                bad_after = [good_after[0], *rows, *good_after[2:]]
+                self.assertIsNone(self.measure(lambda r=bad_after: self._write_stat(r)), (use_cpuset, name))
         # Read error on either endpoint, or changing affinity, cpuset, idle bit or membership.
         self.affinity.return_value = {0, 1}
         self.write(self.group, "cpuset.cpus.effective", None)
