@@ -42,6 +42,7 @@ import posixpath
 import re
 import stat
 from statistics import median_high
+import sys
 import tempfile
 import time
 
@@ -382,18 +383,95 @@ def _shadow_matcher(sources):
     return matches
 
 
-def _publish(context, at, repository_id, line, proposals, observe, shadow):
-    """Keep the first proposal unless a retry adds repair alerts missing from its receipt.
-    Defer observations used only for reporting until a receipt is about to be written."""
-    from . import verification_selection
-
-    dest, run_id, rnd, head_sha = context
-    tmp, seen, items = None, set(), []
+def _roster(proposals):
+    seen, items = set(), []
     for name, reason, cost in proposals:
         if name not in seen:
             seen.add(name)
             items.append({"name": name, "reason": reason,
                           "estimated_seconds": _finite(cost, non_negative=True)})
+    return items, seen
+
+
+def _prepare_receipt(context, at, repository_id, line, items, seen, observe, shadow):
+    from . import verification_selection
+
+    _, run_id, rnd, head_sha = context
+    payload = {
+        "run_id": run_id, "round": rnd, "head_sha": head_sha, "decided_at": at,
+        "repository_id": repository_id if isinstance(repository_id, str) and repository_id else None,
+        "command_fingerprint": hashlib.sha256(line.encode()).hexdigest(),
+        "budget_seconds": LONGEST, "tests": items,
+    }
+
+    def encode(fields, *, compact=True):
+        text = json.dumps(fields, sort_keys=True, allow_nan=False, ensure_ascii=not compact,
+                          separators=(",", ":") if compact else None)
+        body = (text + "\n").encode("utf-8", "backslashreplace")
+        return body if len(body) <= verification_selection.RECEIPT else None
+
+    if not (roster := encode(payload)):
+        return
+    panels = {field: found for field, found in observe().items() if found}
+    arguments = panels.pop("argument_matches", None)
+    timed_second = panels.pop("timed_second_matches", None)
+    assignments = panels.pop("assignment_matches", None)
+    messages = panels.pop("message_matches", None)
+    body = encode(payload | panels, compact=False)
+    if not body and "solo_matches" in panels:
+        added = not seen.isdisjoint(panels["solo_matches"])
+        if added:
+            body = encode(payload | panels)
+            if not body and "second_matches" in panels:
+                # The module rule still sees both failure matches as omitted readers.
+                seen.difference_update(panels.pop("second_matches"))
+                body = encode(payload | panels)
+        if not body:
+            seen.difference_update(panels.pop("solo_matches"))
+            panels.pop("second_matches", None)
+            body = encode(payload | panels, compact=added)
+    if not body:
+        panels.pop("second_matches", None)
+        # Keep both observations for a selected module reader as long as they fit.
+        if seen.isdisjoint(panels.get("module_matches", ())):
+            panels.pop("module_matches", None)
+        body = encode(payload | panels)
+        if not body and "module_matches" in panels and len(panels) > 2:
+            panels = {key: panels[key] for key in ("coedit_matches", "module_matches")}
+            body = encode(payload | panels)
+    if not body:
+        panels, body = {}, roster
+    # Append trials in priority order, keeping only those that fit.
+    omissions = _observed(shadow, items) if shadow else None
+    for key, value in (("shadow_omissions", omissions), ("argument_matches", arguments),
+                       ("timed_second_matches", timed_second),
+                       ("assignment_matches", assignments),
+                       ("message_matches", messages)):
+        if value is not None and (compact := _observed(encode, payload | panels | {key: value})):
+            panels[key], body = value, compact
+    return body, panels
+
+
+def fits_receipt(context, repository_id, line, proposals, fields):
+    """Can the writer keep every observation for any decision time and ranked omission set?"""
+    def ranked(items):
+        return [i for i, item in enumerate(items) if item["reason"] == "ranked"]
+
+    # The longest finite JSON float and all ranked positions bound every retry.
+    prepared = _observed(_prepare_receipt, context, -sys.float_info.max, repository_id, line,
+                         *_roster(proposals), lambda: fields, ranked)
+    if not prepared:
+        return False
+    _, kept = prepared
+    return "shadow_omissions" in kept and all(key in kept for key, value in fields.items() if value)
+
+
+def _publish(context, at, repository_id, line, proposals, observe, shadow):
+    """Keep the first proposal unless a retry adds repair alerts missing from its receipt.
+    Defer observations used only for reporting until a receipt is about to be written."""
+    dest, _, _, head_sha = context
+    items, seen = _roster(proposals)
+    tmp = None
     try:
         if refresh := os.path.lexists(dest):
             alerts = [item for item in items if item["reason"] == "repair_batch_alert"]
@@ -402,58 +480,10 @@ def _publish(context, at, repository_id, line, proposals, observe, shadow):
             previous = json.loads(config.read_regular(dest, verification_patterns.MAX_BYTES))
             if all(item in previous["tests"] for item in alerts):
                 return
-        payload = {
-            "run_id": run_id, "round": rnd, "head_sha": head_sha, "decided_at": at,
-            "repository_id": repository_id if isinstance(repository_id, str) and repository_id else None,
-            "command_fingerprint": hashlib.sha256(line.encode()).hexdigest(),
-            "budget_seconds": LONGEST, "tests": items,
-        }
-
-        def encode(fields, *, compact=True):
-            text = json.dumps(fields, sort_keys=True, allow_nan=False, ensure_ascii=not compact,
-                              separators=(",", ":") if compact else None)
-            body = (text + "\n").encode("utf-8", "backslashreplace")
-            return body if len(body) <= verification_selection.RECEIPT else None
-
-        if not (roster := encode(payload)):
+        prepared = _prepare_receipt(context, at, repository_id, line, items, seen, observe, shadow)
+        if not prepared:
             return
-        panels = {field: found for field, found in observe().items() if found}
-        arguments = panels.pop("argument_matches", None)
-        timed_second = panels.pop("timed_second_matches", None)
-        assignments = panels.pop("assignment_matches", None)
-        messages = panels.pop("message_matches", None)
-        body = encode(payload | panels, compact=False)
-        if not body and "solo_matches" in panels:
-            added = not seen.isdisjoint(panels["solo_matches"])
-            if added:
-                body = encode(payload | panels)
-                if not body and "second_matches" in panels:
-                    # The module rule still sees both failure matches as omitted readers.
-                    seen.difference_update(panels.pop("second_matches"))
-                    body = encode(payload | panels)
-            if not body:
-                seen.difference_update(panels.pop("solo_matches"))
-                panels.pop("second_matches", None)
-                body = encode(payload | panels, compact=added)
-        if not body:
-            panels.pop("second_matches", None)
-            # Keep both observations for a selected module reader as long as they fit.
-            if seen.isdisjoint(panels.get("module_matches", ())):
-                panels.pop("module_matches", None)
-            body = encode(payload | panels)
-            if not body and "module_matches" in panels and len(panels) > 2:
-                panels = {key: panels[key] for key in ("coedit_matches", "module_matches")}
-                body = encode(payload | panels)
-        if not body:
-            panels, body = {}, roster
-        # Append trials in priority order, keeping only those that fit.
-        omissions = _observed(shadow, items) if shadow else None
-        for key, value in (("shadow_omissions", omissions), ("argument_matches", arguments),
-                           ("timed_second_matches", timed_second),
-                           ("assignment_matches", assignments),
-                           ("message_matches", messages)):
-            if value is not None and (compact := _observed(encode, payload | panels | {key: value})):
-                panels[key], body = value, compact
+        body, _ = prepared
         dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
                 dir=dest.parent, prefix=f".selection-{head_sha}-", suffix=".tmp",
