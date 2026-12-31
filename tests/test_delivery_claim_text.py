@@ -104,6 +104,16 @@ class Cited(unittest.TestCase):
                     self.assertIn(f"\nTask requirement (present in the task): {passage}\n",
                                   hand_in.item_text(row))
 
+    def test_what_the_task_asks_for_and_is_missing_blocks_though_base_lacks_it_too(self):
+        proof = ["finding", ".gitignore:1", "no retry", "it was asked for", "--run", "test -e retry.txt"]
+        for task, verdict in ((f"{TASK}\nAdd retry.txt.\n", "FAIL"),
+                              (f"{TASK}\n## Decided\nNot wanted: Add retry.txt.\n", "PASS")):
+            with self.subTest(verdict=verdict):
+                self.task(task)
+                row = hand_in.checked([*proof, "--requirement", "Add retry.txt."], self.wt)
+                submitted = prompts.weigh_review(self.lp, hand_in.Review([row, {"kind": "done"}]), self.head)
+                self.assertEqual((submitted.verdict, submitted.records[0]["cited"]), (verdict, "present"))
+
     def test_words_on_no_line_of_the_task_are_flagged_and_weigh_as_none(self):
         self.task(TASK)
         uncited, plain = self.weigh()

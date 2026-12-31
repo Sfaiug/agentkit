@@ -783,6 +783,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     (`replayed`) is weighed with the reviewer's, each where the fix left its line (`placed`): one
     still failing as proven blocks whether or not the reviewer handed it in again; one fixed,
     failing otherwise or unable to run is a note.
+    A proof failing on base too shows an older defect, a follow-up off the change's lines, unless it cites
+    what the task asks for: 7 merges lacked work a review had proven missing so (18 to 27 Dec 2026).
     A finding handed in with a quote is a note, in every round and at every line.  A record
     whose kind this changes keeps the one handed in as `handed`.  Each record citing the task
     is marked as its own words stand there (`cite`)."""
@@ -791,7 +793,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     head = None if lp.scratch else head or gitcall.git(lp.wt, "rev-parse", "HEAD")
     earlier = earlier_sites(lp, head, since)
     records = []
-    for index, row in enumerate(submitted.records, 1):
+    for index, row in enumerate(cite(lp, submitted.records), 1):
         if row["kind"] not in ("finding", "follow-up"):
             records.append(row)
             continue
@@ -829,7 +831,10 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             elif not lp.scratch and not changed_line(lp, row, head):
                 base = evidence["base"]
                 if hand_in.proof_failed(base):
-                    kind = "follow-up"
+                    # words that stand among the task's settled lines too may be what it does not want
+                    if row.get("cited") != "present" or row["requirement"] in "\n".join(
+                            taskfile.settled(lp.run_dir / "task.md")):
+                        kind = "follow-up"
                 elif base["returncode"] != 0 or base["killed"]:
                     kind = "note"
         # a defect from before the task is a follow-up above, whichever round finds it: only
@@ -904,8 +909,7 @@ def cite(lp, records):
     """Each record's `requirement` marked `cited`: present only where those exact characters
     stand on one line of the task the loop saved, whatever that file's line endings, and never
     in the reviewer's checkout, which the reviewer can write.  The mark confirms wording alone,
-    so it changes no kind, and a record is marked by its own words, whatever an earlier record
-    of its finding cited."""
+    and a record is marked by its own words, whatever an earlier record of its finding cited."""
     if not any("requirement" in row for row in records):
         return records
     try:
