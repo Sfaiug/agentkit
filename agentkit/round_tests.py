@@ -112,7 +112,8 @@ def _new_tests(lp, head, timed, held, env):
     # A replacement can make a rename look like an addition. Keep this optional read
     # independent of the runner's existing choices, and detect renames across directories.
     env = {**env, **gitcall.EXACT_PATHS, "GIT_NO_REPLACE_OBJECTS": "1"}
-    added = gitcall.git_bytes(lp.wt, "diff", "--find-renames", "--diff-filter=A", "--name-only",
+    # Git calls a test replacing a link a type change. Only regular files on HEAD qualify below.
+    added = gitcall.git_bytes(lp.wt, "diff", "--find-renames", "--diff-filter=AT", "--name-only",
                               "-z", f"{lp.base_sha}...{head}", "--", env=env)
     if not added:
         return set()

@@ -54,6 +54,22 @@ def _chosen(wt, base, record, red=(), reds=None):
 
 
 class RenamedTestFileInQuickSet(unittest.TestCase):
+    def test_a_regular_test_replacing_a_link_joins_the_set_but_not_the_reverse(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        peer, new, link = "tests/test_price.py", "tests/test_volume.py", "tests/test_alias.py"
+        wt, _ = _repo(tmp, {peer: BODY, link: BODY})
+        (wt / new).symlink_to("test_price.py")
+        _git(wt, "add", "-A")
+        _git(wt, "commit", "-qm", "link to price")
+        base = _git(wt, "rev-parse", "HEAD")
+        (wt / new).unlink()
+        (wt / new).write_text("def test_bulk(): assert False\n")
+        (wt / link).unlink()
+        (wt / link).symlink_to("test_price.py")
+        _git(wt, "commit", "-qam", "test volume directly")
+        self.assertEqual(_chosen(wt, base, {peer: 1}), (LINE, [new, peer]))
+        self.assertEqual(_chosen(wt, base, {peer: 1}, red=[new]), (LINE, [peer]))
+
     def test_only_new_tests_beside_timed_tests_join_the_edits_without_spending_time(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         peer, new = "tests/test_price.py", "tests/test_volume.py"
