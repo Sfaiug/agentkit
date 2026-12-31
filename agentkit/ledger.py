@@ -8,11 +8,11 @@ kind `task` that ended with a verdict (`record.JUDGED`) and every later run of i
 however it ended or while it runs (a relaunch from its kept branch carries the change on,
 `runs.change`), one task of the team of its first run, counted where that run ended.  Earlier
 attempts of the same kind that errored or were stopped count in its hours, usage, reviews, issues,
-disputes, issues taken back, rounds and first review.  A change none of whose runs of the kind got a verdict is
-a task of them all that did not merge once each has ended and one recorded work, counted where
-the last ended.  An own change is the same of kind `seat PR`.  A run of another kind (a
-follow-up, a repair) is neither, an own change is no task, and a task written again under a new
-title is a new task.
+findings, false alarms, rounds and first review.  A change none of whose runs of the kind got a
+verdict is a task of them all that did not merge once each has ended and one recorded work,
+counted where the last ended.  An own change is the same of kind `seat PR`.  A run of another
+kind (a follow-up, a repair) is neither, an own change is no task, and a task written again under
+a new title is a new task.
 """
 
 from collections import Counter, defaultdict
@@ -29,7 +29,8 @@ from .rates import Usage
 WINDOW = 30 * 86400
 ROLES = ("orchestrator", "executor", "reviewer")
 USAGE_ROLES = ("executor", "reviewer")
-OWN_COUNTS = ("tasks", "live", "first_pass", "broke", "reviews", "issues", "disputed", "taken_back")
+OWN_COUNTS = ("tasks", "live", "first_pass", "broke", "reviews", "issues", "findings",
+              "false_alarms")
 # What a team's tasks spent, in hours: each the sum of these columns over every run of them
 HOURS = {"build": ("executor_seconds",), "review": ("reviewer_seconds",),
          "checks": ("done_when_seconds",),
@@ -205,7 +206,8 @@ def sum_usage(by_run):
 
 
 def own_work(gaps=()):
-    """{"checks", "gaps"} of the done checks finding `gaps`: how many, their whole gaps summed."""
+    """{"checks", "gaps"} of the jobs whose first done checks found `gaps`: how many, their whole
+    gaps summed (`week_meters.seat_usage`)."""
     return {"checks": len(gaps), "gaps": sum(gap for gap in gaps if _whole(gap))}
 
 
@@ -288,11 +290,12 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     Each crew holds just the names and efforts.  Each team and crew counts its tasks, those
     whose first run merged (`history.merged`), those any of whose runs merged (`live`), those
     whose first review (first written of the lowest positive round of the earliest attempt with
-    one) passed in round 1 (`first_pass`) and live tasks with a positive `landing_breaks` on any
-    run (`broke`).
+    one) passed in round 1 (`first_pass`) and live tasks any run of which broke once its
+    review had passed it, before the merge (`landing_breaks`) or after (`broke_after_merge`), each
+    once (`broke`).
     Across all runs, including attempts before the first verdict, it counts reviews with a
-    positive round (`reviews`), their non-negative `blocking` summed (`issues`), `findings` rows
-    with a text `outcome` (`disputed`) and of those the ones `conceded` or `dropped` (`taken_back`).
+    positive round (`reviews`), their non-negative `blocking` summed (`issues`), and the findings
+    its reviews handed in and of them the false (`findings`, `false_alarms`: history._reviews_read).
     It sums hours (`HOURS`) and `usage` by role (`week_meters.run_usage`) exactly over those same
     runs, including runs still in progress, and adds each task's share of its orchestrator's
     usage and own turns (`_orchestrated`).
@@ -323,7 +326,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     changes, launches = {}, []
     for row in history.changes_since(since):
         changes.setdefault(row.get("change") or row["run_id"], []).append(row)
-    reviewed, first_reviews, disputes = history._reviews_read()
+    reviewed, first_reviews, findings = history._reviews_read()
     # own_teams: as `teams` but with the first review's effort alone (None where never reviewed)
     teams, crews, own_teams, own_sizes = {}, {}, {}, {}
     wrote = defaultdict(list)
@@ -373,12 +376,13 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                  for role in ROLES}
         roles = {role: {**did, "harness": first.get(f"{role}_harness"),
                         "model": first.get(f"{role}_model")} for role, did in named.items()}
-        # a task no attempt of which reached a review has no reviewer effort in `own`, even
-        # where runs.reviewer_effort kept the assigned one, so it stays in its builder's row under
-        # the reviewer it was assigned without counting as a review at an effort never run; one
-        # reviewed at no recorded effort is `reviewed`, so it counts under no marked effort
-        own_roles = {**roles, "reviewer": {**roles["reviewer"], "effort": review.get("effort"),
-                                           "reviewed": bool(review)}}
+        # a task no attempt of which reached a review has no reviewer effort in `own`, as none was
+        # run, and the one its reviewer was drawn at in `given`, so its builder's row counts it
+        # under the reviewer it was given and no reviewer's row does; one reviewed at no recorded
+        # effort is `reviewed`, so it counts under no marked effort
+        own_roles = {**roles, "reviewer": {
+            **roles["reviewer"], "effort": review.get("effort"), "reviewed": bool(review),
+            "given": None if review else recorded(first.get("reviewer_effort"))}}
         # A name alone cannot identify yesterday's worker model. Keep it distinct from a role
         # nobody was assigned, which can match a team configured without that role.  Reading the
         # model off such a run's turns failed review on 11 Dec 2026 (a launch alias or a helper
@@ -393,7 +397,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                 crews.setdefault(repr(named), _team(named)),
                 own_teams.setdefault(repr(own_roles), _team(own_roles))]
         first_merged, live = _merged(task)
-        broke = live and any(map(history.broke_at_landing, task))
+        broke = live and any(history.broke_at_landing(row) or row.get("broke_after_merge")
+                             for row in task)
         size = _size(task)
         upto = None if size is None else _upto(size, SIZE)
         issues = review.get("blocking")
@@ -411,9 +416,9 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
             team["issues"] += sum(row["blocking"] for rows in by_run for row in rows
                                   if _whole(row.get("blocking")))
             for row in spent:
-                disputed, taken_back = disputes.get(row["run_id"], (0, 0))
-                team["disputed"] += disputed
-                team["taken_back"] += taken_back
+                found, false = findings.get(row["run_id"], (0, 0))
+                team["findings"] += found
+                team["false_alarms"] += false
             if live:
                 _add_runs(team["usage_live"], spent, usage, share)
             counts = [team]

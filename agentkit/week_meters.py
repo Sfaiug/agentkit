@@ -132,7 +132,11 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
     those of a role, a final check's (`seat_tokens.checked`), valued at `fitted`,
     `rates.fitted`'s exact rates; each `seat_turns` row's `(orchestrator, effort, harness, model,
     seconds)` whose seconds are a number, harness and model its `seat_turn_models` row's; and
-    each `done_checks` row's `(model, effort, orchestrator_harness, orchestrator_model, gaps)`.
+    the `(model, effort, orchestrator_harness, orchestrator_model, gaps)` of each job's first
+    `done_checks` row in the window: a session starts a job at its first check and at the first
+    after one that found no gap, its checks from before the window too saying where one starts,
+    and a name another `seat` takes is another session.  A job is left out whose first check
+    several models did (`checker`): an ask each of them found missing counts once for each.
 
     A usage row with tokens to count (`_seat`) is valued under its login's plan at its time
     (`_valued`), keyed by its `orchestrator` and `effort` (each text or None).  None of a table
@@ -146,6 +150,7 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
             logins = _readings(db, active, since, until)
             seat = _optional(db, "seat_usage", "orchestrator", "effort", "role", *rates.WEIGHTS)
             release = _optional(db, "done_checks", "orchestrator_harness", "orchestrator_model")
+            checker, key = (_optional(db, "done_checks", field) for field in ("checker", "seat"))
             # a history no tick has made `seat_turn_models` in yet names no turn's harness or model
             models = ("seat_turn_models" if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name = 'seat_turn_models'").fetchone()
@@ -156,7 +161,10 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
                 "SELECT orchestrator, effort, harness, model, seconds FROM seat_turns "
                 f"LEFT JOIN {models} USING (event) "
                 "WHERE at > ? AND at <= ? AND typeof(seconds) IN ('integer', 'real')",
-                f"SELECT model, effort, {release}, gaps FROM done_checks WHERE at > ? AND at <= ?"))
+                f"SELECT model, effort, {release}, gaps FROM (SELECT *, LAG(gaps, 1, 0) OVER one "
+                f"= 0 OR LAG({key}) OVER one <> {key} AS starts FROM done_checks WINDOW one AS "
+                "(PARTITION BY session ORDER BY at, rowid)) WHERE at > ? AND at <= ? AND starts "
+                f"AND COALESCE({checker}, '') NOT LIKE '%,%'"))
     except (OSError, sqlite3.Error):
         return {}, [], []
     rows = []

@@ -15,7 +15,7 @@ def sample_count(cfg, tasks=20, points=Fraction(100, 3)):
     opus, astra, prov = cfg["models"]["opus"], cfg["models"]["astra"], config.model(cfg, "opus")["provider"]
     who = lambda n, m, **kw: {"name": n, "effort": "xhigh", "harness": m["harness"], "model": m["model"], **kw}
     team = {**ledger._team({"orchestrator": who("opus", opus), "executor": who("opus", opus), "reviewer": who("astra", astra, reviewed=True)}),
-            "tasks": tasks, "live": tasks, "first_pass": 10, "reviews": 25, "issues": 5, "disputed": 2, "taken_back": 1,
+            "tasks": tasks, "live": tasks, "first_pass": 10, "reviews": 25, "issues": 5, "findings": 2, "false_alarms": 1,
             "hours": {"build": Fraction(20, 3), "review": Fraction(10, 3), "checks": 0, "waiting": None},
             **{v: [{"k": 1}] for v, *_ in ledger.VIEWS}}
     team["usage"]["executor"].points[prov, "pro", opus["model"]] = points
@@ -66,7 +66,7 @@ class KeptCountAndOpen(Sandbox):
         self.assertEqual((kept_count.path().read_bytes(), list(config.STATE.glob(".*.tmp"))), (before, []))
         self.assertTrue(any("20" in line for line in self.open_page(
             patch.object(matrix, "counted", side_effect=AssertionError("counted")), patch.object(menu, "waited", side_effect=AssertionError("waited")))))
-        kept_count.path().write_text(json.dumps({**raw, "version": 3}))     # kept as read before
+        kept_count.path().write_text(json.dumps({**raw, "version": 4}))     # kept as read before
         calls = []
         for _ in range(2):
             self.open_page(patch.object(matrix, "counted", lambda _c, with_own=False: calls.append(1) or (None, plans, {}, teams, worked, [])))

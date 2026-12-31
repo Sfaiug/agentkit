@@ -1,9 +1,12 @@
-"""`ak models --json` counts each orchestrator's done checks of the last 30 days
-(`runs.seats`): each entry, an orchestrator at an effort, holds its
-`done_checks` (`checks`) and the asks they found missing summed (`gaps`).  An orchestrator and
-effort with done checks and no usage has an entry too, its `points` empty and `unrated`
-0, after every entry of usage, by name and effort, null last; a check naming no effort
-counts in the entry of no name and no effort, where a team of no effort finds its seats' usage.
+"""`ak models --json` counts each orchestrator's jobs of the last 30 days (`runs.seats`): each
+entry, an orchestrator at an effort, holds the first `done_checks` row of each job in the window
+(`checks`) and the asks they found missing summed (`gaps`), a session's job beginning at its
+first check and at the first after one that found no gap, an earlier check too, and a name
+another seat takes being another session.  A job several models checked first is in none, nor is
+its next check.  An orchestrator and effort with done checks and no usage has an entry too, its
+`points` empty and `unrated` 0, after every entry of usage, by name and effort, null last; a
+check naming no effort counts in the entry of no name and no effort, where a team of no effort
+finds its seats' usage.
 
 Black-box: tests/test_key_models_json_run_usage.py's Home, `done_checks` written
 into its history.db as ak keeps them; judged by the output and exit code.  Fails against
@@ -40,13 +43,31 @@ class ModelsJsonCountsTurnsAndDoneChecks(WeekMeters):
     def seats(self):
         return self.answer(TABLES)["runs"]["seats"]
 
-    def test_done_checks_count_and_sum_their_gaps(self):
+    def test_a_job_counts_its_first_done_check_where_that_falls_in_the_window(self):
+        self.check(OUTSIDE, 5)      # a job begun before the window, which the clean check ends
         self.check(30, 0)
-        self.check(30, 3)
-        self.check(OUTSIDE, 5)
+        self.check(30, 3)           # the next job
         self.assertEqual(self.seats(), [
             {"name": "vega", "effort": "high", "points": {}, "unrated": 1_000,
-             "checks": 2, "gaps": 3}])
+             "checks": 1, "gaps": 3}])
+
+    def told(self, columns, checks):
+        """`seats`' one entry over `checks`, (session, gaps, what `columns` hold) each."""
+        self.rows["done_checks"] = [(session, "vega", "high", THEN - 30 * HOUR, gaps, *kept)
+                                    for session, gaps, *kept in checks]
+        seat, = self.answer({**TABLES, "done_checks": f"{TABLES['done_checks']}, {columns}"}
+                            )["runs"]["seats"]
+        return seat["checks"], seat["gaps"]
+
+    def test_a_job_several_models_checked_first_counts_in_none(self):
+        self.assertEqual(self.told("checker", [
+            ("fix-api", 3, "opus"), ("fix-web", 40, "opus, astra"), ("fix-web", 5, "opus"),
+            ("fix-web", 0, "opus"), ("fix-web", 7, "opus")]), (2, 10))
+
+    def test_another_seat_of_the_same_name_starts_a_job_of_its_own(self):
+        # a seat ended on a gap, two checks from before ak kept their seat; then one of its name
+        self.assertEqual(self.told("seat", [("acme", 5, None), ("acme", 4, 1.0), ("acme", 3, 1.0),
+                                            ("acme", 2, 2.0), ("acme", 1, 2.0)]), (2, 7))
 
     def test_an_orchestrator_with_checks_and_no_usage_has_an_entry_after_those_with_usage(self):
         self.check(30, 0, model="alto", effort="low")
