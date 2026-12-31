@@ -649,15 +649,14 @@ def follow_home():
     serves, nobody opens it.  Each install restarts this process, so the day's wait comes first:
     one that fails is never a loop.  From then on hourly till one restarts it, as a home that
     moves often is seldom at a final move (`update.follow`)."""
-    from . import update    # here, not at the top: `ak fetch` needs none of it
     wait = 24 * 60 * 60
     while True:
         time.sleep(wait)
         wait = 60 * 60
         try:
-            server()    # with no home recorded, the update would go to origin's main instead
-            update.start("--agentkit")
-        except Exception as exc:    # whatever failed, the next hour tries again
+            from . import update    # here, not at the top: `ak fetch` needs none of it
+            update.start("--follow")
+        except Exception as exc:    # whatever failed, that import too, the next hour tries again
             logging.getLogger("agentkit.macbridge").warning("ak's update did not start: %s", exc)
 
 

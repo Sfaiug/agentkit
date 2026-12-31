@@ -696,8 +696,9 @@ def left_as_is():
             else "dirty" if code or changes else "")
 
 
-def startup():
+def startup(client=False):
     """The menu's detached check and update; JSON steps and a result on its pipe, no terminal.
+    `client`, the Mac bridge's, only follows a home: with none on record nothing moves.
 
     A closed pipe means the menu left, not that the update should stop. Capturing command
     output happens only here, so no thread in the menu redirects another screen's stdout.
@@ -717,7 +718,7 @@ def startup():
             # a client goes where its home's ak is, whatever origin's main is at
             alias = config.server_alias()
             if (agentkit_dir().resolve() == config.REPO and not left_as_is()
-                    and (alias or behind())):
+                    and (alias or not client and behind())):
                 failed = follow(alias, progress)[0] if alias else update_agentkit(progress)
                 moved = code_moved()   # even if install.sh then failed
         except Exception as exc:    # detached: the notice is the only way to hear a failure
@@ -1980,7 +1981,8 @@ def background(name):
 
 
 def start(name):
-    """`background(name)`, or `startup` for `--agentkit`, detached: it outlives what starts it."""
+    """`background(name)`, or a client's `startup` for `--follow`, detached: it outlives what
+    starts it."""
     subprocess.Popen([sys.executable, "-m", "agentkit.update", name], cwd=config.REPO,
                      env=owner.unmarked(config.child_env()), stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -2493,7 +2495,8 @@ def upgrade(plan, before):
 
 
 if __name__ == "__main__":
-    agentkit = sys.argv[1:] == ["--agentkit"]
+    name = sys.argv[1]
+    agentkit = name in ("--agentkit", "--follow")
     # `start` and the menu's `update_first` start it unmarked: the mark is its own
     owner.mark("agentkit update" if agentkit else "harness update")
-    sys.exit(startup() if agentkit else background(sys.argv[1]))
+    sys.exit(startup(client=name == "--follow") if agentkit else background(name))

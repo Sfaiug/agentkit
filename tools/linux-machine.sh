@@ -18,16 +18,16 @@ LINUX_CHECK=com.agentkit.linux-machine
 # The Mac account's own name and /home/<name>, Lima's default being /home/<name>.linux: a server
 # moved in from a Linux VM with the same user keeps the absolute paths its run records hold.
 linux_user() { printf '%s' "${USER:-$(id -un)}"; }
-# Lima keeps its machines in the store LIMA_HOME names, else ~/.lima.
+# Lima keeps its machines in the store LIMA_HOME names, else ~/.lima.  A relative one counts from
+# the folder of this install: launchd, ssh and an install the Mac's bridge starts run in others.
+case ${LIMA_HOME:-/} in /*) ;; *) LIMA_HOME=$PWD/$LIMA_HOME ;; esac
 linux_store() { printf '%s' "${LIMA_HOME:-$HOME/.lima}"; }
 linux_dir() { printf '%s' "$(linux_store)/$LINUX_INSTANCE"; }
 # The one folder the machine sees, its own folder's `free-space`, empty and read-only, through
 # which ak in it counts its disk as full as the Mac's volume under it (host.disk_use): its mount as
-# the machine's file names it, which Lima makes as the machine starts.  Lima refuses a folder that
-# is no full path, as {{.Dir}} is not in a store named relatively, so a machine there has none.
+# the machine's file names it, which Lima makes as the machine starts.
 LINUX_FREE_SPACE=/mnt/ak-free-space
 linux_free_space() {
-  case $(linux_store) in /*) ;; *) return 1 ;; esac
   printf '{"location": "{{.Dir}}/free-space", "mountPoint": "%s", "writable": false}' \
     "$LINUX_FREE_SPACE"
 }
@@ -43,7 +43,7 @@ linux_share() {   # linux_share <total> <floor>
 }
 
 linux_machine_up() {
-  local dir name cpus mem had when disk power settings mount gib=$((1024 * 1024 * 1024))
+  local dir name cpus mem had when disk power settings gib=$((1024 * 1024 * 1024))
   local daemons=${AK_LAUNCH_DAEMONS:-/Library/LaunchDaemons}
   dir=$(linux_dir) name=$(linux_user)
   if ! limactl autostart --help >/dev/null 2>&1; then
@@ -67,7 +67,7 @@ linux_machine_up() {
       return 1
     # Debian stable, which boots systemd; --mount-none, but for its free-space folder.
     settings=".user.name = \"$name\" | .user.home = \"/home/$name\""
-    if mount=$(linux_free_space); then settings+=" | .mounts = [$mount]"; fi
+    settings+=" | .mounts = [$(linux_free_space)]"
     limactl create --tty=false --name="$LINUX_INSTANCE" --cpus="$cpus" --memory="$mem" \
       --disk="$disk" --mount-none --set "$settings" template:debian || return 1
     echo "linux: this Mac's Linux machine has $cpus cores, ${mem} GiB of memory and ${disk} GiB of disk"
@@ -83,7 +83,7 @@ linux_machine_up() {
   fi
   # Lima's daemon, which starts the machine as the Mac boots, gives it no folder: one made before
   # the folder gets it only from ak's next start.
-  if linux_free_space >/dev/null && [ "$(linux_machine_status)" = Running ] &&
+  if [ "$(linux_machine_status)" = Running ] &&
     ! grep -qF -- "$LINUX_FREE_SPACE" "$dir/lima.yaml"; then
     echo "linux: this Mac's Linux machine does not see the Mac's free space yet, and gets the folder the next time ak starts it, which \`limactl stop $LINUX_INSTANCE\` brings on within a minute, ending what runs in it"
   fi
@@ -230,9 +230,7 @@ linux_machine_start() {   # linux_machine_start [<flag of limactl start>...]
 # Broken one may run still: its file waits for a stop.  What the edit says or exits with changes
 # nothing about the start.
 linux_machine_mount() {
-  local mount
-  mount=$(linux_free_space) || return 0
-  limactl edit --tty=false --set ".mounts = ((.mounts // []) | map(select(.mountPoint != \"$LINUX_FREE_SPACE\"))) + [$mount]" \
+  limactl edit --tty=false --set ".mounts = ((.mounts // []) | map(select(.mountPoint != \"$LINUX_FREE_SPACE\"))) + [$(linux_free_space)]" \
     "$LINUX_INSTANCE" >/dev/null 2>&1 || true
 }
 

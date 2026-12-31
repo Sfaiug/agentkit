@@ -4,7 +4,7 @@ its client.
 ak's worker box, landing gate and limits exist only on Linux.  So a Mac's server install (no saved
 server elsewhere, or `--server`) sets up a Linux machine once, sized from the Mac with a share left
 to macOS, with the account's name and /home/<name>, of the Mac's folders only an empty, read-only
-one of its own where Lima takes one, and the Mac's checkout at the same commit, its origin the
+one of its own, and the Mac's checkout at the same commit, its origin the
 Mac's or none where the Mac has none; runs the Linux server install in it, with a terminal when it
 has one; starts it with the Mac; and records it as the Mac's server, reached over a local ssh
 alias.  A second install finds it and changes nothing already right; a client stays a client.
@@ -21,6 +21,7 @@ a directory, `<root>/guest`, in the state `<root>/machine` names.
 
 import json
 import os
+import plistlib
 import shlex
 import shutil
 import subprocess
@@ -262,7 +263,7 @@ class FreshMac(unittest.TestCase):
         self.assertIn('.user.name = "acme"', user)
         self.assertIn('.user.home = "/home/acme"', user)
 
-    def test_it_names_a_read_only_folder_of_its_own_where_lima_takes_one(self):
+    def test_it_names_a_read_only_folder_of_its_own_in_a_store_named_relatively_too(self):
         [create] = self.created()
         mounts = ('.mounts = [{"location": "{{.Dir}}/free-space", "mountPoint": '
                   '"/mnt/ak-free-space", "writable": false}]')
@@ -274,8 +275,12 @@ class FreshMac(unittest.TestCase):
         where.mkdir()
         mac.install(cwd=where)
         [create] = [call for call in mac.lima() if call[0] == "create"]
-        self.assertNotIn(".mounts", create[create.index("--set") + 1])
+        self.assertIn(mounts, create[create.index("--set") + 1])
         self.assertTrue((where / "store/ak/lima.yaml").is_file())
+        # launchd starts what installs again elsewhere, and it finds the same machine
+        agent = mac.home.path / "Library/LaunchAgents/com.agentkit.macbridge.plist"
+        self.assertEqual(plistlib.loads(agent.read_bytes())["EnvironmentVariables"]["LIMA_HOME"],
+                         str(where / "store"))
 
     def test_it_is_sized_from_the_mac_leaving_macos_its_share(self):
         [create] = self.created()

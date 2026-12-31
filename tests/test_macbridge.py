@@ -22,6 +22,7 @@ from unittest.mock import Mock, patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
+import agentkit
 from agentkit import config, macbridge, menu, update
 from fixtures.clock import Clock
 
@@ -820,24 +821,29 @@ class Mac(Sandbox):
 
     def test_the_bridge_moves_ak_here_a_day_after_its_start_then_hourly_till_restarted(self):
         done, ended = [], threading.Event()
-        config.server_alias.side_effect = [None, "myserver", "myserver"]    # at first no home
+        fails = [OSError("no process to be had"), config.Error("cannot read a manifest")]
 
         def sleep(seconds):
-            if len(done) == 5:
+            if done:        # the first try found no module to import
+                sys.modules["agentkit.update"] = update
+            if len(done) == 7:
                 ended.set()
                 raise SystemExit            # ends that thread alone
             done.append(seconds)
 
         def start(name):
             done.append(name)
-            if len(done) == 3:
-                raise config.Error("cannot read a manifest")
+            if fails:
+                raise fails.pop(0)
+        self.stack.enter_context(patch.object(agentkit, "update"))
+        del agentkit.update
+        self.stack.enter_context(patch.dict(sys.modules, {"agentkit.update": None}))
         with patch.object(macbridge.sys, "platform", "darwin"), \
                 patch.object(macbridge.time, "sleep", sleep), patch.object(update, "start", start), \
                 patch.object(macbridge, "bridge_loop", lambda *_: ended.wait(60)), \
                 self.assertLogs("agentkit.macbridge", "WARNING"):
             self.assertEqual(macbridge.main([]), 0)
-        self.assertEqual(done, [24 * 60 * 60, 60 * 60, "--agentkit", 60 * 60, "--agentkit"])
+        self.assertEqual(done, [24 * 60 * 60, *[60 * 60, "--follow"] * 3])
 
     def test_reconnect_backoff_and_retry_consumed_request(self):
         stream = Mock()

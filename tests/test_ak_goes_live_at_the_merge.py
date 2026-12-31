@@ -65,9 +65,12 @@ class LiveAtMerge(unittest.TestCase):
         with patch.object(config, "HOME", self.home.root / "other"):
             config.ensure_dirs()
             self.merge("test")
-        self.home.write(".agentkit/state/server", "acme")
+        server = self.home.write(".agentkit/state/server", "acme")
         self.merge("client")
         self.assertEqual(self.home.run(self.install.ak, "watch", "--go-live").code, 0)
+        server.unlink()     # its record lost, a client's own update goes nowhere either
+        self.assertEqual(self.home.run(sys.executable, "-m", "agentkit.update", "--follow",
+                                       cwd=self.install.path).code, 0)
         self.assertEqual((self.children, self.install.head()), ([], before))
 
     def test_a_lost_start_leaves_the_merge_and_its_follower_alone(self):
