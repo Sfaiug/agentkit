@@ -8621,7 +8621,9 @@ def restart_elsewhere(cfg, name, log, waiting=True):
         # main has usage."  The owner's move, asking nothing; one onto its main keeps none.
         # And approved, 8 Dec 2026, that one waiting for nothing "moves back only between turns,
         # so nothing is cut": a waiting one's turn is cut already, or over with a line owed it.
-        if config.paused(name) or not (waiting or paused()):
+        # A side chat ends with the program it is open in: it keeps the one that waits for
+        # nothing, while the other would stand still until its provider's reset.
+        if config.paused(name) or not (waiting or paused() and not orch.side_chat_kept(name)):
             return False
         try:
             said = orch.switch_orchestrator(
