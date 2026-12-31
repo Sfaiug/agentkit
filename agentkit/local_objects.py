@@ -69,9 +69,9 @@ def reader(checkout, algorithm, shallow=()):
         env.update(GIT_DIR=".", GIT_CONFIG_NOSYSTEM="1", HOME=scratch, XDG_CONFIG_HOME=scratch,
                    GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
 
-        def git(*args, input=b""):
+        def git(*args, input=b"", stdout=subprocess.PIPE):
             return subprocess.run(["git", *args], cwd=repo, env=env, input=input,
-                                  capture_output=True, timeout=gitcall.local_cap())
+                                  stdout=stdout, stderr=subprocess.PIPE, timeout=gitcall.local_cap())
 
         git._context = (repo, env)
 

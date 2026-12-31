@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import behind, change_rules, config, deliver, gitcall, history, land, record, roundloop, run, watch
+from agentkit import (behind, change_rules, config, deliver, gitcall, history, land, landing_history,
+                      record, roundloop, run, watch)
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -33,8 +34,14 @@ class Approved(unittest.TestCase):
 
     def test_chosen_tests_then_merge_then_whole_suite(self):
         line = self.line(**{"AGENTS.md": RULES})
+        first = self.start(line, whole.IMAGE)
+        cold = json.loads((first / "run.json").read_text())
+        self.assertTrue(cold["merged"], cold)
+        self.assertEqual(cold["final_check"]["where"], "landing")
+        self.assertEqual(line.whole(), 1)
+        chosen = line.runs().count(("alone", ""))
+        self.assertGreater(chosen, 0)
         runs = line.home.path / ".agentkit/runs"
-        runs.mkdir(exist_ok=True)
         turn = runs / deliver.merge_lock_path(str(line.rig.bare), "origin/main").name
         with turn.with_suffix(".lander.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -42,8 +49,8 @@ class Approved(unittest.TestCase):
             state = json.loads((directory / "run.json").read_text())
             self.assertTrue(state["merged"], state)
             self.assertEqual(state["final_check"]["where"], "behind")
-            self.assertIn(("alone", ""), line.runs())
-            self.assertEqual(line.whole(), 0)
+            self.assertGreater(line.runs().count(("alone", "")), chosen)
+            self.assertEqual(line.whole(), 1)
             tree = line.rig.origin("rev-parse", "main^{tree}")
             message = line.rig.origin("log", "-1", "--format=%b", "main")
             self.assertTrue(message.endswith(f"\n\nSuite-Follows-Tree: {tree}"), message)
@@ -53,7 +60,7 @@ class Approved(unittest.TestCase):
         line.rig.git("update-ref", "refs/remotes/origin/main", line.base)
         done = line.home.ak("run", "--lander", turn.name, timeout=300)
         self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertEqual(line.whole(), 1)
+        self.assertEqual(line.whole(), 2)
         self.assertIn(tree, json.loads(turn.with_suffix(".green").read_text())["trees"])
         self.assertFalse(turn.with_suffix(".behind").exists())
 
@@ -83,6 +90,15 @@ class JoinBench(unittest.TestCase):
         lp, directory, _ = step.make_loop(self.root, wt)
         review = lp.state["review"]
         review["reviewed_head_sha"] = review["head_sha"]
+        prior = directory.with_name("prior")
+        history.start_run(prior.name, repo=wt)
+        state = {"waiting_on": {"line": deliver.turn_path(lp, lp.upstream).name}}
+        identity = {"head_sha": "a" * 40, "tree_sha": "b" * 40}
+        with landing_history.check(prior, state, identity, "check", None,
+                                   shadow=("c" * 40, identity["tree_sha"], ("true",))) as result:
+            with history.check((prior, None, "landing", identity["head_sha"]), "true", time.time()) as check:
+                check.update(exit=0)
+            result.outcome, result.marks = "pass", [0]
         history.start_run(directory.name, repo="acme")
         if chosen:
             self.chosen(lp, chosen)
