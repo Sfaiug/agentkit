@@ -385,6 +385,7 @@ class TransientResume(unittest.TestCase):
                 patch.object(gc, "disk_pressure", return_value=False), \
                 patch.object(run, "git", return_value="sha"), \
                 patch.object(gitcall, "git", return_value="sha"), \
+                patch.object(gitcall, "declared_suite", return_value=None), \
                 patch.object(gitcall, "git_bytes", return_value=""), \
                 patch.object(run, "fetch", return_value=(0, "")), \
                 patch.object(run, "git_out", side_effect=AssertionError("real Git in a fake checkout")), \
