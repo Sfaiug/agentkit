@@ -199,7 +199,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         (self.repo / "tests/run.sh").write_text("\n#!/bin/bash\nexit 1\n")
         (other / "test.sh").write_text("#!/bin/sh\nexit 1\n")
         self.git("add", ".")
-        self.commit("---\nhealth: none\n---\n")
+        self.git("commit", "-qm", "unrelated files")
         (self.repo / "test.sh").write_text("#!/bin/bash\nexit 1\n")
         self.assertIsNone(gitcall.declared_suite(self.repo))
         self.git("add", "test.sh")

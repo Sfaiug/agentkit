@@ -2732,20 +2732,19 @@ def _checkout_value(wt, key, *, strict=False, infer=False):
     path = Path(wt) / "AGENTS.md"
     try:
         if key == "tests":
-            with (config.open_regular(path, nofollow=True) as raw,
+            text = ""
+            with (suppress(FileNotFoundError), config.open_regular(path, nofollow=True) as raw,
                   io.TextIOWrapper(raw, errors="replace") as file):
                 text = file.read()
         else:
             text = path.read_text(errors="replace")
-    except FileNotFoundError:
-        text = ""
     except OSError as exc:
         if not strict:
             return None
         try:
             mode = path.lstat().st_mode
         except (FileNotFoundError, NotADirectoryError):
-            if isinstance(exc, NotADirectoryError):
+            if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
                 return None
             raise
         if isinstance(exc, IsADirectoryError) and stat.S_ISDIR(mode):
