@@ -115,6 +115,25 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
             log.write_bytes(reports.encode(errors="surrogateescape"))
             self.assertEqual(suite_times.measured(log), times)
 
+    def test_each_attempt_keeps_its_last_time_without_a_final_newline(self):
+        slow, big = "tests/test_slow.py", "tests/test_big.py"
+        attempts = iter([(1, f"PASS  {slow} (8s)\nPASS  {big} (3s)"),
+                         (0, f"PASS  {slow} (6s)\nPASS  {slow} (5s)"),
+                         (0, f"PASS  {slow} (oops)")])
+
+        def piece(_cmd, _limit, *, output, **_kw):
+            code, text = next(attempts)
+            output.write(text.encode())
+            return code, "", False
+
+        timings = {}
+        with patch.object(worker, "boxed", side_effect=piece), patch.object(worker, "kill_marked"):
+            ok, text = gate.run_done_when(["check", "lint"], self.root, self.sandbox / "gate.log",
+                                          None, 60, timings=timings)
+        self.assertTrue(ok, text)
+        self.assertEqual(timings, {"check": ({slow: 5}, 1), "lint": ({}, 1)})
+        self.assertEqual(suite_times.read(suite_times.handed(self.root)), {slow: 5, big: 3})
+
     def test_a_pinned_case_cannot_reprice_its_file_or_parts(self):
         file, other = "tests/test_slow.py", "tests/test_big.py"
         group = file + "::group"

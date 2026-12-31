@@ -398,13 +398,15 @@ def timed(cwd, versions, command):
     return found
 
 
-def keep(cwd, log, requested=(), *, env=None):
-    """Add the times the check whose whole output is the file `log` printed to the record of
-    `cwd`, the checkout it ran on, the latest of a test's winning; a test whose file that
-    checkout no longer has leaves it."""
-    found = measured(log)
+def keep(cwd, log, requested=(), *, env=None, found=None):
+    """Keep the latest times in `log` or those already `found` per attempt, dropping tests
+    whose files the checkout `cwd` no longer has."""
+    if found is None:
+        found = measured(log)
+    elif requested:
+        found = found.copy()
     if requested:
-        # A runner can time a requested case under any enclosing label. The combined log
+        # A runner can time a requested case under any enclosing label. The combined times
         # cannot tell which go timed it whole. No label read by measured can fill LINE.
         names = sorted(test[:LINE] for test in requested)
         for label in list(found):
