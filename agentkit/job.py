@@ -453,17 +453,18 @@ def job_verdict_line(task, run_state=None):
         word = "merged" if task["state"] == "merged" else "passed"
         pr = (run_state or {}).get("pr")
         tail = f" {pr}" if word == "merged" and pr and str(pr).startswith("http") else ""
-        return f"{name}: PASS, {word} after {rounds} rounds{tail}".replace(" after 0 rounds", "")
-    rounds = len((run_state or {}).get("round_summaries") or [1])
+        after = f" {handback.after_rounds(rounds)}" if rounds else ""
+        return f"{name}: PASS, {word}{after}{tail}"
+    after = handback.after_rounds(len((run_state or {}).get("round_summaries") or [1]))
     rerun = task.get("rerun_executor")
     if task.get("resume_attempted") and rerun:
-        return (f"{name}: FAIL after {rounds} rounds, resumed once, rerun on {rerun}, "
+        return (f"{name}: FAIL {after}, resumed once, rerun on {rerun}, "
                 "still failing: needs you")
     if task.get("resume_attempted"):
-        return f"{name}: FAIL after {rounds} rounds, resumed once, still failing: needs you"
+        return f"{name}: FAIL {after}, resumed once, still failing: needs you"
     if rerun:
-        return f"{name}: FAIL after {rounds} rounds, rerun on {rerun}, still failing: needs you"
-    return f"{name}: FAIL after {rounds} rounds: needs you"
+        return f"{name}: FAIL {after}, rerun on {rerun}, still failing: needs you"
+    return f"{name}: FAIL {after}: needs you"
 
 
 def seat_line(job_dir, line):

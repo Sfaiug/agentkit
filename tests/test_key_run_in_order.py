@@ -137,7 +137,7 @@ class ATaskThatFailsEndsTheJob(Case):
         self.assertEqual(len(taskfile.runs(self.home)), 2)
         self.tick()
         self.assertEqual(self.notices(),
-                         [f"job {self.directory.name}: b.md: FAIL after 1 rounds: needs you; "
+                         [f"job {self.directory.name}: b.md: FAIL after 1 round: needs you; "
                           "not started: c.md"])
 
 
@@ -152,7 +152,7 @@ class ATaskThatPassesUnmergedEndsTheJob(Case):
                          ["passed", "skipped", "skipped"])
         self.tick()
         self.assertEqual(self.notices(), [f"job {self.directory.name}: a.md: PASS, passed after "
-                                          "1 rounds; not started: b.md, c.md"])
+                                          "1 round; not started: b.md, c.md"])
 
     def test_a_task_naming_its_own_branch_is_refused_and_nothing_starts(self):
         first = taskfile.write(self.home, self.rig.path, "Add d", name="d")

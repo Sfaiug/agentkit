@@ -805,7 +805,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         self.assertEqual(state["review"]["overridden"], "the reviewer said PASS but exited 1")
         state["state"] = "fail"
         self.assertEqual(handback.handback_reason(state),
-                         "after 1 rounds, the reviewer said PASS but exited 1; the final "
+                         "after 1 round, the reviewer said PASS but exited 1; the final "
                          "check failed at landing: `bash tests/smoke.sh` — FAIL  2 the gate")
 
     def test_a_gate_overridden_final_check_review_gets_a_fixer_on_the_gate(self):
