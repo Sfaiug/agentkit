@@ -112,13 +112,20 @@ def _new_tests(lp, head, timed, held, env):
     # A replacement can make a rename look like an addition. Keep this optional read
     # independent of the runner's existing choices, and detect renames across directories.
     env = {**env, **gitcall.EXACT_PATHS, "GIT_NO_REPLACE_OBJECTS": "1"}
-    # Git calls a test replacing a link a type change. Only regular files on HEAD qualify below.
-    added = gitcall.git_bytes(lp.wt, "diff", "--find-renames", "--diff-filter=AT", "--name-only",
-                              "-z", f"{lp.base_sha}...{head}", "--", env=env)
-    if not added:
-        return set()
-    candidates = {path for path in added.split("\0") if _whole_file(path) and prompts.test_named(path)}
+
+    def origins(*options):
+        diff = gitcall.git_bytes(lp.wt, "diff", "--find-renames", *options, "--name-status",
+                                 "-z", f"{lp.base_sha}...{head}", "--", env=env)
+        return suite_times._parse_origins(diff)
+
+    added = origins("--diff-filter=AT")
+    candidates = {path for path in added if _whole_file(path) and prompts.test_named(path)}
     candidates.difference_update(map(os.path.normpath, timed | held))
+    if held and (replaced := {path for path in candidates if added[path] is not None}):
+        # Git sees a move onto a link as a deletion and a type change. Splitting the
+        # type change lets rename detection recover the name the target failed on.
+        moves = origins("--break-rewrites", "--diff-filter=R")
+        candidates.difference_update(path for path in replaced if moves.get(path) in held)
     if not candidates:
         return set()
 

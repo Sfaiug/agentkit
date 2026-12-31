@@ -70,6 +70,22 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
         self.assertEqual(_chosen(wt, base, {peer: 1}), (LINE, [new, peer]))
         self.assertEqual(_chosen(wt, base, {peer: 1}, red=[new]), (LINE, [peer]))
 
+    def test_renaming_a_held_test_onto_its_link_keeps_it_out(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        old, new, peer = "old/test_price.py", "tests/test_price.py", "tests/test_volume.py"
+        wt, _ = _repo(tmp, {old: BODY, peer: "def test_volume(): pass\n"})
+        (wt / new).symlink_to("../" + old)
+        _git(wt, "add", new)
+        _git(wt, "commit", "-qm", "link to price")
+        base = _git(wt, "rev-parse", "HEAD")
+        (wt / new).unlink()
+        _git(wt, "mv", old, new)
+        _git(wt, "commit", "-qam", "finish the rename")
+        times = {old: 1, peer: 1}
+        for held in (old, old + "::test_1"):
+            self.assertEqual(_chosen(wt, base, times, red=[held]), (LINE, [peer]))
+        self.assertEqual(_chosen(wt, base, times), (LINE, [new, peer]))
+
     def test_only_new_tests_beside_timed_tests_join_the_edits_without_spending_time(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         peer, new = "tests/test_price.py", "tests/test_volume.py"
