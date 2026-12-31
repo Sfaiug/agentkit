@@ -6094,8 +6094,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
     before = _before_artifacts(cwd, artifacts, git_env=git_env)
     chunks, ok, held_none = [], True, False
-    # all commands and their retries share one log
     requested = None if chosen else exported(cmds)
+    observed = {}
     fill_only = chosen and only and all(test in fill for test in only)
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
                                             # begun, and the output it had produced by then
@@ -6226,6 +6226,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                             ended["selected"] = costs
                         waited(clock() - began)
                 go = left - (deadline - clock())
+                # The next command or retry can append its header to an unterminated PASS line.
+                if requested is not None or timings is not None:
+                    reports = suite_times.reported(log_path, offset)
+                    observed.update(reports)
                 cpu[cmd] = cpu.get(cmd, 0) + _local_cpu(ended)
                 if log is not None and run_dir is not None:
                     turns.memory_cap_note(run_dir, log)
@@ -6352,7 +6356,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     deciding["failed"], deciding["unrun"], deciding["explained"] = (
                         last_go or ([], [], False))
             if timings is not None and code == 0 and not killed:
-                timings[cmd] = suite_times.measured(log_path, offset), max(1, len(raw))
+                timings[cmd] = suite_times.resolve_labels(reports), max(1, len(raw))
             if took is not None and code == 0 and not killed:
                 took[cmd] = go, cpu[cmd]
             if marks is not None:
@@ -6409,7 +6413,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             log(stopped_line)
     text = "\n\n".join(chunks)
     if requested is not None:
-        suite_times.keep(cwd, log_path, requested, **({"env": git_env} if git_env is not None else {}))
+        suite_times.keep(cwd, log_path, requested, env=git_env, reports=observed)
     log_path.write_text(text)
     # The gate is over and its children are not the round's: a command that exited 0 may
     # still have left processes behind, and they die with the gate, however detached.
