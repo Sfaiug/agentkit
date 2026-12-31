@@ -1068,9 +1068,9 @@ def _pin_registration(admin, held):
     entries = _observe_admin(admin, admin_fd)
     if entries is None:
         raise ValueError(f"busy or uncertain Git directory {admin}")
-    shared = {p: _index_digest(p) for p in entries
-              if p.parent == admin and p.name.startswith("sharedindex.")}
-    return admin, parent_fd, entries, shared
+    indexes = {p: _index_digest(p) for p in entries
+               if p.parent == admin and (p.name == "index" or p.name.startswith("sharedindex."))}
+    return admin, parent_fd, entries, indexes
 
 
 def _index_digest(path):
@@ -1137,7 +1137,7 @@ def _points_to(admin, tree, raw=None):
 
 
 def _unchanged_registration(tree, target, *, after_status=False):
-    admin, parent_fd, entries, shared = target
+    admin, parent_fd, entries, indexes = target
     fp = retention._stat_fingerprint
     lock = admin / "locked"
     try:
@@ -1152,14 +1152,15 @@ def _unchanged_registration(tree, target, *, after_status=False):
             return False
         for path, before in entries.items():
             current = path.lstat()
-            if fp(current) == fp(before):
-                continue
-            # Git freshens split-index timestamps even with --no-optional-locks.
-            # Accept only the same file with identical contents across status.
-            if (not after_status or path not in shared or fp(current)[:-2] != fp(before)[:-2]
-                    or _index_digest(path) != shared[path]):
+            if fp(current) != fp(before):
+                # Git freshens split-index timestamps even with --no-optional-locks.
+                if (not after_status or path not in indexes or path.name == "index"
+                        or fp(current)[:-2] != fp(before)[:-2]):
+                    return False
+                entries[path] = current
+            # A same-size edit within one filesystem clock tick leaves the fingerprint unchanged.
+            if path in indexes and _index_digest(path) != indexes[path]:
                 return False
-            entries[path] = current
         return True
     except (OSError, ValueError):
         return False

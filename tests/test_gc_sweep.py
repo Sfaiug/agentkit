@@ -19,7 +19,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from fixtures.sandbox import Sandbox
+from fixtures.sandbox import SHM, Sandbox
 from agentkit import config, file_blocks, gc, gitcall, land, orch, retention, run, worktrees
 from agentkit import record as run_record
 
@@ -32,7 +32,7 @@ class GcSweep(Sandbox):
         # Sandbox pins menu.time.time at 10000, which is the time module. Ages of
         # more than a few hours would be negative, and retention ignores those.
         real_time = time.time
-        super().setUp()
+        super().setUp(directory=SHM)
         self.stack.enter_context(patch.object(time, "time", real_time))
         self.stack.enter_context(patch.object(orch, "user_manager", return_value=False))
         # Every HEAD move git records here is two days old, as a checkout left alone has;
@@ -1341,6 +1341,27 @@ class GcSweep(Sandbox):
         self.addCleanup(locked.chmod, 0o700)
         return locked
 
+    def partial_checkout(self, wt):
+        locked = self.locked_tree(wt)
+        git_out = run.git_out
+
+        def remove(repo, *args, **kw):
+            if args != ("worktree", "remove", "--force", str(wt)):
+                return git_out(repo, *args, **kw)
+            # Git stops at the first error in filesystem order. Keep the build
+            # aside and fail the final rmdir, after Git took .git and tracked.
+            build = (wt / "build").rename(self.root / "build")
+            mode = wt.parent.stat().st_mode
+            wt.parent.chmod(0o555)
+            try:
+                return git_out(repo, *args, **kw)
+            finally:
+                wt.parent.chmod(mode)
+                build.rename(wt / "build")
+
+        self.stack.enter_context(patch.object(run, "git_out", remove))
+        return locked
+
     def test_an_unmerged_tree_goes_only_under_its_runs_recovery_lock(self):
         failed_merge = dict(merged=False, merge_failed=True, merge_note="PR is closed",
                             finished_at=time.time() - 8 * DAY)
@@ -1369,10 +1390,10 @@ class GcSweep(Sandbox):
         failed, failed_wt, failed_branch = self.receipt(
             "failed", self.repo, state="fail", verdict="FAIL", merged=False,
             finished_at=time.time() - 8 * DAY)
-        self.locked_tree(failed_wt)
+        self.partial_checkout(failed_wt)
         # A merged checkout, through the sweep `ak run gc` makes past the collector's proof.
         merged, merged_wt, _ = self.receipt("merged", self.other)
-        self.locked_tree(merged_wt)
+        self.partial_checkout(merged_wt)
         out = self.gc()
         for wt in (failed_wt, merged_wt):
             self.assertEqual(out.count(f"gc: left {wt}: "), 1, out)
@@ -1426,7 +1447,7 @@ class GcSweep(Sandbox):
         if os.geteuid() == 0:
             self.skipTest("root reads a chmod 000 file")
         directory, wt, _ = self.receipt("partial", self.repo)
-        locked = self.locked_tree(wt)
+        locked = self.partial_checkout(wt)
         self.receipt("other", self.repo, merged=False)
         sibling = self.repo / ".git/worktrees/other/gitdir"
         sibling.chmod(0)
@@ -1445,12 +1466,12 @@ class GcSweep(Sandbox):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
         old = time.time() - 35 * DAY
-        git_out = run.git_out
         for replace in (False, True):
             with self.subTest(replace=replace):
                 directory, wt, branch = self.receipt(f"late-{replace}", self.repo,
                                                      started_at=old, finished_at=old)
-                self.locked_tree(wt)
+                self.partial_checkout(wt)
+                git_out = run.git_out
 
                 def save(repo, *args, **kw):
                     result = git_out(repo, *args, **kw)
@@ -1480,7 +1501,7 @@ class GcSweep(Sandbox):
                     stamp = time.time() - days * DAY
                     directory, wt, _ = self.receipt(f"partial-{days}-{error}", self.repo,
                                                     started_at=stamp, finished_at=stamp)
-                    self.locked_tree(wt)
+                    self.partial_checkout(wt)
                     messages = []
 
                     def save(*args, **kw):
@@ -2004,7 +2025,7 @@ class GcSweep(Sandbox):
     def test_locked_checkout_with_build_output_and_closed_sibling_can_retry(self):
         with self.closed_sibling("locked"):
             _, wt, branch = self.receipt("locked", self.repo)
-            self.locked_tree(wt)
+            self.partial_checkout(wt)
             self.git(self.repo, "worktree", "lock", "--reason", "keep me", str(wt))
             self.assertEqual(gc.sweep(lambda _: None), [])
             self.assertEqual((self.repo / ".git/worktrees/locked/locked").read_text().strip(), "keep me")
@@ -2086,7 +2107,7 @@ class GcSweep(Sandbox):
     def test_missing_checkout_rechecks_the_proof_after_comparing_the_index(self):
         tool = gitcall.tool_run
         for change in ("index", "duplicate", "tip", "returned", "repository"):
-            with self.subTest(change=change):
+            with self.subTest(change=change), ExitStack() as stack:
                 repo = self.seat(self.repo, "linked") if change == "repository" else self.repo
                 directory, wt, branch = self.receipt(change, repo)
                 admin = self.repo / ".git/worktrees" / change
@@ -2094,6 +2115,15 @@ class GcSweep(Sandbox):
                     self.stage_only(wt)
                     staged = (admin / "index").read_bytes()
                     self.git(wt, "reset", "-q")
+                    # The staged index can have the same size and be saved in the same clock tick.
+                    index = (admin / "index").stat()
+                    fingerprint = retention._stat_fingerprint
+
+                    def same_tick(info):
+                        value = fingerprint(info)
+                        return value[:-2] + (0, 0) if os.path.samestat(index, info) else value
+
+                    stack.enter_context(patch.object(retention, "_stat_fingerprint", same_tick))
                 shutil.rmtree(wt)
                 compared = []
 
@@ -2123,6 +2153,8 @@ class GcSweep(Sandbox):
                                                               lambda _: None, missing_only=True))
                 self.assertEqual(compared, [change])
                 self.assertTrue((admin / "index").is_file())
+                if change == "index":
+                    self.assertEqual((admin / "index").read_bytes(), staged)
                 self.assertTrue(self.branch_exists(self.repo, branch))
                 if change == "repository":
                     self.assertTrue(self.branch_exists(repo, branch))
@@ -2342,7 +2374,7 @@ class GcSweep(Sandbox):
         self_proc = [Path("/proc") / str(os.getpid())]
         old = time.time() - 35 * DAY
         directory, wt, _ = self.receipt("old", self.repo, started_at=old, finished_at=old)
-        locked = self.locked_tree(wt)
+        locked = self.partial_checkout(wt)
         pointer = (wt / ".git").read_bytes()
         admin = self.repo / ".git/worktrees/old"
         saved = shutil.copytree(admin, self.root / "registration")
@@ -3423,8 +3455,8 @@ class GcSweep(Sandbox):
         shutil.rmtree(self.repo / ".git" / "worktrees" / pruned_wt.name)
         _, partial_wt, _ = self.receipt("partial", self.other)
         box = self.sandbox("smoke-partial", age=2 * DAY)
-        for path in (partial_wt, box):
-            self.locked_tree(path)
+        self.partial_checkout(partial_wt)
+        self.locked_tree(box)
         opened = {}
         with ExitStack() as open_files:
             def keep_open(path):
