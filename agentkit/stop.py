@@ -324,21 +324,24 @@ def release_session(name):
         except config.Error:
             continue
         ids.append(run_dir.name)
-        if state.get("state") in run_record.ENDED:
-            if not worktrees.drop_checkout(state, lambda _message: None, keep_branch=False,
-                                           run_dir=run_dir):
-                continue
-            # the branch went with the checkout: the status row reads this mark,
-            # since only a stop without `--keep` says so on its own -- and there the mark
-            # names the branch git deleted, which this one must not write over (`end`)
-            try:
-                with run_record.recovery_lock(run_dir):
-                    current = run_record.read_state(run_dir) or state
-                    if not run_record.branch_gone(current):
-                        current["branch_removed"] = True
-                        run_record.save_state(run_dir, current)
-            except (OSError, ValueError, TypeError):
-                pass
+        if state.get("state") not in run_record.ENDED:
+            continue
+        # A failed lookup can leave the checkout gone. Only a branch named by
+        # this drop proves deletion. Leave earlier marks on the receipt intact.
+        branch = run_record.text(state, "branch")
+        state.pop("branch_removed", None)
+        if not worktrees.drop_checkout(state, keep_branch=False, run_dir=run_dir):
+            continue
+        if not branch or state.get("branch_removed") != branch:
+            continue
+        try:
+            with run_record.record(run_dir) as current:
+                if (worktrees._same_ending(state, current)
+                        and transitions.launched_name(current) == transitions.launched_name(state)
+                        and not run_record.branch_gone(current)):
+                    current["branch_removed"] = True
+        except (OSError, ValueError, TypeError):
+            pass
     try:
         browser.close_owned(session=name, runs=ids)
     except (OSError, ValueError, TypeError):
