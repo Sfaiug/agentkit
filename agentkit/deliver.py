@@ -1374,7 +1374,7 @@ def _saved_line_pass(state, suite):
 
 
 def _merges_ahead(lp, tip, *, checked=False):
-    """Whether to merge ahead of the suite on `tip`, and why to wait if risky.
+    """Whether the review's checks let it merge ahead of the suite on `tip`.
 
     The owner: every new project gets the fastest deployment automatically (25 Dec 2026); where
     real people use one, "Yes, except risky ones" (25 Dec, again 28 Dec)."""
@@ -1392,9 +1392,13 @@ def _merges_ahead(lp, tip, *, checked=False):
         if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
             return False, ""
         suite = gitcall.declared_suite(lp.wt, ref=tip)
-        if users == "real" and not checked and not _saved_line_pass(lp.state, suite):
-            if reason := _risk(lp):
+        if not checked and not _saved_line_pass(lp.state, suite):
+            if users == "real" and (reason := _risk(lp)):
                 return False, "waiting for the whole suite: " + gitcall.shown(reason)
+            # The probe head can predate a conflict fix, and HEAD can be a later rebase.
+            reviewed = lp.state["review"].get("reviewed_head_sha")
+            if suite and not history.check_passed(lp.run_dir, "chosen", reviewed, command=suite):
+                return False, ""
         # Only the line runs task # once checks.
         return all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)), ""
     except (config.Error, OSError, ValueError):
@@ -1427,10 +1431,11 @@ def join_line(lp, upstream, deliver):
 def _join_line(lp, upstream, deliver):
     tip, target, again = None, None, 0
     while True:
-        if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip):
+        resuming = bool((lp.state.get("waiting_on") or {}).get("line"))
+        if not resuming and not _join(lp, upstream, tip):
             return False
         try:
-            return land_from_line(lp, upstream, deliver)
+            return land_from_line(lp, upstream, deliver, resuming=resuming)
         except _Reintegrate as why:
             lp.log(f"integrating again: {why}")
             tip = why.tip
@@ -1647,7 +1652,7 @@ def _predecessors_landed(wait):
     return True
 
 
-def land_from_line(lp, upstream, deliver):
+def land_from_line(lp, upstream, deliver, *, resuming=False):
     """Consume the lander's verdict in this run; only delivery holds the plain merge flock."""
     wait = lp.state["waiting_on"]
     if wait.get("looks"):
@@ -1721,7 +1726,7 @@ def land_from_line(lp, upstream, deliver):
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
                 # set_base has already saved the new target, even on a retry after a crash.
-                if wait.get("behind") and (wait.get("tip", tip) != tip or lp.state.get("line_pass")):
+                if wait.get("behind") and (resuming or wait.get("tip", tip) != tip or lp.state.get("line_pass")):
                     ahead, reason = _merges_ahead(lp, tip)
                     if not ahead:
                         wait.pop("behind")
