@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from . import config, guard, host, record as run_record, retention, sentences, task as taskfile, worker
+from . import config, guard, host, record as run_record, retention, sentences, suite_entry, task as taskfile, worker
 
 
 # what a test run, a build or an editor drops next to the work, and no reviewer should ever see
@@ -554,16 +554,21 @@ def agents_text(repo, ref, env=None):
 
 def _tracked_agents(repo, ref, env):
     """The regular AGENTS.md at ref, empty if absent. A failed read raises."""
-    # The top tree listed whole: ls-tree refuses pathspecs under GIT_GLOB_PATHSPECS
-    # or GIT_ICASE_PATHSPECS. A fetch can move ref, so read the listed blob directly.
-    entries = git(repo, "ls-tree", "-z", "--full-tree", ref, env=env)
+    return _tracked_files(repo, ref, env, "AGENTS.md").get("AGENTS.md", "")
+
+
+def _tracked_files(repo, ref, env, *paths, decode=None):
+    """Regular files only. A fetch can move ref, so read the listed blobs directly."""
+    entries = git(repo, "ls-tree", "-z", "--full-tree", ref, "--", *paths,
+                  env={**env, **EXACT_PATHS})
+    files = {}
     for entry in entries.split("\0"):
         meta, _, name = entry.partition("\t")
-        if name == "AGENTS.md":
+        if name in paths:
             mode, kind, oid = meta.split()
             if mode in ("100644", "100755") and kind == "blob":
-                return git(repo, "cat-file", "blob", oid, env=env)
-    return ""
+                files[name] = git(repo, "cat-file", "blob", oid, env=env, decode=decode)
+    return files
 
 
 def agents_body(text):
@@ -598,10 +603,9 @@ def declared_suite(wt, target=None, *, ref=None, env=None):
     """
     if not ref and target:
         ref = f"refs/remotes/origin/{target.removeprefix('origin/')}"
-    suite = declared_at(wt, ref, "tests", env=env) if ref else None
-    if suite is None:
-        suite = declared(wt, "tests")
-    return suite or None
+    if not ref:
+        return declared(wt, "tests") or None
+    return _suite_at(wt, ref, env, checkout=True) or None
 
 
 def is_suite(cmd, suite):
@@ -2720,11 +2724,16 @@ def _patch_name(header, mark, prefix):
 
 
 def declared(wt, key, *, strict=False):
-    """`key`'s declared value (`front_value`) in the checkout's AGENTS.md."""
+    """The checkout's declaration, with a missing suite inferred from HEAD."""
+    return _checkout_value(wt, key, strict=strict, infer=True)
+
+
+def _checkout_value(wt, key, *, strict=False, infer=False):
     path = Path(wt) / "AGENTS.md"
     try:
         if key == "tests":
-            with (config.open_regular(path, nofollow=True) as raw,
+            text = ""
+            with (suppress(FileNotFoundError), config.open_regular(path, nofollow=True) as raw,
                   io.TextIOWrapper(raw, errors="replace") as file):
                 text = file.read()
         else:
@@ -2741,7 +2750,10 @@ def declared(wt, key, *, strict=False):
         if isinstance(exc, IsADirectoryError) and stat.S_ISDIR(mode):
             return None
         raise
-    return front_value(text, key)
+    line = front_value(text, key)
+    if infer and key == "tests" and line is None:
+        return declared_at(wt, "HEAD", key)
+    return line
 
 
 def front_values(text, key):
@@ -2765,11 +2777,8 @@ def _suite_oid(wt, ref, env):
     # Neither show-ref --verify nor peeling the ref distinguishes a missing commit
     # from a missing ref. Only the latter leaves the suite up to the checkout.
     if ref.startswith("refs/") and not re.search(r"[~^:]|@\{", ref):
-        try:
-            listing = git(wt, "for-each-ref", "--count=1", "--format=%(refname) %(objectname)",
-                          ref, env=env)
-        except (Stopped, OSError):
-            return None
+        listing = git(wt, "for-each-ref", "--count=1", "--format=%(refname) %(objectname)",
+                      ref, env=env)
         name, _, oid = listing.partition(" ")
         return oid if name == ref else None  # the pattern also matches descendants
     code, oid = git_out(wt, "rev-parse", "--verify", "--quiet", "--end-of-options", ref, env=env)
@@ -2780,6 +2789,31 @@ def _suite_oid(wt, ref, env):
     return oid
 
 
+def suite_at_tip(wt, oid, env, text):
+    """Prefer the tests line, including none, over the suite in the very same tree."""
+    line = front_value(text, "tests")
+    if line is not None:
+        return line
+    return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes))
+
+
+def _suite_at(wt, ref, env, *, checkout=False):
+    """Only an explicit checkout line can stand in for a target without a suite."""
+    if (env or {}).get("GIT_DIR") or os.path.lexists(Path(wt) / ".git"):
+        env = {**_worktree_env(wt), **(env or {}), "GIT_NO_REPLACE_OBJECTS": "1"}
+        try:
+            oid = _suite_oid(wt, ref, env)
+        except (Stopped, OSError):
+            if checkout and ref.startswith("refs/") and (line := _checkout_value(wt, "tests")) is not None:
+                return line
+            raise
+        if oid:
+            suite = suite_at_tip(wt, oid, env, _tracked_agents(wt, oid, env))
+            if suite is not None:
+                return suite
+    return _checkout_value(wt, "tests") if checkout else None
+
+
 def declared_at(wt, ref, key, env=None):
     """`key`'s value in the front matter of AGENTS.md at `ref`, or None.
 
@@ -2787,9 +2821,7 @@ def declared_at(wt, ref, key, env=None):
     Other keys still treat a failed read as no declaration.
     """
     if key == "tests":
-        env = {**(env or {}), "GIT_NO_REPLACE_OBJECTS": "1"}
-        oid = _suite_oid(wt, ref, env)
-        return front_value(_tracked_agents(wt, oid, env), key) if oid else None
+        return _suite_at(wt, ref, env)
     try:
         text = git(wt, "show", f"{ref}:AGENTS.md", check=False, env=env)
     except Exception:

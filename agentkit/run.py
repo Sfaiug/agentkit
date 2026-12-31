@@ -254,6 +254,7 @@ def require_project_contract(repo):
     if repo is None:
         return
     tip, env = rules_tip(repo), gitcall.project_env(repo)
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         text = git(repo, "show", f"{tip or config.RULES_REF}:AGENTS.md", env=env)
     except config.Error:
@@ -264,13 +265,14 @@ def require_project_contract(repo):
         if names is None or "AGENTS.md" in names.split("\0"):
             raise
         text = ""
-    missing = [f"{key}: {meaning}" for key, meaning in (
-        ("tests", "the command that runs the whole suite at landing, or none where the project has no suite"),
-        ("health", "the command that checks the live product works, or none where nothing is live; "
-         f"to go live on a Linux host, copy {config.REPO}/tools/release.py: it releases "
-         "only commits whose tests: suite passed at landing, so none under tests: none, "
-         "and puts a broken release back"))
-        if gitcall.front_value(text, key) is None]
+    missing = []
+    if gitcall.suite_at_tip(repo, tip, env, text) is None:
+        missing.append("tests: the command that runs the whole suite at landing, or none where the project has no suite")
+    if gitcall.front_value(text, "health") is None:
+        missing.append("health: the command that checks the live product works, or none where nothing is live; "
+                       f"to go live on a Linux host, copy {config.REPO}/tools/release.py: it releases "
+                       "only commits whose tests: suite passed at landing, so none under tests: none, "
+                       "and puts a broken release back")
     if missing:
         raise Refused(f"{repo}/AGENTS.md on {config.RULES_REF} is missing "
                       + "; ".join(missing) + ".")
