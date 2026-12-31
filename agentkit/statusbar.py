@@ -64,8 +64,9 @@ NEED, FOLD = "@ak_need", "@ak_fold"   # line one's right end: how many other sea
 LIT = {NEED: "@ak_need_lit", FOLD: "@ak_fold_lit"}   # ... each lit, while NEWS names another
 NEWS = "@ak_news"   # the server's: the name of a seat turning `needs you`, while it lights the rest
 OPTIONS = "@ak_buttons"   # line two's right end: its buttons
-ASKS = ("@ak_ask", "@ak_ask1", "@ak_ask2")   # line two while `stop` asks, and shorter (`asks`)
-ASKING = "ak-stop"      # the key table of a client whose `stop` asks
+# Line two while `stop` asks, and shorter, and its answers (`asks`).
+*ASKS, ANSWERS = "@ak_asks", "@ak_asks1", "@ak_asks2", "@ak_answers"
+ASKING = KEEP, STOP = "ak-keep", "ak-stop"   # a client's key table while it asks, by the answer lit
 HIT = "@ak_hit"   # the session id who needs you leads to while the pointer is on it, or nothing
 TOLD, TOLD_END = "@ak_told", "@ak_told_end"   # a digest of its own options, of its right end
 _TASK_STAMP = re.compile(r"([0-9a-f]{16})\.[0-9a-f]{16}")
@@ -126,7 +127,7 @@ def _ask():
     then it closes instantly and if it's not then then it asks the user"."""
     asks = f"#{{&&:#{{{ASKS[0]}}},#{{m:*|stop]*,#{{{OPTIONS}}}}}}}"
     word = "#{?#{m:*|close]*,#{" + OPTIONS + "}},close,stop}"
-    return (f"if-shell -F '{asks}' {{ switch-client -T {ASKING} }} "
+    return (f"if-shell -F '{asks}' {{ switch-client -T {KEEP} }} "
             f"{{ {orch.menu_key(word)} }}")
 
 
@@ -141,7 +142,8 @@ def bindings():
     stays tmux's own too.  The owner, 25 Dec 2026: "do it in both ways like inside of the session,
     be able to press the buttons".
 
-    Asked, Enter, `y` or a click on `stop it` go to the menu told it was answered, `close`, and it
+    Asked, Enter and Space press the answer lit, `keep going` until ← goes to `stop it`.  That and
+    a click on it go to the menu told it was answered, `close`, and it
     stops the seat as its own `stop` does; any other key or click, typed into nothing, takes the
     question away.  The click's own release keeps it, and so does the pointer's way to an answer:
     tmux gives moves no name to bind, so `Any` keeps events with a `mouse_pane`, even on a border
@@ -157,11 +159,13 @@ def bindings():
     keys = {"-n MouseDown1Status": does,
             "x": f"if-shell -F '{seat}' {{ {_ask()} }} "
                  '{ confirm-before -p "kill-pane #P? (y/n)" kill-pane }',
-            **{f"-T {ASKING} {key}": does for key, does in {
-                "Any": f"if-shell -F '#{{mouse_pane}}' {{ switch-client -T {ASKING} }} {{ {ends} }}",
+            **{f"-T {lit} {key}": does for lit, enter in ((KEEP, ends), (STOP, stop)) for key, does in {
+                "Any": f"if-shell -F '#{{mouse_pane}}' {{ switch-client -T {lit} }} {{ {ends} }}",
                 **{f"MouseDown1{on}": ends for on in ("Border", "Pane", "StatusDefault", "StatusRight")},
                 "MouseDown1Status": f"if-shell -F '#{{==:{_ON},close}}' {{ {stop} }} {{ {ends} }}",
-                "Enter": stop, "y": stop}.items()}}
+                **{arrow: f"switch-client -T {to}" for arrow, to in (
+                    ("Left", STOP), ("Right", KEEP), ("Up", lit), ("Down", lit))},
+                "Enter": enter, "Space": enter}.items()}}
     return "".join(f"bind-key {key} {{ {does} }}\n" for key, does in keys.items())
 
 
@@ -228,17 +232,18 @@ def _line_two():
         cells = "#{?#{e|<=:" + run + "," + left + "}," + run + "," + cells + "}"
     buttons = ("#{?client_utf8,#{" + OPTIONS + "},#{" + seat_options.ARROWS + ":" + OPTIONS + "}}")
     key = "#{?" + _KEY_FITS + ",#{" + KEY + "},#{=-" + str(_MENU) + ":" + KEY + "}}"
-    asked = "#{&&:#{==:#{client_key_table}," + ASKING + "},#{" + ASKS[0] + "}}"
+    asked = "#{&&:#{m/r:^(" + "|".join(ASKING) + ")$,#{client_key_table}},#{" + ASKS[0] + "}}"
     return ("#{?" + asked + "," + _question() + ",#[align=left]#{E:" + LEFT + "}#[align=right]"
             "#{?" + _TELLS + ",#{=-" + cells + ":" + buttons + "}," + key + "}}")
 
 
 def _question():
-    """The longest of `ASKS` that fits the client, else the last cut."""
-    found = _cut(ASKS[-1], "#{e|-:#{client_width},1}")
+    """The longest of `ASKS` that fits the client beside `ANSWERS`, else the last cut, and those."""
+    room = "#{e|-:#{client_width},#{w;E:" + ANSWERS + "}}"
+    found = _cut(ASKS[-1], room)
     for ask in reversed(ASKS):
-        found = "#{?#{e|<=:#{w:" + ask + "},#{client_width}},#{" + ask + "}," + found + "}"
-    return found
+        found = "#{?#{e|<=:#{w:" + ask + "}," + room + "},#{" + ask + "}," + found + "}"
+    return found + "#{E:" + ANSWERS + "}"
 
 
 # Each line as tmux draws it from those options, cut with one `…` where it would run off the
@@ -294,19 +299,20 @@ def lines(name, word=None, last="", why="", room=WORD):
 def asks(name, progress):
     """Line two while that seat's `stop` asks, one version for each of `ASKS`, as tmux text:
     whether to stop it and how many of its lines are open of `progress`, (done, total), alone
-    where none is; then without the count, then without the name; each with its two answers, a
-    click away."""
+    where none is; then without the count, then without the name; and its `ANSWERS`, a format,
+    each a click away, the lit one in brackets: only the state's chip stands on a colour here."""
     muted, amber = (terminal.colour(role, tmux=True) for role in ("muted", "amber"))
-    # tmux includes the cell after norange. End on the last letter, before the gap.
-    answers = "".join(f"   #[range=user|{range_},fg=#{tone}]{said[:-1]}#[norange]{said[-1]}#[default]"
-                      for range_, tone, said in (("close", amber, "stop it"),
-                                                 ("keep", muted, "keep going")))
+    side = "#{?#{==:#{client_key_table},%s},%s, }"
+    # tmux includes the cell after norange, the last bracket's.
+    answers = "".join(f" #[range=user|{range_},fg=#{tone}]{side % (lit, '[')}{said}#[norange]"
+                      f"{side % (lit, ']')}#[default]" for lit, range_, tone, said in (
+                          (STOP, "close", amber, "stop it"), (KEEP, "keep", muted, "keep going")))
     done, total = progress
     left = total - done
     count = (f" #[fg=#{muted}]{left} of {total} {'is' if left == 1 else 'are'} still open."
              "#[default]" if left > 0 else "")
     named = f" Stop {orch.tmux_text(name)}?"
-    return [f"{named}{count}{answers}", f"{named}{answers}", f" Stop?{answers}"]
+    return [f"{named}{count}", named, " Stop?", " " + answers]
 
 
 def _hint(text):
@@ -807,5 +813,5 @@ def _write(name, word=None, lasts=None, versions=(), every=False, progress=(0, 0
           [(f"={name}:", option, value)
            for option, value in (*layout(), *zip(TOPS, tops), (CUT, cut), (SENTENCE, reason),
                                  *zip(WHYS, map(_indent, versions)), (KEY, key), _options(name, word),
-                                 *zip(ASKS, asks(name, progress)), ("set-titles-string", title))],
+                                 *zip((*ASKS, ANSWERS), asks(name, progress)), ("set-titles-string", title))],
           task_text=task_text)
