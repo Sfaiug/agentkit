@@ -20,28 +20,16 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
-from fixtures.akseat import plan_line
-from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 from test_key_a_refilled_login_is_used_again import DAYS_AWAY, feed
-from test_key_a_run_continues_with_its_continue_with_marks import seat
-from test_key_exhausted_resume import OFFLINE, SPENT, TITLES, WEEK, record, wait_for, workspaces
+from test_key_a_job_s_task_continues_on_its_continue_with_marks import job
+from test_key_exhausted_resume import OFFLINE, SPENT, WEEK, record, workspaces
 
 SEAT = {"orchestrator": "acme-one", "workers": ["acme-one"], "reviewers": ["acme-one", "acme-two"],
         "continue_with": {"workers": ["acme-two"]}}
 # each task serves a plan line of its own; the second's holds once the first merged, so the job
 # ends on its not-needed hand-in
 CHECKS = ("test -f retry.txt", "test -s retry.txt")
-JOB_PACE = 300  # a job looks at a waiting task once a minute: room for a few looks
-
-
-def receipt(home):
-    """The job's first task as its receipt holds it, or {} while it reads as nothing."""
-    try:
-        path, = home.path.glob(".agentkit/jobs/*/job.json")
-        return json.loads(path.read_text())["tasks"][0]
-    except (OSError, ValueError):
-        return {}
 
 
 class AJobsRunContinuesOnContinueWithMarks(unittest.TestCase):
@@ -68,30 +56,24 @@ class AJobsRunContinuesOnContinueWithMarks(unittest.TestCase):
         cls.fakes["codex"].answer("usage", json.dumps({"meters": [
             {"name": "weekly", "used": 10, "resets_at": resets, "window_secs": WEEK}],
             "error": None}))
-        seat(cls, "fix-api", SEAT)
-        home.write(".agentkit/state/plan-fix-api.md", "".join(f"{plan_line(check)}\n"
-                                                              for check in CHECKS))
-        GitHub(home).grant(cls.rig.slug, "WRITE")
-        tasks = [str(taskfile.write(home, cls.rig.path, title, done_when=(check,)))
-                 for title, check in zip(TITLES, CHECKS)]
-        job = home.spawn("run", *tasks, "--in-order", env={"AGENTKIT_SESSION": "fix-api"})
-
-        wait_for(lambda: receipt(home).get("exhausted_waits") == 2, "parked twice", JOB_PACE)
-        cls.directory = taskfile.runs(home)[0]
+        running = job(cls, SEAT, CHECKS)
+        running.waiting()
+        running.retry()
+        cls.second = running.waiting()
+        cls.directory = taskfile.only_run(home)
         cls.on_two = record(cls.directory)
         # a look that finds neither able to run paces the next one again
-        cls.waited = receipt(home)
-        wait_for(lambda: receipt(home).get("retry_after") != cls.waited["retry_after"],
-                 "looked at the waiting task", JOB_PACE)
-        cls.waiting, cls.kept = receipt(home), record(cls.directory)
+        running.retry()
+        cls.waiting, cls.kept = running.waiting(), record(cls.directory)
 
         feed(home, cls.fakes["claude"], 76, resets)
         cls.lifted = home.ak("usage")
-        cls.code = job.wait(timeout=JOB_PACE)
-        cls.out = home.log("spawn-1.out").read_text() + home.log("spawn-1.err").read_text()
+        running.retry()
+        cls.done = running.result()
         cls.after = record(cls.directory)
 
     def test_parked_on_acme_one_the_job_resumes_it_on_acme_two(self):
+        self.assertEqual(self.second["exhausted_waits"], 2)
         state, worktree = self.on_two, self.on_two["worktree"]
         self.assertEqual((state["state"], state["executor"], state["workers"]),
                          ("exhausted", "acme-two", ["acme-two"]))
@@ -108,7 +90,7 @@ class AJobsRunContinuesOnContinueWithMarks(unittest.TestCase):
 
     def test_once_acme_one_has_room_again_the_job_resumes_it_there(self):
         self.assertEqual(self.lifted.code, 0, self.lifted.out + self.lifted.err)
-        self.assertEqual(self.code, 0, self.out)
+        self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
         state = self.after
         self.assertEqual((state["state"], state["merged"], state["executor"], state["workers"]),
                          ("pass", True, "acme-one", ["acme-one"]))

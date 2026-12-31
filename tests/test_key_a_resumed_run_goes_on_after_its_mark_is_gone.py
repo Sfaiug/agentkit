@@ -11,13 +11,13 @@ fakeadapter.py.
 
 import json
 import sys
-import time
 from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
+from fixtures.clock import WallClock
 from fixtures.gitrig import Rig
 
 ALPHA = {"harness": "claude", "model": "alpha-1"}
@@ -90,7 +90,7 @@ class RemovedExecutor(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         launched(cls, {"claude": [SPENT, "work"], "codex": "pass"})
-        time.sleep(2)       # past the moment the refusal named
+        WallClock(cls.home).advance(2)       # past the moment the refusal named
         beta = {"beta": {**BETA, "model": "beta-2"}}
         akconfig.write(cls.home, beta, workers=["beta"])
         cls.unprovided = cls.home.ak("run", "resume", cls.run_dir.name)

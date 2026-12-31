@@ -7,6 +7,7 @@ keeps its run and lands once the window is back.  Black-box, as
 tests/test_key_exhausted_resume.py.
 """
 
+import json
 import shlex
 import sys
 import unittest
@@ -14,8 +15,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import taskfile
+from fixtures.akbin import Done
+from fixtures.clock import WallClock
 from fixtures.fakegh import GitHub
-from test_key_exhausted_resume import SPENT, TITLES, record, staged
+from test_key_exhausted_resume import SPENT, TITLES, record, staged, wait_for
 
 # GitHub refuses a merge twice, both tries a delivery makes, and main moves under the branch
 # with the second: the job's own retry of the delivery meets the conflict.
@@ -33,12 +36,54 @@ fi
 """
 
 
+class Job:
+    """A running job. Step past a retry only once its receipt shows the wait."""
+
+    def __init__(self, home, *args, env=None):
+        self.home = home
+        self.clock = WallClock(home)
+        self.proc = home.spawn("run", *args, env=env)
+        self.last = None
+
+    def tasks(self):
+        try:
+            path, = self.home.path.glob(".agentkit/jobs/*/job.json")
+            return json.loads(path.read_text())["tasks"]
+        except (OSError, ValueError):
+            return []
+
+    def waiting(self):
+        def parked():
+            if self.proc.poll() is not None:
+                raise AssertionError(self.result())
+            return next((task for task in self.tasks() if task.get("budget_wait")
+                         and task["retry_after"] != self.last), None)
+
+        task = wait_for(parked, "waiting for usage", 300)
+        self.last = task["retry_after"]
+        return task
+
+    def retry(self):
+        self.clock.advance(60)
+
+    def result(self):
+        return Done(self.proc.wait(timeout=600), self.home.log("spawn-1.out").read_text(),
+                    self.home.log("spawn-1.err").read_text())
+
+
+def resumed(home, rig, flag):
+    tasks = [str(taskfile.write(home, rig.path, title)) for title in TITLES]
+    job = Job(home, *tasks, flag)
+    job.waiting()
+    job.retry()
+    return job.result()
+
+
 class AJobWaitsForUsage(unittest.TestCase):
     def test_the_refused_task_is_resumed_and_the_job_ends_with_every_task_passed(self):
         refused = {"final": SPENT + " Try again at {in 5}.", "exit": 1}
         home = staged(type(self), ["opus"], claude=[refused, "work"], codex="pass")
-        tasks = [str(taskfile.write(home, self.rig.path, title)) for title in TITLES]
-        done = home.ak("run", *tasks, "--no-merge", timeout=300)
+        done = resumed(home, self.rig, "--no-merge")
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertNotIn("needs you", done.out + done.err)
         self.assertEqual([record(run)["state"] for run in taskfile.runs(home)], ["pass"] * 2)
@@ -62,8 +107,7 @@ class AJobWaitsForUsage(unittest.TestCase):
         delegate = (home.bin / "gh").read_text().split("\n", 1)[1]
         home.fake("gh", REFUSE_TWICE.format(flag=shlex.quote(str(flag)),
                                             bare=shlex.quote(str(self.rig.bare))) + delegate)
-        tasks = [str(taskfile.write(home, self.rig.path, title)) for title in TITLES]
-        done = home.ak("run", *tasks, "--in-order", timeout=900)
+        done = resumed(home, self.rig, "--in-order")
         self.assertFalse(flag.exists(), "GitHub never refused the merge twice")
         self.assertEqual(done.code, 0, done.out + done.err)
         # the fixer refused on the delivery retry came back on the same run, which landed

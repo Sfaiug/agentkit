@@ -1,6 +1,7 @@
 """`time` as one module sees it, with only that module's own sleeps faked, or as a program a key
 runs reads it (`standing`)."""
 
+import os
 import time
 
 
@@ -27,3 +28,18 @@ def standing(home, variable, at):
     file swapped whole, which a program reading it meanwhile never reads part written."""
     new = home.write(f"clocks/{variable}.new", str(at))
     home.env[variable] = str(new.replace(new.with_suffix("")))
+
+
+class WallClock:
+    """Jump the Home's Python commands forward together, leaving monotonic timeouts alone."""
+
+    def __init__(self, home):
+        self.offset = home.write("clocks/offset", "")
+        hook = home.write("clocks/sitecustomize.py", f"""import os, time
+real = time.time
+time.time = lambda: real() + os.stat({str(self.offset)!r}).st_size
+""")
+        home.env["PYTHONPATH"] = str(hook.parent)
+
+    def advance(self, seconds):
+        os.truncate(self.offset, self.offset.stat().st_size + seconds)

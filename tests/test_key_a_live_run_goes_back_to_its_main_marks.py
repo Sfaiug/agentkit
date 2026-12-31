@@ -8,17 +8,17 @@ parking no second time.  A run with nothing continued never parks."""
 import shlex
 import shutil
 import sys
-import time
 from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import boxable
+from fixtures.clock import WallClock
 from test_key_a_parked_run_goes_back_to_its_main_marks import left
 from test_key_a_run_continues_with_its_continue_with_marks import (MODELS, TABLE, launch, seat,
                                                                    staged)
-from test_key_exhausted_resume import SPENT, record, tick, wait_for
+from test_key_exhausted_resume import SPENT, record, tick
 from test_key_fixer_continues import FIX, PROVEN
 
 BETA = {"orchestrator": "acme-one", "workers": ["beta-one"], "reviewers": ["beta-one"]}
@@ -59,10 +59,10 @@ class Round:
                codex={"final": f"{SPENT} Try again at {{in 3}}.", "exit": 1})
         akconfig.write(cls.home, {**MODELS, "beta-two": "codex"}, workers=["acme-one"],
                        reviewers=["beta-one"], extra=TABLE)
-        cls.directory, moment = launch(cls, "Add retry file", "fix-api", cls.held), time.time() + 4
+        cls.directory = launch(cls, "Add retry file", "fix-api", cls.held)
         left(cls.directory, **cls.marks)
         seat(cls, "fix-api", {**cls.held, **cls.marks})     # ak rebinds a run, never its seat
-        wait_for(lambda: time.time() > moment, "reached the moment named", bound=60)
+        WallClock(cls.home).advance(4)
         back = signed_out(cls.fakes["claude"])
         cls.fakes["claude"].behave(cls.claude)
         cls.fakes["codex"].behave(*cls.turns(back))
