@@ -1097,10 +1097,12 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
             # read-only even when a `--no-worktree` checkout is HOME itself.
             if folder := history.note_turn_machine(run_dir, out_dir):
                 hidden.append(folder)
+        if token := config.worker_token(entry["harness"], turn_env.get(config.ACCOUNT_ENV)):
+            token = Path(workspace, turn_env.get("HOME") or Path.home(), ".agentkit", config.PLACES["SECRETS"], token)
         with box.command(cmd, turn_env, out_dir, cwd=workspace,
                          state=paths.get("state", ()), places=places,
                          logins=paths.get("logins", ()),
-                         hidden=hidden) as (cmd, turn_env, spawn), \
+                         hidden=hidden, token=token) as (cmd, turn_env, spawn), \
                 own.open("wb") as err:
             code, _, killed = launch(cmd, env=turn_env, stderr=err, **spawn)
         if not killed:
