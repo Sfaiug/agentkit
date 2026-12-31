@@ -10,6 +10,7 @@ import copy
 import errno
 import fcntl
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -440,6 +441,7 @@ def seat_runs(prefetch, select, census, seat, damaged):
 _NAMED_FIELDS = ("repo", "branch", "run_id", "change", "pr", "review_pr", "state", "error_retry_at",
                  "followup", "split_suite")
 _NAMED_HINT_FILE = "named-runs.json"
+_NAMED_HEADER = 65        # SHA-256 in hex and the newline
 _NAMED_LIMIT = 64 << 20   # A long repo name repeated through the archive can exceed 16 MiB.
 _PRIMED_NAMED = set()
 _PENDING_NAMED = {}       # stamps to compare at the first admission after priming
@@ -466,7 +468,7 @@ def _named(state):
 
 
 def _read_named_hints(path, root):
-    header = 65   # SHA-256 in hex and the newline
+    header = _NAMED_HEADER
     with config.open_regular(path) as file:
         size = os.fstat(file.fileno()).st_size
         if not header <= size < _NAMED_LIMIT:
@@ -638,6 +640,33 @@ def _read_named_hints(path, root):
     return entries
 
 
+def _encode_named_hints(root, entries):
+    # Encode entries in batches into one buffer so refresh avoids whole-archive copies;
+    # ASCII escapes round-trip surrogateescaped bytes in root and run names.
+    encode = json.JSONEncoder(separators=(",", ":")).encode
+    prefix = encode({"v": 1, "runs": root, "fields": _NAMED_FIELDS, "entries": {}}).encode("ascii")
+    if _NAMED_HEADER + len(prefix) >= _NAMED_LIMIT:
+        return None
+    buf = bytearray(_NAMED_HEADER)
+    buf.extend(prefix[:-2])
+    if entries:
+        step = math.isqrt(len(entries))
+        items = iter(entries.items())
+        first = True
+        while batch := dict(itertools.islice(items, step)):
+            with memoryview(encode(batch).encode("ascii")) as chunk:
+                if len(buf) + (0 if first else 1) + len(chunk) >= _NAMED_LIMIT:
+                    return None
+                if not first:
+                    buf.extend(b",")
+                buf.extend(chunk[1:-1])
+            first = False
+    buf.extend(b"}}")
+    with memoryview(buf) as view:
+        view[:_NAMED_HEADER] = hashlib.sha256(view[_NAMED_HEADER:]).hexdigest().encode("ascii") + b"\n"
+    return buf
+
+
 def _prime_named():
     try:
         runs, tmp = os.fsdecode(config.RUNS), config.TMP
@@ -751,11 +780,7 @@ def prewarm_unended():
             previous.get(name) != stamp for name, (stamp, _) in current.items())
         if not changed or changed * changed < len(current):
             return
-        # ASCII escapes round-trip surrogateescaped bytes in root and run names.
-        payload = json.dumps({"v": 1, "runs": root, "fields": _NAMED_FIELDS, "entries": current},
-                             separators=(",", ":")).encode("ascii")
-        data = hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload
-        if len(data) < _NAMED_LIMIT:
+        if (data := _encode_named_hints(root, current)) is not None:
             from . import orch
             os.makedirs(os.path.dirname(target), exist_ok=True)
             orch.replace_file(target, data)

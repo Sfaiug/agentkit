@@ -289,9 +289,11 @@ class NamedTransfer(unittest.TestCase):
                 compact.update(pairs)
             return pairs
 
-        with patch.object(parsed, "confirmed", snapshot), patch.object(json, "dumps", wraps=json.dumps) as dump:
+        with patch.object(parsed, "confirmed", snapshot), \
+                patch.object(record, "_encode_named_hints", wraps=record._encode_named_hints) as encode:
             record.prewarm_unended()
-        entries = next(call.args[0]["entries"] for call in dump.call_args_list if "entries" in call.args[0])
+        encode.assert_called_once()
+        entries = encode.call_args.args[1]
         self.assertEqual(set(entries), {"finished-run", "renamed", "whole-run"})
         self.assertEqual(entries["renamed"][1]["run_id"], "other-run")
         self.assertNotIn("notes", entries["whole-run"][1])
@@ -300,6 +302,110 @@ class NamedTransfer(unittest.TestCase):
                 self.assertIs(name, pair[1]["run_id"])
             if name != "whole-run":
                 self.assertIs(pair, compact[str(config.RUNS / name / "run.json")])
+
+    def test_refresh_encodes_records_in_batches(self):
+        root = os.path.realpath(config.RUNS)
+        orig_encode = json.JSONEncoder.encode
+
+        def reference(entries):
+            payload = json.dumps({"v": 1, "runs": root, "fields": record._NAMED_FIELDS, "entries": entries},
+                                 separators=(",", ":")).encode("ascii")
+            return hashlib.sha256(payload).hexdigest().encode("ascii") + b"\n" + payload
+
+        def refresh_with_spy():
+            encoded = []
+
+            def spy(encoder, obj):
+                encoded.append(obj)
+                return orig_encode(encoder, obj)
+
+            with patch.dict(parsed._KEPT, clear=True), patch.object(record, "_PRIMED_NAMED", set()), \
+                    patch.dict(record._PENDING_NAMED, clear=True), \
+                    patch.object(record, "_encode_named_hints", wraps=record._encode_named_hints) as helper, \
+                    patch.object(json.JSONEncoder, "encode", spy):
+                record.prewarm_unended()
+            return encoded, helper
+
+        # Multi-batch refresh with ASCII escapes, non-ASCII text and surrogateescaped names.
+        for name, repo, branch in (
+            (os.fsdecode(b"byte-\xff"), "acme/コンポーネント/widgets-🌱", 'ak/"q\\\n\t'),
+            ('quoted-"\\name"', 'acme/with,comma:{brace}\\"line\n', "ak/special"),
+            ("run-🌱", "acme/widgets", "ak/sprout"),
+        ):
+            self.put(name, branch=branch, repo=repo)
+        for i in range(14):
+            self.put(f"run-{i:02}", state=record.ENDED[i % len(record.ENDED)])
+
+        encoded, helper = refresh_with_spy()
+        helper.assert_called_once()
+        captured = helper.call_args.args[1]
+        published = self.hint.read_bytes()
+        self.assertEqual(len(captured), 17)
+        self.assertTrue(published.isascii())
+        self.assertEqual(published, reference(captured))
+        self.assertEqual(set(record._read_named_hints(self.hint, root)), set(captured))
+
+        parents = [obj for obj in encoded if isinstance(obj, dict) and "entries" in obj]
+        batches = [obj for obj in encoded if isinstance(obj, dict) and "entries" not in obj]
+        self.assertEqual(len(parents), 1)
+        self.assertEqual(parents[0]["entries"], {})
+        self.assertGreater(len(batches), 1)
+        self.assertTrue(all(0 < len(batch) < len(captured) for batch in batches))
+        self.assertEqual([key for batch in batches for key in batch], list(captured))
+
+        # Size boundary: exact fit (< _NAMED_LIMIT), exact reject (== _NAMED_LIMIT), and early stop.
+        previous = reference({"prev": ([1, 2, 3, 4, 5], {"repo": "acme", "run_id": "prev", "state": "pass"})})
+        self.hint.write_bytes(previous)
+        with patch.object(record, "_NAMED_LIMIT", len(published) + 1):
+            refresh_with_spy()
+        self.assertEqual(self.hint.read_bytes(), published)
+
+        self.hint.write_bytes(previous)
+        with patch.object(record, "_NAMED_LIMIT", len(published)), \
+                patch.object(orch, "replace_file", side_effect=AssertionError):
+            refresh_with_spy()
+        self.assertEqual(self.hint.read_bytes(), previous)
+
+        tight = len(reference(batches[0])) + 1
+        with patch.object(record, "_NAMED_LIMIT", tight), \
+                patch.object(orch, "replace_file", side_effect=AssertionError):
+            stopped, _ = refresh_with_spy()
+        self.assertEqual(self.hint.read_bytes(), previous)
+        self.assertLess(len(stopped), len(encoded))
+
+        # Empty refresh after all finished runs are gone.
+        self.hint.write_bytes(published)
+        for name in list(self.names):
+            if name != "active":
+                for child in (config.RUNS / name).iterdir():
+                    child.unlink()
+                (config.RUNS / name).rmdir()
+                del self.names[name]
+        empty_encoded, _ = refresh_with_spy()
+        empty_want = reference({})
+        self.assertEqual(self.hint.read_bytes(), empty_want)
+        self.assertEqual(record._read_named_hints(self.hint, root), {})
+        self.assertEqual(len(empty_encoded), 1)
+        self.assertEqual(empty_encoded[0]["entries"], {})
+
+        with patch.object(record, "_NAMED_LIMIT", len(empty_want) + 1):
+            self.assertEqual(record._encode_named_hints(root, {}), empty_want)
+        with patch.object(record, "_NAMED_LIMIT", len(empty_want)):
+            self.assertIsNone(record._encode_named_hints(root, captured))
+
+        # Single large record: fits below limit, rejected at exact limit leaving previous file alone.
+        self.put("huge", repo="acme/" + "segment/" * 2048)
+        _, huge_helper = refresh_with_spy()
+        huge_published = self.hint.read_bytes()
+        huge_captured = huge_helper.call_args.args[1]
+        self.assertEqual(set(huge_captured), {"huge"})
+        self.assertEqual(huge_published, reference(huge_captured))
+        self.assertEqual(set(record._read_named_hints(self.hint, root)), {"huge"})
+        self.hint.write_bytes(empty_want)
+        with patch.object(record, "_NAMED_LIMIT", len(huge_published)), \
+                patch.object(orch, "replace_file", side_effect=AssertionError):
+            refresh_with_spy()
+        self.assertEqual(self.hint.read_bytes(), empty_want)
 
     def test_whole_reads_do_not_evict_names(self):
         self.seed(4)
