@@ -99,7 +99,7 @@ def unreported(repo):
     or on another branch, may declare an older one or none (17 Nov 2026: two projects whose
     suites landed whole and reported nothing read as declaring no suite).  Landings, suite and
     times are this checkout's alone, whatever others share its name or git's environment names;
-    one git cannot identify is not named."""
+    one whose repository or suite git cannot read is not named."""
     from . import gate
     # At every done seat's Stop, skip Git until a landing and the full history once a test
     # has a time. Check again below in case a landing just wrote its times.
@@ -108,8 +108,11 @@ def unreported(repo):
     if project is None or read(_kept(project)):
         return False
     checks = history.landing_checks(name, project)
-    suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF,
-                                              env=gitcall.base_env(repo))
+    try:
+        suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF,
+                                                  env=gitcall.base_env(repo))
+    except (config.Error, OSError):
+        return False
     if not suite:
         return False
     shares, whole = {}, False

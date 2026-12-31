@@ -360,6 +360,29 @@ class SilentLandings(LiveRuns):
                 self.assertFalse(suite_times.unreported(self.repo))
                 read.assert_called_once_with(str(self.repo), strict=True)
 
+    def test_an_unreadable_rules_ref_is_not_named(self):
+        src, partial = self.root / "promisor", self.root / "partial" / "acme"
+        src.mkdir()
+        self.git(src, "init", "-qb", "main")
+        self.git(src, "config", "user.name", "acme")
+        self.git(src, "config", "user.email", "acme@example.invalid")
+        self.git(src, "config", "uploadpack.allowFilter", "true")
+        (src / "AGENTS.md").write_text("---\ntests: check\n---\n")
+        self.git(src, "add", "AGENTS.md")
+        self.git(src, "commit", "-qm", "init")
+        self.git(self.root, "clone", "-q", "--no-checkout", "--filter=blob:none",
+                 f"file://{src}", partial)
+        shutil.rmtree(src)
+        self.landed("promisor", partial)
+        self.assertFalse(suite_times.unreported(partial))
+
+        self.landed("checked", self.repo)
+        for failure in (config.Error("missing object"), gitcall.Stopped("timeout"),
+                        OSError("cannot fork")):
+            with self.subTest(failure=type(failure).__name__), \
+                    patch.object(gitcall, "declared_suite", side_effect=failure):
+                self.assertFalse(suite_times.unreported(self.repo))
+
     def test_pieces_of_two_checkouts_never_make_one_whole_suite(self):
         one, two = "AK_SHARD=1/2 check", "AK_SHARD=2/2 check"
         self.landed("first", self.repo, one)
