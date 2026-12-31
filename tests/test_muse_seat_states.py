@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import REPO
 from agentkit import config, orch, watch
+from agentkit.harness import muse
 
 SEAT = "fix-api"
 FIX = REPO / "tests/fixtures"
@@ -163,10 +164,15 @@ class TheQuestion(Seat):
         late = self.fire(ANSWERED)
         for event, kind, state in (("Notification", "question_prompt", "asking"), ("Interrupt", "", "at_prompt")):
             newest = {"event": event, "kind": kind, "text": "", "at": late["at"] - 1}
-            with (self.subTest(newest=event), patch.object(watch, "hook_facts", return_value=late),
-                  patch.object(orch.harness_plugin("muse"), "card", return_value=newest)):
-                fact = watch.seat_fact(SEAT, "muse", {"cwd": str(self.home)})
-                self.assertEqual(watch.hook_state("muse", fact)[0], state)
+            # until a turn ends after `/new`, the seat still reads the conversation before it,
+            # whose last card says nothing of an answer given in the new one
+            for read_from, reads in ((ANSWERED["session_id"], state), ("before-new", "working")):
+                record = {"cwd": str(self.home), "conversation": read_from, "id_source": muse.SOURCE}
+                with (self.subTest(newest=event, read_from=read_from),
+                      patch.object(watch, "hook_facts", return_value=late),
+                      patch.object(orch.harness_plugin("muse"), "card", return_value=newest)):
+                    fact = watch.seat_fact(SEAT, "muse", record)
+                    self.assertEqual(watch.hook_state("muse", fact)[0], reads)
 
     def test_the_batches_its_reminders_run_beside_it_say_nothing(self):
         self.assertIsNone(self.fire(REMINDED))

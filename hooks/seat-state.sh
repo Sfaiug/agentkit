@@ -107,10 +107,11 @@ seat_state() {
     # a NUL or a trailing newline (`looker.record`): handed over where an owner's words go, which
     # it has none of and which a looker from before reads nothing from, across a checkout swap.
     # A sub-agent's failure is not the seat's turn's: no words of it are the seat's.
+    # A tool batch's payload goes the same way, for the conversation it names.
     if [[ $event = StopFailure && $sub = true ]]; then
       said='{"child":true}'
       text=''
-    elif [[ $event = StopFailure ]]; then
+    elif [[ $event = StopFailure || $event = PostToolBatch ]]; then
       said=$payload
     fi
     printf '%s\0%s' "$said" "$text" | /usr/bin/env python3 \
