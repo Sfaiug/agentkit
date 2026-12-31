@@ -1,7 +1,7 @@
-"""Run the static checks in the first share, then both landing parts and the gate's contract
-together, keeping progress live and outputs separate. Each test that fails is named in the file
-AK_FAILED names; with AK_ONLY set only the tests its file lists run, whatever the share
-(suite_shares.listed), each named in the file AK_RAN names, smoke.sh's blocks as
+"""Run the static checks in the first share, then both landing parts together with the gate's
+contract in the first share, keeping progress live and outputs separate. Each test that fails is
+named in the file AK_FAILED names; with AK_ONLY set only the tests its file lists run, whatever
+the share (suite_shares.listed), each named in the file AK_RAN names, smoke.sh's blocks as
 `tests/smoke.sh#<check>`, or in AK_NOT_THERE's where its file is none of the suite's."""
 
 import contextlib
@@ -53,23 +53,28 @@ def name_ran(tests, failed=()):
 
 
 @contextlib.contextmanager
-def waited(command, **kwargs):
-    """Run `command` in a Popen, time it to its exit, and name it once waited for, even on
-    unwind: failed if it did."""
+def run_contract(enabled):
+    """Run CONTRACT in a Popen with its own buffered output when `enabled`, timing it to its exit
+    and naming it once waited for, even on unwind: failed if it did."""
+    if not enabled:
+        yield None, None, None
+        return
     proc, took = None, []
-    try:
-        began = time.monotonic()
-        with subprocess.Popen(part(*command), **kwargs) as proc:
-            # Wait in a daemon thread so the check's seconds end when it does, not when the
-            # slower parts beside it finish; Popen.__exit__ still leaves promptly on SIGINT.
-            watcher = threading.Thread(
-                target=lambda: (proc.wait(), took.append(time.monotonic() - began)),
-                daemon=True)
-            watcher.start()
-            yield proc, lambda: (watcher.join(), took[0])[1]
-    finally:
-        if proc is not None and proc.returncode is not None:
-            name_ran([command[-1]], [command[-1]] if proc.returncode else ())
+    with tempfile.NamedTemporaryFile() as checked:
+        try:
+            began = time.monotonic()
+            with subprocess.Popen((sys.executable, CONTRACT), stdout=checked,
+                                  stderr=subprocess.STDOUT) as proc:
+                # Wait in a daemon thread so the check's seconds end when it does, not when the
+                # slower parts beside it finish; Popen.__exit__ still leaves promptly on SIGINT.
+                watcher = threading.Thread(
+                    target=lambda: (proc.wait(), took.append(time.monotonic() - began)),
+                    daemon=True)
+                watcher.start()
+                yield proc, checked.name, lambda: (watcher.join(), took[0])[1]
+        finally:
+            if proc is not None and proc.returncode is not None:
+                name_ran([CONTRACT], [CONTRACT] if proc.returncode else ())
 
 
 def status(code):
@@ -130,11 +135,13 @@ if failed := [check for check, code in codes.items() if code]:
     sys.exit(status(codes[failed[0]]))
 
 # every_file.py re-runs a failed file with nothing of this piece beside it: it waits for the
-# end of its standard input, closed below once smoke.sh and the contract have ended, and by
+# end of its standard input, closed below once smoke.sh and any contract have ended, and by
 # `files` itself, before it waits for the runner, when an error ends this script early.
-with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as checked, \
-        waited((sys.executable, CONTRACT), stdout=checked,
-               stderr=subprocess.STDOUT) as (contract, contract_took), \
+# The contract exercises every share of its own stand-in suite, so only the first share (or a
+# listed run naming it) runs it; later shares never start or wait for it.
+with tempfile.NamedTemporaryFile() as output, \
+        run_contract(first and (only is None or CONTRACT in only)) as (
+            contract, checked, contract_took), \
         subprocess.Popen([sys.executable, "tests/every_file.py", ".", "0"],
                          stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as files:
     smoke_began = time.monotonic()
@@ -169,18 +176,19 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
         while True:
             code = files.poll()
             # The contract may outlast smoke.sh: the files' progress streams meanwhile.
-            if contract.poll() is not None:
+            if contract is None or contract.poll() is not None:
                 files.stdin.close()
             drain(buffered)
             # Read after observing exit so the final bytes cannot race the last drain.
             if code is not None:
                 break
             time.sleep(0.1)
-    with open(checked.name, "rb") as contract_output:
-        contract.wait()
-        drain(contract_output)
-    report_passed(CONTRACT, contract.returncode, contract_took())
+    if contract is not None:
+        with open(checked, "rb") as contract_output:
+            contract.wait()
+            drain(contract_output)
+        report_passed(CONTRACT, contract.returncode, contract_took())
     if unnamed is not None:
         raise unnamed
 # every_file.py named its own failed files before it ended.
-sys.exit(status(code or smoke or contract.returncode))
+sys.exit(status(code or smoke or (contract.returncode if contract is not None else 0)))
