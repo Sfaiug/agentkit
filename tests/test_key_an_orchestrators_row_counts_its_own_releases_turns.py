@@ -14,9 +14,10 @@ from test_key_models_own_tables import home_of
 
 class OrchestratorReleases(unittest.TestCase):
     def test_one_name_at_one_effort_ran_three_releases(self):
-        # the last two one model on two harnesses; nobody's task ran nova-9
+        # the last two one model on two harnesses; nobody's task ran the model nova,
+        # whose id is the name the pick's row stands under
         releases = [("claude", "nova-1", THEN - DAY, 3600, 0), ("claude", "nova-2", THEN, 7200, 2),
-                    ("codex", "nova-2", THEN, 14400, 1), ("claude", "nova-9", THEN, 18000, 3)]
+                    ("codex", "nova-2", THEN, 14400, 1), ("claude", "nova", THEN, 18000, 3)]
         teams = [(f"{harness}-{model}", 20, 20, {
                      "orchestrator_harness": harness, "orchestrator_model": model,
                      "started_at": at - 600, "finished_at": at})
@@ -54,7 +55,7 @@ class OrchestratorReleases(unittest.TestCase):
                          {release[:2]: (20, 20 * release[4]) for release in releases[:3]}
                          | {("claude", "nova"): (0, 0)})
         # a release's turns over its 20 tasks and the 20 of no release, the turn of none over all
-        # 80, all the pick's row says; nova-9's over all too, which only the team's line says
+        # 80, all the pick's row says; nova's over all too, which only the team's line says
         self.assertEqual(re.findall(r"[Nn]ova ?(\d?) high.* (\S+) h", shown),
                          [("", "0.5"), ("1", "1.0"), ("2", "1.5"), ("2", "2.5")])
         self.assertIn("80 of 80 tasks merged, 5.0 h per merged task", shown)

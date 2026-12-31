@@ -277,7 +277,7 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
             if name is None:
                 row["usage"][role] = used.by_model()[model]
             row["usage"][role].seconds = Counter({ran: took for ran, took in used.seconds.items()
-                if ran[1] is None or same_release(ran, (harness, model))})
+                if ran[1] is None or name is None and same_release(ran, (harness, model))})
         own[role] = [*(rows.pop(one) for one in lead), *(rows[one] for one in sorted(
             rows, key=lambda one: (-total.get(one, 0), one[1], *(
                 (part is None, part or "") for part in (one[0], one[2], one[3])))))]
