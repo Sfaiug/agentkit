@@ -50,12 +50,13 @@ box.check, job.save_job = read, saved
 sys.argv = [ak, "run", "resume", sys.argv[3]]
 runpy.run_path(ak, run_name="__main__")
 """
-# tmux for ak: as the first key with the job's end goes in, the seat's record is kept and its wait changed
+# tmux for ak: the first key with the job's end changes the seat's wait, its record kept before and after
 TYPING = """#!/usr/bin/env python3
 import os, shutil, subprocess, sys
 if "send-keys" in sys.argv and {job!r} in " ".join(sys.argv) and not os.path.exists({kept!r}):
     shutil.copy({seat!r}, {kept!r})
     subprocess.run([*{wait!r}, "the notes"], check=True, env=dict(os.environ, AGENTKIT_SESSION="acme"))
+    shutil.copy({seat!r}, {kept!r} + ".after")
 os.execv({real!r}, ["tmux", *sys.argv[1:]])
 """
 
@@ -143,7 +144,9 @@ class RecoveryThroughHandback(unittest.TestCase):
         self.assertEqual(len(lines), 1, lines)
         self.assertIn(JOB, lines[0])
         self.assertEqual(json.loads(kept.read_text())["wait"], newer)
-        self.assertEqual(self.state("state/seat-acme.json")["wait"]["on"], "the notes")
+        newest = json.loads(Path(f"{kept}.after").read_text())["wait"]
+        self.assertEqual(newest["on"], "the notes")
+        self.assertEqual(self.state("state/seat-acme.json")["wait"], newest)
 
         self.ak("run", "clean", run.name)
         self.assertFalse((home.path / ".agentkit/wt" / run.name).exists())
