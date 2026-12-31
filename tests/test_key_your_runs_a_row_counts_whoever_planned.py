@@ -18,7 +18,7 @@ from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 from test_key_models_own_tables import MODELS as BASE_MODELS, NOVA, reviews
-from test_key_your_runs_screen import HEAD, body_lines, counted
+from test_key_your_runs_screen import HEAD, body_lines, counted, your_runs_drawn
 
 MODELS = {**BASE_MODELS, "sage": {"harness": "claude", "label": "Acme Sage 6"}}
 # Two orchestrators with the same builder (bolt max) and reviewer (crux medium), plus one task
@@ -52,7 +52,7 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.open("Your runs")
-        shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
+        shown = lines(term.wait(your_runs_drawn))
         self.assertTrue(shown[0].startswith(HEAD), shown[0])
         return term, shown
 

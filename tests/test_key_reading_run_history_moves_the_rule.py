@@ -26,6 +26,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 from test_key_restart_says_restarting import OFFLINE, lines
+from test_key_your_runs_screen import your_runs_drawn
 
 NOW = int(time.time())
 DOING = "reading what your runs did"
@@ -149,8 +150,7 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         return term
 
     def test_your_runs_waits_with_gliding_rule_and_drops_keys(self):
-        term = self.verify_page("Your runs", YOUR_RUNS,
-                                lambda s: "esc back" in s and "REVIEWER" in s, ("Space", "j"))
+        term = self.verify_page("Your runs", YOUR_RUNS, your_runs_drawn, ("Space", "j"))
         # ↓ and Space, read after any key let through from the wait, unmark the builder, where such a
         # `j` would have them unmark the reviewer; the clock a second on at each look ends whatever
         # motion they start, whenever they are read

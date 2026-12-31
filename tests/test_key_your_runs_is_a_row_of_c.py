@@ -13,7 +13,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import TEAMS, home_of
-from test_key_your_runs_screen import HEAD, ORCH_KEYS, last_line
+from test_key_your_runs_screen import HEAD, ORCH_KEYS, last_line, your_runs_drawn
 
 NO_COLOR_ENV = {**ENV, "NO_COLOR": "1"}
 
@@ -51,7 +51,7 @@ class YourRunsIsARowOfC(unittest.TestCase):
         self.assertIn("⏎ open", last_line(on_row))
         self.assertNotIn("r your runs", last_line(on_row))
         term.keys("Enter")
-        opened = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
+        opened = lines(term.wait(your_runs_drawn))
         self.assertTrue(opened[0].startswith(HEAD), opened[0])
         self.assertEqual(last_line(opened), ORCH_KEYS)
         term.keys("Escape")

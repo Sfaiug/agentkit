@@ -54,6 +54,11 @@ def counted(term, team, rows, *keys):
 last_line = lambda shown: next((l for l in reversed(shown) if l), "")
 
 
+def your_runs_drawn(screen, keys=ORCH_KEYS):
+    """True once `config · your runs` has drawn its tables and cleared any taller page below."""
+    return "REVIEWER" in screen and last_line(lines(screen)) == keys
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsScreen(unittest.TestCase):
     def setUp(self):
@@ -71,7 +76,7 @@ class YourRunsScreen(unittest.TestCase):
         term, _ = self.open_c()
         term.keys("Escape")
         term.open("Your runs")
-        shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
+        shown = lines(term.wait(your_runs_drawn))
         self.assertTrue(shown[0].startswith(HEAD), shown[0])
         self.assertEqual((body_lines(shown), last_line(shown)), (AT_100, ORCH_KEYS))
         state = self.home.path / ".agentkit/state"
@@ -87,8 +92,7 @@ class YourRunsScreen(unittest.TestCase):
         term, c_shown = self.open_c((40, 50))     # c shows its `Your runs` row on 50 lines
         row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)
         term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
-        # During the draw the longer config page can still have keys below this footer.
-        folded = lines(term.wait(lambda s: "- in all" in s and last_line(lines(s)) == ORCH_KEYS))
+        folded = lines(term.wait(your_runs_drawn))
         self.assertTrue(folded[0].startswith(HEAD), folded[0])
         self.assertEqual(body_lines(folded), AT_40)
 

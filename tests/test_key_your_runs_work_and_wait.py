@@ -15,7 +15,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
-from test_key_your_runs_screen import HEAD, ORCH_KEYS, body_lines, last_line
+from test_key_your_runs_screen import HEAD, KEYS, ORCH_KEYS, body_lines, last_line, your_runs_drawn
 
 # Distinct hours for each of ledger.HOURS' four parts so moving or dropping any part changes work
 # or wait:
@@ -47,7 +47,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.open("Your runs")
-        shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
+        shown = lines(term.wait(your_runs_drawn))
         self.assertTrue(shown[0].startswith(HEAD), shown[0])
         self.assertEqual(last_line(shown), ORCH_KEYS)
         return term, body_lines(shown)
@@ -74,7 +74,8 @@ class YourRunsWorkAndWait(unittest.TestCase):
              "  - in all"])
         # Marking gale beside bolt sums all four parts across both (54 h work, 104 h wait / 30 live)
         term.keys("Down", "Down", "Space")
-        marked = body_lines(lines(term.wait(lambda s: "■ gale high" in s and "Marked together:" in s)))
+        marked = body_lines(lines(term.wait(
+            lambda s: "■ gale high" in s and "Marked together:" in s and your_runs_drawn(s, KEYS))))
         self.assertEqual(
             marked[0],
             "Marked together: 30 of 40 tasks merged, 1.8 h of work and 3.5 h of wait per merged task")
