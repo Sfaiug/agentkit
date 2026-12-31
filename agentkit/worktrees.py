@@ -1057,8 +1057,10 @@ def _take_checkout(state, wt, log, keep_branch, *,
             if not gc._remove_observed(wt, observed) or not tree_missing(wt):
                 return _refuse(state, wt, log, "it changed during removal", run_dir)
     if keep_branch:
-        # A retry on a missing checkout cannot vouch for a possibly reused branch name.
-        if locked and receipt is not None and not receipt.get("branch_removed"):
+        # Record only exceptions to the ending. A missing checkout cannot vouch for a
+        # possibly reused branch name.
+        if (locked and receipt is not None and not receipt.get("branch_removed")
+                and run_record.branch_gone(receipt)):
             receipt["branch_kept"] = state["branch_kept"] = branch
         return True
     check_activity()
@@ -1066,7 +1068,9 @@ def _take_checkout(state, wt, log, keep_branch, *,
     if dropped is False and not locked:
         return _refuse(state, wt, log, "could not release its branch", run_dir)
     if dropped:
-        if receipt is not None and receipt.get("branch_kept") == branch:
+        # A later deletion also overrides retention implied by the original ending.
+        if (receipt is not None and (not locked or receipt.get("branch_kept") == branch)
+                and not run_record.branch_gone(receipt)):
             receipt["branch_removed"] = True
         state["branch_removed"] = branch
     return dropped is not False

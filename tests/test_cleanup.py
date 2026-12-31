@@ -204,11 +204,14 @@ class Cleanup(Sandbox):
 
     def test_unconfirmed_merge_keeps_the_change_on_its_branch(self):
         self.assertFalse(run_record.branch_gone({"state": "fail", "merged": "false"}))
-        for name, merged in (("draft", "false"), ("failed", True)):
+        for name, merged in (("draft", "false"), ("failed", True), ("unmerged", False)):
             with self.subTest(merged=merged):
                 directory, wt, branch = self.receipt(name, state="fail", verdict="FAIL", merged=merged)
                 state = run_record.read_state(directory)
+                before = (directory / "run.json").read_bytes()
                 self.assertTrue(worktrees.drop_checkout(state, self.fail, run_dir=directory))
+                if merged is not True:
+                    self.assertEqual((directory / "run.json").read_bytes(), before)
                 self.assertFalse(wt.exists())
                 self.assertTrue(self.branch_exists(branch))
                 self.assertEqual(status.workspace_location(state, False), "removed; branch/PR retained")
