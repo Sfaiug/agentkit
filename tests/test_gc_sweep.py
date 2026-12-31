@@ -42,6 +42,8 @@ class GcSweep(Sandbox):
         # No process holds these checkouts: on a busy host git's detached auto maintenance, or a
         # harness scanning this one, is still in one as the collection looks, and it stays.
         self.stack.enter_context(patch.object(retention, "process_dirs", return_value=[]))
+        # Each automatic sweep here is a scheduled pass, including retries.
+        self.stack.enter_context(patch.object(gc, "gc_due", return_value=True))
         self.repo = self.make_repo("repo")
         self.other = self.make_repo("other")
 
@@ -205,8 +207,7 @@ class GcSweep(Sandbox):
 
         self.assertEqual(set(logs(False)), {*kept, large})
         self.assertEqual(logs(True), {large: retention.fingerprint(large)})
-        with patch.object(gc, "gc_due", return_value=True):
-            gc.gc(lambda _: None, automatic=True)
+        gc.gc(lambda _: None, automatic=True)
         for path, content in kept.items():
             self.assertEqual(path.read_bytes(), content)
             self.assertFalse(path.with_name(path.name + ".gz").exists())
@@ -232,8 +233,7 @@ class GcSweep(Sandbox):
         mismatch.write_bytes(gzip.compress(b"old"))
         plan = gc.gc_plan(automatic=True)
         self.assertEqual({Path(i["path"]) for i in plan if i["kind"] == "merged-log"}, {log, empty})
-        with patch.object(gc, "gc_due", return_value=True):
-            gc.gc(lambda _: None, automatic=True)
+        gc.gc(lambda _: None, automatic=True)
         self.assertFalse(log.exists() or empty.exists() or part.exists())
         self.assertEqual(gzip.decompress(archive.read_bytes()), b"log\n")
         self.assertEqual(gzip.decompress((root / "stderr.log.gz").read_bytes()), b"")
@@ -1638,9 +1638,7 @@ class GcSweep(Sandbox):
         self.assertEqual(gzip.decompress((logged / "log.txt.gz").read_bytes()), b"log\nlate\n")
 
     def test_collector_keeps_checkouts_opened_during_project_cleanup(self):
-        (self.repo / "AGENTS.md").write_text("---\ncleanup: true\n---\n")
-        self.git(self.repo, "add", "AGENTS.md")
-        self.git(self.repo, "commit", "-qm", "declare cleanup")
+        self._declare_cleanup()
         busy = []
         for name, state, merged, days in (("old", "pass", True, 35), ("merged", "pass", True, 2),
                                           ("unmerged", "pass", False, 9), ("ended", "fail", False, 9)):
@@ -1674,8 +1672,8 @@ class GcSweep(Sandbox):
                 self.assertNotIn(str(wt), removed)
                 self.assertNotIn(str(directory), removed)
 
-    def _declare_cleanup(self):
-        (self.repo / "AGENTS.md").write_text("---\ncleanup: true\n---\n")
+    def _declare_cleanup(self, command="true"):
+        (self.repo / "AGENTS.md").write_text(f"---\ncleanup: {command}\n---\n")
         self.git(self.repo, "add", "AGENTS.md")
         self.git(self.repo, "commit", "-qm", "declare cleanup")
 
@@ -1731,7 +1729,6 @@ class GcSweep(Sandbox):
                   "for fh in files:\n    fh.write('second'); fh.close()\n")
         for mode in (False, True, "manual"):
             with self.subTest(mode=mode):
-                (config.STATE / "gc.json").unlink(missing_ok=True)
                 then = time.time() - 35 * DAY
                 directory, wt, branch = self.receipt(
                     f"writer-{mode}", self.repo, started_at=then, finished_at=then)
@@ -1752,7 +1749,6 @@ class GcSweep(Sandbox):
                         with (patch.object(retention, "process_dirs", side_effect=procs),
                               patch.object(worktrees, "_run_cleanup_line", during_writer),
                               patch.object(worktrees.worker, "kill_marked"),
-                              patch.object(gc, "gc_due", return_value=True),
                               patch.object(gc, "pack_repositories")):
                             removed = [] if mode == "manual" and self.gc() is not None else gc.gc(
                                 lambda _: None, automatic=mode)
@@ -1767,9 +1763,7 @@ class GcSweep(Sandbox):
                 self.assertNotIn(str(directory), removed)
                 with (patch.object(retention, "process_dirs", return_value=self_proc),
                       patch.object(worktrees.worker, "kill_marked"),
-                      patch.object(gc, "gc_due", return_value=True),
                       patch.object(gc, "pack_repositories")):
-                    (config.STATE / "gc.json").unlink(missing_ok=True)
                     if mode == "manual":
                         self.gc()
                     else:
@@ -1908,6 +1902,69 @@ class GcSweep(Sandbox):
         self.git(wt, "add", "tracked")
         tracked.write_bytes(original)
         self.assertEqual(self.git(wt, "show", ":tracked"), "only staged")
+
+    def test_automatic_expiry_keeps_undelivered_work_even_from_a_clean_plan(self):
+        then = time.time() - 35 * DAY
+        runs = [self.receipt(name, self.repo, started_at=then, finished_at=then)
+                for name in ("saved", "output", "private", "staged", "uncertain", "switched")]
+        saved, output, private, staged, uncertain, switched = (wt for _, wt, _ in runs)
+        control, clean, branch = self.receipt("clean", self.repo, started_at=then, finished_at=then)
+        (clean / "__pycache__").mkdir()
+        (clean / "__pycache__/generated.pyc").write_bytes(b"cache")
+        planned = gc.gc_plan(automatic=True)
+        self.assertCountEqual([item["run"] for item in planned if item["kind"] == "old-run"],
+                              [str(control), *(str(directory) for directory, _, _ in runs)])
+        (saved / "tracked").write_text("draft")
+        (output / "build").mkdir()
+        (output / "build/draft").write_text("only copy")
+        (private / "tracked").write_text("private work")
+        self.git(private, "commit", "-qam", "independent work")
+        self.stage_only(staged)
+        self.git(switched, "switch", "-c", "another")
+        index = self.repo / ".git/worktrees" / uncertain.name / "index"
+        index.rename(self.root / "index")
+        self.assertEqual([item["run"] for item in gc.gc_plan(automatic=True)
+                          if item["kind"] == "old-run"], [str(control)])
+        with patch.object(gc, "gc_candidates", return_value=planned), patch.object(gc, "pack_repositories"):
+            removed = gc.gc(lambda _: None, automatic=True)
+        self.assertEqual(removed, [str(control)])
+        self.assertFalse(clean.exists() or control.exists() or self.branch_exists(self.repo, branch))
+        for directory, wt, branch in runs:
+            self.assertTrue((directory / "result.md").is_file() and (wt / ".git").is_file())
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            self.assertIn(f"worktree {wt}\n", self.listed(self.repo))
+            self.assertNotIn(str(wt), gc.leftovers())
+        self.assertEqual((saved / "tracked").read_text(), "draft")
+        self.assertEqual((output / "build/draft").read_text(), "only copy")
+        self.assertEqual(self.git(private, "show", "HEAD:tracked"), "private work")
+        self.assertEqual(self.git(staged, "show", ":tracked"), "only staged")
+
+    def test_automatic_expiry_rechecks_after_cleanup_and_retries_a_closed_save(self):
+        self._declare_cleanup("printf 'last save' > tracked")
+        then = time.time() - 35 * DAY
+        directory, wt, branch = self.receipt("topic", self.repo, started_at=then, finished_at=then)
+        with patch.object(gc, "pack_repositories"), patch.object(worktrees.worker, "kill_marked"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+            self.assertEqual((wt / "tracked").read_text(), "last save")
+            self.assertIn(f"worktree {wt}\n", self.listed(self.repo))
+            self.assertTrue((directory / "result.md").is_file() and self.branch_exists(self.repo, branch))
+            self.assertNotIn(str(wt), gc.leftovers())
+            (wt / "tracked").write_text("base\n")
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [str(directory)])
+        self.assertFalse(wt.exists() or directory.exists() or self.branch_exists(self.repo, branch))
+
+    def test_automatic_expiry_distinguishes_a_moved_registration_from_a_missing_one(self):
+        then = time.time() - 35 * DAY
+        directory, wt, branch = self.receipt("topic", self.repo, started_at=then, finished_at=then)
+        admins = self.repo / ".git/worktrees"
+        (admins / wt.name).rename(admins / "moved")
+        with patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc_plan(automatic=True), [])
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+            self.assertTrue((admins / "moved/index").is_file() and self.branch_exists(self.repo, branch))
+            shutil.rmtree(admins)
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [str(directory)])
+        self.assertFalse(wt.exists() or directory.exists() or self.branch_exists(self.repo, branch))
 
     @contextmanager
     def closed_sibling(self, tag):
@@ -2103,14 +2160,12 @@ class GcSweep(Sandbox):
         for automatic in (False, True):
             tag = "auto" if automatic else "manual"
             with self.subTest(automatic=automatic), self.closed_sibling(tag):
-                (config.STATE / "gc.json").unlink(missing_ok=True)
                 beta = self.aged(self.seat(self.repo, f"beta-{tag}"), 2 * DAY)
                 making = config.WT / f"making-{tag}"
                 self.git(self.repo, "worktree", "add", "-q", "--lock", "--reason", gitcall.MAKING,
                          str(making), "-b", f"seat/making-{tag}")
                 self.aged(making, 2 * DAY)
                 with (patch.object(retention, "process_dirs", return_value=self_proc),
-                      patch.object(gc, "gc_due", return_value=True),
                       patch.object(gc, "pack_repositories"),
                       patch.object(run, "git", wraps=run.git) as git_call):
                     gc.gc(lambda _: None, automatic=automatic)
@@ -2150,7 +2205,7 @@ class GcSweep(Sandbox):
 
                 with (patch.object(gc, "_write_leftovers", during_check),
                       patch.object(gc, "_remove_observed", during_remove),
-                      patch.object(gc, "gc_due", return_value=True), patch.object(gc, "pack_repositories")):
+                      patch.object(gc, "pack_repositories")):
                     gc.gc(lambda _: None, automatic=automatic)
                 self.assertFalse((admins / idle.name).exists())
                 for wt in (early, late):
@@ -2404,7 +2459,6 @@ class GcSweep(Sandbox):
         for automatic in (False, True):
             tag = "auto" if automatic else "manual"
             with self.subTest(automatic=automatic):
-                (config.STATE / "gc.json").unlink(missing_ok=True)
                 resave = self.seat(self.repo, f"{tag}-resave")
                 self.locked_tree(resave)
                 self.aged(resave, 2 * DAY)
@@ -2436,8 +2490,7 @@ class GcSweep(Sandbox):
                             elif path == locked and locked.exists() and locked not in opened:
                                 opened[locked] = open_files.enter_context((locked / "tracked").open())
 
-                        with (patch.object(gc, "_remove_observed", during_remove),
-                              patch.object(gc, "gc_due", return_value=True)):
+                        with patch.object(gc, "_remove_observed", during_remove):
                             removed = gc.gc(logs.append, automatic=automatic)
                         self.assertEqual(removed, [] if automatic else [str(plain)])
                         self.assertEqual((calls.count(resave), calls.count(locked)), (1, 1))
@@ -2451,7 +2504,6 @@ class GcSweep(Sandbox):
                         self.assertGreater(os.fstat(opened[resave].fileno()).st_nlink, 0)
                         self.assertTrue(os.path.samefile(draft, opened[resave].fileno()))
                     # Refusal holds through this pass even after the handles close.
-                    (config.STATE / "gc.json").unlink(missing_ok=True)
                     with patch.object(gc, "_remove_observed", during_remove):
                         self.assertEqual(gc.gc(logs.append, automatic=automatic), [])
                     self.assertEqual((calls.count(resave), calls.count(locked)), (1, 1))
@@ -2582,7 +2634,6 @@ class GcSweep(Sandbox):
 
     def test_late_build_output_stops_orphan_removal_before_git_is_lost(self):
         self.stack.enter_context(patch.object(gc, "pack_repositories"))
-        self.stack.enter_context(patch.object(gc, "gc_due", return_value=True))
         (self.repo / ".git/info/exclude").write_text("build/\n")
         rmdir = os.rmdir
         for automatic in (False, True):
@@ -2613,7 +2664,6 @@ class GcSweep(Sandbox):
         for automatic in (False, True):
             tag = "auto" if automatic else "manual"
             with self.subTest(automatic=automatic):
-                (config.STATE / "gc.json").unlink(missing_ok=True)
                 open_wt = self.seat(self.repo, f"{tag}-open")
                 closed_wt = self.seat(self.repo, f"{tag}-closed")
                 intact_wt = self.seat(self.repo, f"{tag}-intact")
@@ -2651,8 +2701,7 @@ class GcSweep(Sandbox):
                             return remove(path, observed, **kw)
 
                         with (patch.object(os, "rmdir", concurrent_rmdir),
-                              patch.object(gc, "_remove_observed", partial_remove),
-                              patch.object(gc, "gc_due", return_value=True)):
+                              patch.object(gc, "_remove_observed", partial_remove)):
                             self.assertEqual(gc.gc(logs.append, automatic=automatic), [])
                         self.assertEqual(saved, {open_wt, closed_wt})
                         self.assertTrue({open_wt, intact_wt} <= refused)
@@ -2673,7 +2722,6 @@ class GcSweep(Sandbox):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
         self.stack.enter_context(patch.object(gc, "pack_repositories"))
-        self.stack.enter_context(patch.object(gc, "gc_due", return_value=True))
         self.stack.enter_context(patch.object(retention, "process_dirs",
                                               return_value=[Path("/proc") / str(os.getpid())]))
         (self.repo / ".git/info/exclude").write_text("build/\n")
@@ -3051,7 +3099,6 @@ class GcSweep(Sandbox):
         for automatic in (False, True):
             tag = "auto" if automatic else "manual"
             with self.subTest(automatic=automatic):
-                (config.STATE / "gc.json").unlink(missing_ok=True)
                 status_wt = self.aged(self.seat(self.repo, f"{tag}-status"), 2 * DAY)
                 reg_wt = self.aged(self.seat(self.repo, f"{tag}-reg"), 2 * DAY)
                 saved_wt = self.aged(self.seat(self.repo, f"{tag}-saved"), 2 * DAY)
@@ -3127,13 +3174,11 @@ class GcSweep(Sandbox):
                         opened[status_wt].write(" and after\n")
                         opened[status_wt].flush()
                     # Refusal holds through this pass even after the clean writer closes its handle.
-                    (config.STATE / "gc.json").unlink(missing_ok=True)
                     with patch.object(gc, "gc_candidates", return_value=plan):
                         self.assertEqual(gc.gc(lambda _: None, automatic=automatic), [])
                     self.assertTrue(reg_wt.is_dir())
                     self.assertIn(f"worktree {reg_wt}\n", self.listed(self.repo))
                 # A later pass removes the now-idle clean checkout and keeps the edited one.
-                (config.STATE / "gc.json").unlink(missing_ok=True)
                 later = gc.gc(lambda _: None, automatic=automatic)
                 self.assertIn(str(reg_wt), later)
                 self.assertIn(str(late_wt), later)

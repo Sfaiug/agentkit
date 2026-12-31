@@ -82,7 +82,7 @@ def disk_short():
     return (free, needs) if free < needs else None
 
 
-def collectible_worktree(directory, state):
+def collectible_worktree(directory, state, *, allow_missing=True):
     """Only this run's registered checkout, with its delivered commit and no unique files."""
     repo, value = state.get("repo"), state.get("worktree")
     if (not isinstance(repo, str) or not isinstance(value, str)
@@ -91,7 +91,7 @@ def collectible_worktree(directory, state):
     wt = Path(value)
     if not retention.safe(Path(repo)) or not retention.safe(config.WT):
         return False
-    if not retention.present(wt):
+    if allow_missing and not retention.present(wt):
         return not wt.is_symlink()      # already cleaned; the history can still be compressed
     return retention.clean_worktree(Path(repo), wt, state, gitcall.JUNK)
 
@@ -1585,6 +1585,39 @@ def old_run_tree(state, left):
     return None
 
 
+def _expired_checkout_eligible(directory, state):
+    """Age does not release a merged checkout that holds work beyond its delivery."""
+    if state.get("state") != "pass" or not state.get("merged") or state.get("scratch"):
+        return True
+    repo, value = record.text(state, "repo"), record.text(state, "worktree")
+    if not value or value == repo:
+        return True
+    wt = Path(value)
+    if _present_state(wt) is False:
+        return True
+    try:
+        branch = record.text(state, "branch")
+        if not repo or not branch or wt != config.WT / directory.name:
+            return False
+        if collectible_worktree(directory, state, allow_missing=False):
+            # A different branch can also point at the delivered commit.
+            head = retention.read_bytes(retention.git_directory(wt) / "HEAD")
+            return head.rstrip(b"\r\n") == os.fsencode(f"ref: refs/heads/{branch}")
+        # Only a genuinely stale pointer may go on to the separate delivery
+        # proof in worktrees._unregistered. Git can rename registrations.
+        admins = retention.common_directory(Path(repo)) / "worktrees"
+        target = admins / wt.name
+        if (_present_state(target) is not False
+                or retention.read_bytes(wt / ".git") != b"gitdir: " + os.fsencode(target) + b"\n"):
+            return False
+        if _present_state(admins) is False:
+            return True
+        with retention.reading(admins, directory=True) as fd:
+            return not any(_points_to(admins / name, wt) for name in os.listdir(fd))
+    except (OSError, ValueError):
+        return False
+
+
 def _run_locks(run_dir):
     """Lock files of `run_dir` this thread currently holds."""
     if run_dir is None:
@@ -1622,7 +1655,7 @@ def _checkout_idle(state, own_locks, run_dir=None):
     return directory is None or not retention.busy(directory, paths) or worktrees.tree_missing(wt)
 
 
-def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=None):
+def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=None, *, eligible=None):
     """`drop_checkout` for gc: True when gone, None on refusal.
 
     What a removal it was allowed to make could not take is `left_behind`'s to judge, and
@@ -1639,12 +1672,18 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=Non
     owner = run_dir if run_dir is not None else (
         config.RUNS / state["run_id"] if allowed else None)
     known = _read_leftovers() if allowed else None
+
+    def ready(current, locks):
+        # Project cleanup can leave a closed draft. Keep the process scan last.
+        return ((eligible is None or eligible(run_dir, current))
+                and _checkout_idle(current, locks, run_dir))
+
     # Even on error, retrying after stop_checkout releases the lock can erase a new draft.
     checkout = not state.get("scratch")
     try:
         if worktrees.drop_checkout(
                 state, report, keep_branch=keep_branch, with_run=with_run, run_dir=run_dir,
-                only_if=functools.partial(_checkout_idle, run_dir=run_dir)) is None:
+                only_if=ready) is None:
             return None
     except OSError:
         if not allowed:
@@ -1737,6 +1776,8 @@ def gc_candidates(now=None, *, automatic=False, kept=None):
             except OSError:
                 continue
             if scope:
+                if automatic and not _expired_checkout_eligible(directory, state):
+                    continue
                 undated = not interrupted and run_timestamp(state) is None
                 try:
                     entries = run_entries(directory) if undated else None
@@ -2583,6 +2624,9 @@ def gc(report, automatic=False):
                                             state, report, run_dir=directory, missing_only=True) is None:
                                         continue
                                 elif scope == "whole":
+                                    eligible = _expired_checkout_eligible if automatic else None
+                                    if eligible and not eligible(directory, state):
+                                        continue
                                     # The record naming this checkout and branch is going.
                                     # Never retry a tree already reported as left behind.
                                     tree = own_tree(state)
@@ -2591,7 +2635,8 @@ def gc(report, automatic=False):
                                         worktrees.drop_local_branch(state.get("repo"), state.get("branch"),
                                                                     report)
                                     elif drop_tree(state, tree, report, keep_branch=False,
-                                                   with_run=True, run_dir=directory) is None:
+                                                   with_run=True, run_dir=directory,
+                                                   eligible=eligible) is None:
                                         continue
                                     if remote_tree is not None and not retention.present(remote_tree):
                                         remote_branch_state = state
