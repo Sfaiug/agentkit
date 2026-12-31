@@ -7,7 +7,7 @@ installed part is down, a unit, the shared MCP server or Chromium's DevTools por
 hands the owner the noVNC address and the password: the stored one, or a new one when only
 x11vnc's own file is left, and then it restarts x11vnc and nothing else, since Chromium's
 profile is the logins.  `install` in a throwaway HOME refuses before it touches the machine.
-The stack is the host's, so each command runs in a box of its own (bubblewrap): a network with
+The commands share one isolated network (creating one per command can stall on the kernel lock) with
 nothing but loopback, where the test's browser answers on DevTools' port, and a directory of
 the test's in place of /etc/systemd/system; systemctl and sudo are fakes answering for the
 units the test installs.  Black-box: the program `AK_BIN` names runs from outside through
@@ -24,7 +24,7 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import AK, LOG, REFUSE, Home
+from fixtures.akbin import AK, BOXED, LOG, REFUSE, Home, rerun_boxed
 
 BOX = shutil.which("bwrap")
 UNIT_DIR = Path("/etc/systemd/system")
@@ -108,7 +108,8 @@ def boxed(case, *args, units=None, installed=(), pages=None, env=None):
     """`ak browser ARGS` in its box: `units` stands for /etc/systemd/system, `installed` maps
     each unit systemd has to its state, and `pages` are the tabs of a browser that is up."""
     case.units_file.write_text(json.dumps(dict(installed)))
-    return case.home.run(BOX, "--dev-bind", "/", "/", "--unshare-user", "--unshare-net",
+    network = () if BOXED else ("--unshare-net",)
+    return case.home.run(BOX, "--dev-bind", "/", "/", "--unshare-user", *network,
                          "--die-with-parent", "--bind", str(units or case.stack), str(UNIT_DIR),
                          sys.executable, "-c", DEVTOOLS, json.dumps(pages), AK, "browser",
                          *args, env=env)
@@ -256,4 +257,5 @@ class Install(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_boxed()
     unittest.main()
