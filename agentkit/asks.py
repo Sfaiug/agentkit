@@ -73,22 +73,29 @@ def _digest(owner):
     return hashlib.sha256(json.dumps([[a, w, t] for a, w, t, *_ in owner]).encode()).hexdigest()
 
 
+def _split(line, said):
+    """`(their words, what has to hold)` of `line` at its rightmost ` | ` boundary whose words are
+    in `said` and whose description is nonblank, or None."""
+    if not (m := LINE.fullmatch(line)) or m[1] not in said:
+        return None
+    body, text, end = m[2], said[m[1]], len(m[2])
+    while (i := body.rfind(" | ", 0, end)) != -1:
+        words, holds = body[:i], body[i + 3:]
+        if words.strip() and holds.strip() and (words == NOTHING or words in text):
+            return words, holds
+        end = i + 2     # overlapping ` | | ` has another boundary one ` |` earlier
+    return None
+
+
 def quote(line, said):
     """The owner's words on `line` (`owner/M.md | their words | what has to hold`), or None where
     no ` | ` boundary yields a verbatim quote from `said` and a nonblank description."""
-    if not (m := LINE.fullmatch(line)) or m[1] not in said:
-        return None
-    parts = m[2].split(" | ")
-    for i in range(len(parts) - 1, 0, -1):
-        words, holds = " | ".join(parts[:i]), " | ".join(parts[i:])
-        if words.strip() and holds.strip() and (words == NOTHING or words in said[m[1]]):
-            return words
-    return None
+    return pair[0] if (pair := _split(line, said)) else None
 
 
 def _mended(line, said):
     """Whether `line` is one `answered` made for a gap that stood on none."""
-    return (words := quote(line, said)) is not None and line.split(" | ", 1)[1][len(words):].startswith(MENDED)
+    return bool((pair := _split(line, said)) and f" | {pair[1]}".startswith(MENDED))
 
 
 def _problems(lines, said):

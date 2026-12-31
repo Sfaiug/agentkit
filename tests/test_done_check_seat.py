@@ -306,6 +306,18 @@ class ManualSeat(Seats):
         first_seen = gap(1, "no print", path=asks.FILE)
         asks.answered(mended_lines, [(2, "shown")], [first_seen], mended_owner, unchecked, new)
         self.assertFalse(first_seen["again"])
+        # A gap on no list line whose quote ends in ` |` (e.g. a Markdown table row) stays in again().
+        row = "| Plan | Price |"
+        table_owner = {"owner/1.md": f"Print it.\n{row}"}
+        table_lines = ["owner/1.md | Print it. | print"]
+        saved = asks.answered(table_lines, [(1, "printed")],
+                              [gap(2, "no price column", row)], table_owner, None, old)
+        config.seat_file("answers", SEAT).write_text(json.dumps({**saved, "code": old}))
+        _, next_lines, left_open = asks.again(SEAT, table_lines, table_owner)
+        self.assertEqual((len(next_lines), left_open, asks.quote(next_lines[-1], table_owner)), (2, [2], row))
+        linked_table = gap(1, "broken table", path=asks.FILE, also=[2])
+        asks.answered(next_lines, [(2, "gap at line 1")], [linked_table], table_owner, saved, new)
+        self.assertTrue(linked_table["again"])
 
     def test_whatever_stops_one_model_the_next_takes_its_turn(self):
         def turn(model):
