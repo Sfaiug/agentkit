@@ -4392,6 +4392,15 @@ def _shown_run(only, ran, failed):
         test, [name]) and _in_tests(name, only) for name in ran)]
 
 
+def _selection_failures(only, ran, failed, absent, *, chosen=False):
+    """A file's run shows its failed parts ran unless named absent. A chosen go also
+    counts any test explicitly named both run and failed, even outside the selection."""
+    eligible = [test for test in failed
+                if (chosen and test in ran)
+                or (_in_tests(test, only) and (test not in absent or test in ran))]
+    return _shown_run(only, ran, eligible)
+
+
 def _after_passed_alone(passed, failed):
     """The note above a red last go after `passed` passed run alone: `NEEDS_BEFORE` only when
     this go failed one of those tests again, else `PASSED_ALONE`."""
@@ -4418,17 +4427,13 @@ def unfinished(given, activity, failed, start=0):
 
 
 def passes_what_it_holds(code, only, ran, failed, absent):
-    """Whether a run of just the tests `only` lists, exiting `code`, passed each one its tree
-    holds: it named each as run (`AK_RAN`) but those it named as not there (`AK_NOT_THERE`), as
-    a test file names a part only a later change adds, and failing, it named one at least as not
-    there and none of the others as failed (`AK_FAILED`), and its runner ended it (`ran_to_end`):
-    one the shell or a signal ended names what it reached, not what the tree lacks.  One named
-    both as run and as failed was there, whatever else the run named it.  A narrowing step counts
-    that stack as passing them (land._check_tests, land._probe); to a person and every other
-    check the run exited as it did."""
-    there = [test for test in only if test not in absent or test in ran and test in failed]
-    return all(test in ran for test in there) and (
-        code == 0 or ran_to_end(code) and len(there) < len(only) and not set(there) & set(failed))
+    """Whether the runner named each requested test as run or absent and showed none
+    failing, even inside a file. A nonzero exit can be excused only for missing tests
+    when the runner finished. A shell or signal can stop it before it knows what is missing."""
+    there = [test for test in only if test not in absent]
+    return (all(test in ran for test in there)
+            and (code == 0 or ran_to_end(code) and len(there) < len(only))
+            and not _selection_failures(only, ran, failed, absent))
 
 
 def _whole_check(checked, kind, blamed, chosen, shard, only, known):
@@ -4492,12 +4497,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     With `shard` (`k/N`) one piece runs alone with that share set, as the lander probes the
     target's tip: on one turn, never split again, measuring nothing, its cost the suite's;
     with `only` too, just those of its tests, as one share, green only where the runner names
-    each one as run (`AK_RAN`): a runner may skip a name it does not know and exit 0; `chosen`,
-    a list on a quick set's every go (None on any other), those of them it hands as its own, not
-    as named failed before, names the go in the log (`go_label`), and such a go exiting 0 that
-    names a test both as run and as failed (`AK_FAILED`) is red as its runner's failure is, its
-    own exit kept in `raw`, and passes nothing its tree holds: whatever else it named, as not
-    there too, it reported that test failed.
+    each one as run (`AK_RAN`) and shows none failed (`_selection_failures`), its own exit
+    kept in `raw`. `chosen`, a list on a quick set's every go (None on any other), those of
+    them it hands as its own, not as named failed before, names the go in the log (`go_label`).
     `pieces`, a dict, gets each piece's exit as the runner saw it, by share -- None for one
     killed at the limit, `OUT_OF_MEMORY` for one the kernel killed for memory -- so a caller
     decides from codes, never from what a piece printed.
@@ -4594,10 +4596,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             env={**env, "AK_SHARD": share}, times=times, only=only, ran=ran, failed=failed,
             absent=gone, flaky=flaky, used=used, on_timeout=stopped, **prepare, **kwargs)
         observed(shard, code, killed)
-        both = chosen is not None and not killed and code == 0 and [
-            test for test in ran if test in failed]
+        both = only is not None and not killed and code == 0 and _selection_failures(
+            only, ran, failed, gone, chosen=chosen is not None)
         if both:
-            output.write(f"[named as run (AK_RAN) and as failed (AK_FAILED): {' '.join(both)}]\n"
+            output.write(f"[shown run (AK_RAN) and named as failed (AK_FAILED): {' '.join(both)}]\n"
                          .encode("utf-8", "surrogateescape"))
             code = 1
         clash = replayed is not None and [test for test in gone if any(
