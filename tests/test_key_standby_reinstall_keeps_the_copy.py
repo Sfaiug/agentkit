@@ -2,7 +2,8 @@
 was, whatever state its runs are in, and its summary names nothing left to do about it: install.sh
 run with the home's name, or with none, as a move runs it.  A standby is what `ak standby HOME`
 makes of HOME's client, though its first pass fails here, where no home answers.  A client that
-is no standby loses those folders, or, with a run not at rest among them, keeps them and says so.
+is no standby has those folders set aside whole, each install saying where, or, with a run not at
+rest among them, keeps them in place and says so.
 Black-box: install.sh of the checkout `AK_BIN` names runs from outside in a Home of
 tests/fixtures/akbin.py, the host's tools the refusing fakes of tests/fixtures/installer.py.
 """
@@ -37,6 +38,7 @@ class AReinstall(unittest.TestCase):
         """What install.sh run with `args` says from its summary on."""
         done = installer.run(self.home, *args)
         self.assertEqual(done.code, 0, done.out + done.err)
+        self.said = done.out
         return done.out[done.out.index("summary: "):]
 
     def holding(self, files):
@@ -44,9 +46,9 @@ class AReinstall(unittest.TestCase):
             self.home.write(name, data)
         return self.loop()
 
-    def loop(self):
+    def loop(self, ak=None):
         """Each folder and file under ak's runs, checkouts and work, with each file's text."""
-        ak = self.home.path / ".agentkit"
+        ak = ak or self.home.path / ".agentkit"
         return {str(path.relative_to(ak)): path.read_text() if path.is_file() else None
                 for top in LOOP if (ak / top).exists()
                 for path in [ak / top, *(ak / top).rglob("*")]}
@@ -66,10 +68,19 @@ class AReinstall(unittest.TestCase):
     def test_a_standby_keeps_a_copy_holding_only_runs_at_rest(self):
         self.kept_by_a_standby(AT_REST)
 
-    def test_a_client_that_is_no_standby_loses_them_with_only_runs_at_rest(self):
-        self.holding(AT_REST)
-        self.summary("--client", HOME)
-        self.assertEqual(self.loop(), {})
+    def test_a_client_that_is_no_standby_sets_them_aside_with_only_runs_at_rest(self):
+        aside = []
+        for files in (AT_REST, {".agentkit/wt/acme-fix/main.py": "no commit has this\n"}, {}):
+            with self.subTest(files=files):
+                kept = self.holding(files)
+                (self.home.path / ".agentkit/work").mkdir(exist_ok=True)     # empty: nothing to keep
+                self.summary("--client", HOME)
+                self.assertEqual(self.loop(), {})
+                new = [path for path in (self.home.path / ".agentkit").glob("was-server.*")
+                       if path not in aside]
+                self.assertEqual([self.loop(path) for path in new], [kept] if files else [])
+                self.assertEqual([str(path) in self.said for path in new], [True] * bool(files))
+                aside += new
 
     def test_a_client_that_is_no_standby_keeps_them_with_a_run_not_at_rest_and_says_so(self):
         kept = self.holding({**AT_REST, **OPEN})

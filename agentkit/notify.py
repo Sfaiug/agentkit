@@ -649,7 +649,7 @@ WRITTEN_STEPS = (0.02, 0.03, 0.05, 0.08, 0.12, 0.2)
 def reply_at(name, since, seat=None):
     """When the owner last wrote after the question, excluding replies to specific cards."""
     if since is not None:
-        return max((m["at"] for m in owner_messages(name, seat)
+        return max((m["at"] for m in owner_messages(name, seat, after=since)
                     if "replies" not in m and m["at"] > since), default=None)
 
 
@@ -2307,7 +2307,7 @@ def owner_said(name, seat=None):
     return [message["at"] for message in owner_messages(name, seat)]
 
 
-def owner_messages(name, seat=None):
+def owner_messages(name, seat=None, *, after=None):
     """The owner's messages, including which questions a native reply answers: none where the
     record cannot be read (`harness.unread`)."""
     seat = seat or conversation_of(name)
@@ -2315,7 +2315,7 @@ def owner_messages(name, seat=None):
         return []
     plugin, record, cwd, conversation = seat
     try:
-        return plugin.user_messages(record, cwd, conversation, seat=name)
+        return plugin.user_messages(record, cwd, conversation, seat=name, after=after)
     except (OSError, ValueError) as exc:
         harness.unread(exc)
         return []

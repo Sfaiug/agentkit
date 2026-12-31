@@ -39,7 +39,7 @@ class Harness:
     def seat_token_sources(self, record):
         return None
 
-    def user_messages(self, record, cwd, conversation, *, seat=None):
+    def user_messages(self, record, cwd, conversation, *, seat=None, **_kw):
         return [{"at": at, "text": "words"} for at, where in self.said if where == conversation]
 
 

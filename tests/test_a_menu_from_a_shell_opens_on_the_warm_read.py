@@ -24,7 +24,7 @@ from unittest.mock import ANY, call, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, looker, menu, owner, update, warm, watch
+from agentkit import config, looker, menu, notify, owner, update, warm, watch
 from fixtures.sandbox import Sandbox
 from fixtures.tick import only_passes
 
@@ -85,9 +85,11 @@ class ShellWarmRead(Sandbox):
         Path(self.warm_state).mkdir(parents=True, exist_ok=True)
         self.sock_path = Path(self.warm_state) / f"{self.warm_base}.sock"
         self.lock_path = Path(self.warm_state) / f"{self.warm_base}.lock"
+        self.installed, self.next = self.root / "installed", self.root / "next"
 
     def start_server(self, code=None):
-        """A warm server in this HOME holding `READ` made under `code` (this menu's by default)."""
+        """A warm server in this HOME holding `READ` made under `code` (this menu's by default), its
+        pid: once `installed` is there it leaves, and makes `next` where it starts another."""
         made = menu.CODE if code is None else code
         lock = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -103,7 +105,8 @@ class ShellWarmRead(Sandbox):
                         patch.object(warm, "WAIT", None), \
                         patch.object(warm, "_resident", lambda: None), \
                         patch.object(looker, "serve", lambda *_a, **_kw: os._exit(0)), \
-                        patch.object(update, "outdated", lambda: False):
+                        patch.object(warm, "_start", lambda *_a, **_kw: self.next.touch()), \
+                        patch.object(update, "outdated", self.installed.exists):
                     warm.serve(lock)
             finally:
                 os._exit(1)
@@ -120,7 +123,7 @@ class ShellWarmRead(Sandbox):
             self.assertGreater(left, 0, "warm server never held a read")
             with patch.object(warm, "WAIT", left):    # a silent server times out by the deadline
                 if warm.latest(made) == READ:
-                    return
+                    return pid
             time.sleep(0.01)
 
     def watch_cold(self):
@@ -205,6 +208,23 @@ class ShellWarmRead(Sandbox):
                         redirect_stdout(io.StringIO()):
                     self.assertEqual(watch.main(["--dry-run"] * dry_run), 0)
                 self.assertEqual(started.mock_calls, [call(str(REPO), "look")] * (starts and bool(seats)))
+
+    def test_the_server_that_turned_a_login_away_starts_no_other_and_that_login_s_menu_does(self):
+        self.enterContext(patch.object(notify, "installed_at", return_value=1))
+        self.enterContext(patch.object(warm, "WAIT", None))     # each menu hears its answer
+        for name, login in (("TERM", True), (config.SESSION_ENV, False), (config.ACCOUNT_ENV, False)):
+            pid, live = self.start_server(), menu.Live(self.cfg)
+            self.addCleanup(live.close)
+            other = {"CODEX_HOME": str(self.root / "other"), name: "docs"}
+            with patch.dict(os.environ, other), patch.object(warm, "_start") as started:
+                live.connect_hub()
+            self.assertEqual(started.called, login)
+            warm.subscribe(menu.CODE).close()       # let in after that one was turned away
+            self.installed.touch()
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+            self.assertEqual(self.next.exists(), not login)
+            self.installed.unlink()
+            self.next.unlink(missing_ok=True)
 
     def test_a_silent_or_trickling_server_never_waits_past_wait_and_reads_first(self):
         clock = FakeClock()

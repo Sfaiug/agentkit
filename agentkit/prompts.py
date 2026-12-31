@@ -564,17 +564,19 @@ def at_commit(commit, source=None, paths=()):
     return "\n".join(lines)
 
 
-def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, cited=None):
+def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, cited=None, laid=None):
     """Replay evidence at `revision` with the changed tests of `tests_from` laid over, in a throwaway
     copy of the run's checkout, leaving the round's `replay` row in history. `env` changes the
     command's environment, None dropping a variable. `cited` asks whether that exact path was
-    among those laid over."""
+    among those laid over, `laid` in place of all changed tests."""
     # The owner, 23 Dec 2026, in place of their 18 Nov "this stays as it is" about the clean-up
     # after a proof: it runs in a copy that goes with it, so there is nothing to undo.
     from . import gate  # here, not at the top: gate reaches run
     asked = time.time()
     run_record.stop_check(lp.run_dir)
-    paths, first = changed_test_paths(lp, tests_from) if tests_from and not lp.scratch else [], None
+    if laid is None:
+        laid = changed_test_paths(lp, tests_from) if tests_from and not lp.scratch else []
+    paths, first = laid, None
     lp.log(f"--- review proof: checking {revision or 'workspace'}")
     env = {key: value for key, value in {**gate.suite_env(), **(env or {})}.items()
            if value is not None and key not in (hand_in.ENV, hand_in.CONTINUE)}
@@ -616,6 +618,22 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
                 **({} if cited is None else {"cited_path_restored": cited in paths})}
     finally:
         worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log, exact=True)
+
+
+def proof_before(lp, command, log_path, revision, head, cited=None):
+    """`proof_on` the code at `revision`, before the change or its last fix, with the change's tests laid
+    over: only what fails there is an older fault.  A file a check names counts as a test, yet may be the
+    very product that broke: what fails with all of them is run again without the ones `revision` has,
+    then without any, and a pass decides (15 findings in 8 of 445 runs were weighed wrongly, Dec 2026)."""
+    named, tests = changed_test_paths(lp, head), changed_test_paths(lp, head, named=False)
+    old = set(gitcall.git_bytes(lp.wt, "ls-tree", "-r", "-z", "--name-only", revision).split("\0")) - set(tests)
+    proofs = []
+    for laid in dict.fromkeys((tuple(named), tuple(path for path in named if path not in old), tuple(tests))):
+        proofs.append(proof_on(lp, command, log_path.with_stem(f"{log_path.stem}{len(proofs) or ''}"),
+                               revision, head, cited=cited, laid=laid))
+        if proofs[-1]["returncode"] == 0 and not proofs[-1]["killed"]:
+            return proofs[-1]
+    return proofs[0]
 
 
 def before_at_base(lp, row):
@@ -803,7 +821,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         if kind == "follow-up":
             if not lp.scratch and "run" in evidence:
                 command = evidence["run"]
-                base = proof_on(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head)
+                base = proof_before(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head)
                 evidence = {"run": command, "commit": lp.base_sha, **base}
                 if deferred:
                     evidence = {"run": command, "commit": head, **proof_on(
@@ -821,7 +839,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             evidence = {"run": command, "commit": head or "workspace",
                         **proof_on(lp, command, lp.round_dir / f"proof-{index}-commit.log", head)}
             if not lp.scratch:
-                evidence["base"] = {"sha": lp.base_sha, **proof_on(
+                evidence["base"] = {"sha": lp.base_sha, **proof_before(
                     lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head,
                     cited=row["path"])}
             if not hand_in.fails_as(evidence, row["evidence"]):
@@ -842,8 +860,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                    and not changed_line(lp, row, head, since))
         if outside:
             # a proof that cannot run or finish there shows no break, as on base above
-            on_since = proof_on(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",
-                                since, head)
+            on_since = proof_before(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",
+                                    since, head)
             outside = on_since["returncode"] != 0 or on_since["killed"]
         if outside:
             # too late to hold the change up, yet proven: a fix run of its own mends it once merged

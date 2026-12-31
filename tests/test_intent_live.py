@@ -35,7 +35,7 @@ class Harness:
     def seat_token_sources(self, record):
         return None
 
-    def user_messages(self, record, cwd, conversation, *, seat=None):
+    def user_messages(self, record, cwd, conversation, *, seat=None, **_kw):
         return [{"at": NOW - 10 * HOUR, "text": "words"}]
 
 

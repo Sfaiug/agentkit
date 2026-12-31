@@ -60,7 +60,7 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
 
     def older(self, name):
         """That seat's bar as one written before its `stop` asked there: no question."""
-        self.assertEqual(self.home.tmux("set-option", "-u", "-t", f"={name}:", "@ak_ask").code, 0)
+        self.assertEqual(self.home.tmux("set-option", "-u", "-t", f"={name}:", "@ak_asks").code, 0)
 
     def marks(self, name):
         record = json.loads((self.home.path / f".agentkit/state/session-{name}.json").read_text())

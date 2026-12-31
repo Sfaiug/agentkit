@@ -622,15 +622,45 @@ def detached_in_slice(argv, unit, env, output=None, socket=None, forking=False,
             bus_env(env))
 
 
+def _cpu_pressure_total():
+    """Host cumulative `some` CPU stall microseconds, or None on error or bad data."""
+    try:
+        total = host._pressure_total(host.PROC / "pressure/cpu")
+    except (OSError, ValueError, TypeError):
+        return None
+    if isinstance(total, bool) or not isinstance(total, int) or not 0 <= total < 2 ** 64:
+        return None
+    return total
+
+
+def _stall_grace(wait, elapsed, start_total, end_total):
+    """Extra wait earned by CPU stalls during the initial budget, capped at `wait`."""
+    if (start_total is None or end_total is None or end_total <= start_total
+            or not (math.isfinite(elapsed) and elapsed > 0)):
+        return 0.0
+    stalled = (end_total - start_total) / 1_000_000
+    unstalled = 1.0 - stalled / elapsed
+    if unstalled <= 0.5:
+        return float(wait)
+    return min(float(wait), wait / unstalled - wait)
+
+
 def marked_pid(marker, wait=0, parent=None):
     """The pid the placed work wrote for itself before it became the work, or None.
 
     `wait` is how long the manager is given to start the work: the mark is the only word on
     whether it ever ran, and that answer is worth waiting for.  `parent`, where the caller
     holds the process that carries the work, ends the wait early: a scope the manager never
-    made takes its client with it, and there is nothing left to wait for.
+    made takes its client with it, and there is nothing left to wait for.  When a still-running
+    parent hits a positive `wait` under host CPU stalls, the wait extends once from the
+    original deadline by at most one extra `wait` interval.
     """
-    deadline = time.monotonic() + wait
+    start = time.monotonic()
+    deadline = start + wait
+    # Sample host CPU pressure at start and (only if needed) at the original deadline, never
+    # on every poll, so normal launches pay no repeated reads.
+    stalls_at_start = (_cpu_pressure_total()
+                       if parent is not None and math.isfinite(wait) and wait > 0 else None)
     while True:
         # read before the mark, so a client that went between the two is not believed over
         # the mark it left behind
@@ -642,7 +672,11 @@ def marked_pid(marker, wait=0, parent=None):
         if written.isdigit():
             marker.unlink(missing_ok=True)
             return int(written)
-        if gone or time.monotonic() >= deadline:
+        now = time.monotonic()
+        if not gone and now >= deadline and stalls_at_start is not None:
+            deadline += _stall_grace(wait, now - start, stalls_at_start, _cpu_pressure_total())
+            stalls_at_start = None
+        if gone or now >= deadline:
             marker.unlink(missing_ok=True)
             return None
         time.sleep(0.02)
@@ -3322,9 +3356,10 @@ def launch_pane(name, server):
     return None
 
 
-def running_pane(name):
-    """That seat's `launch_pane` while its harness runs in it, else None."""
-    server = seat_socket(find(name))
+def running_pane(name, server=None):
+    """That seat's `launch_pane` while its harness runs in it, else None; on `server` where given,
+    for a caller that goes on to read that pane: its id names another pane on another server."""
+    server = seat_socket(find(name)) if server is None else server
     pane = launch_pane(name, server)
     ended = pane and tmux_out("display-message", "-p", "-t", pane, "#{pane_dead}", socket=server)
     return pane if ended == (0, "0") else None
@@ -5899,7 +5934,8 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     try:    # in one hold, so no look follows the old model's last answer back meanwhile
         name = config.resolve_session(name)
         with notify.session_lock(name), watch.announcing(name):
-            lines = switch_lines(cfg, name, model, effort)
+            server = seat_socket(find(name))
+            lines = switch_lines(cfg, name, model, effort, lambda seat: running_pane(seat, server))
             if not lines:
                 return None
             record = config.session_records()[name]
@@ -5908,6 +5944,15 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
             if ("account" not in chosen and config.model(cfg, record["orchestrator"])["provider"]
                     != config.model(cfg, model)["provider"]):
                 return None
+            # No line goes into a pane that draws a side chat (`watch.off_composer`): an owner's move
+            # would wait there unsaid, the seat's row naming a model it does not run yet.
+            # A screen tmux did not give, asked twice, may draw one, so it takes no move either.
+            if refused is None:
+                screens = (watch.screen_of(lines[0]["pane"], socket=server) for _ in range(2))
+                screen = next((shown for shown in screens if shown is not None), None)
+                if screen is None or watch.side_chat(config.model(cfg, model)["harness"], screen):
+                    why = "its screen could not be read" if screen is None else "close its side chat first"
+                    return f"{name} stays on {record['orchestrator']}: {why}"
             stuck = record["orchestrator"] != model and questions.stuck(name)
             if (watch.seat_read(name).get("usage_wait") or {}).get("continue"):
                 lines.append({"line": watch.ACCOUNT_LINE})
@@ -6075,7 +6120,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 return f"{name} stays on {old_model}: tmux named no pane of it"
         pane = (watch.pane_capture(session)
                 if session and not any(session.get(key) for key in CLOSED) else "")
-        if why := side_chat_kept(name):
+        if still is None and (why := side_chat_kept(name)):     # ak's own move judges it itself
             return f"{name} stays on {old_model}: {why}"
         # asking what the seat kept back for its turn's end, as a typer does, before the harness
         # it restarts can open another turn
