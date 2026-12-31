@@ -58,7 +58,7 @@ from . import (activity, aside_editor, box, browser, change_rules, command_help,
                standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
-from .harness import (LIMITED, SAFETY_REFUSAL, SPENT, _plugins, entries, input_receipt,
+from .harness import (LIMITED, SAFETY_REFUSAL, SPENT, entries, input_receipt,
                       load as harness_load, says, strictly)
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import (LIVE, WATCH, facts as hook_facts, held_work, may_ask as hook_may_ask,
@@ -774,8 +774,7 @@ def _cut_line(cfg, name):
     if looked is None:
         return None
     # asked on its card, whatever a look found since
-    if (looked.get("state") == "asking" or seat_read(name).get("unasked")
-            or owner_question(notify.last(name))):
+    if looked.get("state") == "asking" or questions.pending(name):
         return ASKED_LINE
     if _turn_in_flight(harness, looked)[0] or refusal_left(cfg, name, harness):
         return MIDTURN_LINE
@@ -2942,11 +2941,7 @@ def _turn_questions(name, data=None):
             if isinstance(q.get("id"), str) and q["id"] and not q.get("ended")
             and (q.get("native_turn", q.get("prompted_at")) == current or q.get("native_turn")
                  and q.get("prompted_at") == turn and (not native or q["native_turn"][0] == native[0]))]
-    if kept:
-        record = config.session_record(name)
-        skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
-        kept = [q for q in kept if q["id"] not in skipped]
-    if not kept:
+    if not (kept := questions.unskipped(name, kept)):
         return []
     try:
         messages = notify.owner_messages(name)
@@ -3492,14 +3487,14 @@ def _composer_open(harness, found):
 def questions_kept(unasked):
     """The questions a seat's record keeps back for their turn's end, in the order kept, each
     with when the seat said it (`at`) and that end (`ended`) once each is on record.  One the
-    older install kept is one.  One kept since it was reopened told to ask again says when."""
+    older install kept is one.  One kept since it was reopened told to ask again, or taken back, says when."""
     if not isinstance(unasked, dict):
         return []
     listed = unasked.get("questions")
     if not isinstance(listed, list):
         listed = [unasked]
     return [{"text": q["text"], "id": q.get("id"),
-             **{key: q[key] for key in ("at", "ended", "asked_again", "prompted_at")
+             **{key: q[key] for key in ("at", "ended", "asked_again", "prompted_at", "taken_back")
                 if _stamp(q.get(key)) is not None},
              **({"native_turn": native}
                 if (native := config.native_turn(q.get("native_turn"))) is not None else {})}

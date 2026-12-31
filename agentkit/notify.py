@@ -377,7 +377,7 @@ def _renewed(kept):
     record it (`_said`)."""
     renewed, renewed_at = {}, {}
     for q in kept:
-        if q.get("id"):
+        if q.get("id") and "taken_back" not in q:
             key = question_key(q["text"])
             if not renewed.get(key) or q.get("at", math.inf) >= renewed_at.get(key, -math.inf):
                 renewed[key] = q["id"]
@@ -402,7 +402,7 @@ def _kept_answers(kept, replies, at, renewed, renewed_at, left):
 
     def answers(reply, q):
         key = question_key(q["text"])
-        cards = [q.get("id"), *([latest[key]] if renewed_at.get(key, -math.inf) < at else ())]
+        cards = [q.get("id"), *([latest[key]] if renewed_at.get(key, -math.inf) < at and "taken_back" not in q else ())]
         return not unanswered(left, q["text"]) and q.get("at", at) < at and any(
             replied([reply], q["text"], card) for card in cards)
 
@@ -470,7 +470,7 @@ def _prune_delivered(session, removed):
         seat = config._read_json(config.seat_state_path(session))
         current = watch.questions_kept(seat.get("unasked") if isinstance(seat, dict) else None)
         notice = config._read_json(config.notify_path(session), shared=True)
-        open_ids = {q["id"] for q in current if isinstance(q["id"], str)} | set(notice_question_ids(notice))
+        open_ids = {q["id"] for q in current if isinstance(q["id"], str) and "taken_back" not in q} | set(notice_question_ids(notice))
         updated = card
         if has_delivered and (kept := [q for q in delivered if not (isinstance(q, str) and q in removed - open_ids)]) != delivered:
             updated = ({**updated, "delivered_question_ids": kept} if kept
@@ -892,7 +892,10 @@ def clear(session, *, notice=None, prefix=None, wait=True):
                 with watch.seat_lock(session):
                     data = watch.seat_read(session)
                     kept = watch.questions_kept(data.get("unasked"))
-                    remaining = [q for q in kept if not q["text"].startswith(prefix)]
+                    # Its harness draws its card on till a look sees it gone: it stays, marked, so a skip or an answer there is its own.
+                    gone = [qid for qid, waits in (data.get("queue_cards") or {}).items() if not waits]
+                    remaining = [{**q, "taken_back": time.time()} if q["text"].startswith(prefix) else q for q in kept
+                                 if not q["text"].startswith(prefix) or q["id"] and q["id"] not in gone]
                     if remaining != kept:
                         watch._seat_put(session, data, {"unasked": watch._kept(remaining)})
         previous = dict(last(session, include_seen=True) or {})
@@ -940,7 +943,7 @@ def settled():
     with session_lock(name) as name:
         taken = questions.pending(name)
         if taken:
-            clear(name)
+            clear(name, prefix="")
             plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")
@@ -1310,7 +1313,7 @@ def _pending_question_ids(session, *, skipped=True):
     record = watch.seat_read(session)
     kept = watch.questions_kept(record.get("unasked"))
     return _PendingIds(dict.fromkeys(
-        qid for q in (kept if skipped else questions.unskipped(session, kept))
+        qid for q in questions.unskipped(session, kept, () if skipped else None)
         if isinstance(qid := q.get("id"), str) and qid), record)
 
 
@@ -1338,7 +1341,7 @@ def _queue_asked(session, event, *, retry=True):
     if not retry:
         return not ids.isdisjoint(_pending_question_ids(session, skipped=False))
     kept = watch.questions_kept(unasked)
-    ids.intersection_update(q["id"] for q in kept if isinstance(q["id"], str))
+    ids.intersection_update(q["id"] for q in kept if isinstance(q["id"], str) and "taken_back" not in q)
     if ids and (record := config.session_record(session)):
         try:
             ids.difference_update(_skipped(record, unasked))
@@ -1658,7 +1661,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     if previous and " ".join(str(previous["text"]).split()) == text:
         text = previous["text"]
     elif asking and "question_source" not in answer:     # a dialog's own words may name no question
-        text = ALSO.join([text, *(q["text"] for q in watch.questions_kept(watch.seat_read(session).get("unasked")))])
+        text += "".join(ALSO + q["text"] for q in watch.questions_kept(watch.seat_read(session).get("unasked")) if "taken_back" not in q)
     payload = channels.card_payload(title(kind, session))
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
     answer = {k: v for k, v in answer.items() if k != "terminal_queue"}
@@ -2115,7 +2118,7 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
             before = own and live.get("asked_again") or -math.inf
             gone = [q for q in watch.questions_kept(live.get("unasked")) if q.get("at", 0) < before]
             _said(name, kind, text, event_id, replaces=before,
-                  since=min((q["at"] for q in gone if "at" in q), default=None))
+                  since=min((q["at"] for q in gone if "at" in q and "taken_back" not in q), default=None))
             if gone:
                 watch.kept_asked(name, gone)
             if event_id is None:

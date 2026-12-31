@@ -201,7 +201,7 @@ class CodexQueueSkip(Sandbox):
                 keep(near[0], asked), notify.settled()
                 new = keep(asked, *near)[0]
                 self.assertEqual(skip(placed(2, len(near) + 3))[1], [asked, *near])
-                self.assertEqual(skip(placed(3, len(near) + 3)), ([new], near))
+                self.assertEqual((skip(placed(2, len(near) + 2))[0][-1:], questions.pending(SEAT)), ([new], near))
         shape, color = line("Which shape?", "Circle", "Square"), line("Which color?", "Red", "Blue")
         alone = [FULL[0], *FULL[2:8], FULL[8].split("   \x1b[1mshift+←")[0]]
         for texts, pane, gone in (
@@ -214,6 +214,31 @@ class CodexQueueSkip(Sandbox):
             self.assertEqual(skip(pane), (ids[:gone] or None, texts[gone:]))
         watch.seat_write(SEAT, unasked={"questions": [{"text": shape, "id": "[" * 200_000}]})     # an id nothing can read
         self.assertEqual(skip(alone)[1], [])
+
+    def test_one_taken_back_is_skipped_for_itself(self):
+        """Codex draws its card on, ahead of the same question asked since: what becomes of either is no word on the other."""
+        text, alone = "Which shape? Options: 1. Circle · 2. Square", [FULL[0], *FULL[2:8], FULL[8].split("   \x1b[1mshift+←")[0]]
+        for step, (does, asked, drawn, *old) in enumerate((
+                ([FULL], [Q_COLOR], [Q_COLOR]), ([[row.replace("1 of 2", "2 of 2") for row in FULL]], [], [Q_SHAPE]),
+                ([alone], [], [Q_SHAPE]), ([alone], [], [], text, False),       # one card is the last asked; a look saw the other gone
+                ([CLIP_SPLIT], [Q_COLOR], [Q_COLOR]), ([CLIP_SPLIT] * 2, [], [], text, True, Q_SHAPE),      # four rows open the first asked
+                ([CLIP_SPLIT], [], [Q_SHAPE], "Which shape?"),      # not one that offers no choices
+                ([Q_SHAPE], [Q_COLOR], [Q_COLOR]), ([Q_COLOR], [], [Q_SHAPE]))):        # answered
+            self.receipt = codex.prepare(SEAT, self.root, None)
+            with patch.dict(os.environ, {config.SESSION_ENV: SEAT}), redirect_stdout(io.StringIO()):
+                self.seat(queued_questions=[Q_COLOR, *old[2:]], queue_cards={Q_SHAPE: old[1:] != [False]})
+                watch.keep(SEAT, *old[:1] or [text], Q_SHAPE), watch.keep(SEAT, "Which size?"), notify.settled(), watch.keep(SEAT, text, Q_COLOR)
+                for card in does:
+                    self.observe(card) if isinstance(card, list) else notify.answered(SEAT, 9e9, replies=[card])
+            gone = codex_skip.skipped(config.session_record(SEAT), unasked := watch.seat_read(SEAT)["unasked"])
+            left = [q["id"] for q in watch.questions_kept(unasked) if q["id"] not in gone]
+            self.assertEqual((notify._pending_question_ids(SEAT, skipped=False), left), (asked, drawn), step)
+        late = {"status": "pending", "question_rule": notify.QUEUED_RULE, "question_ids": [Q_SHAPE]}
+        with patch.object(watch.orch, "seat_harness", return_value="codex"), patch.multiple(
+                watch, last_look=lambda *_: {}, _turn_in_flight=lambda *_: [True]):
+            self.assertEqual((notify._queue_asked(SEAT, late), [*notify._pending_question_ids(SEAT)], watch._cut_line({}, SEAT)),
+                             (False, [], watch.MIDTURN_LINE))       # no alert, nor asked again
+        self.assertTrue([notify.record(SEAT, "needs", text), notify.answered(SEAT, 9e9, replies=[Q_SHAPE]), notify.last(SEAT)][2])     # by command
 
     def test_stop_skip(self):
         shape, color, size = (q["text"] for q in UNASKED["questions"])

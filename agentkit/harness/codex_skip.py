@@ -193,7 +193,7 @@ def observer(seat, capture, receipt=None):
             # the most rows, as the title of one can begin with the whole of another
             same = [q for q, fit in zip(kept, fits) if fit and fit == max(fits)]
             found = [q for q in same if q in drawn]
-            # One the seat keeps no more, as it took it back, is drawn still, ahead of those asked since.  So where
+            # One the seat keeps no more may be drawn still, ahead of those asked since.  So where
             # as many cards are drawn, or more, the place of this one, counted from the last, has to fit too: it
             # alone tells apart those that read alike.
             place = lambda cards: cards[::-1][of - at:][:1]
@@ -215,13 +215,16 @@ def observer(seat, capture, receipt=None):
                    if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
         # one skipped is drawn no more once a look names it no more
         matched = [q for q in kept if (q in drawn or q["id"] in allowed) and _matches_title(q["text"], title)]
+        # Four rows hide how many cards there are: one taken back is opened first, and no open question goes by it.
+        back = [q for q in matched if clipped and "taken_back" in q and q in drawn and (not option or _match_option([q], title, option))]
+        matched = back[:1] or [q for q in matched if "taken_back" not in q]
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and option:
             matches = _match_option(matched, title, option)
         if len(matches) != 1:
             return None
         qid = matches.pop()
-        if qid not in allowed:
+        if qid not in allowed and not back:
             if not clipped:
                 return None
             calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}

@@ -57,9 +57,9 @@ def dismissed(name, kept):
 
 
 def unskipped(name, kept, skipped=None):
-    """Those of `kept` the owner has not dismissed: `skipped`, or as the launch says now."""
+    """Those of `kept` still asked: not taken back by their seat, nor `skipped`, or as the launch says now."""
     skipped = dismissed(name, kept) if skipped is None else skipped
-    return [q for q in kept if not (isinstance(q.get("id"), str) and q["id"] in skipped)]
+    return [q for q in kept if not ("taken_back" in q or isinstance(q.get("id"), str) and q["id"] in skipped)]
 
 
 def moved(name, skipped, kept):
