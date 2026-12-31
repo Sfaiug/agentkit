@@ -308,12 +308,15 @@ def _cost(split, head, digest, rows):
                 max_box_cpu_seconds=max(cpus), max_seconds=seconds, peak_mb=peak)
 
 
-def _newest(db, line, tree):
+def _replay(db, line):
     # Holds count toward the bound. A positive id is newer than any other, so it keeps the bound.
-    recent = db.execute("SELECT rowid FROM landing_decisions INDEXED BY ak_landing_batch_replay "
-                        f"WHERE line=? AND {landing_history.REPLAY} AND rowid>0 ORDER BY rowid DESC LIMIT ?",
-                        (line, batch_replay.LIMIT)).fetchall()
-    for rowid, in recent:
+    return db.execute("SELECT rowid FROM landing_decisions INDEXED BY ak_landing_batch_replay "
+                      f"WHERE line=? AND {landing_history.REPLAY} AND rowid>0 ORDER BY rowid DESC LIMIT ?",
+                      (line, batch_replay.LIMIT)).fetchall()
+
+
+def _newest(db, line, tree):
+    for rowid, in _replay(db, line):
         # One row at a time: a value too long to load is no tree id, so it cannot hide an older match.
         with suppress(sqlite3.DataError):
             if db.execute("SELECT 1 FROM landing_decisions WHERE rowid=? AND decision='check' AND tree_sha=?",
@@ -351,6 +354,22 @@ def _pieces(db, run, after, through, kind, head, limit, measures):
     return rows
 
 
+def _recent(db, line):
+    indexes = {col[1] for col in db.execute("PRAGMA index_list(landing_decisions)")}
+    if "ak_landing_non_probe" in indexes:
+        yield from landing_history.recent_decisions(db, line)
+        return
+    # Older histories may index only holds and checks. Until the next pass builds the
+    # line index, stream the rest within the snapshot's instruction budget.
+    indexed = "ak_landing_batch_replay" in indexes
+    if indexed:
+        yield from _replay(db, line)
+    yield from db.execute(
+        "SELECT rowid FROM landing_decisions WHERE rowid>0 AND line=? COLLATE BINARY "
+        "AND decision COLLATE BINARY IN (?, 'behind') ORDER BY rowid DESC LIMIT ?",
+        (line, None if indexed else "check", batch_replay.LIMIT))
+
+
 def suite_passed(line, repository, command):
     """Has one recent landing or tip check passed this project's whole suite on this line?"""
     if not (type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
@@ -364,45 +383,50 @@ def suite_passed(line, repository, command):
             last = db.execute(landing_history._CHECKS_END).fetchone()[0]
             columns = {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}
             alert = "verification_alert" if "verification_alert" in columns else "NULL"
-            # Bound the history before filtering. The batch replay index omits behind decisions.
-            recent = db.execute(
+            query = (
                 "SELECT decision, run_id, members, batch_size, tree_sha, head_sha, verification_shadow, "
                 f"started_at, finished_at, after_check, through_check, {alert} FROM landing_decisions "
-                "WHERE rowid IN (SELECT rowid FROM landing_decisions WHERE rowid>0 ORDER BY rowid DESC LIMIT ?) "
-                "AND line=? COLLATE BINARY AND outcome='pass' COLLATE BINARY "
-                "AND decision COLLATE BINARY IN ('check','behind') ORDER BY rowid DESC",
-                (batch_replay.LIMIT, line))
-            for decision, run, members, size, tree, head, seal, began, ended, after, through, raw in recent:
-                if not (type(members) is str and (batch := batch_replay._batch(members, size))
-                        and run in batch and run.strip()
-                        and landing_history.shadow_digest(seal, line, tree, head) == digest
-                        and _moment(began) and batch_replay._in_order(began, ended, now)
-                        and type(after) is int and type(through) is int and 0 <= after < through <= last):
-                    continue
-                if decision == "behind" and (len(json.loads(members)) != size or json.loads(seal)["base"] != tree):
-                    continue
-                kind = "tip" if decision == "behind" else "landing"
-                rows = _pieces(db, run, after, through, kind, head, PIECES, ", round")
-                if not rows or any(row[-1] is not None for row in rows):
-                    continue
-                if raw is not None:
-                    evidence = _alert(raw, "pass")
-                    if not evidence or evidence["flaky"] or evidence["attempts"] != [1] * len(rows):
-                        continue
-                # Unsplit commands carry the project on their run. Split pieces also name it directly.
-                owner = db.execute("SELECT suite_repository_id FROM runs WHERE run_id=? COLLATE BINARY",
-                                   (run,)).fetchone()
-                if not owner or owner[0] not in (None, repository):
-                    continue
-                pieces = [row[:-1] for row in rows]
-                if len(pieces) == 1:
-                    if _single(pieces[0], owner[0], repository, command, began, ended):
+                "WHERE rowid=? AND line=? COLLATE BINARY AND outcome='pass' COLLATE BINARY "
+                "AND decision COLLATE BINARY IN ('check','behind')")
+            for rowid, in _recent(db, line):
+                # An oversized decision or piece disqualifies only its own attempt.
+                with suppress(sqlite3.DataError):
+                    row = db.execute(query, (rowid, line)).fetchone()
+                    if row and _passed(db, row, line, repository, command, digest, last, now):
                         return True
-                elif (split := complete(pieces, digest, began, ended)) and split[0] == repository:
-                    return True
     except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeError):
         pass
     return False
+
+
+def _passed(db, row, line, repository, command, digest, last, now):
+    decision, run, members, size, tree, head, seal, began, ended, after, through, raw = row
+    if not (type(members) is str and (batch := batch_replay._batch(members, size))
+            and run in batch and run.strip()
+            and landing_history.shadow_digest(seal, line, tree, head) == digest
+            and _moment(began) and batch_replay._in_order(began, ended, now)
+            and type(after) is int and type(through) is int and 0 <= after < through <= last):
+        return False
+    if decision == "behind" and (len(json.loads(members)) != size or json.loads(seal)["base"] != tree):
+        return False
+    kind = "tip" if decision == "behind" else "landing"
+    rows = _pieces(db, run, after, through, kind, head, PIECES, ", round")
+    if not rows or any(row[-1] is not None for row in rows):
+        return False
+    if raw is not None:
+        evidence = _alert(raw, "pass")
+        if not evidence or evidence["flaky"] or evidence["attempts"] != [1] * len(rows):
+            return False
+    # Unsplit commands carry the project on their run. Split pieces also name it directly.
+    owner = db.execute("SELECT suite_repository_id FROM runs WHERE run_id=? COLLATE BINARY",
+                       (run,)).fetchone()
+    if not owner or owner[0] not in (None, repository):
+        return False
+    pieces = [row[:-1] for row in rows]
+    if len(pieces) == 1:
+        return _single(pieces[0], owner[0], repository, command, began, ended)
+    split = complete(pieces, digest, began, ended)
+    return split is not None and split[0] == repository
 
 
 def _single(row, project, repository, command, began, ended):

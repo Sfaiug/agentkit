@@ -201,6 +201,9 @@ class DeliveryReceipts(Sandbox):
         self.assertFalse(passed("main", "b" * 12, SUITE))
         self.assertFalse(passed("main", project, SUITE + " "))
         with closing(sqlite3.connect(history.path())) as db:
+            db.execute("DROP INDEX ak_landing_non_probe")
+            self.assertTrue(passed("main", project, SUITE))
+            db.execute(landing_history._REPLAY_INDEX)
             with db:
                 db.execute("INSERT INTO landing_decisions(line,decision) VALUES('main','check')")
             self.assertTrue(passed("main", project, SUITE))
@@ -212,6 +215,40 @@ class DeliveryReceipts(Sandbox):
                 db.execute("INSERT INTO landing_decisions SELECT * FROM landing_decisions WHERE rowid=1")
                 db.execute("UPDATE landing_decisions SET after_check=2, through_check=3 WHERE rowid=3")
             self.assertFalse(passed("main", project, SUITE))  # two partial decisions
+
+    def test_other_lines_probes_and_oversized_attempts_do_not_hide_a_whole_pass(self):
+        self.sealed_tip()
+        big = "x" * (4 * verification_result.TEXT + 1)
+
+        def passed():
+            return verification_result.suite_passed("main", "a" * 12, SUITE)
+
+        with closing(sqlite3.connect(history.path())) as db:
+            add = "INSERT INTO landing_decisions(line, decision) VALUES (?, ?)"
+            db.execute("DROP INDEX ak_landing_non_probe")
+            db.execute(landing_history._REPLAY_INDEX)
+            self.assertTrue(passed())
+            db.execute(landing_history._WINDOW_INDEX)
+            with db:
+                db.executemany(add, [("other", "hold"), ("main", "probe")] * 5000)
+                db.execute(add, (big, "check"))
+            self.assertTrue(passed())
+            with db:
+                db.execute("INSERT INTO checks SELECT * FROM checks WHERE rowid=2")
+                db.execute("UPDATE checks SET command=? WHERE rowid=4", (big,))
+                copy = "INSERT INTO landing_decisions SELECT * FROM landing_decisions WHERE rowid=1"
+                row = db.execute(copy).lastrowid
+                db.execute("UPDATE landing_decisions SET after_check=3, through_check=4 WHERE rowid=?", (row,))
+                for field in ("members", "verification_shadow", "verification_alert"):
+                    row = db.execute(copy).lastrowid
+                    db.execute(f"UPDATE landing_decisions SET {field}=? WHERE rowid=?", (big, row))
+            self.assertTrue(passed())
+            with db:
+                db.executemany(add, [("main", "hold")] * (batch_replay.LIMIT - 5))
+            self.assertTrue(passed())
+            with db:
+                db.execute(add, ("main", "hold"))
+            self.assertFalse(passed())
 
     def test_a_chosen_check_before_the_whole_suite_is_not_a_repeat_inside_it(self):
         self.attempt("land")

@@ -278,14 +278,19 @@ def _guard(cursor, table, needed):
     return ", ".join('"' + name.replace('"', '""') + '" IS NULL' for name in cols[:last])
 
 
-def _window(cursor, line, until):
+def recent_decisions(cursor, line):
+    """Newest non-probe decision ids on this line, bounded before loading any evidence."""
     source = "FROM landing_decisions INDEXED BY ak_landing_non_probe "
     bounds = f"{source}WHERE line=? COLLATE BINARY AND {_NON_PROBE} AND rowid>0 ORDER BY rowid DESC LIMIT ?"
     args = line, batch_replay.LIMIT
     # Check the partial predicate without line=? too: equality lets SQLite lift
     # key checks onto the bound parameter and hide an unbounded index.
     if not _index_only(cursor, bounds, args, (f"{source}WHERE {_NON_PROBE}", ())):
-        return None
+        return []
+    return cursor.execute("SELECT rowid " + bounds, args).fetchall()
+
+
+def _window(cursor, line, until):
     guard = _guard(cursor, "landing_decisions", ("line", "decision", "started_at", "finished_at", "outcome"))
     if not guard:
         return None
@@ -294,7 +299,7 @@ def _window(cursor, line, until):
     expected = (("check", "pass"), ("narrow", "unanswered")) * 2
     found, before = [], until
     # Fetch only ids up front. An oversized older record must leave a newer pair intact.
-    for rowid, in cursor.execute("SELECT rowid " + bounds, args).fetchall():
+    for rowid, in recent_decisions(cursor, line):
         started, finished, matches = cursor.execute(row_sql, (*expected[len(found)], rowid)).fetchone()[-3:]
         if not record.finite_number(started) or started <= 0:
             return None
@@ -1058,7 +1063,7 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
                     if seal:
                         _optional(db, _record_verification_alert, result, row, stack, head,
                                   started_at, finished, seal, lower, upper, forecast, decision)
-                    elif decision == "narrow" and result.outcome == "unanswered":
+                    if (seal and result.outcome == "pass") or (decision == "narrow" and result.outcome == "unanswered"):
                         _optional(db, lambda db: db.execute(_WINDOW_INDEX))
                 return updated
 
