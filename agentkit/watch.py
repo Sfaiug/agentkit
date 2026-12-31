@@ -1795,6 +1795,32 @@ def side_chat(harness, pane):
     return bool(side and side.fullmatch(strip_sgr(pane).split("\n", 1)[0].rstrip()))
 
 
+def _side_by_side(harness, pane):
+    """The seat's own chat and the side chat beside it, a capture each, or None where that pane
+    draws no two.  A bar parts them on every row, in the column it has on the tabs' row; a draft
+    can hold bars too, so each row is cut at the one nearest that column.  Each keeps the other's
+    escapes, as tmux writes an attribute only where it changes.  The harness draws the one
+    without the keys all faint, its prompt mark and a draft left in it too, and no placeholder:
+    that one comes plain, so what stands in its composer reads as typed."""
+    if not side_chat(harness, pane):
+        return None
+    chats, edge = ([], []), None
+    for row in pane.splitlines():
+        # where each bar stands: its place in the row, its column on the screen
+        bars = [(bar.start(), terminal_mod.cells(strip_sgr(row[:bar.start()])))
+                for bar in re.finditer("│", row)]
+        if not bars:
+            return None
+        edge = bars[-1][1] if edge is None else edge
+        at = min(bars, key=lambda bar: abs(bar[1] - edge))[0]
+        own, side = row[:at], row[at + 1:]
+        chats[0].append(own + "".join(SGR_ALL.findall(side)))
+        chats[1].append("".join(SGR_ALL.findall(own)) + side)
+    faint = screen(harness)["faint"]
+    return ["\n".join(rows) if prompt_rows(_bright_drawn(rows, faint)) else strip_sgr("\n".join(rows))
+            for rows in chats]
+
+
 def pane_capture(session, *, timeout=None):
     """The whole pane, "" where it shows nothing, or None where tmux gives no capture.  Its first
     row keeps its indentation, which can be all that tells a dialog's choice from a draft."""
@@ -5891,8 +5917,12 @@ def _composer_rows(harness, pane, *, exact=False, _whole=True):
     Read on any turn, from its prompt row down to the chrome under it: a wrap or a newline
     puts text on the rows below.  Found the way the draft rule finds it: where the harness
     rules its composer only a prompt row that rule closes is one -- a user's status line under
-    the rule never is, whatever its mark.
+    the rule never is, whatever its mark.  Two chats side by side have a composer each: the rows
+    of both, None where either is not found.
     """
+    if chats := _side_by_side(harness, pane):
+        own, side = (_composer_rows(harness, chat, exact=exact) for chat in chats)
+        return None if own is None or side is None else own + side
     chrome = screen(harness)
     pane = _boxed(pane) if chrome["boxed"] else pane
     if (shaded := _shaded_composer(chrome, pane)) is not None:
