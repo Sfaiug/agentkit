@@ -1864,7 +1864,7 @@ def _wsl_host_drive():
 def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=None,
                   cpu_dir=None, pressure_window=None, all_limits=False, caller_cpu_limit=False,
                   check=False, priority=False, memory_only=False, shared_memory=False, units=(),
-                  task_peers=(), inherit_cpu=False, cpu_peers=tuple):
+                  task_peers=None, inherit_cpu=False, cpu_peers=tuple):
     """Host and caller-named cgroup readings; an injected snapshot avoids all reads.
 
     `slice_dir` may be a directory or a callable locating it after injection is checked.
@@ -2218,7 +2218,13 @@ def _task_room(cgroup_file, cgroup_root, runs, run_units, peers, chain=None):
         prefix = "/".join(("", *(parts := Path(runs).relative_to(root).parts), ""))
     except (TypeError, ValueError):
         return None
-    if not (chain if planned else run_units and parts):     # a live run's runs slice is never the root
+    if not (chain if planned else peers is not None and run_units and parts):
+        return None
+    # Without peers only an exhausted shared ceiling can hold; skip membership reads when none is full.
+    if not planned and not peers and not any(
+            (cap := _task_count(fd, "pids.max")) is not None
+            and (now := _task_count(fd, "pids.current")) is not None and cap <= now
+            for _, fd, _ in _cpu_path(root, parts)):
         return None
 
     def unit(relative):
@@ -2241,7 +2247,7 @@ def _task_room(cgroup_file, cgroup_root, runs, run_units, peers, chain=None):
         each running peer in another, or None."""
         own, below = (None, "") if planned else unit(process_cgroup(cgroup_file=cgroup_file))
         return None if below or not planned and own not in run_units else (own, [
-            (name, index) for index, pid, units in peers
+            (name, index) for index, pid, units in (peers or ())
             if (name := unit(process_cgroup(pid))[0]) in units and name != own and running(pid)])
 
     def walk(names, confirm=None):

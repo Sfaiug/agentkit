@@ -112,6 +112,8 @@ class CapacityThreadSample(unittest.TestCase):
             self.assertEqual(self.room(task_peers=[self.peers[i] for i in (3, 4, 5, 6)]), want, current)
         self.tasks(self.parent, 70, 70)
         self.assertIsNone(self.room(units=(), task_peers=[]))
+        with patch.object(host, "_read_cgroup_file", side_effect=AssertionError("read")):
+            self.assertIsNone(self.room(task_peers=None))
         self.tasks(self.parent, 70, 99)
         with patch.dict(os.environ, AK_HOST_READINGS=json.dumps({"task_room": [1, 2, []]})), \
                 patch.object(host, "process_cgroup", side_effect=AssertionError("read")), \

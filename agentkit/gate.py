@@ -309,7 +309,8 @@ def _run_readings(**modes):
         modes["inherit_cpu"] = modes.get("check") or (lambda: not orch.user_manager())
         modes["cpu_peers"] = _cpu_peers
     return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup,
-                              **{mode: on for mode, on in modes.items() if on})
+                              **{mode: on for mode, on in modes.items()
+                                 if on or mode == "task_peers" and on is not None})
 
 
 def host_status_line():

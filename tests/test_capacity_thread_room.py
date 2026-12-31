@@ -251,6 +251,17 @@ class CapacityThreadRoom(Sandbox):
                 self.assertEqual(self.claim(readings={**VM, "task_room": room})[0], admitted, room)
         with self.at(self.own, lambda: (self.join(self.app), self.tasks((self.own, 2))))[0]:
             self.assertTrue(self.claim()[0])
+        # A unit-memory wake probe does not request task_peers and must not walk pids files.
+        self.join(self.own)
+        self.tasks((self.own, 1, "max"), (self.runs, 2, 100))
+        for name, value in (("max", 1024 << 20), ("current", 900 << 20), ("stat", "inactive_file 0"),
+                            ("swap.current", 0)):
+            (self.runs / f"memory.{name}").write_text(f"{value}\n")
+        self.assertEqual((res := self.claim())[0], False)
+        self.assertEqual(res[1]["slot_wait_kind"], "unit memory")
+        with patch.object(host, "_read_cgroup_file", wraps=host._read_cgroup_file) as reads:
+            self.assertEqual(gate._REFUSAL.probe(), "busy")
+        self.assertFalse([c.args[1] for c in reads.call_args_list if c.args[1].startswith("pids.")])
 
     def test_unread_ceilings_bypasses_a_stall_and_injected_readings_admit(self):
         s1, _ = self.runs / "agentkit-run-s1.scope", self.sibling("s1", 48)
