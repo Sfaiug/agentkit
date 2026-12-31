@@ -212,41 +212,29 @@ class ProjectView(Sandbox):
                          [("design", ["preserve the export", "tidy the menu"], set(), set(), set(), set())])
 
     def test_preflight_pr_files_stay_separate_wrap_and_clear_with_a_worktree(self):
+        tree, wt_base = self.clean_worktree()
         (self.acme / ".git").rmdir()
-        git(self.acme, "init", "-q", "-b", "main")
-        (self.acme / "app").mkdir()
-        (self.acme / "app/core.py").write_text("one\n")
-        git(self.acme, "add", ".")
-        git(self.acme, "commit", "-qm", "base")
+        git(self.acme, "clone", "-q", str(tree), str(self.acme))
         base = git(self.acme, "rev-parse", "HEAD")
         (self.acme / "my  dir").mkdir()
         (self.acme / "my  dir/a.py").write_text("new\n")
-        (self.acme / "app/core.py").write_text("two\n")
+        (self.acme / "app.py").write_text("two\n")
         git(self.acme, "add", ".")
         git(self.acme, "commit", "-qm", "pr")
         head = git(self.acme, "rev-parse", "HEAD")
-        tree, wt_base = self.clean_worktree()
         (tree / "app.py").write_text("wip\n")
         self.plan("builder", "- [ ] update the menu\n")
-        hint = {"base_sha": base, "head_sha": head}
         self.add_run("r1", "builder", state="running", worktree=str(tree), base_sha=wt_base)
-        self.add_run("r2", "builder", state="queued",
-                     review_pr="https://github.com/acme/widget/pull/7", own_orchestrator="opus",
-                     **{run_record.PREFLIGHT_PR_COMMITS: hint})
-        heading = ["filed fix-api under acme", "in flight on acme, plan around it:", "  builder"]
-        with patch.object(terminal, "layout_width", return_value=40):
+        self.add_run("r2", "builder", state="queued", review_pr="https://github.com/acme/widget/pull/7",
+                     own_orchestrator="opus", **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": base, "head_sha": head}})
+        heading = ["filed fix-api under acme", "in flight on acme, plan around it:", "  builder", "    plan: update the menu"]
+        with patch.object(terminal, "layout_width", return_value=36):
             self.assertEqual(self.file().splitlines(), heading + [
-                "    plan: update the menu",
-                "    PR files at preflight: app/core.py,",
-                "    my  dir/a.py",
-                "    changing: app.py"])
-        clean_wt = self.root / "wt-pr-clean"
-        git(self.acme, "worktree", "add", "-q", "--detach", str(clean_wt), base)
+                "    PR files at preflight: app.py,", "    my  dir/a.py", "    changing: app.py"])
         with run_record.record(config.RUNS / "r2") as saved:
-            saved.update(state="running", worktree=str(clean_wt), base_sha=base)
-        self.assertEqual(self.file().splitlines(), heading + [
-            "    plan: update the menu",
-            "    changing: app.py"])
+            saved.update(state="running", worktree=str(tree), base_sha=wt_base)
+        (tree / "app.py").write_text("one\n")
+        self.assertEqual(self.file().splitlines(), heading)
 
     def test_nothing_in_flight_says_so(self):
         self.plan("idle", "- [x] all done\n")

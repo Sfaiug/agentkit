@@ -2108,8 +2108,9 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True, v
     with _own_receipt(run_dir, validate) as done:
         done["judged_on"] = version
         if url and is_own:
-            done.setdefault("repo", str(checkout))
-            if done.get("repo") in same_checkouts and (pair := commit_pair(base_sha, head)):
+            saved_repo = done.setdefault("repo", str(checkout))
+            if (isinstance(saved_repo, str) and saved_repo in same_checkouts
+                    and (pair := commit_pair(base_sha, head))):
                 done[run_record.PREFLIGHT_PR_COMMITS] = {"base_sha": pair[0], "head_sha": pair[1]}
             else:
                 done.pop(run_record.PREFLIGHT_PR_COMMITS, None)
@@ -3351,7 +3352,7 @@ def local_checkout(name_with_owner):
 
 
 def _preflight_checkout(name_with_owner, log):
-    """Locate the PR checkout and any discovered aliases sharing its Git directory."""
+    """Locate the PR checkout and discovered aliases sharing its Git directory."""
     discovered = {}
     token = orch._LISTED_DIRS.set(discovered)
     try:
@@ -3361,7 +3362,7 @@ def _preflight_checkout(name_with_owner, log):
     same = {str(checkout)}
     if known := discovered.get(checkout):
         common = known[0]
-        same.update(str(path) for path, info in discovered.items() if info and info[0] == common)
+        same.update(str(p) for p, info in discovered.items() if info and info[0] == common)
         if common.name == ".git":
             same.add(str(common.parent))
     return checkout, same

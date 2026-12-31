@@ -184,133 +184,86 @@ class InFlightByRepo(Sandbox):
             ("run-r1", [line[6:].strip()], set(), set(), set(), set()),
         ])
 
-    def _init_git(self, repo):
+    def _git_repo(self, repo, *init_args):
         (repo / ".git").rmdir()
-        git = lambda *argv: subprocess.run(
-            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *argv],
+        git = lambda *a: subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
             check=True, capture_output=True, text=True).stdout.strip()
-        git("init", "-q", "-b", "main")
-        git("config", "diff.renames", "copies")
-        git("config", "diff.relative", "true")
-        (repo / "old.py").write_text("same line\n" * 5)
-        (repo / "keep.py").write_text("base\n")
-        git("add", ".")
-        git("commit", "-qm", "base")
-        return git, git("rev-parse", "HEAD")
+        git("init", "-q", *init_args, "-b", "main")
+        def commit(files, msg="c"):
+            for rel, body in files.items():
+                (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+                (repo / rel).write_text(body)
+            git("add", "-A")
+            git("commit", "-qm", msg)
+            return git("rev-parse", "HEAD")
+        return git, commit, commit({"old.py": "same line\n" * 5, "keep.py": "base\n"}, "base")
 
     def test_shows_preflight_pr_files_with_renames_spaces_grouping_and_env_hygiene(self):
-        git, base = self._init_git(self.acme)
+        git, commit, base = self._git_repo(self.acme)
+        for cfg in (("diff.renames", "copies"), ("diff.relative", "true")):
+            git("config", *cfg)
         git("mv", "old.py", "moved.py")
-        (self.acme / "my  dir").mkdir()
-        for name in ("my  dir/a  b.py", "bad\x1b[31m.py", "line\nbreak.py", "a\tb.py"):
-            (self.acme / name).write_text("x\n")
-        git("add", "-A")
-        git("commit", "-qm", "pr1")
-        head1 = git("rev-parse", "HEAD")
+        head1 = commit({n: "x\n" for n in ("my  dir/a  b.py", "bad\x1b[31m.py", "line\nbreak.py", "a\tb.py")}, "pr1")
         git("checkout", "-q", base)
-        (self.acme / "keep.py").write_text("changed\n")
-        (self.acme / "moved.py").write_text("dup\n")
-        git("add", "-A")
-        git("commit", "-qm", "pr2")
-        head2 = git("rev-parse", "HEAD")
+        head2 = commit({"keep.py": "changed\n", "moved.py": "dup\n"}, "pr2")
         git("checkout", "-q", "main")
 
-        url = "https://github.com/acme/widget/pull/7"
-        self.add_run("r1", "growth", self.acme, review_pr=url, own_orchestrator="opus",
-                     **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": base, "head_sha": head1}})
-        self.add_run("r2", "growth", self.acme, state="running", review_pr=url, own_pr=True,
-                     **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": base, "head_sha": head2}})
-        self.add_run("r3", None, self.acme, review_pr=url, own_pr=True,
-                     **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": base, "head_sha": head2}})
-        polluted = {
-            "GIT_DIR": str(self.bramble / ".git"), "GIT_WORK_TREE": str(self.bramble),
-            "GIT_INDEX_FILE": str(self.root / "missing-index"),
-            "GIT_OBJECT_DIRECTORY": str(self.root / "empty-objects"),
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(self.root / "empty-objects"),
-            "GIT_QUARANTINE_PATH": str(self.root / "empty-objects"),
-        }
+        url, key = "https://github.com/acme/widget/pull/7", run_record.PREFLIGHT_PR_COMMITS
+        for rid, seat, extra in (
+                ("r1", "growth", {"own_orchestrator": "opus", key: {"base_sha": base, "head_sha": head1}}),
+                ("r2", "growth", {"state": "running", "own_pr": True, key: {"base_sha": base, "head_sha": head2}}),
+                ("r3", None, {"own_pr": True, key: {"base_sha": base, "head_sha": head2}})):
+            self.add_run(rid, seat, self.acme, review_pr=url, **extra)
+        empty_obj = str(self.root / "empty-objects")
+        polluted = {"GIT_DIR": str(self.bramble / ".git"), "GIT_WORK_TREE": str(self.bramble),
+                    "GIT_INDEX_FILE": str(self.root / "missing-index"),
+                    "GIT_OBJECT_DIRECTORY": empty_obj, "GIT_ALTERNATE_OBJECT_DIRECTORIES": empty_obj,
+                    "GIT_QUARANTINE_PATH": empty_obj}
         with patch.dict(os.environ, polluted):
             self.assertEqual(self.project("acme"), [
                 "filed fix-api under acme", "in flight on acme, plan around it:",
                 "  growth", "    PR files at preflight: keep.py, moved.py, my  dir/a  b.py, old.py",
                 "  run r3", "    PR files at preflight: keep.py, moved.py"])
-        self.assertFalse((self.root / "missing-index").exists())
-        self.assertEqual(git("status", "--short"), "")
+        self.assertEqual((os.path.exists(self.root / "missing-index"), git("status", "--short")), (False, ""))
 
     def test_only_valid_own_pr_preflight_hints_here_are_shown(self):
-        git, base = self._init_git(self.acme)
-        (self.acme / "keep.py").write_text("edited\n")
-        git("commit", "-qam", "pr")
-        head = git("rev-parse", "HEAD")
+        git, commit, base = self._git_repo(self.acme)
+        head = commit({"keep.py": "edited\n"}, "pr")
         git("tag", "-a", "rel", "-m", "rel", head)
-        tag = git("rev-parse", "rel")
+        tag, blob, tree = (git("rev-parse", ref) for ref in ("rel", f"{head}:keep.py", f"{head}^{{tree}}"))
         git("checkout", "-q", base)
-        (self.acme / "sibling.py").write_text("other\n")
-        git("add", "sibling.py")
-        git("commit", "-qm", "sib")
-        sibling = git("rev-parse", "HEAD")
-        blob = git("rev-parse", f"{head}:keep.py")
-        tree = git("rev-parse", f"{head}^{{tree}}")
-        hint = {"base_sha": base, "head_sha": head}
-        url = "https://github.com/acme/widget/pull/7"
-        good = {"review_pr": url, "own_orchestrator": "opus", run_record.PREFLIGHT_PR_COMMITS: hint}
+        sibling = commit({"sib.py": "other\n"}, "sib")
+        url, key, hint = "https://github.com/acme/widget/pull/7", run_record.PREFLIGHT_PR_COMMITS, {"base_sha": base, "head_sha": head}
+        good = {"review_pr": url, "own_orchestrator": "opus", key: hint}
         self.add_run("own", "fix-api", self.acme, **good)
         self.add_run("away", "design", self.bramble, **good)
-        self.add_run("ended", "design", self.acme, state="pass", **good)
-        self.add_run("smoke", "design", self.acme,
-                     task=str(config.TMP / "smoke-test" / "task.md"), **good)
-        for name, extra in (
-                ("external", {"review_pr": url, "own_pr": False, "own_orchestrator": "opus"}),
-                ("null-own", {"review_pr": url, "own_pr": None, "own_orchestrator": "opus"}),
-                ("zero-own", {"review_pr": url, "own_pr": 0, "own_orchestrator": "opus"}),
-                ("unmarked", {"review_pr": url}),
-                ("bad-url", {"review_pr": "not-a-pr", "own_orchestrator": "opus"}),
-                ("mismatch-opt", {"review_pr": url, "own_orchestrator": "opus",
-                                  "launch_opts": {"--review-pr": url[:-1] + "8"}}),
-                ("task", {"own_orchestrator": "opus"})):
-            self.add_run(name, "design", self.acme, **{run_record.PREFLIGHT_PR_COMMITS: hint, **extra})
-        self.add_run("repair", "design", self.acme, repair={"command": "make"}, **good)
-        self.add_run("split", "design", self.acme, split_suite="make", **good)
-        self.add_run("tidy", "design", self.acme, tidy_suite="make", **good)
-        self.add_run("followup", "design", self.acme, followup={"text": "note"}, **good)
-        self.add_run("has-wt", "design", self.acme, worktree=str(self.root / "wt"), **good)
+        for n, extra in enumerate([
+                {**good, "state": "pass"}, {**good, "task": str(config.TMP / "smoke-test" / "task.md")},
+                {**good, "own_pr": False}, {**good, "own_pr": None}, {**good, "own_pr": 0},
+                {"review_pr": url, key: hint}, {"review_pr": "not-a-pr", "own_orchestrator": "opus", key: hint},
+                {**good, "launch_opts": {"--review-pr": url[:-1] + "8"}}, {"own_orchestrator": "opus", key: hint},
+                {**good, "repair": {"command": "make"}}, {**good, "split_suite": "make"},
+                {**good, "tidy_suite": "make"}, {**good, "followup": {"text": "note"}},
+                {**good, "worktree": str(self.root / "wt")}]):
+            self.add_run(f"skip-{n}", "design", self.acme, **extra)
         for n, bad in enumerate([None, "bad", [], {}, {"base_sha": base},
-                                 {"base_sha": base[:12], "head_sha": head},
-                                 {"base_sha": base.upper(), "head_sha": head},
-                                 {"base_sha": "HEAD", "head_sha": head},
-                                 {"base_sha": base, "head_sha": base},
-                                 {"base_sha": base, "head_sha": "a" * 64},
-                                 {"base_sha": base, "head_sha": "0" * 40},
-                                 {"base_sha": base, "head_sha": blob},
-                                 {"base_sha": base, "head_sha": tree},
-                                 {"base_sha": base, "head_sha": tag},
-                                 {"base_sha": sibling, "head_sha": head}]):
-            self.add_run(f"bad-{n}", "design", self.acme, review_pr=url, own_orchestrator="opus",
-                         **{run_record.PREFLIGHT_PR_COMMITS: bad})
-        self.assertEqual(self.project("acme"),
-                         ["filed fix-api under acme", "nothing else in flight on acme"])
+                                 {"base_sha": base[:12], "head_sha": head}, {"base_sha": base.upper(), "head_sha": head},
+                                 {"base_sha": "HEAD", "head_sha": head}, {"base_sha": base, "head_sha": base},
+                                 {"base_sha": base, "head_sha": "a" * 64}, {"base_sha": base, "head_sha": "0" * 40},
+                                 {"base_sha": base, "head_sha": blob}, {"base_sha": base, "head_sha": tree},
+                                 {"base_sha": base, "head_sha": tag}, {"base_sha": sibling, "head_sha": head}]):
+            self.add_run(f"bad-{n}", "design", self.acme, review_pr=url, own_orchestrator="opus", **{key: bad})
+        self.assertEqual(self.project("acme"), ["filed fix-api under acme", "nothing else in flight on acme"])
 
-        # SHA-256 checkout rejects 40-char prefixes and accepts full 64-char commit IDs.
-        (self.bramble / ".git").rmdir()
-        g256 = lambda *a: subprocess.run(
-            ["git", "-C", str(self.bramble), "-c", "user.name=t", "-c", "user.email=t@t", *a],
-            check=True, capture_output=True, text=True).stdout.strip()
-        g256("init", "-q", "--object-format=sha256", "-b", "main")
-        g256("commit", "-qm", "base", "--allow-empty")
-        b256 = g256("rev-parse", "HEAD")
-        (self.bramble / "foo.py").write_text("x\n")
-        g256("add", "foo.py")
-        g256("commit", "-qm", "head")
-        h256 = g256("rev-parse", "HEAD")
-        self.add_run("short256", "design", self.bramble, review_pr=url, own_pr=True,
-                     **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": b256[:40], "head_sha": h256[:40]}})
-        self.assertEqual(self.project("bramble"),
-                         ["filed fix-api under bramble", "nothing else in flight on bramble"])
-        self.add_run("full256", "design", self.bramble, review_pr=url, own_pr=True,
-                     **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": b256, "head_sha": h256}})
+        _, c256, b256 = self._git_repo(self.bramble, "--object-format=sha256")
+        h256 = c256({"keep.py": "x\n"}, "head")
+        self.add_run("s256", "design", self.bramble, review_pr=url, own_pr=True, **{key: {"base_sha": b256[:40], "head_sha": h256[:40]}})
+        self.assertEqual(self.project("bramble"), ["filed fix-api under bramble", "nothing else in flight on bramble"])
+        self.add_run("f256", "design", self.bramble, review_pr=url, own_pr=True, **{key: {"base_sha": b256, "head_sha": h256}})
         self.assertEqual(self.project("bramble"), [
             "filed fix-api under bramble", "in flight on bramble, plan around it:",
-            "  design", "    PR files at preflight: foo.py"])
+            "  design", "    PR files at preflight: keep.py"])
 
 
 if __name__ == "__main__":

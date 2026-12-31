@@ -4884,35 +4884,26 @@ def _review_site(state):
 def _preflight_pr_files(state):
     """Tracked paths between the merge base and PR head seen at preflight, before a worktree."""
     from . import prompts
-    if (state.get("worktree")
-            or transitions.run_kind(state) not in ("PR", "seat PR")
-            or state.get("tidy_suite")):
-        return []
     review_pr = state.get("review_pr")
     key = (transitions.pr_key(review_pr)
            if isinstance(review_pr, str) and transitions.PR_PARTS.fullmatch(review_pr) else None)
-    if not key:
-        return []
-    if "launch_opts" in state:
-        opts = state["launch_opts"]
-        if not isinstance(opts, dict) or transitions.pr_key(opts.get("--review-pr")) != key:
-            return []
-    if state.get("pr") is not None and transitions.pr_key(state.get("pr")) != key:
-        return []
-    if "own_pr" in state:
-        if state["own_pr"] is not True:
-            return []
-    elif not run_record.text(state, "own_orchestrator"):
-        return []
+    opts = state.get("launch_opts")
     commits = state.get(run_record.PREFLIGHT_PR_COMMITS)
     pair = (prompts.commit_pair(commits.get("base_sha"), commits.get("head_sha"))
             if isinstance(commits, dict) else None)
     repo = run_record.text(state, "repo")
-    if not pair or not repo or not os.path.isdir(repo):
+    if (state.get("worktree") or not key or not pair or not repo or not os.path.isdir(repo)
+            or transitions.run_kind(state) not in ("PR", "seat PR") or state.get("tidy_suite")
+            or ("launch_opts" in state and (not isinstance(opts, dict)
+                                            or transitions.pr_key(opts.get("--review-pr")) != key))
+            or (state.get("pr") is not None and transitions.pr_key(state.get("pr")) != key)
+            or (state["own_pr"] is not True if "own_pr" in state
+                else not run_record.text(state, "own_orchestrator"))):
         return []
     base, head = pair
     _, local_env = _project_git_env()
-    env = {**local_env, "GIT_NO_REPLACE_OBJECTS": "1"}
+    env = {**local_env, "GIT_NO_REPLACE_OBJECTS": "1",
+           "GIT_SHALLOW_FILE": os.devnull, "GIT_GRAFT_FILE": os.devnull}
     env.pop("GIT_REPLACE_REF_BASE", None)
     git = ["git", "-C", repo, "--no-replace-objects", "-c", "core.fsmonitor=false"]
     run = partial(_project_git, env=env, deadline=time.monotonic() + 10)
@@ -4920,12 +4911,12 @@ def _preflight_pr_files(state):
         checked = [line.split()[:2] for line in run(
             [*git, "cat-file", "--batch-check"],
             data=f"{base}\n{head}\n".encode()).decode().splitlines()]
-        if checked != [[base, "commit"], [head, "commit"]]:
+        if (checked != [[base, "commit"], [head, "commit"]]
+                or not run([*git, "rev-list", "--missing=allow-any", "--ancestry-path",
+                            "-n", "1", f"{base}..{head}"]).strip()):
             return []
-        run([*git, "merge-base", "--is-ancestor", base, head], streams=subprocess.DEVNULL)
-        out = run([*git, "-c", "diff.relative=false",
-                   "diff-tree", "--no-commit-id", "-r", "--name-only", "-z", "--no-renames",
-                   base, head, "--"])
+        out = run([*git, "-c", "diff.relative=false", "diff-tree", "--no-commit-id",
+                   "-r", "--name-only", "-z", "--no-renames", base, head, "--"])
     except (OSError, subprocess.SubprocessError):
         return []
     return [path for path in os.fsdecode(out).split("\0") if path.strip() and path.isprintable()]
@@ -4933,15 +4924,13 @@ def _preflight_pr_files(state):
 
 def in_flight(name, repo, stands=None):
     """What the other seats have in flight on that checkout, so two sessions never build the
-    same thing unaware: [(seat, open plan lines, changed files, flaky tests, review sites,
-    preflight PR files)] by name.
+    same thing unaware: [(seat, open plan lines, changed files, flaky tests, review sites, preflight PR files)] by name.
 
     A seat counts when it is filed under the checkout or has a going run on it, whatever it is
     filed under.  Its open lines are its plan's open ones (`plan.is_open`), of a seat filed
     elsewhere only those written on this checkout; its files are what its going runs on the
     checkout change against their base, committed or not, or a queued run's task `files:`.
-    Repairs name flaky tests, review follow-ups name sites, and queued own-PR reviews name
-    the tracked paths seen at preflight before a worktree.
+    Repairs name flaky tests, review follow-ups name sites and queued own PRs name preflight files.
     A seat with nothing is left out.
     A going run launched from no seat counts as `run <id>`.
     Every repo is filed against one look at ~/code (`stands`, as `checkout_of` takes it),
@@ -5065,13 +5054,10 @@ def _project_git(argv, env, deadline, data=None, streams=subprocess.PIPE):
 
 def _project_git_env():
     """Checkout and offline Git environments with inherited repo-local selectors dropped."""
-    # Drop inherited repo-local selectors so `git -C` discovers this checkout without
-    # exporting pins into clean filters that may run Git in their own directories.
     dropped = {*gitcall.LOCAL_ENV, "GIT_QUARANTINE_PATH"} - set(gitcall.CALLER_CONTROLS)
     checkout_env = {k: v for k, v in os.environ.items() if k not in dropped}
-    local_env = {**checkout_env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
-                 "GIT_OPTIONAL_LOCKS": "0"}
-    return checkout_env, local_env
+    return checkout_env, {**checkout_env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
+                          "GIT_OPTIONAL_LOCKS": "0"}
 
 
 def changed_files(state, directory):
