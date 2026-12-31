@@ -44,8 +44,13 @@ SUPERVISOR = Path(box_supervisor.__file__).read_text()
 reaped = box_supervisor.reaped
 
 
-def _contents(root):
-    """Every path under root, through linked directories too, each directory once.
+def _around(path, kept):
+    return any(inner.is_relative_to(path) for inner in kept)
+
+
+def _contents(root, kept=()):
+    """Every path under root, through linked directories too, each directory once and none around
+    one of the real paths `kept`.
 
     A closed directory on the way raises PermissionError: what it holds is unknown."""
     found, seen, pending = [], set(), [Path(root)]
@@ -53,7 +58,7 @@ def _contents(root):
         directory = pending.pop()
         try:
             real = directory.resolve(strict=True)
-            entries = [] if real in seen else list(os.scandir(directory))
+            entries = [] if real in seen or _around(real, kept) else list(os.scandir(directory))
         except PermissionError:
             raise
         except (OSError, RuntimeError):
@@ -69,6 +74,20 @@ def _contents(root):
                 raise
             except OSError:
                 continue
+    return found
+
+
+def _real(paths):
+    """The real path of each that is there; a closed directory on the way raises PermissionError."""
+    found = set()
+    for path in paths:
+        try:
+            found.add(path.resolve(strict=True))
+        except PermissionError:
+            raise
+        except (OSError, RuntimeError):
+            # Missing, looping or under a file: nothing to hide there.
+            continue
     return found
 
 
@@ -152,6 +171,18 @@ def _homes(env, cwd):
         # has no account, so no home but the one its environment names.
         pass
     return homes
+
+
+def _keys(env, cwd, *kept):
+    """The real folders ak keeps its keys and the repositories' variables in, and all they hold or
+    link to, for every home a box covers: a command finds its repository's variables in its
+    environment. A link that leads to a folder around ak's own or one of `kept` hides nothing."""
+    from . import config
+    roots = [config.HOME, *(home / ".agentkit" for home in _homes(env, cwd))]
+    kept = [Path(os.path.realpath(path)) for path in (*roots, *filter(None, kept))]
+    places = [root / config.PLACES[name] for root in roots for name in ("SECRETS", "ENV")]
+    places += [path for place in places for path in _contents(place, kept)]
+    return {path for path in _real(places) if not _around(path, kept)}
 
 
 def _credentials(env, cwd, agent=None):
@@ -670,7 +701,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     /run is copied without services or /run/user, and temporary and runtime directories are the
     box's own, empty. Everything
     else is read-only; `home_overlay` gives checks throwaway writes in the account's home and
-    HOME without child mounts, beneath the writable places and credential masks. `offline` gives
+    HOME without child mounts, beneath the writable places and credential masks, and ak's own keys
+    and the repositories' variables as empty folders. `offline` gives
     the box a network of its own, holding only loopback. `frozen_times`, with `offline=True` and
     an out dir, mounts those exact UTF-8 bytes read-only at a box-controlled `AK_TIMES` path. A
     sync to disk returns at once (`syncs`), so spawn with the `pass_fds` yielded.
@@ -714,18 +746,11 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     # file changes its inode.
     tree = _workspace(clean, cwd) if thrown else set()
     writable = _writable(clean, cwd, out_dir, state, places, logins, thrown=thrown)
-    # Mount the real target too: a sandbox HOME often links the account's login.
-    targets = set()
     try:
         homes = {path.resolve() for path in _homes(clean, cwd)} if home_overlay else set()
-        for path in [*_credentials(clean, cwd, env.get("SSH_AUTH_SOCK")), *map(Path, hidden)]:
-            try:
-                targets.add(path.resolve(strict=True))
-            except PermissionError:
-                raise
-            except (OSError, RuntimeError):
-                # Missing, looping or under a file: nothing to hide there.
-                continue
+        keys = _keys(clean, cwd, cwd, out_dir) if home_overlay else set()
+        # Mount the real target too: a sandbox HOME often links the account's login.
+        targets = keys | _real([*_credentials(clean, cwd, env.get("SSH_AUTH_SOCK")), *map(Path, hidden)])
     except PermissionError as exc:
         # The command could open a closed directory it owns, so what it holds stays unknown.
         real = Path(os.path.realpath(exc.filename))
@@ -740,7 +765,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             continue
         # A folder the command also writes takes its writes, which go when the box ends.
         if path in folders:
-            cmd.extend(["--tmpfs", str(path), *(() if path in writable else ("--remount-ro", str(path)))])
+            cmd.extend(["--tmpfs", str(path), *(() if path in writable | keys else ("--remount-ro", str(path)))])
         elif not path.is_char_device():    # /dev/null, where a store is told to keep nothing, stays one
             files.append(path)
     from . import syncs
