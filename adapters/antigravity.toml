@@ -323,6 +323,9 @@ signatures = [
 "Antigravity Starter Quota" = 0
 "Gemini Code Assist for individuals" = 0
 
+[plans_gbp]
+"Antigravity Starter Quota" = 0
+
 # What a screen calls the plans above, short enough for a table's column.  Not `free`: that is
 # what a login refused as unpaid is on.
 [plan_names]

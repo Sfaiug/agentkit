@@ -190,43 +190,73 @@ class SubscriptionPriceQuestion(Sandbox):
     def test_a_login_just_added_asks_only_whether_its_price_is_right(self):
         self.stack.enter_context(patch.object(terminal, "width", return_value=80))
         asks, first = "is what I pay another price", {"default": ("pro", None)}
-        add = lambda c, _: c["providers"]["anthropic"]["accounts"].append("new") or config.save(c)
+        buttons = {"add": "+ add a subscription", "keep": "is what I pay", "other": "another price"}
+
+        def add(c, _):
+            accounts = c["providers"]["anthropic"]["accounts"]
+            if "new" not in accounts:       # back out of a second add
+                accounts.append("new")
+                config.save(c)
+
         self.cfg["providers"]["anthropic"]["accounts"] = [*first]
         for plan, cost, keys, paid, waits in (
                 ("max 5x", 90, "enter", None, None), ("max 5x", 90, "right enter 9 5 enter", 95, None),
                 ("free", 0, "enter", None, None), ("pro", 18, "enter", None, None),
-                ("max 5x", 90, "down up enter", None, None),    # it stands until answered
+                ("max 5x", 90, "down up enter", None, None),
+                ("max 5x", 90, "add keep", None, None),
+                ("pro", 18, "up other 1 5 enter", 15, None),
                 ("Max 40x", None, "", None, None),              # a plan of no known price
                 ("max 5x", None, "", None, "claude")):          # a run waits for its security key
             config.save(self.cfg)
             self.write_state(first, [])
-            frames, frame = [], terminal.frame
+            lines, frame = [], terminal.frame
 
             def drawn(title, body, keys, *args, **kw):
-                frames.append(terminal.plain("\n".join([*body, keys])))
+                lines[:] = [terminal.plain(line, spaced=True) for line in [*body, keys]]
                 return frame(title, body, keys, *args, **kw)
+
+            def shown():
+                return terminal.plain(" ".join(lines))
 
             def keyed():
                 yield from map(terminal.Key, ("down", "enter"))
                 if paid:                            # its plan named by its first reading alone
-                    self.assertNotIn(asks, frames[2])
-                    self.write_state({**first, "new": (plan, None)}, [])
+                    self.assertNotIn(asks, shown())
+                    yield from map(terminal.Key, ("right", "enter"))    # keep it on the removal card
+                    path = config.STATE / "usage.json"
+                    reading = json.loads(path.read_text())
+                    reading["providers"]["anthropic"]["accounts"]["new"]["plan"] = plan
+                    path.write_text(json.dumps(reading))
                     yield terminal.Key("resize")
-                for text in (f"€{cost} {asks}", f"⏎ €{cost} is what I pay"):
-                    (self.assertIn if keys else self.assertNotIn)(text, frames[-1])
-                self.assertIn("€ a month", frames[-1])       # what is asked about
+                if keys:
+                    self.assertIn(f"€{cost} {asks}", shown())
+                    self.assertIn(f"⏎ €{cost} is what I pay", shown())
+                else:
+                    self.assertNotIn("is what I pay", shown())
+                self.assertIn("€ a month", shown())       # what is asked about
                 for k in f"{keys} esc".split():
-                    yield terminal.Key("char", k) if k.isdigit() else terminal.Key(k)
+                    if k in buttons:
+                        word = buttons[k]
+                        yield next(terminal.Key("click", col=line.index(word) + 1, row=row)
+                                   for row, line in enumerate(lines, 3) if word in line)
+                    else:
+                        yield terminal.Key("char", k) if k.isdigit() else terminal.Key(k)
+                    if k in ("up", "down", "add"):
+                        self.assertIn(asks, shown())
+                    if k == "other":
+                        self.assertIn("› Claude II", shown())
+                        self.assertIn("⏎ save", shown())
             with self.subTest(plan=plan, keys=keys, waits=waits), redirect_stdout(io.StringIO()), \
                     patch.multiple(terminal, frame=drawn, read_key=Mock(side_effect=keyed())), \
                     patch.object(menu, "config_add_provider", add), \
+                    patch.object(menu, "config_remove_provider", return_value=""), \
                     patch.object(menu, "key_harness", lambda login, _: waits if login == (
                         "anthropic", "new") else None), \
                     patch.object(logins, "renewed", lambda *_: self.write_state(
                         {**first, "new": (None if paid else plan, None)}, [])):
                 menu.config_subscriptions(self.cfg, None)
-                self.assertNotIn(asks, frames[-1])
-                self.assertIn("⏎ sign in" if waits else "⏎ change the price", frames[-1])
+                self.assertNotIn(asks, shown())
+                self.assertIn("⏎ sign in" if waits else "⏎ change the price", shown())
                 self.assertEqual(config.load()["money"].get("paid"),
                                  paid and {"EUR": {"anthropic": {plan: paid}}})
 

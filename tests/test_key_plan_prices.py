@@ -92,6 +92,7 @@ class PlanPrices(unittest.TestCase):
             self.plans[login] = plan
             self.assertEqual(self.usage()[login], (0, "$0"))
             self.assertEqual(self.usage(money={"currency": "EUR"})[login], (0, "€0"))
+        self.assertEqual(self.usage(money={"currency": "GBP"})[("google", "default")], (0, "£0"))
 
     def test_a_plan_not_listed_or_no_plan_has_no_price(self):
         self.plans[("anthropic", "second")] = "team"
