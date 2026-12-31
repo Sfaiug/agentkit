@@ -1584,7 +1584,7 @@ def old_run_tree(state, left):
     return None
 
 
-def _expired_checkout_eligible(directory, state):
+def _expired_checkout_eligible(directory, state, *, tip=None):
     """Age does not release a merged checkout that holds work beyond its delivery."""
     if not worktrees.merged_delivery(state):
         return True
@@ -1598,10 +1598,11 @@ def _expired_checkout_eligible(directory, state):
         branch = record.text(state, "branch")
         if not repo or not branch or wt != config.WT / directory.name:
             return False
-        if collectible_worktree(directory, state, allow_missing=False):
+        if commit := collectible_worktree(directory, state, allow_missing=False):
             # A different branch can also point at the delivered commit.
             head = retention.read_bytes(retention.git_directory(wt) / "HEAD")
-            return head.rstrip(b"\r\n") == os.fsencode(f"ref: refs/heads/{branch}")
+            return ((tip is None or tip == commit)
+                    and head.rstrip(b"\r\n") == os.fsencode(f"ref: refs/heads/{branch}"))
         # Only a genuinely stale pointer may go on to the separate delivery
         # proof in worktrees._unregistered. Git can rename registrations.
         admins = retention.common_directory(Path(repo)) / "worktrees"
@@ -1655,7 +1656,7 @@ def _checkout_idle(state, own_locks, run_dir=None):
 
 
 def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=None, *,
-              eligible=None, keep_missing_branch=False):
+              automatic=False):
     """`drop_checkout` for gc: True when gone, None on refusal.
 
     What a removal it was allowed to make could not take is `left_behind`'s to judge, and
@@ -1673,17 +1674,12 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=Non
         config.RUNS / state["run_id"] if allowed else None)
     known = _read_leftovers() if allowed else None
 
-    def ready(current, locks):
-        # Project cleanup can leave a closed draft. Keep the process scan last.
-        return ((eligible is None or eligible(run_dir, current))
-                and _checkout_idle(current, locks, run_dir))
-
     # Even on error, retrying after stop_checkout releases the lock can erase a new draft.
     checkout = not state.get("scratch")
     try:
         if worktrees.drop_checkout(
                 state, report, keep_branch=keep_branch, with_run=with_run, run_dir=run_dir,
-                only_if=ready, keep_missing_branch=keep_missing_branch) is None:
+                only_if=functools.partial(_checkout_idle, run_dir=run_dir), automatic=automatic) is None:
             return None
     except OSError:
         if not allowed:
@@ -2666,11 +2662,10 @@ def gc(report, automatic=False):
                                     if worktrees.stop_checkout(
                                             state, report, keep_branch=keep_branch,
                                             run_dir=directory, missing_only=True,
-                                            keep_missing_branch=automatic) is None:
+                                            automatic=automatic) is None:
                                         continue
                                 elif scope == "whole":
-                                    eligible = _expired_checkout_eligible if automatic else None
-                                    if eligible and not eligible(directory, state):
+                                    if automatic and not _expired_checkout_eligible(directory, state):
                                         continue
                                     # The record naming this checkout and branch is going.
                                     # Never retry a tree already reported as left behind.
@@ -2682,8 +2677,7 @@ def gc(report, automatic=False):
                                     else:
                                         dropped = drop_tree(state, tree, report, keep_branch=keep_branch,
                                                             with_run=True, run_dir=directory,
-                                                            eligible=eligible,
-                                                            keep_missing_branch=automatic)
+                                                            automatic=automatic)
                                         if dropped is None or (keep_branch and not dropped
                                                                and kept_checkout(state)):
                                             continue
@@ -2751,7 +2745,7 @@ def gc(report, automatic=False):
                             else:
                                 had_tree = retention.present(path)
                                 done = drop_tree(state, path, report, keep_branch=bool(item.get("loose")),
-                                                 run_dir=directory, keep_missing_branch=automatic)
+                                                 run_dir=directory, automatic=automatic)
                                 if done and had_tree and not retention.present(path):
                                     remote_branch_state = state
                     if done:

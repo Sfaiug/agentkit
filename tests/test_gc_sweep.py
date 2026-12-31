@@ -2118,6 +2118,64 @@ class GcSweep(Sandbox):
         self.assertFalse(man_d.exists() or man_ok_d.exists() or man_ok_w.exists())
         self.assertFalse(self.branch_exists(self.repo, man_b) or self.branch_exists(self.repo, man_ok_b))
 
+    def test_automatic_collection_only_releases_the_tip_proven_before_checkout_removal(self):
+        old = time.time() - 40 * DAY
+        original = self.git(self.repo, "rev-parse", "main")
+        (self.repo / "tracked").write_text("only copy")
+        self.git(self.repo, "add", "tracked")
+        saved = self.git(self.repo, "commit-tree", self.git(self.repo, "write-tree"),
+                         "-p", original, "-m", "follow up")
+        self.git(self.repo, "reset", "--hard", "HEAD")
+        moved = {}
+        for age in ("recent", "expired"):
+            for kind in ("current", "legacy"):
+                stamp = old if age == "expired" else time.time() - 60
+                directory, wt, branch = self.receipt(
+                    f"{age}-{kind}", self.repo, started_at=stamp, finished_at=stamp,
+                    delivery_sha=original if kind == "current" else None)
+                moved[str(wt)] = directory, branch
+        control, clean, unchanged = self.receipt("clean", self.repo, started_at=old, finished_at=old,
+                                                 delivery_sha=None)
+        git_out = run.git_out
+
+        def publish(repo, *args, **kw):
+            result = git_out(repo, *args, **kw)
+            if args[:2] == ("worktree", "remove") and args[-1] in moved and result[0] == 0:
+                _, branch = moved[args[-1]]
+                self.git(repo, "update-ref", f"refs/heads/{branch}", saved, original)
+            return result
+
+        with patch.object(gc, "pack_repositories"):
+            with patch.object(run, "git_out", publish):
+                gc.gc(lambda _: None, automatic=True)
+            self.assertFalse(clean.exists() or control.exists() or self.branch_exists(self.repo, unchanged))
+            for path, (directory, branch) in moved.items():
+                self.assertFalse(Path(path).exists())
+                self.assertEqual(self.git(self.repo, "rev-parse", branch), saved)
+                if directory.exists():
+                    self.assertFalse(run_record.branch_gone(run_record.read_state(directory)))
+            with patch.object(time, "time", return_value=time.time() + 40 * DAY):
+                gc.gc(lambda _: None, automatic=True)
+            for directory, branch in moved.values():
+                self.assertFalse(directory.exists())
+                self.assertEqual(self.git(self.repo, "show", f"{branch}:tracked"), "only copy")
+
+    def test_automatic_collection_can_retry_an_unreadable_legacy_tip(self):
+        directory, wt, branch = self.receipt("legacy", self.repo, delivery_sha=None)
+        call = gitcall.tool_run
+
+        def timeout(cmd, *args, **kw):
+            if "rev-parse" in cmd and cmd[-1] == f"refs/heads/{branch}":
+                return None, "", "git timed out"
+            return call(cmd, *args, **kw)
+
+        with patch.object(gc, "pack_repositories"):
+            with patch.object(gitcall, "tool_run", timeout):
+                gc.gc(lambda _: None, automatic=True)
+            self.assertTrue(directory.is_dir() and wt.is_dir() and self.branch_exists(self.repo, branch))
+            gc.gc(lambda _: None, automatic=True)
+        self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
+
     def test_automatic_expiry_keeps_local_branch_when_merged_checkout_is_already_gone(self):
         old = time.time() - 45 * DAY
         cases = {}

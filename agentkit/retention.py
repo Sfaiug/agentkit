@@ -341,7 +341,7 @@ def matches_blob(path, info, mode, oid):
 
 
 def clean_worktree(repo, wt, state, junk):
-    """Prove checkout ownership and contents using no-atime reads, without running Git."""
+    """Return the proven checkout commit or False, using no-atime reads without running Git."""
     import fnmatch
     import re
     import struct
@@ -396,7 +396,7 @@ def clean_worktree(repo, wt, state, junk):
             path = wt / os.fsdecode(name)
             if not matches_blob(path, path.lstat(), mode, oid):
                 return False
-        return tree(wt, permitted=permitted) == snapshot
+        return tree(wt, permitted=permitted) == snapshot and head
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, struct.error, zlib.error):
         return False
 
