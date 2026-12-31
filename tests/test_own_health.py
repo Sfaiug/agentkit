@@ -56,6 +56,23 @@ class OwnHealth(unittest.TestCase):
             passed, output = watch.health_command(source, merged, command)
             self.assertTrue(passed, output)
 
+            def during_doctor(script):
+                ak.write_text('#!/bin/sh\n[ "$1" = doctor ] || exit 1\n' + script + "\n")
+                self.assertFalse(watch.health_command(source, merged, command)[0], script)
+
+            during_doctor('touch "$HOME/.agentkit/state/agentkit-install-pending"')
+            self.assertTrue(pending.is_file())
+            pending.unlink()
+
+            during_doctor('git -C "$HOME/agentkit" checkout -q --detach HEAD~1')
+            self.assertEqual(gitcall.git(installed, "rev-parse", "HEAD"),
+                             gitcall.git(source, "rev-parse", "HEAD~1"))
+            gitcall.git(installed, "checkout", "-q", "--detach", merged)
+
+            during_doctor('mv "$HOME/agentkit" "$HOME/old" && mv "$HOME/code" "$HOME/agentkit"')
+            self.assertTrue((Path(tmp) / "old/bin/ak").is_file())
+            self.assertEqual(gitcall.git(installed, "rev-parse", "HEAD"), merged)
+
 
 class ProbeMenus(Sandbox):
     def setUp(self):
