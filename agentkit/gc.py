@@ -1654,7 +1654,8 @@ def _checkout_idle(state, own_locks, run_dir=None):
     return directory is None or not retention.busy(directory, paths) or worktrees.tree_missing(wt)
 
 
-def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=None, *, eligible=None):
+def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=None, *,
+              eligible=None, keep_missing_branch=False):
     """`drop_checkout` for gc: True when gone, None on refusal.
 
     What a removal it was allowed to make could not take is `left_behind`'s to judge, and
@@ -1682,7 +1683,7 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False, run_dir=Non
     try:
         if worktrees.drop_checkout(
                 state, report, keep_branch=keep_branch, with_run=with_run, run_dir=run_dir,
-                only_if=ready) is None:
+                only_if=ready, keep_missing_branch=keep_missing_branch) is None:
             return None
     except OSError:
         if not allowed:
@@ -2655,12 +2656,14 @@ def gc(report, automatic=False):
                                 if not scope:
                                     continue
                                 # Automatic expiry leaves unmerged local branches alone so saved
-                                # drafts survive; only actual merged deliveries drop theirs here.
+                                # drafts survive; merged deliveries only drop theirs when this
+                                # pass actually took the checkout under lock.
                                 keep_branch = automatic and not worktrees.merged_delivery(state)
                                 if scope == "missing":
                                     if worktrees.stop_checkout(
                                             state, report, keep_branch=keep_branch,
-                                            run_dir=directory, missing_only=True) is None:
+                                            run_dir=directory, missing_only=True,
+                                            keep_missing_branch=automatic) is None:
                                         continue
                                 elif scope == "whole":
                                     eligible = _expired_checkout_eligible if automatic else None
@@ -2671,13 +2674,14 @@ def gc(report, automatic=False):
                                     tree = own_tree(state)
                                     remote_tree = old_run_tree(state, left)
                                     if tree is not None and str(tree) in left:
-                                        if not keep_branch:
+                                        if not automatic and not keep_branch:
                                             worktrees.drop_local_branch(state.get("repo"), state.get("branch"),
                                                                         report)
                                     else:
                                         dropped = drop_tree(state, tree, report, keep_branch=keep_branch,
                                                             with_run=True, run_dir=directory,
-                                                            eligible=eligible)
+                                                            eligible=eligible,
+                                                            keep_missing_branch=automatic)
                                         if dropped is None or (keep_branch and not dropped
                                                                and kept_checkout(state)):
                                             continue
@@ -2745,7 +2749,7 @@ def gc(report, automatic=False):
                             else:
                                 had_tree = retention.present(path)
                                 done = drop_tree(state, path, report, keep_branch=bool(item.get("loose")),
-                                                 run_dir=directory)
+                                                 run_dir=directory, keep_missing_branch=automatic)
                                 if done and had_tree and not retention.present(path):
                                     remote_branch_state = state
                     if done:

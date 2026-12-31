@@ -2118,6 +2118,122 @@ class GcSweep(Sandbox):
         self.assertFalse(man_d.exists() or man_ok_d.exists() or man_ok_w.exists())
         self.assertFalse(self.branch_exists(self.repo, man_b) or self.branch_exists(self.repo, man_ok_b))
 
+    def test_automatic_expiry_keeps_local_branch_when_merged_checkout_is_already_gone(self):
+        old = time.time() - 45 * DAY
+        cases = {}
+        for name in ("packed", "loose", "leftover", "same", "gone", "legacy", "argument",
+                     "registered", "normal"):
+            d, w, b = self.receipt(name, self.repo, started_at=old, finished_at=old)
+            cases[name] = (d, w, b)
+            if name == "normal":
+                continue
+            if name == "registered":
+                shutil.rmtree(w)
+                continue
+            if name not in ("same", "gone"):
+                (w / "draft").write_text(f"only copy {name}")
+                self.git(w, "add", "draft")
+                self.git(w, "commit", "-qm", "local work")
+            if name in ("legacy", "argument", "leftover"):
+                self.git(self.repo, "worktree", "remove", str(w))
+            else:
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(gc.stop.cmd_clean([d.name]), 0)
+                self.assertFalse(w.exists())
+            if name == "gone":
+                self.git(self.repo, "branch", "-D", b)
+            if name == "packed":
+                self.git(self.repo, "pack-refs", "--all", "--prune")
+            if name == "leftover":
+                config._write_json(config.STATE / "gc-leftovers.json", {str(w): old})
+
+        # Existing protections for staged or ambiguous missing registrations stay intact.
+        staged_d, staged_w, staged_b = self.receipt("staged", self.repo, started_at=old, finished_at=old)
+        self.stage_only(staged_w)
+        shutil.rmtree(staged_w)
+        ambig_d, ambig_w, ambig_b = self.receipt("ambig", self.repo, started_at=old, finished_at=old)
+        shutil.rmtree(ambig_w)
+        ambig_admin = self.repo / ".git/worktrees" / ambig_w.name
+        shutil.copytree(ambig_admin, ambig_admin.with_name("ambig-copy"))
+
+        proc = self.root / "args/123"
+        proc.mkdir(parents=True)
+        (proc / "cmdline").write_bytes(b"editor\0" + os.fsencode(cases["argument"][1] / "draft") + b"\0")
+        with patch.object(gc, "pack_repositories"), \
+                patch.object(retention, "process_dirs", return_value=[proc]):
+            for _ in range(2):
+                gc.gc(lambda _: None, automatic=True)
+
+        for name, (d, w, b) in cases.items():
+            self.assertFalse(w.exists() or d.exists()
+                             or (self.repo / ".git/worktrees" / w.name).exists(), name)
+            if name in ("normal", "gone"):
+                self.assertFalse(self.branch_exists(self.repo, b), name)
+            else:
+                self.assertTrue(self.branch_exists(self.repo, b), name)
+                if name not in ("same", "registered"):
+                    self.assertEqual(self.git(self.repo, "show", f"{b}:draft"), f"only copy {name}")
+        self.assertTrue(staged_d.is_dir() and (self.repo / ".git/worktrees/staged/index").is_file()
+                        and self.branch_exists(self.repo, staged_b))
+        self.assertTrue(ambig_d.is_dir() and ambig_admin.is_dir()
+                        and self.branch_exists(self.repo, ambig_b))
+        shutil.rmtree(ambig_admin.with_name("ambig-copy"))
+
+        # Manual GC still drops branches for missing merged checkouts and leftovers.
+        man_d, man_w, man_b = self.receipt("manual-gone", self.repo, started_at=old, finished_at=old)
+        self.git(self.repo, "worktree", "remove", str(man_w))
+        man_left_d, man_left_w, man_left_b = self.receipt(
+            "manual-left", self.repo, started_at=old, finished_at=old)
+        self.git(self.repo, "worktree", "remove", str(man_left_w))
+        config._write_json(config.STATE / "gc-leftovers.json", {str(man_left_w): old})
+        gc.gc(lambda _: None)
+        self.assertFalse(man_d.exists() or man_left_d.exists())
+        self.assertFalse(self.branch_exists(self.repo, man_b)
+                         or self.branch_exists(self.repo, man_left_b))
+
+    def test_automatic_stale_plans_keep_branches_when_checkout_is_already_gone(self):
+        old = time.time() - 40 * DAY
+        recent_d, recent_w, recent_b = self.receipt("recent", self.repo)
+        reg_d, reg_w, reg_b = self.receipt("recent-reg", self.repo)
+        staged_d, staged_w, staged_b = self.receipt("recent-staged", self.repo)
+        ctrl_d, ctrl_w, ctrl_b = self.receipt("recent-ctrl", self.repo)
+        exp_d, exp_w, exp_b = self.receipt("expired", self.repo, started_at=old, finished_at=old)
+        rem_d, rem_w, rem_b = self.receipt("expired-rm", self.repo, started_at=old, finished_at=old)
+        plan = gc.gc_plan(automatic=True)
+        self.assertTrue({str(recent_w), str(reg_w), str(staged_w), str(ctrl_w),
+                         str(exp_d), str(rem_d)} <= {i["path"] for i in plan})
+
+        for receipt, tree in ((recent_d, recent_w), (exp_d, exp_w)):
+            (tree / "later").write_text("post delivery")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(gc.stop.cmd_clean([receipt.name]), 0)
+        shutil.rmtree(reg_w)
+        self.stage_only(staged_w)
+        shutil.rmtree(staged_w)
+        (rem_w / "later").write_text("removed without clean")
+        self.git(rem_w, "add", "later")
+        self.git(rem_w, "commit", "-qm", "local follow-up")
+        self.git(self.repo, "worktree", "remove", str(rem_w))
+
+        with patch.object(gc, "pack_repositories"):
+            with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+                gc.gc(lambda _: None, automatic=True)
+            self.assertTrue(exp_d.exists(), "a changed receipt must invalidate the old plan")
+            self.assertFalse(rem_d.exists())
+            self.assertFalse(ctrl_w.exists() or self.branch_exists(self.repo, ctrl_b))
+            self.assertFalse((self.repo / ".git/worktrees" / reg_w.name).exists())
+            self.assertTrue(self.branch_exists(self.repo, reg_b))
+            self.assertTrue((self.repo / ".git/worktrees" / staged_w.name / "index").is_file()
+                            and self.branch_exists(self.repo, staged_b))
+            for _ in range(2):
+                gc.gc(lambda _: None, automatic=True)
+            for branch in (recent_b, exp_b):
+                self.assertTrue(self.branch_exists(self.repo, branch))
+                self.assertEqual(self.git(self.repo, "show", f"{branch}:later"), "post delivery")
+            self.assertEqual(self.git(self.repo, "show", f"{rem_b}:later"), "removed without clean")
+            self.assertTrue(recent_d.is_dir() and reg_d.is_dir() and staged_d.is_dir()
+                            and ctrl_d.is_dir() and not exp_d.exists())
+
     def test_automatic_expiry_keeps_receipt_and_checkout_when_save_fails(self):
         old = time.time() - 35 * DAY
         cases = (
