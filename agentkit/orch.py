@@ -5908,6 +5908,11 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
             if ("account" not in chosen and config.model(cfg, record["orchestrator"])["provider"]
                     != config.model(cfg, model)["provider"]):
                 return None
+            # No line goes into a pane that draws a side chat (`watch.off_composer`): an owner's move
+            # would wait there unsaid, the seat's row naming a model it does not run yet.
+            if refused is None and (seat := find(name)) and watch.side_chat(
+                    config.model(cfg, model)["harness"], watch.pane_text(dict(seat, pane=lines[0]["pane"]))):
+                return f"{name} stays on {record['orchestrator']}: close its side chat first"
             stuck = record["orchestrator"] != model and questions.stuck(name)
             if (watch.seat_read(name).get("usage_wait") or {}).get("continue"):
                 lines.append({"line": watch.ACCOUNT_LINE})
