@@ -1003,7 +1003,7 @@ def _task_room_reason(readings, holders, is_starting=None):
     its live siblings (`host._task_room`, each unit once), else (None, None): past a task ceiling
     the kernel refuses a fork with CPU and RAM to spare.  A run grows from what its controller holds
     to the lower median of the settled siblings larger than that, else of those starting, which
-    may grow as far; at an exhausted ceiling even a small one fails."""
+    may grow as far; at an exhausted ceiling even a small one or the first alone fails."""
     room = readings.get("task_room")
     if not (isinstance(room, (tuple, list)) and len(room) == 3 and type(room[0]) is int
             and type(room[1]) is int and isinstance(room[2], (tuple, list))):
@@ -1013,10 +1013,10 @@ def _task_room_reason(readings, holders, is_starting=None):
              if isinstance(row, (tuple, list)) and len(row) == 2 and type(row[0]) is int
              and isinstance(row[1], (tuple, list)) and row[1]
              and all(type(i) is int and 0 <= i < len(holders) for i in row[1])]
+    if headroom <= 0 and (units or own > 0 and not rows):
+        return "waiting for thread slots · 0 left", "count"
     if not units:
         return None, None
-    if headroom <= 0:
-        return "waiting for thread slots · 0 left", "count"
     largest = max(tasks for tasks, _ in units)
     # Room for even the largest, and every sibling growing to it, reads no holder's age.
     if largest <= own or headroom >= largest - own + sum(largest - tasks for tasks, _ in units):

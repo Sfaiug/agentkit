@@ -2210,14 +2210,15 @@ def _task_count(dir_fd, name):
 def _task_room(cgroup_file, cgroup_root, runs, run_units, peers, chain=None):
     """(the fewest tasks any pids.max of the runs slice `runs` or an ancestor leaves, the tasks of
     this process's unit directly in it, one of `run_units`, and (tasks, [indices]) per other unit
-    there holding `peers` (index, pid, units) named in their units), or None without all three.
-    A planned run (`_start`) has no unit or task in `runs` yet, needs no peer, only its `chain`."""
+    there holding `peers` (index, pid, units) named in their units), or None without all three,
+    except at a full or exceeded ceiling where no peer is needed.  A planned run (`_start`) has no
+    unit or task in `runs` yet, needs no peer, only its `chain`."""
     root, planned = cgroup_path("", cgroup_root), run_units in (PLANNED_RUN, PLANNED_HERE)
     try:
         prefix = "/".join(("", *(parts := Path(runs).relative_to(root).parts), ""))
     except (TypeError, ValueError):
         return None
-    if not (chain if planned else peers and parts):     # a live run's runs slice is never the root
+    if not (chain if planned else run_units and parts):     # a live run's runs slice is never the root
         return None
 
     def unit(relative):
@@ -2276,7 +2277,7 @@ def _task_room(cgroup_file, cgroup_root, runs, run_units, peers, chain=None):
             for name, index in held[1]:
                 if name in found:
                     rows.setdefault(name, (found[name][1], []))[1].append(index)
-            if headroom is not None and (rows or planned):
+            if headroom is not None and (rows or planned or headroom <= 0):
                 return headroom, 0 if planned else found[held[0]][1], [*rows.values()]
             return None
     return None

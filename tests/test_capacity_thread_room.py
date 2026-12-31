@@ -182,8 +182,75 @@ class CapacityThreadRoom(Sandbox):
         self.join(s1, pid)
         self.tasks((s1, 2, "max"), (self.runs, 50, 50))    # exhausted, it holds even a small run
         self.assertFalse(self.claim()[0])
+        self.tasks((s1, 48), (self.runs, 49, 50))    # freeing a thread admits once its forecast leaves
+        self.assertFalse(self.claim()[0])
         self.save("s1", state="pass")
         self.assertTrue(self.claim()[0])
+
+    def test_full_shared_limit_without_a_build_peer(self):
+        service = self.parent.parent
+        self.tasks((self.own, 1))
+        for group, clear in ((self.runs, ()), (self.parent, (self.runs,)),
+                             (service, (self.runs, self.parent))):
+            for above in clear:
+                self.tasks((above, 2, "max"))
+            self.assertEqual(self.bound(group, 2, 2)["slot_wait_reason"],
+                             "waiting for thread slots · 0 left")
+            self.tasks((group, 3, 2))    # already exceeded is full too
+            admitted, state = self.claim()
+            self.assertEqual((admitted, state.get("slot_wait_kind"), state.get("slot_wait_reason")),
+                             (False, "count", "waiting for thread slots · 0 left"), group)
+            self.tasks((group, 1, 2))    # one free place is enough with no peer to forecast from
+            self.assertTrue(self.claim()[0], group)
+            self.tasks((group, 2, "max"))
+        self.sibling("s1", 2)
+        self.tasks((self.runs, 4, 4))
+        self.save("s1", state="pass")    # last peer ending still holds while the slice stays full
+        self.assertFalse(self.claim()[0])
+        self.tasks((self.runs, 3, 4))
+        self.assertTrue(self.claim()[0])
+        mine, polls = {"pid": os.getpid(), "process_identity": {"boot": "test", "ticks": 1}}, []
+        self.tasks((self.runs, 2, "max"), (self.parent, 2, 2))
+        history.start_run("alone", repo="acme")
+        (run := self.queued("alone", **mine)[0]).joinpath("log.txt").write_text("")
+        with patch.object(gate.time, "sleep", lambda s: s >= 1 and (
+                polls.append(s), self.tasks((self.parent, 1, 2)))), \
+                patch.object(record, "process_owner", return_value=mine):
+            final = gate.wait_for_slot(run)
+        self.save("alone", state="pass")
+        with closing(history._connect(readonly=True)) as db:
+            kinds = db.execute("SELECT wait_kind FROM phases WHERE run_id='alone'").fetchall()
+        self.assertEqual((len(polls), final["state"], final["pid"], kinds),
+                         (1, "running", os.getpid(), [("count",)]))
+        self.tasks((self.parent, 2, "max"))
+        for rows in (*(((self.runs, 2, ceiling),) for ceiling in (None, "max\n", "-1\n", "bad\n")),
+                     ((self.runs, None, 2),),
+                     ((self.own, 1, 1), (self.runs, 2, "max"), (self.parent, 2, "max")),
+                     ((self.own, 0, "max"), (self.runs, 2, 2)),
+                     ((self.own, None, "max"), (self.runs, 2, 2))):
+            self.tasks(*rows)
+            self.assertTrue(self.claim()[0], rows)
+        self.tasks((self.own, 1, "max"), (self.runs, 2, 2))
+        for place in (self.app, self.own / "sub"):
+            self.join(place)
+            self.assertTrue(self.claim()[0], place)
+        self.join(self.own)
+        self.assertNotIn("task_room", {**host.host_readings(), **gate._run_readings()})
+        green = {"waiting_on": {"line": "land-acme.lock", "joined": 1, "land": "tree"}}
+        for env, extra, admitted in (({}, {"first": True}, False), ({}, {"scope": "none"}, True),
+                                     ({}, {"run_depth": 1}, True), ({}, green, True),
+                                     ({"AK_MAX_RUNS": "0"}, {}, True)):
+            with patch.dict(os.environ, env):
+                self.assertEqual(self.claim(**extra)[0], admitted, (env, extra))
+        with patch.object(stuck, "slot_stall", return_value="w"):
+            self.assertIn("thread slots", (stalled := self.claim())[1]["slot_stall"])
+            self.assertTrue(stalled[0])
+        for room, admitted in (((0, 1, []), False), ((-1, 1, []), False),
+                               ((1, 1, []), True), ((0, 0, []), True)):
+            with patch.object(host, "process_cgroup", side_effect=AssertionError):
+                self.assertEqual(self.claim(readings={**VM, "task_room": room})[0], admitted, room)
+        with self.at(self.own, lambda: (self.join(self.app), self.tasks((self.own, 2))))[0]:
+            self.assertTrue(self.claim()[0])
 
     def test_unread_ceilings_bypasses_a_stall_and_injected_readings_admit(self):
         s1, _ = self.runs / "agentkit-run-s1.scope", self.sibling("s1", 48)
