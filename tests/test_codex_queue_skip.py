@@ -201,7 +201,7 @@ class CodexQueueSkip(Sandbox):
                 keep(near[0], asked), notify.settled()
                 new = keep(asked, *near)[0]
                 self.assertEqual(skip(placed(2, len(near) + 3))[1], [asked, *near])
-                self.assertEqual(skip(placed(3, len(near) + 3)), ([new], near))
+                self.assertEqual((skip(placed(3, len(near) + 3))[1], new in codex.read(config.session_record(SEAT))["skipped_questions"]), (near, True))
         shape, color = line("Which shape?", "Circle", "Square"), line("Which color?", "Red", "Blue")
         alone = [FULL[0], *FULL[2:8], FULL[8].split("   \x1b[1mshift+←")[0]]
         for texts, pane, gone in (
@@ -221,6 +221,7 @@ class CodexQueueSkip(Sandbox):
         low, second = [FULL[0], *FULL[2:]], [row.replace("1 of 2", "2 of 2") for row in FULL]      # too low for its place
         option_2 = [row.replace("1. Circle", "2. Square") for row in CLIP_SPLIT]
         asked = lambda turn, *question: watch.keep_questions(SEAT, [question], (["acme", turn], False))
+        gone = lambda: codex_skip.skipped(config.session_record(SEAT), watch.seat_read(SEAT).get("unasked"))     # of those still asked
         for step, (back, since, turn, pane, skipped) in enumerate((
                 (text, text, "1", CLIP_SPLIT, None), (text, text, "1", low, None), (text, text, "1", FULL, None), (text, text, "1", second, [Q_COLOR]),
                 (text, text, "2", CLIP_SPLIT, [Q_COLOR]), (text, other, "1", CLIP_SPLIT, None), (text, other, "1", low, None),      # "2": a turn later
@@ -230,12 +231,52 @@ class CodexQueueSkip(Sandbox):
                 self.seat(queued_questions=[Q_COLOR])
                 asked("1", back, Q_SHAPE), notify.settled(), asked("1", "Which size?", Q_OTHER), notify.settled(), asked(turn, since, Q_COLOR)
                 self.observe(pane)
-                self.assertEqual(codex.read(config.session_record(SEAT)).get("skipped_questions"), skipped)
+                self.assertEqual(gone(), skipped or [])
         for back, of, skipped in (("Which size?", "1 of 2", [Q_COLOR]), (text, "1 of 2", None), ("Which size?", "1 of 3", None)):      # asked after it
             self.receipt = codex.prepare(SEAT, self.root, None)
             self.seat(**{key: {"questions": [{"text": q, "id": card}]} for key, q, card in (("unasked", text, Q_COLOR), ("taken_back", back, Q_OTHER))})
             self.observe([row.replace("1 of 2", of) for row in FULL])
-            self.assertEqual(codex.read(config.session_record(SEAT)).get("skipped_questions"), skipped, (back, of))
+            self.assertEqual(gone(), skipped or [], (back, of))
+
+        square, size, sizes = text.replace("Circle", "Round"), "Which size?", codex.question_line({"title": "Which size?", "options": ["S", "M", "L"]})
+        literal = codex.question_line({"title": "Which shape?", "options": ["1. Circle", "2. Square · 3. Triangle"]})
+        numbered = [row.replace("Circle", "1. Circle").replace("Square", "2. Square · 3. Triangle") for row in FULL]
+        narrow = json.loads(CARDS.read_text(encoding="utf-8"))[9]["pane"].splitlines()
+        narrow = narrow[next(n for n, row in enumerate(narrow) if "Which" in row):]      # neither its place nor whole keys
+        alone = [*low[:-2], FULL[8].split("   \x1b[1mshift+←")[0]]
+        third = codex.question_id("call-3", 0)
+        # after `back` is taken back: each question asked since, and each card Ctrl+] is pressed on
+        for name, back, steps, skipped in (
+                ("a twin gone unrecorded, or not drawn yet", text, [(text, Q_SHAPE), (square, Q_COLOR), option_2, FULL], []),
+                ("the last drawn", text, [(text, Q_SHAPE), (square, Q_COLOR), second], [Q_SHAPE]),
+                ("its own skipped before", text, [(size, Q_COLOR), FULL, (text, third), CLIP_SPLIT], [third]),
+                ("its own skipped with none asked", text, [alone, (text, third), CLIP_SPLIT], [third]),
+                ("numbers in a choice", literal, [(literal, Q_SHAPE), numbered], []),
+                ("keys cut short", sizes, [(sizes, Q_SHAPE), narrow], [])):
+            self.receipt = codex.prepare(SEAT, self.root, None)
+            with self.subTest(name), patch.dict(os.environ, {config.SESSION_ENV: SEAT}), redirect_stdout(io.StringIO()):
+                self.seat(clipped_questions=[Q_SHAPE, Q_COLOR, third])
+                asked("1", back, Q_OTHER), notify.settled()
+                for step in steps:
+                    asked("1", *step) if isinstance(step, tuple) else self.observe(step)
+                self.assertEqual(gone(), skipped)
+
+    def test_one_asked_while_others_are_taken_back(self):
+        """The hook of a question asked meanwhile holds the record alone: it is taken back too, or stands."""
+        put = watch._seat_put
+
+        def putting(name, data, fields):
+            if "taken_back" in fields:
+                with watch.seat_lock(SEAT, wait=False) as free:
+                    self.assertFalse(free)
+            return put(name, data, fields)
+
+        clear = notify.clear
+        with patch.dict(os.environ, {config.SESSION_ENV: SEAT}), redirect_stdout(io.StringIO()), patch.object(watch, "_seat_put", putting), \
+                patch.object(notify, "clear", lambda *args, **kw: (watch.keep(SEAT, "Which shape?", Q_SHAPE), clear(*args, **kw))):
+            watch.keep(SEAT, "Which size?", Q_OTHER)
+            notify.settled()
+        self.assertEqual((questions.pending(SEAT), [q["id"] for q in watch.questions_kept(watch.seat_read(SEAT)["taken_back"])]), (["Which shape?"], [Q_OTHER]))
 
     def test_stop_skip(self):
         shape, color, size = (q["text"] for q in UNASKED["questions"])

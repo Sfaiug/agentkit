@@ -938,13 +938,16 @@ def settled():
         raise config.Error("notify settled takes back the questions of the seat it runs in: "
                            "run it inside that seat")
     with session_lock(name) as name:
-        taken = questions.pending(name)
+        # one lock, so a question its hook keeps meanwhile is taken back here or stands
+        with watch.seat_lock(name):
+            taken, seat = questions.pending(name), watch.seat_read(name)
+            if taken:
+                # its harness draws their cards on till the turn ends
+                back = [q for q in watch.questions_kept(seat.get("unasked")) if q["id"]]
+                watch._seat_put(name, seat, {"unasked": None, "taken_back": watch._kept(
+                    watch.in_turn(name, seat.get("taken_back")) + back)})
         if taken:
-            seat = watch.seat_read(name)
-            # its harness draws their cards on till the turn ends
-            back = [q for q in watch.questions_kept(seat.get("unasked")) if q["id"] and q["text"] in taken]
-            watch.seat_write(name, taken_back=watch._kept(watch.in_turn(name, seat.get("taken_back")) + back))
-            clear(name)
+            clear(name, notice=(last(name) or {}).get("text", ""))      # the notice alone
             plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")

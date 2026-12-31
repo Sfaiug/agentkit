@@ -35,8 +35,8 @@ def _reads(text, question):
 
 
 def _card(pane):
-    """The card open in Codex's queue, or None: its place (`1 of 3`), 0 where that is not drawn though it
-    is not alone; the first row of its title; and a test of a question's text, whether that is all the
+    """The card open in Codex's queue, or None: its place (`1 of 3`), 0 where that is not drawn and it
+    may not be alone; the first row of its title; and a test of a question's text, whether that is all the
     card says, from first to last.  Where words typed for an answer stand below its title, nothing
     drawn tells where they begin: the test is how many of its rows, from the first, say that text."""
     try:
@@ -48,7 +48,9 @@ def _card(pane):
     above, _, keys = ("\n" + watch.strip_sgr(pane)).rpartition("\n  enter")
     rows = "\n".join(row.rstrip() for row in above.split("\n"))
     card = re.split(r"(?m)^(?=\S)", rows)[-1] + "\n"
-    head, alone = ABOVE.match(card), "question" not in keys
+    head = ABOVE.match(card)
+    # A low window leaves out the row above the place first, a narrow one cuts the keys: what is left has to tell.
+    alone = "question" not in keys and ("• Queued" in head[0] or "main" in keys and "shift+←" not in keys)
     place, card = (int(head[1] or alone), int(head[2] or alone)), card[head.end():].rstrip("\n")
     first = " ".join(card.partition("\n")[0].split())
     title, _, answer = card.rpartition("\n")
@@ -171,47 +173,43 @@ def observer(seat, capture, receipt=None):
                 return None
         except (OSError, config.Error):
             return None
-        unasked = (state := watch.seat_read(name)).get("unasked")
-        kept = [q for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]]
-        if not kept:
+        state = watch.seat_read(name)
+        unasked, taken = ([q for q in watch.questions_kept(state.get(key)) if isinstance(q["id"], str) and q["id"]]
+                          for key in ("unasked", "taken_back"))
+        # Codex draws them in the order asked, those the seat took back too, till their turn ends.
+        cards = sorted([*taken, *unasked], key=lambda q: q.get("at", 0))
+        turn = lambda q: q.get("native_turn", q.get("prompted_at"))
+        cards = [q for q in cards if q in unasked or turn(q) == turn(cards[-1])]
+        if not cards:
             return None
-        kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
+        ids, launch = {q["id"] for q in cards}, record["codex_launch"]
         def save(qid):
             with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
                 with codex._locked_receipt(receipt_path, blocking=False) as data:
                     if data is not None and data.get("launch") == launch:
-                        seen = [x for x in data.get(KEY) if isinstance(x, str) and x in kept_ids] if isinstance(data.get(KEY), list) else []
+                        seen = [x for x in data.get(KEY) if isinstance(x, str) and x in ids] if isinstance(data.get(KEY), list) else []
                         data[KEY] = list(dict.fromkeys([*seen, qid]))
-        done = skipped(record, unasked, blocking=False)
-        drawn = [q for q in kept if q["id"] not in done]
-        turn = lambda q: q.get("native_turn", q.get("prompted_at"))
-        # those the seat took back are drawn too, till their turn ends
-        back = [q for q in watch.questions_kept(state.get("taken_back")) if isinstance(q["id"], str) and turn(q) == turn(kept[-1])]
+        done = skipped(record, watch._kept(cards), blocking=False)
+        drawn = [q for q in cards if q["id"] not in done]
         # A side chat queues cards of its own: beside one no skip is read, and its question stands meanwhile.
         if watch.side_chat("codex", (pane := capture()) or ""):
             return None
         (at, of), first, asks = _card(pane) or ((0, 0), None, None)
-        if asks and of:
-            fits = [asks(q["text"]) for q in kept]
-            # the most rows, as the title of one can begin with the whole of another
-            same = [q for q, fit in zip(kept, fits) if fit and fit == max(fits)]
+        # the most rows, as the title of one can begin with the whole of another
+        fits = [asks(q["text"]) for q in cards] if asks else []
+        same = [q for q, fit in zip(cards, fits) if fit and fit == max(fits)]
+        if same and of:
             found = [q for q in same if q in drawn]
-            # One the seat keeps no more, as it took it back, is drawn still, ahead of those asked since.  So where
-            # as many cards are drawn, or more, the place of this one, counted from the last, has to fit too: it
-            # alone tells apart those that read alike.
-            place = lambda cards: cards[::-1][of - at:][:1]
-            one = found if of < len(drawn) else [q for q in place(drawn) if q in found]
-            # Those taken back may be drawn behind it.  Where they are the rest and read otherwise, its words tell.
-            if not one and of <= len(drawn + back) and not any(asks(q["text"]) for q in back):
-                one = found
+            # Any may be gone unrecorded, or not drawn yet: then its words tell, and of those that read alike, which has
+            # as many before and behind it as the place says.  More drawn than on record are ahead of these.
+            more = max(0, of - len(drawn))
+            one = found if len(found) == 1 and not more else [
+                q for n, q in enumerate(drawn) if q in found and at - more <= n + 1 and of - at < len(drawn) - n]
             # More drawn than are left may be those before the last skip, and this the one skipped.
-            before = [q for q in kept if q in drawn or q["id"] in done[-1:]]
-            if of > len(drawn) and any(q in same and q not in found for q in place(before)):
+            before = [q for q in cards if q in drawn or q["id"] in done[-1:]]
+            if more and any(q in same and q not in found for q in before[::-1][of - at:][:1]):
                 one = []
-            if len(one) == 1:
-                return functools.partial(save, one[0]["id"])
-            if same and len(found) < 2:
-                return None
+            return functools.partial(save, one[0]["id"]) if len(one) == 1 else None
         title, clipped, option = _visible_title(pane)
         # the row above its choices is the title only where the title is one row
         if not title or asks and title != first:
@@ -219,11 +217,10 @@ def observer(seat, capture, receipt=None):
         allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
                    for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
                    if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
-        # one skipped is drawn no more once a look names it no more
-        matched = [q for q in kept if (q in drawn or q["id"] in allowed) and _matches_title(q["text"], title)]
-        # Where one taken back reads the same, nothing here tells which of the two this is.  A card drawn without its keys
-        # shows a choice, so it is none that is all title.
-        matched += [q for q in back if (asks(q["text"]) if asks else q["text"] != title and _matches_title(q["text"], title))]
+        # One skipped is drawn no more once a look names it no more.  A card taken back that is all title is none
+        # that shows a choice.
+        matched = [q for q in same or cards if (q in drawn or q["id"] in allowed) and _matches_title(q["text"], title)
+                   and (q in unasked or asks or q["text"] != title)]
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and option:
             matches = _match_option(matched, title, option)
@@ -233,7 +230,7 @@ def observer(seat, capture, receipt=None):
         if qid not in allowed:
             if not clipped:
                 return None
-            calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}
+            calls = {key for x in done if (key := _call_key(x))}
             if _call_key(qid) not in calls and qid not in _active_origins(name):
                 return None
         return functools.partial(save, qid)
