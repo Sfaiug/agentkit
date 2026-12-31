@@ -67,7 +67,7 @@ class SideChat(MainResult):
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
-            return {"goal": None if self.goal is None else {"status": self.goal}}
+            return {"goal": None if self.goal is None else {"status": self.goal, "objective": "ship it"}}
         if method == "thread/queue/add" and self.overloaded:
             error = {"code": -32001, "message": "Server overloaded; retry later."}
             return self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "error": error}))
@@ -478,32 +478,67 @@ class SideChat(MainResult):
         prompt = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text()
         covered = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().split("\n")[0] + "\n" + self.pane
         room, moved, asked, answer = {"default": {}}, [], [], self.answer
-        self.answer = lambda method, **kw: asked.append(method) or answer(method, **kw)
+        self.answer = lambda method, **kw: asked.append(method) or (
+            None if self.lost and method == "thread/goal/set" else answer(method, **kw))
+        preparing = QUIET
+
+        def relaunch(_cfg, _name, _log, login, _continuing, still, _model):
+            preparing()
+            if not still("%7"):
+                raise orch.Kept
+            moved.append(login)
         for owner, name, fake in ((watch.usage, "collect", lambda *_a, **_kw: {"openai": {"accounts": room}}),
                                   (watch, "spent_on", lambda *args: args[3] == "spent"),
+                                  (watch, "pane_unread", lambda *_a: False),
                                   (orch.harness_plugin("codex"), "seat_auth", lambda *_a: (True, "")),
-                                  (watch, "_resume_on", lambda *args: moved.append(args[3]))):
+                                  (watch, "_resume_on", relaunch)):
             self.enterContext(patch.object(owner, name, fake))
 
-        def back(pane):
-            asked.clear(), moved.clear(), self.queued.clear()
-            watch.seat_write("acme", usage_wait={"since": 9000, "until": 9999, "continue": True, "reason": "spent"})
+        def look(pane):
             with patch.object(watch, "pane_text", lambda *_a: pane.replace("redirect", os.urandom(4).hex())):   # typed on
                 watch.seat_account(self.cfg, self.seats[0], "codex", "openai", pane, False, QUIET)
             return len(self.queued), asked.count("thread/goal/set"), moved, bool(watch.seat_read("acme").get("usage_wait"))
 
+        def back(pane):
+            asked.clear(), moved.clear(), self.queued.clear()
+            watch.seat_write("acme", usage_wait={"since": 9000, "until": 9999, "continue": True, "reason": "spent"})
+            return look(pane)
+
         self.loaded = {"side": "tui_side_chat"}
-        for self.goal, lines, sets in (None, 1, 0), ("paused", 1, 0), ("usageLimited", 0, 1):
+        for self.goal, lines, sets in ((None, 1, 0), ("paused", 1, 0), ("usageLimited", 0, 1),
+                                       ("blocked", 1, 0)):      # not by its usage: that goal is left
             self.assertEqual(back(covered), (lines, sets, [], False))
+        with patch.object(codex, "result_thread", return_value=None):       # its launch's receipt is held
+            self.assertEqual(back(prompt), (0, 0, [], True))
+        self.lost = True        # no answer: looked for, and sent once more only where it never came
+        for self.goal, went_on, line, goal in (None, None, 1, 0), ("usageLimited", "complete", 0, 1):
+            self.starts, watch.time.time.return_value = False, 10000
+            self.assertEqual(back(covered), (line, goal, [], True))
+            for watch.time.time.return_value, sent in (10300, 1), (10301, 2):
+                self.assertEqual(look(covered), (sent * line, sent * goal, [], True))
+            self.goal, self.starts = went_on, True
+            self.assertEqual(look(covered), (2 * line, 2 * goal, [], False))
+        self.goal, self.lost, watch.time.time.return_value = None, False, 10000
         self.after_read = lambda: config.stop_path("acme").write_text(json.dumps({"turn": 10001}))
         self.assertEqual(back(covered), (0, 0, [], True))       # its owner prompts it now
+        self.after_read = QUIET
+        self.assertEqual(look(covered), (0, 0, [], False))      # that turn is over: nothing is sent after it
+        with self.path.open("a") as out:
+            out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", "usage_limit_exceeded", None, "You have hit your usage limit."))
+        self.assertEqual(back(covered), (1, 0, [], False))      # unless the usage refused that one too
         # restarted as before: no side chat, a server that takes no line, another login that has room
-        self.after_read, self.goal, self.cfg["providers"]["openai"]["accounts"] = QUIET, None, ["default", "second"]
+        self.cfg["providers"]["openai"]["accounts"] = ["default", "second"]
         for self.loaded, queues, room, login in (({}, True, {"default": {}}, "default"),
                                                  ({"side": "tui_side_chat"}, None, {"default": {}}, "default"),
                                                  ({"side": "tui_side_chat"}, True, {"default": "spent", "second": {}}, "second")):
             config.update_session("acme", codex_queues=queues)
             self.assertEqual(back(prompt), (0, 0, [login], False))
+
+        def preparing():        # as `orch.launch` does before its last look; its owner opens one meanwhile
+            codex.prepare("acme", self.root, "main")
+            self.loaded = {"side": "tui_side_chat"}
+        self.loaded, room = {}, {"default": {}}
+        self.assertEqual(back(prompt), (0, 0, [], True))
 
     def test_beside_a_goal_paused_before_the_refused_turn_the_line_is_queued(self):
         cfg, answer, asked = self.cfg.copy(), self.answer, []
