@@ -165,6 +165,12 @@ def noted(cfg, before, after):
     return {**after, GIVEN: [one for one in held if one in given or one in gone]}
 
 
+def roles_shown(cfg):
+    """What new seats' settings show of each role, in no order: a mark taken off and put back goes last."""
+    return {role: {one for part in _shown(cfg, cfg["defaults"], role) for one in part}
+            for role in config.ROLE_EFFORTS}
+
+
 def differing(cfg, one, other):
     """The roles two drafts show differently."""
     return {role for role in config.ROLE_EFFORTS if _shown(cfg, one, role) != _shown(cfg, other, role)}
