@@ -87,6 +87,61 @@ class ASuiteSplitRunsTheWholeSuitesTestsOnceEach(unittest.TestCase):
                               WHOLE)):
             self.assertNotEqual(self.check(SPLIT, named, suite).code, 0, (suite, named))
 
+    def test_a_piece_or_whole_reporting_failure_absence_or_flake_fails(self):
+        # Positive control: every invocation gets distinct paths for all four report variables,
+        # an empty share may omit AK_RAN, and empty regular optional reports stay clean.
+        record = (
+            'for v in "${AK_RAN:-}" "${AK_FAILED:-}" "${AK_NOT_THERE:-}" "${AK_FLAKY:-}"; do\n'
+            '  [ -n "$v" ] || exit 9\n'
+            'done\n'
+            'printf "%s\\n" "$AK_RAN" "$AK_FAILED" "$AK_NOT_THERE" "$AK_FLAKY" '
+            '>"paths-$(basename "$AK_RAN").log"\n'
+            ': >>"$AK_FAILED"; : >>"$AK_FLAKY"\n'
+            'if [ -z "${AK_ONLY:-}" ]; then : >>"$AK_NOT_THERE"; fi\n'
+        )
+        project = Path(tempfile.mkdtemp(prefix="acme-", dir=self.home.root))
+        (project / "AGENTS.md").write_text("---\ntests: sh suite.sh # AK_SHARD\n---\n")
+        (project / "suite.sh").write_text(
+            SUITE.replace('else cat "$(echo "$AK_SHARD" | tr / -)" >"$AK_RAN"; fi',
+                          'else f=$(echo "$AK_SHARD" | tr / -); [ ! -s "$f" ] || cat "$f" >"$AK_RAN"; fi')
+            + record)
+        for name, tests in zip(("1-3", "2-3", "3-3", "1-1"),
+                               ("login logout", "", "signup billing", WHOLE)):
+            (project / name).write_text("".join(f"{t}\n" for t in tests.split(" ") if t))
+        done = self.home.ak("pieces", cwd=project)
+        self.assertEqual(done.code, 0, done.err)
+        paths = [line for log in project.glob("paths-*.log") for line in log.read_text().splitlines()]
+        self.assertEqual(len(paths), 8 * 4)
+        self.assertEqual(len(set(paths)), 8 * 4)
+
+        empty_mid = ("login logout", "", "signup billing")
+        for trial, shares in (("1/1", SPLIT), ("1/3", SPLIT), ("2/3", empty_mid), ("3/3", SPLIT)):
+            for key in ("AK_FAILED", "AK_NOT_THERE", "AK_FLAKY"):
+                with self.subTest(trial=trial, key=key):
+                    rule = (f'if [ -z "${{AK_ONLY:-}}" ] && [ "$AK_SHARD" = "{trial}" ]; then '
+                            f'printf "login\\r\\n" >>"${key}"; fi\n')
+                    done = self.check(shares, suite=SUITE + rule)
+                    self.assertNotEqual(done.code, 0, (trial, key))
+                    for token in (trial, key, "login"):
+                        self.assertIn(token, done.err, (trial, key, done.err))
+
+    def test_an_unreadable_or_non_regular_report_fails(self):
+        empty_mid = ("login logout", "", "signup billing")
+        cases = (
+            ("1/3", "AK_FAILED", 'ln -s /dev/null "$AK_FAILED"', SPLIT),
+            ("1/3", "AK_FLAKY", 'ln -s "$PWD/no-such-file" "$AK_FLAKY"', SPLIT),
+            ("2/3", "AK_RAN", 'rm -f "$AK_RAN"; mkdir "$AK_RAN"', empty_mid),
+            ("1/1", "AK_NOT_THERE", 'mkfifo "$AK_NOT_THERE"', SPLIT),
+            ("1/1", "AK_FLAKY", ': >"$AK_FLAKY"; chmod 000 "$AK_FLAKY"', SPLIT),
+        )
+        for trial, key, spoil, shares in cases:
+            with self.subTest(trial=trial, key=key):
+                rule = f'if [ -z "${{AK_ONLY:-}}" ] && [ "$AK_SHARD" = "{trial}" ]; then {spoil}; fi\n'
+                done = self.check(shares, suite=SUITE + rule)
+                self.assertNotEqual(done.code, 0, (trial, key))
+                for token in (trial, key):
+                    self.assertIn(token, done.err, (trial, key, done.err))
+
 
 if __name__ == "__main__":
     unittest.main()
