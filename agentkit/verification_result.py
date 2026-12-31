@@ -9,12 +9,13 @@ matching landing checks. `reference` also sees retries within a piece in the sam
 These observations neither confirm defects nor authorize release.
 """
 
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, suppress
 import hashlib
 import json
 import math
 import re
 import sqlite3
+import time
 
 from . import batch_replay, history, landing_history, suite_maintenance, verification_patterns
 
@@ -321,6 +322,99 @@ def _newest(db, line, tree):
     return None
 
 
+@contextmanager
+def _snapshot():
+    with closing(history._connect(readonly=True)) as db:
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4 * TEXT)  # bytes for a full UTF-8 command
+        # Return true in C. SQLite swallows even KeyboardInterrupt in a Python callback.
+        db.set_progress_handler(True.__bool__, 50_000)
+        db.execute("PRAGMA busy_timeout=0")
+        db.execute("BEGIN")
+        yield db
+
+
+def _pieces(db, run, after, through, kind, head, limit, measures):
+    # The index's implicit rowid bounds the search even on a run with many later retries.
+    checks = db.execute(
+        "SELECT repository_id, split_id, command, exit, rerun, narrow, "
+        f"requested_at, started_at, finished_at{measures} FROM checks INDEXED BY checks_run_id "
+        "WHERE run_id=? COLLATE BINARY AND rowid>? AND rowid<=? "
+        "AND kind=? COLLATE BINARY AND tree=? COLLATE BINARY ORDER BY rowid LIMIT ?",
+        (run, after, through, kind, head, limit + 1))
+    rows = []
+    for row in checks:
+        # The byte limit allows four bytes per character. Reject oversized text before
+        # retaining a whole split of it.
+        if any(isinstance(value, (str, bytes)) and len(value) > TEXT for value in row):
+            return None
+        rows.append(row)
+    return rows
+
+
+def suite_passed(line, repository, command):
+    """Has one recent landing or tip check passed this project's whole suite on this line?"""
+    if not (type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
+            and all(type(s) is str and len(s) <= TEXT and s.strip() and "\0" not in s
+                    for s in (line, command))):
+        return False
+    digest = landing_history._command_digest([command])
+    try:
+        with _snapshot() as db:
+            now = time.time()
+            last = db.execute(landing_history._CHECKS_END).fetchone()[0]
+            columns = {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}
+            alert = "verification_alert" if "verification_alert" in columns else "NULL"
+            # Bound the history before filtering. The batch replay index omits behind decisions.
+            recent = db.execute(
+                "SELECT decision, run_id, members, batch_size, tree_sha, head_sha, verification_shadow, "
+                f"started_at, finished_at, after_check, through_check, {alert} FROM landing_decisions "
+                "WHERE rowid IN (SELECT rowid FROM landing_decisions WHERE rowid>0 ORDER BY rowid DESC LIMIT ?) "
+                "AND line=? COLLATE BINARY AND outcome='pass' COLLATE BINARY "
+                "AND decision COLLATE BINARY IN ('check','behind') ORDER BY rowid DESC",
+                (batch_replay.LIMIT, line))
+            for decision, run, members, size, tree, head, seal, began, ended, after, through, raw in recent:
+                if not (type(members) is str and (batch := batch_replay._batch(members, size))
+                        and run in batch and run.strip()
+                        and landing_history.shadow_digest(seal, line, tree, head) == digest
+                        and _moment(began) and batch_replay._in_order(began, ended, now)
+                        and type(after) is int and type(through) is int and 0 <= after < through <= last):
+                    continue
+                if decision == "behind" and (len(json.loads(members)) != size or json.loads(seal)["base"] != tree):
+                    continue
+                kind = "tip" if decision == "behind" else "landing"
+                rows = _pieces(db, run, after, through, kind, head, PIECES, ", round")
+                if not rows or any(row[-1] is not None for row in rows):
+                    continue
+                if raw is not None:
+                    evidence = _alert(raw, "pass")
+                    if not evidence or evidence["flaky"] or evidence["attempts"] != [1] * len(rows):
+                        continue
+                # Unsplit commands carry the project on their run. Split pieces also name it directly.
+                owner = db.execute("SELECT suite_repository_id FROM runs WHERE run_id=? COLLATE BINARY",
+                                   (run,)).fetchone()
+                if not owner or owner[0] not in (None, repository):
+                    continue
+                pieces = [row[:-1] for row in rows]
+                if len(pieces) == 1:
+                    if _single(pieces[0], owner[0], repository, command, began, ended):
+                        return True
+                elif (split := complete(pieces, digest, began, ended)) and split[0] == repository:
+                    return True
+    except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeError):
+        pass
+    return False
+
+
+def _single(row, project, repository, command, began, ended):
+    # history._started also sees a preceding chosen check on this head. Only a second
+    # landing row inside this decision would establish that the suite itself ran twice.
+    repo, split, cmd, code, rerun, narrow, requested, started, finished = row
+    return ((project if repo is None else repo) == repository and split is None and cmd == command
+            and all(type(flag) is int for flag in (code, rerun, narrow))
+            and code == narrow == 0 and rerun in (0, 1)
+            and batch_replay._in_order(began, requested, started, finished, ended))
+
+
 def _read(decision_id, view, newest=None):
     """`view` of the decision `decision_id`, or of the one `newest`, a (line, tree), picks in the same read."""
     if not newest and (type(decision_id) is not int or decision_id <= 0):
@@ -350,12 +444,7 @@ def _read(decision_id, view, newest=None):
         return observation
 
     try:
-        with closing(history._connect(readonly=True)) as db:
-            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4 * TEXT)  # bytes for a full UTF-8 command
-            # Return true in C. SQLite swallows even KeyboardInterrupt in a Python callback.
-            db.set_progress_handler(True.__bool__, 50_000)
-            db.execute("PRAGMA busy_timeout=0")
-            db.execute("BEGIN")
+        with _snapshot() as db:
             if newest:
                 decision_id = _newest(db, *newest)
             # The lander adds these columns only when it first records each observation.
@@ -404,19 +493,7 @@ def _read(decision_id, view, newest=None):
                     return result()
             elif outcome != "pass":
                 return None
-            # The index's implicit rowid bounds the search even on a run with many later retries.
-            checks = db.execute(
-                "SELECT repository_id, split_id, command, exit, rerun, narrow, "
-                f"requested_at, started_at, finished_at{measures} FROM checks INDEXED BY checks_run_id "
-                "WHERE run_id=? AND rowid>? AND rowid<=? AND kind=? AND tree=? ORDER BY rowid LIMIT ?",
-                (run, after, through, kind, head, limit + 1))
-            rows = []
-            for row in checks:
-                # The byte limit allows four bytes per character. Reject oversized text before
-                # retaining a whole split of it.
-                if any(isinstance(value, (str, bytes)) and len(value) > TEXT for value in row):
-                    return result()
-                rows.append(row)
+            rows = _pieces(db, run, after, through, kind, head, limit, measures)
         return result(rows)
     # A lone surrogate in a line cannot be bound.
     except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeEncodeError):

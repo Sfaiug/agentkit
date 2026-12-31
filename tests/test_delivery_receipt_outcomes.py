@@ -191,6 +191,65 @@ class DeliveryReceipts(Sandbox):
             result.outcome, result.evidence = outcome, evidence
             result.marks = [codes[-1] for codes in evidence[2]]
 
+    def test_one_prior_whole_pass_is_enough_only_on_its_line_in_its_project_for_its_command(self):
+        passed = verification_result.suite_passed
+        project = "a" * 12
+        self.assertFalse(passed("main", project, SUITE))
+        self.sealed_split()
+        self.assertTrue(passed("main", project, SUITE))
+        self.assertFalse(passed("Main", project, SUITE))
+        self.assertFalse(passed("main", "b" * 12, SUITE))
+        self.assertFalse(passed("main", project, SUITE + " "))
+        with closing(sqlite3.connect(history.path())) as db:
+            with db:
+                db.execute("INSERT INTO landing_decisions(line,decision) VALUES('main','check')")
+            self.assertTrue(passed("main", project, SUITE))
+            with db:
+                db.execute("UPDATE landing_decisions SET decision='probe' WHERE rowid=1")
+            self.assertFalse(passed("main", project, SUITE))
+            with db:
+                db.execute("UPDATE landing_decisions SET decision='check', through_check=2 WHERE rowid=1")
+                db.execute("INSERT INTO landing_decisions SELECT * FROM landing_decisions WHERE rowid=1")
+                db.execute("UPDATE landing_decisions SET after_check=2, through_check=3 WHERE rowid=3")
+            self.assertFalse(passed("main", project, SUITE))  # two partial decisions
+
+    def test_a_chosen_check_before_the_whole_suite_is_not_a_repeat_inside_it(self):
+        self.attempt("land")
+        project = "a" * 12
+        head, tree = "c" * 40, "b" * 40
+        with history.check(("land", 1, "chosen", head), SUITE, 10000) as chosen:
+            chosen.update(exit=0)
+        with landing_history.check(self.root / "land", {"waiting_on": {"line": "main"}},
+                                   {"tree_sha": tree, "head_sha": head}, "check", None,
+                                   shadow=("a" * 40, tree, (SUITE,))) as result:
+            with history.check(("land", None, "landing", head), SUITE, 10000) as check:
+                check.update(exit=0)
+            result.outcome, result.marks = "pass", [0]
+
+        def passed():
+            return verification_result.suite_passed("main", project, SUITE)
+
+        with closing(sqlite3.connect(history.path())) as db:
+            self.assertFalse(passed())  # no repository identity
+            with db:
+                db.execute("UPDATE runs SET suite_repository_id=?", (project,))
+            self.assertEqual(db.execute("SELECT rerun FROM checks WHERE kind='landing'").fetchone(), (1,))
+            self.assertTrue(passed())
+            db.execute("CREATE TEMP TABLE original AS SELECT * FROM checks WHERE rowid=2")
+            for change in ("exit=1", "narrow=1", "finished_at=NULL", "started_at=1", "kind='chosen'",
+                           "command='other'", "tree='other'", "split_id='piece'", "repository_id='other'"):
+                with db:
+                    db.execute(f"UPDATE checks SET {change} WHERE rowid=2")
+                self.assertFalse(passed(), change)
+                with db:
+                    db.execute("DELETE FROM checks WHERE rowid=2")
+                    db.execute("INSERT INTO checks SELECT * FROM original")
+            self.assertTrue(passed())
+            with db:
+                db.execute("INSERT INTO checks SELECT * FROM checks WHERE rowid=2")
+                db.execute("UPDATE landing_decisions SET through_check=3")
+            self.assertFalse(passed())
+
     def repeated_tip(self):
         checked = "land", None, "tip", "c" * 40, "b" * 24
         with patch.object(history.time, "time", return_value=10000) as clock, self.tip_decision() as result:
@@ -281,6 +340,7 @@ class DeliveryReceipts(Sandbox):
                             attempts=[1, 1], line="main", started_at=began, finished_at=ended,
                             members=("older", "land"), clean=True)
             self.assertEqual(verification_result.tip_reference(1), expected)
+            self.assertTrue(verification_result.suite_passed("main", "a" * 12, SUITE))
             self.attach_trial(["a" * 64])
             for read in (verification_result.clean_split, verification_result.reference,
                          verification_result.split_cost, verification_result.comparison):
@@ -292,6 +352,7 @@ class DeliveryReceipts(Sandbox):
                     db.execute(f"UPDATE checks SET {change} WHERE rowid=3")
                     db.commit()
                     self.assertEqual(verification_result.tip_reference(1), dict(expected, clean=False))
+                    self.assertFalse(verification_result.suite_passed("main", "a" * 12, SUITE))
                     db.execute("DELETE FROM checks WHERE rowid=3")
                     db.execute("INSERT INTO checks SELECT * FROM checks WHERE rowid=2")
                     db.execute("UPDATE checks SET command=replace(command, '2/2', '1/2') WHERE rowid=3")
