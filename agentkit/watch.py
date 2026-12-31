@@ -7809,6 +7809,23 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         log(f"WARN {name}: could not read {provider} usage: {exc}")
         return True
     readings = (prov.get("accounts") or {}) if accounts else {current: prov}
+    # A login that ended takes no turn until it is signed in again: once a turn failed on it, it reads
+    # as one whose plan is over and that turn as refused there, so what holds for a spent login holds,
+    # among the others signed in that find this conversation.  Not the usual one, whose end holds every
+    # seat of its harness (`record_auth`).
+    plugin = orch.harness_plugin(harness)
+    signed_out = bool(accounts and current != config.DEFAULT_ACCOUNT and config.lists(cfg, provider, current)
+                      and auth_expired_on(harness, pane_tail(pane), name)
+                      and plugin.seat_auth(current, provider)[0] is False)
+    if signed_out:
+        talk = orch.seat_conversation(record, harness)
+        with orch.for_seat(name):
+            accounts = [a for a in accounts if a != current and a in readings and orch.resumable(record)
+                        and orch.opened(harness, record.get("cwd"), talk, a)
+                        and plugin.seat_auth(a, provider)[0] is True]
+        if not accounts:
+            return False        # none can take it: as before, `health` has the seat
+        readings = {**{a: readings[a] for a in accounts}, current: {"expired": True}}
 
     def spent(account):
         return spent_on(cfg, model, provider, readings.get(account, {}))
@@ -7888,7 +7905,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     recorded = line
     if not moved_failed(seat_read(name).get("midturn"), recorded):
         return True
-    refusal = outcome in (SPENT, LIMITED)
+    refusal = signed_out or outcome in (SPENT, LIMITED)
     if (not refusal and not waiting and live.get("state") in ("at_prompt", "draft")
             and not _turn_in_flight(harness, live)[0]):
         # A turn its harness wrapped up for the limit (`limit_ended`, its own note) refused
@@ -8145,7 +8162,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             seat_write(name, usage_refusal=observed)
         owed = bool((waiting or {}).get("owed"))     # a line held for it (`type_at_prompt`)
         wait = {"since": waiting["since"] if waiting else now, "continue": continuing,
-                **({"owed": True} if owed else {})}
+                **({"owed": True} if owed else {}), **({"signed_out": True} if signed_out else {})}
         if target is not None:
             checked = False
             try:
@@ -8160,6 +8177,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                         target_seat = dict(current_seat, pane=at)
                         ok = (not config.paused(name)
                               and (not bound or at == bound)
+                              # signed in again meanwhile, its owner may have begun another turn
+                              and (not signed_out or auth_expired_on(harness, pane_tail(pane_text(target_seat)), name))
                               and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
                                                               prompt=restored[1], end=True))
                                    and not pane_unread(target_seat)
@@ -8447,6 +8466,8 @@ def continue_with(cfg, name, waiting, log):
         return False    # a record or model that cannot be read moves nowhere
     account = seat_subscription(cfg, provider, record)     # the login `refused` holds it to
     reading = prov if account is None else (prov.get("accounts") or {}).get(account, {})
+    if (waiting or {}).get("signed_out"):
+        reading = {"expired": True}     # its login takes no other model either (`seat_account`)
 
     for mark, home in (each for each in marks if (waiting or usage.read_since(reading, moved))
                        and _continue_in_place(cfg, name, left, provider, account, reading, each[0])):
