@@ -1161,6 +1161,24 @@ def give_way(state, log):
     _give_way_tasks(log)
 
 
+def _memory_turn(wait=True):
+    """One decision on the runs' MemoryHigh at a time, the tick's or `ease_memory`'s, from its
+    measuring to its setting.  Held for nothing else, so the tick waits seconds here at most."""
+    return config.seat_file_lock(config.STATE / "runs-memory.lock", wait)
+
+
+def _memory_room(state):
+    """(ak's slice's ceiling, what the seats hold, what they and their margin leave the runs) in MB,
+    or None where no ceiling is set or its use is unread.  `state` holds the last tick's measure."""
+    ceiling = orch.slice_memory_max_mb()
+    held = host.charged_mb(orch.slice_cgroup())
+    if ceiling is None or held is None:
+        return None
+    seats = int(held - (host.charged_mb(orch.run_slice_cgroup()) or 0))
+    grown = seats - state.get("seats_mb", seats)
+    return ceiling, seats, ceiling - seats - max(ceiling // 20, grown)
+
+
 def _give_way_memory(state, log):
     """Hold the runs under what ak's slice's ceiling leaves once the seats have theirs.
 
@@ -1173,15 +1191,41 @@ def _give_way_memory(state, log):
     Never under one run's cap, so an admitted run can always finish; past that, seats can wait
     again.  Set for this boot only, since the value is only true now; no ceiling sets nothing.
     """
-    ceiling = orch.slice_memory_max_mb()
-    held = host.charged_mb(orch.slice_cgroup())
-    if ceiling is None or held is None:
-        return
-    seats = int(held - (host.charged_mb(orch.run_slice_cgroup()) or 0))
-    grown = seats - state.get("seats_mb", seats)
-    state["seats_mb"] = seats
-    high = max(memory_cap_mb(ceiling), ceiling - seats - max(ceiling // 20, grown))
-    set_property(orch.run_slice_name(), "MemoryHigh", f"{high}M", log)
+    with _memory_turn():
+        measured = _memory_room(state)
+        if measured is None:
+            return
+        ceiling, state["seats_mb"], room = measured
+        high = max(memory_cap_mb(ceiling), room)
+        set_property(orch.run_slice_name(), "MemoryHigh", f"{high}M", log)
+
+
+def ease_memory(load_state, log):
+    """Raise a MemoryHigh the runs stand still at, from a firing that finds another tick at work.
+
+    That tick may itself be waiting on a run the mark throttles, and then never reaches
+    `_give_way_memory`: a run entirely in swap held history.lock, the tick and thirty more
+    processes behind it, until the mark was set anew (Dec 2026).  So this waits for nothing, and
+    leaves the runs to that tick unless every reading is there and says they hold more than the
+    mark with no cache left to give, and stall past admission's limit.  It only raises, and never
+    into the seats' margin or the host's reserve: no floor of one run's cap here, as the next tick
+    sets that.  A mark still under what the runs hold would free nothing, so none is set.
+    """
+    with _memory_turn(wait=False) as ours:
+        if not ours:
+            return
+        state = load_state()    # once the turn is ours: a tick may just have saved its measure
+        held, high, stalled = host.memory_throttle(orch.run_slice_cgroup())
+        free, total = host.memory_mb("MemAvailable"), host.memory_mb("MemTotal")
+        if not (all(map(host._usable_mb, (state.get("seats_mb"), held, high, stalled, free, total)))
+                and held > high > 0 and total > 0 and stalled > gate.MEMORY_PRESSURE_LIMIT):
+            return
+        measured = _memory_room(state)
+        if measured is None or measured[1] < 0:     # a slice holding less than its runs: misread
+            return
+        raised = int(min(measured[2], high + free - config.min_free_mb(total)))
+        if raised > held:
+            set_property(orch.run_slice_name(), "MemoryHigh", f"{raised}M", log)
 
 
 def _give_way_tasks(log):
