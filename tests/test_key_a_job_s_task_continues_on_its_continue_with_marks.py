@@ -45,8 +45,8 @@ class Continues(unittest.TestCase):
         staged(cls, {"claude": 100, "codex": 10}, claude="work",
                codex=["work", "work", NOTES, "work"])
         cls.job = job(cls, SEAT)
-        for _ in TITLES:
-            cls.job.waiting()
+        for index in range(len(TITLES)):
+            cls.job.waiting(index)
             cls.job.retry()
         cls.done = cls.job.result()
         cls.runs = taskfile.runs(cls.home)
@@ -76,7 +76,7 @@ class Waits(unittest.TestCase):
         `used` of each harness's week spent."""
         staged(self, used, claude="work", codex="work")
         running = job(self, held)
-        running.waiting()
+        running.waiting(0)
         return running.tasks()
 
     def assert_waits_as_on_main(self, held):

@@ -1,6 +1,7 @@
 """`time` as one module sees it, with only that module's own sleeps faked, or as a program a key
 runs reads it (`standing`, `WallClock`)."""
 
+import math
 import os
 import time
 
@@ -43,3 +44,6 @@ time.time = lambda: real() + os.stat({str(self.offset)!r}).st_size
 
     def advance(self, seconds):
         os.truncate(self.offset, self.offset.stat().st_size + seconds)
+
+    def advance_to(self, moment):
+        os.truncate(self.offset, max(self.offset.stat().st_size, math.ceil(moment - time.time())))

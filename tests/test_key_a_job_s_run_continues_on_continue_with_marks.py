@@ -57,14 +57,14 @@ class AJobsRunContinuesOnContinueWithMarks(unittest.TestCase):
             {"name": "weekly", "used": 10, "resets_at": resets, "window_secs": WEEK}],
             "error": None}))
         running = job(cls, SEAT, CHECKS)
-        running.waiting()
+        running.waiting(0)
         running.retry()
-        cls.second = running.waiting()
+        cls.second = running.waiting(0)
         cls.directory = taskfile.only_run(home)
         cls.on_two = record(cls.directory)
         # a look that finds neither able to run paces the next one again
         running.retry()
-        cls.waiting, cls.kept = running.waiting(), record(cls.directory)
+        cls.waiting, cls.kept = running.waiting(0), record(cls.directory)
 
         feed(home, cls.fakes["claude"], 76, resets)
         cls.lifted = home.ak("usage")

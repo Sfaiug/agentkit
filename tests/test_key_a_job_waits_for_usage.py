@@ -52,11 +52,12 @@ class Job:
         except (OSError, ValueError):
             return []
 
-    def waiting(self):
+    def waiting(self, index=None):
         def parked():
             if self.proc.poll() is not None:
                 raise AssertionError(self.result())
-            return next((task for task in self.tasks() if task.get("budget_wait")
+            return next((task for i, task in enumerate(self.tasks())
+                         if (index is None or i == index) and task.get("budget_wait")
                          and task["retry_after"] != self.last), None)
 
         task = wait_for(parked, "waiting for usage", 300)
@@ -64,7 +65,7 @@ class Job:
         return task
 
     def retry(self):
-        self.clock.advance(60)
+        self.clock.advance_to(self.last)
 
     def result(self):
         return Done(self.proc.wait(timeout=600), self.home.log("spawn-1.out").read_text(),

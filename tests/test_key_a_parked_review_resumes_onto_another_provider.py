@@ -20,6 +20,7 @@ from fixtures.akbin import boxable
 from fixtures.clock import WallClock
 from test_key_writer_reviews_only_without_room import SHORTAGE, meter, record, roles, staged, until_true
 
+
 def park(case, reviewers):
     """The builder spends its five hours and the reviewer refuses until well after the reset."""
     now = time.time()

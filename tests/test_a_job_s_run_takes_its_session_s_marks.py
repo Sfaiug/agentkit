@@ -29,7 +29,7 @@ class AJobsRunTakesItsSessionsMarks(unittest.TestCase):
         staged(self, {"claude": 10, "codex": 10}, claude=["work", "pass", NOTES, "pass"],
                codex={"final": f"{SPENT} Try again at {back}.", "exit": 1})
         running = job(self, BARE)
-        running.waiting()
+        running.waiting(0)
         parked, = taskfile.runs(self.home)
         self.assertEqual(record(parked)["state"], "exhausted")
         held = json.loads((self.home.path / SESSION).read_text())
