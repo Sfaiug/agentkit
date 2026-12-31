@@ -955,6 +955,32 @@ _CEILINGS = {"cpu.max": lambda text: re.fullmatch(r"max [0-9]+\n?", text) or _pa
              "memory.high": _MEMORY_CEILING, "memory.max": _MEMORY_CEILING}
 
 
+def _file_present(name, dir_fd=None):    # OSError where the lookup itself fails
+    try:
+        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _cpu_ceiling_files(fd):
+    """Both ceilings for comparison and the finite cap, failing on any unreadable file."""
+    def read(name):
+        if not _file_present(name, fd):
+            return None
+        text = _read_cgroup_file(fd, name)
+        if text is None:
+            raise ValueError
+        return text
+
+    maximum, cap = read("cpu.max"), None
+    if maximum is not None and not re.fullmatch(r"max [1-9][0-9]*\n?", maximum):
+        cap = _parse_cpu_max(maximum)
+        if cap is None:
+            raise ValueError
+    return maximum, read("cpuset.cpus.effective"), cap
+
+
 def ceiling_files(slice_dir, cpu_dir):
     """What bounds a check here and the runs' `cpu_dir()` in `slice_dir()`, as read now: this
     process's cgroup and affinity, the CPU limits as a sample reads them (`_cpu_limits`), each
@@ -964,13 +990,6 @@ def ceiling_files(slice_dir, cpu_dir):
     take for none: only a missing controller sets none."""
     if _injected() is not None:
         return {}
-
-    def there(name, dir_fd=None):    # OSError where the lookup itself fails
-        try:
-            os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            return False
-        return True
 
     sl, cd, own, affinity = slice_dir(), cpu_dir(), process_cgroup(), _affinity_cpus()
     if own is None or affinity is None and hasattr(os, "sched_getaffinity"):
@@ -983,7 +1002,7 @@ def ceiling_files(slice_dir, cpu_dir):
                     continue
                 said[group] = _cpu_identity(group, fd)
                 for name, sets in _CEILINGS.items():
-                    if not there(name, fd):
+                    if not _file_present(name, fd):
                         continue
                     if not sets(text := _read_cgroup_file(fd, name) or ""):
                         return None
@@ -991,7 +1010,7 @@ def ceiling_files(slice_dir, cpu_dir):
                     if (name.startswith("memory.") and text.strip() != "max"
                             and cgroup_path(own).is_relative_to(group)):
                         said["memory"].append((str(group), int(text) / (1024 * 1024)))
-        said["pressure"] = there(sl / "memory.pressure")
+        said["pressure"] = _file_present(sl / "memory.pressure")
     except OSError:
         return None
     said["cpu"] = _cpu_limits(sl, cd, rates={}, identities={})

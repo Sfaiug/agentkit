@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gate, host, orch, record, worker  # noqa: E402
+from agentkit import config, gate, host, idle_cpu, orch, record, worker  # noqa: E402
 from fixtures.akbin import Home, Manager  # noqa: E402
 
 SUITE, COST = "echo $AK_SHARD", (0.5, 410)
@@ -48,7 +48,7 @@ class CpuPlacement(unittest.TestCase):
             path = self.root / name.lower()
             path.mkdir(parents=True, exist_ok=True)
             stack.enter_context(patch.object(config, name, path))
-        for target, attr, val in ((host, "PROC", self.proc), (host, "cpu_count", lambda: 8),
+        for target, attr, val in ((host, "PROC", self.proc), (os, "cpu_count", lambda: 8),
                                   (os, "sched_getaffinity", lambda _p=0: {0, 1}),
                                   (gate, "suite_cost", lambda *_: (self.root / "suite.json", *COST))):
             stack.enter_context(patch.object(target, attr, val))
@@ -126,6 +126,108 @@ class CpuPlacement(unittest.TestCase):
         finally:
             for fh in held:
                 fh.close()
+
+
+class IdleCpu(CpuPlacement):
+    def setUp(self):
+        super().setUp()
+        self.affinity = self.enterContext(patch.object(os, "sched_getaffinity", return_value=set(range(8))))
+        self.group = self.slice_dir / "chosen-123-0123456789abcdef01234567"
+        self.group.mkdir()
+        self.write(self.group, "cpu.idle", "1\n")
+        self.usage = {self.cgroups: 3, self.slice_dir.parent: 2.5, self.slice_dir: 2,
+                      self.runs_dir: 1.25, self.worker_dir: 0.5, self.group: 0.25}
+
+    def measure(self, change=lambda: None):
+        with self.clock(self.usage, change):
+            return idle_cpu.measure(self.runs_dir, self.group)
+
+    def test_one_interval_pairs_each_limit_with_its_own_use(self):
+        self.write(self.group, "cpuset.cpus.effective", "0-7\n")
+        self.write(self.worker_dir, "cpu.max", "max 100000\n")
+        with self.clock(self.usage) as sleep:
+            self.assertEqual(idle_cpu.measure(self.runs_dir, self.group), (5, 1.25))
+        sleep.assert_called_once_with(0.1)
+        for path, quota, spare in ((self.cgroups, 700000, 4), (self.slice_dir.parent, 550000, 3),
+                                   (self.slice_dir, 400000, 2), (self.runs_dir, 225000, 1),
+                                   (self.worker_dir, 100000, 0.5), (self.group, 50000, 0.25),
+                                   (self.group, 20000, 0)):
+            self.write(path, "cpu.max", f"{quota} 100000\n")
+            self.assertEqual(self.measure(), (spare, 1.25), path)
+
+    def test_requires_full_affinity_and_readable_stable_ceilings(self):
+        for mask in ({0, 1}, set()):
+            self.affinity.return_value = mask
+            self.assertIsNone(self.measure())
+        self.affinity.side_effect = PermissionError
+        self.assertIsNone(self.measure())
+        self.affinity.side_effect = None
+        self.affinity.return_value = set(range(8))
+        for path, name, text in ((self.slice_dir.parent, "cpuset.cpus.effective", "0-6"),
+                                 (self.group, "cpuset.cpus.effective", "1-8"),
+                                 (self.worker_dir, "cpu.max", "max 0"),
+                                 (self.runs_dir, "cpu.max", "0 100000")):
+            self.write(path, name, text)
+            self.assertIsNone(self.measure(), path)
+            self.write(path, name, None)
+        self.assertIsNone(self.measure(lambda: self.write(self.group, "cpu.max", "50000 100000")))
+        self.write(self.worker_dir, "cpu.max", "50000 100000")
+        self.assertIsNone(self.measure(lambda: self.write(self.worker_dir, "cpu.stat", None)))
+
+    def test_unreadable_existing_ceiling_is_never_an_absent_controller(self):
+        read = host._read_cgroup_file
+        for name, value in (("cpu.max", "50000 100000"), ("cpuset.cpus.effective", "0-7")):
+            self.write(self.group, name, value)
+            for failed in (1, 2):
+                calls = []
+
+                def transient(fd, file):
+                    if file == name:
+                        calls.append(file)
+                        if len(calls) == failed:
+                            return None
+                    return read(fd, file)
+
+                with patch.object(host, "_read_cgroup_file", transient):
+                    self.assertIsNone(self.measure())
+                self.assertEqual(len(calls), failed)
+            self.write(self.group, name, None)
+
+    def test_only_direct_steady_groups_and_counters(self):
+        for path in (self.cgroups, self.runs_dir, self.group):
+            for value in (None, "usage_usec 0\n", "usage_usec 2000000.0\n"):
+                self.assertIsNone(self.measure(lambda: self.write(path, "cpu.stat", value)))
+        alias = self.slice_dir / "alias"
+        alias.symlink_to(self.group)
+        with self.clock(self.usage):
+            self.assertIsNone(idle_cpu.measure(self.runs_dir, alias))
+            self.assertIsNone(idle_cpu.measure(self.runs_dir, self.group, cgroup_file=self.root / "missing"))
+        with host.pinned_cgroup():
+            moved = self.worker_rel.replace("worker", "sibling")
+            self.assertIsNone(self.measure(lambda: self.membership.write_text(f"0::{moved}\n")))
+
+    def test_promotion_move_or_replacement_during_last_ceiling_read(self):
+        self.write(self.worker_dir, "cpu.max", "max 100000")
+        read = host._read_cgroup_file
+
+        def finish(fd, name):
+            text = read(fd, name)
+            if name == "cpu.max" and sleep.called:
+                change()
+            return text
+
+        def replace():
+            shutil.rmtree(self.group)
+            self.group.mkdir()
+            self.write(self.group, "cpu.idle", "1")
+            self.write(self.group, "cpu.stat", "usage_usec 1250000\n")
+
+        for change in (lambda: self.write(self.group, "cpu.idle", "0"),
+                       lambda: self.membership.write_text("0::/other.scope\n"), replace):
+            self.write(self.group, "cpu.idle", "1")
+            self.membership.write_text(f"0::{self.worker_rel}\n")
+            with self.clock(self.usage) as sleep, patch.object(host, "_read_cgroup_file", finish):
+                self.assertIsNone(idle_cpu.measure(self.runs_dir, self.group))
 
 
 class CheckCpuCeiling(CpuPlacement):
