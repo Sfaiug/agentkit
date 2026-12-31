@@ -12,10 +12,11 @@ import re
 import subprocess
 import tempfile
 
-from . import config, gitcall, local_objects, retention
+from . import change_rules, config, gitcall, local_objects, retention, suite_entry
 
 CEILING = 10_000    # revisions one window reads at most, whatever limit its caller asks for
 RULE_BYTES = 1 << 20    # AGENTS.md read at most: far past any real one, never a whole store in memory
+TREE_BYTES = 1 << 20    # one tree read at most when scanning candidates (ls-tree output stays ~2x)
 _BATCH_SIZE = 32    # Resolving ^{tree} can keep commit messages until Git exits.
 
 
@@ -132,20 +133,17 @@ def root(checkout, commit):
 
 
 def subject(checkout, commit):
-    """(root tree, AGENTS.md blob, `tests:` command) as commit itself stores them: what a
+    """(root tree, AGENTS.md blob, suite command) as commit itself stores them: what a
     verifier is about to check, never whether that rule is acceptable or enough.
 
     None unless commit is a full commit ID (a tag or tree is never peeled) whose root holds one
-    regular AGENTS.md of at most RULE_BYTES, valid UTF-8 without NUL, declaring `tests:` once
-    and not as none; on another object format or Git trouble.  Only commit's own objects are read,
-    never the checkout's files, and nothing runs.  A git out of time raises gitcall.Stopped.
+    regular AGENTS.md of at most RULE_BYTES, valid UTF-8 without NUL, either declaring `tests:`
+    once and not as none or omitting `tests:` where `suite_entry.discover` finds one suite in
+    regular bounded blobs of commit's own tree; on another object format or Git trouble.  Only
+    commit's own objects are read, never the checkout's files, and nothing runs.  A git out of
+    time raises gitcall.Stopped.
     """
-    read = _stored(checkout, commit, _rule)
-    if read is None:
-        return None
-    tree, blob, text = read
-    suites = gitcall.front_values(text, "tests")
-    return (tree, blob, suites[0]) if len(suites) == 1 and suites[0] else None
+    return _stored(checkout, commit, _subject)
 
 
 def _stored(checkout, commit, step):
@@ -175,6 +173,18 @@ def _stored(checkout, commit, step):
         return None
 
 
+def _blob(git, oid):
+    # cat-file blob would peel a tag stored where the blob belongs.
+    stored = _checked(git, "cat-file", "--batch-check=%(objecttype) %(objectsize)", input=f"{oid}\n".encode())
+    size = re.fullmatch(rb"blob ([0-9]+)\n", stored)
+    if not size or int(size[1]) > RULE_BYTES:
+        raise ValueError("unreadable Git blob")
+    data = _checked(git, "cat-file", "blob", oid)
+    if len(data) != int(size[1]):
+        raise ValueError("truncated Git blob")
+    return data
+
+
 def _rule(git, tree, listed):
     meta, _, name = listed.decode("ascii", "replace").partition("\t")
     fields = meta.split()
@@ -183,12 +193,101 @@ def _rule(git, tree, listed):
             or not local_objects._oid(fields[2], len(tree))):
         return None
     blob = fields[2]
-    # cat-file blob would peel a tag stored where the blob belongs.
-    stored = git("cat-file", "--batch-check=%(objecttype) %(objectsize)", input=f"{blob}\n".encode())
-    size = re.fullmatch(rb"blob ([0-9]+)\n", stored.stdout)
-    if stored.returncode or stored.stderr or not size or int(size[1]) > RULE_BYTES:
+    try:
+        raw = _blob(git, blob)
+        if b"\0" in raw:
+            return None
+        return tree, blob, raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except ValueError:
         return None
-    read = git("cat-file", "blob", blob)
-    if read.returncode or read.stderr or len(read.stdout) != int(size[1]) or b"\0" in read.stdout:
+
+
+def _tree_blobs(git, tree, paths, width, *, extra=()):
+    """Map regular candidate paths in tree `tree` to their blob OIDs."""
+    groups = {}
+    for path, rest in paths:
+        head, sep, tail = rest.partition("/")
+        if not head or head in (".", "..") or (sep and not tail):
+            raise ValueError("invalid candidate path")
+        groups.setdefault(head, []).append((path, tail))
+    if not groups:
+        return {}
+    # Verify tree type and bound its size before listing whole: path-filtered ls-tree stops
+    # early on out-of-order trees, and ls-tree on an OID peels commits and tags.
+    stored = _checked(git, "cat-file", "--batch-check=%(objecttype) %(objectsize)", input=f"{tree}\n".encode())
+    size = re.fullmatch(rb"tree ([0-9]+)\n", stored)
+    if not size or int(size[1]) > TREE_BYTES:
+        raise ValueError("unreadable Git tree")
+    listed = _checked(git, "ls-tree", "-z", tree)
+    if not listed:
+        return {}
+    if not listed.endswith(b"\0"):
+        raise ValueError("malformed tree listing")
+    watched = groups.keys() | set(extra)
+    blobs, subtrees, seen = {}, [], set()
+    for raw in listed[:-1].split(b"\0"):
+        meta, sep, name = raw.decode("utf-8", "surrogateescape").partition("\t")
+        # A valid single-level tree entry never holds a path separator or dot segment.
+        if not sep or not name or name in (".", "..") or "/" in name:
+            raise ValueError("invalid tree entry")
+        if name not in watched:
+            continue
+        fields = meta.split()
+        if name in seen or len(fields) != 3 or not local_objects._oid(fields[2], width):
+            raise ValueError("invalid tree entry")
+        seen.add(name)
+        if name not in groups:
+            continue
+        mode, kind, oid = fields
+        entry = f"{mode} {kind}"
+        if entry not in ("100644 blob", "100755 blob", "120000 blob", "040000 tree", "160000 commit"):
+            raise ValueError("unsupported tree entry")
+        leaves = [path for path, tail in groups[name] if not tail]
+        nested = [(path, tail) for path, tail in groups[name] if tail]
+        if leaves and entry in ("100644 blob", "100755 blob"):
+            for path in leaves:
+                blobs[path] = oid
+        if nested and entry == "040000 tree":
+            subtrees.append((oid, nested))
+    for oid, nested in subtrees:
+        blobs.update(_tree_blobs(git, oid, nested, width))
+    return blobs
+
+
+def _candidates(git, tree, paths):
+    blobs = _tree_blobs(git, tree, [(path, path) for path in dict.fromkeys(paths)], len(tree),
+                        extra=("AGENTS.md",))
+    data = {oid: _blob(git, oid) for oid in dict.fromkeys(blobs.values())}
+    return {path: data[oid] for path, oid in blobs.items()}
+
+
+def _omits_tests(text):
+    """Whether AGENTS.md has one closed front-matter block with known keys and no `tests:`."""
+    front = gitcall.FRONT.match(text)
+    if not front or text[front.end():front.end() + 1] not in ("", "\n") or change_rules.unknown_front_lines(text):
+        return False
+    for line in front.group(1).splitlines():
+        body = line.strip()
+        if not body or body.startswith("#"):
+            continue
+        name, sep, _ = body.partition(":")
+        if not sep or name.strip() == "tests":
+            return False
+    return True
+
+
+def _subject(git, tree, listed):
+    rule = _rule(git, tree, listed)
+    if rule is None:
         return None
-    return tree, blob, read.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    tree, blob, text = rule
+    suites = gitcall.front_values(text, "tests")
+    if suites:
+        return (tree, blob, suites[0]) if len(suites) == 1 and suites[0] else None
+    if not _omits_tests(text):
+        return None
+    try:
+        command = suite_entry.discover(lambda *paths: _candidates(git, tree, paths))
+    except ValueError:
+        return None
+    return (tree, blob, command) if command else None
