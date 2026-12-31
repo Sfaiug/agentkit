@@ -1893,21 +1893,14 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
             # One dispute row per finding in a review carries `outcome`: an uphold beats a
             # concession/drop regardless of row order, so retry traversal order cannot flip
             # whether an upheld finding counts as taken back.
-            kept = [row for row in records if row["kind"] not in (*hand_in.CLOSING, *hand_in.ANSWERS)]
-            winners = []
-            for index, row in enumerate(kept):
-                if row["kind"] != "dispute" or not isinstance(row.get("outcome"), str):
-                    continue
-                other = next((i for i in winners if kept[i].get("finding") == row.get("finding")), None)
-                if other is None:
-                    winners.append(index)
-                    continue
-                if (kept[other]["outcome"] in ("conceded", "dropped")
-                        and row["outcome"] not in ("conceded", "dropped")):
-                    winners.remove(other)
-                    winners.append(index)
-                    index = other
-                kept[index] = {**kept[index], "outcome": None}
+            kept = [dict(row) for row in records if row["kind"] not in (*hand_in.CLOSING, *hand_in.ANSWERS)]
+            counted = []
+            for row in sorted(kept, key=lambda row: row.get("outcome") in ("conceded", "dropped")):
+                if row["kind"] == "dispute" and "finding" in row and isinstance(row.get("outcome"), str):
+                    if row["finding"] in counted:
+                        row["outcome"] = None
+                    else:
+                        counted.append(row["finding"])
             rows = [(run_id, review_id, round, *_finding(row), at) for row in kept]
             connection.executemany(
                 "INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, proof, "

@@ -139,7 +139,7 @@ class DisputedProof(unittest.TestCase):
         self.assertIn("api.py:2 - flag is wrong - disputed by the fixer", self.prompt())
         self.assertFalse((self.lp.round_dir / "replay-1.log").exists())
 
-    def test_selecting_the_second_finding_keeps_the_first_replayed(self):
+    def dispute_at_shared_line(self, *sites):
         self.assertEqual(self.review(
             gate.finding("api.py:2", "flag is wrong", self.flag_fixed),
             gate.finding("api.py:2", "flag needs fixed mode", self.mode_fixed)), "FAIL")
@@ -147,9 +147,26 @@ class DisputedProof(unittest.TestCase):
         fixer.mkdir(parents=True)
         channel = hand_in.start(fixer, self.wt, role="fixer",
                                 findings=self.lp.round_dir / "reviewer" / hand_in.FINDINGS_FILE)
-        chosen = cli(self.wt, channel, "dispute", "api.py:2@2", "Mode is intentional", "--run", "true")
-        self.assertEqual(chosen.returncode, 0, chosen.stderr)
+        for site in sites:
+            chosen = cli(self.wt, channel, "dispute", site, "Intentional", "--run", "true")
+            self.assertEqual(chosen.returncode, 0, chosen.stderr)
         self.lp.state.setdefault("dispute_files", []).append(channel)
+
+    def test_scratch_replays_only_the_finding_still_upheld(self):
+        self.lp.scratch = True
+        self.dispute_at_shared_line("api.py:2@1", "api.py:2@2")
+        self.assertEqual(self.review(["uphold", "api.py:2@1", "Required"],
+                                     ["concede", "api.py:2@2", "Agreed"],
+                                     ["concede", "api.py:2@1", "Intentional"],
+                                     ["uphold", "api.py:2@2", "Required"]), "FAIL")
+        [finding] = hand_in.Review(self.lp.state["review_records"]).findings
+        self.assertEqual(finding["evidence"]["commit"], "workspace")
+        self.assertEqual(finding["evidence"]["run"], self.mode_fixed)
+        self.assertIn("api.py:2@2 - flag needs fixed mode", self.prompt())
+        self.assertIn("Conceded: Intentional", self.lp.state["disputes"][0])
+
+    def test_selecting_the_second_finding_keeps_the_first_replayed(self):
+        self.dispute_at_shared_line("api.py:2@2")
         self.assertEqual(self.review(CONCEDE), "FAIL")
         [blocker] = [row for row in self.lp.state["review_records"] if row["kind"] == "finding"]
         self.assertEqual(blocker["evidence"]["run"], self.flag_fixed)

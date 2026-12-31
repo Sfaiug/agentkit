@@ -253,6 +253,13 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
                                     for row, outcome in zip(disputes, pair))], **options)
             self.assertEqual([row["outcome"] for row in history.run_findings(run_id)],
                              [None, *(kept if kept == "upheld" else None for kept in pair)])
+        # A different finding with the same site and command counts separately.
+        other = dict(disputes[0], finding=dict(finding, why="another reason"))
+        history.record_review("fix-api", "round-3", blocking=1, round=3, verdict="FAIL",
+                              records=[dict(disputes[0], outcome="conceded"), dict(other, outcome="upheld")],
+                              **options)
+        self.assertEqual([row["outcome"] for row in history.run_findings("fix-api") if row["round"] == 3],
+                         ["conceded", "upheld"])
         counts = history._reviews_read()[2]
         self.assertEqual(counts["fix-api-a"], (1, 0))
         self.assertEqual(counts["fix-api-b"], (1, 0))

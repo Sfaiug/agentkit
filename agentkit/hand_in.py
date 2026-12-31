@@ -624,8 +624,8 @@ def failed_proofs(turn, proofs):
 def check_fixer_proofs(turn, records):
     disputed = [row["finding"] for row in records if row["kind"] == "dispute"]
     failed = failed_proofs(turn, [
-        (f"{finding['path']}:{finding['line']} - {finding['what']}", command)
-        for finding in turn.get("findings", [])
+        (f"{site} - {finding['what']}", command)
+        for site, finding in numbered(turn.get("findings", []))
         if finding not in disputed and (command := finding["evidence"].get("run"))])
     if failed:
         raise config.Error("done refused: earlier findings still fail:\n" + "\n".join(failed)
@@ -722,6 +722,8 @@ def main(argv):
                 # Again: those commands can write here too, as a formatter does, and the loop commits
                 # what they leave.  The first look spares a refused change their wait.
                 check_workspace(channel, rows)
+            if row["kind"] in ANSWERS and (old := answer(row["finding"], rows)):
+                rows.remove(old)
             write(channel, [*rows, row])
         finally:
             os.close(lock)
