@@ -5766,8 +5766,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     Text, a KEY_GAP pause, then Enter; within SENT_WAIT the typed text, and each line joined
     with it, has to be gone from the bottom region and the whole composer (`_wait_sent`). A
     working seat can still hold unsent text. A dialog counts as landed, never as a reason for
-    another Enter.  Still held: one more Enter and one more wait.  Still held after that, log
-    and return False, leaving the composer alone.
+    another Enter.  If still held, wait once more, retrying Enter first only if both ttys
+    appear drained.  Still held after that, log and return False, leaving the composer alone.
     `guard` covers text, gap and first Enter, with `veto` read once before typing, so
     another sender cannot join the line and a later veto cannot strand it. Confirmation
     waits release the guard; a retry Enter checks the veto under it again. `typed` is
@@ -5848,13 +5848,14 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         entered(lines)
     if _wait_sent(seat, harness, lines, framed):
         return True
-    with guard() as held:
-        if (veto(held if held is not None else name)
-                or not alone(held if held is not None else name)):
-            return False
-        if not _send_enter(seat, log, confirm=confirm):
-            return False
-        entered(lines)
+    if not pane_unread(seat):
+        with guard() as held:
+            if (veto(held if held is not None else name)
+                    or not alone(held if held is not None else name)):
+                return False
+            if not _send_enter(seat, log, confirm=confirm):
+                return False
+            entered(lines)
     if _wait_sent(seat, harness, lines, framed):
         return True
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
