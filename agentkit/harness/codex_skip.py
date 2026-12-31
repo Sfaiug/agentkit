@@ -200,11 +200,10 @@ def observer(seat, capture, receipt=None):
         same = [q for q, fit in zip(cards, fits) if fit and fit == max(fits)]
         if same and of:
             found = [q for q in same if q in drawn]
-            # Any may be gone unrecorded, or not drawn yet: then its words tell, and of those that read alike, which has
-            # as many before and behind it as the place says.  More drawn than on record are ahead of these.
+            # Any may be gone unrecorded, or not drawn yet, and the card may be one skipped just before: so this one has
+            # to have as many before and behind it as the place says.  More drawn than on record are ahead of these.
             more = max(0, of - len(drawn))
-            one = found if len(found) == 1 and not more else [
-                q for n, q in enumerate(drawn) if q in found and at - more <= n + 1 and of - at < len(drawn) - n]
+            one = [q for n, q in enumerate(drawn) if q in found and at - more <= n + 1 and of - at < len(drawn) - n]
             # More drawn than are left may be those before the last skip, and this the one skipped.
             before = [q for q in cards if q in drawn or q["id"] in done[-1:]]
             if more and any(q in same and q not in found for q in before[::-1][of - at:][:1]):

@@ -232,9 +232,9 @@ class CodexQueueSkip(Sandbox):
                 asked("1", back, Q_SHAPE), notify.settled(), asked("1", "Which size?", Q_OTHER), notify.settled(), asked(turn, since, Q_COLOR)
                 self.observe(pane)
                 self.assertEqual(gone(), skipped or [])
-        for back, of, skipped in (("Which size?", "1 of 2", [Q_COLOR]), (text, "1 of 2", None), ("Which size?", "1 of 3", None)):      # asked after it
+        for back, of, skipped in (("Which size?", "1 of 2", [Q_COLOR]), (text, "1 of 2", [Q_COLOR]), (text, "2 of 2", None), ("Which size?", "1 of 3", None)):      # asked after it
             self.receipt = codex.prepare(SEAT, self.root, None)
-            self.seat(**{key: {"questions": [{"text": q, "id": card}]} for key, q, card in (("unasked", text, Q_COLOR), ("taken_back", back, Q_OTHER))})
+            self.seat(**{key: {"questions": [{"text": q, "id": card, "at": at}]} for key, q, card, at in (("unasked", text, Q_COLOR, 1), ("taken_back", back, Q_OTHER, 2))})
             self.observe([row.replace("1 of 2", of) for row in FULL])
             self.assertEqual(gone(), skipped or [], (back, of))
 
@@ -250,6 +250,8 @@ class CodexQueueSkip(Sandbox):
                 ("a twin gone unrecorded, or not drawn yet", text, [(text, Q_SHAPE), (square, Q_COLOR), option_2, FULL], []),
                 ("the last drawn", text, [(text, Q_SHAPE), (square, Q_COLOR), second], [Q_SHAPE]),
                 ("its own skipped before", text, [(size, Q_COLOR), FULL, (text, third), CLIP_SPLIT], [third]),
+                ("its own skipped twice, before the next look of the queue", text, [(size, Q_COLOR), FULL, (text, third), FULL], []),
+                ("one asked since, at another's place", size, [(size, Q_COLOR), (text, third), FULL], []),
                 ("its own skipped with none asked", text, [alone, (text, third), CLIP_SPLIT], [third]),
                 ("numbers in a choice", literal, [(literal, Q_SHAPE), numbered], []),
                 ("keys cut short", sizes, [(sizes, Q_SHAPE), narrow], [])):
