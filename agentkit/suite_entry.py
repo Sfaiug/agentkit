@@ -10,9 +10,7 @@ import re
 import tomllib
 
 # Load the installed runner before exposing the checkout and PYTHONPATH to test imports.
-PYTEST = """python3 -B -E -P -c $'import os, sys, pytest
-del sys.argv[0]
-sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
+PYTEST = """python3 -B -E -P -c $'import os, sys
 
 class Results:
     passed = False
@@ -22,7 +20,13 @@ class Results:
             self.passed = True
 
 results = Results()
-status = pytest.main(plugins=[results])
+try:
+    import pytest
+    del sys.argv[0]
+    sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
+    status = pytest.main(plugins=[results])
+except SystemExit as exc:
+    status = exc.code
 if not status and not results.passed:
     sys.exit("pytest reported no passing test calls")
 sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")

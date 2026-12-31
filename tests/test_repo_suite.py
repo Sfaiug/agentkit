@@ -287,7 +287,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         (meta / "METADATA").write_text("Name: pytest\nVersion: 1\n")
         self.assertNotEqual(code(".:src"), 0)
         runner = site / "pytest.py"
-        for broken in ("raise ImportError('broken')\n", "main = None\n"):
+        for broken in ("raise ImportError('broken')\n", "raise SystemExit(0)\n", "main = None\n"):
             runner.write_text(broken)
             self.assertNotEqual(code("src"), 0)
         runner.write_text("""import os, sys, types
@@ -312,6 +312,10 @@ def main(args=None, plugins=()):
                 self.assertNotEqual(code("src", reports=reports), 0)
         self.assertEqual(code("src", reports="skip pass skip"), 0)
         self.assertEqual(code("src", 5, reports=""), 5)
+        # A project import such as conftest.py can exit before pytest starts its session.
+        (self.repo / "root_helper.py").write_text("import os, sys\nsys.exit(int(os.environ['STATUS']))\n")
+        self.assertNotEqual(code("src"), 0)
+        self.assertEqual(code("src", 2), 2)
         self.assertFalse((self.repo / "shadowed").exists())
         self.assertEqual(list(self.repo.rglob("__pycache__")), [])
 
