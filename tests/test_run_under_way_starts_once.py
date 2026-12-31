@@ -30,14 +30,14 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import host, config, orch, run
 from agentkit import record as run_record
-from fixtures.sandbox import SHM
 
 SEAT = "speed-check"    # the seat the fabricated running runs were launched from
 
 
 class Sandbox(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5ad-", dir=SHM)
+        # Preflight nests two boxes, each with a fresh /dev/shm hiding a home there.
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5ad-", dir="/tmp")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
