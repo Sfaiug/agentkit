@@ -792,6 +792,43 @@ class GcRepoTmp(Sandbox):
         # The replacement directory was rejected by fingerprint before walking it.
         self.assertEqual(sum(call.args == (first,) for call in listed.call_args_list), 1)
 
+    def sweep_at_empty_read(self, publish):
+        base = self.var_tmp / "ak-acme"
+        base.mkdir()
+        self.repo("acme", base)
+        folder = self.entry(base, "old-dir")
+        self.now += 3 * DAY
+        read = os.read
+
+        def save(fd, size):
+            try:
+                return read(fd, size)
+            except BlockingIOError:
+                publish(folder)
+                raise
+
+        with patch.object(os, "read", save), patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        return folder
+
+    def test_new_sibling_as_the_event_read_returns_spares_the_first_file(self):
+        folder = self.sweep_at_empty_read(lambda d: (d / "extra").write_text("saved sibling"))
+        self.assertEqual((folder / "extra").read_text(), "saved sibling")
+        self.assertEqual((folder / "inner").read_text(), "temp\n")
+
+    def test_report_replaced_as_the_event_read_returns_survives(self):
+        saved = self.var_tmp / "saved"
+        incoming = self.var_tmp / "incoming"
+        incoming.write_text("new report")
+
+        def publish(folder):
+            (folder / "inner").rename(saved)
+            incoming.rename(folder / "inner")
+
+        folder = self.sweep_at_empty_read(publish)
+        self.assertEqual(saved.read_text(), "temp\n")
+        self.assertEqual((folder / "inner").read_text(), "new report")
+
     def test_report_published_after_the_last_fingerprint_survives(self):
         base = self.var_tmp / "ak-acme"
         base.mkdir()
