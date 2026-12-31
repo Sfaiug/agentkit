@@ -314,6 +314,24 @@ class LocalObjects(Sandbox):
             self.assertIsNone(wd)
         self.assertEqual(list(config.TMP.iterdir()), [])
 
+    def test_a_plain_suite_runs_without_a_share_even_when_the_caller_has_one(self):
+        env = {**gate.suite_env(), "AK_HEAVY_TURN": "1", "AK_SHARD": "2/3"}
+        # A script may leave a failing test to a different share whenever the variable is set.
+        (self.source / "test.sh").write_text('#!/bin/sh\n[ -n "${AK_SHARD+x}" ] || test -f ok\n')
+        for line in ("tests: sh test.sh\n", ""):
+            (self.source / "AGENTS.md").write_text(f"---\n{line}users: none\n---\n")
+            for want in ("fail", "pass"):
+                flag = self.source / "ok"
+                if want == "pass":
+                    flag.touch()
+                else:
+                    flag.unlink(missing_ok=True)
+                git(self.source, "add", "-A")
+                git(self.source, "commit", "-qm", "plain suite", env=gitcall.STAMP)
+                head = git(self.source, "rev-parse", "HEAD")
+                self.assertEqual(vw.check(self.source, head, "origin/main", env)["outcome"], want)
+        self.assertEqual(env["AK_SHARD"], "2/3")
+
     def test_verification_worker_runs_the_pinned_rule_once_offline_in_a_private_checkout(self):
         def version(command):
             (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")
