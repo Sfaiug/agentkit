@@ -1864,7 +1864,7 @@ def _wsl_host_drive():
 def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=None,
                   cpu_dir=None, pressure_window=None, all_limits=False, caller_cpu_limit=False,
                   check=False, priority=False, memory_only=False, shared_memory=False, units=(),
-                  task_peers=(), inherit_cpu=False, cpu_peers=tuple):
+                  task_peers=None, inherit_cpu=False, cpu_peers=tuple):
     """Host and caller-named cgroup readings; an injected snapshot avoids all reads.
 
     `slice_dir` may be a directory or a callable locating it after injection is checked.
@@ -2210,14 +2210,21 @@ def _task_count(dir_fd, name):
 def _task_room(cgroup_file, cgroup_root, runs, run_units, peers, chain=None):
     """(the fewest tasks any pids.max of the runs slice `runs` or an ancestor leaves, the tasks of
     this process's unit directly in it, one of `run_units`, and (tasks, [indices]) per other unit
-    there holding `peers` (index, pid, units) named in their units), or None without all three.
-    A planned run (`_start`) has no unit or task in `runs` yet, needs no peer, only its `chain`."""
+    there holding `peers` (index, pid, units) named in their units), or None without all three,
+    except at a full or exceeded ceiling where no peer is needed.  A planned run (`_start`) has no
+    unit or task in `runs` yet, needs no peer, only its `chain`."""
     root, planned = cgroup_path("", cgroup_root), run_units in (PLANNED_RUN, PLANNED_HERE)
     try:
         prefix = "/".join(("", *(parts := Path(runs).relative_to(root).parts), ""))
     except (TypeError, ValueError):
         return None
-    if not (chain if planned else peers and parts):     # a live run's runs slice is never the root
+    if not (chain if planned else peers is not None and run_units and parts):
+        return None
+    # Without peers only an exhausted shared ceiling can hold; skip membership reads when none is full.
+    if not planned and not peers and not any(
+            (cap := _task_count(fd, "pids.max")) is not None
+            and (now := _task_count(fd, "pids.current")) is not None and cap <= now
+            for _, fd, _ in _cpu_path(root, parts)):
         return None
 
     def unit(relative):
@@ -2240,7 +2247,7 @@ def _task_room(cgroup_file, cgroup_root, runs, run_units, peers, chain=None):
         each running peer in another, or None."""
         own, below = (None, "") if planned else unit(process_cgroup(cgroup_file=cgroup_file))
         return None if below or not planned and own not in run_units else (own, [
-            (name, index) for index, pid, units in peers
+            (name, index) for index, pid, units in (peers or ())
             if (name := unit(process_cgroup(pid))[0]) in units and name != own and running(pid)])
 
     def walk(names, confirm=None):
@@ -2276,7 +2283,7 @@ def _task_room(cgroup_file, cgroup_root, runs, run_units, peers, chain=None):
             for name, index in held[1]:
                 if name in found:
                     rows.setdefault(name, (found[name][1], []))[1].append(index)
-            if headroom is not None and (rows or planned):
+            if headroom is not None and (rows or planned or headroom <= 0):
                 return headroom, 0 if planned else found[held[0]][1], [*rows.values()]
             return None
     return None

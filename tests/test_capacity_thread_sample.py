@@ -106,6 +106,15 @@ class CapacityThreadSample(unittest.TestCase):
             self.assertIsNone(self.room(units=units), place)
         self.join(None, own)
         self.assertIsNone(self.room(task_peers=[self.peers[i] for i in (3, 4, 5, 6)]))
+        for current, want in ((70, (0, 2, [])), (71, (-1, 2, [])), (69, None)):
+            self.tasks(self.parent, current, 70)
+            self.assertEqual(self.room(task_peers=[]), want, current)
+            self.assertEqual(self.room(task_peers=[self.peers[i] for i in (3, 4, 5, 6)]), want, current)
+        self.tasks(self.parent, 70, 70)
+        self.assertIsNone(self.room(units=(), task_peers=[]))
+        with patch.object(host, "_read_cgroup_file", side_effect=AssertionError("read")):
+            self.assertIsNone(self.room(task_peers=None))
+        self.tasks(self.parent, 70, 99)
         with patch.dict(os.environ, AK_HOST_READINGS=json.dumps({"task_room": [1, 2, []]})), \
                 patch.object(host, "process_cgroup", side_effect=AssertionError("read")), \
                 patch.object(host, "_read_cgroup_file", side_effect=AssertionError("read")):
@@ -157,6 +166,7 @@ class CapacityThreadSample(unittest.TestCase):
                 (1, 47, lambda: (self.tasks(s1, 48), self.tasks(self.runs, 50)), both),
                 (1, 48, lambda: self.join(twin, None), one), (1, 48, lambda: self.join(mine, None), both),
                 (1, 48, lambda: (self.join(first, None), self.join(twin, None)), None),
+                (1, 48, lambda: (self.join(first, None), self.join(twin, None), self.tasks(self.runs, 50, 50)), (0, 2, [])),
                 (1, 48, lambda: self.join(None, self.app), None)):
             for pid, unit in ((None, own := self.runs / OWN), (first, s1), (twin, s1), (mine, own), *gone):
                 self.join(pid, unit)
