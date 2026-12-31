@@ -150,6 +150,17 @@ class OrchestratorMarkAsksFirst(Sandbox):
                 self.assertEqual((path.read_text(), selected["orchestrator"]), (before, "opus"))
                 self.assertFalse(watch.seat_read("fix-api").get("owed_lines"))
 
+    def test_a_move_in_place_reads_an_unanswered_screen_again_and_never_takes_it_as_clear(self):
+        covered = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text()
+        for screens, why in (([None, covered], "close its side chat first"),
+                             ([None, None], "its screen could not be read")):
+            with patch.object(orch, "switch_lines", return_value=[{"line": "/model", "pane": "%7"}]), \
+                    patch.object(watch, "screen_of", side_effect=screens):
+                self.assertEqual(orch.switch_in_place(self.cfg, "fix-api", {
+                    "orchestrator": "astra", "account": None}, None), f"fix-api stays on opus: {why}")
+            self.assertEqual(self.orchestrator(), "opus")
+            self.assertFalse(watch.seat_read("fix-api").get("owed_lines"))
+
     def test_a_slow_pane_check_shows_the_switching_wait_before_restart(self):
         shown, frame = threading.Event(), terminal.frame
 
