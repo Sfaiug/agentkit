@@ -14,7 +14,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_lander import ONCE, SUITE, LanderFixture
-from agentkit import land, record, run
+from agentkit import config, land, record, run
 
 NOW = "test ! -f broken.txt && test -f base.txt"
 
@@ -52,11 +52,36 @@ class EarlierSpelling(LanderFixture, unittest.TestCase):
     def test_without_a_readable_base_the_line_stays_the_tasks_own(self):
         first = self.member(once=SUITE)
         self.advance(**{"AGENTS.md": f"---\ntests: {NOW}\n---\n"})
-        for base in (None, "0" * 40):
-            with self.subTest(base=base):
-                state = {**record.read_state(first), "base_sha": base}
+        saved = record.read_state(first)
+        for overrides in ({"base_sha": None}, {"base_sha": "0" * 40},
+                          {"base_sha": None, "repair_tip": "0" * 40}):
+            with self.subTest(**overrides):
+                state = {**saved, **overrides}
                 self.assertEqual(sorted(land._landing_checks(first, state, self.repo, "main")),
                                  sorted([SUITE, NOW]))
+        # An unreadable base does not prevent reading a readable repair tip.
+        state = {**saved, "base_sha": "0" * 40, "repair_tip": self.base}
+        self.assertEqual(land._landing_checks(first, state, self.repo, "main"), (NOW,))
+        # A base commit whose AGENTS.md blob is missing keeps the task's line too.
+        blob = run.git(self.repo, "rev-parse", f"{self.base}:AGENTS.md")
+        blob_path = self.repo / run.git(self.repo, "rev-parse", "--git-path",
+                                        f"objects/{blob[:2]}/{blob[2:]}")
+        held_blob = blob_path.rename(self.root / "held-base-blob")
+        try:
+            self.assertEqual(sorted(land._landing_checks(first, saved, self.repo, "main")),
+                             sorted([SUITE, NOW]))
+        finally:
+            held_blob.rename(blob_path)
+        # A missing target object still fails instead of falling back.
+        tip = run.git(self.repo, "rev-parse", "main")
+        path = self.repo / run.git(self.repo, "rev-parse", "--git-path",
+                                   f"objects/{tip[:2]}/{tip[2:]}")
+        held = path.rename(self.root / "held-tip")
+        try:
+            with self.assertRaises(config.Error):
+                land._landing_checks(first, {**saved, "base_sha": "0" * 40}, self.repo, tip)
+        finally:
+            held.rename(path)
 
 
 if __name__ == "__main__":
