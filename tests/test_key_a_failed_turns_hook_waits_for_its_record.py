@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import _FILES, REAL_TMUX, Home, boxable
 from fixtures.akseat import PANE, Seat
 from fixtures.hookdrive import Hooks
 
@@ -36,7 +36,7 @@ REFUSED = {"type": "assistant", "isApiErrorMessage": True, "apiError": "usage_li
            "message": {"role": "assistant", "content": [{"type": "text", "text": LIMIT}]}}
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES), "no tmux, or no bwrap for a tick's own /tmp")
 class FailedTurnsHookWaitsForItsRecord(unittest.TestCase):
     def setUp(self):
         self.home = home = Home()

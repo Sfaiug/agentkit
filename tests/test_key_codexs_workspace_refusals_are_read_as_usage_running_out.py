@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import _FILES, REAL_TMUX, Home, boxable
 from fixtures.akseat import FIXTURES, PANE, Seat
 from fixtures.hookdrive import Hooks
 from test_key_a_limit_menu_is_dismissed import FINE, PROXIES
@@ -45,7 +45,7 @@ def _answered(at, text):
     )
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux or bwrap to box a tick here")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES), "no tmux, or no bwrap for a tick's own /tmp")
 class CodexsWorkspaceRefusalsAreReadAsUsageRunningOut(unittest.TestCase):
     def pass_seat(self, ending, *, screen="codex-working-pane.txt", stopped=False):
         self.home = home = Home()

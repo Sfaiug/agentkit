@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import REAL_TMUX, SOCKET, Home, _strays, boxable
+from fixtures.akbin import _BOX, _FILES, REAL_TMUX, SOCKET, Home, _strays, boxable
 from fixtures.clock import Clock
 
 
@@ -90,6 +90,21 @@ class Runner(unittest.TestCase):
         clock.monotonic = lambda: len(slept)
         with patch.object(Path, "glob", return_value=entries), patch("fixtures.akbin.time", clock):
             self.assertEqual(_strays(self.home.root, self.home.tmux_dir), [7])
+
+    def test_each_box_is_probed_once_as_itself(self):
+        self.addCleanup(boxable.cache_clear)
+        for able in (_FILES, _BOX):
+            boxable.cache_clear()
+            probed = []
+
+            def bwrap(argv, **_kw):
+                probed.append(tuple(argv))
+                return SimpleNamespace(returncode=int(tuple(argv) != (*able, "--", "true")))
+            with patch("fixtures.akbin.shutil.which", return_value="bwrap"), \
+                    patch("fixtures.akbin.subprocess.run", bwrap):
+                for _ in "12":
+                    self.assertEqual((boxable(_FILES), boxable()), (able == _FILES, able == _BOX))
+            self.assertEqual(probed, [(*_FILES, "--", "true"), (*_BOX, "--", "true")])
 
     @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
     def test_a_tick_waits_out_what_it_detached_however_long_it_runs(self):

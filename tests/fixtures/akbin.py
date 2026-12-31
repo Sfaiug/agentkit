@@ -83,10 +83,12 @@ _BOX = (*_FILES, "--unshare-net", "--unshare-pid", "--proc", "/proc")
 
 
 @functools.cache
-def boxable():
-    """Whether bubblewrap can build `home.tick()`'s box here."""
+def boxable(box=_BOX):
+    """Whether bubblewrap can build `box` here, `home.tick()`'s unless named.  A test that only
+    ever boxes with `boxed=True` names `_FILES`: a loaded host can take over a minute to make the
+    network namespace it never enters."""
     return bool(shutil.which("bwrap")) and subprocess.run(
-        [*_BOX, "--", "true"], capture_output=True, timeout=60).returncode == 0
+        [*box, "--", "true"], capture_output=True, timeout=60).returncode == 0
 
 
 def _binds(*paths):
@@ -397,7 +399,7 @@ class Home:
     def box(self, box=_FILES):
         """bwrap's words putting a command in `box`, by default one whose /tmp holds only this
         Home and the program, on the host's network and processes so pages reach the test's
-        sink and what it starts can outlive it; `boxable()` says whether bwrap can here."""
+        sink and what it starts can outlive it; `boxable(_FILES)` says whether bwrap can here."""
         return [*box, *_binds(*{self.root, self.tmux_dir, REPO, Path(AK).resolve().parent}), "--"]
 
     def spawn(self, *args, env=None, cwd=None, boxed=False):
