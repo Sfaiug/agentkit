@@ -1303,6 +1303,12 @@ class Harness:
         hook = self._hook("last_request")
         return hook(record, cwd, conversation) if hook else None
 
+    def turn_began(self, record, cwd, conversation):
+        """When that conversation's last turn began, whoever began it, in seconds since the epoch
+        (moment), or None where its harness's plugin does not say."""
+        hook = self._hook("turn_began")
+        return hook(record, cwd, conversation) if hook else None
+
     def refused_at(self, record, cwd, conversation):
         """(began, ended) of a conversation ending on a refusal step after its last owner step,
         in seconds since the epoch (moment), or None where its harness's plugin does not say or

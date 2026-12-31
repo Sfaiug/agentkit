@@ -1118,6 +1118,24 @@ def last_request(record, cwd, conversation):
     return moment(entry.get("timestamp")) if entry and result(entry) else None
 
 
+def turn_began(record, cwd, conversation):
+    """The moment (`timestamp`) of the last `task_started` on that conversation's rollout, or None:
+    a goal's turn too, whose start runs no hook and which holds no message."""
+    from . import moment
+    path = transcript(record, cwd, conversation)
+
+    def start(entry):
+        payload = entry.get("payload")
+        return (entry.get("type") == "event_msg" and isinstance(payload, dict)
+                and payload.get("type") == "task_started")
+
+    try:
+        entry = path and _last_entry(path, conversation, start)
+    except (OSError, RecursionError):
+        return None
+    return moment(entry.get("timestamp")) if entry else None
+
+
 def forget(record):
     """Local cleanup always completes; a failed enrollment DELETE is retried later.
 

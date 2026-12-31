@@ -8024,14 +8024,15 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     arrived = offer_arrived(name, sent, cfg) if sent else False
     if side:
         owned, cue = False, ""      # its server knows the main chat's goal, whatever is drawn
-    if side or sent and side is not None:
-        # The owner's Escape there ends the wait, and so does a turn since, over by now too, that the
-        # usage did not refuse: theirs, or that of the line or goal whose server never answered (`sent`).
-        stopped = hook_state(harness, heard)[1] in marked_events(harness, "interrupt")
-        own_turn = own_turn or not refusal and bool(
-            stopped or prompted_at(name) > waiting["since"] or arrived or sent and sent["refused"])
-        if arrived is None and not own_turn:
-            return True       # it may still come
+    over = False
+    if (side or sent) and not (refusal or own_turn):
+        # The owner's Escape there ends the wait, and so does a turn since that the usage did not
+        # refuse: theirs, or that of the line or goal whose server never answered (`sent`).
+        over = bool(hook_state(harness, heard)[1] in marked_events(harness, "interrupt")
+                    or prompted_at(name) > waiting["since"] or arrived
+                    or sent and (plugin.turn_began(record, record.get("cwd"), sent["conversation"]) or 0) > sent["at"])
+    if arrived is None and side is not None and not (over or own_turn):
+        return True       # it may still come
 
     def said(text):
         # The words and whose they are: a harness may keep redrawing a box's shading, while a
@@ -8066,10 +8067,10 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         current_seat = _harness_session(current_seat)
         if session.get("pane") and current_seat.get("pane") != session["pane"]:
             return True
-        if own_turn and target is not None:
+        if over or own_turn and target is not None:
             # Ending a wait types nothing: a pane redrawn meanwhile, as a working harness's
             # spinner is every second, never keeps it, but a refusal of that turn since does.
-            if (target == current and not moving
+            if ((over or target == current and not moving)
                     and failure(pane_text(current_seat))[1] not in (SPENT, LIMITED)):
                 seat_write(name, usage_wait=None, usage_refusal=observed or None)
             return True       # a move to another account waits for that turn's end
@@ -8199,7 +8200,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                         current_seat, keystroke(harness, cue), log,
                         lambda held: side and hook_facts(held) != heard, asked=True, spent=bool(side))
                     if isinstance(sent, dict):
-                        seat_write(name, usage_wait={**waiting, "sent": {**sent, "refused": refusal}})
+                        seat_write(name, usage_wait={**waiting, "sent": sent})
                     if sent is not True:
                         return True
             except (config.Error, OSError) as exc:

@@ -487,11 +487,11 @@ class SideChat(MainResult):
             return None if self.lost and method == "thread/goal/set" else answer(method, **kw)
         self.answer = server
 
-        def write(*entries):
+        def write(at, *entries):
             with self.path.open("a") as out:
-                out.writelines(json.dumps(entry) + "\n" for entry in entries)
+                out.writelines(json.dumps(entry | {"timestamp": at}) + "\n" for entry in entries)
 
-        def relaunch(_cfg, _name, _log, login, _continuing, still, _model):
+        def relaunch(_cfg, _name, _log, login, continuing, still, _model):
             launch = config.session_record("acme")["codex_launch"]
             codex.prepare("acme", self.root, "main")        # as `orch.launch` does before its last look
             meanwhile()
@@ -499,7 +499,7 @@ class SideChat(MainResult):
             config.update_session("acme", codex_launch=launch)
             if kept:
                 raise orch.Kept
-            moved.append(login)
+            moved.append((login, continuing))
         for owner, name, fake in ((watch.usage, "collect", lambda *_a, **_kw: {"openai": {"accounts": room}}),
                                   (watch, "spent_on", lambda *args: "out" in args[3]),
                                   (watch, "pane_unread", lambda *_a: False),
@@ -529,10 +529,11 @@ class SideChat(MainResult):
             self.assertEqual(look(prompt), (0, 1, [], False))
         unanswered[:] = listing, listing
         self.assertEqual(back(covered), (0, 1, [], False))      # the pane shows it
-        self.assertEqual(back(prompt), (0, 0, ["default"], False))      # silent for good, it would keep the seat
+        self.assertEqual(back(prompt), (0, 0, [("default", True)], False))    # silent for good, it would keep the seat
         self.lost = True        # the send unanswered: looked for, and sent once more only where it never came
-        for self.goal, line, goal in (None, 1, 0), ("usageLimited", 0, 1):
-            write(*spent)
+        for self.goal, line, goal, refused in ((None, 1, 0, True), ("usageLimited", 0, 1, True),
+                                               ("usageLimited", 0, 1, False)):      # by its meter alone
+            write(8990, *(spent if refused else spent[:1]))
             self.starts, watch.time.time.return_value = False, 10000
             self.assertEqual(back(covered), (line, goal, [], True))
             room = {"default": {"out": True}}       # and the usage out again meanwhile
@@ -541,8 +542,10 @@ class SideChat(MainResult):
             room = {"default": {}}
             for watch.time.time.return_value, sent in (10300, 1), (10301, 2):
                 self.assertEqual(look(covered), (sent * line, sent * goal, [], True))
-            write(started("turn-2"))        # it came, whatever became of that turn since
+            write(10302, started("turn-2"))     # it came, whatever became of that turn and goal since
+            self.goal = self.goal and "complete"
             self.assertEqual(look(covered), (2 * line, 2 * goal, [], False))
+        write(8990, *spent[:1])
         self.goal, watch.time.time.return_value = None, 10000
         self.assertEqual(back(covered), (1, 0, [], True))
         self.starts = True      # as its server says
@@ -557,20 +560,28 @@ class SideChat(MainResult):
             self.assertEqual(back(covered), (0, 0, [], True))
             self.after_read = QUIET
             self.assertEqual(look(covered), (0, 0, [], False))      # and none after it
-        write(*spent)
+        write(10005, *spent)
         self.assertEqual(back(covered), (1, 0, [], False))      # unless the usage refused that turn too
         # restarted as before: no side chat, a server that takes no line, another login that has room
         self.cfg["providers"]["openai"]["accounts"] = ["default", "second"]
-        self.lost, self.starts = True, False
-        self.assertEqual(back(covered), (1, 0, [], True))
-        write(started("turn-3"))        # an unanswered line that came keeps it from no other login
-        room = {"default": {"out": True}, "second": {}}
-        self.assertEqual(look(prompt), (1, 0, ["second"], False))
+        for room, *after in (({"default": {"out": True}, "second": {}}, [("second", False)], False),
+                             ({"default": {"out": True}}, [], True), ({"default": {}}, [], False)):
+            usage, room = room, {"default": {}}
+            self.lost, self.starts = True, False
+            write(8990, *spent)
+            self.assertEqual(back(covered), (1, 0, [], True))
+            write(10006, started("turn-3"))     # an unanswered line that came leaves nothing to go on with,
+            room, unanswered[:] = usage, [listing]
+            self.assertEqual(look(prompt), (1, 0, [], False))       # whatever login has room, or its server says
+            unanswered.clear()
+            self.assertEqual(look(prompt), (1, 0, *after))
+            self.assertFalse((watch.seat_read("acme").get("usage_wait") or {}).get("continue"))
+        write(8990, *spent)
         for self.loaded, queues, room, login in (({}, True, {"default": {}}, "default"),
                                                  ({"side": "tui_side_chat"}, None, {"default": {}}, "default"),
                                                  ({"side": "tui_side_chat"}, True, {"default": {"out": True}, "second": {}}, "second")):
             config.update_session("acme", codex_queues=queues)
-            self.assertEqual(back(prompt), (0, 0, [login], False))
+            self.assertEqual(back(prompt), (0, 0, [(login, True)], False))
         room = {"default": {}}      # not where one opens as that is prepared, or its server says no more
         for meanwhile in lambda: self.loaded.update(side="tui_side_chat"), lambda: unanswered.append(listing):
             self.loaded = {}
