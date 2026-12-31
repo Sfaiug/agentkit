@@ -213,7 +213,7 @@ def own_work(gaps=()):
 
 def sum_seats(by_seat, work):
     """([{"name", "effort", "points", "unrated", "checks", "gaps"}], Usage) from `by_seat`,
-    `week_meters.seat_usage`'s, `work`, {(orchestrator, effort): [each done check's gaps]}: one
+    `week_meters.seat_usage`'s, `work`, {(orchestrator, effort): [each job's gaps]}: one
     entry per key of either, those of usage most points first (all plans summed), then name and
     effort, null last, with its `own_work`; and the usage's exact sum."""
     total, empty = Usage(), Usage()
@@ -314,7 +314,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     first run's `own_orchestrator` and `own_orchestrator_effort` name (`_share`), each own
     change one share, sized or not; `usage` over every run (`executor`, `reviewer`) and seat
     (`orchestrator`), including final checks under `reviewer`; and `seats`, per orchestrator
-    and effort (`sum_seats`), with the done checks of each, those of no effort under `_seat`'s.
+    and effort (`sum_seats`), with the jobs of each, those of no effort under `_seat`'s.
     `seats` is `week_meters.seat_usage`'s `(usage, turns, checks)`.
     `with_own` adds each own team, the seats' work by release and every launch (`_launches`)."""
     until = time.time() if until is None else until

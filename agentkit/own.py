@@ -68,8 +68,7 @@ def likely(part, whole):
     lies in, in whole percents (`interval`)."""
     def text(row, paid):
         _, low, high = interval(row[part], row[whole])
-        dash = "–" if terminal.utf8() else "-"
-        return f"{share(part, whole)(row, paid)} {round(100 * low)}{dash}{round(100 * high)}"
+        return f"{share(part, whole)(row, paid)} {round(100 * low)}{dash()}{round(100 * high)}"
     return text
 
 
