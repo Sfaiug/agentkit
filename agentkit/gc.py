@@ -831,16 +831,12 @@ def stale_worktree(wt, now, paths, left, *, automatic=False, kept=None):
             kept[str(directory)] = reason
         return None
     state = retention.read_json(directory / "run.json")
-    finished = (state or {}).get("finished_at")
-    if (state and state.get("run_id") == wt.name and state.get("worktree") == str(wt)
-            and not uncertain_checkout(state)
-            and state.get("state") == "pass" and not state.get("merged")
-            and (state.get("merge_note") or state.get("no_merge"))
-            and not state.get("scratch") and worktrees.provably_final(state)
-            and retention.expired(finished, now, GC_AGE)):
+    if _unmerged_pass_due(directory, state, now):
+        finished = state["finished_at"]
         pushed = pushed_branch(state)
         return {"action": "remove", "kind": "unmerged-worktree", "path": str(wt),
                 "why": f"passed, never merged, ended {int((now - finished) // 86400)} days ago",
+                **({"retry_save": True} if kept_checkout(state) else {}),
                 **({"remote_branch": pushed[1]} if pushed else {})}
     return None
 
@@ -1560,7 +1556,7 @@ def uncertain_checkout(state):
         not isinstance(state.get(flag, False), bool) for flag in ("merged", "scratch"))
 
 
-def old_run_scope(directory, state, paths, held):
+def old_run_scope(directory, state, paths, held, *, retry_kept=False):
     """What can expire with a run whose seat is gone."""
     try:
         if session_lives(transitions.launched_session(state)):
@@ -1574,6 +1570,8 @@ def old_run_scope(directory, state, paths, held):
         # save the branch may hold the only copy, so only the record can expire.
         if tree != config.WT / directory.name or not retention.safe(config.WT):
             return None
+        if retry_kept and not retention.busy(tree, paths) and clearable(tree):
+            return "whole"
     elif tree is None or not retention.busy(tree, paths):
         return "whole"
     # A rename after the inventory cannot turn an open file into a stale argument.
@@ -1715,6 +1713,38 @@ def ended_worktree_due(directory, state, now):
                 and not worktrees.resume_holds_tree(state, directory)))
 
 
+def _ended_worktree_eligible(directory, state, now, paths, left):
+    return (state.get("state") in (*record.FAILED, "stopped")
+            and worktrees.provably_final(state)
+            and not retention.writer_active(state) and not retention.busy(directory, paths)
+            and not record.writing(directory)
+            and ended_worktree_due(directory, state, now)
+            and worktrees.disposable_workspace(directory, state) and state["worktree"] not in left
+            and not retention.busy(Path(state["worktree"]), paths))
+
+
+def _unmerged_pass_due(directory, state, now):
+    return (bool(state) and state.get("run_id") == directory.name
+            and state.get("worktree") == str(config.WT / directory.name)
+            and not uncertain_checkout(state)
+            and state.get("state") == "pass" and not state.get("merged")
+            and bool(state.get("merge_note") or state.get("no_merge"))
+            and not state.get("scratch") and worktrees.provably_final(state)
+            and retention.expired(state.get("finished_at"), now, GC_AGE))
+
+
+def _retry_kept_old_run(directory, state, now, paths, left, *, automatic):
+    """Retry saving a kept checkout during automatic old-run expiry when no dedicated worktree
+    retry pass (`ended-worktree` or `unmerged-worktree`) covers it."""
+    if not automatic or _merged_delivery(state):
+        return False
+    tree = own_tree(state)
+    if tree is None or str(tree) in left or not clearable(tree):
+        return False
+    return not (_ended_worktree_eligible(directory, state, now, paths, left)
+                or _unmerged_pass_due(directory, state, now))
+
+
 def throwaway_run_eligible(directory, state, now, age, paths):
     """Whether `directory` holds a throwaway run eligible for whole removal."""
     return (isinstance(state, dict)
@@ -1779,7 +1809,9 @@ def gc_candidates(now=None, *, automatic=False, kept=None):
                 and not record.writing(directory) and not scratch_lives(directory)
                 and retention.safe(directory)):
             try:
-                scope = old_run_scope(directory, state, paths, held)
+                retry_kept = _retry_kept_old_run(directory, state, now, paths, left,
+                                                 automatic=automatic)
+                scope = old_run_scope(directory, state, paths, held, retry_kept=retry_kept)
             except OSError:
                 continue
             if scope:
@@ -1799,18 +1831,13 @@ def gc_candidates(now=None, *, automatic=False, kept=None):
                        "undated": undated,
                        "state_identity": identity,
                        **({"entries": entries} if undated else {}),
+                       **({"retry_save": True} if retry_kept and kept_checkout(state) else {}),
                        **({"remote_branch": pushed[1],
                            "remote_tree": str(tree)} if pushed else {})}
                 continue
         # The seat reads result.md. The local branch stays: a run that never
         # pushed holds its only copy there.
-        if (state.get("state") in (*record.FAILED, "stopped")
-                and worktrees.provably_final(state)
-                and not retention.writer_active(state) and not retention.busy(directory, paths)
-                and not record.writing(directory)
-                and ended_worktree_due(directory, state, now)
-                and worktrees.disposable_workspace(directory, state) and state["worktree"] not in left
-                and not retention.busy(Path(state["worktree"]), paths)):
+        if _ended_worktree_eligible(directory, state, now, paths, left):
             pushed = pushed_branch(state)
             yield {"action": "remove", "kind": "ended-worktree", "path": str(state["worktree"]),
                    "run": str(directory), "loose": True, "final": True,
@@ -2548,7 +2575,8 @@ def gc(report, automatic=False):
                                 continue
                             if item["kind"] == "unmerged-worktree":
                                 state = retention.read_json(directory / "run.json") or {}
-                                done = drop_tree(state, path, report, run_dir=directory)
+                                done = drop_tree(state, path, report, keep_branch=True,
+                                                 run_dir=directory)
                                 if done and not retention.present(path):
                                     remote_branch_state = state
                             elif rechecked.get("empty"):
@@ -2619,11 +2647,16 @@ def gc(report, automatic=False):
                                 if undated and item.get("entries") != run_entries(directory):
                                     continue
                                 # A resume can finish between reading the record and fingerprinting it.
-                                if not (run_aged_out(directory, state, time.time(), mtime)
+                                now = time.time()
+                                if not (run_aged_out(directory, state, now, mtime)
                                         if item["final"] else item["interrupted_at"]
-                                        == idle_interrupted(state, time.time())):
+                                        == idle_interrupted(state, now)):
                                     continue
-                                scope = old_run_scope(directory, state, paths, held)
+                                left = leftovers()
+                                retry_kept = _retry_kept_old_run(
+                                    directory, state, now, paths, left, automatic=automatic)
+                                scope = old_run_scope(directory, state, paths, held,
+                                                      retry_kept=retry_kept)
                                 if not scope:
                                     continue
                                 # Automatic expiry leaves unmerged local branches alone so saved
@@ -2641,8 +2674,8 @@ def gc(report, automatic=False):
                                     # The record naming this checkout and branch is going.
                                     # Never retry a tree already reported as left behind.
                                     tree = own_tree(state)
-                                    remote_tree = old_run_tree(state, leftovers())
-                                    if tree is not None and str(tree) in leftovers():
+                                    remote_tree = old_run_tree(state, left)
+                                    if tree is not None and str(tree) in left:
                                         if not keep_branch:
                                             worktrees.drop_local_branch(state.get("repo"), state.get("branch"),
                                                                         report)
@@ -2650,7 +2683,8 @@ def gc(report, automatic=False):
                                         dropped = drop_tree(state, tree, report, keep_branch=keep_branch,
                                                             with_run=True, run_dir=directory,
                                                             eligible=eligible)
-                                        if dropped is None or (keep_branch and kept_checkout(state)):
+                                        if dropped is None or (keep_branch and not dropped
+                                                               and kept_checkout(state)):
                                             continue
                                     if remote_tree is not None and not retention.present(remote_tree):
                                         remote_branch_state = state
@@ -2711,7 +2745,9 @@ def gc(report, automatic=False):
                                 continue
                             else:
                                 had_tree = retention.present(path)
-                                done = drop_tree(state, path, report, run_dir=directory)
+                                done = drop_tree(state, path, report,
+                                                 keep_branch=bool(item.get("loose")),
+                                                 run_dir=directory)
                                 if done and had_tree and not retention.present(path):
                                     remote_branch_state = state
                     if done:

@@ -2060,7 +2060,8 @@ class GcSweep(Sandbox):
         old = time.time() - 35 * DAY
         cases = (
             ("unsavable", dict(merged=False, state="error", verdict=None, delivery_sha=None)),
-            ("nonpass-merged", dict(merged=True, state="error", verdict=None)),
+            *((f"nonpass-{end}", dict(merged=True, state=end, verdict=None))
+              for end in ("error", "blocked", "fail", "stopped")),
             ("malformed-merged", dict(merged="false", state="pass")),
         )
         planted = []
@@ -2071,26 +2072,55 @@ class GcSweep(Sandbox):
             (w / "tracked").write_text("disk\n")
             planted.append((name, d, w, b))
         with patch.object(gc, "pack_repositories"):
+            for _ in range(2):
+                self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+                for name, d, w, b in planted:
+                    self.assertTrue(run_record.read_state(d)["checkout_kept"], name)
+                    self.assertEqual(self.git(w, "show", ":tracked"), "staged")
+                    self.assertEqual((w / "tracked").read_text(), "disk\n")
+                    self.assertTrue(self.branch_exists(self.repo, b))
+                    self.assertNotIn(str(w), gc.leftovers())
+            # Unmerged and non-pass failures flow into retry_save without losing work.
+            for _, d, w, b in planted[:-1]:
+                plan = [item for item in gc.gc_plan(automatic=True) if item.get("run") == str(d)]
+                self.assertEqual([(item["kind"], item.get("retry_save")) for item in plan],
+                                 [("ended-worktree", True)])
+                (w / "tracked").write_text("resolved\n")
+                self.git(w, "add", "tracked")
+            removed = gc.gc(lambda _: None, automatic=True)
+            for _, d, w, b in planted[:-1]:
+                self.assertIn(str(w), removed)
+                self.assertFalse(w.exists())
+                self.assertTrue(d.is_dir())
+            expired = gc.gc(lambda _: None, automatic=True)
+            for _, d, _, b in planted[:-1]:
+                self.assertIn(str(d), expired)
+                self.assertFalse(d.exists())
+                self.assertEqual(self.git(self.repo, "show", f"{b}:tracked"), "resolved")
+
+    def test_automatic_expiry_recovers_after_transient_save_failure(self):
+        old = time.time() - 40 * DAY
+        cases = []
+        for end in ("interrupted", "not_needed", "pass", "error", "fail", "blocked", "stopped"):
+            d, w, b = self.receipt(end, self.repo, state=end, merged=False, started_at=old,
+                                   finished_at=old if end in ("pass", "not_needed") else None,
+                                   interrupted_at=old)
+            lock = self.repo / ".git/worktrees" / w.name / "index.lock"
+            lock.touch()
+            cases.append((d, w, b, lock))
+        with patch.object(gc, "pack_repositories"):
             self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
-            for name, d, w, b in planted:
-                self.assertTrue(run_record.read_state(d)["checkout_kept"], name)
-                self.assertEqual(self.git(w, "show", ":tracked"), "staged")
-                self.assertEqual((w / "tracked").read_text(), "disk\n")
-                self.assertTrue(self.branch_exists(self.repo, b))
-                self.assertNotIn(str(w), gc.leftovers())
-            # Normal unmerged failure flows into the existing retry_save preservation path.
-            _, d, w, b = planted[0]
-            plan = [item for item in gc.gc_plan(automatic=True) if item.get("run") == str(d)]
-            self.assertEqual([(item["kind"], item.get("retry_save")) for item in plan],
-                             [("ended-worktree", True)])
-            (w / "tracked").write_text("resolved\n")
-            self.git(w, "add", "tracked")
-            self.assertIn(str(w), gc.gc(lambda _: None, automatic=True))
-            self.assertFalse(w.exists())
-            self.assertTrue(d.is_dir())
-            self.assertIn(str(d), gc.gc(lambda _: None, automatic=True))
-            self.assertFalse(d.exists())
-            self.assertEqual(self.git(self.repo, "show", f"{b}:tracked"), "resolved")
+            preview = self.gc("--automatic", "--dry-run")
+            for d, w, b, lock in cases:
+                self.assertTrue(run_record.read_state(d)["checkout_kept"])
+                self.assertIn(f"would retry saving old-run {d}", preview)
+                lock.unlink()
+            for _ in range(2):
+                gc.gc(lambda _: None, automatic=True)
+            for d, w, b, _ in cases:
+                self.assertFalse(d.exists() or w.exists(), b)
+                self.assertTrue(self.branch_exists(self.repo, b), b)
+            self.assertEqual(gc.gc_plan(automatic=True), [])
 
     def test_automatic_expiry_leaves_branch_during_update_refs_rebase(self):
         old = time.time() - 35 * DAY

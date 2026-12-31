@@ -240,7 +240,7 @@ def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None, 
     if not tree_released(state, with_run):
         return False
     if keep_branch is None:
-        keep_branch = not state.get("merged")
+        keep_branch = not (state.get("state") == "pass" and state.get("merged") is True)
     worktree = state.get("worktree")
     if not isinstance(worktree, str) or not worktree or under_code(worktree):
         return False
