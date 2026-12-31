@@ -229,7 +229,7 @@ def _branch_stays(told, current, run_dir):
 
 
 def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None, run_dir=None, *,
-                  only_if=None, keep_missing_branch=False):
+                  only_if=None, automatic=False):
     """Remove a finished run's checkout, and the local branch with a merged run.
 
     A merged run's work is carried by the remote, so its branch goes with the
@@ -260,7 +260,7 @@ def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None, 
             return True
         return False
     return stop_checkout(state, log, keep_branch=keep_branch, told=told, run_dir=run_dir,
-                         only_if=only_if, keep_missing_branch=keep_missing_branch)
+                         only_if=only_if, automatic=automatic)
 
 
 def settle_run(state, run_dir, log=None):
@@ -740,7 +740,7 @@ def tree_missing(tree):
 
 
 def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
-                  missing_only=False, only_if=None, keep_missing_branch=False):
+                  missing_only=False, only_if=None, automatic=False):
     """Remove a run's worktree, and its local branch unless kept: the one way a checkout goes.
 
     A kept branch takes the checkout's committable work first, without repository hooks;
@@ -764,17 +764,17 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
     (`_drop_told`).
 
     With `missing_only`, finish interrupted cleanup and retire the registration and branch
-    without removing a tree that returns under the same name.  With `keep_missing_branch`,
-    a pass that did not lock and take the checkout itself leaves its local branch alone.
+    without removing a tree that returns under the same name. Automatic collection
+    only releases the commit proven while it held the checkout.
     """
     return _stop_checkout(state, log, keep_branch=keep_branch, told=told, run_dir=run_dir,
                           missing_only=missing_only, only_if=only_if, recorded=True,
-                          keep_missing_branch=keep_missing_branch)
+                          automatic=automatic)
 
 
 def _stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
                    missing_only=False, only_if=None, recorded=True,
-                   keep_missing_branch=False):
+                   automatic=False):
     if missing_only:
         wt = Path(state["worktree"])
         try:
@@ -816,13 +816,13 @@ def _stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
             if not recorded:
                 return _take_checkout(state, wt, log, keep_branch,
                                       locked=locked, only_if=only_if,
-                                      keep_missing_branch=keep_missing_branch)
+                                      automatic=automatic)
             run_dir = _owner(state, wt, run_dir)
             if not run_dir:
                 return _refuse(state, wt, log, "its run cannot be verified")
             return _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                                     locked=locked, only_if=only_if,
-                                    keep_missing_branch=keep_missing_branch)
+                                    automatic=automatic)
         except (OSError, RuntimeError, ValueError, config.Error) as exc:
             return _refuse(state, wt, log, exc, run_dir)
 
@@ -844,7 +844,7 @@ def _refuse(state, wt, log, why, run_dir=None):
 
 
 def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
-                     *, locked, only_if=None, keep_missing_branch=False):
+                     *, locked, only_if=None, automatic=False):
     """Hold the checkout throughout, but let the project's command ask for its run's status."""
     def verify(current):
         if told or not _same_ending(state, current):
@@ -886,7 +886,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                     worker.kill_marked(_line_mark(wt))
                 removed = _take_checkout(current, wt, log, keep_branch,
                                          locked=locked, only_if=only_if, receipt=current,
-                                         keep_missing_branch=keep_missing_branch)
+                                         automatic=automatic)
                 if "branch_removed" in current:
                     state["branch_removed"] = current["branch_removed"]
                 return removed
@@ -897,7 +897,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
             return False
         return _take_checkout(state, wt, log, keep_branch,
                               locked=locked, only_if=only_if, receipt=current,
-                              keep_missing_branch=keep_missing_branch)
+                              automatic=automatic)
 
 
 def _git_path(path):
@@ -993,8 +993,12 @@ def _unregistered(dot, locked, verify_repo, check_activity, receipt, env):
     return observed
 
 
+class _BranchMoved(ValueError):
+    """The checkout went, but its branch now holds another commit."""
+
+
 def _take_checkout(state, wt, log, keep_branch, *,
-                   locked, only_if=None, receipt=None, keep_missing_branch=False):
+                   locked, only_if=None, receipt=None, automatic=False):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
     from . import gc, run
     repo, branch = state.get("repo"), state.get("branch")
@@ -1005,26 +1009,42 @@ def _take_checkout(state, wt, log, keep_branch, *,
         if only_if is not None and not only_if(state, own_locks):
             raise ValueError("it is in use or no longer eligible")
 
+    def check_removal():
+        # Project cleanup can leave a closed draft. Keep the process scan last.
+        if automatic and not keep_branch and not gc._expired_checkout_eligible(run_dir, state, tip=tip):
+            raise ValueError("it no longer matches its delivery")
+        check_activity()
+
     # Even the first process scan can outlast the repository at this path.
     layout = gitcall.checkout_layout(repo) if locked else None
+    if locked and not layout:
+        return _refuse(state, wt, log, "could not confirm its repository", run_dir)
     env = gitcall.project_env(repo) if locked else None
+
+    tip = None
+    if automatic and locked and not keep_branch:
+        # Legacy receipts have no delivery SHA. Bind the branch to the clean
+        # checkout's proof now, before removing the only way to retry it.
+        tip = run.git(repo, "rev-parse", "--verify", f"refs/heads/{branch}", env=env)
+        if not tip:
+            raise ValueError("could not confirm the run branch")
 
     def verify_repo(*, commit=None):
         # A readable layout alone cannot tell whether Git can still open it.
         common = gitcall.common_dir(repo, env)
         if common != layout[2] or gitcall.checkout_layout(repo) != layout:
             raise ValueError("could not confirm the same repository")
-        if code != 0 and commit is not None and commit != retention.delivered_commit(receipt):
-            raise ValueError("the run branch moved during removal")
+        if tip and commit and commit != tip:
+            raise _BranchMoved("the run branch moved during removal")
         return common
 
-    check_activity()
+    check_removal()
     if not locked:
         # Git can remove a directory that returned since our failed open.
         verify = gc.retire_missing_checkout(repo, wt, branch)
     else:
         verify = verify_repo
-        if not layout or gitcall.checkout_layout(repo) != layout:
+        if gitcall.checkout_layout(repo) != layout:
             return _refuse(state, wt, log, "its repository changed during cleanup", run_dir)
         if not os.path.samestat(locked, wt.lstat()):
             return _refuse(state, wt, log, "it was replaced during cleanup", run_dir)
@@ -1048,9 +1068,10 @@ def _take_checkout(state, wt, log, keep_branch, *,
             else:
                 if only_if is None:
                     only_if = gc._checkout_idle
-                observed = _unregistered(dot, locked, verify_repo, check_activity, receipt, env)
+                observed = _unregistered(dot, locked, verify_repo, check_removal, receipt, env)
                 if not observed:
                     return _refuse(state, wt, log, out, run_dir)
+                tip = retention.delivered_commit(receipt)
             if (wt.parent != config.WT or not retention.safe(wt)
                     or not os.path.samestat(locked, wt.lstat())):
                 return _refuse(state, wt, log, "could not confirm the same checkout", run_dir)
@@ -1063,15 +1084,25 @@ def _take_checkout(state, wt, log, keep_branch, *,
                 return _refuse(state, wt, log, "its gitfile changed during cleanup", run_dir)
             if not gc._remove_observed(wt, observed) or not tree_missing(wt):
                 return _refuse(state, wt, log, "it changed during removal", run_dir)
-    if keep_branch or (not locked and keep_missing_branch):
+
+    def kept():
         # Record only exceptions to the ending. A missing checkout cannot vouch for a
         # possibly reused branch name.
         if (locked and receipt is not None and not receipt.get("branch_removed")
                 and run_record.branch_gone(receipt)):
             receipt["branch_kept"] = state["branch_kept"] = branch
         return True
-    check_activity()
-    dropped = drop_local_branch(repo, branch, log, verify=verify)
+
+    if keep_branch or (not locked and automatic):
+        return kept()
+    check_removal()
+    try:
+        dropped = drop_local_branch(repo, branch, log, verify=verify)
+    except _BranchMoved as exc:
+        if not automatic:
+            raise
+        log(f"WARN kept branch {branch}: {exc}")
+        return kept()
     if dropped is False and not locked:
         return _refuse(state, wt, log, "could not release its branch", run_dir)
     if dropped:

@@ -1394,17 +1394,17 @@ class GcSweep(Sandbox):
         self.assertNotIn(str(wt), self.gc())
         self.assertEqual(gc.gc(lambda _message: None, automatic=True), [])
 
-    def locked_tree(self, wt):
+    def locked_tree(self, wt, output="build"):
         """A directory this user cannot empty inside `wt`, the way root's build output is."""
-        locked = wt / "build" / "cache"
+        locked = wt / output / "cache"
         locked.mkdir(parents=True)
         (locked / "layer").write_text("root's\n")
         locked.chmod(0o500)
         self.addCleanup(locked.chmod, 0o700)
         return locked
 
-    def partial_checkout(self, wt):
-        locked = self.locked_tree(wt)
+    def partial_checkout(self, wt, output="build"):
+        locked = self.locked_tree(wt, output)
         git_out = run.git_out
 
         def remove(repo, *args, **kw):
@@ -1412,14 +1412,14 @@ class GcSweep(Sandbox):
                 return git_out(repo, *args, **kw)
             # Git stops at the first error in filesystem order. Keep the build
             # aside and fail the final rmdir, after Git took .git and tracked.
-            build = (wt / "build").rename(self.root / "build")
+            build = locked.parent.rename(self.root / "build")
             mode = wt.parent.stat().st_mode
             wt.parent.chmod(0o555)
             try:
                 return git_out(repo, *args, **kw)
             finally:
                 wt.parent.chmod(mode)
-                build.rename(wt / "build")
+                build.rename(locked.parent)
 
         self.stack.enter_context(patch.object(run, "git_out", remove))
         return locked
@@ -1484,6 +1484,24 @@ class GcSweep(Sandbox):
         self.assertFalse(ancient.exists())
         self.assertTrue((ancient_wt / "ours.txt").exists())
         self.assertNotIn(str(ancient_wt), out.replace(f"old-run {ancient}", ""))
+
+    def test_automatic_collection_reports_partial_merged_removals_once(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        old = time.time() - 35 * DAY
+        recent = self.receipt("recent", self.repo)
+        expired = self.receipt("expired", self.repo, started_at=old, finished_at=old)
+        for _, wt, _ in (recent, expired):
+            self.partial_checkout(wt, "node_modules")
+        messages = []
+        with patch.object(gc, "pack_repositories"):
+            for _ in range(2):
+                gc.gc(messages.append, automatic=True)
+        for _, wt, branch in (recent, expired):
+            self.assertFalse((wt / ".git").exists())
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            self.assertIn(str(wt), gc.leftovers())
+            self.assertEqual(sum(m.startswith(f"gc: left {wt}:") for m in messages), 1)
 
     def test_missing_gitfile_keeps_draft_and_expired_receipt_for_retry(self):
         if os.geteuid() == 0:
@@ -2117,6 +2135,84 @@ class GcSweep(Sandbox):
         gc.gc(lambda _: None)
         self.assertFalse(man_d.exists() or man_ok_d.exists() or man_ok_w.exists())
         self.assertFalse(self.branch_exists(self.repo, man_b) or self.branch_exists(self.repo, man_ok_b))
+
+    def test_automatic_collection_only_releases_the_tip_proven_before_checkout_removal(self):
+        old = time.time() - 40 * DAY
+        original = self.git(self.repo, "rev-parse", "main")
+        (self.repo / "tracked").write_text("only copy")
+        self.git(self.repo, "add", "tracked")
+        saved = self.git(self.repo, "commit-tree", self.git(self.repo, "write-tree"),
+                         "-p", original, "-m", "follow up")
+        self.git(self.repo, "reset", "--hard", "HEAD")
+        moved = {}
+        for age in ("recent", "expired"):
+            for kind in ("current", "legacy"):
+                stamp = old if age == "expired" else time.time() - 60
+                directory, wt, branch = self.receipt(
+                    f"{age}-{kind}", self.repo, started_at=stamp, finished_at=stamp,
+                    delivery_sha=original if kind == "current" else None)
+                moved[str(wt)] = directory, branch
+        control, clean, unchanged = self.receipt("clean", self.repo, started_at=old, finished_at=old,
+                                                 delivery_sha=None)
+        git_out = run.git_out
+
+        def publish(repo, *args, **kw):
+            result = git_out(repo, *args, **kw)
+            if args[:2] == ("worktree", "remove") and args[-1] in moved and result[0] == 0:
+                _, branch = moved[args[-1]]
+                self.git(repo, "update-ref", f"refs/heads/{branch}", saved, original)
+            return result
+
+        with patch.object(gc, "pack_repositories"):
+            with patch.object(run, "git_out", publish):
+                gc.gc(lambda _: None, automatic=True)
+            self.assertFalse(clean.exists() or control.exists() or self.branch_exists(self.repo, unchanged))
+            for path, (directory, branch) in moved.items():
+                self.assertFalse(Path(path).exists())
+                self.assertEqual(self.git(self.repo, "rev-parse", branch), saved)
+                if directory.exists():
+                    self.assertFalse(run_record.branch_gone(run_record.read_state(directory)))
+            with patch.object(time, "time", return_value=time.time() + 40 * DAY):
+                gc.gc(lambda _: None, automatic=True)
+            for directory, branch in moved.values():
+                self.assertFalse(directory.exists())
+                self.assertEqual(self.git(self.repo, "show", f"{branch}:tracked"), "only copy")
+
+    def test_automatic_collection_refuses_a_fifo_head_before_asking_git(self):
+        head = self.repo / ".git/HEAD"
+        self._declare_cleanup(f'rm "{head}" && mkfifo "{head}"')
+        directory, wt, branch = self.receipt("fifo", self.repo)
+        original = head.read_bytes()
+        call = gitcall.tool_run
+
+        def guard(cmd, *args, **kw):
+            if cmd[:3] == ["git", "-C", str(self.repo)]:
+                self.assertFalse(head.is_fifo(), cmd)
+            return call(cmd, *args, **kw)
+
+        with patch.object(gc, "pack_repositories"), patch.object(gitcall, "tool_run", guard):
+            gc.gc(lambda _: None, automatic=True)
+            self.assertTrue(head.is_fifo() and wt.is_dir() and directory.is_dir())
+            head.unlink()
+            head.write_bytes(original)
+            gc.gc(lambda _: None, automatic=True)
+        self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
+
+    def test_automatic_collection_can_retry_an_unreadable_legacy_tip(self):
+        directory, wt, branch = self.receipt("legacy", self.repo, delivery_sha=None)
+        call = gitcall.tool_run
+
+        def timeout(cmd, *args, **kw):
+            if "rev-parse" in cmd and cmd[-1] == f"refs/heads/{branch}":
+                return None, "", "git timed out"
+            return call(cmd, *args, **kw)
+
+        with patch.object(gc, "pack_repositories"):
+            with patch.object(gitcall, "tool_run", timeout):
+                gc.gc(lambda _: None, automatic=True)
+            self.assertTrue(directory.is_dir() and wt.is_dir() and self.branch_exists(self.repo, branch))
+            gc.gc(lambda _: None, automatic=True)
+        self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
 
     def test_automatic_expiry_keeps_local_branch_when_merged_checkout_is_already_gone(self):
         old = time.time() - 45 * DAY
