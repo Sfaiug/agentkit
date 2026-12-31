@@ -1955,8 +1955,13 @@ def once_commands(directory, state, scratch, tip):
     # Only the original base and the tip a repair was written for identify old spellings
     # of the suite. An intermediate base can match an independent check by coincidence.
     base = state.get("task_base_sha", state.get("base_sha"))
-    earlier = [(gitcall.declared_at(scratch, f"{commit}^{{commit}}", "tests"), True)
-               for commit in (base, state.get("repair_tip")) if commit]
+    earlier = []
+    for commit in (base, state.get("repair_tip")):
+        if commit:
+            # Unreadable history keeps the task's `# once` line rather than dropping it or failing.
+            with suppress(config.Error, OSError):
+                if suite := gitcall.declared_at(scratch, f"{commit}^{{commit}}", "tests"):
+                    earlier.append((suite, True))
     cmds = [cmd for cmd in cmds if task.split_once(cmd) not in earlier]
     return task.group_commands(gitcall.with_suite(cmds, scratch, ref=tip))[1]
 
