@@ -98,12 +98,14 @@ class DeliveryIntentLink(Sandbox):
         self.done(40)
         self.assertEqual(self.receipts(), ([("claude:c", 40, 10)], [("claude:c", 40, "run")]))
         path = claude.transcript_path(left[1], "b")
-        for at, damage in ((60, lambda: path.write_text("{\n")), (70, path.unlink)):
+        for at, damage in ((50, lambda: path.write_text("")), (60, lambda: path.write_text("{\n")),
+                           (70, path.unlink)):
             damage()
             self.said("c", at - 1)
             self.ended(f"run-{at}", owner="fix-api", started_at=at, merged=True)
             self.done(at)
-            self.assertEqual(self.receipts()[0][-1], ("claude:c", at, None))
+            self.assertEqual((self.receipts()[0][-1], self.receipts()[1]),
+                             (("claude:c", at, None), [("claude:c", 40, "run")]))
 
     def test_a_first_word_at_time_zero_still_ends_in_a_finish(self):
         self.said("a", 0)

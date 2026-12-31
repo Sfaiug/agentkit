@@ -2356,8 +2356,9 @@ def _intent(name, done_at):
     # The sample can change even under the seat lock. Losing the finishing conversation
     # costs us the start, but the done still belongs to it.
     receipt = key(current)
-    seats, whole = conversations_of(name), False
+    seats, whole = [], False
     with suppress(OSError, ValueError, config.Error), harness.strictly():
+        seats = conversations_of(name)
         said = done_check.owner_words(name, seats)
         first = {key(seat): at for at, *_, seat in reversed(said)}
         # where ak moved the seat, all that was said can be its own line and the model's answers
