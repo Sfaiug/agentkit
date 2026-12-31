@@ -229,9 +229,10 @@ class SeatAccount(unittest.TestCase):
         config.update_session(NAME, account="second", home_account="second")
         (self.root / ".claude-second").mkdir()
         (self.root / ".claude-second/projects").symlink_to(self.root / ".claude/projects")
-        ended = {"second"}
+        ended, unanswered = {"second"}, set()
         self.auth.side_effect = lambda _harness, account=None, **_kw: (
-            (account or "default") not in ended, "fake seat login")
+            None if (account or "default") in unanswered else (account or "default") not in ended,
+            "fake seat login")
         account = lambda: config.session_records()[NAME]["account"]
         self.pane = words = "● Login expired · Please run /login\n❯"
         for _ in range(2):      # the usual one is used up: a wait for it, no word to the ended one
@@ -240,6 +241,16 @@ class SeatAccount(unittest.TestCase):
             self.now += watch.STALL_WAIT
         self.assertEqual((account(), self.commands, self.typed), ("second", [], []), self.logs)
         self.assertEqual(self.answer()["word"], "out of usage")
+        for self.pane, silent in ((words, "default"), (words, "second"), ("❯", "second"), ("❯", None)):
+            unanswered = {silent}       # a login that gives no answer, a screen cleared: it still waits
+            for _ in range(2):
+                self.meters(100, 20)
+                self.tick()
+                self.now += watch.STALL_WAIT
+            self.assertEqual((account(), self.commands, self.typed), ("second", [], []), self.logs)
+        for until in ({"guessed": True}, {"until": self.now - 1}):      # nor does a line go into it
+            watch.seat_write(NAME, usage_wait={**watch.seat_read(NAME)["usage_wait"], **until})
+            self.assertTrue(watch.usage_out(NAME))
         ended.clear()           # signed in again: it goes on there
         self.meters(100, 20)
         self.tick()
@@ -250,6 +261,11 @@ class SeatAccount(unittest.TestCase):
         self.meters(20, 20)
         watch.settle_account(self.cfg, self.seat, self.logs.append)     # at once, on the one with room
         self.assertEqual((account(), len(self.commands)), ("default", 2), self.logs)
+        config.update_session(NAME, account="second")       # its screen cleared while it waited: the same
+        watch.seat_write(NAME, midturn=None, usage_wait={
+            "since": self.now, "continue": True, "signed_out": True, "reason": "", "until": self.now + 60})
+        self.tick()
+        self.assertEqual((account(), len(self.commands)), ("default", 3), self.logs)
         self.assertTrue(all(CONVERSATION in cmd for cmd in self.commands))
 
     def test_a_quoted_subscription_refusal_never_moves_or_continues_the_seat(self):
