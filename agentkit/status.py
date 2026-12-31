@@ -1406,7 +1406,12 @@ def cmd_status(argv):
             with history.run_reader() as lookup:
                 for directory, state in found:
                     row = lookup(state.get("run_id") or directory.name) or {}
-                    rows.append({**row, **state, "paths": result_paths(directory, state)})
+                    shown = {**row, **state, "paths": result_paths(directory, state)}
+                    # The run saves its closing sample. History can have a higher one from mid-run.
+                    peak, last = row.get("peak_rss_mb"), state.get("peak_rss_mb")
+                    if host._usable_mb(peak) and (not host._usable_mb(last) or peak > last):
+                        shown["peak_rss_mb"] = peak
+                    rows.append(shown)
         print(json.dumps(rows, indent=2))
         return 0
     owed = owed_lines(found, caller, wanted)
