@@ -125,6 +125,29 @@ class MacFailureRerunsItsFiles(unittest.TestCase):
 class MacHandsBackTheNames(unittest.TestCase):
     setUp, git = fixture.HelperMac.setUp, fixture.HelperMac.git
 
+    def test_separate_reads_cannot_replace_a_lost_piece_with_empty_lists(self):
+        away = helper.Away("acme-mac", "key", "acme", "ak-helper:new", 1, 2, 512, 1, "", "", "")
+        job = self.root / "key"
+        out = job / "ak-key-1-1.out"
+        out.mkdir(parents=True)
+
+        def lists():
+            return helper.report_names(away, "1/1", ("ran", "failed"))
+
+        self.assertEqual(lists(), {"ran": [], "failed": []})
+        (out / "failed").write_text("tax\n")
+        self.assertEqual(lists(), {"ran": [], "failed": ["tax"]})
+        lost = {"ran": None, "failed": None}
+        saved = out.rename(self.root / "previous")
+        self.assertEqual(lists(), lost)
+        out.symlink_to(saved, target_is_directory=True)
+        self.assertEqual(lists(), lost)
+        out.unlink()
+        saved.rename(out)
+        moved = job.rename(self.root / "moved")
+        job.symlink_to(moved, target_is_directory=True)
+        self.assertEqual(lists(), lost)
+
     def test_failed_reads_what_the_piece_named_never_through_a_link(self):
         away = helper.Away("acme-mac", "key", "acme", "ak-helper:new", 1, 2, 512, 1, "", "", "")
         named = self.root / "key" / "ak-key-1-1.out" / "failed"
