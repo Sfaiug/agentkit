@@ -269,7 +269,7 @@ if [ "$ROLE" = server ]; then
 # On a standby these are its copy of its home's (agentkit/standby.py), which a takeover carries
 # on from: they stay whole, open runs and all, and leave nobody anything to inspect.
 elif [ ! -d "$AK/tmp/standby" ]; then
-  # These belong to the server's loop. Remove only these paths, without following symlinks;
+  # These belong to the server's loop. Set aside only these paths, without following symlinks;
   # the bridge, server pointer, credentials and other local state must survive a reinstall.
   # A mistaken --client or unavailable Tailscale must not erase the server's unfinished work.
   if is_server_box "$SERVER_NAME"; then
@@ -292,7 +292,14 @@ PYPRUNE
   then
     CLIENT_PRUNE_PENDING="local loop state kept: unfinished or unreadable runs; inspect them on the server before removing them"
   else
-    rm -rf -- "$AK/runs" "$AK/wt" "$AK/work"
+    aside=
+    for place in runs wt work; do
+      [ -e "$AK/$place" ] || [ -L "$AK/$place" ] || continue
+      rmdir -- "$AK/$place" 2>/dev/null && continue    # empty, as every start of ak makes it
+      aside=${aside:-$(mktemp -d "$AK/was-server.XXXXXX")}    # it can hold work nothing else has
+      mv -- "$AK/$place" "$aside/"
+    done
+    [ -z "$aside" ] || echo "kept the runs, checkouts and work of this machine's own ak in $aside"
   fi
 fi
 for d in "${dirs[@]}"; do
