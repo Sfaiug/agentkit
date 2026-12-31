@@ -53,6 +53,17 @@ class CurrentSessionBatch(Sandbox):
                 current_roles.batch(self.cfg, records, checked, original, {}, {"orchestrator"})
         self.assertNotIn("orchestrator", current_roles.unticked(self.cfg, records, original, {}, {"executor"}))
 
+    def test_marks_of_their_own_are_named_once_nothing_changes(self):
+        draft = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"], "given": []}
+        records = {
+            "fallbacks": {**draft, "continue_with": {"workers": ["gemini"], "orchestrator": ["astra"]}},
+            # named, not shown: one marked too, one gone from config.toml, a pool on a record
+            "same": {**draft, "continue_with": {"workers": ["opus", "retired"]},
+                     "role_choices": {"orchestrator": {"opus": ["xhigh"], "astra": ["high"]}}},
+            "damaged": {**draft, "efforts": 7}}
+        self.assertEqual(current_roles.own_marks(self.cfg, records, draft),
+                         {"executor": ["fallbacks"], "orchestrator": ["fallbacks"]})
+
     def test_only_running_fable_includes_a_fallback(self):
         original = {"orchestrator": "astra", "workers": ["opus"]}
         records = {

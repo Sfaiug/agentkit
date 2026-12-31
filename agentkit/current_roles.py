@@ -165,13 +165,13 @@ def noted(cfg, before, after):
     return {**after, GIVEN: [one for one in held if one in given or one in gone]}
 
 
-def roles_shown(cfg):
-    """What new seats' settings show of each role, in no order: a mark taken off and put back goes last.
-    [defaults] still names a model continued with that was taken out, which they show no more."""
+def roles_shown(cfg, record=None):
+    """What `record`, or new seats' settings, show of each role, in no order: a mark taken off and put back
+    goes last.  A model continued with is still named once marked or taken out, but shown as that no more."""
     offered, shown = set(config.offered(cfg)), {}
     for role in config.ROLE_EFFORTS:
-        pairs, names = _shown(cfg, cfg["defaults"], role)
-        shown[role] = {*pairs, *offered.intersection(names)}
+        pairs, names = _shown(cfg, cfg["defaults"] if record is None else record, role)
+        shown[role] = {*pairs, *offered.intersection(names).difference(name for name, _ in pairs)}
     return shown
 
 
@@ -266,6 +266,17 @@ def unticked(cfg, records, original, draft, selected):
     return [role for role in config.ROLE_EFFORTS if role not in selected
             and (role != "orchestrator" or role_choices.marked(cfg, draft, role))
             and batch(cfg, records, records, original, draft, {role})[0]]
+
+
+def own_marks(cfg, records, draft):
+    """{role: names} of the `records`, up to date with `draft`, that show marks of their own there, which stay."""
+    own, given = {}, roles_shown(cfg, draft)
+    for name, one in config.session_selections(cfg, records).items():
+        for role, marks in roles_shown(cfg, one).items() if one else ():
+            # the orchestrator it runs is no mark: outside the pool it would change
+            if any(role != "orchestrator" or isinstance(mark, str) for mark in marks - given[role]):
+                own.setdefault(role, []).append(name)
+    return own
 
 
 def kept(cfg, records, proposed, role):

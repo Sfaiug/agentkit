@@ -39,7 +39,7 @@ class ApplyTakesOutWhatNewSeatsDropped(Sessions):
         self.click(model, mark, nth)
         self.term.wait(lambda s: [n.count("■") for n in lines(s) if n[2:].startswith(model)] == [ticked])
 
-    def apply(self):
+    def apply(self, then):
         """`a` with builds and reviews ticked and Enter, until nothing is left to change; back on `c`."""
         self.term.keys("a")
         self.term.wait("Apply to current sessions")
@@ -51,13 +51,13 @@ class ApplyTakesOutWhatNewSeatsDropped(Sessions):
         self.term.keys("Enter")
         self.term.wait("2 sessions updated")
         self.term.keys("Left")
-        self.term.wait("Already up to date")
+        self.term.wait(then)
         self.term.keys("Escape")
         self.term.wait("a apply to current sessions")
 
     def test_what_c_dropped_leaves_every_session_and_a_mark_of_its_own_stays(self):
         self.up({name: {"model": "fable", "record": OLD} for name in ("acme-api", "acme-web")}, own=False)
-        self.apply()
+        self.apply("Already up to date")
         kept = (["opus"], ["astra"], None)      # no list of efforts: Opus at its own, xhigh, alone
         self.assertEqual(self.marks(), {"acme-api": kept, "acme-web": kept})
 
@@ -74,7 +74,7 @@ class ApplyTakesOutWhatNewSeatsDropped(Sessions):
 
         for press in (("□", 1, 2), ("■", 0, 1)):        # Astra builds for new seats, then not
             self.mark("6 Astra", *press)
-            self.apply()
+            self.apply("Up to date except builds marked in acme-web")
         self.assertEqual({name: marks[0] for name, marks in self.marks().items()},
                          {"acme-api": ["opus"], "acme-web": ["opus", "fable"]})
 

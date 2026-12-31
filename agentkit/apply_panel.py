@@ -151,10 +151,13 @@ def _selection(checked, total, groups, labels, room):
 def change(proposed, labels, rest=()):
     """The one change all of `proposed` (current_roles.SessionChanges) make, in the roster's words;
     "" where two differ, one does more than its marks say or what goes reads as what comes.
-    Where no ticked role changes a session, `rest` are the others that would."""
+    Where no ticked role changes a session, `rest` are the others that would, or else {role: names} of
+    the sessions with marks of their own (current_roles.own_marks)."""
     if rest:
-        return "Up to date except " + " and ".join(
-            head for role, head in zip(config.ROLE_EFFORTS, orch.ROLE_HEADS) if role in rest)
+        own = set().union(*rest.values())
+        who = f"{len(own)} sessions" if len(own) > 1 else terminal.plain("".join(own), spaced=True).strip()
+        return "Up to date except " + " and ".join(head for role, head in zip(
+            config.ROLE_EFFORTS, orch.ROLE_HEADS) if role in rest) + f" marked in {who}" * bool(own)
     moves = [(role == "orchestrator", *marks) for one in proposed for role, marks in one.marks.items()]
     if not moves or any(one.continues or one.drop_back_to for one in proposed):
         return ""

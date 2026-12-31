@@ -8860,7 +8860,8 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
         proposed, refused = current_roles.batch(cfg, checked_records, checked_records, original, draft, included)
         sheet.kept = {(m, n): e for n, role in enumerate(config.ROLE_EFFORTS) if n
                       for m, e in current_roles.kept(cfg, checked_records, proposed, role).items()}
-        sheet.rest = () if proposed else current_roles.unticked(cfg, checked_records, original, draft, included)
+        sheet.rest = {} if proposed else dict.fromkeys(current_roles.unticked(
+            cfg, checked_records, original, draft, included), ()) or current_roles.own_marks(cfg, checked_records, draft)
         if not proposed:
             question, work, restarted = None, {}, frozenset()
             return None
