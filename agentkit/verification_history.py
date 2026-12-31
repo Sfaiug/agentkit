@@ -12,7 +12,7 @@ import re
 import subprocess
 import tempfile
 
-from . import config, gitcall, local_objects, retention, suite_entry
+from . import change_rules, config, gitcall, local_objects, retention, suite_entry
 
 CEILING = 10_000    # revisions one window reads at most, whatever limit its caller asks for
 RULE_BYTES = 1 << 20    # AGENTS.md read at most: far past any real one, never a whole store in memory
@@ -227,7 +227,8 @@ def _tree_blobs(git, tree, paths, width, *, extra=()):
     blobs, subtrees, seen = {}, [], set()
     for raw in listed[:-1].split(b"\0"):
         meta, sep, name = raw.decode("utf-8", "surrogateescape").partition("\t")
-        if not sep:
+        # A valid single-level tree entry never holds a path separator or dot segment.
+        if not sep or not name or name in (".", "..") or "/" in name:
             raise ValueError("invalid tree entry")
         if name not in watched:
             continue
@@ -260,6 +261,21 @@ def _candidates(git, tree, paths):
     return {path: data[oid] for path, oid in blobs.items()}
 
 
+def _omits_tests(text):
+    """Whether AGENTS.md has one closed front-matter block with known keys and no `tests:`."""
+    front = gitcall.FRONT.match(text)
+    if not front or text[front.end():front.end() + 1] not in ("", "\n") or change_rules.unknown_front_lines(text):
+        return False
+    for line in front.group(1).splitlines():
+        body = line.strip()
+        if not body or body.startswith("#"):
+            continue
+        name, sep, _ = body.partition(":")
+        if not sep or name.strip() == "tests":
+            return False
+    return True
+
+
 def _subject(git, tree, listed):
     rule = _rule(git, tree, listed)
     if rule is None:
@@ -268,12 +284,7 @@ def _subject(git, tree, listed):
     suites = gitcall.front_values(text, "tests")
     if suites:
         return (tree, blob, suites[0]) if len(suites) == 1 and suites[0] else None
-    # Only a closed front-matter block at the start of AGENTS.md omits `tests:` cleanly;
-    # leading whitespace, an unclosed fence or a bare `tests:` line declines discovery.
-    front = gitcall.FRONT.match(text)
-    if (not front or text[front.end():front.end() + 1] not in ("", "\n")
-            or any(line.strip().partition(":")[0].strip() == "tests" and ":" in line
-                   for line in front.group(1).splitlines())):
+    if not _omits_tests(text):
         return None
     try:
         command = suite_entry.discover(lambda *paths: _candidates(git, tree, paths))

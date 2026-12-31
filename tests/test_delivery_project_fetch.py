@@ -737,11 +737,14 @@ class ProjectFetch(Sandbox):
             "\n---\nusers: none\nhealth: none\ntests: sh check.sh\n---\n",
             "\n---\nusers: none\nhealth: none\ntests: a\ntests: b\n---\n",
             "---\nusers: none\nhealth: none\ntests: none\n", "---\nusers: none\n---bad\ntests: none\n---\n",
-            "---\nusers: none\ntests:\n---\n", "# acme\n", None, ("link", "test.sh"),
+            "---\nusers: none\ntests:\n---\n", "---\nusers: none\nhealth: none\ntests\n---\n",
+            "---\nusers: none\nhealth: none\ntests = none\n---\n",
+            "---\nusers: none\nhealth: none\ntests none\n---\n",
+            "---\nusers: none\nhealth: none\ntest: none\n---\n", "# acme\n", None, ("link", "test.sh"),
             b"---\nusers: none\n---\n\xff", b"---\nusers: none\n---\n\0")]
         refused += [commit(f) for f in ({"test.sh": sh_body, "tests/run.sh": sh_body},
                                         {"test.sh": ("link", "other")}, {"scripts": ("link", "other")})]
-        # Crafted objects: tag-as-blob, tag/commit-as-subtree, and adjacent or out-of-order duplicates.
+        # Crafted objects: tag-as-blob, tag/commit-as-subtree, slash entries, and adjacent or out-of-order duplicates.
         mkblob = lambda data: write_obj("hash-object", "-w", "--stdin", data=data)
         rblob, rnone, sblob, bblob = map(mkblob, (rules.encode(), b"---\ntests: none\n---\n", sh_body.encode(), b"#!/bin/bash\nexit 1\n"))
         ent = lambda name, oid, mode="100644": f"{mode} {name}\0".encode() + bytes.fromhex(oid)
@@ -754,7 +757,10 @@ class ProjectFetch(Sandbox):
             ent("test.sh", btag), ent("scripts", ttag, "40000"), ent("scripts", csub, "40000"),
             ent("test.sh", sblob) + ent("test.sh", sblob, "100755"), ent("test.sh", sblob) + z + ent("test.sh", bblob),
             ent("scripts", dup_sub, "40000"), ent("scripts", other_sub, "40000") + z + ent("scripts", sub, "40000"),
-            ent("test.sh", sblob) + z + ent("AGENTS.md", rnone))]
+            ent("test.sh", sblob) + z + ent("AGENTS.md", rnone),
+            ent("scripts", sub, "40000") + ent("scripts/test.sh", bblob),
+            ent("tests", mktree(ent("run.sh", sblob)), "40000") + ent("tests/run.sh", bblob),
+            ent("test.sh", sblob) + ent("scripts/test.sh", bblob))]
         self.assertEqual([verification_history.subject(repo, oid) for oid in refused], [None] * len(refused))
         # Bounded blob and tree sizes, missing candidate blob and missing subtree decline verification.
         padded, pkg_size = commit({"test.sh": sh_body, "package.json": "{}" + " " * 64}), len("{}" + " " * 64)
