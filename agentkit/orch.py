@@ -4421,21 +4421,21 @@ def state_word(session, cfg=None, records=None):
     return watch.announce_state(session, cfg=cfg, look=True, records=records)["word"]
 
 
-def explain(session, cfg, records=None):
-    """The `--why` block for one seat: its word, why it has it, on what, and since when.
-
-    The word is one of the six every screen says; the evidence lines under it are the facts
-    behind it.  A seat whose process is gone was never classified, and saying so is the honest
-    answer rather than inventing a rule that matched.
-    """
+def _announce_observed(session, cfg=None, records=None):
+    """One normal announcement and the inputs its explanation reads: (seat, decision, live)."""
     from . import watch   # here, not at the top: watch imports this module
-    found = watch.announce_state(session, cfg=cfg, look=True, records=records)
+    observed = {}
+    found = watch.announce_state(session, cfg=cfg, look=True, records=records, observed=observed)
+    return observed.get("session", session), found, observed.get("live") or {}
+
+
+def _explain_lines(session, found, live):
+    """Format `--why` lines from one announcement's effective seat, decision and observation."""
     lines = [f"{session['name']}  {found['word']}"]
     lines.append(f"  reason:    {found['reason'] or '-'}")
     if any(session.get(key) for key in CLOSED):
         lines.append("  authority: -     the process is gone; nothing here read its screen")
         return lines
-    live = watch.seat_read(session["name"])
     since = found.get("since")
     when = (time.strftime("%Y-%m-%d %H:%M", time.localtime(since)) + f" ({age(since)} ago)"
             if isinstance(since, (int, float)) else "unknown")
@@ -4444,6 +4444,16 @@ def explain(session, cfg, records=None):
     lines.append(f"  evidence:  {live.get('evidence') or 'nothing on the screen said otherwise'}")
     lines.append(f"  since:     {when}")
     return lines
+
+
+def explain(session, cfg, records=None):
+    """The `--why` block for one seat: its word, why it has it, on what, and since when.
+
+    The word is one of the six every screen says; the evidence lines under it are the facts
+    behind it.  A seat whose process is gone was never classified, and saying so is the honest
+    answer rather than inventing a rule that matched.
+    """
+    return _explain_lines(*_announce_observed(session, cfg, records))
 
 
 def cmd_why(argv):
@@ -4525,7 +4535,7 @@ def _narrow_table(rows, texts, notes, natural, width, gutter):
     return header, groups
 
 
-def list_table(found, cfg, tallies, width, selections=None, records=None):
+def list_table(found, cfg, tallies, width, selections=None, records=None, words=None):
     """The seats table: the same design as `ak run status`.
 
     Fixed columns with two-space gutters, sized once from the rows on screen:
@@ -4536,14 +4546,15 @@ def list_table(found, cfg, tallies, width, selections=None, records=None):
     screen too narrow for the seven columns the header names the seat and its
     project, and the state, tally, orchestrator, age and workers ride their own
     lines under it, every name whole. `selections` carries the seat records and
-    `records` the run records the caller already loaded, so each is read once per listing.
+    `records` the run records the caller already loaded, so each is read once per listing;
+    `words`, where given, are the rows' already-announced state words in `found`'s order.
     """
     from . import menu   # here, not at the top: menu imports this module
     if not found:
         widths = [terminal.cells(head) for head in LIST_HEADERS]
         return terminal.table_row(LIST_HEADERS, widths, "", ["dim"] * 7), []
     rows, notes = [], {}
-    for s in found:
+    for index, s in enumerate(found):
         if selections is not None and s["name"] in selections:
             selection = selections[s["name"]]
         else:
@@ -4551,7 +4562,7 @@ def list_table(found, cfg, tallies, width, selections=None, records=None):
                 selection = config.load_session(cfg, s["name"], required=False)
             except config.Error:
                 selection = None
-        word = state_word(s, cfg, records)
+        word = state_word(s, cfg, records) if words is None else words[index]
         rows.append([s["name"], project_name(s.get("repo")), word,
                      menu.tally(tallies.get(s["name"])),
                      menu.running_for(selection["orchestrator"], menu.stand_in_main(selection))
@@ -4627,15 +4638,17 @@ def cmd_list(argv):
         except config.Error as exc:
             selections[s["name"]] = None
             warnings.append(str(exc))
-    header, groups = list_table(found, cfg, tallies, terminal.content_width(), selections,
-                                records)
+    announced = [_announce_observed(s, cfg, records) for s in found] if why else None
+    header, groups = list_table(
+        found, cfg, tallies, terminal.content_width(), selections, records,
+        [decision["word"] for _, decision, _ in announced] if announced is not None else None)
     print(header)
-    for s, group in zip(found, groups):
+    for s, group, item in zip(found, groups, announced or [None] * len(found)):
         print("\n".join(group))
-        if why:
+        if item is not None:
             # the checkout path and the seat's explanations, under its own row
             print(f"  path: {s['path']}")
-            print("\n".join(explain(s, cfg, records)[1:]))
+            print("\n".join(_explain_lines(*item)[1:]))
     print_slice()
     for warning in warnings:
         print(f"WARN {warning}", file=sys.stderr)
