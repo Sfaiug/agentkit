@@ -2698,8 +2698,11 @@ def gc(report, automatic=False):
                         directory = Path(item["job"])
                         if not retention.safe(directory):
                             continue
+                        # Automatic collection keeps unmerged work as expiry does; manual drops it.
+                        keep = ((lambda state: not _merged_delivery(state)) if automatic
+                                else kept_checkout)
                         done = stop.stop_job(
-                            directory, keep=kept_checkout, why=item["why"], say=lambda _line: None,
+                            directory, keep=keep, why=item["why"], say=lambda _line: None,
                             only_if=lambda job: job_aged_out(directory, job, time.time()))
                     elif "job" in item:
                         directory = Path(item["job"])
