@@ -1353,6 +1353,28 @@ def _approval(state):
     return review.get("clean_from") or review.get("reviewed_head_sha") or roundloop.passed_review_head(state)
 
 
+def _line_checks(lp, turn, wait, tip):
+    """The passing checks recorded for `wait`'s tree if they cover `tip`'s suite, else None."""
+    if wait.get("over"):
+        return None
+    try:
+        suite = gitcall.declared_suite(lp.wt, ref=tip)
+    except (config.Error, OSError, ValueError):
+        return None
+    entry = landing.passed(turn, wait["land"])
+    checks = entry.get("checks") if isinstance(entry, dict) else None
+    if isinstance(checks, list) and (not suite or suite in checks):
+        return list(checks)
+    return [] if not suite else None
+
+
+def _saved_line_pass(state, suite):
+    passed = state.get("line_pass")
+    checks = state.get("line_checks")
+    return (bool(passed) and passed == _approval(state)
+            and isinstance(checks, list) and (not suite or suite in checks))
+
+
 def _merges_ahead(lp, tip, *, checked=False):
     """Whether to merge ahead of the suite on `tip`, and why to wait if risky.
 
@@ -1371,12 +1393,11 @@ def _merges_ahead(lp, tip, *, checked=False):
         # A host running the old release kit would never take these merges.
         if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
             return False, ""
-        passed = lp.state.get("line_pass")
-        if users == "real" and not checked and not (passed and passed == _approval(lp.state)):
+        suite = gitcall.declared_suite(lp.wt, ref=tip)
+        if users == "real" and not checked and not _saved_line_pass(lp.state, suite):
             if reason := _risk(lp):
                 return False, "waiting for the whole suite: " + gitcall.shown(reason)
         # Only the line runs task # once checks.
-        suite = gitcall.declared_suite(lp.wt, ref=tip)
         return all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)), ""
     except (config.Error, OSError, ValueError):
         return False, ""
@@ -1648,13 +1669,20 @@ def land_from_line(lp, upstream, deliver):
                 tip = _fetch_target_tip(lp, upstream, turn)
                 if tip is None:
                     return False
-                if (not wait.get("behind") and _merges_ahead(lp, tip, checked=True)[0]
+                if (not wait.get("behind")
+                        and _merges_ahead(lp, tip,
+                                          checked=(checks := _line_checks(lp, turn, wait, tip)) is not None)[0]
                         and roundloop.current_review(lp) and _predecessors_landed(wait)):
                     # A moving target could cost the same approval a whole suite forever.
                     # Rejoin outside the lock on a new tree or a conflict, never on a failed read.
                     code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
                     if code in (0, 1) and tree.strip() != wait["land"]:
-                        lp.state.update(line_pass=_approval(lp.state), line_head=lp.state["review"]["head_sha"])
+                        approval = _approval(lp.state)
+                        if checks is not None:
+                            lp.state["line_checks"] = checks
+                        elif lp.state.get("line_pass") != approval:
+                            lp.state.pop("line_checks", None)
+                        lp.state.update(line_pass=approval, line_head=lp.state["review"]["head_sha"])
                         lp.write()     # step is already "merge": those checked on top wait (`land.landing_anew`)
                         raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
                 how = roundloop.how_to_integrate(lp)
