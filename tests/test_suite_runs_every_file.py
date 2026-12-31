@@ -12,8 +12,10 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 import every_file
+from agentkit import gate
 
 RUNNER = REPO / "tests" / "every_file.py"
 
@@ -68,7 +70,8 @@ class SuiteRunsEveryFile(unittest.TestCase):
         return root
 
     def suite(self, root, offline="0", **env):
-        env = {**os.environ, "HOME": str(root), "ACME_LOG": str(self.log), "ACME_KEPT": "1",
+        base = {k: v for k, v in os.environ.items() if k not in gate.SUITE_CONTROLS}
+        env = {**base, "HOME": str(root), "ACME_LOG": str(self.log), "ACME_KEPT": "1",
                "AGENTKIT_RUN": "acme-run", "AK_RUN_DEPTH": "2", "AK_PARENT_RUN": "acme-parent",
                "AK_RUN_LOG": "/nonexistent",
                "AK_HOST_READINGS": '{"cpu_pressure": 12, "free_mb": 4096}',
