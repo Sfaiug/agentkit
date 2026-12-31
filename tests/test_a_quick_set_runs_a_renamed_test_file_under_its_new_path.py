@@ -1,8 +1,8 @@
 """A quick set hands a test file the change renames (edited or not) under its new path as git
 names it where the time record names its old path as git does, whole or in parts, and leaves it out
 where the target is red now on that old name or a test of it.  Other spellings of the old path
-(`./`, `//`, `..`, a link) are left unhanded; files added or edited in place keep their existing
-matching.  In-process against `round_tests.chosen` with real git commits for `suite_times.origins`
+(`./`, `//`, `..`, a link) are left unhanded. New tests can follow a timed peer's spelling.
+In-process against `round_tests.chosen` with real git commits for `suite_times.origins`
 and stubbed time record, history and target.
 """
 
@@ -54,6 +54,79 @@ def _chosen(wt, base, record, red=(), reds=None):
 
 
 class RenamedTestFileInQuickSet(unittest.TestCase):
+    def test_only_new_tests_beside_timed_tests_join_the_edits_without_spending_time(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        peer, new = "tests/test_price.py", "tests/test_volume.py"
+        wt, base = _repo(tmp, {peer: BODY, "tests/test_edit.py": BODY, "other/runner.py": BODY})
+        for path in (new, "tests/test_edit.py", "tests/test_other.js", "tests/helper.py",
+                     "tests/test_a b.py", "tests/test_a::b.py", "tests/test_a#b.py", "other/test_x.py"):
+            (wt / path).write_text("def test_bulk(): assert False\n")
+        _git(wt, "add", "-A")
+        _git(wt, "commit", "-qm", "add tests")
+        self.assertIsNone(_chosen(wt, base, {}))
+        case = "./" + peer + "::test_1"
+        times = {case: round_tests.LONGEST, "other/runner.py": round_tests.LONGEST + 1}
+        self.assertEqual(_chosen(wt, base, times), (LINE, ["./" + new, case]))
+        for held in ("./" + new, "./" + new + "::test_bulk"):
+            self.assertEqual(_chosen(wt, base, times, red=[held]), (LINE, [case]))
+        self.assertEqual(_chosen(wt, base, times | {new: 1}), (LINE, [new, case]))
+        mixed = times | {peer: round_tests.LONGEST + 1}
+        self.assertEqual(_chosen(wt, base, mixed), (LINE, [case]))
+        # A checkout link can't stand in for the committed file.
+        (wt / new).unlink()
+        (wt / new).hardlink_to(wt / peer)
+        self.assertEqual(_chosen(wt, base, times), (LINE, [case]))
+        (wt / new).unlink()
+        (wt / new).symlink_to("test_price.py")
+        self.assertEqual(_chosen(wt, base, times), (LINE, [case]))
+
+    def test_only_timed_peers_present_on_head_count(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        gone, peer = "old/test_gone.py", "test_peer.py"
+        wt, base = _repo(tmp, {gone: BODY})
+        (wt / gone).unlink()
+        for path in ("old/test_new.py", peer, "test_added.py"):
+            (wt / path).write_text("pass\n")
+        _git(wt, "add", "-A")
+        _git(wt, "commit", "-qm", "replace old tests")
+        # A generated file can revive a stale timing on disk alone.
+        (wt / gone).write_text(BODY)
+        times = {gone: round_tests.LONGEST + 1, peer: 1}
+        self.assertEqual(_chosen(wt, base, times), (LINE, ["test_added.py", peer]))
+
+        read = gitcall.git_bytes
+
+        def unavailable(cwd, *args, **kw):
+            if "ls-tree" in args:
+                raise OSError
+            return read(cwd, *args, **kw)
+
+        with patch.object(gitcall, "git_bytes", unavailable):
+            self.assertEqual(_chosen(wt, base, times), (LINE, [peer]))
+
+    def test_replacements_cannot_turn_a_rename_or_a_link_into_a_new_test(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        peer, old = "tests/test_peer.py", "test_old.py"
+        new, link = "tests/test_new.py", "tests/test_link.py"
+        wt, base = _repo(tmp, {peer: BODY, old: BODY})
+        _git(wt, "mv", old, "tests/test_moved.py")
+        (wt / new).write_text("pass\n")
+        (wt / link).symlink_to("test_peer.py")
+        _git(wt, "add", "-A")
+        _git(wt, "commit", "-qm", "move and add tests")
+        _git(wt, "config", "core.symlinks", "false")
+        (wt / link).unlink()
+        _git(wt, "checkout", "--", link)
+        self.assertFalse((wt / link).is_symlink())
+        _git(wt, "config", "core.symlinks", "true")
+        (wt / old).write_text(BODY)
+        _git(wt, "add", old, link)
+        replacement = _git(wt, "commit-tree", _git(wt, "write-tree"), "-p", base, "-m", "copy")
+        _git(wt, "replace", "HEAD", replacement)
+        with patch.dict(os.environ, GIT_GLOB_PATHSPECS="1"):
+            os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+            self.assertEqual(_chosen(wt, base, {peer: 1, old: 1}, red=[old]), (LINE, [new, peer]))
+
     def _renamed_repo(self, edit=True):
         tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="ak-renamed-"))
         wt, base = _repo(tmp, {"tests/test_old.py": BODY})
