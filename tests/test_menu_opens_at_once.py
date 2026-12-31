@@ -8,7 +8,7 @@ probe is never started, and every thread the menu leaves behind is waited for be
 go.
 """
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 import io
 import os
 from pathlib import Path
@@ -19,12 +19,16 @@ from unittest.mock import patch
 import unittest
 
 from fixtures.sandbox import SHM, Sandbox, menu_input
-from agentkit import config, macbridge, menu, open_runs, orch, terminal, transitions, watch
-from agentkit import record as run_record
+from agentkit import config, macbridge, menu, orch, record as run_record, terminal, transitions, watch
 
 SLOW = 15         # what a look or a later read takes, unless the test is over first
 FRAME = 0.1       # what the first frame and Esc may take
 Key = terminal.Key
+
+
+def queued(thread):
+    """Seconds runnable but waiting for CPU."""
+    return int(Path(f"/proc/self/task/{thread.native_id}/schedstat").read_bytes().split()[1]) / 1e9
 
 
 class Keyboard:
@@ -75,8 +79,6 @@ class OpensAtOnce(Sandbox):
         for target, name, fake in (
                 (orch, "listing", listing),
                 (menu, "run_records", lambda **_kw: []),
-                # Scan inline so the menu clock counts the scan but excludes its CPU queue time.
-                (open_runs._Listing, "__call__", staticmethod(open_runs._scan)),
                 (menu, "seat_row_state", row_state),
                 (menu, "seat_progress", lambda name: (1, 3)),
                 (orch, "job_notices", lambda: []),
@@ -101,15 +103,13 @@ class OpensAtOnce(Sandbox):
             self.assertFalse(thread.is_alive(), thread)
 
     def elapsed(self):
-        def queued():
-            return int(Path("/proc/thread-self/schedstat").read_bytes().split()[1])
-
         # A preemption between reading the two clocks would charge it to the wrong frame.
+        ui = threading.current_thread()
         while True:
-            before = queued()
-            now = time.monotonic_ns()
-            if queued() == before:
-                return (now - before) / 1e9 - self.bootstrap
+            before = queued(ui)
+            now = time.monotonic_ns() / 1e9
+            if queued(ui) == before:
+                return now - before - self.excluded
 
     def menu(self, answer):
         """Run `ak` with each wait answered by `answer()`, waiting on the wake pipe for a
@@ -120,25 +120,44 @@ class OpensAtOnce(Sandbox):
                 select.select([wake] if wake is not None else [], [], [], 0.05)
             return key
 
-        ui, start, join = threading.current_thread(), threading.Thread.start, threading.Thread.join
-        self.bootstrap = 0
+        ui = threading.current_thread()
+        start, run, join = threading.Thread.start, threading.Thread.run, threading.Thread.join
+        started, ended = {}, {}
+        self.excluded = 0
+
+        def blocked():
+            return self.elapsed() - time.thread_time()
 
         def starting(thread):
             if threading.current_thread() is not ui:
                 return start(thread)
             # Thread.start waits for the new thread to get CPU on its own run queue.
-            began = self.elapsed() - time.thread_time()
+            began = blocked()
             start(thread)
-            self.bootstrap += self.elapsed() - time.thread_time() - began
+            self.excluded += blocked() - began
+            with suppress(FileNotFoundError, ProcessLookupError):  # already finished
+                started[thread] = queued(thread), began
+
+        def running(thread):
+            run(thread)
+            ended[thread] = queued(thread)
 
         def joining(thread, timeout=None):
-            if timeout != 0 and threading.current_thread() is ui and thread in self.readers:
+            if threading.current_thread() is not ui or timeout == 0:
+                return join(thread, timeout)
+            if thread in self.readers:
                 # Let Live.close finish signalling the watcher before failing the test.
                 self.waits.add("menu waited for a slow read")
                 return
-            return join(thread, timeout)
+            join(thread, timeout)
+            # The runs reader delivers a Future before the join. Its queue time can
+            # hold up either wait, but never deduct time the menu itself ran.
+            if thread in started and thread in ended:
+                before, began = started.pop(thread)
+                self.excluded += max(0, min(ended[thread] - before, blocked() - began))
 
         with patch.object(threading.Thread, "start", starting), \
+                patch.object(threading.Thread, "run", running), \
                 patch.object(threading.Thread, "join", joining), \
                 menu_input(wait=wait_key, return_value=""), \
                 redirect_stdout(io.StringIO()):
