@@ -10,6 +10,7 @@ stops take; processes, tabs and seats are injected.
 from contextlib import redirect_stdout
 import io
 import os
+import shutil
 import subprocess
 import time
 import unittest
@@ -108,6 +109,56 @@ class BranchConfirmation(Sandbox):
     def test_a_legacy_release_mark_leaves_removal_unconfirmed(self):
         self.ended("old", state="stopped", stop_kept=False, branch="ak/old", branch_removed=True)
         self.assertEqual(self.stop("old"), "stopped old: branch ak/old removal unconfirmed\n")
+
+    def test_release_retries_unconfirmed_branches_of_registered_and_unregistered_checkouts(self):
+        runs = [self.running(name, launched_session="acme-api", state="error", finished_at=1)
+                for name in ("fix", "api")]
+        shutil.rmtree(self.repo / ".git/worktrees/api")
+        with patch.object(run, "git", return_value=""):
+            stop.release_session("acme-api")
+        browser.close_owned.assert_called_once_with(session="acme-api", runs=["api", "fix"])
+        for directory in runs:
+            self.assertFalse((config.WT / directory.name).exists())
+            self.assertTrue(self.branch_exists("ak/" + directory.name))
+            self.assertNotIn("branch_removed", record.read_state(directory))
+
+        stop.release_session("acme-api")
+        for directory in runs:
+            self.assertFalse(self.branch_exists("ak/" + directory.name))
+            self.assertIs(record.read_state(directory)["branch_removed"], True)
+
+    def test_release_only_marks_the_receipt_that_owned_the_deleted_branch(self):
+        changes = {
+            "branch": {"branch": "ak/other"},
+            "retry": {"finished_at": 2},
+            "owner": {"launched_session": "acme-ui"},
+            "missing": None,
+            "note": {"note": "written meanwhile"},
+        }
+        for name in changes:
+            self.running(name, launched_session="acme-api", state="fail", finished_at=1)
+        drop = worktrees.drop_checkout
+
+        def drop_then_change(state, *args, run_dir, **kw):
+            self.assertTrue(drop(state, *args, run_dir=run_dir, **kw))
+            change = changes[run_dir.name]
+            if change is None:
+                (run_dir / "run.json").unlink()
+            else:
+                with record.record(run_dir) as current:
+                    current.update(change)
+            return True
+
+        with patch.object(worktrees, "drop_checkout", drop_then_change):
+            stop.release_session("acme-api")
+        for name in changes:
+            self.assertFalse(self.branch_exists("ak/" + name))
+        for name in ("branch", "retry", "owner"):
+            self.assertNotIn("branch_removed", record.read_state(config.RUNS / name))
+        self.assertFalse((config.RUNS / "missing/run.json").exists())
+        state = record.read_state(config.RUNS / "note")
+        self.assertEqual(state["note"], "written meanwhile")
+        self.assertIs(state["branch_removed"], True)
 
     def test_a_moved_repository_keeps_the_checkouts_until_release_can_retry(self):
         self.offline_release(plain=False)
