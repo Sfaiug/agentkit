@@ -2538,8 +2538,24 @@ def check_target_objects(wt, tip):
         raise config.Error(f"incomplete shallow history for {tip}")
 
 
+class _Rewritten(config.Error):
+    """The settings Git finds a checkout by were written while it looked."""
+
+
 def check_integration(env=None, *, hold_head=None):
-    """Check the checkout and any stopped operation before Git or a worker starts."""
+    """Check the checkout and any stopped operation before Git or a worker starts, again while its
+    settings are being written, TOOL_CAP seconds at most: every session's branches stand in the
+    config of the one store, and a new one ended a merge that had passed (31 Dec 2026)."""
+    until = time.monotonic() + TOOL_CAP
+    while True:
+        try:
+            return _check_integration(env, hold_head)
+        except _Rewritten:
+            if time.monotonic() >= until:
+                raise
+
+
+def _check_integration(env, hold_head):
     if not (current := integration.get()):
         return
     wt, identity, writing = current.wt, current.identity, current.writing
@@ -2577,7 +2593,10 @@ def check_integration(env=None, *, hold_head=None):
             args = ("rev-parse", os.fsdecode(ref), "--symbolic-full-name", os.fsdecode(ref))
             if _read_git(wt, args, env) != old + b"\n" + ref + b"\n":
                 raise config.Error(changed)
-    if (before != _integration_identity(wt, writing)
+    after = _integration_identity(wt, writing)
+    if after[2] != before[2]:
+        raise _Rewritten(changed)
+    if (before != after
             or (current.branch and branch != current.branch)
             or (current.expected and (head, found) != current.expected)):
         raise config.Error(changed)
