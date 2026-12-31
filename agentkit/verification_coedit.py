@@ -1,6 +1,5 @@
 """Timed files that recent commits changed together with the files a change touches.
 
-An observation to compare with what a round ran, never a reason to run, skip or credit a test.
 Each call reads one short window of the base's own history: an index could go stale and would grow.
 """
 

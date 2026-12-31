@@ -1252,7 +1252,7 @@ class SelectionEvidence(Selection):
         before, peer = f"assert '{phrase}' in row(9)\n", f'assert "{phrase}" in row(0)\n'
         (self.wt / "latin.t").write_bytes(b"# coding: latin-1\n# r\xe9sum\xe9\n" + peer.encode())
         self._commit({"edit.t": before, "tool.py": tool, "rule.t": peer, "other.t": "test = 1\n",
-                      "strong.t": peer + before, "tie.t": before, "unquoted.t": f"# {phrase}\n",
+                      "strong.t": peer + before, "tie.t": before, "unquoted.t": f"# {phrase}\n", "tool_empty.t": "pass\n",
                       "bin.t": peer + "\0", "changed.t": peer, "AGENTS.md": f"---\ntests: {SHARDED}\n---\n"}, "base")
         self.base = self.head()
         self._commit({"edit.t": before + "assert row(0) == 'done'\n", "tool.py": touched,
@@ -1299,6 +1299,15 @@ class SelectionEvidence(Selection):
             self.assertEqual((got, "message_matches" in data), (["edit.t", "limit.py"], False))
             rule.unlink(missing_ok=True)
             rule.write_bytes(saved_rule)
+        # Changed aliases disqualify only the fallback. The message reader keeps its slot.
+        (self.wt / "alias").symlink_to("rule.t")
+        self._commit({}, "alias")
+        self.times = base_t | {"rule.t": 4, "tool_empty.t": 2, "other.t": 1}
+        got, data = self._receipt(self.head())
+        self.assertIn("tool_empty.t", data["coedit_matches"])
+        self.assertEqual(data["path_matches"][0]["name"], "tool_empty.t")
+        self.assertEqual((got, data["tests"][-1]["reason"]), (["edit.t", "limit.py", "rule.t"], "message_reader"))
+
         def matcher(test_pair, src_pair):
             edits = {"edit.t": test_pair, "tool.py": src_pair}
             with patch.object(verification_patterns, "_reference_blobs", return_value=(edits, {})):
@@ -2057,6 +2066,133 @@ class SelectionEvidence(Selection):
         history.path().unlink()
         history.path().symlink_to(self.root / "missing.db")
         self.assertEqual(self._receipt(head), (selected, expected_without))
+
+    def _ledger_review(self):
+        self._commit({"ledger.py": "return 2*q\n", "rates.t": "check(3)\n", "ledger_empty.t": "check(0)\n",
+                      "ledger_raw.t": "bad\0", "spare.t": "pass\n"}, "ledger")
+        self.base = self.head()
+        self._commit({"ledger.py": "return 2*q if q else 3\n", "rates.t": "check(3)\ncheck(2)\n"}, "change")
+        self.times = {"rates.t": 0.2, "ledger_empty.t": 9, "spare.t": 7, "limit.py": round_tests.LONGEST - 2,
+                      "recent.py": 1, "part.py": 1, "alert.t": 100}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py", "recent.py"]))
+        self.enterContext(patch.object(round_tests.alike_tests, "scores", return_value={"limit.py": 2, "recent.py": 1}))
+        self.enterContext(patch.object(history, "round_audit", return_value=({}, [])))
+        return self.head(), ["rates.t", "limit.py", "recent.py", "part.py"]
+
+    def test_path_coedit_keeps_fill_omissions_and_every_panel_on_replay(self):
+        from agentkit import verification_selection
+
+        head, prior = self._ledger_review()
+        path, key = self.round_dir / f"selection-{head}.json", "ledger_empty.t"
+        with (patch.object(round_tests, "_path_matches", wraps=round_tests._path_matches) as paths,
+              patch.object(verification_coedit, "matches", wraps=verification_coedit.matches) as coedits,
+              patch.object(round_tests, "fits_receipt", wraps=round_tests.fits_receipt) as fit,
+              patch.object(round_tests, "_publish", wraps=round_tests._publish) as publish):
+            chosen, saved = self._receipt(head)
+            frozen = path.read_bytes()
+            self.assertEqual((chosen, chosen.fill, saved["shadow_omissions"]), ([*prior, key], {"part.py"}, [2]))
+            self.assertEqual(saved["tests"][-1], dict(name=key, estimated_seconds=9, reason="path_coedit"))
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            # The actual receipt fits, but the proof must also cover longer timestamps and all ranked rows.
+            with patch.object(verification_selection, "RECEIPT", len(frozen)):
+                self.assertEqual(self._receipt(head), (prior, saved))
+                self.assertEqual(path.read_bytes(), frozen)
+                path.unlink()
+                self.assertEqual(self._receipt(head), (prior, saved | {"tests": saved["tests"][:-1]}))
+            self.assertEqual((paths.call_count, coedits.call_count, fit.call_count, publish.call_count), (4, 4, 4, 2))
+            self.assertEqual(self._receipt(head)[0], chosen)
+            self.times[key] = 61
+            self.assertEqual(self._receipt(head)[0], prior)
+            self.assertEqual((paths.call_count, coedits.call_count, publish.call_count), (5, 5, 2))
+
+    def test_path_coedit_needs_one_common_label_before_exclusions_and_reuses_failures(self):
+        head, prior = self._ledger_review()
+        path, key = self.round_dir / f"selection-{head}.json", "ledger_empty.t"
+        wait = {"fix": {"excused": ["./spare.t#2"]}}
+        both = [dict(name=name, estimated_seconds=self.times[name]) for name in (key, "spare.t")]
+        with patch.object(round_tests, "_path_matches", return_value=both):
+            self.assertEqual(self._receipt(head, waiting_on=wait)[0], prior)
+        self.assertEqual(self._receipt(head, waiting_on=wait)[0], [*prior, key])
+        for excused in (["./ledger_empty.t::case"], key):
+            wait["fix"]["excused"] = excused
+            self.assertEqual(self._receipt(head, waiting_on=wait)[0], prior)
+        for owner, method in ((round_tests, "_path_matches"), (verification_coedit, "matches")):
+            path.unlink()
+            with patch.object(owner, method, side_effect=OSError) as failed:
+                self.assertEqual(self._receipt(head)[0], prior)
+                failed.assert_called_once()
+            for stop in (gitcall.Stopped, record.StopRequested):
+                with patch.object(owner, method, side_effect=stop("stop")):
+                    self.assertRaises(stop, self._receipt, head)
+        self.times["ledger_raw.t"] = self.times.pop(key)
+        self.assertEqual(self._receipt(head)[0], prior)
+
+    def test_path_coedit_rechecks_file_after_delayed_observations_and_rejects_changed_aliases(self):
+        head, prior = self._ledger_review()
+        key = "ledger_empty.t"
+        target = self.wt / key
+        with patch.object(history, "recent_test_reds", lambda *_: (target.chmod(0o755), set())[1]):
+            got, saved = self._receipt(head)
+        self.assertEqual((got, saved["shadow_omissions"]), (prior, [2]))
+        target.chmod(0o644)
+        self.assertEqual(self._receipt(head), ([*prior, key], saved))
+        target.write_text("changed\n")
+        self.assertEqual(self._receipt(head), (prior, saved))
+        target.write_text("check(0)\n")
+        dup = self.wt / "copy"
+        dup.hardlink_to(target)
+        self.assertEqual(self._receipt(head), (prior, saved))
+        dup.unlink()
+        (self.wt / "alias").symlink_to(key)
+        self._commit({}, "untimed alias")
+        self.assertEqual(self._receipt(self.head())[0], prior)
+        self.assertEqual(self._receipt(head), (prior, saved))
+
+    def test_path_coedit_checks_origins_and_deletions_against_unreplaced_trees(self):
+        good, prior = self._ledger_review()
+        key = "ledger_empty.t"
+        self.assertEqual(self._receipt(good)[0], [*prior, key])
+        for removed in ("ledger.py", "dot_edit.py", key):
+            self.git(self.wt, "checkout", "-q", "--detach", good)
+            self.git(self.wt, "rm", "-q", removed)
+            self._commit({}, "remove")
+            head, replacement = self.head(), good
+            if removed == "dot_edit.py":
+                # Supply the later tree to the earlier head, inventing a deletion but no new origins.
+                replacement = self.git(self.wt, "commit-tree", "HEAD^{tree}", "-p", self.base, "-m", "later")
+                self.git(self.wt, "checkout", "-q", "--detach", good)
+                head = good
+            if removed == key:
+                (self.wt / key).write_text("check(0)\n")
+            self.git(self.wt, "replace", head, replacement)
+            with self.subTest(removed=removed), patch.dict(os.environ):
+                os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+                got, saved = self._receipt(head)
+                self.assertIn(key, saved["coedit_matches"])
+                self.assertEqual(saved["path_matches"][0]["name"], key)
+                self.assertEqual(got, prior)
+            self.git(self.wt, "replace", "-d", head)
+
+    def test_path_coedit_fit_uses_solo_evidence_before_later_readers_on_retry(self):
+        old = "run('fetch', '--as', 'item')\n"
+        for before, source, edit, reader, reason in (
+                (old, old.replace("fetch", "list"), old + "assert action in ['fetch', 'list']\n", old, "argument_reader"),
+                ("sample = make_record(column=PATH)\n", "new\n", "sample = make_record(column=ACTIVE or PATH)\n",
+                 "files='*.t'\nkey='column'\nvalue='PATH'\n", "assignment_reader")):
+            self._commit({"tool.cfg": before, "edit.t": before + "TITLE\n", "use.t": "edit TITLE\n",
+                          "arg.t": reader, "tool_error.t": "assert True\n", "spare.t": "pass\n"}, "base")
+            self.base = self.head()
+            self._commit({"tool.cfg": source, "edit.t": edit}, "edit")
+            head = self.head()
+            self.times = {"edit.t": 1, "limit.py": 300, "use.t": 1, "arg.t": 3, "tool_error.t": 2, "spare.t": 8}
+            with (patch.object(round_tests, "_ranked", return_value=["limit.py"]),
+                  patch.object(history, "round_audit", return_value=({}, self._solo_history((("arg.t", 2),)))),
+                  patch.object(round_tests, "fits_receipt", wraps=round_tests.fits_receipt) as fit):
+                got, saved = self._receipt(head)
+                self.assertEqual([item["reason"] for item in saved["tests"][-3:]],
+                                 ["removed_reference", reason, "path_coedit"])
+                self.assertEqual(self._receipt(head), (got, saved))
+                self.assertEqual([call.args[-1]["solo_matches"] for call in fit.call_args_list], [["arg.t"]] * 2)
 
     def test_coedit_matches_name_only_unselected_files_once_per_receipt(self):
         chosen = self._coedited()

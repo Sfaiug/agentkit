@@ -560,6 +560,20 @@ def assignment_references(checkout, before, after, edited, readers):
     return _Matched(matched[0], same[matched[0]]) if matched else []
 
 
+def text_file(checkout, tree, path):
+    """Blob and executable bit of one regular text file in a verified tree."""
+    with local_objects.reader(checkout, _empty_tree(tree).name) as (git, matches_format):
+        if not matches_format():
+            return
+        entry = git("--literal-pathspecs", "ls-tree", "-z", tree, "--", path)
+        if entry.stderr or not (files := suite_maintenance._listed_blobs(entry, [path], tree)):
+            return
+        oid = files[path]
+        blobs = _change_blobs(git, [oid], MAX_CHANGE_BYTES)
+        if blobs and b"\0" not in blobs[oid]:
+            return oid, entry.stdout.startswith(b"100755 ")
+
+
 def verified_reader(checkout, tree, seen, winner=None):
     """A local replacement can invent a winner or hide a tie. Verify all unchanged peers."""
     empty = _empty_tree(tree)
