@@ -523,6 +523,8 @@ def chosen(lp):
     own = worktrees.checkout_removable(lp.state)
     if lp.scratch or (lp.state.get("review_pr") and not (lp.state.get("own_pr") and own)):
         return None
+    # A receipt moved during a retry must not be rebuilt from partial observations.
+    fresh = context is not None and _observed(os.path.lexists, context[0]) is False
     env = gitcall.base_env(lp.wt)
     line = gitcall.declared_suite(lp.wt, lp.upstream, ref=lp.state.get("target_sha"), env=env)
     repository_id, raw_times = suite_times.snapshot(lp.wt, env=env) if line else (None, "")
@@ -610,7 +612,7 @@ def chosen(lp):
         return priced().union(map(os.path.normpath, timed))
 
     # Only a repair alert can refresh an existing receipt.
-    observing = sharded and (lp.state.get("waiting_on") or _observed(os.path.lexists, context[0]) is False)
+    observing = sharded and (fresh or lp.state.get("waiting_on"))
     select_reader = sharded and files and any(
         origins.get(path := os.path.normpath(name)) == path and record.finite_number(cost) and cost > 0
         for name, _, cost in proposals)
@@ -1125,14 +1127,13 @@ def chosen(lp):
         def shadow_omissions():
             return _observed(shadow)
 
-        added_message = False
+        publish = fresh or any(reason == "repair_batch_alert" for _, reason, _ in proposals)
 
         def message_choice():
             if not (offer := message_offer()):
                 return
             # Finish any receipt observations that _publish may run before validating and adding this reader.
-            if (_observed(os.path.lexists, context[0]) is False
-                    or any(reason == "repair_batch_alert" for _, reason, _ in proposals)):
+            if publish:
                 observe()
                 if readers is not None:
                     shadow_omissions()
@@ -1142,9 +1143,8 @@ def chosen(lp):
 
         if select_reader and (choice := _observed(message_choice)):
             add(choice, "message_reader")
-            added_message = True
 
-        if not added_message or observe.cache_info().currsize:
+        if publish:
             _publish(context, at, repository_id, line, proposals, observe,
                      (lambda _items: shadow_omissions()) if readers is not None else None)
     return (line, _Chosen(tests, fill)) if tests else None
