@@ -565,8 +565,9 @@ def regression_reads(lp):
 def regression_fails_before(lp):
     """Require the run's regression to fail on base with only its changed checks overlaid.
 
-    Only a script that ran to its own end there and failed earns the record. The probe's edits
-    belong to neither commit.
+    Only exit 1 there earns the record: a runner that finds no test on base ends otherwise
+    (`python3` on a missing file with 2, pytest with 4 or 5). The probe's edits belong to neither
+    commit.
     """
     from . import gate  # here, not at the top: it reaches run
     script, base = turns.regression_script(lp.run_dir), lp.base_sha
@@ -584,6 +585,8 @@ def regression_fails_before(lp):
                 f"({'killed' if code is None else f'exit {code}'}): it does not show the defect")
     if code == 0:
         return f"regression.sh passes on base {base}: it does not show the defect"
+    if code != 1:
+        return f"regression.sh ends with exit {code} on base {base}: only exit 1 there shows the defect"
     lp.state["regression_checked"] = reads
     lp.save()
     return ""

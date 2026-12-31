@@ -1612,8 +1612,8 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None, tidy
                         "Otherwise fix it with a regression test: show it failing before the fix "
                         "and passing afterwards, and include both outputs in your summary. "
                         f"You may write {directory / turns.REGRESSION} outside the checkout "
-                        "to run that test from the checkout; "
-                        "the loop runs it as a check. If only the owner can decide, run "
+                        "to run that test from the checkout; the loop runs it as a check, "
+                        "which must exit 1 on the old code. If only the owner can decide, run "
                         '`ak hand-in blocked "<question>"`.\n\n'
                         f"## Done when\n```bash\nbash {check}\n```\n")
                     (directory / turns.REGRESSION.parent).mkdir()
