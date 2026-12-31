@@ -645,6 +645,106 @@ class GcSweep(Sandbox):
         self.assertFalse(wt.exists())
         self.assertFalse(self.branch_exists(self.repo, branch))
 
+    def assert_checkout_retry(self, directory, wt, branch):
+        self.assertEqual((wt / "tracked").read_text(), "base\n")
+        self.assertEqual((wt / "draft").read_text(), "only copy")
+        self.assertTrue(self.branch_exists(self.repo, branch))
+        self.assertTrue(worktrees.stop_checkout(run_record.read_state(directory), self.fail))
+        self.assertFalse(wt.exists())
+        self.assertFalse((wt / "draft").exists())
+        self.assertFalse(self.branch_exists(self.repo, branch))
+
+    def test_locked_registration_returns_during_last_scan_even_without_worktrees_directory(self):
+        directory, wt, branch = self.receipt("topic", self.repo)
+        (wt / "draft").write_text("only copy")
+        self.git(self.repo, "worktree", "lock", str(wt))
+        admins = self.repo / ".git/worktrees"
+        saved = admins.rename(self.root / "offline")
+        scans = 0
+
+        def idle(state, locks):
+            nonlocal scans
+            scans += 1
+            if scans == 2:
+                saved.rename(admins)
+            return True
+
+        self.assertIsNone(worktrees.stop_checkout(run_record.read_state(directory),
+                                                  lambda _: None, only_if=idle))
+        self.git(self.repo, "worktree", "unlock", str(wt))
+        self.assert_checkout_retry(directory, wt, branch)
+
+    def test_backlink_changes_while_reading_a_sibling(self):
+        self.receipt("sibling", self.repo, merged=False)
+        admins = self.repo / ".git/worktrees"
+        original, entries = config.open_regular, Path.iterdir
+
+        def ordered(path):
+            return iter(sorted(entries(path))) if path == admins else entries(path)
+
+        for name in ("restored", "alias"):
+            with self.subTest(name):
+                directory, wt, branch = self.receipt(name, self.repo)
+                (wt / "draft").write_text("only copy")
+                self.git(self.repo, "worktree", "lock", str(wt))
+                admin = (admins / name).rename(admins / f"offline-{name}")
+                alias = self.root / name
+                backlink = admin / "gitdir"
+                saved = backlink.rename(self.root / f"{name}-gitdir")
+                if name == "alias":
+                    backlink.write_text(str(alias / ".git") + "\n")
+
+                def restore(path, **kw):
+                    if path == admins / "sibling/gitdir":
+                        if name == "restored" and saved.exists():
+                            saved.rename(backlink)
+                        elif name == "alias" and not alias.exists():
+                            alias.symlink_to(wt)
+                    return original(path, **kw)
+
+                with patch.object(Path, "iterdir", ordered), patch.object(config, "open_regular", restore):
+                    self.assertIsNone(worktrees.stop_checkout(run_record.read_state(directory),
+                                                              lambda _: None))
+                self.assertTrue(Path(backlink.read_text().strip()).parent.samefile(wt))
+                shutil.rmtree(admin)
+                self.assert_checkout_retry(directory, wt, branch)
+
+    def test_inaccessible_backlink_parent_cannot_rule_out_an_alias(self):
+        directory, wt, branch = self.receipt("topic", self.repo)
+        (wt / "draft").write_text("only copy")
+        self.git(self.repo, "worktree", "lock", str(wt))
+        admins = self.repo / ".git/worktrees"
+        admin = (admins / "topic").rename(admins / "other")
+        parent = self.root / "through"
+        parent.mkdir()
+        (parent / "alias").symlink_to(wt)
+        (admin / "gitdir").write_text(str(parent / "alias/.git") + "\n")
+        parent.chmod(0)
+        try:
+            self.assertIsNone(worktrees.stop_checkout(run_record.read_state(directory), lambda _: None))
+        finally:
+            parent.chmod(0o755)
+        shutil.rmtree(admin)
+        self.assert_checkout_retry(directory, wt, branch)
+
+    def test_unreadable_moved_registration_stays_until_the_pointer_is_stale(self):
+        directory, wt, branch = self.receipt("topic", self.repo)
+        (wt / "draft").write_text("only copy")
+        moved = self.repo.rename(self.root / "moved")
+        self.git(moved, "worktree", "repair", str(wt))
+        self.git(moved, "worktree", "lock", str(wt))
+        self.other.rename(self.repo)
+        self.git(self.repo, "branch", branch)
+        admin = moved / ".git/worktrees/topic"
+        admin.chmod(0)
+        try:
+            self.assertIsNone(worktrees.stop_checkout(run_record.read_state(directory), lambda _: None))
+        finally:
+            admin.chmod(0o755)
+        self.assertTrue(self.branch_exists(moved, branch))
+        shutil.rmtree(admin)
+        self.assert_checkout_retry(directory, wt, branch)
+
     def test_repaired_checkout_stays_when_the_recorded_repository_was_replaced(self):
         _, wt, branch = self.receipt("repaired", self.repo)
         moved = self.repo.rename(self.root / "moved")
