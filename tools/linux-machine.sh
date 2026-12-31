@@ -188,7 +188,11 @@ linux_machine_check() {
   local status answered last forced session boot
   status=$(linux_machine_status) answered=$(linux_dir)/answered
   if [ "$status" != Stopped ]; then
-    if linux_machine_answers; then date +%s >"$answered"; return; fi
+    if linux_machine_answers; then
+      date +%s >"$answered"
+      linux_machine_follow >/dev/null 2>&1 || true
+      return
+    fi
     [ -e "$answered" ] || { date +%s >"$answered"; return; }
     read -r last forced <"$answered"
     session=$(sysctl -n kern.bootsessionuuid)
@@ -234,6 +238,19 @@ linux_machine_mount() {
   mount=$(linux_free_space) || return 0
   limactl edit --tty=false --set ".mounts = ((.mounts // []) | map(select(.mountPoint != \"$LINUX_FREE_SPACE\"))) + [$mount]" \
     "$LINUX_INSTANCE" >/dev/null 2>&1 || true
+}
+
+# The Mac's ak, this file with it, goes where `ak update` takes any client's: to the version of its
+# recorded home, which `ssh lima-ak` reaches.  Nobody need type `ak` on a Mac whose sessions are
+# opened from elsewhere: one set up on 14 Nov 2026 never got what came later, such as its machine's
+# free-space folder.  Once a day whatever came of the last try: each move runs install.sh, the home
+# moves many times a day, and an install that needs the Mac's password fails here every time.
+# On no client, `ak update` upgrades the harnesses.  ~/.local/bin holds install.sh's python3.
+linux_machine_follow() {
+  local tried="$(linux_dir)/followed"
+  [ "$(cat "$HOME/.agentkit/state/server")" = "$LINUX_MACHINE" ] || return 0
+  [ -z "$(find "$tried" -mmin -1440)" ] || return 0
+  : >"$tried" && PATH=$HOME/.local/bin:$PATH "$HOME/agentkit/bin/ak" update
 }
 
 # Whether the machine runs `true` within 30 s, asked through Lima's own ssh file, which Lima
