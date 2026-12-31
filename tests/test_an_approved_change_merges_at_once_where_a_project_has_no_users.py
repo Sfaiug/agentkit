@@ -423,10 +423,44 @@ class RealUsers(JoinBench):
             self.parked(lp)
         self.assertTrue(roundloop.current_review(lp))
 
-    def test_a_saved_line_pass_without_checks_goes_back(self):
+    def test_a_saved_line_pass_without_checks_needs_checks_only_for_a_suite(self):
         lp = self.approved(once="", **{"app/Sign_In.py": "work"})
         lp.state["line_pass"] = lp.state["review"]["head_sha"]
         self.parked(lp)
+        lp.state.pop("waiting_on")
+        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: none\n---\n")
+        self.advance()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_saved_behind_delivery_rechecks_unproven_suite_on_the_same_tip(self):
+        lp = self.checked(once="")
+        turn = deliver.turn_path(lp, lp.upstream)
+        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f app/Sign_In.py\n---\n")
+        self.advance()
+        lp.state.update(line_pass=deliver._approval(lp.state), line_head=lp.state["review"]["head_sha"])
+        lp.state.pop("waiting_on")
+        self.assertTrue(roundloop.integrate(lp, lp.upstream))
+        lp.state["waiting_on"] = {"line": turn.name, "joined": 1, "land": lp.state["review"]["tree_sha"],
+                                  "behind": True, "tip": lp.base_sha}
+        lp.write()
+        self.parked(lp)
+
+    def test_an_over_verdict_delivers_when_the_next_tip_has_no_suite(self):
+        lp = self.checked(once="")
+        wait = lp.state["waiting_on"]
+        turn = deliver.turn_path(lp, lp.upstream)
+        target_tree = run.git(lp.wt, "rev-parse", f"{lp.base_sha}^{{tree}}")
+        wait["over"] = ["old"]
+        land.note(turn, [], lp.run_dir.name, red={
+            target_tree: {"probe": {"command": "true"}, "tests": ["old"]},
+            wait["land"]: {"as": target_tree},
+        })
+        self.assertIsNone(land.passed(turn, wait["land"]))
+        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: none\n---\n")
+        self.advance()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
     def test_a_target_with_no_suite_needs_no_command_proof(self):
         lp = self.approved(once="", **{"app/Sign_In.py": "work"})

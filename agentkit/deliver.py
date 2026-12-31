@@ -1353,15 +1353,13 @@ def _approval(state):
     return review.get("clean_from") or review.get("reviewed_head_sha") or roundloop.passed_review_head(state)
 
 
-def _line_checks(lp, turn, wait, tip):
-    """The passing checks recorded for `wait`'s tree if they cover `tip`'s suite, else None."""
-    if wait.get("over"):
-        return None
+def _line_checks(lp, turn, verdict, tip):
+    """The passing checks recorded for `verdict`'s tree if they cover `tip`'s suite, else None."""
     try:
         suite = gitcall.declared_suite(lp.wt, ref=tip)
     except (config.Error, OSError, ValueError):
         return None
-    entry = landing.passed(turn, wait["land"])
+    entry = None if verdict.get("over") else landing.passed(turn, verdict["land"])
     checks = entry.get("checks") if isinstance(entry, dict) else None
     if isinstance(checks, list) and (not suite or suite in checks):
         return list(checks)
@@ -1372,7 +1370,7 @@ def _saved_line_pass(state, suite):
     passed = state.get("line_pass")
     checks = state.get("line_checks")
     return (bool(passed) and passed == _approval(state)
-            and isinstance(checks, list) and (not suite or suite in checks))
+            and (not suite or isinstance(checks, list) and suite in checks))
 
 
 def _merges_ahead(lp, tip, *, checked=False):
@@ -1723,7 +1721,7 @@ def land_from_line(lp, upstream, deliver):
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
                 # set_base has already saved the new target, even on a retry after a crash.
-                if wait.get("behind") and wait.get("tip", tip) != tip:
+                if wait.get("behind") and ("tip" in wait or lp.state.get("line_pass")):
                     ahead, reason = _merges_ahead(lp, tip)
                     if not ahead:
                         wait.pop("behind")
