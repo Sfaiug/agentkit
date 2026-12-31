@@ -73,6 +73,25 @@ class ProjectView(Sandbox):
             self.assertEqual(orch.main(["project", "acme"]), 0)
         return out.getvalue()
 
+    def test_review_sites_stay_separate_when_the_worktree_changes(self):
+        tree, base = self.clean_worktree()
+        self.add_run("r1", "builder", state="running", worktree=str(tree), base_sha=base,
+                     followup={"text": "kept.py:1 - missing check"})
+        heading = ["filed fix-api under acme", "in flight on acme, plan around it:", "  builder"]
+        self.assertEqual(self.file().splitlines(), heading + ["    review follow-ups: kept.py:1"])
+
+        (tree / "app.py").write_text("two\n")
+        self.plan("builder", "- [ ] update the menu\n")
+        self.add_run("r2", "builder", state="queued", followup={"text": "src/widget.py:32 - clips"})
+        self.add_run("r3", "builder", state="queued", repair={"command": "tests/a.py", "flaky": 1})
+        with patch.object(terminal, "layout_width", return_value=40):
+            self.assertEqual(self.file().splitlines(), heading + [
+                "    plan: update the menu",
+                "    review follow-ups: kept.py:1,",
+                "    src/widget.py:32",
+                "    repairing flaky tests: tests/a.py",
+                "    changing: app.py"])
+
     def test_flaky_repairs_group_by_seat_apart_from_the_plan_and_edits(self):
         tree, base = self.clean_worktree()
         self.add_run("r1", "builder", state="running", worktree=str(tree), base_sha=base,
@@ -118,7 +137,7 @@ class ProjectView(Sandbox):
         original = self.root / "t.md"
         original.write_text("---\nfiles: menu.py\n---\n# fix the menu\n")
         self.add_run("r1", "design", state="queued", task_file=str(original))
-        expected = [("design", [], {"menu.py"}, set())]
+        expected = [("design", [], {"menu.py"}, set(), set())]
         original.write_text("---\nfiles: billing.py\n---\n# the next task\n")
         self.assertEqual(orch.in_flight("fix-api", self.acme), expected)
         original.unlink()
@@ -135,7 +154,7 @@ class ProjectView(Sandbox):
         task.write_text("---\nfiles: docs/guide.md\n---\n# t\n")
         self.add_run("r1", "design", state="queued", task_file=str(task))
         self.assertEqual(orch.in_flight("fix-api", self.acme),
-                         [("design-ui", ["current line"], {"docs/guide.md"}, set())])
+                         [("design-ui", ["current line"], {"docs/guide.md"}, set(), set())])
         self.plan("design-ui", "- [ ] new line\n")
         self.assertEqual(orch.in_flight("fix-api", self.acme)[0][1], ["new line"])
 
@@ -149,7 +168,8 @@ class ProjectView(Sandbox):
         git(tree, "add", *names)
         self.add_run("r1", "builder", state="running", worktree=str(tree), base_sha=base)
         self.assertEqual(orch.in_flight("fix-api", self.acme),
-                         [("builder", [], {"added.py", "app.py", "kept.py", "moved.py", *names}, set())])
+                         [("builder", [], {"added.py", "app.py", "kept.py", "moved.py", *names},
+                           set(), set())])
 
     def test_view_leaves_seat_records_plans_and_runs_unchanged(self):
         self.plan("design", "- [ ] current line\n")
@@ -189,7 +209,7 @@ class ProjectView(Sandbox):
     def test_an_open_line_keeps_its_words_however_its_box_is_spelled(self):
         self.plan("design", "- [ ]\tpreserve the export\n* [X]  tidy the menu\n")
         self.assertEqual(orch.in_flight("fix-api", self.acme),
-                         [("design", ["preserve the export", "tidy the menu"], set(), set())])
+                         [("design", ["preserve the export", "tidy the menu"], set(), set(), set())])
 
     def test_nothing_in_flight_says_so(self):
         self.plan("idle", "- [x] all done\n")
