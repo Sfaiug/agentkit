@@ -165,7 +165,8 @@ def bindings():
                 "MouseDown1Status": f"if-shell -F '#{{==:{_ON},close}}' {{ {stop} }} {{ {ends} }}",
                 **{arrow: f"switch-client -T {to}" for arrow, to in (
                     ("Left", STOP), ("Right", KEEP), ("Up", lit), ("Down", lit))},
-                "Enter": enter, "Space": enter}.items()}}
+                # `Any` covers `y`, but a server from before still has it bound to stop
+                "Enter": enter, "Space": enter, "y": ends}.items()}}
     return "".join(f"bind-key {key} {{ {does} }}\n" for key, does in keys.items())
 
 
@@ -232,7 +233,7 @@ def _line_two():
         cells = "#{?#{e|<=:" + run + "," + left + "}," + run + "," + cells + "}"
     buttons = ("#{?client_utf8,#{" + OPTIONS + "},#{" + seat_options.ARROWS + ":" + OPTIONS + "}}")
     key = "#{?" + _KEY_FITS + ",#{" + KEY + "},#{=-" + str(_MENU) + ":" + KEY + "}}"
-    asked = "#{&&:#{m/r:^(" + "|".join(ASKING) + ")$,#{client_key_table}},#{" + ASKS[0] + "}}"
+    asked = "#{&&:#{m/r:" + "|".join(ASKING) + ",#{client_key_table}},#{" + ASKS[0] + "}}"
     return ("#{?" + asked + "," + _question() + ",#[align=left]#{E:" + LEFT + "}#[align=right]"
             "#{?" + _TELLS + ",#{=-" + cells + ":" + buttons + "}," + key + "}}")
 
@@ -240,7 +241,7 @@ def _line_two():
 def _question():
     """The longest of `ASKS` that fits the client beside `ANSWERS`, else the last cut, and those."""
     room = "#{e|-:#{client_width},#{w;E:" + ANSWERS + "}}"
-    found = _cut(ASKS[-1], room)
+    found = _cut(ASKS[-1], "#{e|-:" + room + ",1}")     # 1: its `…`
     for ask in reversed(ASKS):
         found = "#{?#{e|<=:#{w:" + ask + "}," + room + "},#{" + ask + "}," + found + "}"
     return found + "#{E:" + ANSWERS + "}"

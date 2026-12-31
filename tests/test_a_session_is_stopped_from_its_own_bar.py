@@ -37,6 +37,8 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
                                  record={"created": int(time.time()) - 900})
                       for name, screen in (("acme", "working"), ("beta", "working"),
                                            ("docs", "prompt"), ("web", "question"))}
+        # a server from before, whose `y` stopped the session
+        self.assertEqual(home.tmux("bind-key", "-T", "ak-stop", "y", "kill-session").code, 0)
         self.assertEqual(home.tick().code, 0)
         # tmux draws a bar again on its own every 15 seconds: here the key itself has to
         self.assertEqual(home.tmux("set-option", "-g", "status-interval", "0").code, 0)
@@ -96,9 +98,17 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
         term.keys("C-b", "x")
         self.two(term, ASKS)
         for width, said in ((57, " Stop acme?   stop it  [keep going]"),
-                            (33, " Stop?   stop it  [keep going]")):
+                            (33, " Stop?   stop it  [keep going]"),
+                            (29, " Sto…   stop it  [keep going]")):
             term.resize(width, 24)
             self.assertEqual(self.two(term, said), said)
+        term.keys("Left")
+        self.two(term, " Sto…  [stop it]  keep going")
+        term.keys("y")
+        term.wait(lambda screen: "stop it" not in screen.splitlines()[-1], bound=60)
+        term.resize(33, 24)
+        term.keys("C-b", "x")
+        self.two(term, " Stop?   stop it  [keep going]")
         for keys, lit in ((("Up", "Left", "Down"), "[stop it]  keep going"),
                           (("Right",), " stop it  [keep going]"), (("Left",), "[stop it]  keep going")):
             term.keys(*keys)
