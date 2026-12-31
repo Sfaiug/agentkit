@@ -2261,6 +2261,8 @@ def seat_fact(name, harness, record=None):
     """That seat's hook fact, or the question card its harness recorded since, as the fact that
     card's going up or settling writes: a card no hook of the seat's launch hears, in a
     conversation the harness opened after it, still blocks it, and its settling still ends that.
+    A fact naming its `conversation` can be heard late (`looker.record`): the newest card of that
+    same conversation stands against it, another's only as against any fact.
     With either, the forms its launch lists open in tabs it left (`aside`).
     Read on `record` as `interrupted_at` reads it."""
     fact = hook_facts(name)
@@ -2274,6 +2276,7 @@ def seat_fact(name, harness, record=None):
         return fact
     standing = _stamp(fact.get("at"))
     if card and (standing is None or card["at"] > standing
+            or fact.get("conversation") and fact["conversation"] == plugin.conversation(record, cwd)
             or hook_state(harness, card)[1] in marked_events(harness, "current")
             and hook_state(harness, fact)[1] in marked_events(harness, "queued")):
         fact = {"session": name, **card}
