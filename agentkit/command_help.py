@@ -31,7 +31,8 @@ COMMANDS = {
               "ak usage --json"),
     "worker": (WORKER_USAGE, "Run one headless model turn from a task or prompt file.",
                "ak worker MODEL task.md --role reviewer"),
-    "hand-in": (f"usage: {HAND_IN_FINDING}\n       {HAND_IN_FOLLOWUP}\n       {HAND_IN_DISPUTE}\n       {HAND_IN_UPHOLD}\n       {HAND_IN_CONCEDE}\n       ak hand-in done\n"
+    "hand-in": (f"usage: {HAND_IN_FINDING}\n       {HAND_IN_FOLLOWUP}\n       {HAND_IN_DISPUTE}\n"
+                f"       {HAND_IN_UPHOLD}\n       {HAND_IN_CONCEDE}\n       ak hand-in done\n"
                 '       ak hand-in blocked "WHY"\n       ak hand-in not-needed "WHY"',
                 "Hand in review evidence or close a worker turn.\n"
                 "The loop names AK_HAND_IN; outside a turn this command is refused.\n"

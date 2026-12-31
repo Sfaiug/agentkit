@@ -63,6 +63,7 @@ class Conceded(unittest.TestCase):
             helped = self.home.ak("hand-in", flag)
             self.assertEqual((helped.code, helped.err), (0, ""))
             self.assertEqual(helped.out.split("\n\n")[1], HAND_IN_USAGE)
+        self.assertEqual(self.home.ak("help", "hand-in").out, helped.out)
 
 
 class Upheld(unittest.TestCase):
