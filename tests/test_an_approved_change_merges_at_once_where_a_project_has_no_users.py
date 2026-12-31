@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -259,7 +260,9 @@ class RealUsers(JoinBench):
                               "tests/billing/a.sql": "payment", "auth.spec.js": "password",
                               "docs/stripe.MD": "refund", "app/test_checkout.py": "secret",
                               "AGENTS.md": "---\nusers: real\ntests: true\n---\n# Payments\n"})
-        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        with patch.object(deliver, "_merges_ahead", wraps=deliver._merges_ahead) as ahead:
+            self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        ahead.assert_called_once()
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
     def test_a_risky_path_says_why(self):
@@ -318,18 +321,169 @@ class RealUsers(JoinBench):
     def checked(self, **files):
         lp = self.approved(**{"app/Sign_In.py": "work", **files})
         self.parked(lp)
-        lp.state["waiting_on"].update(land=lp.state["review"]["tree_sha"], after={})
+        tree = lp.state["review"]["tree_sha"]
+        lp.state["waiting_on"].update(land=tree, after={})
+        land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=["true"])
         (self.owner / "other").write_text("merged meanwhile")
         self.advance()
         return lp
 
-    def test_a_pass_counts_after_a_clean_rebase_even_over_a_red_target(self):
+    def test_a_pass_counts_after_a_clean_rebase(self):
         lp = self.checked()
-        lp.state["waiting_on"]["over"] = {"tests": ["old"]}
         with patch.object(roundloop, "verify_work", wraps=roundloop.verify_work) as verify:
             self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         verify.assert_called_once()
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_pass_over_a_red_target_goes_back(self):
+        lp = self.checked()
+        wait = lp.state["waiting_on"]
+        turn = deliver.turn_path(lp, lp.upstream)
+        target_tree = run.git(lp.wt, "rev-parse", f"{lp.base_sha}^{{tree}}")
+        wait["over"] = ["old"]
+        land.note(turn, [], lp.run_dir.name, red={
+            target_tree: {"probe": {"command": "true"}, "tests": ["old"]},
+            wait["land"]: {"as": target_tree},
+        })
+        self.assertIsNone(land.passed(turn, wait["land"]))
+        self.parked(lp)
+
+    def test_a_changed_suite_rejoins_with_updated_review_then_reuses_new_pass(self):
+        lp = self.approved(once="", **{"app/Sign_In.py": "work"})
+        self.parked(lp)
+        turn = deliver.turn_path(lp, lp.upstream)
+
+        def passed(cmd):
+            tree = gitcall.commit_identity(lp.wt)["tree_sha"]
+            lp.state["waiting_on"].update(land=tree, after={})
+            land.note(turn, [tree], lp.run_dir.name, checks=[cmd])
+            lp.write()
+
+        passed("true")
+        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f work.txt\n---\n")
+        self.advance()
+        self.parked(lp)
+        self.assertTrue(roundloop.current_review(lp))
+        passed("test ! -f work.txt")
+        (self.owner / "other").write_text("unrelated\n")
+        self.advance()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_an_absent_receipt_goes_back(self):
+        lp = self.approved(once="", **{"app/Sign_In.py": "work"})
+        self.parked(lp)
+        lp.state["waiting_on"].update(land=lp.state["review"]["tree_sha"], after={})
+        (self.owner / "other").write_text("merged meanwhile")
+        self.advance()
+        self.parked(lp)
+
+    def test_an_expired_receipt_cannot_substitute_the_base_suite(self):
+        lp = self.approved(once="", **{"app/Sign_In.py": "work"})
+        self.parked(lp)
+        rules = self.owner / "AGENTS.md"
+        original = rules.read_text()
+        rules.write_text(original.replace("true", "test -f work.txt"))
+        self.advance()
+        run.git(lp.wt, "fetch", "origin")
+        checked = run.git(lp.wt, "merge-tree", "--write-tree", "origin/main", "HEAD")
+        turn = deliver.turn_path(lp, lp.upstream)
+        lp.state["waiting_on"].update(land=checked, after={})
+        lp.write()
+        land.note(turn, [checked], lp.run_dir.name, checks=["test -f work.txt"],
+                  at=time.time() - land.KEEP - 1)
+        self.assertIsNone(land.passed(turn, checked))
+        rules.write_text(original)
+        (self.owner / "more").write_text("restore original suite")
+        self.advance()
+        self.parked(lp)
+
+    def test_a_saved_line_pass_does_not_cover_a_changed_suite_after_red_park(self):
+        lp = self.checked()
+        with patch.object(roundloop, "verify_work", return_value=(False, "red")), \
+                patch.object(roundloop, "target_fails", return_value="red"):
+            self.assertFalse(deliver.join_line(lp, lp.upstream, self.fail))
+        lp.state = record.read_state(lp.run_dir)
+        lp.state.pop("waiting_on")
+        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f work.txt\n---\n")
+        (self.owner / "other").write_text("mended with new suite")
+        self.advance()
+        lp.state["state"] = "running"
+        roundloop.rounds(lp)
+        self.parked(lp)
+
+    def test_a_saved_line_pass_does_not_cover_a_suite_change_before_delivery(self):
+        lp = self.checked()
+        verify = roundloop.verify_work
+
+        def change_suite(lp):
+            (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f work.txt\n---\n")
+            self.advance()
+            return verify(lp)
+
+        with patch.object(roundloop, "verify_work", side_effect=change_suite):
+            self.parked(lp)
+        self.assertTrue(roundloop.current_review(lp))
+
+    def test_a_saved_line_pass_without_checks_needs_checks_only_for_a_suite(self):
+        lp = self.approved(once="", **{"app/Sign_In.py": "work"})
+        lp.state["line_pass"] = lp.state["review"]["head_sha"]
+        self.parked(lp)
+        lp.state.pop("waiting_on")
+        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: none\n---\n")
+        self.advance()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_saved_behind_delivery_rechecks_unproven_suite_on_the_same_tip(self):
+        lp = self.checked(once="")
+        turn = deliver.turn_path(lp, lp.upstream)
+        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f app/Sign_In.py\n---\n")
+        self.advance()
+        lp.state.update(line_pass=deliver._approval(lp.state), line_head=lp.state["review"]["head_sha"])
+        lp.state.pop("waiting_on")
+        self.assertTrue(roundloop.integrate(lp, lp.upstream))
+        lp.state["waiting_on"] = {"line": turn.name, "joined": 1, "land": lp.state["review"]["tree_sha"],
+                                  "behind": True, "tip": lp.base_sha}
+        lp.write()
+        self.parked(lp)
+
+    def test_an_over_verdict_delivers_when_the_next_tip_has_no_suite(self):
+        lp = self.checked(once="")
+        wait = lp.state["waiting_on"]
+        turn = deliver.turn_path(lp, lp.upstream)
+        target_tree = run.git(lp.wt, "rev-parse", f"{lp.base_sha}^{{tree}}")
+        wait["over"] = ["old"]
+        land.note(turn, [], lp.run_dir.name, red={
+            target_tree: {"probe": {"command": "true"}, "tests": ["old"]},
+            wait["land"]: {"as": target_tree},
+        })
+        self.assertIsNone(land.passed(turn, wait["land"]))
+        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: none\n---\n")
+        self.advance()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_target_with_no_suite_needs_no_command_proof(self):
+        lp = self.approved(once="", **{"app/Sign_In.py": "work"})
+        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: none\n---\n")
+        self.advance()
+        run.git(lp.wt, "fetch", "origin")
+        run.git(lp.wt, "rebase", "origin/main")
+        roundloop.set_base(lp, run.git(lp.wt, "rev-parse", "origin/main"))
+        lp.state["review"].update(gitcall.commit_identity(lp.wt))
+        lp.write()
+        self.parked(lp)
+        lp.state["waiting_on"].update(land=lp.state["review"]["tree_sha"], after={})
+        (self.owner / "other").write_text("merged meanwhile")
+        self.advance()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+        lp.state.pop("waiting_on", None)
+        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f work.txt\n---\n")
+        self.advance()
+        self.parked(lp)
 
     def test_a_pass_outlives_a_park_on_a_red_target(self):
         lp = self.checked()
@@ -370,6 +524,7 @@ class RealUsers(JoinBench):
         lp.write()
         wait, later = lp.state["waiting_on"], lp.run_dir.with_name("later")
         later.mkdir()
+        land.note(later.with_name(wait["line"]), [wait["land"]], lp.run_dir.name, checks=["true"])
         on_top = {"run_id": "later", "state": "waiting", "waiting_on": {
             **wait, "after": {lp.run_dir.name: wait["land"]}}}
         record.save_state(later, on_top)
