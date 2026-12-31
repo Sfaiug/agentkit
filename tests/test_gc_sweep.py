@@ -523,6 +523,22 @@ class GcSweep(Sandbox):
         self.assertFalse(worktrees._same_ending({**state, "state": "pass", "merged": True},
                                                 {**state, "state": "pass", "merged": 1}))
 
+        for name, flag in (("not-needed-false", False), ("not-needed-string-false", "false")):
+            with self.subTest(case=name):
+                directory, wt, branch = self.receipt(name, self.repo, state="not_needed",
+                                                     verdict=None, not_needed="already fixed",
+                                                     merged=flag)
+                tracked = wt / "tracked"
+                tracked.write_text("staged change\n")
+                self.git(wt, "add", "tracked")
+                tracked.write_text("later edit\n")
+                logs = []
+                worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+                self.assertEqual(self.git(wt, "show", ":tracked"), "staged change")
+                self.assertEqual(tracked.read_text(), "later edit\n")
+                self.assertTrue(any("staged work" in line for line in logs), logs)
+
     def test_merged_worktree_in_a_second_repo_is_removed(self):
         self.stack.enter_context(patch.object(file_blocks, "estimate", side_effect=AssertionError))
         first, first_wt, first_branch = self.receipt("first", self.repo, dirty=True)

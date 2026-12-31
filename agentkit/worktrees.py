@@ -172,13 +172,12 @@ def _drop_told(state, log, run_dir=None, told=None):
     if told is None and run_record.after_release(
             run_dir, partial(_drop_released, copy.deepcopy(state), log, run_dir)):
         return
-    merged = merged_delivery(state)
-    if merged or state.get("state") == "not_needed":
-        # A merged run's leftovers go with its checkout; a staged deletion or dual-version edit
-        # every other cleanup refuses to lose holds the checkout instead, as does an unreadable index.
+    if merged_delivery(state) or state.get("state") == "not_needed":
+        # A merged or not_needed run's leftovers go with its checkout; a staged deletion or
+        # dual-version edit every other cleanup refuses to lose holds the checkout instead,
+        # as does an unreadable index.
         wt = state.get("worktree")
-        if (merged and isinstance(wt, str) and checkout_removable(state)
-                and os.path.lexists(wt)):
+        if isinstance(wt, str) and checkout_removable(state) and os.path.lexists(wt):
             try:
                 artifacts = state.get("artifacts", ())
                 gitcall.refuse_undone_deletions(wt, artifacts)
