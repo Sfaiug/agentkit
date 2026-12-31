@@ -820,23 +820,24 @@ class Mac(Sandbox):
 
     def test_the_bridge_moves_ak_here_a_day_after_its_start_then_hourly_till_restarted(self):
         done, ended = [], threading.Event()
+        config.server_alias.side_effect = [None, "myserver", "myserver"]    # at first no home
 
         def sleep(seconds):
-            if len(done) == 4:
+            if len(done) == 5:
                 ended.set()
                 raise SystemExit            # ends that thread alone
             done.append(seconds)
 
         def start(name):
             done.append(name)
-            if len(done) == 2:
-                raise OSError("no process to be had")
+            if len(done) == 3:
+                raise config.Error("cannot read a manifest")
         with patch.object(macbridge.sys, "platform", "darwin"), \
                 patch.object(macbridge.time, "sleep", sleep), patch.object(update, "start", start), \
                 patch.object(macbridge, "bridge_loop", lambda *_: ended.wait(60)), \
                 self.assertLogs("agentkit.macbridge", "WARNING"):
             self.assertEqual(macbridge.main([]), 0)
-        self.assertEqual(done, [24 * 60 * 60, "--agentkit", 60 * 60, "--agentkit"])
+        self.assertEqual(done, [24 * 60 * 60, 60 * 60, "--agentkit", 60 * 60, "--agentkit"])
 
     def test_reconnect_backoff_and_retry_consumed_request(self):
         stream = Mock()
@@ -897,6 +898,7 @@ class Mac(Sandbox):
 
 class Install(Sandbox):
     def test_launch_agent_is_well_formed_loaded_and_idempotent(self):
+        os.environ["LIMA_HOME"] = "/Volumes/acme/lima"
         with patch.object(macbridge.subprocess, "run", return_value=Mock(returncode=1)) as call, \
                 redirect_stdout(io.StringIO()):
             macbridge.install_launch_agent()
@@ -904,6 +906,7 @@ class Install(Sandbox):
         data = plistlib.loads(path.read_bytes())
         self.assertTrue(data["KeepAlive"])
         self.assertTrue(data["RunAtLoad"])
+        self.assertEqual(data["EnvironmentVariables"]["LIMA_HOME"], "/Volumes/acme/lima")
         self.assertEqual(data["ProgramArguments"], [sys.executable,
                          str(self.root / ".local/bin/ak"), "macbridge"])
         self.assertEqual(call.call_args.args[0], ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)])
