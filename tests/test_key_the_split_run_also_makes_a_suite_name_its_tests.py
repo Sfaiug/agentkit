@@ -22,14 +22,16 @@ from fixtures.akbin import Home
 
 # Tests a, b, c and d, all in piece HOLDER of three and in a single piece, each piece running
 # once all have started, or just those AK_ONLY lists; naming each it runs and each it lacks.
-NAMING = """k=${AK_SHARD%/*} n=${AK_SHARD#*/}
-if [ -n "${AK_ONLY:-}" ]; then tests=$(cat "$AK_ONLY"); else
+NAMING = """tests="a b c d"
+if [ -n "${AK_ONLY:-}" ]; then tests=$(cat "$AK_ONLY")
+elif [ -n "${AK_SHARD+x}" ]; then
+  k=${AK_SHARD%/*} n=${AK_SHARD#*/}
   touch "started-$k"; tries=0
   while [ "$(ls started-* | wc -l)" -lt "$n" ]; do
     tries=$((tries + 1)); [ "$tries" -lt 300 ] || { echo "piece $k ran alone" >&2; exit 1; }
     sleep 0.1
   done
-  case $k/$n in HOLDER/3|1/1) tests="a b c d" ;; *) tests= ;; esac
+  case $k/$n in HOLDER/3|1/1) ;; *) tests= ;; esac
 fi
 for t in $tests; do
   case $t in
@@ -45,7 +47,7 @@ VERBATIM = """names() { printf 'parses a space \\n  keeps its indent\\n'; }
 if [ -n "${AK_ONLY:-}" ]; then
   names | grep -Fxf /dev/stdin "$AK_ONLY" >"$AK_RAN" || true
   names | grep -vFxf /dev/stdin "$AK_ONLY" >"$AK_NOT_THERE" || true
-else case $AK_SHARD in 2/3|1/1) names >"$AK_RAN" ;; esac; fi
+else case $AK_SHARD in 2/3|1/1|"") names >"$AK_RAN" ;; esac; fi
 """
 
 
