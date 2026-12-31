@@ -47,12 +47,13 @@ class DeliveryDoneCoverage(unittest.TestCase):
             self.assertEqual(done.code, 1, done.out + done.err)
             codes = [report["code"] for report in fake.runs()[0]["hand_ins"]]
             self.assertEqual(codes, [0] * (len(kept) + 1) + [2, 2, 2, 0])
-            expected = "".join(f'- {what}\n  the owner: "{quote}"\n'
-                               for _, _, what, _, _, quote in kept)
-            self.assertEqual(done.out, f"{seat.name}: {len(kept)} things its owner asked "
+            # one ask, whatever its reason and wherever it was cited, for each message that says it
+            asked = dict.fromkeys((what, quote, site[:7] == "owner/2") for _, site, what, _, _, quote in kept)
+            expected = "".join(f'- {what}\n  the owner: "{quote}"\n' for what, quote, _ in asked)
+            self.assertEqual(done.out, f"{seat.name}: 5 things its owner asked "
                              "not in its work\n" + expected.replace("é", r"\xe9"))
             with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db:
-                self.assertEqual(db.execute("SELECT gaps FROM done_checks").fetchall(), [(len(kept),)])
+                self.assertEqual(db.execute("SELECT gaps FROM done_checks").fetchall(), [(5,)])
 
 
 if __name__ == "__main__":

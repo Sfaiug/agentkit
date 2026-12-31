@@ -228,7 +228,8 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
     """What a check leaves the next of `lines` (`again`): {"held": {line: what was run or seen},
     "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, is
     one on each line its turn said goes with it too (`also`), gets a line of its own where it stood on
-    none, and a line nobody came to an answer on stays as `before`, the check before, left it."""
+    none (one quote can ask for several things), and a line nobody came to an answer on stays as `before`,
+    the check before, left it.  Each of `found` is told the lines it is `on`, its own first."""
     lines, on, was = [*lines], {}, before or {"held": {}, "gaps": {}}
     for row in found:
         n = row["line"]
@@ -242,7 +243,9 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
             if line not in lines:
                 lines.append(line)
             n = lines.index(line) + 1
-        for m in dict.fromkeys((n, *row.get("also", ()))):
+        numbers = dict.fromkeys((n, *row.get("also", ())))
+        row["on"] = [lines[m - 1] for m in numbers]
+        for m in numbers:
             on.setdefault(m, []).append([row["what"], row["why"], commits])
     held, gaps = {}, {}
     where = ", ".join(f"{Path(project).name} {commit.split()[0]}" for project, commit in dict(fetched).items())
