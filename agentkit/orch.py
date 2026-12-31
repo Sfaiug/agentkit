@@ -4822,7 +4822,7 @@ def cmd_project(argv):
     print(f"in flight on {repo.name}, plan around it:" if flight
           else f"nothing else in flight on {repo.name}")
     room = terminal.layout_width() - 4
-    for seat, lines, files, repairs, sites in flight:
+    for seat, lines, files, repairs, sites, pr_files in flight:
         for part in terminal.wrap(seat, room + 2):
             print(f"  {part}")
         for line in lines:
@@ -4830,6 +4830,7 @@ def cmd_project(argv):
                 print(f"    {part}")
         for label, paths, spaced in (("review follow-ups", sites, True),
                                      ("repairing flaky tests", repairs, False),
+                                     ("PR files at preflight", pr_files, True),
                                      ("changing", files, False)):
             if paths:
                 for part in terminal.wrap(f"{label}: {', '.join(sorted(paths))}", room, spaced=spaced):
@@ -4875,15 +4876,45 @@ def _review_site(state):
             return site
 
 
+def _preflight_pr_files(state):
+    """Tracked paths between the merge base and PR head seen at preflight, before a worktree."""
+    from . import prompts
+    if (state.get("worktree")
+            or not run_record.text(state, "review_pr")
+            or transitions.run_kind(state) not in ("PR", "seat PR")
+            or state.get("tidy_suite")
+            or state.get("own_pr") is False
+            or not (state.get("own_pr") is True or run_record.text(state, "own_orchestrator"))):
+        return []
+    commits = state.get(run_record.PREFLIGHT_PR_COMMITS)
+    pair = (prompts.commit_pair(commits.get("base_sha"), commits.get("head_sha"))
+            if isinstance(commits, dict) else None)
+    repo = run_record.text(state, "repo")
+    if not pair or not repo or not os.path.isdir(repo):
+        return []
+    _, local_env = _project_git_env()
+    try:
+        out = _project_git(
+            ["git", "-C", repo, "-c", "core.fsmonitor=false", "-c", "diff.relative=false",
+             "diff-tree", "--no-commit-id", "-r", "--name-only", "-z", "--no-renames",
+             f"{pair[0]}^{{commit}}", f"{pair[1]}^{{commit}}", "--"],
+            env=local_env, deadline=time.monotonic() + 10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [path for path in os.fsdecode(out).split("\0") if path.strip() and path.isprintable()]
+
+
 def in_flight(name, repo, stands=None):
     """What the other seats have in flight on that checkout, so two sessions never build the
-    same thing unaware: [(seat, open plan lines, changed files, flaky tests, review sites)] by name.
+    same thing unaware: [(seat, open plan lines, changed files, flaky tests, review sites,
+    preflight PR files)] by name.
 
     A seat counts when it is filed under the checkout or has a going run on it, whatever it is
     filed under.  Its open lines are its plan's open ones (`plan.is_open`), of a seat filed
     elsewhere only those written on this checkout; its files are what its going runs on the
     checkout change against their base, committed or not, or a queued run's task `files:`.
-    Repairs name flaky tests and review follow-ups name sites even before an edit.
+    Repairs name flaky tests, review follow-ups name sites, and queued own-PR reviews name
+    the tracked paths seen at preflight before a worktree.
     A seat with nothing is left out.
     A going run launched from no seat counts as `run <id>`.
     Every repo is filed against one look at ~/code (`stands`, as `checkout_of` takes it),
@@ -4896,7 +4927,7 @@ def in_flight(name, repo, stands=None):
         return []
     filed = {seat for seat, record in config.session_records().items()
              if checkout_of(record.get("repo"), stands) == target}
-    seats = {seat: (set(), set(), set()) for seat in filed if seat != name}
+    seats = {seat: (set(), set(), set(), set()) for seat in filed if seat != name}
     rows = []
     for directory, state in run_record.matching(transitions.may_be_going):
         if not transitions.going(state):
@@ -4904,15 +4935,16 @@ def in_flight(name, repo, stands=None):
         seat = transitions.launched_session(state)
         if (seat != name and not menu.smoke_run(state)
                 and checkout_of(state.get("repo"), stands) == target):
-            work = set(), set(), set()
+            work = set(), set(), set(), set()
             if seat:
                 work = seats.setdefault(seat, work)
-            files, repairs, sites = work
+            files, repairs, sites, pr_files = work
             files.update(changed_files(state, directory))
             if test := _flaky_test(state.get("repair")):
                 repairs.add(test)
             if site := _review_site(state):
                 sites.add(site)
+            pr_files.update(_preflight_pr_files(state))
             if not seat and any(work):
                 rows.append((f"run {directory.name}", [], *work))
     for seat, work in seats.items():
@@ -5004,6 +5036,17 @@ def _project_git(argv, env, deadline, data=None, streams=subprocess.PIPE):
         return output
 
 
+def _project_git_env():
+    """Checkout and offline Git environments with inherited repo-local selectors dropped."""
+    # Drop inherited repo-local selectors so `git -C` discovers this checkout without
+    # exporting pins into clean filters that may run Git in their own directories.
+    dropped = {*gitcall.LOCAL_ENV, "GIT_QUARANTINE_PATH"} - set(gitcall.CALLER_CONTROLS)
+    checkout_env = {k: v for k, v in os.environ.items() if k not in dropped}
+    local_env = {**checkout_env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
+                 "GIT_OPTIONAL_LOCKS": "0"}
+    return checkout_env, local_env
+
+
 def changed_files(state, directory):
     """Tracked paths a run's worktree changes from its fork, committed or not; before it
     has a worktree, the pathspecs its saved task's `files:` allows."""
@@ -5011,11 +5054,7 @@ def changed_files(state, directory):
     if tree and base and os.path.isdir(tree):
         git = ["git", "-C", tree]
         diff = ["diff", "--name-only", "-z", "--no-renames"]
-        # Drop inherited repo-local selectors so `git -C` discovers this checkout without
-        # exporting pins into clean filters that may run Git in their own directories.
-        dropped = {*gitcall.LOCAL_ENV, "GIT_QUARANTINE_PATH"} - set(gitcall.CALLER_CONTROLS)
-        checkout_env = {k: v for k, v in os.environ.items() if k not in dropped}
-        local_env = {**checkout_env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+        checkout_env, local_env = _project_git_env()
         run = partial(_project_git, deadline=time.monotonic() + 10)
         failed = set()
 

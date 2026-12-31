@@ -51,8 +51,8 @@ from .transitions import (change_budget, change_on, replacement_refusal,
     invalidate_saved_pass, judged_in_integration, landing_line, launched_session, leaves_line, needs_recovery, over_lineage, park_error, park_exhausted, PR_PARTS,
     queued, report_config, rescope, rescoped, review_pass, review_providers, round_budget, run_kind, run_session, seat_lines, settled,
     stands_on_dependency)
-from .prompts import (done_when_block, fix_body, fixer_words, linked_outcome, overridden_section,
-    placed, plan_context, saved_findings, without_followups)
+from .prompts import (commit_pair, done_when_block, fix_body, fixer_words, linked_outcome,
+    overridden_section, placed, plan_context, saved_findings, without_followups)
 from .turns import (Blocked, Dead, Exhausted, Killed, NotNeeded, QuotaDry, _scope_units,
     answered, scope_is_real,
     shell_foreground_note, stop_run_tree)
@@ -2109,6 +2109,10 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True, v
         done["judged_on"] = version
         if url and is_own:
             done.setdefault("repo", str(checkout))
+            if done.get("repo") == str(checkout) and (pair := commit_pair(base_sha, head)):
+                done[run_record.PREFLIGHT_PR_COMMITS] = {"base_sha": pair[0], "head_sha": pair[1]}
+            else:
+                done.pop(run_record.PREFLIGHT_PR_COMMITS, None)
         elif url and done.get("repo") is None and (
                 hint := history._checkout_path(
                     os.fspath(trial_checkout) if isinstance(trial_checkout, os.PathLike)

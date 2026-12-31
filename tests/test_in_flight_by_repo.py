@@ -11,6 +11,7 @@ from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -126,7 +127,7 @@ class InFlightByRepo(Sandbox):
         self.add_run("r1", "growth", self.acme, "config.py")
         self.assertEqual(orch.in_flight("fix-api", self.acme),
                          [("growth", [self.line("removed model loads", self.acme)[6:].strip()],
-                           {"config.py"}, set(), set())])
+                           {"config.py"}, set(), set(), set())])
 
     def test_finished_runs_stay_compact_until_they_return(self):
         self.stack.enter_context(patch.dict(parsed._KEPT, clear=True))
@@ -144,7 +145,7 @@ class InFlightByRepo(Sandbox):
             self.assertEqual(orch.in_flight("fix-api", self.acme), [])
         with patch.object(transitions, "tick_admission", return_value=True):
             self.assertEqual(orch.in_flight("fix-api", self.acme),
-                             [("growth", [], {"config.py"}, set(), set())])
+                             [("growth", [], {"config.py"}, set(), set(), set())])
 
     def test_a_run_on_another_checkout_changes_nothing_here(self):
         self.add_run("r1", "design", self.bramble, "landing.py")
@@ -179,9 +180,102 @@ class InFlightByRepo(Sandbox):
         config.plan_path("run-r1").write_text(line)
         self.add_run("r1", None, self.acme, "app.py")
         self.assertEqual(orch.in_flight("fix-api", self.acme), [
-            ("run r1", [], {"app.py"}, set(), set()),
-            ("run-r1", [line[6:].strip()], set(), set(), set()),
+            ("run r1", [], {"app.py"}, set(), set(), set()),
+            ("run-r1", [line[6:].strip()], set(), set(), set(), set()),
         ])
+
+    def _init_git(self, repo):
+        (repo / ".git").rmdir()
+        git = lambda *argv: subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *argv],
+            check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        git("config", "diff.renames", "copies")
+        git("config", "diff.relative", "true")
+        (repo / "old.py").write_text("same line\n" * 5)
+        (repo / "keep.py").write_text("base\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        return git, git("rev-parse", "HEAD")
+
+    def test_shows_preflight_pr_files_with_renames_spaces_grouping_and_env_hygiene(self):
+        git, base = self._init_git(self.acme)
+        git("mv", "old.py", "moved.py")
+        (self.acme / "my  dir").mkdir()
+        for name in ("my  dir/a  b.py", "bad\x1b[31m.py", "line\nbreak.py", "a\tb.py"):
+            (self.acme / name).write_text("x\n")
+        git("add", "-A")
+        git("commit", "-qm", "pr1")
+        head1 = git("rev-parse", "HEAD")
+        git("checkout", "-q", base)
+        (self.acme / "keep.py").write_text("changed\n")
+        (self.acme / "moved.py").write_text("dup\n")
+        git("add", "-A")
+        git("commit", "-qm", "pr2")
+        head2 = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+
+        url = "https://github.com/acme/widget/pull/7"
+        self.add_run("r1", "growth", self.acme, review_pr=url, own_orchestrator="opus",
+                     **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": base, "head_sha": head1}})
+        self.add_run("r2", "growth", self.acme, state="running", review_pr=url, own_pr=True,
+                     **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": base, "head_sha": head2}})
+        self.add_run("r3", None, self.acme, review_pr=url, own_pr=True,
+                     **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": base, "head_sha": head2}})
+        polluted = {
+            "GIT_DIR": str(self.bramble / ".git"), "GIT_WORK_TREE": str(self.bramble),
+            "GIT_INDEX_FILE": str(self.root / "missing-index"),
+            "GIT_OBJECT_DIRECTORY": str(self.root / "empty-objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(self.root / "empty-objects"),
+            "GIT_QUARANTINE_PATH": str(self.root / "empty-objects"),
+        }
+        with patch.dict(os.environ, polluted):
+            self.assertEqual(self.project("acme"), [
+                "filed fix-api under acme", "in flight on acme, plan around it:",
+                "  growth", "    PR files at preflight: keep.py, moved.py, my  dir/a  b.py, old.py",
+                "  run r3", "    PR files at preflight: keep.py, moved.py"])
+        self.assertFalse((self.root / "missing-index").exists())
+        self.assertEqual(git("status", "--short"), "")
+
+    def test_only_valid_own_pr_preflight_hints_here_are_shown(self):
+        git, base = self._init_git(self.acme)
+        (self.acme / "keep.py").write_text("edited\n")
+        git("commit", "-qam", "pr")
+        head = git("rev-parse", "HEAD")
+        blob = git("rev-parse", f"{head}:keep.py")
+        tree = git("rev-parse", f"{head}^{{tree}}")
+        hint = {"base_sha": base, "head_sha": head}
+        url = "https://github.com/acme/widget/pull/7"
+        good = {"review_pr": url, "own_orchestrator": "opus", run_record.PREFLIGHT_PR_COMMITS: hint}
+        self.add_run("own", "fix-api", self.acme, **good)
+        self.add_run("away", "design", self.bramble, **good)
+        self.add_run("ended", "design", self.acme, state="pass", **good)
+        self.add_run("smoke", "design", self.acme,
+                     task=str(config.TMP / "smoke-test" / "task.md"), **good)
+        self.add_run("external", "design", self.acme, review_pr=url, own_pr=False,
+                     own_orchestrator="opus", **{run_record.PREFLIGHT_PR_COMMITS: hint})
+        self.add_run("unmarked", "design", self.acme, review_pr=url,
+                     **{run_record.PREFLIGHT_PR_COMMITS: hint})
+        self.add_run("task", "design", self.acme, own_orchestrator="opus",
+                     **{run_record.PREFLIGHT_PR_COMMITS: hint})
+        self.add_run("repair", "design", self.acme, repair={"command": "make"}, **good)
+        self.add_run("split", "design", self.acme, split_suite="make", **good)
+        self.add_run("tidy", "design", self.acme, tidy_suite="make", **good)
+        self.add_run("followup", "design", self.acme, followup={"text": "note"}, **good)
+        self.add_run("has-wt", "design", self.acme, worktree=str(self.root / "wt"), **good)
+        for n, bad in enumerate([None, "bad", [], {}, {"base_sha": base},
+                                 {"base_sha": base[:12], "head_sha": head},
+                                 {"base_sha": base.upper(), "head_sha": head},
+                                 {"base_sha": "HEAD", "head_sha": head},
+                                 {"base_sha": base, "head_sha": base},
+                                 {"base_sha": base, "head_sha": "a" * 64},
+                                 {"base_sha": base, "head_sha": "0" * 40},
+                                 {"base_sha": base, "head_sha": blob},
+                                 {"base_sha": base, "head_sha": tree}]):
+            self.add_run(f"bad-{n}", "design", self.acme, review_pr=url, own_orchestrator="opus",
+                         **{run_record.PREFLIGHT_PR_COMMITS: bad})
+        self.assertEqual(self.project("acme"),
+                         ["filed fix-api under acme", "nothing else in flight on acme"])
 
 
 if __name__ == "__main__":

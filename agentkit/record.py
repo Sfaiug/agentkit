@@ -86,6 +86,7 @@ def same_timestamp(left, right):
 
 
 MERGE_SHA = ("merge_sha", "merge_commit", "merge_commit_sha")    # today's name, then older runs'
+PREFLIGHT_PR_COMMITS = "preflight_pr_commits"                    # diagnostic base/head from preflight
 
 
 def merge_sha(state):

@@ -9,7 +9,8 @@ whatever their size.  A new launch takes its seat's turn, as a task's does.
 Offline, on the `fixtures.own_pr` stage.
 """
 
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+import io
 import os
 from pathlib import Path
 import sqlite3
@@ -432,6 +433,86 @@ class OwnPrSizeBeforeSlot(OwnPr):
         self.assertEqual((why, spawned, own_state["state"]), (None, 1, "running"))
         self.assertEqual(own_state["repo"], str(self.repo))
         self.assertNotIn(memory_forecast.TRIAL_REPO, own_state)
+
+    def test_a_queued_review_shows_the_files_seen_at_preflight(self):
+        os.environ.pop("AK_MAX_RUNS")
+        os.environ["AK_HOST_READINGS"] = "{}"
+        for name in (".slots.lock", ".slots.queue"):
+            (config.RUNS / name).touch()
+        config.CODE.mkdir(parents=True, exist_ok=True)
+        (config.CODE / "acme").symlink_to(self.repo)
+        config.save_session(self.cfg, "design", "opus", ["opus"])
+        base_sha = self.git("rev-parse", "origin/main")
+
+        def project(seat="design"):
+            with patch.dict(os.environ, {"COLUMNS": "80"}), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(orch.main(["project", seat, "acme"]), 0)
+            return out.getvalue().splitlines()
+
+        why, spawned, state = self.launch()
+        self.assertEqual((why, spawned, state["state"]), (None, 1, "queued"))
+        self.assertTrue({"own_pr", "base_sha", "head_sha"}.isdisjoint(state))
+        self.assertEqual(state["repo"], str(self.repo))
+        self.assertEqual(state[record.PREFLIGHT_PR_COMMITS],
+                         {"base_sha": base_sha, "head_sha": self.heads[0]})
+        heading = ["filed design under acme", "in flight on acme, plan around it:", "  fix-api"]
+        empty = ["filed design under acme", "nothing else in flight on acme"]
+        self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt"])
+        self.assertEqual(project("fix-api"),
+                         ["filed fix-api under acme", "nothing else in flight on acme"])
+
+        # Running before its worktree still shows the preflight snapshot.
+        directory = config.RUNS / state["run_id"]
+        with record.record(directory) as saved:
+            saved.update(state="running", own_pr=True)
+        self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt"])
+
+        # A later push keeps the last preflight snapshot until rejudgement updates it.
+        self.git("checkout", "-q", self.heads[0])
+        (self.repo / "later.txt").write_text("added\n")
+        self.git("add", "later.txt")
+        self.git("commit", "-qm", "Later push")
+        later = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "--force", "origin", f"{later}:refs/heads/fix-api")
+        with record.record(directory) as saved:
+            saved["state"] = "queued"
+        self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt"])
+        run.preflight(directory, {"--review-pr": URL}, lambda _: None, validate=self.assertIsNotNone)
+        self.assertEqual(record.read_state(directory)[record.PREFLIGHT_PR_COMMITS],
+                         {"base_sha": base_sha, "head_sha": later})
+        self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt, later.txt"])
+
+        # Rejudgement with a pre-existing different repo preserves it and drops stale commits.
+        prior = str(self.root / "other" / self.repo.name)
+        with record.record(directory) as saved:
+            saved["repo"] = prior
+        run.preflight(directory, {"--review-pr": URL}, lambda _: None, validate=self.assertIsNotNone)
+        rejudged = record.read_state(directory)
+        self.assertEqual((rejudged["repo"], record.PREFLIGHT_PR_COMMITS in rejudged), (prior, False))
+
+        # Missing or broken hints are ignored cleanly.
+        for bad in (None, {"base_sha": base_sha, "head_sha": "0" * 40}, {"base_sha": "bad"}):
+            with record.record(directory) as saved:
+                saved["repo"] = str(self.repo)
+                if bad is None:
+                    saved.pop(record.PREFLIGHT_PR_COMMITS, None)
+                else:
+                    saved[record.PREFLIGHT_PR_COMMITS] = bad
+            self.assertEqual(project(), empty)
+
+        # Once the run has a worktree, use the ordinary view alone, even when clean.
+        wt = self.root / "wt-pr"
+        self.git("worktree", "add", "-q", "--detach", str(wt), base_sha)
+        with record.record(directory) as saved:
+            saved.update(state="running", worktree=str(wt), base_sha=base_sha,
+                         **{record.PREFLIGHT_PR_COMMITS: {"base_sha": base_sha, "head_sha": later}})
+        self.assertEqual(project(), empty)
+        (wt / "fence.txt").write_text("edited\n")
+        self.assertEqual(project(), heading + ["    changing: fence.txt"])
+
+        # An external PR review gets no preflight hint.
+        self.pr.update(author="stranger")
+        self.assertNotIn(record.PREFLIGHT_PR_COMMITS, self._launch_external(session="fix-api"))
 
 
 if __name__ == "__main__":
