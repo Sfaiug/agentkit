@@ -517,6 +517,83 @@ class HistoryTests(unittest.TestCase):
             history.start_run("r1", log=lambda _: None)
             history.update_run("r1", verdict="FAIL", log=lambda _: None)
 
+    def test_current_run_reader_never_queues_behind_a_writer_even_after_a_failed_open(self):
+        history.start_run("r1", started_at=42)
+        connect = history._connect
+        opens = []
+
+        def interrupted(**kw):
+            opens.append(kw)
+            if len(opens) == 1:
+                # SQLite really fails to open the file, then the path is available again.
+                with patch.object(config, "HOME", self.home / "missing"):
+                    return connect(**kw)
+            return connect(**kw)
+
+        with history.waiter.writing(history.path()), \
+                patch.object(history.waiter, "writing", side_effect=AssertionError("queued")), \
+                patch.object(history, "_connect", interrupted):
+            with history.run_reader() as lookup:
+                self.assertEqual(lookup("r1")["started_at"], 42)
+                self.assertIsNone(lookup("none"))
+            self.assertEqual(history.get("r1")["started_at"], 42)
+        self.assertEqual(opens, [{"readonly": True}] * 3)
+
+    def test_run_reader_takes_the_version_and_row_from_one_snapshot(self):
+        history.start_run("r1", started_at=10)
+        connect = history._connect
+        reads = []
+        with closing(sqlite3.connect(history.path(), timeout=0)) as writer:
+            def trace(sql):
+                if sql.startswith("SELECT"):
+                    reads.append(history._LOCK.locked())
+                    if len(reads) == 1:
+                        # The WAL writer commits after user_version and before the row.
+                        with writer:
+                            writer.execute("UPDATE runs SET started_at=20")
+                            writer.execute("PRAGMA user_version=1")
+
+            def traced(**kw):
+                db = connect(**kw)
+                db.set_trace_callback(trace)
+                return db
+
+            with patch.object(history, "_connect", traced), history.run_reader() as lookup:
+                self.assertEqual(lookup("r1")["started_at"], 10)
+                self.assertFalse(history._LOCK.locked())
+                self.assertEqual(lookup("r1")["started_at"], 20)
+            self.assertTrue(reads and all(reads))
+
+    def test_run_reader_follows_replacement_and_removal_even_during_open(self):
+        def incoming(number):
+            file = self.home / f"snapshot-{number}"
+            with closing(sqlite3.connect(file)) as db, db:
+                db.execute(history.SCHEMA)
+                db.execute("PRAGMA user_version=2")
+                db.execute("INSERT INTO runs (run_id, rounds_used) VALUES ('r1', ?)", (number,))
+            return file
+
+        connect = history._connect
+        first = incoming(1)
+
+        def withdrawn(**kw):
+            if not first.exists():
+                return connect(**kw)
+            first.replace(history.path())
+            db = connect(**kw)
+            history.path().unlink()
+            return db
+
+        with patch.object(history, "_connect", withdrawn), history.run_reader() as lookup:
+            lookup("r1")
+            self.assertIsNone(lookup("r1"))
+            incoming(2).replace(history.path())
+            self.assertEqual(lookup("r1")["rounds_used"], 2)
+            incoming(3).replace(history.path())
+            self.assertEqual(lookup("r1")["rounds_used"], 3)
+            history.path().write_bytes(b"damaged history")
+            self.assertIsNone(lookup("r1"))
+
     def test_run_reader_isolates_bad_rows_and_releases_each_read(self):
         # An older database without WAL needs every read to end before a writer can commit.
         with closing(sqlite3.connect(history.path(), timeout=0)) as writer:
@@ -530,6 +607,17 @@ class HistoryTests(unittest.TestCase):
                 writer.execute("UPDATE runs SET verdict='PASS' WHERE run_id='good'")
                 writer.commit()
                 self.assertEqual(lookup("good")["verdict"], "PASS")
+
+    def test_run_reader_scans_a_damaged_legacy_history_once_and_keeps_good_rows(self):
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(history.SCHEMA)
+            db.execute("INSERT INTO runs (run_id, reviewer_tokens) VALUES "
+                       "('bad', CAST(x'80' AS TEXT)), ('first', 10), ('second', 20)")
+        with patch.object(history, "_recount_tokens", wraps=history._recount_tokens) as scans, \
+                history.run_reader() as lookup:
+            self.assertEqual(lookup("first")["reviewer_tokens"], 10)
+            self.assertEqual(lookup("second")["reviewer_tokens"], 20)
+            scans.assert_called_once()
 
     def test_symlink_loop_history_db_fails_soft_on_reads_and_valid_symlink_reads(self):
         db = history.path()
@@ -570,6 +658,7 @@ class HistoryTests(unittest.TestCase):
         (chain / "history.db").symlink_to("link0")
         for alias in (home_link, short_home, chain):
             with patch.object(config, "HOME", alias):
+                self.assertEqual(history.get("r1")["started_at"], 10)
                 self.assertTrue(history.check_passed("r1", "chosen", tree))
                 self.assertEqual(history.test_audit("acme")[0]["tests/test_acme.py"]["catches"], 1)
 
