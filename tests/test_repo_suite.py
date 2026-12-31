@@ -121,6 +121,99 @@ class RepoSuiteFixture:
 
 
 class RepoSuite(RepoSuiteFixture, unittest.TestCase):
+    def test_one_tracked_shell_suite_runs_at_landing(self):
+        for name, shell, expected in (("scripts/test.sh", "/usr/bin/env bash", "bash"),
+                                      ("test.sh", "/bin/sh", "sh"),
+                                      ("tests/run.sh", "/bin/bash", "bash"),
+                                      ("tests/test.sh", "/usr/bin/env sh", "sh")):
+            with self.subTest(path=name):
+                path = self.repo / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(f"#!{shell}\ntest -f AGENTS.md\n")
+                self.git("add", name)
+                self.commit("---\nusers: none\nhealth: none\n---\nSuite-Passed-Tree\n")
+                self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+                self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
+                path.write_text("#!/usr/bin/python3\n")
+                suite = f"{expected} {name}"
+                self.assertEqual(gitcall.declared(self.repo, "tests"), suite)
+                self.assertEqual(gitcall.declared_suite(self.repo, "main"), suite)
+                run.require_project_contract(self.repo)
+                if name == "scripts/test.sh":
+                    self.launch("inferred", ["true"])
+                    self.assertEqual(self.finals(), [["true"], [suite]])
+                self.git("rm", "-f", name)
+
+    def test_discovery_stays_on_the_target(self):
+        rules = "---\nusers: none\nhealth: none\n---\n"
+        self.commit(rules)
+        self.git("branch", "fix-api")
+        package = self.repo / "package.json"
+        package.write_text('{"scripts":{"test":"touch ran && exit 1"}}')
+        self.git("add", "package.json")
+        self.commit(rules)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
+        self.git("checkout", "-q", "fix-api")
+        (self.repo / "test.sh").write_text("#!/bin/sh\nexit 0\n")
+        self.git("add", "test.sh")
+        self.commit(rules)
+        self.assertEqual(gitcall.declared_suite(self.repo), "sh test.sh")
+        self.assertIsNone(gitcall.declared_suite(self.repo, ref="HEAD^"))
+        self.assertEqual(gitcall.declared_suite(self.repo, "main"), "npm test")
+        run.require_project_contract(self.repo)
+        self.assertFalse((self.repo / "ran").exists())
+        oid = self.git("rev-parse", "origin/main:package.json")
+        (self.repo / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
+        with self.assertRaises(config.Error):
+            gitcall.declared_suite(self.repo, "main")
+
+    def test_unrelated_or_placeholder_files_do_not_declare_a_suite(self):
+        other = self.repo / "other"
+        other.mkdir()
+        (other / "package.json").write_text('{"scripts":{"test":"node check.js"}}')
+        (self.repo / "package.json").symlink_to("other/package.json")
+        (self.repo / "test.sh").write_text("#!/bin/sh\n  # TODO\n")
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts/test.sh").write_text("#!/usr/bin/env python3\nprint(42)\n")
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/test.sh").symlink_to("../other/test.sh")
+        (other / "test.sh").write_text("#!/bin/sh\nexit 1\n")
+        self.git("add", ".")
+        self.commit("---\nhealth: none\n---\n")
+        (self.repo / "tests/run.sh").write_text("#!/bin/bash\nexit 1\n")
+        self.assertIsNone(gitcall.declared_suite(self.repo))
+        self.assertIsNone(gitcall.declared_suite(other))
+        package = self.repo / "package.json"
+        package.unlink()
+        for test in ('"echo \\"Error: no test specified\\" && exit 1"', '"  "', 'true', 'broken'):
+            with self.subTest(test=test):
+                package.write_text('{"scripts":{"test":' + test + '}}')
+                self.git("add", "package.json")
+                self.git("commit", "-qm", "placeholder")
+                self.assertIsNone(gitcall.declared_at(self.repo, "HEAD", "tests"))
+
+    def test_only_a_tests_line_settles_competing_suites(self):
+        (self.repo / "test.sh").write_text("#!/bin/sh\nexit 1\n")
+        self.git("add", "test.sh")
+        for path, text in (("scripts/test.sh", "#!/bin/bash\nexit 1\n"),
+                           ("package.json", '{"scripts":{"test":"node check.js"}}')):
+            other = self.repo / path
+            other.parent.mkdir(exist_ok=True)
+            other.write_text(text)
+            self.git("add", path)
+            self.commit("---\nhealth: none\n---\n")
+            self.git("update-ref", config.RULES_REF, "HEAD")
+            self.assertIsNone(gitcall.declared_suite(self.repo))
+            with self.assertRaisesRegex(run.Refused, "missing tests:"):
+                run.require_project_contract(self.repo)
+            self.git("rm", path)
+        for line, suite in (("none", None), ("false", "false")):
+            self.commit(f"---\ntests: {line}\nhealth: none\n---\n")
+            self.git("update-ref", config.RULES_REF, "HEAD")
+            self.assertEqual(gitcall.declared_suite(self.repo, ref="HEAD"), suite)
+            run.require_project_contract(self.repo)
+
     def test_declared_suite_runs_at_landing(self):
         self.commit(f"---\nusers: real\ntests: {SUITE}\n---\nSuite-Passed-Tree\n# acme\n")
         state = self.launch("declared", ["true"])
