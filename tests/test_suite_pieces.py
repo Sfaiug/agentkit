@@ -24,7 +24,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.sandbox import account_home
-from agentkit import config, gate, gitcall, helper, history, host, land, landing_history, orch, prompts, roundloop, worker
+from agentkit import (config, gate, gitcall, helper, history, host, land, landing_history,
+                      orch, prompts, roundloop, suite_times, worker)
 from agentkit import record
 from agentkit.run import RUN_CPU_WEIGHT
 from test_red_target import make_loop, make_repos
@@ -1432,6 +1433,103 @@ class SuitePieces(unittest.TestCase):
                 (code, _, killed), calls, confirmed, _ = self.overlap_split(mode, **kw)
                 self.assertEqual((code, killed, confirmed), (1, False, {"1/6": ["a"]}))
                 self.assertIn("4/6", calls)
+
+    def test_whole_local_command_naming_failure_fails_even_on_zero_exit(self):
+        for name in ("test_price.py", "test_ok.py"):
+            (self.root / name).touch()
+        history.start_run(self.run_dir.name, repo=self.root)
+        cmd = 'printf "PASS  test_ok.py (12.0s)"; echo test_price.py >>"$AK_FAILED"'
+        exits, confirmed, saved_green = [], {}, []
+        save = gate._SuiteMeasure.save
+
+        def record_save(measure, path, pieces, places, green):
+            saved_green.append(green)
+            return save(measure, path, pieces, places, green)
+
+        with patch.object(gate._SuiteMeasure, "save", record_save):
+            ok, text = self.check([cmd], heavy=True, checked=(self.run_dir, None, "landing", "a" * 40),
+                                  blamed=True, exits=exits, confirmed=confirmed)
+        self.assertFalse(ok, text)
+        self.assertEqual(exits, [[0, 0]])
+        self.assertEqual(confirmed, {cmd: {"1/1": ["test_price.py"]}})
+        self.assertEqual(saved_green, [False, False])
+        self.assertIn("PASS  test_ok.py (12.0s)\n[named as failed (AK_FAILED): test_price.py]", text)
+        self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_ok.py": 12.0})
+        with closing(history._connect(readonly=True)) as db:
+            rows = db.execute("select kind, exit from checks where run_id=?",
+                              (self.run_dir.name,)).fetchall()
+        self.assertEqual(rows, [("landing", 1), ("landing", 1)])
+
+        # Passing on retry preserves flake reporting and learns only the passing attempt's time.
+        flaky_cmd = (
+            'if [ -e passed ]; then echo "PASS  test_price.py (4.5s)"; '
+            'else touch passed; echo "PASS  test_price.py (0.4s)"; echo test_price.py >"$AK_FAILED"; fi')
+        exits, confirmed, flaky = [], {}, []
+        ok, text = self.check([flaky_cmd], checked=(self.run_dir, None, "landing", "b" * 40),
+                              blamed=True, exits=exits, confirmed=confirmed, flaky=flaky)
+        self.assertTrue(ok, text)
+        self.assertEqual(exits, [[0, 0]])
+        self.assertEqual(confirmed, {flaky_cmd: {"1/1": []}})
+        self.assertEqual(flaky, ["test_price.py"])
+        self.assertEqual(suite_times.read(suite_times.handed(self.root)),
+                         {"test_ok.py": 12.0, "test_price.py": 4.5})
+        with closing(history._connect(readonly=True)) as db:
+            rows = db.execute("select kind, exit from checks where run_id=? and tree=?",
+                              (self.run_dir.name, "b" * 40)).fetchall()
+        self.assertEqual(rows, [("landing", 1), ("landing", 0)])
+
+    def test_whole_local_command_skips_only_contradicted_pass_timings(self):
+        literal = "test_\ufffd.py"
+        raw = b"test_\xff.py".decode(errors="surrogateescape")
+        (self.root / "tests").mkdir()
+        for name in ("test_tax.py", "test_setup.py", "test_ok.py", literal, raw, "tests/test_tax.py"):
+            (self.root / name).touch()
+        self.assertTrue(self.check([
+            f'echo "PASS  ./test_tax.py (60.0s)"; echo "PASS  {literal} (55.0s)"; '
+            'echo "PASS  tests/test_tax.py (45.0s)"'])[0])
+
+        # Contradicted PASS timings are skipped on zero, nonzero and signal exits, across ./ paths,
+        # surrogateescape vs U+FFFD spellings, and related case labels in both directions.
+        cases = [
+            (r'''printf 'PASS  ./test_tax.py (1.0s)\nPASS  test_tax.py::sub (0.2s)\n'''
+             r'''PASS  test_tax.py#tag (0.3s)\nPASS  test_\xff.py (2.0s)\nPASS  test_ok.py (9.0s)\n'
+printf 'test_tax.py\ntest_\xff.py\n' >"$AK_FAILED"
+exit 0'''),
+            'echo "PASS  test_tax.py (1.0s)"; echo test_tax.py >"$AK_FAILED"; exit 1',
+            'echo "PASS  test_tax.py (1.5s)"; echo test_tax.py >"$AK_FAILED"; kill -TERM $$',
+            (r'printf "PASS  test_\377.py (2s)\n"; '
+             f'echo "PASS  {literal} (3s)"; echo {literal} >"$AK_FAILED"; '
+             'echo "PASS  tests/test_tax.py (0.5s)"; '
+             'echo "PASS  tests/test_tax.py::good (7.0s)"; '
+             'echo tests/./test_tax.py::bad >>"$AK_FAILED"'),
+        ]
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                self.assertFalse(self.check([cmd])[0])
+                saved = suite_times.read(suite_times.handed(self.root))
+                by_file = suite_times.by_file(saved)
+                self.assertEqual((by_file["test_tax.py"], saved[literal], saved["tests/test_tax.py"]),
+                                 (60.0, 55.0, 45.0), saved)
+        saved = suite_times.read(suite_times.handed(self.root))
+        self.assertEqual(saved["test_ok.py"], 9.0)
+        self.assertEqual(saved["tests/test_tax.py::good"], 7.0)
+        self.assertNotIn("test_tax.py::sub", saved)
+        self.assertNotIn("test_tax.py#tag", saved)
+
+        # Retries and earlier commands in the same check retain their legitimate timings.
+        retry = ('echo test_tax.py >"$AK_FAILED"; if [ -e flag ]; then '
+                 'echo "PASS  test_tax.py (2s)"; exit 1; else touch flag; '
+                 'echo "PASS  test_tax.py (8s)"; exit 0; fi')
+        exits = []
+        self.assertFalse(self.check([retry], exits=exits)[0])
+        self.assertEqual(exits, [[0, 1]])
+        self.assertEqual(suite_times.by_file(suite_times.read(suite_times.handed(self.root)))["test_tax.py"], 60.0)
+
+        fast = 'echo "PASS  test_setup.py (0.1s)"'
+        slow = 'echo "PASS  test_setup.py (15.0s)"'
+        red = fast + '; echo test_setup.py >"$AK_FAILED"'
+        self.assertFalse(self.check([fast, slow, red])[0])
+        self.assertEqual(suite_times.read(suite_times.handed(self.root))["test_setup.py"], 15.0)
 
 
 if __name__ == "__main__":

@@ -6120,7 +6120,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 return f"{name} stays on {old_model}: tmux named no pane of it"
         pane = (watch.pane_capture(session)
                 if session and not any(session.get(key) for key in CLOSED) else "")
-        if why := side_chat_kept(name):
+        if still is None and (why := side_chat_kept(name)):     # ak's own move judges it itself
             return f"{name} stays on {old_model}: {why}"
         # asking what the seat kept back for its turn's end, as a typer does, before the harness
         # it restarts can open another turn

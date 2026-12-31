@@ -451,6 +451,9 @@ class NightlyFixCost(Sandbox):
         self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=3))
         names = ["tests/a.py::with spaces", "tests/b.py"]
         failed, absent = 'echo "{}" >"$AK_FAILED"', 'echo "{}" >"$AK_NOT_THERE"'
+        case, part = "tests/b.py::case", "tests/a.py::with spaces#2"
+        shown = "shown run (AK_RAN) and named as failed (AK_FAILED)"
+        missing = f"named as not there (AK_NOT_THERE) though run (AK_RAN): {names[1]}"
         both = f"{failed}; {absent}"
         once = f"test -e {work}/seen || {{ touch {work}/seen; {failed.format(names[1])}; exit 1; }}; "
         script = work / "reply.sh"
@@ -460,17 +463,15 @@ class NightlyFixCost(Sandbox):
         shared = None
         for index, (name, reply, exits, said, reds) in enumerate((
                 ("other order", "true", [0], None, []),
-                ("failed", failed.format(names[1]), [1], "as failed (AK_FAILED)", [(names[1], 0)]),
-                ("failed case", failed.format("tests/b.py::case"), [1], "as failed (AK_FAILED)", []),
-                ("failed part", failed.format("tests/a.py::with spaces#2"), [1],
-                 "as failed (AK_FAILED)", []),
-                ("absent", absent.format(names[1]), [1], "as not there (AK_NOT_THERE)", []),
+                ("failed", failed.format(names[1]), [1], f"{shown}: {names[1]}", [(names[1], 0)]),
+                ("failed case", failed.format(case), [1], f"{shown}: {case}", []),
+                ("failed part", failed.format(part), [1], f"{shown}: {part}", []),
+                ("absent", absent.format(names[1]), [1], missing, []),
                 ("failed and absent", both.format(names[1], names[1]), [1],
-                 "as not there (AK_NOT_THERE)", [(names[1], 0)]),
-                ("failed and absent case", both.format(*["tests/b.py::case"] * 2), [1],
-                 "as failed (AK_FAILED)", []),
-                ("contradicting re-run", once + failed.format("tests/b.py::case"), [1, 1],
-                 "as failed (AK_FAILED)", []))):
+                 missing, [(names[1], 0)]),
+                ("failed and absent case", both.format(case, case), [1],
+                 f"named as failed (AK_FAILED): {case}", []),
+                ("contradicting re-run", once + failed.format(case), [1, 1], f"{shown}: {case}", []))):
             with self.subTest(name):
                 if index == 0:
                     trace = work / name
@@ -491,7 +492,7 @@ class NightlyFixCost(Sandbox):
                 self.assertEqual(self.rows("SELECT test, flaky FROM test_reds WHERE run_id=?", loop),
                                  reds)
                 if said:
-                    self.assertIn(f"[named {said}", (loop.run_dir / "tip.log").read_text())
+                    self.assertIn(f"[{said}]", (loop.run_dir / "tip.log").read_text().splitlines())
 
     def test_a_quiet_list_on_the_target_has_the_whole_silence_and_ceiling(self):
         gate.write_suite_cost(self.cost_path(SHARDED, self.repo), {"quiet": [100] * gate.QUIET_RUNS})
