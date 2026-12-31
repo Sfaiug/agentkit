@@ -68,11 +68,11 @@ class ModelsOrchestratorColumns(unittest.TestCase):
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))
         row = "20  100% 84–100  ────────━━•"
         self.assertEqual(wide[at:at + 5], [
-            f"ORCHESTRATOR{' ' * 13}tasks       merged{' ' * 15}missed asks   work   wait  $",
-            f"● {NOVA} high     {row}          3.3  1.5 h  1.2 h  -",
-            f"○ Alto high{' ' * 17}{row}          0.4  1.5 h  1.2 h  -",
-            f"○ Sage high{' ' * 17}{row}            -  1.5 h  1.2 h  -", ""])
-        self.assertIn("  missed asks 3.3  work 1.5 h", folded)
+            f"ORCHESTRATOR{' ' * 13}tasks       merged{' ' * 15}missed asks  time  $",
+            f"● {NOVA} high     {row}          3.3     -  -",
+            f"○ Alto high{' ' * 17}{row}          0.4     -  -",
+            f"○ Sage high{' ' * 17}{row}            -     -  -", ""])
+        self.assertIn("  missed asks 3.3  time -  -", folded)
         self.assertEqual({row["model"]: (row["checks"], row["gaps"])
                           for row in json.loads(as_json.out)["own"]["orchestrator"]},
                          {"nova": (20, 66), "alto": (20, 7), "sage": (19, 0), "pine": (20, 60)})

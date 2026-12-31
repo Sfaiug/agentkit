@@ -122,20 +122,21 @@ class ModelsHeldAtNoEffort(Opened):
         # nova, bolt and crux at a blank effort open unmarked, so no role constrains another at
         # opening either, and marking and clearing bolt returns to that opening page
         held_at_no_effort(self.home)
-        # each row all live, its range by its tasks, passing its one review, in 1.5 h work and
-        # 1.2 h wait: 5 cells each
+        # each row all live, its range by its tasks, passing its one review, in an hour of
+        # building and half of one of reviewing: 5 cells each
         live = {20: "100% 84–100", 40: "100% 91–100"}
-        said = {"ORCHESTRATOR": "            -  1.5 h  1.2 h  -",
-                "BUILDER": "               100%      1.0  1.5 h  1.2 h  -",
-                "REVIEWER": "     0.0           -           0%  1.5 h  1.2 h  -"}
+        said = {"ORCHESTRATOR": "            -     -  -",
+                "BUILDER": "               100%      1.0  1.0 h  -",
+                "REVIEWER": "     0.0           -           0%  0.5 h  -"}
         heads = {heading: head.replace("tasks  ", "tasks       ")
-                 .replace("  work  wait", "   work   wait") for heading, head in HEADS.items()}
+                 .replace("  time", "  time" if heading == "ORCHESTRATOR" else "   time")
+                 for heading, head in HEADS.items()}
 
         def body(team, nova, builders, crux):
             """The page, its first line `team` over `crux`'s tasks, its rows (mark, name, tasks),
             each saying `live` of its tasks and what `said` does after."""
-            return [f"{team}: {crux[2]} of {crux[2]} tasks merged, 1.5 h of work and 1.2 h "
-                    "of wait per merged task", "", *[line for heading, rows in (
+            return [f"{team}: {crux[2]} of {crux[2]} tasks merged, 1.5 h per merged task",
+                    "", *[line for heading, rows in (
                         ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
                         for line in [f"{heading:<25}{heads[heading]}",
                                      *(f"{mark} {name:<21}{tasks:>7}  {live[tasks]}{said[heading]}"
@@ -143,7 +144,7 @@ class ModelsHeldAtNoEffort(Opened):
         nova, bolt, gale, crux = f"{NOVA} high", "Bolt 3 max", "gale high", "Crux 2[ medium"
         opened = body("Your team now", ("○", nova, 40), [("□", bolt, 20), ("□", gale, 20)],
                       ("□", crux, 40))
-        self.open(opened, width=101)
+        self.open(opened, width=90)
         # bolt marked alone narrows to bolt's 20 tasks, and clearing it restores the opening 40
         counted(self.term, "Marked together: 20 of 20", "○20 ■20 □20 □20", "Down", "Space")
         rested(self.term, opened[6:7], opened, "Space")

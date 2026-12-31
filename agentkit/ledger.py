@@ -233,6 +233,12 @@ def recorded(value):
     return value if isinstance(value, str) and value.strip() else None
 
 
+def same_release(one, other):
+    """Whether two recorded `(harness, model)` can be one release: one model, on one harness where
+    both name theirs."""
+    return one[1] == other[1] and (one[0] == other[0] or None in (one[0], other[0]))
+
+
 def _seat(name, effort):
     """The key of `week_meters.seat_usage` that the own turns of orchestrator `name` at `effort`
     are kept under, whatever harness and model it ran: neither its name nor its effort where it
@@ -248,25 +254,28 @@ def _share(wrote, first, writer):
     if not (name := recorded(first.get(writer))):
         return None, rows
     effort = recorded(first.get(f"{writer}_effort"))
-    wrote[_seat(name, effort)].append((recorded(first.get("orchestrator_model")), rows))
+    release = recorded(first.get("orchestrator_harness")), recorded(first.get("orchestrator_model"))
+    wrote[_seat(name, effort)].append((release, rows))
     return (name, effort), rows
 
 
-def _orchestrated(by_seat, wrote, checks):
-    """Split each model's usage over what it wrote. An unknown release shares in each
-    model's usage. Where neither matches, the whole seat's work shares it.  What the seat's final
-    checks took (`checks`) is its reviewing, split evenly over all it wrote, whoever checked."""
+def _orchestrated(by_seat, turns, wrote, checks):
+    """Split each model's usage, and each release's own turns (`turns`), over what it wrote: what
+    it or no recorded release wrote, else all of it, as with a turn that recorded none.  What the
+    seat's final checks took (`checks`) is its reviewing, split evenly over all it wrote, whoever
+    checked."""
+    def split(used, among, reviewing=False):
+        for row, count in Counter(row for _, rows in among for row in rows).items():
+            row[reviewing].add(used, Fraction(count, len(among)))
+
     for seat, work in wrote.items():
         if seat in checks:
-            for (_, reviewer), count in Counter(row for _, rows in work for row in rows).items():
-                reviewer.add(checks[seat], Fraction(count, len(work)))
-        if seat not in by_seat:
-            continue
-        for model, used in by_seat[seat].by_model().items():
-            matches = [item for item in work if item[0] in (model, None)] or work
-            counts = Counter(row for _, rows in matches for row in rows)
-            for (row, _), count in counts.items():
-                row.add(used, Fraction(count, len(matches)))
+            split(checks[seat], work, reviewing=True)
+        for model, used in by_seat.get(seat, Usage()).by_model().items():
+            split(used, [item for item in work if item[0][1] in (model, None)] or work)
+        for ran, used in turns.get(seat, {}).items():
+            split(used, [item for item in work if ran[1] and (
+                item[0][1] is None or same_release(item[0], ran))] or work)
 
 
 def counted(usage=None, seats=None, *, until=None, with_own=False):
@@ -286,7 +295,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     with a text `outcome` (`disputed`) and of those the ones `conceded` or `dropped` (`taken_back`).
     It sums hours (`HOURS`) and `usage` by role (`week_meters.run_usage`) exactly over those same
     runs, including runs still in progress, and adds each task's share of its orchestrator's
-    usage (`_orchestrated`).
+    usage and own turns (`_orchestrated`).
     Each team and crew also holds the same of its tasks live (`usage_live`) and its own `VIEWS`
     over its tasks alone: per `SIZE`
     lines, smallest first, the tasks whose size is at most `upto` and over `upto` less SIZE,
@@ -422,7 +431,12 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     by_seat, turns, checks = seats or ({}, (), ())
     checked = {key[:2]: used for key, used in by_seat.items() if len(key) > 2}
     by_seat = {key: used for key, used in by_seat.items() if len(key) == 2}
-    _orchestrated(by_seat, wrote, checked)
+    took = defaultdict(lambda: defaultdict(Usage))    # {seat: {its (harness, model): its turns}}
+    for name, effort, harness, model, seconds in turns:
+        if math.isfinite(seconds):
+            ran = recorded(harness), recorded(model)
+            took[_seat(name, effort)][ran].seconds[ran] += Fraction(seconds)
+    _orchestrated(by_seat, took, wrote, checked)
     for team in (*teams.values(), *crews.values(), *own_teams.values()):
         for view, key, _ in VIEWS:
             team[view] = [{key: bucket, **count} for bucket, count in sorted(team[view].items())]

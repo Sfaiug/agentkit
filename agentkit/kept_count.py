@@ -10,7 +10,8 @@ import fcntl, json, math, os, subprocess, sys, tempfile, time
 from . import config, ledger, owner, rates
 
 FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
-AGE, VERSION, NICE, _UNSET = 3600, 3, 19, object()
+AGE, VERSION, NICE, _UNSET = 3600, 4, 19, object()
+HOURS = ("build", "review")
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
 _stat = lambda info: (info.st_ino, info.st_mtime_ns, info.st_size)
 _finite = lambda v: type(v) in (int, float) and math.isfinite(v)
@@ -24,10 +25,11 @@ def _unpack(raw):
     if not (isinstance(raw, dict) and type(raw.get("version")) is int
             and raw["version"] == VERSION and _finite(raw.get("at"))):
         return None
-    def usage(pts, unr):
+    def usage(pts, unr, secs):
         used = rates.Usage()
         used.points.update({(p, pl, m): Fraction(v) for p, pl, m, v in pts})
         used.unrated.update({m: Fraction(v) for m, v in unr})
+        used.seconds.update({(h, m): Fraction(v) for h, m, v in secs})
         return used
     try:
         plans, r_teams, r_worked = raw["plans"], raw["teams"], raw["worked"]
@@ -35,7 +37,7 @@ def _unpack(raw):
                 and all(isinstance(p, str) and isinstance(f, list) and all(isinstance(n, str) for n in f) for p, f in plans.items())):
             return None
         teams = [{**{r: t[r] for r in ledger.ROLES}, **{k: t[k] for k in ledger.OWN_COUNTS},
-                  "hours": {p: None if t["hours"][p] is None else Fraction(t["hours"][p]) for p in ledger.HOURS},
+                  "hours": {p: None if t["hours"][p] is None else Fraction(t["hours"][p]) for p in HOURS},
                   "usage": {r: usage(*t["usage"][r]) for r in ledger.ROLES}} for t in r_teams
                  if all(t[r] is None or isinstance(t[r], dict) for r in ledger.ROLES) and all(type(t[k]) is int for k in ledger.OWN_COUNTS)]
         worked = {(n, e, h, m): gaps for n, e, h, m, gaps in r_worked if isinstance(gaps, list)}
@@ -60,10 +62,11 @@ def read(since=_UNSET, *, with_at=False):
 
 def write(plans, own_teams, worked, at=None):
     """Write the kept count atomically as plain JSON; returns its stat stamp."""
-    u = lambda d: [[[p, pl, m, _text(v)] for (p, pl, m), v in d.points.items()], [[m, _text(v)] for m, v in d.unrated.items()]]
+    u = lambda d: [[[p, pl, m, _text(v)] for (p, pl, m), v in d.points.items()], [[m, _text(v)] for m, v in d.unrated.items()],
+                   [[*ran, _text(v)] for ran, v in d.seconds.items()]]
     body = {"version": VERSION, "at": time.time() if at is None else at, "plans": {p: list(f) for p, f in (plans or {}).items()},
             "teams": [{**{r: t[r] for r in ledger.ROLES}, **{k: t[k] for k in ledger.OWN_COUNTS},
-                       "hours": {p: _text(t["hours"][p]) for p in ledger.HOURS},
+                       "hours": {p: _text(t["hours"][p]) for p in HOURS},
                        "usage": {r: u(t["usage"][r]) for r in ledger.ROLES}} for t in own_teams],
             "worked": [[*k, [g if ledger._whole(g) else None for g in gaps]]
                        for k, gaps in worked.items()]}
