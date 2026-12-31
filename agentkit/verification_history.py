@@ -16,6 +16,7 @@ from . import config, gitcall, local_objects, retention, suite_entry
 
 CEILING = 10_000    # revisions one window reads at most, whatever limit its caller asks for
 RULE_BYTES = 1 << 20    # AGENTS.md read at most: far past any real one, never a whole store in memory
+TREE_BYTES = 1 << 20    # one tree read at most when scanning candidates (ls-tree output stays ~2x)
 _BATCH_SIZE = 32    # Resolving ^{tree} can keep commit messages until Git exits.
 
 
@@ -201,8 +202,8 @@ def _rule(git, tree, listed):
         return None
 
 
-def _tree_blobs(git, tree, paths, width):
-    """Map regular candidate paths in verified tree `tree` to their blob OIDs."""
+def _tree_blobs(git, tree, paths, width, *, extra=()):
+    """Map regular candidate paths in tree `tree` to their blob OIDs."""
     groups = {}
     for path, rest in paths:
         head, sep, tail = rest.partition("/")
@@ -211,19 +212,31 @@ def _tree_blobs(git, tree, paths, width):
         groups.setdefault(head, []).append((path, tail))
     if not groups:
         return {}
-    listed = _checked(git, "--literal-pathspecs", "ls-tree", "-z", tree, "--", *sorted(groups))
+    # Verify tree type and bound its size before listing whole: path-filtered ls-tree stops
+    # early on out-of-order trees, and ls-tree on an OID peels commits and tags.
+    stored = _checked(git, "cat-file", "--batch-check=%(objecttype) %(objectsize)", input=f"{tree}\n".encode())
+    size = re.fullmatch(rb"tree ([0-9]+)\n", stored)
+    if not size or int(size[1]) > TREE_BYTES:
+        raise ValueError("unreadable Git tree")
+    listed = _checked(git, "ls-tree", "-z", tree)
     if not listed:
         return {}
     if not listed.endswith(b"\0"):
         raise ValueError("malformed tree listing")
+    watched = groups.keys() | set(extra)
     blobs, subtrees, seen = {}, [], set()
     for raw in listed[:-1].split(b"\0"):
         meta, sep, name = raw.decode("utf-8", "surrogateescape").partition("\t")
+        if not sep:
+            raise ValueError("invalid tree entry")
+        if name not in watched:
+            continue
         fields = meta.split()
-        if (not sep or name not in groups or name in seen or len(fields) != 3
-                or not local_objects._oid(fields[2], width)):
+        if name in seen or len(fields) != 3 or not local_objects._oid(fields[2], width):
             raise ValueError("invalid tree entry")
         seen.add(name)
+        if name not in groups:
+            continue
         mode, kind, oid = fields
         if (mode, kind) not in (("100644", "blob"), ("100755", "blob"), ("120000", "blob"),
                                 ("040000", "tree"), ("160000", "commit")):
@@ -235,18 +248,14 @@ def _tree_blobs(git, tree, paths, width):
                 blobs[path] = oid
         if nested and mode == "040000":
             subtrees.append((oid, nested))
-    if subtrees:
-        oids = list(dict.fromkeys(oid for oid, _ in subtrees))
-        # ls-tree on an OID directly would peel a commit or tag stored as a subtree.
-        if any(line != f"{oid} tree\n" for oid, line in _batch(git, oids)):
-            raise ValueError("unreadable Git tree")
-        for oid, nested in subtrees:
-            blobs.update(_tree_blobs(git, oid, nested, width))
+    for oid, nested in subtrees:
+        blobs.update(_tree_blobs(git, oid, nested, width))
     return blobs
 
 
 def _candidates(git, tree, paths):
-    blobs = _tree_blobs(git, tree, [(path, path) for path in dict.fromkeys(paths)], len(tree))
+    blobs = _tree_blobs(git, tree, [(path, path) for path in dict.fromkeys(paths)], len(tree),
+                        extra=("AGENTS.md",))
     data = {oid: _blob(git, oid) for oid in dict.fromkeys(blobs.values())}
     return {path: data[oid] for path, oid in blobs.items()}
 
@@ -259,6 +268,13 @@ def _subject(git, tree, listed):
     suites = gitcall.front_values(text, "tests")
     if suites:
         return (tree, blob, suites[0]) if len(suites) == 1 and suites[0] else None
+    # Only a closed front-matter block at the start of AGENTS.md omits `tests:` cleanly;
+    # leading whitespace, an unclosed fence or a bare `tests:` line declines discovery.
+    front = gitcall.FRONT.match(text)
+    if (not front or text[front.end():front.end() + 1] not in ("", "\n")
+            or any(line.strip().partition(":")[0].strip() == "tests" and ":" in line
+                   for line in front.group(1).splitlines())):
+        return None
     try:
         command = suite_entry.discover(lambda *paths: _candidates(git, tree, paths))
     except ValueError:

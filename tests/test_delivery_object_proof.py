@@ -924,7 +924,7 @@ class ObjectProof(Sandbox):
         # Signal interruption during candidate discovery in _matches still defers.
         real_run = subprocess.run
         def kill_candidates(cmd, *a, **kw):
-            if "--literal-pathspecs" in cmd:
+            if cmd[:3] == ["git", "ls-tree", "-z"] and "--" not in cmd:
                 return subprocess.CompletedProcess(cmd, -9, b"", b"")
             return real_run(cmd, *a, **kw)
         with patch.object(subprocess, "run", kill_candidates), self.assertRaises(verification.Deferred):
