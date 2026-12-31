@@ -99,6 +99,35 @@ class SevenDayWindow(unittest.TestCase):
         self.assertEqual({line.split()[0] for line in lines if RUN_ID.match(line)},
                          self.current)
 
+    def test_pending_lists_waiting_handbacks_older_than_seven_days(self):
+        reason = "session closed by the owner"
+        with Home() as home:
+            old_wait = ended(home, "old-wait", 8, merged=True, handback_pending=True,
+                             handback_wait_reason=reason)
+            old_done = ended(home, "old-done", 8, no_merge=True)
+            new_wait = ended(home, "new-wait", 1, merged=True, handback_pending=True,
+                             handback_wait_reason=reason)
+            new_done = ended(home, "new-done", 1, no_merge=True)
+            for args in (("--pending",), ("--pending", "--plain")):
+                done = home.ak("run", "status", *args)
+                self.assertEqual(done.code, 0, done.err)
+                for run_id in (new_wait, old_wait):
+                    row(done.out, run_id)
+                for run_id in (new_done, old_done):
+                    self.assertNotIn(run_id, done.out)
+                self.assertEqual(done.out.count(f"hand-back waiting: {reason}"), 2)
+                self.assertEqual(done.out.splitlines()[-1], HIDDEN.format(0))
+            done = home.ak("run", "status", "--pending", "--json")
+            self.assertEqual(done.code, 0, done.err)
+            self.assertEqual({entry["run_id"] for entry in json.loads(done.out)},
+                             {new_wait, old_wait})
+            # Without --pending the seven-day window still hides both older runs.
+            plain = home.ak("run", "status")
+            self.assertEqual(plain.code, 0, plain.err)
+            self.assertNotIn(old_wait, plain.out)
+            self.assertNotIn(old_done, plain.out)
+            self.assertEqual(plain.out.splitlines()[-1], HIDDEN.format(2))
+
 
 class OldTimeBudgets(unittest.TestCase):
     def test_a_record_with_the_old_budgets_runs_under_todays_limits(self):
