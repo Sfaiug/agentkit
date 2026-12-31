@@ -2375,7 +2375,7 @@ def _intent(name, done_at):
         if None in known:
             return
         last, since, then = max(known, key=lambda row: (row[0] is not None, row[0]))
-        began = next((at for at, *_ in said if (last or 0) < at <= done_at), None)
+        began = next((at for at, *_ in said if (last is None or at > last) and at <= done_at), None)
         if work == then or (last is None and began < since):
             began = None
     # the runs the seat started for it, whose going live is the intent's

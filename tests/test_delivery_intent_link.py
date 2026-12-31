@@ -105,6 +105,11 @@ class DeliveryIntentLink(Sandbox):
             self.done(at)
             self.assertEqual(self.receipts()[0][-1], ("claude:c", at, None))
 
+    def test_a_first_word_at_time_zero_still_ends_in_a_finish(self):
+        self.said("a", 0)
+        self.done(30)
+        self.assertEqual(self.receipts(), ([("claude:a", 30, 0)], []))
+
     def done_during_change(self, at, **fields):
         read = notify.conversation_of
 
