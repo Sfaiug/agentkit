@@ -19,6 +19,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_json_counts_tasks_by_team import history, run
+from test_key_your_runs_screen import your_runs_drawn
 
 MODELS = {"lead": {"harness": "claude", "model": "lead-1"},
           "builder": {"harness": "codex", "model": "nova-3", "effort": "max"},
@@ -52,7 +53,7 @@ class YourRunsARowIsAModel(unittest.TestCase):
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.open("Your runs")
-        shown = lines(term.wait(lambda s: "esc back" in s and "Nova 2 max" in s))
+        shown = lines(term.wait(your_runs_drawn))
         self.assertTrue(shown[2].startswith("Your team now: 35 of 35 tasks merged"), shown[2])
         self.assertEqual(builders(shown), [["■", "Nova", "3", "max", "35"],
                                            ["□", "Nova", "2", "max", "20"]])

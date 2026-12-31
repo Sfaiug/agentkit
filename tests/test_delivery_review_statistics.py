@@ -6,6 +6,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import home_of
+from test_key_your_runs_screen import your_runs_drawn
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -20,7 +21,7 @@ class DeliveryReviewStatistics(unittest.TestCase):
         term = Terminal(home, size=(40, 60), env=ENV)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
         term.open("Your runs")
-        screen = term.wait(lambda s: "esc back" in s and "REVIEWER" in s)
+        screen = term.wait(your_runs_drawn)
         # Keep each pair together whether the row folds before or after its issue count.
         shown = lines(screen.replace("  issues ", "\n  issues ")
                       .replace("\n  taken back ", "  taken back ")

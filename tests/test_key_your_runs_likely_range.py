@@ -14,6 +14,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
+from test_key_your_runs_screen import your_runs_drawn
 
 # The team now (nova orchestrating, bolt building, crux reviewing) 40 tasks, 20 live; gale
 # building 400 under crux, 200 live; and echo reviewing 20 of gale's, so under the builder in
@@ -31,7 +32,7 @@ class YourRunsLikelyRange(unittest.TestCase):
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.open("Your runs")
-        shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
+        shown = lines(term.wait(your_runs_drawn))
 
         def row(name):
             """The words after the mark and `name` on its row's line."""
