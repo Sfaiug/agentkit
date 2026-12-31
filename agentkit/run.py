@@ -2016,7 +2016,7 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True, v
             if why:
                 raise Refused(why)
             # ... and a PR off the default branch or too large for the seat is refused before it waits for a slot
-            checkout = checkout_for(f"{owner}/{name}", log)
+            checkout, same_checkouts = _preflight_checkout(f"{owner}/{name}", log)
             why = own_pr_base_refusal(checkout, number, info["baseRefName"])
             if why:
                 raise Refused(why)
@@ -2109,7 +2109,7 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True, v
         done["judged_on"] = version
         if url and is_own:
             done.setdefault("repo", str(checkout))
-            if done.get("repo") == str(checkout) and (pair := commit_pair(base_sha, head)):
+            if done.get("repo") in same_checkouts and (pair := commit_pair(base_sha, head)):
                 done[run_record.PREFLIGHT_PR_COMMITS] = {"base_sha": pair[0], "head_sha": pair[1]}
             else:
                 done.pop(run_record.PREFLIGHT_PR_COMMITS, None)
@@ -3348,6 +3348,23 @@ def local_checkout(name_with_owner):
         if _matches_checkout(path, name_with_owner):
             return path
     return None
+
+
+def _preflight_checkout(name_with_owner, log):
+    """Locate the PR checkout and any discovered aliases sharing its Git directory."""
+    discovered = {}
+    token = orch._LISTED_DIRS.set(discovered)
+    try:
+        checkout = checkout_for(name_with_owner, log)
+    finally:
+        orch._LISTED_DIRS.reset(token)
+    same = {str(checkout)}
+    if known := discovered.get(checkout):
+        common = known[0]
+        same.update(str(path) for path, info in discovered.items() if info and info[0] == common)
+        if common.name == ".git":
+            same.add(str(common.parent))
+    return checkout, same
 
 
 def checkout_for(name_with_owner, log):

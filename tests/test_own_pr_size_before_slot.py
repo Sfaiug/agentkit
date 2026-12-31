@@ -482,6 +482,31 @@ class OwnPrSizeBeforeSlot(OwnPr):
                          {"base_sha": base_sha, "head_sha": later})
         self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt, later.txt"])
 
+        # Rejudgement via a symlink alias to the same checkout keeps repo and updates the hint.
+        remote = self.root / "mirrors/acme/widget.git"
+        remote.parent.mkdir(parents=True)
+        remote.symlink_to(self.remote)
+        self.git("remote", "set-url", "origin", str(remote))
+        original, alias = config.CODE / "acme", config.CODE / "a-new-alias"
+        alias.symlink_to(self.repo)
+        with record.record(directory) as saved:
+            saved["repo"] = str(original)
+        with patch.object(run, "checkout_for", side_effect=lambda name, _log: run.local_checkout(name)):
+            run.preflight(directory, {"--review-pr": URL}, lambda _: None,
+                          validate=self.assertIsNotNone)
+        aliased = record.read_state(directory)
+        self.assertEqual((aliased["repo"], aliased[record.PREFLIGHT_PR_COMMITS]),
+                         (str(original), {"base_sha": base_sha, "head_sha": later}))
+        self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt, later.txt"])
+
+        # Replacement refs (caller namespace or local git replace) never alter the saved snapshot.
+        self.git("update-ref", f"refs/local-history/{later}", base_sha)
+        with patch.dict(os.environ, {"GIT_REPLACE_REF_BASE": "refs/local-history/"}):
+            self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt, later.txt"])
+        self.git("replace", later, base_sha)
+        self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt, later.txt"])
+        self.git("replace", "-d", later)
+
         # Rejudgement with a pre-existing different repo preserves it and drops stale commits.
         prior = str(self.root / "other" / self.repo.name)
         with record.record(directory) as saved:
@@ -490,15 +515,23 @@ class OwnPrSizeBeforeSlot(OwnPr):
         rejudged = record.read_state(directory)
         self.assertEqual((rejudged["repo"], record.PREFLIGHT_PR_COMMITS in rejudged), (prior, False))
 
-        # Missing or broken hints are ignored cleanly.
-        for bad in (None, {"base_sha": base_sha, "head_sha": "0" * 40}, {"base_sha": "bad"}):
+        # Missing, broken or inconsistent hints and identities are ignored cleanly.
+        for fields in ({record.PREFLIGHT_PR_COMMITS: None},
+                       {record.PREFLIGHT_PR_COMMITS: {"base_sha": base_sha, "head_sha": "0" * 40}},
+                       {record.PREFLIGHT_PR_COMMITS: {"base_sha": "bad"}},
+                       {"review_pr": "not-a-pr"}, {"review_pr": URL[:-1] + "8"},
+                       {"own_pr": None}, {"own_pr": 0}):
             with record.record(directory) as saved:
-                saved["repo"] = str(self.repo)
-                if bad is None:
+                saved.update(repo=str(self.repo), review_pr=URL,
+                             **{record.PREFLIGHT_PR_COMMITS: {"base_sha": base_sha, "head_sha": later}})
+                saved.pop("own_pr", None)
+                saved.update(fields)
+                if saved.get(record.PREFLIGHT_PR_COMMITS) is None:
                     saved.pop(record.PREFLIGHT_PR_COMMITS, None)
-                else:
-                    saved[record.PREFLIGHT_PR_COMMITS] = bad
             self.assertEqual(project(), empty)
+        with record.record(directory) as saved:
+            saved.update(review_pr=URL)
+            saved.pop("own_pr", None)
 
         # Once the run has a worktree, use the ordinary view alone, even when clean.
         wt = self.root / "wt-pr"

@@ -2015,6 +2015,9 @@ def checkouts(stands=None):
                   key=lambda path: path.name)
 
 
+_LISTED_DIRS = contextvars.ContextVar("orch._LISTED_DIRS", default=None)
+
+
 def listed():
     """{every checkout that stands for a project: the project's checkout}, a second clone of
     agentkit standing for agentkit's own (`checkouts`).  A repository's own checkout stands
@@ -2024,6 +2027,8 @@ def listed():
              if config.CODE.is_dir() else [])
     own = update.agentkit_dir()
     dirs = {path: git_dirs(path) for path in (*found, own)}
+    if (seen := _LISTED_DIRS.get()) is not None:
+        seen.update(dirs)
     stands = {path for path, known in dirs.items()
               if known and (not known[1] or path == own or path.name == own.name)}
     mains = {dirs[path][0] for path in stands}
@@ -4880,11 +4885,24 @@ def _preflight_pr_files(state):
     """Tracked paths between the merge base and PR head seen at preflight, before a worktree."""
     from . import prompts
     if (state.get("worktree")
-            or not run_record.text(state, "review_pr")
             or transitions.run_kind(state) not in ("PR", "seat PR")
-            or state.get("tidy_suite")
-            or state.get("own_pr") is False
-            or not (state.get("own_pr") is True or run_record.text(state, "own_orchestrator"))):
+            or state.get("tidy_suite")):
+        return []
+    review_pr = state.get("review_pr")
+    key = (transitions.pr_key(review_pr)
+           if isinstance(review_pr, str) and transitions.PR_PARTS.fullmatch(review_pr) else None)
+    if not key:
+        return []
+    if "launch_opts" in state:
+        opts = state["launch_opts"]
+        if not isinstance(opts, dict) or transitions.pr_key(opts.get("--review-pr")) != key:
+            return []
+    if state.get("pr") is not None and transitions.pr_key(state.get("pr")) != key:
+        return []
+    if "own_pr" in state:
+        if state["own_pr"] is not True:
+            return []
+    elif not run_record.text(state, "own_orchestrator"):
         return []
     commits = state.get(run_record.PREFLIGHT_PR_COMMITS)
     pair = (prompts.commit_pair(commits.get("base_sha"), commits.get("head_sha"))
@@ -4892,13 +4910,22 @@ def _preflight_pr_files(state):
     repo = run_record.text(state, "repo")
     if not pair or not repo or not os.path.isdir(repo):
         return []
+    base, head = pair
     _, local_env = _project_git_env()
+    env = {**local_env, "GIT_NO_REPLACE_OBJECTS": "1"}
+    env.pop("GIT_REPLACE_REF_BASE", None)
+    git = ["git", "-C", repo, "--no-replace-objects", "-c", "core.fsmonitor=false"]
+    run = partial(_project_git, env=env, deadline=time.monotonic() + 10)
     try:
-        out = _project_git(
-            ["git", "-C", repo, "-c", "core.fsmonitor=false", "-c", "diff.relative=false",
-             "diff-tree", "--no-commit-id", "-r", "--name-only", "-z", "--no-renames",
-             f"{pair[0]}^{{commit}}", f"{pair[1]}^{{commit}}", "--"],
-            env=local_env, deadline=time.monotonic() + 10)
+        checked = [line.split()[:2] for line in run(
+            [*git, "cat-file", "--batch-check"],
+            data=f"{base}\n{head}\n".encode()).decode().splitlines()]
+        if checked != [[base, "commit"], [head, "commit"]]:
+            return []
+        run([*git, "merge-base", "--is-ancestor", base, head], streams=subprocess.DEVNULL)
+        out = run([*git, "-c", "diff.relative=false",
+                   "diff-tree", "--no-commit-id", "-r", "--name-only", "-z", "--no-renames",
+                   base, head, "--"])
     except (OSError, subprocess.SubprocessError):
         return []
     return [path for path in os.fsdecode(out).split("\0") if path.strip() and path.isprintable()]

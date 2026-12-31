@@ -242,6 +242,13 @@ class InFlightByRepo(Sandbox):
         (self.acme / "keep.py").write_text("edited\n")
         git("commit", "-qam", "pr")
         head = git("rev-parse", "HEAD")
+        git("tag", "-a", "rel", "-m", "rel", head)
+        tag = git("rev-parse", "rel")
+        git("checkout", "-q", base)
+        (self.acme / "sibling.py").write_text("other\n")
+        git("add", "sibling.py")
+        git("commit", "-qm", "sib")
+        sibling = git("rev-parse", "HEAD")
         blob = git("rev-parse", f"{head}:keep.py")
         tree = git("rev-parse", f"{head}^{{tree}}")
         hint = {"base_sha": base, "head_sha": head}
@@ -252,12 +259,16 @@ class InFlightByRepo(Sandbox):
         self.add_run("ended", "design", self.acme, state="pass", **good)
         self.add_run("smoke", "design", self.acme,
                      task=str(config.TMP / "smoke-test" / "task.md"), **good)
-        self.add_run("external", "design", self.acme, review_pr=url, own_pr=False,
-                     own_orchestrator="opus", **{run_record.PREFLIGHT_PR_COMMITS: hint})
-        self.add_run("unmarked", "design", self.acme, review_pr=url,
-                     **{run_record.PREFLIGHT_PR_COMMITS: hint})
-        self.add_run("task", "design", self.acme, own_orchestrator="opus",
-                     **{run_record.PREFLIGHT_PR_COMMITS: hint})
+        for name, extra in (
+                ("external", {"review_pr": url, "own_pr": False, "own_orchestrator": "opus"}),
+                ("null-own", {"review_pr": url, "own_pr": None, "own_orchestrator": "opus"}),
+                ("zero-own", {"review_pr": url, "own_pr": 0, "own_orchestrator": "opus"}),
+                ("unmarked", {"review_pr": url}),
+                ("bad-url", {"review_pr": "not-a-pr", "own_orchestrator": "opus"}),
+                ("mismatch-opt", {"review_pr": url, "own_orchestrator": "opus",
+                                  "launch_opts": {"--review-pr": url[:-1] + "8"}}),
+                ("task", {"own_orchestrator": "opus"})):
+            self.add_run(name, "design", self.acme, **{run_record.PREFLIGHT_PR_COMMITS: hint, **extra})
         self.add_run("repair", "design", self.acme, repair={"command": "make"}, **good)
         self.add_run("split", "design", self.acme, split_suite="make", **good)
         self.add_run("tidy", "design", self.acme, tidy_suite="make", **good)
@@ -271,11 +282,35 @@ class InFlightByRepo(Sandbox):
                                  {"base_sha": base, "head_sha": "a" * 64},
                                  {"base_sha": base, "head_sha": "0" * 40},
                                  {"base_sha": base, "head_sha": blob},
-                                 {"base_sha": base, "head_sha": tree}]):
+                                 {"base_sha": base, "head_sha": tree},
+                                 {"base_sha": base, "head_sha": tag},
+                                 {"base_sha": sibling, "head_sha": head}]):
             self.add_run(f"bad-{n}", "design", self.acme, review_pr=url, own_orchestrator="opus",
                          **{run_record.PREFLIGHT_PR_COMMITS: bad})
         self.assertEqual(self.project("acme"),
                          ["filed fix-api under acme", "nothing else in flight on acme"])
+
+        # SHA-256 checkout rejects 40-char prefixes and accepts full 64-char commit IDs.
+        (self.bramble / ".git").rmdir()
+        g256 = lambda *a: subprocess.run(
+            ["git", "-C", str(self.bramble), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+            check=True, capture_output=True, text=True).stdout.strip()
+        g256("init", "-q", "--object-format=sha256", "-b", "main")
+        g256("commit", "-qm", "base", "--allow-empty")
+        b256 = g256("rev-parse", "HEAD")
+        (self.bramble / "foo.py").write_text("x\n")
+        g256("add", "foo.py")
+        g256("commit", "-qm", "head")
+        h256 = g256("rev-parse", "HEAD")
+        self.add_run("short256", "design", self.bramble, review_pr=url, own_pr=True,
+                     **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": b256[:40], "head_sha": h256[:40]}})
+        self.assertEqual(self.project("bramble"),
+                         ["filed fix-api under bramble", "nothing else in flight on bramble"])
+        self.add_run("full256", "design", self.bramble, review_pr=url, own_pr=True,
+                     **{run_record.PREFLIGHT_PR_COMMITS: {"base_sha": b256, "head_sha": h256}})
+        self.assertEqual(self.project("bramble"), [
+            "filed fix-api under bramble", "in flight on bramble, plan around it:",
+            "  design", "    PR files at preflight: foo.py"])
 
 
 if __name__ == "__main__":
