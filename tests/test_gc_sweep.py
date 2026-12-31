@@ -585,7 +585,7 @@ class GcSweep(Sandbox):
         self.assertFalse(old.exists())
         self.assertFalse(directory.exists())
 
-    def test_repository_swapped_during_first_locked_scan_keeps_both_branches(self):
+    def test_repository_swapped_before_or_after_worktree_removal_keeps_both_branches(self):
         directory, wt, branch = self.receipt("topic", self.repo)
         self.git(self.repo, "worktree", "lock", str(wt))
         (wt / "draft").write_text("only copy")
@@ -593,18 +593,33 @@ class GcSweep(Sandbox):
         moved = self.root / "moved"
         scans = retention.process_paths
 
-        def swap(**kw):
-            if wt in kw.get("own_locks", ()) and not moved.exists():
-                self.repo.rename(moved)
-                self.other.rename(self.repo)
-            return scans(**kw)
+        def sweep(before):
+            def swap(**kw):
+                if wt in kw.get("own_locks", ()) and wt.exists() == before and not moved.exists():
+                    self.repo.rename(moved)
+                    self.other.rename(self.repo)
+                return scans(**kw)
 
-        with patch.object(retention, "process_paths", swap):
-            self.assertEqual(gc.sweep(lambda _: None), [])
-        self.assertTrue(self.branch_exists(moved, branch))
-        self.assertTrue(self.branch_exists(self.repo, branch))
+            with patch.object(retention, "process_paths", swap):
+                self.assertEqual(gc.sweep(lambda _: None), [])
+            self.assertTrue(self.branch_exists(moved, branch))
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            self.assertTrue((directory / "run.json").is_file())
+            self.repo.rename(self.other)
+            moved.rename(self.repo)
+
+        sweep(before=True)
         self.assertEqual((wt / "draft").read_text(), "only copy")
-        self.assertTrue((directory / "run.json").is_file())
+        self.git(self.repo, "worktree", "unlock", str(wt))
+        sweep(before=False)
+        self.assertFalse(wt.exists())
+
+    def test_last_worktree_releases_its_branch_without_inode_generations(self):
+        _, wt, branch = self.receipt("last", self.repo)
+        with patch.object(fcntl, "ioctl", side_effect=OSError(errno.ENOTTY, "unsupported")):
+            gc.sweep(lambda _: None)
+        self.assertFalse(wt.exists())
+        self.assertFalse(self.branch_exists(self.repo, branch))
 
     def test_fallback_requires_git_to_open_the_repository_after_the_last_scan(self):
         directory, wt, branch = self.receipt("alpha", self.repo)

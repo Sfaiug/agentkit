@@ -2418,6 +2418,30 @@ def checkout_layout(repo):
         return None
 
 
+@contextmanager
+def changing_common_dir(layout):
+    """Keep the original checkout layout, allowing writes to its common directory."""
+    checkout, own, common, (root_id, own_id, common_id, *rest), inputs = layout
+    if common_id[2] is not None:
+        yield lambda: layout
+        return
+    # Without an inode generation, only the open directory can supply a new
+    # ctime without accepting a replacement at the same path.
+    fd = os.open(common, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY)
+    try:
+        if _stat_id(os.fstat(fd)) != common_id:
+            raise ValueError("the common Git directory changed")
+
+        def updated():
+            current = _stat_id(os.fstat(fd))
+            ids = root_id, current if own == common else own_id, current, *rest
+            return checkout, own, common, ids, inputs
+
+        yield updated
+    finally:
+        os.close(fd)
+
+
 def _backlink(own, checkout):
     """The record by which a linked worktree's git directory `own` names its checkout's `.git`, as
     read: ValueError or OSError where that is not the one in `checkout`."""

@@ -974,24 +974,28 @@ def _take_checkout(state, wt, log, keep_branch, *,
     def verify_repo(*, commit=None):
         # A readable layout alone cannot tell whether Git can still open it.
         common = gitcall.common_dir(repo, env)
-        if not layout or common != layout[2] or gitcall.checkout_layout(repo) != layout:
+        if common != layout[2] or gitcall.checkout_layout(repo) != layout:
             raise ValueError("could not confirm the same repository")
         return common
 
     check_activity()
-    verify = None
     if not locked:
         # Git can remove a directory that returned since our failed open.
         verify = gc.retire_missing_checkout(repo, wt, branch)
     else:
-        if gitcall.checkout_layout(repo) != layout:
+        verify = verify_repo
+        if not layout or gitcall.checkout_layout(repo) != layout:
             return _refuse(state, wt, log, "its repository changed during cleanup", run_dir)
         if not os.path.samestat(locked, wt.lstat()):
             return _refuse(state, wt, log, "it was replaced during cleanup", run_dir)
         dot = wt / ".git"
         before = dot.lstat()
         try:
-            code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt), env=env)
+            # Removing the last registration can also remove .git/worktrees.
+            with gitcall.changing_common_dir(layout) as updated:
+                code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt), env=env)
+                if code == 0:
+                    layout = updated()
         except run.Stopped as exc:
             log(f"WARN could not remove worktree {wt}: {exc}")
             return False
@@ -1001,10 +1005,8 @@ def _take_checkout(state, wt, log, keep_branch, *,
             partial = tree_missing(dot)
             if partial:
                 check_activity()
-            else:
-                if not _unregistered(dot, locked, verify_repo, check_activity):
-                    return _refuse(state, wt, log, out, run_dir)
-                verify = verify_repo
+            elif not _unregistered(dot, locked, verify_repo, check_activity):
+                return _refuse(state, wt, log, out, run_dir)
             if (wt.parent != config.WT or not retention.safe(wt)
                     or not os.path.samestat(locked, wt.lstat())):
                 return _refuse(state, wt, log, "could not confirm the same checkout", run_dir)
