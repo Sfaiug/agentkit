@@ -218,7 +218,7 @@ class ProjectView(Sandbox):
         base = git(self.acme, "rev-parse", "HEAD")
         (self.acme / "my  dir").mkdir()
         (self.acme / "my  dir/a.py").write_text("new\n")
-        (self.acme / "app.py").write_text("two\n")
+        (self.acme / "kept.py").write_text("two\n")
         git(self.acme, "add", ".")
         git(self.acme, "commit", "-qm", "pr")
         head = git(self.acme, "rev-parse", "HEAD")
@@ -230,11 +230,12 @@ class ProjectView(Sandbox):
         heading = ["filed fix-api under acme", "in flight on acme, plan around it:", "  builder", "    plan: update the menu"]
         with patch.object(terminal, "layout_width", return_value=36):
             self.assertEqual(self.file().splitlines(), heading + [
-                "    PR files at preflight: app.py,", "    my  dir/a.py", "    changing: app.py"])
+                "    PR files at preflight: kept.py,", "    my  dir/a.py", "    changing: app.py"])
+        clean_wt = self.root / "wt-pr-clean"
+        git(self.acme, "worktree", "add", "-q", "--detach", str(clean_wt), base)
         with run_record.record(config.RUNS / "r2") as saved:
-            saved.update(state="running", worktree=str(tree), base_sha=wt_base)
-        (tree / "app.py").write_text("one\n")
-        self.assertEqual(self.file().splitlines(), heading)
+            saved.update(state="running", worktree=str(clean_wt), base_sha=base)
+        self.assertEqual(self.file().splitlines(), heading + ["    changing: app.py"])
 
     def test_nothing_in_flight_says_so(self):
         self.plan("idle", "- [x] all done\n")

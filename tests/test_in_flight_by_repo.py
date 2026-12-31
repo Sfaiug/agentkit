@@ -255,15 +255,13 @@ class InFlightByRepo(Sandbox):
                                  {"base_sha": base, "head_sha": tag}, {"base_sha": sibling, "head_sha": head}]):
             self.add_run(f"bad-{n}", "design", self.acme, review_pr=url, own_orchestrator="opus", **{key: bad})
         self.assertEqual(self.project("acme"), ["filed fix-api under acme", "nothing else in flight on acme"])
-
         _, c256, b256 = self._git_repo(self.bramble, "--object-format=sha256")
         h256 = c256({"keep.py": "x\n"}, "head")
         self.add_run("s256", "design", self.bramble, review_pr=url, own_pr=True, **{key: {"base_sha": b256[:40], "head_sha": h256[:40]}})
         self.assertEqual(self.project("bramble"), ["filed fix-api under bramble", "nothing else in flight on bramble"])
         self.add_run("f256", "design", self.bramble, review_pr=url, own_pr=True, **{key: {"base_sha": b256, "head_sha": h256}})
-        self.assertEqual(self.project("bramble"), [
-            "filed fix-api under bramble", "in flight on bramble, plan around it:",
-            "  design", "    PR files at preflight: keep.py"])
+        self.assertEqual(self.project("bramble"), ["filed fix-api under bramble", "in flight on bramble, plan around it:",
+                                                   "  design", "    PR files at preflight: keep.py"])
 
 
 if __name__ == "__main__":

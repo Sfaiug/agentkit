@@ -466,30 +466,32 @@ class OwnPrSizeBeforeSlot(OwnPr):
         self.git("fetch", "-q", "--depth=1", "origin", "fix-api")
         self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt"])
         self.git("fetch", "-q", "--unshallow", "origin")
-
-        # A later push keeps the prior snapshot until rejudgement (including via a symlink alias).
+        # A later push keeps the prior snapshot until rejudgement (unchanged path and symlink alias).
         self.git("checkout", "-q", self.heads[0])
         (self.repo / "later.txt").write_text("added\n")
         self.git("add", "later.txt")
         self.git("commit", "-qm", "Later push")
         later = self.git("rev-parse", "HEAD")
         self.git("push", "-q", "--force", "origin", f"{later}:refs/heads/fix-api")
+        with record.record(directory) as saved:
+            saved["state"] = "queued"
+        self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt"])
+        run.preflight(directory, {"--review-pr": URL}, lambda _: None, validate=self.assertIsNotNone)
+        both = heading + ["    PR files at preflight: fence.txt, later.txt"]
+        self.assertEqual((record.read_state(directory)[record.PREFLIGHT_PR_COMMITS], project()),
+                         ({"base_sha": base_sha, "head_sha": later}, both))
         remote = self.root / "mirrors/acme/widget.git"
         remote.parent.mkdir(parents=True)
         remote.symlink_to(self.remote)
         self.git("remote", "set-url", "origin", str(remote))
         (config.CODE / "a-new-alias").symlink_to(self.repo)
         with record.record(directory) as saved:
-            saved.update(state="queued", repo=str(original))
-        self.assertEqual(project(), heading + ["    PR files at preflight: fence.txt"])
+            saved["repo"] = str(original)
         with patch.object(run, "checkout_for", side_effect=lambda name, _log: run.local_checkout(name)):
             run.preflight(directory, {"--review-pr": URL}, lambda _: None, validate=self.assertIsNotNone)
         aliased = record.read_state(directory)
-        self.assertEqual((aliased["repo"], aliased[record.PREFLIGHT_PR_COMMITS]),
-                         (str(original), {"base_sha": base_sha, "head_sha": later}))
-        both = heading + ["    PR files at preflight: fence.txt, later.txt"]
-        self.assertEqual(project(), both)
-
+        self.assertEqual((aliased["repo"], aliased[record.PREFLIGHT_PR_COMMITS], project()),
+                         (str(original), {"base_sha": base_sha, "head_sha": later}, both))
         # Replacement refs never alter the saved snapshot; different/non-string repos stay safe.
         self.git("update-ref", f"refs/local-history/{later}", base_sha)
         with patch.dict(os.environ, {"GIT_REPLACE_REF_BASE": "refs/local-history/"}):
@@ -507,11 +509,11 @@ class OwnPrSizeBeforeSlot(OwnPr):
                 after = record.read_state(directory)
                 self.assertEqual((after["repo"], after["judged_on"], record.PREFLIGHT_PR_COMMITS in after),
                                  (bad_repo, "new", False))
-
-        # Missing/broken hints stay quiet; once a worktree exists, use the ordinary view alone.
+        # Absent/broken hints stay quiet; once a worktree exists, use the ordinary view alone.
         for bad in (None, {"base_sha": base_sha, "head_sha": "0" * 40}):
             with record.record(directory) as saved:
-                saved.update(repo=str(self.repo), **{record.PREFLIGHT_PR_COMMITS: bad})
+                saved["repo"] = str(self.repo)
+                saved.pop(record.PREFLIGHT_PR_COMMITS, None) if bad is None else saved.__setitem__(record.PREFLIGHT_PR_COMMITS, bad)
             self.assertEqual(project(), empty)
         wt = self.root / "wt-pr"
         self.git("worktree", "add", "-q", "--detach", str(wt), base_sha)
