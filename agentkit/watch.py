@@ -306,18 +306,18 @@ def _tick_env(environ=None):
                "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
                config.FIRST_PROMPT_ENV, config.PROVIDER_ENV, config.REMOTE_CONTROL_ENV,
                orch.MENU_ENV, TICK_FOLLOW_ENV}
-    # Escape HOME/STATE literally so brackets or wildcards in them never act as globs.
+    # `*` is an account's name, one path component: a folder inside such a home is the user's own.
+    # HOME/STATE are escaped, so brackets or wildcards in them never act as globs.
     def matches(value, base, pat):
-        return bool(re.match("^" + re.escape(base) + ".*".join(re.escape(p) for p in pat.split("*")) + "$", value))
+        return re.fullmatch(re.escape(base) + config.HARNESS.pattern.join(map(re.escape, pat.split("*"))), value)
     for name, data in config.manifests():
         launch, account = data.get("launch") or {}, data.get("account") or {}
         dropped.update(w.partition("=")[0] for f in ("env", "off")
                        for w in launch.get(f) or [] if isinstance(w, str) and "=" in w)
         # a seat's login goes; the same variable at any other value is the user's own, and stays
+        key, pat = account.get("env"), account.get("drop") or ""
         pats = [*harness_load(name).seat_dirs(home),
-                *((home, pat[1:]) if pat.startswith("~") else ("", pat)
-                  for pat in account.get("drop") or [])]
-        key = account.get("env")
+                (home, pat[1:]) if pat.startswith("~") else ("", pat)]
         if key in env and any(matches(os.path.normpath(env[key]), base, pat) for base, pat in pats):
             dropped.add(key)
     for key in (*dropped, *(["DBUS_SESSION_BUS_ADDRESS"] if env.get("DBUS_SESSION_BUS_ADDRESS") == "disabled:" else [])):

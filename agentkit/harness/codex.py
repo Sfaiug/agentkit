@@ -428,8 +428,9 @@ def remote_home(remote):
 
 
 def seat_dirs(home):
-    return [(f"{folder}/", "codex-remote-*")
-            for folder in {os.path.normpath(str(config.STATE)), os.path.normpath(f"{home}/.agentkit/state")}]
+    # a seat on the usual login is given its home by name too (`codex.sh interactive`)
+    return [(f"{home}/.codex", ""), *(
+        (f"{folder}/", "codex-remote-*") for folder in {os.path.normpath(str(config.STATE)), os.path.normpath(f"{home}/.agentkit/state")})]
 
 
 def pairing_home(target):

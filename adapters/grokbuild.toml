@@ -136,10 +136,10 @@ kinds = ["idle_prompt"]
 name = "PostToolUse"
 state = "working"
 
-# The variable a seat's login is set in, and the values a seat gives it (`watch._tick_env`)
+# The variable a seat's login is set in, and its value on a named account, `*` (`watch._tick_env`)
 [account]
 env = "GROK_HOME"
-drop = ["~/.grok-*"]
+drop = "~/.grok-*"
 
 # The composer is grok's box: an empty `│ ❯` line, and the border underneath it carrying
 # the model, the effort and the permission mode.  The pattern matches the empty box only,

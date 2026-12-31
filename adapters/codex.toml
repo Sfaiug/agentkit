@@ -142,11 +142,10 @@ state = "asking"
 name = "PostToolUse"
 state = "working"
 
-# The variable a seat's login is set in, and the values a seat gives it (`watch._tick_env`):
-# one on the usual login is given its home by name too (`codex.sh interactive`)
+# The variable a seat's login is set in, and its value on a named account, `*` (`watch._tick_env`)
 [account]
 env = "CODEX_HOME"
-drop = ["~/.codex", "~/.codex-*"]
+drop = "~/.codex-*"
 
 [screen]
 # 0.167.0 opens its prompt row on `»` at `ultra` effort, and names a model in its status row by

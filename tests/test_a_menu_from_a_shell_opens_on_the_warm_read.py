@@ -182,9 +182,15 @@ class ShellWarmRead(Sandbox):
 
     def test_another_compared_environment_name_reads_first(self):
         self.start_server()
-        # the second is no login's: a Muse seat leaves it alone, whatever folder it names
-        for name, folder in (("CODEX_HOME", "other-codex"), ("XDG_DATA_HOME", ".muse-data")):
-            with self.subTest(name), patch.dict(os.environ, {name: str(Path.home() / folder)}), \
+        home = Path.home()
+        for name, value in (
+                ("CODEX_HOME", home / "other-codex"),
+                ("XDG_DATA_HOME", home / ".muse-data"),      # a Muse seat leaves it alone
+                # no account's: a name is one path component
+                ("CLAUDE_CONFIG_DIR", home / ".claude-work/config"), ("CODEX_HOME", home / ".codex-work/config"),
+                ("GROK_HOME", home / ".grok-work/config"), ("XDG_CONFIG_HOME", home / ".muse-work/config"),
+                ("OPENCODE_DB", "opencode-work/sessions.db")):
+            with self.subTest(name, value=value), patch.dict(os.environ, {name: str(value)}), \
                     patch.object(warm, "WAIT", None):
                 shown, read_now = self.watch_cold()
                 self.assertEqual(shown, [])

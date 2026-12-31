@@ -160,10 +160,10 @@ enforce = "nudge"
 [terminal]
 widest = 120
 
-# The variable a seat's login is set in, and the values a seat gives it (`watch._tick_env`)
+# The variable a seat's login is set in, and its value on a named account, `*` (`watch._tick_env`)
 [account]
 env = "OPENCODE_DB"
-drop = ["opencode-*.db"]
+drop = "opencode-*.db"
 
 [screen]
 # fullmatch against a bottom line: the input box, whose edges are `┃` and `╹` and whose

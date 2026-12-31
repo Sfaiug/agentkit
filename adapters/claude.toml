@@ -186,10 +186,10 @@ name = "PostCompact"
 state = "at_prompt"
 kinds = ["manual"]
 
-# The variable a seat's login is set in, and the values a seat gives it (`watch._tick_env`)
+# The variable a seat's login is set in, and its value on a named account, `*` (`watch._tick_env`)
 [account]
 env = "CLAUDE_CONFIG_DIR"
-drop = ["~/.claude-*"]
+drop = "~/.claude-*"
 
 [screen]
 # fullmatch against a bottom line: the input box, which is chrome and not anything Claude said;

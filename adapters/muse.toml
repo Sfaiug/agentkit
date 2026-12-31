@@ -132,10 +132,10 @@ interrupt = true
 [stop]
 enforce = "nudge"
 
-# The variable a seat's login is set in, and the values a seat gives it (`watch._tick_env`)
+# The variable a seat's login is set in, and its value on a named account, `*` (`watch._tick_env`)
 [account]
 env = "XDG_CONFIG_HOME"
-drop = ["~/.muse-*"]
+drop = "~/.muse-*"
 
 [screen]
 # 1.2.1 draws `❯` where 1.0.3 drew `⟩`; the shared footer already reads both.  The status line
