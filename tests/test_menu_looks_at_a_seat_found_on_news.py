@@ -26,7 +26,7 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         found, frames, holder, seen, listed = [], [], {}, [], threading.Event()
         watching, waking = menu.Live.watch, menu.Live._wake
 
-        def start(live, last):
+        def start(live, last, **_kw):
             holder["live"] = live
             watching(live, last)
             live.looker.join()
@@ -101,7 +101,7 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
     def test_first_warm_frame_opened_before_the_watcher_reads(self):
         watching, state = menu.Live.watch, menu.seat_row_state
 
-        def start(live, last):
+        def start(live, last, **_kw):
             live.watcher = object()     # no poll until the owner is back
             watching(live, last)
             self.assertIsNone(live.looker)

@@ -79,7 +79,7 @@ def _exactly(conn, size, deadline=None):
 
 def _start(repo, what="serve"):
     """A server, or for `look` a looker alone, unmarked: it outlives whatever `ak` started it.
-    Beside another it ends at once."""
+    Beside another it ends at once, a server once that one's socket is up."""
     import subprocess
     try:
         subprocess.Popen([sys.executable, os.path.join(repo, "agentkit", "warm.py"), what],
@@ -157,6 +157,15 @@ def _bind(name):
     except OSError:
         listener.close()
         raise
+
+
+def _unbind(name, ino):
+    """The socket `name` gone, where it is still the one bound as `ino`."""
+    try:
+        if os.stat(name).st_ino == ino:
+            os.unlink(name)
+    except OSError:
+        pass
 
 
 def serve(lock):
@@ -264,10 +273,7 @@ def serve(lock):
                     except OSError:
                         drop(subscriber)
         if sub_rx in ready:
-            word, fds, *_ = socket.recv_fds(sub_rx, 1, 1)
-            if word == b"L":
-                break                  # for the server of the menu it refused (`_answer`)
-            for fd in fds:
+            for fd in socket.recv_fds(sub_rx, 1, 1)[1]:
                 try:
                     subscriber = socket.socket(fileno=fd)   # refuses, unwritten, what is no socket
                 except OSError:
@@ -293,13 +299,9 @@ def serve(lock):
                     each.close()       # each subscriber the server's alone to let go
                 os.close(lock)
                 os.close(reads)
-                _answer(conn, latest, names, own, sub_tx, read_at=read_at)
+                _answer(conn, latest, names, own, sub_tx, read_at=read_at, ino=ino)
             conn.close()
-    try:
-        if os.stat(sock).st_ino == ino:
-            os.unlink(sock)            # the next menu goes cold rather than wait on this one
-    except OSError:
-        pass
+    _unbind(sock, ino)                 # the next menu goes cold rather than wait on this one
     listener.close()
     for subscriber in subscribers:
         subscriber.close()             # each screen hears at once that no wake will come
@@ -410,11 +412,11 @@ def _same_env(environ, names, own):
             for name in names] == own
 
 
-def _answer(conn, latest, names, own, subs=None, read_at=None):
+def _answer(conn, latest, names, own, subs=None, read_at=None, ino=None):
     """In a fork of the server: answer a menu's `read` with `latest`, and its `read_stamped` with
     `read_at`, when that read began, before it, where this checkout and its compared environment
-    (`names`, `own`) match, else have the server leave, on `subs`, for a menu that opens (`read`)
-    in no seat; hand a screen's `subscribe` to the server there where they do and
+    (`names`, `own`) match, else have the server leave, its socket (`ino`) gone, for a menu that
+    opens (`read`) in no seat; hand a screen's `subscribe` to the server on `subs` where they do and
     its code is this one's; stop a seat for `stop` where they do, once its client says go
     (`_stop`).  Never returns."""
     import math
@@ -433,8 +435,10 @@ def _answer(conn, latest, names, own, subs=None, read_at=None):
             if not _same_uid(conn):
                 pass
             elif not _same_env(environ, names, own):
-                if not stamped and os.fsencode(config.SESSION_ENV) not in environ:
-                    subs.send(b"L")
+                if not stamped and not environ.get(os.fsencode(config.SESSION_ENV)):
+                    # before the menu hears: the server it starts then waits for this one's lock
+                    _unbind(place(str(config.REPO))[1] + ".sock", ino)
+                    subs.send(b"L")     # wakes the server, to find it gone
             elif latest and (not stamped or read_at is not None and math.isfinite(read_at)):
                 stamp = struct.pack("!d", read_at) if stamped else b""
                 frame = os.fsencode(menu.CODE) + b"\0" + stamp + latest
@@ -568,10 +572,11 @@ def _ask(conn, *words, environ=os.environb, wait=None):
     return deadline
 
 
-def latest(code, wait=None):
+def latest(code, wait=None, dry_run=False):
     """The warm server's last read, where this checkout, its compared environment, this user and
-    `code` match and the server answers within `_limit(wait)`; else None."""
-    got = _last(code, wait, b"read")
+    `code` match and the server answers within `_limit(wait)`; else None, and a server of another
+    environment may leave (`_answer`), but for a `dry_run`, which starts none in its place."""
+    got = _last(code, wait, b"read_stamped" if dry_run else b"read")
     return got[0] if got else None
 
 
@@ -582,9 +587,8 @@ def latest_stamped(code, wait=None):
 
 
 def _last(code, wait, word):
-    """The warm server's answer to `word`, `read` for `latest` or `read_stamped` for
-    `latest_stamped`, as (read, read_at), read_at None for `read`, under `latest`'s rule; else
-    None."""
+    """The warm server's answer to `word`, `read` or `read_stamped`, as (read, read_at), read_at
+    None for `read`, under `latest`'s rule; else None."""
     import math
     import pickle
     import socket
@@ -680,7 +684,15 @@ if __name__ == "__main__":
                 mine = os.open(base + "-hook.lock", os.O_RDWR | os.O_CREAT, 0o600)
                 fcntl.lockf(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
             lock = os.open(base + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    # held with no socket: by one leaving, whose place this takes, or coming up
+                    if alone or os.path.lexists(base + ".sock"):
+                        raise
+                time.sleep(POLL)
         except OSError:
             sys.exit(0)                # one is up already
         sys.path[0] = REPO             # the package, not this directory's modules by bare names

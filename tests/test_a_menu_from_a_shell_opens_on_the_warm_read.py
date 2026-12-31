@@ -16,6 +16,7 @@ import pickle
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -123,13 +124,13 @@ class ShellWarmRead(Sandbox):
                     return
             time.sleep(0.01)
 
-    def watch_cold(self):
+    def watch_cold(self, **kw):
         """Build a menu as a shell does without starting its watcher thread; return (shown, read)."""
         live, shown = menu.Live(self.cfg), []
         self.addCleanup(live.close)
         live.watcher = object()                     # no thread: its read is this test's
         with patch.object(menu.Live, "read") as read_now:
-            live.watch(shown)
+            live.watch(shown, **kw)
         return shown, read_now
 
     def test_a_shell_menu_takes_the_warm_read_before_its_own_and_reads_behind_it(self):
@@ -181,16 +182,36 @@ class ShellWarmRead(Sandbox):
         with patch.dict(os.environ, started):
             self.start_server()
         with patch.object(warm, "WAIT", None):
-            for name in {config.SESSION_ENV: "docs"}, {}:
-                self.assertTrue(answers(), "it left for a seat's")
-                with patch.dict(os.environ, name):
-                    self.assertEqual(self.watch_cold()[0], [])
-                # what a menu open already asks
-                self.assertIsNone(warm.latest_stamped(menu.CODE))
-            deadline = time.monotonic() + 30
-            while answers():
-                self.assertLess(time.monotonic(), deadline, "it stayed")
-                time.sleep(0.01)
+            with patch.object(menu, "wait_key", return_value=""), \
+                    patch.object(menu.Live, "probe", return_value=False), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
+            self.assertTrue(answers(), "it left for a dry run")
+            with patch.dict(os.environ, {config.SESSION_ENV: "docs"}):
+                self.assertEqual(self.watch_cold()[0], [])
+            self.assertIsNone(warm.latest_stamped(menu.CODE))   # what a menu open already asks
+            self.assertTrue(answers(), "it left for a seat's")
+            with patch.dict(os.environ, {config.SESSION_ENV: ""}):      # no seat's either
+                self.assertEqual(self.watch_cold()[0], [])
+            # gone before the menu hears, so the server it starts waits for the lock
+            self.assertFalse(self.sock_path.exists(), "it stayed")
+
+    def test_a_server_started_as_another_leaves_takes_its_place(self):
+        started, popen = [], subprocess.Popen
+        with self.lock_path.open("w") as lock:      # one leaving: its lock held, its socket gone
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with patch.object(subprocess, "Popen",
+                              lambda *a, **kw: started.append(popen(*a, **kw))):
+                warm._start(str(REPO))
+            self.addCleanup(started[0].wait)
+            self.addCleanup(started[0].terminate)
+            with self.assertRaises(subprocess.TimeoutExpired, msg="it gave up"):
+                started[0].wait(1)
+        deadline = time.monotonic() + 30
+        while not self.sock_path.exists():
+            self.assertIsNone(started[0].poll(), "it gave up")
+            self.assertLess(time.monotonic(), deadline, "it never took the place")
+            time.sleep(0.01)
 
     def test_a_read_made_by_other_code_reads_first(self):
         self.start_server(code="other-code")

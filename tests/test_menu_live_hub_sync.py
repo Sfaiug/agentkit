@@ -170,7 +170,7 @@ class LiveHub(Pair, Sandbox):
             self.peers[0][1].send(b".")                   # the server read again
             self.frame = (NEWER, self.clock.now)
 
-        with patch.object(menu.Live, "watch", lambda live, last: setattr(live, "last", last)), \
+        with patch.object(menu.Live, "watch", lambda live, last, **_kw: setattr(live, "last", last)), \
                 patch.object(menu.Live, "ask", autospec=True) as ask, \
                 patch.object(menu, "draw", return_value=(0, 1)) as draw, \
                 patch.object(menu.Live, "probe", return_value=False), \

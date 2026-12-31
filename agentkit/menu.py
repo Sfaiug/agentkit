@@ -660,7 +660,7 @@ class Live:
         """What the menu this one starts again as takes of it: how slow its reads were."""
         return {SLOWEST: repr(self.slowest)}
 
-    def watch(self, last):
+    def watch(self, last, dry_run=False):
         """Read into `last` once, now, for the first draw -- in one new code started again on the
         same code it is the old one's (`warm.handed`), else the warm server's (`warm.latest`),
         read again within STIR -- then again in a thread
@@ -682,7 +682,7 @@ class Live:
         so no menu's read keeps waking another, or itself; each one landing asks for one draw.
         """
         self.last, handed = last, warm.handed(CODE)
-        primed = handed or warm.latest(CODE)
+        primed = handed or warm.latest(CODE, dry_run=dry_run)
         if primed:
             # a read in hand, read again at the watcher's first look: a read beside the first
             # frame would hold it back, the two on one interpreter.  Made by now, when is not
@@ -9733,7 +9733,7 @@ def loop(cfg, client=False, dry_run=False, said=()):
         live.said.extend(said)
         if keyboard.take():
             terminal.sense()              # true colour and the background, once, before a draw
-        live.watch(last)                  # read once, now: the first draw has nothing else
+        live.watch(last, dry_run=dry_run)  # read once, now: the first draw has nothing else
         back = orch.MENU_ENV in os.environ    # back from a seat, or the screen that opens one
         left = None                       # the seat Ctrl-b m left, till a read has it or a key comes
         wanted = ""                       # ... and the word clicked on its bar, till it is answered

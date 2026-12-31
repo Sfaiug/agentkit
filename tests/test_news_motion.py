@@ -80,7 +80,7 @@ class Menu(Sandbox):
         def row_state(cfg, session, look=True, **facts):
             return {"word": self.words[session["name"]], "reason": "", "since": None}
 
-        def watch(live, last):              # read once, now, and again only when news says so
+        def watch(live, last, **_kw):       # read once, now, and again only when news says so
             self.live, live.last = live, last
             live.read()
 
