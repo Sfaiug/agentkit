@@ -1,14 +1,16 @@
 """A first build is told, before it writes, the added lines its `ak hand-in done` counts to.
 
 Black-box through AK_BIN and fakeadapter, reading the prompt each harness was handed: with
-`executor_lines = 40` the executor's says 40 and the fixer's and reviewers' no number, nor does
-an executor's under `no limit` or in a scratch workspace.  In-process, an interrupted first build
+`executor_lines = 40` each turn before the first review is told 40 and what its branch adds, a later
+fixer's and the reviewers' no number, nor an executor's under `no limit` or in a scratch workspace.
+In-process, an interrupted first build
 whose session is gone starts fresh told the same number.
 """
 
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -57,6 +59,24 @@ class DeliveryBuildBudget(unittest.TestCase):
                         self.assertIn(text, prompt)
                 else:
                     self.assertNotIn(SAID, prompt)
+
+    def test_each_turn_before_the_first_review_is_told_what_its_branch_adds(self):
+        home = Home()
+        self.addCleanup(home.close)
+        akconfig.write(home, ["opus", "astra"], settings={"executor_lines": 40})
+        rig = Rig(home, "widgets", files={"widget": "old\n"})
+        rig.git("push", "origin", "main:stable")
+        rig.commit({"widget": "theirs\n"})
+        red = {"write": {"part.txt": "row\n" * 5}, "commit": "its check still fails", "final": "## Summary\npart"}
+        clash = {**fakeadapter.WORK, "write": {"widget": "mine\n", "retry.txt": "x\n"}}
+        solved = {**fakeadapter.PASS, "write": {"widget": "both\n"}, "sh": "git add -A; GIT_EDITOR=true git rebase --continue"}
+        fake = fakeadapter.install(home, claude=[red, clash, solved], codex="pass")["claude"]
+        task = taskfile.write(home, rig.path, front={"base": "stable", "target": "main"})
+        done = home.ak("run", str(task), "--no-merge", timeout=300)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        said = [Path(turn["argv"][3]).read_text() for turn in fake.runs()]
+        self.assertEqual([re.findall(r"branch's commits added ([0-9]+)[.] A change", text) for text in said],
+                         [["0"], ["5"], ["7"]])     # the build, its red check's repair, the rebase's conflict
 
     def test_no_limit_and_scratch_say_no_number(self):
         for limit, repo in (("no limit", True), (40, False)):

@@ -1842,6 +1842,12 @@ def execute(lp, role, text, name):
         base = None if lp.scratch else ((getattr(lp, "integration_tip", None) or lp.base_sha)
                                         if integrating else lp.base_sha)
         upstream = "" if integrating and not lp.scratch else getattr(lp, "upstream", None)
+        # until the first review `ak hand-in done` counts as the gate after the turn will, a repair's lines too
+        lines, adds = run_record.policy_of(lp.state)["executor_lines"] if first_review_due(lp) else "no limit", None
+        if lines != "no limit":
+            with suppress(config.Error):    # by name, as HEAD is on no branch amid a rebase
+                adds, _ = transitions.seat_lines(lp.wt, gitcall.integrated_base(lp.wt, base, upstream),
+                                                 f"refs/heads/{lp.state.get('branch')}", lines)
         try:
             code, summary, lp.exec_sid, dead = turns.call_retrying(lp.cfg, lp.executor, body, lp.wt,
                                                              out, lp.role(role), lp.exec_sid,
@@ -1854,10 +1860,7 @@ def execute(lp, role, text, name):
                                                                      "files": getattr(lp, "files", ()),
                                                                      "scratch": lp.scratch,
                                                                      "artifacts": sorted(getattr(lp, "artifacts", ())),
-                                                                     # done counts a first build as the gate after it will
-                                                                     "lines": (run_record.policy_of(lp.state)["executor_lines"]
-                                                                               if role == "executor" and first_review_due(lp)
-                                                                               else "no limit"),
+                                                                     "lines": lines, "adds": adds,
                                                                      "limit": lp.done_when_limit,
                                                                      "silence": lp.turn_limit},
                                                              handover=handover,
