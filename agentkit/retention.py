@@ -1225,14 +1225,16 @@ def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, 
     # parent directory watch last so mutations during validation fail before unlink.
     identity = _stat_fingerprint(published)
 
+    def leased():
+        return all(fcntl.fcntl(file, fcntl.F_GETLEASE) == fcntl.F_RDLCK for file in leases)
+
     def unchanged():
         try:
             info = os.stat(dest.name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
             return False
         return (info.st_nlink == 1 and _stat_fingerprint(info) == identity
-                and _source_matches(path, expected, parent, fd)
-                and all(fcntl.fcntl(file, fcntl.F_GETLEASE) == fcntl.F_RDLCK for file in leases))
+                and _source_matches(path, expected, parent, fd) and leased())
 
     with _quiet_watches((fd, _ARCHIVE_FILE_WATCH), (archive_fd, _ARCHIVE_FILE_WATCH),
                         (parent, _ARCHIVE_DIR_WATCH)) as quiet:
@@ -1242,6 +1244,7 @@ def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, 
         if (not unchanged()
                 or _stat_fingerprint(os.fstat(fd)) != expected
                 or _stat_fingerprint(os.fstat(archive_fd)) != identity
+                or not leased()
                 or not quiet()):
             return False
         os.unlink(path.name, dir_fd=parent)
@@ -1258,25 +1261,32 @@ def _compress_anonymous(path, expected, dest):
         return None
     # O_TMPFILE lives on the target filesystem with no directory entry, so any crash or
     # failure before publication reclaims its blocks when the last descriptor closes.
-    with reading(path.parent, directory=True) as parent, _anonymous_output(parent) as out_fd:
-        if out_fd is None:
-            return None
-        with reading(path) as fd, os.fdopen(fd, "rb", closefd=False) as source:
-            output = os.fdopen(out_fd, "wb", closefd=False)
-            with _closing(output.close):
-                packed = gzip.GzipFile(filename=path.name, mode="wb", fileobj=output, mtime=0)
-                with _closing(packed.close):
-                    shutil.copyfileobj(source, packed)
-                output.flush()
+    with reading(path.parent, directory=True) as parent, reading(path) as fd:
+        # A writable mapping can rewrite already-read bytes without updating stat metadata.
+        try:
+            _lease(fd, fcntl.F_RDLCK)
+        except BlockingIOError:
+            return False
+        with _anonymous_output(parent) as out_fd:
+            if out_fd is None:
+                return None
+            with os.fdopen(fd, "rb", closefd=False) as source:
+                output = os.fdopen(out_fd, "wb", closefd=False)
+                with _closing(output.close):
+                    packed = gzip.GzipFile(filename=path.name, mode="wb", fileobj=output, mtime=0)
+                    with _closing(packed.close):
+                        shutil.copyfileobj(source, packed)
+                    output.flush()
             os.fsync(out_fd)
-            if not _source_matches(path, expected, parent, fd):
+            if (not _source_matches(path, expected, parent, fd)
+                    or fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_RDLCK):
                 return False
             before = _archive_data(os.fstat(out_fd))
             os.link(f"/proc/self/fd/{out_fd}", dest.name, dst_dir_fd=parent, follow_symlinks=True)
             published = os.fstat(out_fd)
             if _archive_data(published) != before:
                 return False
-            return _finish_archive(path, expected, parent, fd, dest, out_fd, published)
+            return _finish_archive(path, expected, parent, fd, dest, out_fd, published, leases=(fd,))
 
 
 def _lease(fd, kind):

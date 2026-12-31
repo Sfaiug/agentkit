@@ -670,8 +670,6 @@ if not review:
         can_anon = retention._supports_anonymous()
         for mode in ("replay", "part", "fallback", "fresh"):
             for point in ("source-lstat", "rotate", "fstat-log", "fstat-gz", "lease-check"):
-                if point == "lease-check" and mode == "fresh" and can_anon:
-                    continue
                 with self.subTest(mode=mode, point=point):
                     work = self.root / f"post-sync-{mode}-{point}"
                     work.mkdir()
@@ -769,8 +767,8 @@ if not review:
                 with patch.object(os, "fsync", record_dir), patch.object(os, "fstat", mmap_race):
                     self.assertFalse(retention.compress(log, expected))
                 if self._can_anonymous_archive(work):
-                    self.assertTrue(mutated)
-                self.assertEqual(log.read_bytes(), b"new" if (mutated and case == "source") else b"old")
+                    self.assertEqual(mutated, case == "archive")
+                self.assertEqual(log.read_bytes(), b"old")
 
             # Even if opened and mapped after file watches are disarmed while the directory watch
             # is still armed, and kept open (no close-write yet), the directory watch catches IN_OPEN.
@@ -812,12 +810,50 @@ if not review:
                 with patch.object(retention.ctypes, "CDLL", return_value=libc):
                     ok = retention.compress(log, expected)
                 if self._can_anonymous_archive(work):
-                    self.assertTrue(wrote)
+                    self.assertEqual(wrote, case == "archive")
                 if wrote:
                     self.assertFalse(ok)
-                    self.assertEqual(log.read_bytes(), b"new" if case == "source" else b"old")
+                    self.assertEqual(log.read_bytes(), b"old")
                 else:
                     self.assertEqual(gzip.decompress(dest.read_bytes()), b"old")
+
+        # In-place mapped corruption of the published gzip during either post-sync lease query
+        # must still be caught before unlinking the source.
+        for turn in (1, 2):
+            with self.subTest(mode="fresh", point=f"mmap-archive-lease-{turn}"):
+                work = self.root / f"post-sync-mmap-lease-{turn}"
+                work.mkdir()
+                log, dest = work / "log.txt", work / "log.txt.gz"
+                log.write_bytes(data)
+                expected = retention.fingerprint(log)
+                synced, changed, checks = False, False, 0
+
+                def record_lease_dir(fd):
+                    nonlocal synced
+                    sync(fd)
+                    if stat.S_ISDIR(fstat_fn(fd).st_mode):
+                        synced = True
+
+                def corrupt_on_lease(fd, op, *args):
+                    nonlocal checks, changed
+                    if synced and op == fcntl.F_GETLEASE:
+                        checks += 1
+                        if checks == turn:
+                            try:
+                                target = os.open(dest, os.O_RDWR | os.O_NONBLOCK)
+                            except BlockingIOError:
+                                return ctl(fd, op, *args)
+                            with os.fdopen(target, "r+b") as stream, mmap.mmap(stream.fileno(), 0) as mapping:
+                                mapping[0] = 0
+                                changed = True
+                    return ctl(fd, op, *args)
+
+                with patch.object(os, "fsync", record_lease_dir), patch.object(fcntl, "fcntl", corrupt_on_lease):
+                    ok = retention.compress(log, expected)
+                if self._can_anonymous_archive(work):
+                    self.assertTrue(changed)
+                self.assertFalse(ok)
+                self.assertEqual(log.read_bytes(), data)
 
         # If inotify watches cannot be armed, decline removal and leak no descriptors.
         work = self.root / "post-sync-no-watch"
@@ -1426,12 +1462,14 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
             self.assertEqual((err.exception.errno, list(work.iterdir()), log.read_bytes(), fds()),
                              (code, [log], data, before_fds))
 
-        # Source mutated before publication aborts cleanly without publishing.
-        def mutate_source(fd):
+        # Source replaced before publication aborts cleanly without publishing.
+        def replace_source(fd):
             if stat.S_ISREG(os.fstat(fd).st_mode):
-                log.write_bytes(b"updated source")
+                other = work / "updated"
+                other.write_bytes(b"updated source")
+                other.replace(log)
             return real_fsync(fd)
-        with patch.object(retention.os, "fsync", side_effect=mutate_source):
+        with patch.object(retention.os, "fsync", side_effect=replace_source):
             self.assertFalse(retention.compress(log, ident))
         self.assertEqual((list(work.iterdir()), log.read_bytes(), fds()), ([log], b"updated source", before_fds))
         log.write_bytes(data)
@@ -1505,6 +1543,73 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
         with dest.open("rb") as raw, gzip.GzipFile(fileobj=raw) as decoded:
             self.assertEqual((decoded.read(), decoded.mtime), (data, 0))
         self.assertEqual(fds(), before_fds)
+
+    def test_fresh_archive_refuses_existing_and_arriving_writers(self):
+        work = self.root / "anon-writers"
+        work.mkdir()
+        log, dest = work / "events.jsonl", work / "events.jsonl.gz"
+        fds = lambda: set(os.listdir("/proc/self/fd"))
+        before_fds, sync, real_fcntl = fds(), os.fsync, fcntl.fcntl
+
+        # An existing writable mapping defers before publication, preserves mapped edits
+        # made without changing stat metadata, and succeeds on retry once closed.
+        log.write_bytes(b"old")
+        with log.open("r+b") as stream:
+            writer = mmap.mmap(stream.fileno(), 0)
+        with writer:
+            writer[0] = writer[0]
+            ident, mapped_fds = retention.fingerprint(log), fds()
+            self.assertFalse(retention.compress(log, ident))
+            self.assertEqual((list(work.iterdir()), fds()), ([log], mapped_fds))
+            writer[:] = b"new"
+        self.assertTrue(retention.compress(log, retention.fingerprint(log)))
+        self.assertEqual((list(work.iterdir()), gzip.decompress(dest.read_bytes()), fds()),
+                         ([dest], b"new", before_fds))
+        dest.unlink()
+
+        # Competing nonblocking writers breaking the read lease defer before publication
+        # (during data sync) or before unlink (during parent sync), and a clean retry finishes.
+        if self._can_anonymous_archive(work):
+            for stage in ("data", "parent"):
+                with self.subTest(stage=stage):
+                    log.write_bytes(b"old")
+                    ident, probed = retention.fingerprint(log), False
+
+                    def compete(fd):
+                        nonlocal probed
+                        sync(fd)
+                        mode = os.fstat(fd).st_mode
+                        if (stage == "data" and stat.S_ISREG(mode)) or (stage == "parent" and stat.S_ISDIR(mode)):
+                            with self.assertRaises(BlockingIOError):
+                                os.close(os.open(log, os.O_WRONLY | os.O_NONBLOCK))
+                            probed = True
+
+                    with patch.object(os, "fsync", side_effect=compete):
+                        self.assertFalse(retention.compress(log, ident))
+                    self.assertTrue(probed)
+                    self.assertEqual((log.read_bytes(), dest.exists(), fds()),
+                                     (b"old", stage == "parent", before_fds))
+                    self.assertTrue(retention.compress(log, ident))
+                    self.assertEqual((list(work.iterdir()), gzip.decompress(dest.read_bytes()), fds()),
+                                     ([dest], b"old", before_fds))
+                    dest.unlink()
+
+            # Without lease support, fresh anonymous compression declines before publishing.
+            log.write_bytes(b"old")
+            ident = retention.fingerprint(log)
+            def no_lease(fd, op, *args):
+                if op == fcntl.F_SETLEASE:
+                    raise OSError(errno.EOPNOTSUPP, "no leases")
+                return real_fcntl(fd, op, *args)
+            with patch.object(fcntl, "fcntl", no_lease), self.assertRaises(OSError) as caught:
+                retention.compress(log, ident)
+            self.assertEqual((caught.exception.errno, list(work.iterdir()), log.read_bytes(), fds()),
+                             (errno.EOPNOTSUPP, [log], b"old", before_fds))
+            # A plain source with no writer (even with a read-only mapping) finishes first try.
+            with log.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ):
+                self.assertTrue(retention.compress(log, ident))
+            self.assertEqual((list(work.iterdir()), gzip.decompress(dest.read_bytes()), fds()),
+                             ([dest], b"old", before_fds))
 
     def test_named_archive_reclaims_failed_writes_and_retries(self):
         work = self.root / "named"
