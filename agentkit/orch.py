@@ -622,15 +622,45 @@ def detached_in_slice(argv, unit, env, output=None, socket=None, forking=False,
             bus_env(env))
 
 
+def _cpu_pressure_total():
+    """Host cumulative `some` CPU stall microseconds, or None on error or bad data."""
+    try:
+        total = host._pressure_total(host.PROC / "pressure/cpu")
+    except (OSError, ValueError, TypeError):
+        return None
+    if isinstance(total, bool) or not isinstance(total, int) or not 0 <= total < 2 ** 64:
+        return None
+    return total
+
+
+def _stall_grace(wait, elapsed, start_total, end_total):
+    """Extra wait earned by CPU stalls during the initial budget, capped at `wait`."""
+    if (start_total is None or end_total is None or end_total <= start_total
+            or not (math.isfinite(elapsed) and elapsed > 0)):
+        return 0.0
+    stalled = (end_total - start_total) / 1_000_000
+    unstalled = 1.0 - stalled / elapsed
+    if unstalled <= 0.5:
+        return float(wait)
+    return min(float(wait), wait / unstalled - wait)
+
+
 def marked_pid(marker, wait=0, parent=None):
     """The pid the placed work wrote for itself before it became the work, or None.
 
     `wait` is how long the manager is given to start the work: the mark is the only word on
     whether it ever ran, and that answer is worth waiting for.  `parent`, where the caller
     holds the process that carries the work, ends the wait early: a scope the manager never
-    made takes its client with it, and there is nothing left to wait for.
+    made takes its client with it, and there is nothing left to wait for.  When a still-running
+    parent hits a positive `wait` under host CPU stalls, the wait extends once from the
+    original deadline by at most one extra `wait` interval.
     """
-    deadline = time.monotonic() + wait
+    start = time.monotonic()
+    deadline = start + wait
+    # Sample host CPU pressure at start and (only if needed) at the original deadline, never
+    # on every poll, so normal launches pay no repeated reads.
+    stalls_at_start = (_cpu_pressure_total()
+                       if parent is not None and math.isfinite(wait) and wait > 0 else None)
     while True:
         # read before the mark, so a client that went between the two is not believed over
         # the mark it left behind
@@ -642,7 +672,11 @@ def marked_pid(marker, wait=0, parent=None):
         if written.isdigit():
             marker.unlink(missing_ok=True)
             return int(written)
-        if gone or time.monotonic() >= deadline:
+        now = time.monotonic()
+        if not gone and now >= deadline and stalls_at_start is not None:
+            deadline += _stall_grace(wait, now - start, stalls_at_start, _cpu_pressure_total())
+            stalls_at_start = None
+        if gone or now >= deadline:
             marker.unlink(missing_ok=True)
             return None
         time.sleep(0.02)

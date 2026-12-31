@@ -150,6 +150,27 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
         self.assertEqual(timings, {"check": ({slow: 5}, 1), "lint": ({}, 1)})
         self.assertEqual(suite_times.read(suite_times.handed(self.root)), {slow: 5, big: 3})
 
+    def test_round_on_helper_keeps_unterminated_pass_lines_before_later_commands(self):
+        slow, big = "tests/test_slow.py", "tests/test_big.py"
+
+        def run_there(cmd, _limit, *, output, **_kw):
+            ran = subprocess.run(["bash", "-c", cmd], cwd=self.root,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            output.write(ran.stdout)
+            return ran.returncode, "", False
+
+        cmds = [f"printf 'PASS  {slow} (5s)'", f"printf 'PASS  {big} (3s)'", "true"]
+        with patch.object(helper, "start", return_value=(Mock(alias="acme-mac"), "")), \
+                patch.object(helper, "piece", side_effect=lambda _a, _p, s: s), \
+                patch.object(helper, "finish"), \
+                patch.object(worker, "limited", side_effect=run_there):
+            ok, text = gate.run_round(cmds, self.root, self.sandbox / "gate.log",
+                                      None, 60, None, 60, None)
+        self.assertTrue(ok, text)
+        self.assertEqual(suite_times.read(suite_times.handed(self.root)), {slow: 5.0, big: 3.0})
+        self.assertIn(f"PASS  {slow} (5s)\n--- $ {cmds[1]} ---", text)
+        self.assertIn(f"PASS  {big} (3s)\n--- $ {cmds[2]} ---", text)
+
     def test_a_pinned_case_cannot_reprice_its_file_or_parts(self):
         file, other = "tests/test_slow.py", "tests/test_big.py"
         group = file + "::group"

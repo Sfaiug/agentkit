@@ -166,9 +166,13 @@ def noted(cfg, before, after):
 
 
 def roles_shown(cfg):
-    """What new seats' settings show of each role, in no order: a mark taken off and put back goes last."""
-    return {role: {one for part in _shown(cfg, cfg["defaults"], role) for one in part}
-            for role in config.ROLE_EFFORTS}
+    """What new seats' settings show of each role, in no order: a mark taken off and put back goes last.
+    [defaults] still names a model continued with that was taken out, which they show no more."""
+    offered, shown = set(config.offered(cfg)), {}
+    for role in config.ROLE_EFFORTS:
+        pairs, names = _shown(cfg, cfg["defaults"], role)
+        shown[role] = {*pairs, *offered.intersection(names)}
+    return shown
 
 
 def differing(cfg, one, other):
