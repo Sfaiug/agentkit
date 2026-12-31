@@ -37,9 +37,11 @@ class GateInventoryFailure(unittest.TestCase):
             self.enterContext(patch.object(config, name, self.root / name.lower()))
         self.enterContext(patch.dict(os.environ, {
             "HOME": str(self.root), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            # Git can walk past a dangling .git link into a checkout containing TMPDIR.
+            "GIT_CEILING_DIRECTORIES": str(self.root.parent),
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0", "AGENTKIT_RUN": "", "AGENTKIT_RUN_DIR": "",
             "AGENTKIT_SESSION": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": ""}))
-        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"):
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
             os.environ.pop(name, None)
         self.enterContext(patch.object(worker, "kill_marked"))
         config.ensure_dirs()
@@ -193,6 +195,16 @@ class GateInventoryFailure(unittest.TestCase):
                 self.assertEqual(artifacts, {"earlier.out", *added})
 
     def test_plain_and_ceiling_isolated_workspaces_skip_both_reads(self):
+        # Let plain discovery reach / without seeing markers outside the fixture.
+        del os.environ["GIT_CEILING_DIRECTORIES"]
+        outer_markers = {parent / ".git" for parent in self.root.parents}
+        lstat = os.lstat
+
+        def fixture_lstat(path, **kwargs):
+            if path in outer_markers:
+                raise FileNotFoundError(path)
+            return lstat(path, **kwargs)
+
         scratch, launcher, link = self.repo / "scratch", self.repo / "bin" / "check", self.repo / "check-link"
         launcher.parent.mkdir()
         launcher.write_text("#!/bin/sh\n")
@@ -212,7 +224,7 @@ class GateInventoryFailure(unittest.TestCase):
             cwd.mkdir(parents=True)
             with self.subTest(label=label):
                 artifacts = {"earlier.out"}
-                with patch.dict(os.environ, extra_env), \
+                with patch.dict(os.environ, extra_env), patch.object(os, "lstat", fixture_lstat), \
                         patch.object(gitcall, "dirty_paths", side_effect=AssertionError("unexpected")):
                     ok, text = gate.run_done_when(
                         ["git init -q && printf hello > out.txt"], cwd, self.root / f"{label}.log", artifacts)
