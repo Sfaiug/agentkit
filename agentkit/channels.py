@@ -2,7 +2,6 @@
 
 A page connects a Telegram bot by two calls: `telegram_bot` names it, for the link its owner
 opens, and `telegram_chat`, asked again until it finds their chat, sends the cards there.
-`mail_login` connects a mailbox.
 """
 
 from base64 import b64encode
@@ -101,7 +100,6 @@ def _save(change):
             data = change(_saved())
             if data is not None:
                 orch.replace_file(path, (json.dumps(data, indent=2) + "\n").encode())
-            return data is not None
     except OSError as exc:
         raise config.Error(f"cannot write notify.json: {exc.strerror or type(exc).__name__}") from None
 
@@ -361,8 +359,7 @@ class Mail:
     user: str
 
     def _call(self, mail=""):
-        """Log in, and send any `mail`, each step once: the first answer other than the ones its
-        step wants decides. A server's own words are never repeated: they can quote the login."""
+        """Stop at the first refusal. Only repeat its code, as the text can quote the login."""
         from . import notify
         if notify.sink():
             return {"status": "pending", "error": f"{notify.SINK_ENV} is set"}
@@ -429,16 +426,11 @@ class Mail:
         return 0
 
 
-def mail_address(typed):
-    if ADDRESS.fullmatch(typed):
-        return typed
-    raise config.Error("a mail address reads like name@example.com")    # it may be a password
-
-
 def mail_login(address, password, to=None, server=None):
-    """The mailbox that took this login, for its `keep`; None where nobody knows its `server`. A
-    config.Error says what else is wrong."""
-    address, to = mail_address(address), mail_address(to or address)
+    """The mailbox to keep, or None if the owner must name the server."""
+    to = to or address
+    if not (ADDRESS.fullmatch(address) and ADDRESS.fullmatch(to)):
+        raise config.Error("a mail address reads like name@example.com")    # it may be a password
     # An app password is shown in four groups, on Google's page with no-break spaces.
     password = re.sub(r"\A(\S{4})\s(\S{4})\s(\S{4})\s(\S{4})\Z", r"\1\2\3\4", password)
     places = [(server, *at, address) for at in MAIL_PORTS] if server else _outgoing(address)
@@ -455,16 +447,18 @@ def _outgoing(address):
     """[(server, port, encryption, user)] of this mailbox by Thunderbird's directory, where a
     company's own domain stands under its mail exchangers'; [] where nobody knows."""
     def listed(at):
-        from xml.etree.ElementTree import parse
-        return _ask(f"{MAIL_DIRECTORY}/{at}", lambda xml: [*parse(xml).iter("outgoingServer")])
+        from xml.etree.ElementTree import fromstring
+        return _ask(f"{MAIL_DIRECTORY}/{at}", lambda xml: [*fromstring(xml).iter("outgoingServer")])
     def exchangers(answer):     # their domains, the preferred first; a host's own name can hold `_`
-        reply = json.load(answer)
-        if reply["Status"] not in (0, 3) or reply.get("TC"):     # 3: no such name, TC: cut short
+        reply = json.loads(answer)
+        records = reply.get("Answer", [])
+        if (type(reply["Status"]) is not int or reply["Status"] not in (0, 3) or reply.get("TC")
+                or not isinstance(records, list)):     # 3: no such name, TC: cut short
             raise ValueError
         hosts = sorted((int(number), host.lower().rstrip(".")) for number, host in (
-            each["data"].split() for each in reply.get("Answer", []) if each["type"] == 15))
+            each["data"].split() for each in records if each["type"] == 15))
         names = (host.split(".", at)[-1] for _, host in hosts for at in range(host.count(".")))
-        return [each for each in dict.fromkeys(names) if ADDRESS.fullmatch(f"a@{each}")]
+        return [each for each in dict.fromkeys(names) if each != domain and ADDRESS.fullmatch(f"a@{each}")]
     name, domain = address.split("@")[0], address.split("@")[1].lower()
     servers = listed(domain) or next(filter(None, map(listed, _ask(
         f"{MAIL_EXCHANGERS}?name={domain}&type=MX", exchangers))), ())
@@ -487,10 +481,13 @@ def _ask(url, read):
     from urllib.request import Request, urlopen
     try:
         with urlopen(Request(url, headers={"User-Agent": UA}), timeout=15) as response:
-            return read(response)
+            if response.status == 200:
+                return read(response.read())
     except Exception as exc:    # no answer, or one of a wrong shape
-        if getattr(exc, "code", None) != 404 or not url.startswith(MAIL_DIRECTORY + "/"):
-            raise config.Error(f"no answer from {url}; try again") from None
+        if (isinstance(exc, urllib.error.HTTPError) and exc.code == 404
+                and exc.url == url and url.startswith(MAIL_DIRECTORY + "/")):
+            return None
+    raise config.Error(f"no answer from {url}; try again")
 
 
 def _secret(env_var, filename):

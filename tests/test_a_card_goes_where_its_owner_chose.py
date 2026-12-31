@@ -263,8 +263,8 @@ class Mailbox(Cards):
         self.box.heard, self.box.mails, self.box.replies = [], [], REPLIES
         threading.Thread(target=self.box.serve_forever, daemon=True).start()
         self.addCleanup(self.box.shutdown)
-        self.port, url = self.box.server_address[1], self.api.url
-        self.stack.enter_context(patch.multiple(channels, MAIL_DIRECTORY=url, MAIL_EXCHANGERS=url))
+        self.host, self.port = self.box.server_address
+        self.stack.enter_context(patch.multiple(channels, MAIL_DIRECTORY=self.api.url, MAIL_EXCHANGERS=self.api.url))
         # Only the context that checks certificates is stood in for, as it is: any other fails here.
         self.stack.enter_context(patch("ssl.create_default_context")).return_value = Mock(
             spec_set=["wrap_socket"], wrap_socket=lambda sock, server_hostname: (
@@ -273,7 +273,7 @@ class Mailbox(Cards):
         self.addCleanup(self.assert_private, PASSWORD)
 
     def entry(self, first="", **own):
-        tags = {"hostname": "localhost", "port": f"0{self.port}", "socketType": "SSL",
+        tags = {"hostname": self.host, "port": f"0{self.port}", "socketType": "SSL",
                 "authentication": "OAuth2</authentication><authentication>password-cleartext"} | own
         own = "".join(f"<{tag}> {text}\n</{tag}>" for tag, text in tags.items())
         return 200, {}, f"<clientConfig>{first}<outgoingServer>{own}</outgoingServer></clientConfig>"
@@ -296,12 +296,12 @@ class Mailbox(Cards):
         self.connect(two, to=TO).keep()
         self.box.replies = REPLIES | {"quit": ""}
         self.send()
-        starttls = HELLO, "STARTTLS", *(login := ("TLS localhost", HELLO, LOGIN))
+        starttls = HELLO, "STARTTLS", *(login := (f"TLS {self.host}", HELLO, LOGIN))
         self.assertEqual(self.box.heard, [*login, "quit", *starttls, "quit", *starttls,
                                           f"MAIL FROM:<{ADDRESS}>", f"RCPT TO:<{TO}>", "DATA", "quit"])
         self.assertEqual((self.event()["status"], channels.sample("email"), len(self.box.mails)),
                          ("delivered", "", 2))
-        hosts = [{"type": 15, "data": f"{each}.test."} for each in ("20 b.spare", "5 a_1.mx.Host")]
+        hosts = [{"type": 15, "data": f"{each}.test."} for each in ("20 b.spare", "5 a_1.mx.Host", "1 acme")]
         self.connect(404, (200, {}, {"Status": 0, "Answer": hosts}), 404, 404, 404, self.entry(
             username="%EMAILLOCALPART%.%EMAILDOMAIN%"), password="üb!d\xa0efgh ijkl\xa0mnop")
         self.assertEqual([r.path + "".join(r.query.values()) for r in self.api.requests[-6:]], [
@@ -316,8 +316,10 @@ class Mailbox(Cards):
             ("hostname", ""), ("port", 65536), ("socketType", "plain</socketType><username>SSL</username><socketType>"),
             ("authentication", "OAuth2</authentication><username>password-cleartext</username><authentication>")))
         self.refused("takes no password from a program", (200, {}, f"<a>{useless}</a>"))
+        self.refused(r"no answer from \S+/acme\.test;", (302, {"Location": "/other"}), 404)
+        self.refused(r"no answer from \S+/acme\.test;", (206, {}, "<html/>"))
         for dns in 503, 404, *((200, {}, each) for each in (
-                "", [], {}, {"Status": 2}, {"Status": 0, "TC": 1})):
+                "", [], {}, {"Status": False}, {"Status": 2}, {"Status": 0, "TC": 1}, {"Status": 0, "Answer": {}})):
             self.refused(r"no answer from \S+\?name=acme\.test&type=MX; try again", 404, dns)
         for typed in PASSWORD, *"a@b .a@b.c a.@b.c a..a@b.c ä@b.c a@-b.c a@b-.c a@b..c a@b.c.".split():
             self.refused("reads like name@example.com", to=typed)
@@ -326,18 +328,18 @@ class Mailbox(Cards):
         with patch("ssl.create_default_context", side_effect=FileNotFoundError):    # a lost key log
             self.refused("no encrypted connection", self.entry())
         self.box.replies = REPLIES | {"AUTH": f"535 {PASSWORD}", "STARTTLS": "502"}
-        self.refused(r"localhost: it did not take the password; .* \(535\)$", self.entry(useless))
-        self.refused(r"localhost: it does not encrypt \(502\)$", self.entry(socketType="STARTTLS"))
-        self.assertEqual(self.box.heard, ["TLS localhost", HELLO, LOGIN, HELLO, "STARTTLS"])
+        self.refused(rf"{self.host}: it did not take the password; .* \(535\)$", self.entry(useless))
+        self.refused(rf"{self.host}: it does not encrypt \(502\)$", self.entry(socketType="STARTTLS"))
+        self.assertEqual(self.box.heard, [f"TLS {self.host}", HELLO, LOGIN, HELLO, "STARTTLS"])
 
     def test_a_named_server_is_logged_in_to_once_and_only_a_refusal_for_good_blocks(self):
         with patch.object(channels, "MAIL_PORTS", ((1, "SSL"), *[(self.port, "SSL")] * 2)):
             for step in "HI", "AUTH":       # once a connection stood, losing it tries no other port
                 self.box.replies = REPLIES | {step: ""}
-                self.refused("no encrypted connection", server="localhost")
+                self.refused("no encrypted connection", server=self.host)
             self.box.replies = REPLIES
-            self.assertTrue(self.connect(server="localhost"))
-        self.assertEqual((self.box.heard.count("TLS localhost"), self.api.requests, channels.MAIL_PORTS),
+            self.assertTrue(self.connect(server=self.host))
+        self.assertEqual((self.box.heard.count(f"TLS {self.host}"), self.api.requests, channels.MAIL_PORTS),
                          (3, [], ((465, "SSL"), (587, "STARTTLS"))))
         self.connect(self.entry(socketType="STARTTLS")).keep()
         line, subject = "Done:\n  a  =?utf-8?q?line?=\u2028\n", "Done: a =?utf-8?q?line?="
