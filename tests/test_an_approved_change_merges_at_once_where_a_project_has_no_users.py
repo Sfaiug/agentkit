@@ -260,7 +260,9 @@ class RealUsers(JoinBench):
                               "tests/billing/a.sql": "payment", "auth.spec.js": "password",
                               "docs/stripe.MD": "refund", "app/test_checkout.py": "secret",
                               "AGENTS.md": "---\nusers: real\ntests: true\n---\n# Payments\n"})
-        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        with patch.object(deliver, "_merges_ahead", wraps=deliver._merges_ahead) as ahead:
+            self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        ahead.assert_called_once()
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
     def test_a_risky_path_says_why(self):

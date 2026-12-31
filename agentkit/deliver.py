@@ -1721,7 +1721,7 @@ def land_from_line(lp, upstream, deliver):
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
                 # set_base has already saved the new target, even on a retry after a crash.
-                if wait.get("behind") and ("tip" in wait or lp.state.get("line_pass")):
+                if wait.get("behind") and (wait.get("tip", tip) != tip or lp.state.get("line_pass")):
                     ahead, reason = _merges_ahead(lp, tip)
                     if not ahead:
                         wait.pop("behind")
