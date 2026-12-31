@@ -42,9 +42,11 @@ def main(argv):
                         else f": no tick of it completed within {within}", WAIT)
 
 
-def put_back(why, wait=0, role=()):
-    """The last move of ~/agentkit put back once `wait` has passed from the link's time, said and
-    paged with `why`; the exit code.  Its caller holds `update.MOVING`."""
+def put_back(why, wait=0, *, role=()):
+    """Put back the last move once `wait` has passed from the link's time and page with `why`.
+    The restored install.sh gets the same `role` arguments as the move, empty by default or
+    `--client ALIAS` for the Mac bridge.  The caller holds `update.MOVING`.  Return the exit code.
+    """
     live, link = update.agentkit_dir().resolve(), versions.keep_link()
     with versions.holding():    # as a tick making the move final holds it
         kept = versions.kept()
@@ -72,8 +74,8 @@ def put_back(why, wait=0, role=()):
             print(f"ak back: {kept} could not be swapped in for {live}: {exc}", file=sys.stderr)
             return 1
         link.unlink()
-    return _restored(live, moved, f"went back from {moved[:12]} to {back[:12]}{why}", kept=kept,
-                     role=role)
+    said = f"went back from {moved[:12]} to {back[:12]}{why}"
+    return _restored(live, moved, said, kept=kept, role=role)
 
 
 def regression(commit, target, titles, output, log):

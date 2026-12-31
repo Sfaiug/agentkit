@@ -820,39 +820,40 @@ class Mac(Sandbox):
             start.assert_called_once()
 
     def test_the_bridge_moves_ak_here_a_day_after_its_start_then_hourly_till_restarted(self):
-        done, ended = [], threading.Event()
-        fails = [OSError("no process to be had"), config.Error("cannot read a manifest")]
+        waits = []
 
         def sleep(seconds):
-            if done:        # the first try found no module to import
+            waits.append(seconds)
+            if len(waits) == 2:    # the first try found no module to import
                 sys.modules["agentkit.update"] = update
-            if len(done) == 7:
-                ended.set()
-                raise SystemExit            # ends that thread alone
-            done.append(seconds)
+            if len(waits) == 5:
+                raise KeyboardInterrupt
 
-        def start(name):
-            done.append(name)
-            if fails:
-                raise fails.pop(0)
         self.stack.enter_context(patch.object(agentkit, "update"))
         del agentkit.update
         self.stack.enter_context(patch.dict(sys.modules, {"agentkit.update": None}))
+        failures = [OSError("no process to be had"), config.Error("cannot read a manifest"), None]
         with patch.object(macbridge.sys, "platform", "darwin"), \
-                patch.object(macbridge.time, "sleep", sleep), patch.object(update, "start", start), \
-                patch.object(macbridge, "bridge_loop", lambda *_: ended.wait(60)), \
-                self.assertLogs("agentkit.macbridge", "WARNING"):
-            self.assertEqual(macbridge.main([]), 0)
-        self.assertEqual(done, [24 * 60 * 60, *[60 * 60, "--follow"] * 3])
+                patch.object(threading.Thread, "start", threading.Thread.run), \
+                patch.object(macbridge.time, "sleep", sleep), patch.object(macbridge, "bridge_loop"), \
+                patch.object(subprocess, "Popen", side_effect=failures) as start, \
+                self.assertLogs("agentkit.macbridge", "WARNING") as logged, \
+                self.assertRaises(KeyboardInterrupt):
+            macbridge.main([])
+        self.assertEqual(waits, [24 * 60 * 60] + [60 * 60] * 4)
+        self.assertEqual(len(logged.records), 3)
+        self.assertEqual(start.call_count, 3)
+        for call in start.call_args_list:
+            self.assertEqual(call.args[0], [sys.executable, "-m", "agentkit.update", "--follow"])
+            self.assertEqual(call.kwargs["stdout"].name, str(self.bridge / "macbridge.log"))
+            self.assertIs(call.kwargs["stderr"], call.kwargs["stdout"])
+            self.assertTrue(call.kwargs["start_new_session"])
 
     def test_a_bridge_a_menu_started_leaves_moving_ak_here_to_opening_it(self):
-        lock = macbridge.acquire_lock()
-        with patch.object(macbridge.sys, "platform", "darwin"), \
-                patch.object(macbridge, "bridge_loop"), \
-                patch.object(macbridge, "follow_home") as follow:
+        with macbridge.acquire_lock() as lock, patch.object(macbridge.sys, "platform", "darwin"), \
+                patch.object(macbridge, "bridge_loop"), patch.object(threading, "Thread") as thread:
             self.assertEqual(macbridge.main(["--lock-fd", str(os.dup(lock.fileno()))]), 0)
-        lock.close()
-        follow.assert_not_called()
+        thread.assert_not_called()
 
     def test_reconnect_backoff_and_retry_consumed_request(self):
         stream = Mock()

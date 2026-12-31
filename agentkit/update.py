@@ -696,9 +696,8 @@ def left_as_is():
             else "dirty" if code or changes else "")
 
 
-def startup(client=False):
+def startup():
     """The menu's detached check and update; JSON steps and a result on its pipe, no terminal.
-    `client`, a Mac bridge's (`macbridge.follow_home`), only follows a home, as its client alone.
 
     A closed pipe means the menu left, not that the update should stop. Capturing command
     output happens only here, so no thread in the menu redirects another screen's stdout.
@@ -718,9 +717,8 @@ def startup(client=False):
             # a client goes where its home's ak is, whatever origin's main is at
             alias = config.server_alias()
             if (agentkit_dir().resolve() == config.REPO and not left_as_is()
-                    and (alias or not client and behind())):
-                failed = (follow(alias, progress, client)[0] if alias
-                          else update_agentkit(progress))
+                    and (alias or behind())):
+                failed = follow(alias, progress)[0] if alias else update_agentkit(progress)
                 moved = code_moved()   # even if install.sh then failed
         except Exception as exc:    # detached: the notice is the only way to hear a failure
             say(f"update: {exc!r}")
@@ -729,7 +727,7 @@ def startup(client=False):
     return failed
 
 
-def update_agentkit(progress=None, pull=True, *, locked=False, role=()):
+def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
     """Move ~/agentkit forward and reinstall from it; the exit code.
 
     Forward on main only, the new version swapped in whole (`versions.switch`): a clone with
@@ -742,6 +740,8 @@ def update_agentkit(progress=None, pull=True, *, locked=False, role=()):
     rule moves through the network wait.  The move goes to `live_target`, and with none
     nothing moves or reinstalls.  `pull=False` only reinstalls what is checked out; a commit
     moves to exactly it, already fetched, or nothing moves where it was put back or is held.
+    With `client_of`, move only while that alias is still recorded, and pass `--client ALIAS`
+    to install.sh both here and on the way back.  Otherwise install.sh decides the role.
     Once install.sh passed, a move not final yet is put back (`back.put_back`) where the new
     version's `ak doctor` fails and the kept one's passes on this home: it is the new program
     that reads the home wrongly, and its next tick would act on that reading.  A fault both
@@ -763,19 +763,21 @@ def update_agentkit(progress=None, pull=True, *, locked=False, role=()):
             # test one commit from start to end; the next tick after it moves this one (go_live)
             say("update: agentkit: moves once the harness upgrade running now ends")
             return 0
-        if role and role[1] != config.server_alias():
-            say("update: agentkit: its home is another now, or none")
+        alias = config.server_alias()
+        if client_of and client_of != alias:
+            say("update: agentkit: recorded home changed or disappeared")
             return 0
         pending = config.STATE / PENDING
-        if config.server_alias() and pending.exists() and not versions.kept():
+        if alias and pending.exists() and not versions.kept():
             # before a move on from it, whose tidy would remove the version to put back
             versions.relink(directory)
-        if pull and config.server_alias() and versions.kept() and versions.keeper():
+        if pull and alias and versions.kept() and versions.keeper():
             # A standby waits for a successful pass of the version it copied.
             say("update: agentkit: moves once a pass of the version live now completes")
             if not pending.exists():
                 return 0
             pull = False
+        role = ("--client", client_of) if client_of else ()
         install = [str(directory / "install.sh"), *role]
         swap = ["swap"]     # to a commit known later, by `versions.switch`: no command of its own
         steps = ([["git", "-C", str(directory), "fetch", "--quiet", "origin", "main"], swap]
@@ -850,12 +852,14 @@ def update_agentkit(progress=None, pull=True, *, locked=False, role=()):
         return 0
 
 
-def follow(alias, progress=None, client=False):
+def follow(alias, progress=None, *, client=False):
     """Move ~/agentkit, on a client of `alias`, to the commit ~/agentkit is at on that home, as
     every move of ak goes (`update_agentkit`), once the home's move there is final
     (`versions.final`), its install.sh run again while it is owed: (exit code, "") once ~/agentkit
     is that commit, its install.sh passed, else (exit code, why not).  Clients, including
-    standbys, follow the home's final moves even while its live checks are running."""
+    standbys, follow the home's final moves even while its live checks are running.
+    With `client=True` the Mac bridge installs only as a client of this exact `alias`, so an
+    unattended update leaves the Mac's Linux machine alone."""
     # The home's own paths, which its shell resolves under its HOME: a Mac's under /Users follows
     # a Linux home's under /home.  The home is no client, so its keep link is where
     # `versions.keep_link` names it there.  A move links before it swaps, and a put-back swaps
@@ -896,11 +900,27 @@ def follow(alias, progress=None, client=False):
             _git("fetch", "--quiet", "origin", "main", timeout=FETCH_CAP)
     elif not owed.exists():
         return 0, ""
-    code = update_agentkit(progress, pull=commit, role=("--client", alias) if client else ())
+    code = update_agentkit(progress, pull=commit, client_of=alias if client else None)
     if _git("rev-parse", "HEAD")[1] == commit and not owed.exists():
         return code, ""
     return code, (f"{commit[:12]} is marked failed here" if commit in _failed()
                   else f"{commit[:12]} could not be had")
+
+
+def follow_recorded():
+    """The Mac bridge's detached update.  Its output goes to macbridge.log."""
+    alias = config.server_alias()
+    if not alias:
+        say("update: agentkit: no home recorded")
+    elif agentkit_dir().resolve() != config.REPO:
+        say(f"update: agentkit: bridge started outside {agentkit_dir()}")
+    elif why := left_as_is():
+        say(f"update: agentkit: left {agentkit_dir()} as it is: {why}")
+    else:
+        code, why = follow(alias, client=True)
+        say(f"update: agentkit: {alias}: {why or 'up to date'}")
+        return code
+    return 0
 
 
 def self_unavailable():
@@ -1984,12 +2004,11 @@ def background(name):
     return code
 
 
-def start(name):
-    """`background(name)`, or `startup(client=True)` for `--follow`, detached: it outlives what
-    starts it, gates and all."""
+def start(name, *, log=subprocess.DEVNULL):
+    """Detach `background(name)` or `--follow` so it survives a restart of its caller."""
     subprocess.Popen([sys.executable, "-m", "agentkit.update", name], cwd=config.REPO,
                      env=owner.unmarked(config.child_env()), stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                     stdout=log, stderr=log, start_new_session=True)
 
 
 def _spent_path(name):
@@ -2503,4 +2522,6 @@ if __name__ == "__main__":
     agentkit = name in ("--agentkit", "--follow")
     # `start` and the menu's `update_first` start it unmarked: the mark is its own
     owner.mark("agentkit update" if agentkit else "harness update")
-    sys.exit(startup(client=name == "--follow") if agentkit else background(name))
+    if name == "--follow":
+        sys.exit(follow_recorded())
+    sys.exit(startup() if agentkit else background(name))
