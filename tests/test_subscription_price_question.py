@@ -202,6 +202,7 @@ class SubscriptionPriceQuestion(Sandbox):
         for plan, cost, keys, paid, waits in (
                 ("max 5x", 90, "enter", None, None), ("max 5x", 90, "right enter 9 5 enter", 95, None),
                 ("free", 0, "enter", None, None), ("pro", 18, "enter", None, None),
+                ("max 5x", 90, "left enter right enter", None, None),
                 ("max 5x", 90, "down up enter", None, None),
                 ("max 5x", 90, "add keep", None, None),
                 ("pro", 18, "up other 1 5 enter", 15, None),
@@ -241,7 +242,9 @@ class SubscriptionPriceQuestion(Sandbox):
                                    for row, line in enumerate(lines, 3) if word in line)
                     else:
                         yield terminal.Key("char", k) if k.isdigit() else terminal.Key(k)
-                    if k in ("up", "down", "add"):
+                    if k == "left":
+                        self.assertNotIn("⏎", lines[-1])     # on the login itself
+                    if k in ("up", "down", "add", "right"):
                         self.assertIn(asks, shown())
                     if k == "other":
                         self.assertIn("› Claude II", shown())

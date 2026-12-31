@@ -7158,8 +7158,6 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             cost = costs[number - 1]
             if login == fresh and (waits or raw_plan and cost is None):
                 fresh = None
-                if whose == login:
-                    opened = None        # sign in takes the question's place
             if login == fresh and cost is not None:
                 acts = visible[ids[number - 1]] = {
                     ("keep", usage.amount(money.currency(cfg), cost)): lambda: "",
@@ -7187,11 +7185,12 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             # its price's cell comes before its words; gone, only one asked for is offered, a word
             acts = {act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
                     if priced or asked or act[0] != "price"}
-            if not opened or whose != opened[0] or at in visible and on not in acts:
+            line = whose, at in visible     # the question and the usual acts each open once
+            if not opened or line != opened[0]:
                 on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
             elif (on and on[0] == "login") or (on is None and key and key != opened[1]):
                 on = ("login", key)     # a new key request lights sign-in only once
-            opened = whose, key
+            opened = line, key
             on = on if on in acts else None
             visible[at] = acts
         choices, lights, coming = list(acts), {}, set()
@@ -7276,7 +7275,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 at, lit, acts = moved, moved[1], visible[moved]
                 visible = {at: acts}
                 choices = list(acts)
-                opened = subscription(subs[lit - 1]), None
+                opened = (fresh, True), None
             on = choices[clicked]
         here, flash = moved, None
         if act is None:
@@ -7300,7 +7299,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 _renewed(cfg, *after[number - 1], rows[number - 1][1])
                 clock.touch(("added", after[number - 1]))
             if here[0] == "sub" and on[0] in ("keep", "other"):
-                opened = fresh = None     # answered: lit on its price again
+                fresh = None
             if added:
                 here, fresh = ("sub", added[0]), after[added[0] - 1]
             # a login removed on its own card is never on screen as it goes, so the page comes
