@@ -122,9 +122,10 @@ RULES = [
      "home": ("agentkit/host.py", "tools/helper/linux.sh"),
      "max": 0},
     # A process's stat and statm fields have one reader: host.proc_stat names them, and
-    # host.resident_bytes counts pages. box.py runs as its own script inside the worker's
-    # walls, and proc_snapshot.py under sudo with no agentkit imports: each keeps a copy.
-    # A Mac's turn VM runs /bin/bash alone with no host.py: tools/helper/mac.sh reads it there.
+    # host.resident_bytes counts pages. box_supervisor.py runs as its own script inside the
+    # worker's walls, and proc_snapshot.py under sudo with no agentkit imports: each keeps a
+    # copy. A Mac's turn VM runs /bin/bash alone with no host.py: tools/helper/mac.sh reads it
+    # there.
     {"name": "process stat",
      "flags": (),
      "pattern": r'"stat"|"statm"|/stat\b|/statm\b',

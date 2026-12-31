@@ -1,5 +1,6 @@
 """Proofs and checks have worker walls, throwaway HOME writes and process teardown."""
 
+import ast
 from contextlib import ExitStack
 import errno
 import fcntl
@@ -20,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home, in_account_home
-from agentkit import box, config, gate, gitcall, hand_in, host, prompts, record, worker
+from agentkit import box, box_supervisor, config, gate, gitcall, hand_in, host, prompts, record, worker
 
 
 class ChecksBoxed(unittest.TestCase):
@@ -390,6 +391,8 @@ class ChecksBoxed(unittest.TestCase):
         self.assertFalse((home / "cache").exists())
 
     def test_missing_home_overlay_support_refuses_before_the_check_starts(self):
+        home = self.root / "home"
+        home.mkdir()
         bindir = self.root / "bin"
         bindir.mkdir()
         wrapper = bindir / "bwrap"
@@ -397,7 +400,7 @@ class ChecksBoxed(unittest.TestCase):
                            " *' --tmp-overlay '*) printf 'bwrap: overlayfs unavailable\\n' >&2; exit 1;;\n"
                            "esac\nexec " + shlex.quote(shutil.which("bwrap")) + ' "$@"\n')
         wrapper.chmod(0o755)
-        with patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}"}):
+        with patch.dict(os.environ, {"HOME": str(home), "PATH": f"{bindir}:{os.environ['PATH']}"}):
             result = self.proof("touch started")
             self.assertEqual(result["returncode"], 126, result)
             self.assertFalse(hand_in.proof_failed(result), result)
@@ -468,6 +471,48 @@ class ChecksBoxed(unittest.TestCase):
                 # A line of its own: a check's text starts with the command, print call and all.
                 self.assertIn("orphans reaped", text.splitlines(), text)
 
+    def test_the_supervisor_does_not_load_the_box_launcher(self):
+        out = self.root / "out"
+        out.mkdir()
+        inner = [sys.executable, "-c", "print('ok')"]
+        for drain in (False, True):
+            with self.subTest(drain=drain), box.command(
+                    inner, dict(os.environ), out, cwd=self.root, drain=drain) as (cmd, env, spawn):
+                after = cmd[cmd.index("--") + 1:]
+                self.assertEqual(after[:3], [sys.executable, "-I", "-c"])
+                source = after[3]
+                self.assertEqual(source, box.SUPERVISOR)
+                self.assertEqual(Path(after[4]).name, box.PROCESSES)
+                self.assertEqual(box.inside(cmd), inner)
+                result = subprocess.run(cmd, env=env, cwd=self.root, capture_output=True,
+                                        text=True, pass_fds=spawn["pass_fds"])
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, "ok"),
+                                 result.stderr)
+            self.assertEqual(box.returncode(out, -1), 0)
+            self.assertTrue({"cpu_seconds", "peak_mb", "box_cpu_seconds"} <= box.used(out).keys())
+        tree = ast.parse(source)
+        defined = {node.name for node in tree.body
+                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+        self.assertTrue({"_supervise", "reaped", "_needed", "_state"} <= defined)
+        self.assertTrue(defined.isdisjoint({"command", "check", "inside", "launch_error",
+                                            "_walls", "_bind", "_own", "_credentials"}))
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                self.assertEqual(node.level, 0)
+                imported.add((node.module or "").split(".")[0])
+        self.assertTrue(imported <= sys.stdlib_module_names, imported - sys.stdlib_module_names)
+        self.assertTrue(imported.isdisjoint({"agentkit", "shutil", "tempfile", "pwd", "re",
+                                             "shlex", "stat", "contextlib", "contextvars",
+                                             "string"}))
+        self.assertIs(box.reaped, box_supervisor.reaped)
+        self.assertEqual(box.SUPERVISOR, Path(box_supervisor.__file__).read_text())
+        launcher = {node.name for node in ast.parse(Path(box.__file__).read_text()).body
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+        self.assertTrue(launcher.isdisjoint({"_supervise", "reaped", "_needed", "_state"}))
+
     def test_a_launcher_keeps_the_supervisor_it_loaded(self):
         # A probe may check out another revision of ak's own checkout under the launcher.
         copy = self.root / "copy"
@@ -475,8 +520,10 @@ class ChecksBoxed(unittest.TestCase):
                         ignore=shutil.ignore_patterns("__pycache__"))
         driver = (
             "import sys\nfrom pathlib import Path\nfrom types import SimpleNamespace\n"
-            "sys.path.insert(0, sys.argv[1])\nfrom agentkit import box, gate, prompts, record\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from agentkit import box, box_supervisor, gate, prompts, record\n"
             "Path(box.__file__).write_text('raise SystemExit(99)\\n')\n"
+            "Path(box_supervisor.__file__).write_text('raise SystemExit(99)\\n')\n"
             "root = Path(sys.argv[2])\n"
             "lp = SimpleNamespace(scratch=True, wt=root, run_dir=root, rnd=1,\n"
             "                     done_when_limit=3600 * record.CEILING_HOURS,\n"
