@@ -6441,8 +6441,12 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
         night = nightly.selection(cmds[0]) if len(cmds) == 1 else None
         lines, only = ([night[0]], night[1]) if night else (cmds, None)
         # Each command's header is no record (`$ cmd`, then its exit): those are counted.
-        script = "\n".join(f"printf '%s\\n' {shlex.quote(f'--- $ {cmd} ---')} && "
-                           f"bash -c {shlex.quote(line)} || exit" for cmd, line in zip(cmds, lines))
+        # A leading newline on later headers keeps one from fusing onto an unterminated line.
+        lead = r"\n"
+        script = "\n".join(
+            f"printf '{lead if i else ''}%s\\n' {shlex.quote(f'--- $ {cmd} ---')} && "
+            f"bash -c {shlex.quote(line)} || exit"
+            for i, (cmd, line) in enumerate(zip(cmds, lines)))
         there_command, files = pinned(script, suite_times.handed(cwd), only=only)
         away, why = helper.start(*cost, cwd, lambda line: None, there_command, files=files)
         if away:
