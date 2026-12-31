@@ -161,6 +161,46 @@ class DoneCheckSeat(Seats):
         self.assertTrue(self.checked.exists())
         self.assertFalse(moved.exists())
 
+    def test_merged_entry_keeps_again_from_later_line_and_orders_by_first(self):
+        quotes = ("Print it.", "Email it.", "Archive it.")
+        lines = [f"owner/1.md | {q} | {w}" for q, w in zip(quotes, ("print", "email", "archive"))]
+        before = {"code": {}, "held": {lines[0]: "ran it", lines[1]: "ran it"},
+                  "gaps": {lines[2]: [["no archive", "asked for", {}]]}}
+        owner = SimpleNamespace(name="fake", said=lambda *_a: [], answers=lambda *_a: [],
+                                read_by=lambda *_a: None,
+                                user_messages=lambda *_a, **_kw: [{"at": 20.0, "text": " ".join(quotes)}])
+        gap = lambda line, what: {"kind": "finding", "path": "asks.md", "line": line, "what": what,
+                                  "why": "asked", "evidence": {"quote": quotes[line - 1]}}
+        by_model = {}
+
+        def turn(_cfg, model, ask, _workspace, out, env, **_kw):
+            if ask.startswith("# Which of these"):
+                raise RuntimeError("stand")
+            rows, holds = by_model[model]
+            out.mkdir()
+            given = json.loads(Path(json.loads(env[hand_in.CHECKS_ENV])["asks"]).read_text())
+            Path(given["holds"]).write_text(holds)
+            hand_in.write(out / hand_in.FILE, [{"kind": "turn", "role": "reviewer-scratch"}, *rows, {"kind": "done"}])
+
+        with patch.object(done_check, "checkers", return_value=[["opus"], ["astra"]]), \
+                patch.object(notify, "conversation_of", lambda *_a, **_kw: (owner, {}, None, "conv")), \
+                patch.object(done_check.asks, "listed", return_value=lines), \
+                patch.object(done_check.asks, "again", return_value=(before, lines, [3])), \
+                patch.object(worker, "turn", turn):
+            # Opus files on held line 1 (+3), Astra on open line 3 (+1): merged entry keeps again=True.
+            by_model.update(opus=([gap(2, "no email"), gap(1, "no print")], "3 | gap at line 1\n"),
+                            astra=([gap(3, "still no archive")], "1 | gap at line 3\n2 | ran it\n"))
+            self.assertEqual(done_check.check(*config.followed_session(SEAT)), (
+                1, f"{SEAT}: 2 things its owner asked not in its work\n"
+                   f'- no print\n  still no archive\n  the owner: "{quotes[0]}", open since an earlier check\n'
+                   f'- no email\n  the owner: "{quotes[1]}"'))
+            # Line 2 alone and line 3 linking back to line 1: entry for first=1 still comes first.
+            by_model["opus"] = ([gap(2, "no email")], "1 | ran it\n3 | ran it\n")
+            self.assertEqual(done_check.check(*config.followed_session(SEAT)), (
+                1, f"{SEAT}: 2 things its owner asked not in its work\n"
+                   f'- still no archive\n  the owner: "{quotes[2]}", open since an earlier check\n'
+                   f'- no email\n  the owner: "{quotes[1]}"'))
+
 
 class ManualSeat(Seats):
     def setUp(self):

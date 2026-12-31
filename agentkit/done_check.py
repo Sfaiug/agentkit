@@ -845,8 +845,9 @@ def gaps(cfg, name, launch, *, asks_only=False):
             clean = digest
         missing = {}
         for row in found:
-            missing.setdefault(row["first"], (row["evidence"]["quote"], {}, row["again"]))[1][row["what"]] = None
-        return [*missing.values()], identity, digest if saved is not None else None
+            quote, whats, again = missing.get(row["first"], (row["evidence"]["quote"], {}, False))
+            missing[row["first"]] = (quote, {**whats, row["what"]: None}, again or row["again"])
+        return [missing[n] for n in sorted(missing)], identity, digest if saved is not None else None
     finally:
         if not asks_only:
             keep(name, clean, launch)
