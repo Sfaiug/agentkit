@@ -7,7 +7,8 @@ import json
 from . import config, machines, motion, readings, standby, table, terminal
 
 TITLE, ADD, ADDING = "config · machines", ("row", "add"), "  + add a machine"
-COLUMNS = ("", "processor", "memory", "storage free", "", "")
+# as wide where no machine has a bar, so what one says there has the same room
+COLUMNS = ("", "processor".ljust(16), "memory".ljust(15), "storage free", "", "")
 NARROWER = (5, 3, 2, 1)     # as the screen narrows, never a name or its marks
 
 
@@ -27,15 +28,15 @@ def cells(machine, work, stands):
     in use of its last answer; the storage free then, its host's where that is less, warning under
     a tenth, dim unanswered; `work`; what it `stands` in as.  An answer its history cannot take
     (readings) gives none."""
-    def meter(share, over, room):     # its percentage in `room`, past `over` in the warning colour
+    def meter(share, over, column):     # its percentage past `over` in the warning colour
         kind = "needs you" if (shown := round(100 * share)) > over else None
         return (terminal.share_line(float(min(1, share)), 10, kind or "working")
-                + terminal.styled(f"{shown}%".rjust(room), kind or "muted"))
+                + terminal.styled(f"{shown}%".rjust(len(COLUMNS[column]) - 10), kind or "muted"))
     said, why, stored = machine.said or {}, idle(machine), ""
     bars = why, ""
     if got := readings._usable(json.dumps({**said, "home": ""}).encode()):
         _, load, memory, _, share, free, host = got[1]
-        bars = bars if why else (meter(load, 100, 6), meter(memory, 90, 5))
+        bars = bars if why else (meter(load, 100, 1), meter(memory, 90, 2))
         if free is not None:
             free = free if host is None else min(free, host)
             kind = ("needs you" if share is not None and 10 * free < said["disk_mb"] else
@@ -110,6 +111,7 @@ def show(read, opens, add):
         over = {("stand-in", host) for _, host, _, takes in found if takes in standby.OVER}
         acts = {key: opens(key, label) for key, label, *_ in seen
                 if key[0] == "machine" or key in over} | {ADD: add}
+        terminal.rows_are({None: here})     # what the key line's keys act on
         lines, places = lay(made, None if terminal.away() else here)
         # a row Enter does nothing on takes no pointer or click (config_page)
         places = {line: (row, [(1, terminal.layout_width(), 0) if row in acts else (1, 0, None)])

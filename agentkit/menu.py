@@ -7558,9 +7558,8 @@ def _config_page(name, page, move, hub):
         return [*([(left, "dim", "left")] if near(-1) is not None else []), first,
                 *([(right, "dim", "right")] if near(1) is not None else []), *rest]
     # Each row as each draw knows it again: its identity (its label, or the key of a `(shown, key)`
-    # pair where the visible label can change across draws or another row shows it too, as a
-    # machine ak uses may a stand-in's name), and how many rows above share it, as two harnesses
-    # the name their manifests give: not what it does, which may change under it.
+    # pair where the visible label can change across draws), and how many rows above share it, as
+    # two harnesses the name their manifests give: not what it does, which may change under it.
     def shown(label):
         return label[0] if isinstance(label, tuple) else label
 
