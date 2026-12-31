@@ -119,6 +119,10 @@ class ApplySaysWhatItWillChange(Sessions):
     def test_a_model_taken_out_ticks_the_roles_it_was_in_alone(self):
         akconfig.write(self.home, MODELS, workers=["opus", "fable"], reviewers=["opus", "astra"])
         self.up({"acme-a": {"model": "fable", "record": CALM}})
+        self.term.keys("Enter")             # the orchestrator's efforts looked at first: worked in before
+        self.term.wait("■ xhigh")
+        self.term.keys("Escape")
+        self.term.wait("a apply to current sessions")
         self.click("Claude Code", "Claude Code")
         self.term.wait("■ Opus 5.5")
         self.click("■ Opus 5.5", "■ Opus 5.5")

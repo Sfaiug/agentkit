@@ -6090,10 +6090,11 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         lambda changed: defaults_saved(cfg, selected, changed))
     opened = None     # the model whose efforts are dropped open, and the column that opened them
     dropped = got = asked = spot = lists = None    # open harness, catalog, refresh, lit index, lists
-    # `a` starts on the role last worked in (`worked`, its mark's column) and on each that stands changed by
-    # presses here (`began`: what it showed before the first).  No other, though sessions differ in it: the
-    # owner, 14 Dec 2026, would not have to check every setting first "so not to mess things up".
-    worked, began, had = None, {}, {}
+    # `a` starts on the role last worked in (`worked`, its mark's column; the first of several a model taken
+    # out was in) and on each that stands changed by presses here (`began`: what it showed before the first).
+    # No other, though sessions differ in it: the owner, 14 Dec 2026, would not have to check every setting
+    # first "so not to mess things up".
+    worked, began, had = 0, {}, {}
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
@@ -6103,6 +6104,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         if not born:
             if under:       # presses change the `cfg` held; another window's save comes in the one read next
                 now = current_roles.roles_shown(cfg)
+                worked = next((n for n, role in enumerate(had) if had[role] != now[role]), worked)
                 began = {role: marks for role, marks in {**had, **began}.items() if marks != now[role]}
             previous, cfg = cfg, holding(_held[0])
             had = under and current_roles.roles_shown(cfg)
@@ -6306,10 +6308,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         try:
             if act == "a" and under:
                 clock.forget()            # what moved ends as the sessions open
-                changed = [role for role, marks in began.items() if marks != had[role]]
-                # a model a list took out was work in its roles; orchestrators only before any work
-                last = changed[:1] if worked is None else [list(config.ROLE_EFFORTS)[worked]]
-                refused = apply_defaults(cfg, grid, clock, last or ["orchestrator"], changed)
+                refused = apply_defaults(cfg, grid, clock, (list(config.ROLE_EFFORTS)[worked],), {
+                    role for role, marks in began.items() if marks != had[role]})
                 continue
             if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
@@ -6355,10 +6355,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 screen = terminal.on_screen()
                 note = tick_effort(cfg, session, selected, held, *opened, here[1], providers,
                                    ask, born, save)
-                if not note and not isinstance(note, Unchanged):
-                    worked = opened[1] % 3
-                    if terminal.on_screen() == screen:
-                        blink(held_cells(places, here))
+                if not note and not isinstance(note, Unchanged) and terminal.on_screen() == screen:
+                    blink(held_cells(places, here))
             elif act == "enter" and on_page and words:
                 # the first ticked, as drawn
                 here, opened, worked = ("effort", None), (here[1], column), column % 3
@@ -6379,10 +6377,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                   born, save))
                 if note != "":      # refused, said or (None) not: the mark shakes
                     clock.touch(("mark", here[1], mark))
-                elif not isinstance(note, Unchanged):
-                    worked = mark
-                    if terminal.on_screen() == screen:
-                        blink(held_cells(places, here, mark))
+                elif not isinstance(note, Unchanged) and terminal.on_screen() == screen:
+                    blink(held_cells(places, here, mark))
             elif can_act and act in ("space", "click"):
                 role = list(config.ROLE_EFFORTS)[column - 3]
                 before = cell_efforts(cfg, as_drawn, here[1], role)
@@ -6394,7 +6390,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page, hold=hold,
                                      defaults=None if seat else selected, save=sheet and save)
                 if not note and cell_efforts(cfg, held_over(cfg, selected, held), here[1], role) != before:
-                    worked = column % 3
+                    worked = column % 3     # roles_shown has no effort of a model continued with
                     if terminal.on_screen() == screen:
                         blink(held_cells(places, here, column))
             if here[0] == "model" and (act in ("left", "right") or (
