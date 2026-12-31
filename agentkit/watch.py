@@ -313,17 +313,13 @@ def _tick_env(environ=None):
         launch, account = data.get("launch") or {}, data.get("account") or {}
         dropped.update(w.partition("=")[0] for f in ("env", "off")
                        for w in launch.get(f) or [] if isinstance(w, str) and "=" in w)
-        state = (data.get("worker") or {}).get("state") or []
+        # a seat's login goes; the same variable at any other value is the user's own, and stays
         pats = [*harness_load(name).seat_dirs(home),
                 *((home, pat[1:]) if pat.startswith("~") else ("", pat)
-                  for p in (account.get("drop"), *state)
-                  if isinstance(p, str) and (p == account.get("drop") or f"${config.ACCOUNT_ENV}" in p)
-                  for pat in (p.replace(f"${config.ACCOUNT_ENV}", "*"),))]
-        names = [*(n for n in (account.get("env"),) if isinstance(n, str)),
-                 *(m[1] for p in state if isinstance(p, str)
-                   and (m := re.match(r"^\$([A-Za-z_][A-Za-z0-9_]*)", p)))]
-        dropped.update(k for k in names if k in env
-                       and any(matches(os.path.normpath(env[k]), base, pat) for base, pat in pats))
+                  for pat in account.get("drop") or [])]
+        key = account.get("env")
+        if key in env and any(matches(os.path.normpath(env[key]), base, pat) for base, pat in pats):
+            dropped.add(key)
     for key in (*dropped, *(["DBUS_SESSION_BUS_ADDRESS"] if env.get("DBUS_SESSION_BUS_ADDRESS") == "disabled:" else [])):
         env.pop(key, None)
     saved = env.pop(aside_editor.OWNER, None)

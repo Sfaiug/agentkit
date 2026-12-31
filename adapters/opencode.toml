@@ -160,6 +160,11 @@ enforce = "nudge"
 [terminal]
 widest = 120
 
+# The variable a seat's login is set in, and the values a seat gives it (`watch._tick_env`)
+[account]
+env = "OPENCODE_DB"
+drop = ["opencode-*.db"]
+
 [screen]
 # fullmatch against a bottom line: the input box, whose edges are `┃` and `╹` and whose
 # model line reads `Build auto · mimo-v2.6-pro MiMo · high`.  The dialog that replaces it is

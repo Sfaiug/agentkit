@@ -163,13 +163,17 @@ class ShellWarmRead(Sandbox):
         read_now.assert_not_called()
 
     def test_a_server_a_seat_s_menu_started_answers_a_login_s_and_a_seat_s(self):
-        seat = {config.SESSION_ENV: "fix-api", config.ACCOUNT_ENV: "second",
-                "CLAUDE_CONFIG_DIR": str(Path.home() / ".claude-second")}
+        home = Path.home()
+        # as each adapter sets them, Codex's on the usual login too
+        logins = {"CLAUDE_CONFIG_DIR": str(home / ".claude-second"), "CODEX_HOME": str(home / ".codex"),
+                  "GROK_HOME": str(home / ".grok-second"), "OPENCODE_DB": "opencode-second.db",
+                  "XDG_CONFIG_HOME": str(home / ".muse-second")}
+        seat = {config.SESSION_ENV: "fix-api", config.ACCOUNT_ENV: "second", **logins}
         for name in seat:                           # those of the seat this test runs in, if any
             os.environ.pop(name, None)
         with patch.dict(os.environ, seat):
             self.start_server()
-        for environ in ({}, seat):
+        for environ in ({}, seat, {"CODEX_HOME": str(home / ".codex-second")}):
             with self.subTest(environ=environ), patch.dict(os.environ, environ), \
                     patch.object(warm, "WAIT", None):
                 shown, read_now = self.watch_cold()
@@ -178,11 +182,13 @@ class ShellWarmRead(Sandbox):
 
     def test_another_compared_environment_name_reads_first(self):
         self.start_server()
-        with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "other-codex")}), \
-                patch.object(warm, "WAIT", None):
-            shown, read_now = self.watch_cold()
-        self.assertEqual(shown, [])
-        read_now.assert_called_once_with(look=True, began=ANY)
+        # the second is no login's: a Muse seat leaves it alone, whatever folder it names
+        for name, folder in (("CODEX_HOME", "other-codex"), ("XDG_DATA_HOME", ".muse-data")):
+            with self.subTest(name), patch.dict(os.environ, {name: str(Path.home() / folder)}), \
+                    patch.object(warm, "WAIT", None):
+                shown, read_now = self.watch_cold()
+                self.assertEqual(shown, [])
+                read_now.assert_called_once_with(look=True, began=ANY)
 
     def test_a_read_made_by_other_code_reads_first(self):
         self.start_server(code="other-code")
