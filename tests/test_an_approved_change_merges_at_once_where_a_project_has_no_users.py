@@ -349,14 +349,16 @@ class RealUsers(JoinBench):
         self.parked(lp)
 
     def test_a_changed_suite_rejoins_with_updated_review_then_reuses_new_pass(self):
-        lp = self.approved(once="", **{"app/Sign_In.py": "work"})
+        lp = self.approved(once="true", **{"app/Sign_In.py": "work"})
         self.parked(lp)
         turn = deliver.turn_path(lp, lp.upstream)
 
         def passed(cmd):
+            checks = land._landing_checks(lp.run_dir, record.read_state(lp.run_dir), lp.wt, lp.base_sha)
+            self.assertEqual(checks, (cmd,))
             tree = gitcall.commit_identity(lp.wt)["tree_sha"]
             lp.state["waiting_on"].update(land=tree, after={})
-            land.note(turn, [tree], lp.run_dir.name, checks=[cmd])
+            land.note(turn, [tree], lp.run_dir.name, checks=checks)
             lp.write()
 
         passed("true")
@@ -369,6 +371,18 @@ class RealUsers(JoinBench):
         self.advance()
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_an_independent_check_only_temporarily_matches_the_suite(self):
+        lp = self.approved(once="true  # once\ntest -f base.txt", **{"app/Sign_In.py": "work"})
+        rules = self.owner / "AGENTS.md"
+        rules.write_text("---\nusers: real\ntests: test -f base.txt\n---\n")
+        self.advance()
+        self.parked(lp)
+        rules.write_text("---\nusers: real\ntests: test -f work.txt\n---\n")
+        self.advance()
+        run.git(lp.wt, "fetch", "origin")
+        self.assertEqual(land.once_commands(lp.run_dir, lp.state, lp.wt, lp.upstream),
+                         ["test -f base.txt", "test -f work.txt"])
 
     def test_an_absent_receipt_goes_back(self):
         lp = self.approved(once="", **{"app/Sign_In.py": "work"})

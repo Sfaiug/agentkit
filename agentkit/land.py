@@ -1952,12 +1952,11 @@ def once_commands(directory, state, scratch, tip):
     _, body, _ = task.parse_task(directory / "task.md")
     # A review PR owes the target's suite, never an earlier head's suite too.
     cmds = [] if state.get("review_pr") else task.done_when(body, directory / "task.md")
-    # A `# once` line written as the suite the member started from is that suite: it runs once,
-    # as the target declares it now, not in both spellings.  So is a repair's, written as the
-    # suite of the tip it repairs (`_probe_tip`, `_flaked`): started as the target's line
-    # changed, or rebased onto the change since, its base declares the new line already.
-    earlier = [(gitcall.declared_at(scratch, state[commit], "tests"), True)
-               for commit in ("base_sha", "repair_tip") if state.get(commit)]
+    # Only the original base and the tip a repair was written for identify old spellings
+    # of the suite. An intermediate base can match an independent check by coincidence.
+    base = state.get("task_base_sha", state.get("base_sha"))
+    earlier = [(gitcall.declared_at(scratch, f"{commit}^{{commit}}", "tests"), True)
+               for commit in (base, state.get("repair_tip")) if commit]
     cmds = [cmd for cmd in cmds if task.split_once(cmd) not in earlier]
     return task.group_commands(gitcall.with_suite(cmds, scratch, ref=tip))[1]
 
@@ -2336,7 +2335,8 @@ def _hold_plan(repo, tip, target_tree, members, trees, inputs, prior=None):
         return
     git = functools.partial(gitcall.git, repo, "--no-lazy-fetch")
     heads = {s["review"]["head_sha"] for _, s in members}
-    commits = heads | {s[k] for _, s in members for k in ("base_sha", "repair_tip") if s.get(k)}
+    commits = heads | {s[k] for _, s in members
+                       for k in ("base_sha", "task_base_sha", "repair_tip") if s.get(k)}
     if not all(map(landing_history._oid, commits)):
         return
     for head in heads:
