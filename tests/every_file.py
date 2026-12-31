@@ -52,6 +52,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True   # another piece may be compiling the checkout
 sys.path.insert(0, str(REPO))
 from agentkit import guard, host, orch, suite_times
+from fixtures.unread import unread
 from suite_shares import HEADERS, LIVE_CHECKS, STATIC_CHECKS, listed, name_failed, shard, shares
 
 FILE_MEM_MB = 230   # reservation floor: the measured peak was 229 MB with children;
@@ -221,11 +222,60 @@ def _idle_wait(proc, began):
     return None
 
 
+def _file_result(proc, began, limit):
+    credit, stopped = 0, False
+    while True:
+        try:
+            out = proc.communicate(timeout=POLL)[0]
+        except subprocess.TimeoutExpired as exc:
+            out, partial = None, exc.output or b""
+        if not stopped and limit is not None:
+            elapsed = time.monotonic() - began
+            if (out is None and not credit and elapsed > limit
+                    and (sample := _idle_wait(proc, began))):
+                elapsed, waited = sample
+                credit = min(limit, waited)
+            if elapsed > limit + credit:
+                stopped = True
+                proc.kill()     # what it left is its piece's to end, as when it ends itself
+                if out is None:
+                    continue
+        if out is not None:
+            return None if stopped else proc.returncode, out
+        if proc.stdout.closed:
+            continue   # timed out in wait(); only communicate has the output
+        if stopped:
+            return None, partial
+        try:
+            code = proc.poll()
+        except OSError:
+            continue   # no evidence of exit; try again on the next timeout
+        if code is not None:
+            break
+
+    stopped = limit is not None and time.monotonic() - began > limit + credit
+    # A descendant can hold the pipe open or keep writing. Take only what was
+    # queued when we saw the file exit, including bytes communicate missed.
+    try:
+        fd = proc.stdout.fileno()
+        remaining = unread(fd)
+        os.set_blocking(fd, False)
+        while remaining:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                raise OSError("unexpected end of pipe")
+            partial += chunk
+            remaining -= len(chunk)
+    except (OSError, ValueError) as exc:
+        code = code or 1
+        partial += f"\ncannot read test output: {exc}\n".encode()
+    return None if stopped else code, partial
+
+
 def run_file(root, path, env, recorded):
     """Run the file `path`, returning code None if stopped. No record means no limit."""
-    began, stopped = time.monotonic(), False
+    began = time.monotonic()
     limit = max(LEAST, STRETCH * recorded) if recorded is not None else None
-    credit = 0
     # Files can run beside smoke.sh in the same checkout. Their HOME and temp files must
     # not reach another file's sandbox; their bytecode is the piece's own (`env`).
     # tmux canonicalizes TMUX_TMPDIR; a long worktree path cannot hold its socket.
@@ -235,26 +285,7 @@ def run_file(root, path, env, recorded):
         with subprocess.Popen([sys.executable, str(path.relative_to(root))], cwd=root,
                               env=dict(env, HOME=sandbox, TMPDIR=sandbox), stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-            out = None
-            while out is None:
-                try:
-                    out = proc.communicate(timeout=POLL)[0]
-                except subprocess.TimeoutExpired as exc:
-                    # Stopped, what it read is all where a process the file left holds its output
-                    # open; once that is closed, the next call returns it all.
-                    if stopped and not proc.stdout.closed:
-                        out = exc.output or b""
-                if stopped or limit is None:
-                    continue
-                elapsed = time.monotonic() - began
-                if (out is None and not credit and elapsed > limit
-                        and (sample := _idle_wait(proc, began))):
-                    elapsed, waited = sample
-                    credit = min(limit, waited)
-                if elapsed > limit + credit:
-                    stopped = True
-                    proc.kill()     # what it left is its piece's to end, as when it ends itself
-    code = None if stopped else proc.returncode
+            code, out = _file_result(proc, began, limit)
     return code, out.decode(errors="replace"), time.monotonic() - began
 
 
