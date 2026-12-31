@@ -18,12 +18,14 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import venv
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
 from agentkit import config, gate as check_gate, gc, gitcall, handback, host, roundloop, run, worker
+from agentkit import suite_entry, verification_history
 
 SUITE = 'test -f AGENTS.md && printf "piece %s\\n" "${AK_SHARD:-all}"'
 
@@ -144,6 +146,89 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                     self.assertEqual(self.finals(), [["true"], [suite]])
                 self.git("rm", "-f", name)
 
+    def test_only_a_tracked_root_pytest_ini_declares_pytest(self):
+        rules = "---\nusers: none\nhealth: none\n---\n"
+        ini = self.repo / "pytest.ini"
+        (self.repo / "nested").mkdir()
+        for path in ("nested/pytest.ini", ".pytest.ini", "tox.ini"):
+            (self.repo / path).write_text("[pytest]\n")
+        (self.repo / "setup.cfg").write_text("[tool:pytest]\n")
+        (self.repo / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
+        (self.repo / "conftest.py").write_text("open('ran', 'w').close()\n")
+        self.git("add", ".")
+        self.commit(rules)
+        ini.write_text("[pytest]\n")
+        self.assertIsNone(gitcall.declared_suite(self.repo))
+        for target in ("nested/pytest.ini", "missing"):
+            ini.unlink()
+            ini.symlink_to(target)
+            self.git("add", "pytest.ini")
+            self.commit(rules)
+            self.assertIsNone(gitcall.declared_suite(self.repo, ref="HEAD"))
+
+        ini.unlink()
+        ini.write_text("[pytest]\n")
+        self.git("add", "pytest.ini")
+        self.commit(rules)
+        head = self.git("rev-parse", "HEAD")
+        self.git("update-ref", config.RULES_REF, head)
+        ini.write_text("stale")
+        self.assertEqual(gitcall.declared_suite(self.repo, ref=head), suite_entry.PYTEST)
+        self.assertEqual(verification_history.subject(self.repo, head)[2], suite_entry.PYTEST)
+        run.require_project_contract(self.repo)
+        self.assertFalse((self.repo / "ran").exists())
+        oid = self.git("rev-parse", "HEAD:pytest.ini")
+        (self.repo / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
+        with self.assertRaises(config.Error):
+            gitcall.declared_suite(self.repo, ref=head)
+
+    def test_pytest_ini_needs_a_real_section(self):
+        def discover(raw):
+            return suite_entry.discover(lambda *paths: {"pytest.ini": raw})
+
+        for header in ("[pytest]", "[pytest] # was [other]", "[pytest] ; settings"):
+            self.assertEqual(discover(f"{header}\naddopts = -q\n".encode()), suite_entry.PYTEST)
+        for raw in (b"", b"# [pytest]\n", b"[Pytest]\n", b"[tool:pytest]\n", b"[pytest] off\n",
+                    b"[other]\n  [pytest]\n", b"[other]\nvalue =\n  [pytest]\n",
+                    b"stray\n[pytest]\n", b"[pytest]\nbroken\n", b"[pytest]\n[pytest]\n",
+                    b"[pytest]\n# \xff", b"[pytest]\nkey = \0", "# was\u2028[pytest]\n".encode()):
+            with self.subTest(raw=raw):
+                self.assertIsNone(discover(raw))
+
+    def test_inferred_pytest_loads_the_installation_before_project_imports(self):
+        env = self.root / "env"
+        venv.EnvBuilder().create(env)
+        site = next(env.glob("lib/python*/site-packages"))
+        (self.repo / "src/pytest").mkdir(parents=True)
+        for name in ("pytest.py", "src/pytest/__init__.py"):
+            (self.repo / name).write_text("open('shadowed', 'w').close()\ndef main(): return 0\n")
+        (self.repo / "root_helper.py").touch()
+        (self.repo / "src/src_helper.py").touch()
+
+        def code(path, status=0):
+            return subprocess.run(["bash", "-c", suite_entry.PYTEST], cwd=self.repo, capture_output=True, env={
+                **os.environ, "PATH": f"{env}/bin:{os.environ['PATH']}", "PYTHONPATH": path,
+                "STATUS": str(status)}).returncode
+
+        self.assertNotEqual(code("."), 0)
+        meta = site / "pytest-1.dist-info"
+        meta.mkdir()
+        (meta / "METADATA").write_text("Name: pytest\nVersion: 1\n")
+        self.assertNotEqual(code(".:src"), 0)
+        runner = site / "pytest.py"
+        for broken in ("raise ImportError('broken')\n", "main = None\n"):
+            runner.write_text(broken)
+            self.assertNotEqual(code("src"), 0)
+        runner.write_text(
+            "import os, sys\ndef main():\n    import root_helper, src_helper\n"
+            "    assert sys.argv == ['pytest', '-p', 'no:cacheprovider']\n"
+            "    return int(os.environ['STATUS'])\n")
+        for path in ("src", ".:src"):
+            for status in (0, 1, 5):
+                self.assertEqual(code(path, status), status)
+        self.assertFalse((self.repo / "shadowed").exists())
+        self.assertEqual(list(self.repo.rglob("__pycache__")), [])
+
     def test_inferred_suite_stops_a_broken_change(self):
         rules = "---\nusers: none\nhealth: none\n---\nSuite-Passed-Tree\n"
         (self.repo / "test.sh").write_text("#!/bin/sh\ntest ! -f broken.txt\n")
@@ -164,7 +249,8 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         self.commit(rules)
         self.git("branch", "fix-api")
         (self.repo / "package.json").write_text('{"scripts":{"test":"touch ran && exit 1"}}')
-        self.git("add", "package.json")
+        (self.repo / "pytest.ini").write_text("[pytest]\n")
+        self.git("add", "package.json", "pytest.ini")
         self.commit(rules)
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
@@ -219,7 +305,10 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
 
     def test_only_a_tests_line_settles_competing_suites(self):
         (self.repo / "test.sh").write_text("#!/bin/sh\nexit 1\n")
-        self.git("add", "test.sh")
+        (self.repo / "pytest.ini").write_text("[pytest]\n")
+        self.git("add", "test.sh", "pytest.ini")
+        self.commit("---\nhealth: none\n---\n")
+        self.assertEqual(gitcall.declared_suite(self.repo), "sh test.sh")
         for path, text in (("scripts/test.sh", "#!/bin/bash\nexit 1\n"),
                            ("package.json", '{"scripts":{"test":"node check.js"}}')):
             other = self.repo / path
@@ -232,6 +321,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
             with self.assertRaisesRegex(run.Refused, "missing tests:"):
                 run.require_project_contract(self.repo)
             self.git("rm", path)
+        self.git("rm", "test.sh")
         for line, suite in (("none", None), ("false", "false")):
             self.commit(f"---\ntests: {line}\nhealth: none\n---\n")
             self.git("update-ref", config.RULES_REF, "HEAD")
