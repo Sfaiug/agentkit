@@ -17,39 +17,32 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import fakeadapter, taskfile
 from fixtures.akbin import boxable
-from test_key_writer_reviews_only_without_room import meter, record, roles, staged, until_true
+from fixtures.clock import WallClock
+from test_key_writer_reviews_only_without_room import SHORTAGE, meter, record, roles, staged, until_true
 
-# long enough for a run to reach its review while opus's window is spent
-SHORTAGE = 30
-# how much longer astra's lasts: the tick after opus's reset sees it alone
-GAP = 20
-
-
-def at(moment):
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment))
+def park(case, reviewers):
+    """The builder spends its five hours and the reviewer refuses until well after the reset."""
+    now = time.time()
+    windows = {"five_hour": {"utilization": 1, "resetsAt": int(now + SHORTAGE)},
+               "seven_day": {"utilization": .1, "resetsAt": int(now + 86400)}}
+    spent = json.dumps({"type": "rate_limit_event",
+                        "rate_limit_info": {"unifiedWindows": windows}}) + "\n"
+    refused = {"final": "You have hit your usage limit. Try again at {in 3600}.", "exit": 1}
+    week = [meter(10, now + 86400)]
+    home = staged(case, ["opus", "astra"], reviewers, {"claude": week, "codex": week},
+                  claude=[{**fakeadapter.WORK, "events": spent}, "pass"], codex=refused)
+    case.ran = home.ak("run", str(taskfile.write(home, case.rig.path)), "--no-merge", timeout=300)
+    case.run_dir = taskfile.only_run(home)
+    case.parked = record(case.run_dir)
+    return home
 
 
 @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
 class ParkedReview(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        now = time.time()
-        opus_back, astra_back = now + SHORTAGE, now + SHORTAGE + GAP
-        # the build's own stream reports opus's five hours spent; astra's review is refused
-        windows = {"five_hour": {"utilization": 1, "resetsAt": int(opus_back)},
-                   "seven_day": {"utilization": .1, "resetsAt": int(now + 86400)}}
-        spent = json.dumps({"type": "rate_limit_event",
-                            "rate_limit_info": {"unifiedWindows": windows}}) + "\n"
-        refused = {"final": f"You have hit your usage limit. Try again at {at(astra_back)}.",
-                   "exit": 1}
-        week = [meter(10, now + 86400)]
-        home = staged(cls, ["opus", "astra"], ["opus", "astra"], {"claude": week, "codex": week},
-                      claude=[{**fakeadapter.WORK, "events": spent}, "pass"], codex=refused)
-        cls.ran = home.ak("run", str(taskfile.write(home, cls.rig.path)), "--no-merge",
-                          timeout=300)
-        cls.run_dir = taskfile.only_run(home)
-        cls.parked = record(cls.run_dir)
-        until_true(lambda: time.time() > opus_back + 1)
+        home = park(cls, ["opus", "astra"])
+        WallClock(home).advance(SHORTAGE + 1)
         cls.ticked = home.tick()
         until_true(lambda: record(cls.run_dir).get("state") not in ("exhausted", "queued",
                                                                     "running"), bound=300)
