@@ -729,7 +729,7 @@ class CodexLiveQuestions(Sandbox):
                               (notify.time, "time", {"side_effect": lambda: self.now}),
                               (notify, "conversation_of", {
                                   "return_value": (orch.harness_plugin("codex"), {}, "", "acme")}),
-                              (notify, "owner_messages", {"side_effect": lambda *_a: said})):
+                              (notify, "owner_messages", {"side_effect": lambda *_a, **_kw: said})):
             self.stack.enter_context(patch.object(of, name, **how))
         self.status = "delivered"
 
@@ -764,7 +764,7 @@ class CodexLiveQuestions(Sandbox):
         for of, name, how in ((notify.time, "time", {"side_effect": lambda: self.now}),
                               (notify, "conversation_of", {
                                   "return_value": (orch.harness_plugin("codex"), {}, "", "acme")}),
-                              (notify, "owner_messages", {"side_effect": lambda *_a: said})):
+                              (notify, "owner_messages", {"side_effect": lambda *_a, **_kw: said})):
             self.stack.enter_context(patch.object(of, name, **how))
         with watch.state_lock():
             state = watch.load_state()

@@ -34,8 +34,8 @@ class Harness:
     def conversation(self, record, cwd):
         return "c1"
 
-    def user_messages(self, record, cwd, conversation, *, seat=None):
-        return [{"at": at, "text": "words"} for at in self.said]
+    def user_messages(self, record, cwd, conversation, *, seat=None, after=None):
+        return [{"at": at, "text": "words"} for at in self.said if after is None or at > after]
 
 
 class AnswerTypedIntoTurn(Sandbox):
