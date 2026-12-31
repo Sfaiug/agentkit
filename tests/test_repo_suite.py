@@ -146,54 +146,124 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                     self.assertEqual(self.finals(), [["true"], [suite]])
                 self.git("rm", "-f", name)
 
-    def test_only_a_tracked_root_pytest_ini_declares_pytest(self):
+    def test_only_tracked_root_pytest_settings_declare_pytest(self):
         rules = "---\nusers: none\nhealth: none\n---\n"
-        ini = self.repo / "pytest.ini"
         (self.repo / "nested").mkdir()
-        for path in ("nested/pytest.ini", ".pytest.ini", "tox.ini"):
-            (self.repo / path).write_text("[pytest]\n")
-        (self.repo / "setup.cfg").write_text("[tool:pytest]\n")
-        (self.repo / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
-        (self.repo / "conftest.py").write_text("open('ran', 'w').close()\n")
+        for path, text in (("nested/pytest.ini", "[pytest]\n"), ("nested/.pytest.ini", "[pytest]\n"),
+                           ("nested/tox.ini", "[pytest]\n"), ("nested/setup.cfg", "[tool:pytest]\n"),
+                           ("nested/pyproject.toml", "[tool.pytest.ini_options]\n"),
+                           ("tox.ini", "[tox]\nenvlist = py311\n[testenv]\ncommands = pytest\n"),
+                           ("setup.cfg", "[metadata]\nname = acme\n[pytest]\n"),
+                           ("pyproject.toml", '[project]\nname = "acme"\ndependencies = ["pytest"]\n[tool.ruff]\n'),
+                           ("conftest.py", "open('ran', 'w').close()\n")):
+            (self.repo / path).write_text(text)
         self.git("add", ".")
         self.commit(rules)
-        ini.write_text("[pytest]\n")
         self.assertIsNone(gitcall.declared_suite(self.repo))
-        for target in ("nested/pytest.ini", "missing"):
-            ini.unlink()
-            ini.symlink_to(target)
-            self.git("add", "pytest.ini")
-            self.commit(rules)
-            self.assertIsNone(gitcall.declared_suite(self.repo, ref="HEAD"))
 
-        ini.unlink()
-        ini.write_text("[pytest]\n")
-        self.git("add", "pytest.ini")
-        self.commit(rules)
-        head = self.git("rev-parse", "HEAD")
-        self.git("update-ref", config.RULES_REF, head)
-        ini.write_text("stale")
-        self.assertEqual(gitcall.declared_suite(self.repo, ref=head), suite_entry.PYTEST)
-        self.assertEqual(verification_history.subject(self.repo, head)[2], suite_entry.PYTEST)
-        run.require_project_contract(self.repo)
-        self.assertFalse((self.repo / "ran").exists())
-        oid = self.git("rev-parse", "HEAD:pytest.ini")
+        cases = (("pytest.ini", "[pytest]\n"),
+                 (".pytest.ini", "[pytest]\n"),
+                 ("tox.ini", "[tox]\nenvlist = py311\n\n[pytest]\naddopts = -q\n"),
+                 ("setup.cfg", "[metadata]\nname = acme\n\n[tool:pytest]\ntestpaths = tests\n"),
+                 ("pyproject.toml", '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'),
+                 ("pyproject.toml", '[tool.pytest]\nminversion = "9.0"\naddopts = ["-q"]\n'))
+        for path, text in cases:
+            with self.subTest(path=path, text=text.splitlines()[0]):
+                target = self.repo / path
+                if target.exists() or target.is_symlink():
+                    self.git("rm", "-f", path)
+                    self.commit(rules)
+                target.write_text(text)
+                self.assertIsNone(gitcall.declared_suite(self.repo))
+                for link in (f"nested/{path}", "missing"):
+                    target.unlink()
+                    target.symlink_to(link)
+                    self.git("add", path)
+                    self.commit(rules)
+                    self.assertIsNone(gitcall.declared_suite(self.repo, ref="HEAD"))
+
+                target.unlink()
+                target.write_text(text)
+                self.git("add", path)
+                self.commit(rules)
+                head = self.git("rev-parse", "HEAD")
+                self.git("update-ref", config.RULES_REF, head)
+                target.write_text("stale")
+                self.assertEqual(gitcall.declared_suite(self.repo, ref=head), suite_entry.PYTEST)
+                self.assertEqual(verification_history.subject(self.repo, head)[2], suite_entry.PYTEST)
+                run.require_project_contract(self.repo)
+                self.assertFalse((self.repo / "ran").exists())
+                self.git("rm", "-f", path)
+                self.commit(rules)
+
+        oid = self.git("rev-parse", f"{head}:pyproject.toml")
         (self.repo / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
         with self.assertRaises(config.Error):
             gitcall.declared_suite(self.repo, ref=head)
+        with self.assertRaises(config.Error):
+            run.require_project_contract(self.repo)
+        self.assertIsNone(verification_history.subject(self.repo, head))
 
-    def test_pytest_ini_needs_a_real_section(self):
-        def discover(raw):
-            return suite_entry.discover(lambda *paths: {"pytest.ini": raw})
+    def test_pytest_settings_need_a_real_section_or_table(self):
+        for path, section, wrong in (("pytest.ini", "pytest", "tool:pytest"),
+                                     (".pytest.ini", "pytest", "tool:pytest"),
+                                     ("tox.ini", "pytest", "tool:pytest"),
+                                     ("setup.cfg", "tool:pytest", "pytest")):
+            def discover(raw, name=path):
+                return suite_entry.discover(lambda *paths: {name: raw})
 
-        for header in ("[pytest]", "[pytest] # was [other]", "[pytest] ; settings"):
-            self.assertEqual(discover(f"{header}\naddopts = -q\n".encode()), suite_entry.PYTEST)
-        for raw in (b"", b"# [pytest]\n", b"[Pytest]\n", b"[tool:pytest]\n", b"[pytest] off\n",
-                    b"[other]\n  [pytest]\n", b"[other]\nvalue =\n  [pytest]\n",
-                    b"stray\n[pytest]\n", b"[pytest]\nbroken\n", b"[pytest]\n[pytest]\n",
-                    b"[pytest]\n# \xff", b"[pytest]\nkey = \0", "# was\u2028[pytest]\n".encode()):
+            for header in (f"[{section}]", f"[{section}] # was [other]", f"[{section}] ; settings"):
+                for sep in ("\n", "\r\n"):
+                    with self.subTest(path=path, header=header, sep=sep):
+                        raw = f"[other]{sep}k = v{sep}{header}{sep}addopts = -q{sep}".encode()
+                        self.assertEqual(discover(raw), suite_entry.PYTEST)
+            bad = (b"", f"# [{section}]\n".encode(), f"[{section.capitalize()}]\n".encode(),
+                   f"[{wrong}]\n".encode(), f"[{section}] off\n".encode(),
+                   f"[other]\n  [{section}]\n".encode(), f"[other]\nvalue =\n  [{section}]\n".encode(),
+                   f"[other]\n[{section}] = 1\n[other2]\n  [{section}]\n".encode(),
+                   f"stray\n[{section}]\n".encode(), f"[{section}]\nbroken\n".encode(),
+                   f"[{section}]\n[{section}]\n".encode(), f"[{section}]\n# ".encode() + b"\xff",
+                   f"[{section}]\nkey = \0".encode(), f"# was\u2028[{section}]\n".encode())
+            for raw in bad:
+                with self.subTest(path=path, raw=raw):
+                    self.assertIsNone(discover(raw))
+
+        def toml(raw):
+            return suite_entry.discover(lambda *paths: {"pyproject.toml": raw})
+
+        for good in (b"[tool.pytest.ini_options]\n",
+                     b'[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+                     b"[tool.pytest]\n",
+                     b'[tool.pytest]\nminversion = "9.0"\naddopts = ["-q"]\n',
+                     b'[tool.pytest.markers]\nslow = "slow tests"\n',
+                     b'[tool]\npytest = { addopts = ["-q"] }\n'):
+            with self.subTest(good=good):
+                self.assertEqual(toml(good), suite_entry.PYTEST)
+        for raw in (b"", b"# [tool.pytest.ini_options]\n", b"# [tool.pytest]\n",
+                    b'[project]\nname = "acme"\ndependencies = ["pytest"]\n',
+                    b'[project]\ndescription = "[tool.pytest.ini_options]"\n',
+                    b'[pytest]\naddopts = ["-q"]\n', b"[tool.Pytest]\n",
+                    b"[Tool.pytest.ini_options]\n", b"[tool.pytest-cov]\nbranch = true\n",
+                    b'[tool]\npytest = "yes"\n', b"[tool]\npytest = true\n",
+                    b"[[tool.pytest]]\n", b"[[tool.pytest.ini_options]]\n",
+                    b'[tool.pytest]\nini_options = "bad"\n', b'tool = "pytest"\n',
+                    b"[tool.pytest]\nbroken =\n", b"[tool.pytest]\n[tool.pytest]\n",
+                    b"[tool.pytest]\n# \xff", b'[tool.pytest]\na = "\0"\n',
+                    b"a = " + b"[" * 2000 + b"]" * 2000):
             with self.subTest(raw=raw):
-                self.assertIsNone(discover(raw))
+                self.assertIsNone(toml(raw))
+
+        cfg = {"pyproject.toml": b'[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'}
+        self.assertEqual(suite_entry.discover(lambda *p: {**cfg, "tox.ini": b"[tox]\nenvlist = py311\n"}),
+                         suite_entry.PYTEST)
+        self.assertEqual(suite_entry.discover(lambda *p: {**cfg, "package.json": b'{"scripts":{"test":"exit 1"}}'}),
+                         suite_entry.PYTEST)
+        self.assertEqual(suite_entry.discover(lambda *p: {**cfg, "package.json": b'{"scripts":{"test":"node t.js"}}'}),
+                         "npm test")
+        self.assertEqual(suite_entry.discover(lambda *p: {**cfg, "test.sh": b"#!/bin/sh\nexit 0\n"}),
+                         "sh test.sh")
+        self.assertIsNone(suite_entry.discover(lambda *p: {
+            **cfg, "package.json": b'{"scripts":{"test":"node t.js"}}', "test.sh": b"#!/bin/sh\nexit 0\n"}))
 
     def test_inferred_pytest_loads_the_installation_before_project_imports(self):
         env = self.root / "env"
