@@ -1,5 +1,5 @@
-"""Apply (`a` on new seats' `c`) says what Enter will change and to whom, and starts on the role
-last worked in.  Black-box: `AK_BIN` in a person's terminal over `Sessions`
+"""Apply (`a` on new seats' `c`) says what Enter will change and to whom, and starts on the roles
+changed on `c`.  Black-box: `AK_BIN` in a person's terminal over `Sessions`
 (tests/test_key_apply_to_all_lists_its_sessions.py); fails on main, which only counts."""
 
 from pathlib import Path
@@ -108,10 +108,36 @@ class ApplySaysWhatItWillChange(Sessions):
         self.says("Up to date except builds and reviews")   # never up to date while a session has others
         self.term.keys("Escape")
         self.term.wait("a apply to current sessions")
-        self.click("Opus 5.5 ", "□", 2)
-        self.term.wait(lambda screen: next(
-            line for line in lines(screen) if "Opus 5.5 " in line).count("■") == 1)
+        self.opus("□", 2, 1)
         self.term.keys(*["Down"] * 5, "a")
+        self.term.wait("□ orchestrates   □ builds › ■ reviews")
+
+    def opus(self, mark, nth, ticked):      # click its `nth` `mark`, until its row has `ticked` marks on
+        self.click("Opus 5.5 ", mark, nth)
+        self.term.wait(lambda s: [n.count("■") for n in lines(s) if n[2:].startswith("Opus 5.5 ")] == [ticked])
+
+    def test_a_starts_on_every_role_this_visit_changed(self):
+        marks = {"workers": ["opus", "fable"], "reviewers": ["astra"]}
+        akconfig.write(self.home, MODELS, **marks)
+        self.up({"acme-a": {"model": "fable", "record": {**CALM, **marks}}}, own=False)
+        self.opus("■", 0, 0)                # Opus from builds to reviews
+        self.opus("□", 2, 1)
+        for said in ("1 session updated", "Already up to date"):    # an Enter may leave a session out
+            self.term.keys("a")
+            self.term.wait("□ orchestrates   ■ builds › ■ reviews")
+            self.term.keys("Enter")
+            self.term.wait(said)
+            self.click("6 Astra ", "□", 0)      # a role changed in Apply joins them
+            self.term.wait("■ orchestrates   ■ builds   ■ reviews")
+            self.term.keys("Escape")
+            self.term.wait("a apply to current sessions")
+        self.assertEqual(self.records()["acme-a"]["workers"], ["fable"])
+        self.opus("□", 1, 2)                # builds put back; another window changes it and who orchestrates
+        akconfig.write(self.home, MODELS, orchestrator="astra", workers=["fable"],
+                       reviewers=["astra", "opus"])
+        self.term.wait("6 Astra              ■")
+        self.opus("■", 0, 0)
+        self.term.keys("a")
         self.term.wait("□ orchestrates   □ builds › ■ reviews")
 
 

@@ -376,6 +376,7 @@ _AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat
 _SCHEMA_INDEXES = frozenset((
     "finished_runs_by_repo", "checks_run_id", "checks_repository_id", "turn_usage_run_id",
     "checks_split_times", "checks_split_runs", "sharded_runs", "suite_keys_by_repo", "measured_peaks",
+    "findings_run_round",
 ))
 
 
@@ -431,6 +432,9 @@ def _connect(*, readonly=False):
                        "ON runs(repo, suite_repository_id) WHERE suite_repository_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
     connection.execute("CREATE INDEX IF NOT EXISTS turn_usage_run_id ON turn_usage(run_id)")
+    # Keep whole-history reports from following this index back to every row.
+    connection.execute("CREATE INDEX IF NOT EXISTS findings_run_round "
+                       "ON findings(run_id, round) WHERE run_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
                        "WHERE repository_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_split_times "
@@ -1399,16 +1403,17 @@ def _indexes(db):
     return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
 
 
+def _indexed(table, name, indexes):
+    # Old statistics can favor a scan. A reader can also precede the first
+    # write that installs the indexes.
+    return f"{table} INDEXED BY {name}" if name in indexes else table
+
+
 def _check_tables(db):
-    # Old statistics can favor scanning either table. A reader can also precede
-    # the first write that installs the indexes.
     indexes = _indexes(db)
-
-    def indexed(table, name):
-        return f"{table} INDEXED BY {name}" if name in indexes else table
-
-    return (indexed("checks", "checks_run_id"), indexed("checks", "checks_repository_id"),
-            indexed("runs", "sqlite_autoindex_runs_1"))    # run_id primary key
+    return (_indexed("checks", "checks_run_id", indexes),
+            _indexed("checks", "checks_repository_id", indexes),
+            _indexed("runs", "sqlite_autoindex_runs_1", indexes))    # run_id primary key
 
 
 def suite_pace(project, suite, pieces):
@@ -3116,9 +3121,10 @@ def run_findings(run_id):
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
             try:
+                table = _indexed("findings", "findings_run_round", _indexes(connection))
                 rows = []
                 for raw in connection.execute(
-                        "SELECT * FROM findings WHERE run_id=? ORDER BY round, rowid", (run_id,)):
+                        f"SELECT * FROM {table} WHERE run_id=? ORDER BY round, rowid", (run_id,)):
                     row = dict(raw)
                     for name, _ in FINDING_MIGRATIONS:
                         row.setdefault(name, None)
