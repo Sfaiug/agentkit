@@ -2304,7 +2304,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         return out_name
     quick = None
     if ok is not False and at and identity == validation and (named := round_tests.chosen(lp)):
-        if history.check_passed(Path(lp.run_dir).name, "chosen", at):
+        if history.check_passed(Path(lp.run_dir).name, "chosen", at, command=named[0]):
             lp.log(f"chosen tests: already passed on {at[:12]}; not running again")
         else:
             quick = _QuickTests(lp, named, at)

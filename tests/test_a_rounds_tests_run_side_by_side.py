@@ -149,19 +149,77 @@ class RoundsTestsSideBySide(Groups):
 
     def test_check_passed_requires_every_group_green(self):
         with closing(sqlite3.connect(history.path())) as db:
+            insert = ("INSERT INTO checks (run_id, round, kind, command, tree, place, exit, "
+                      "requested_at, started_at, finished_at, rerun, narrow, split_id) "
+                      "VALUES (?, 1, 'chosen', ?, ?, 'h', ?, 1.0, 1.0, ?, 0, ?, ?)")
             for rows, want in (([("t1:1/2", 0, 2.0, 0)], False),
                                ([("t2:1/2", None, None, 0), ("t2:2/2", 0, 2.0, 0)], False),
                                ([("t3:1/2", 0, 2.0, 1), ("t3:2/2", 0, 2.0, 0)], False),
                                ([("t3:1/2", 0, 2.0, 0)], True),
                                ([("t4:1/2", 1, 2.0, 0), ("t4:2/2", 0, 2.0, 0)], False),
                                ([("t5:1/2", 0, 2.0, 0), ("t5:2/2", 0, 2.0, 0)], True)):
-                db.executemany(
-                    "INSERT INTO checks (run_id, round, kind, command, tree, place, exit, "
-                    "requested_at, started_at, finished_at, rerun, narrow, split_id) "
-                    "VALUES (?, 1, 'chosen', 's', ?, 'h', ?, 1.0, 1.0, ?, 0, ?, ?)",
-                    [(self.run_id, SHA, c, fin, nar, sid) for sid, c, fin, nar in rows])
+                db.executemany(insert, [(self.run_id, "s", SHA, c, fin, nar, sid) for sid, c, fin, nar in rows])
                 db.commit()
                 self.assertIs(history.check_passed(self.run_id, "chosen", SHA), want, rows)
+                self.assertIs(history.check_passed(self.run_id, "chosen", SHA, command="s"), want, rows)
+                self.assertFalse(history.check_passed(self.run_id, "chosen", SHA, command="other"), rows)
+            for group in ((("1/2", "s"),), (("", "s"),), (("plain", "s"),), ((":1/2", "s"),),
+                          (("t6:0/2", "s"),), (("t6:3/2", "s"),), (("t6:1/999999999", "s"),),
+                          ((123, "s"),), (("t7:1/2", "s"), ("t7:2/2", "other"))):
+                db.executemany(insert, [(self.run_id, cmd, SHA, 0, 2.0, 0, sid) for sid, cmd in group])
+                db.commit()
+                self.assertFalse(history.check_passed(self.run_id, "chosen", SHA), group)
+                self.assertFalse(history.check_passed(self.run_id, "chosen", SHA, command="s"), group)
+                self.assertFalse(history.check_passed(self.run_id, "chosen", SHA, command="other"), group)
+            # A later incomplete invocation for the same command overrides an earlier complete one.
+            db.executemany(insert, [(self.run_id, "s", SHA, 0, 2.0, 0, sid)
+                                    for sid in ("t8:1/2", "t8:2/2")])
+            db.commit()
+            self.assertTrue(history.check_passed(self.run_id, "chosen", SHA, command="s"))
+            self.assertFalse(history.check_passed(self.run_id, "chosen", SHA, command="other"))
+            db.execute(insert, (self.run_id, "s", SHA, 0, 2.0, 0, "t9:1/2"))
+            db.commit()
+            self.assertFalse(history.check_passed(self.run_id, "chosen", SHA, command="s"))
+            self.assertFalse(history.check_passed(self.run_id, "chosen", SHA))
+
+    def test_review_reuses_chosen_only_for_complete_green_matching_command(self):
+        cfg = {"providers": {"a": {}, "b": {}},
+               "models": {"executor": {"harness": "test", "model": "exec", "effort": "medium", "provider": "a"},
+                          "reviewer": {"harness": "test", "model": "rev", "effort": "medium", "provider": "b"}}}
+        insert = ("INSERT INTO checks (run_id, round, kind, command, tree, place, exit, "
+                  "requested_at, started_at, finished_at, rerun, narrow, split_id) "
+                  "VALUES (?, 1, 'chosen', ?, ?, 'h', 0, 1.0, 1.0, 2.0, 0, 0, ?)")
+
+        def review_once(rows):
+            with closing(sqlite3.connect(history.path())) as db:
+                db.executemany(insert, [(self.run_id, cmd, self.head, sid) for cmd, sid in rows])
+                db.commit()
+            said, ran = [], []
+            state = {**self.state, "title": "Fix API", "round_summaries": [], "executor": "executor",
+                     "reviewer": "reviewer", "rounds": 2, "base_sha": self.head}
+            lp = SimpleNamespace(
+                cfg=cfg, wt=self.repo, run_dir=self.run_dir, round_dir=self.run_dir / "round-1",
+                base_sha=self.head, base="main", upstream="origin/main", scratch=False,
+                body="# Fix API", context="# Fix API", cmds=["true"], once=[], every=[],
+                validation=gitcall.commit_identity(self.repo), done_when_limit=60, turn_limit=30,
+                rnd=1, rounds=2, executor="executor", reviewer="reviewer", review_sid=None,
+                findings="", state=state, artifacts=set(), save=lambda: None, write=lambda: None,
+                log=said.append, role=lambda r: r, dir=lambda n: lp.round_dir / n)
+            lp.round_dir.mkdir(parents=True, exist_ok=True)
+            with patch.object(roundloop.turns, "call_retrying", side_effect=submitting((0, "VERDICT: PASS", None, False))), \
+                    patch.object(round_tests, "chosen", return_value=("bash suite.sh", ["a", "b"])), \
+                    patch.object(roundloop, "chosen_tests", side_effect=lambda *a: ran.append(a[1][0]) or (True, "")):
+                self.assertEqual(roundloop.review(lp, "work", True, "$ true\n[exit 0]"), "PASS")
+            return ran, any("not running again" in line for line in said)
+
+        # Different command, untagged group, and split across commands all re-run chosen tests.
+        for rows in ([("bash other.sh", None)], [("bash suite.sh", "1/2")],
+                     [("bash suite.sh", "g1:1/2"), ("bash other.sh", "g1:2/2")]):
+            self.assertEqual(review_once(rows), (["bash suite.sh"], False), rows)
+        # Complete passing invocation for the exact command reuses without running again.
+        self.assertEqual(review_once([("bash suite.sh", "g2:1/2"), ("bash suite.sh", "g2:2/2")]), ([], True))
+        # A later incomplete invocation for the same command forces a re-run again.
+        self.assertEqual(review_once([("bash suite.sh", "g3:1/2")]), (["bash suite.sh"], False))
 
     def test_checkout_artifacts_read_once_around_all_groups(self):
         # a holds a mode-000 dir and edits a tracked file until b's run_done_when has returned
