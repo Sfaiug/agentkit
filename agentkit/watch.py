@@ -5516,9 +5516,16 @@ def _shown(text):
     return " ".join(text[:60].splitlines())
 
 
-def _wait_framed(session, held, harness, pane, text, read):
+def _reads_undrawn(pane, harness, lines):
+    """Does that pane, read as `lines` (`composer_lines`), show the seat's own composer empty?"""
+    return lines == [] and not side_chat(harness, pane)
+
+
+def _wait_framed(session, held, harness, pane, text, read, undrawn):
     """Wait once more while the last prefix holds or grows. Return the check a newer
-    capture must pass too. A wrapped prefix can already match the line's ending."""
+    capture must pass too. A wrapped prefix can already match the line's ending.
+    `undrawn` says every poll so far read the composer empty: with the line's keys still
+    unread, its harness is only slow to take them, and the prefix may start as none."""
     def draft(pane, *, initial=False):
         if not pane or side_chat(harness, pane):
             return None
@@ -5528,16 +5535,27 @@ def _wait_framed(session, held, harness, pane, text, read):
         if state == "draft" or not initial and state == "at_prompt":
             return read(pane)
 
+    def ready(pane):
+        # Keys unread beside a line drawn whole are not the line's: Enter would follow them.
+        return draft(pane) == whole and not (undrawn and pane_unread(session))
+
     whole = re.sub(r"\s+", "", text)
-    prefix = draft(pane, initial=True)
-    if not prefix or prefix == whole or not whole.startswith(prefix):
+    prefix = "" if undrawn else draft(pane, initial=True)
+    if undrawn:
+        if not pane_unread(session):
+            return None
+    elif not prefix or prefix == whole or not whole.startswith(prefix):
         return None
     for _ in range(int(SENT_WAIT / SENT_POLL)):
-        shown = draft(pane_text(session))
-        if not shown or not shown.startswith(prefix) or not whole.startswith(shown):
+        pane = pane_text(session)
+        shown = draft(pane)
+        if not shown and not prefix and _reads_undrawn(
+                pane, harness, composer_lines(held, session, text, harness=harness, pane=pane)):
+            shown = ""
+        elif not shown or not shown.startswith(prefix) or not whole.startswith(shown):
             return None
         if shown == whole:
-            return lambda pane: draft(pane) == whole
+            return ready if ready(pane) else None
         prefix = shown
         time.sleep(SENT_POLL)
     return None
@@ -5761,8 +5779,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     The owner can type in the seat: each Enter goes only while the locked read
     (`composer_lines` or the whole frame) shows the line -- whitespace never compared, and
     whole where the line is `pending`: no key of this call is proof it is ak's -- and the
-    first waits up to SENT_WAIT for that, once more for a visibly unfinished line
-    (`_wait_framed`). Read as anything else, the line gets no Enter and
+    first waits up to SENT_WAIT for that, once more for a visibly unfinished line or one
+    whose keys are still unread (`_wait_framed`). Read as anything else, the line gets no Enter and
     stays in the composer with what joined it, none of it removed, and this answers False as
     for any line not sent: only a later pass that knows the line sends it (`finish_own_lines`),
     and any other is the owner's to send or delete.
@@ -5786,13 +5804,15 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     lines = None        # what the composer held at the check an Enter goes on
     last = ""
     framed = confirm = None
+    undrawn = True      # no poll has read anything but an empty composer
 
     def alone(held):
-        nonlocal lines, last
+        nonlocal lines, last, undrawn
         last = pane_text(seat)
         if confirm:
             return held == who and confirm(last)
         lines = composer_lines(held, seat, text, exact=pending, harness=harness, pane=last)
+        undrawn = undrawn and _reads_undrawn(last, harness, lines)
         return bool(lines)
 
     with guard() as held:
@@ -5819,7 +5839,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             time.sleep(KEY_GAP)
         if not _wait_ready(alone, who):
             framed = None if pending else harness_load(harness)._hook("framed_draft")
-            confirm = framed and _wait_framed(seat, who, harness, last, text, framed)
+            confirm = framed and _wait_framed(seat, who, harness, last, text, framed, undrawn)
             if not confirm:
                 return _no_enter(who, text, log)
             lines = [text]
