@@ -1844,7 +1844,7 @@ def gc_candidates(now=None, *, automatic=False, kept=None):
                    "state_identity": retention.fingerprint(directory / "run.json"),
                    **({"retry_save": True} if kept_checkout(state) else {}),
                    **({"remote_branch": pushed[1]} if pushed else {})}
-        if (state.get("scratch") or state.get("state") != "pass" or not state.get("merged")
+        if (not _merged_delivery(state)
                 or not worktrees.provably_final(state)
                 or state.get("pending_inbox") or state.get("handback_pending")
                 or retention.writer_active(state) or retention.busy(directory, paths)
@@ -2740,20 +2740,17 @@ def gc(report, automatic=False):
                             paths = retention.process_paths(own_locks=(recovery,))
                             if (retention.busy(directory, paths)
                                     or (isinstance(worktree, str) and retention.busy(Path(worktree), paths))
-                                    or (not item.get("loose")
-                                        and not collectible_worktree(directory, state))):
+                                    or (not item.get("loose") and (
+                                        not _merged_delivery(state)
+                                        or not collectible_worktree(directory, state)))):
                                 continue
                             if item["action"] == "compress":
                                 done = retention.compress(path, item["identity"])
                             elif item.get("loose") and not ended_worktree_due(directory, state, time.time()):
                                 continue
                             else:
-                                if not item.get("loose") and not _merged_delivery(state):
-                                    continue
                                 had_tree = retention.present(path)
-                                done = drop_tree(state, path, report,
-                                                 keep_branch=True if item.get("loose")
-                                                 else not _merged_delivery(state),
+                                done = drop_tree(state, path, report, keep_branch=bool(item.get("loose")),
                                                  run_dir=directory)
                                 if done and had_tree and not retention.present(path):
                                     remote_branch_state = state
@@ -2793,8 +2790,7 @@ def sweep_merged_state(directory, paths, left, *, allow_missing=False, check_run
     if retention.present(recovery) and not retention.safe(recovery):
         return None
     state = retention.read_json(directory / "run.json")
-    if (not state or state.get("run_id") != directory.name or state.get("scratch")
-            or state.get("state") != "pass" or state.get("merged") is not True
+    if (not state or state.get("run_id") != directory.name or not _merged_delivery(state)
             or kept_checkout(state) or retention.writer_active(state)
             or not worktrees.provably_final(state) or record.writing(directory)):
         return None
