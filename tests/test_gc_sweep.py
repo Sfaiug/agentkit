@@ -2147,14 +2147,22 @@ class GcSweep(Sandbox):
             if name == "leftover":
                 config._write_json(config.STATE / "gc-leftovers.json", {str(w): old})
 
-        # Existing protections for staged or ambiguous missing registrations stay intact.
-        staged_d, staged_w, staged_b = self.receipt("staged", self.repo, started_at=old, finished_at=old)
-        self.stage_only(staged_w)
-        shutil.rmtree(staged_w)
-        ambig_d, ambig_w, ambig_b = self.receipt("ambig", self.repo, started_at=old, finished_at=old)
-        shutil.rmtree(ambig_w)
-        ambig_admin = self.repo / ".git/worktrees" / ambig_w.name
-        shutil.copytree(ambig_admin, ambig_admin.with_name("ambig-copy"))
+        # Existing protections for staged or ambiguous missing registrations stay intact,
+        # including for previously reported leftovers whose directories are now absent.
+        left = gc.leftovers()
+        reg_cases = {}
+        for name in ("staged", "ambig", "left-clean", "left-staged", "left-ambig"):
+            d, w, b = self.receipt(name, self.repo, started_at=old, finished_at=old)
+            admin = self.repo / ".git/worktrees" / w.name
+            if "staged" in name:
+                self.stage_only(w)
+            shutil.rmtree(w)
+            if "ambig" in name:
+                shutil.copytree(admin, admin.with_name(f"{name}-copy"))
+            if name.startswith("left-"):
+                left[str(w)] = old
+            reg_cases[name] = (d, w, b, admin)
+        config._write_json(config.STATE / "gc-leftovers.json", left)
 
         proc = self.root / "args/123"
         proc.mkdir(parents=True)
@@ -2173,11 +2181,15 @@ class GcSweep(Sandbox):
                 self.assertTrue(self.branch_exists(self.repo, b), name)
                 if name not in ("same", "registered"):
                     self.assertEqual(self.git(self.repo, "show", f"{b}:draft"), f"only copy {name}")
-        self.assertTrue(staged_d.is_dir() and (self.repo / ".git/worktrees/staged/index").is_file()
-                        and self.branch_exists(self.repo, staged_b))
-        self.assertTrue(ambig_d.is_dir() and ambig_admin.is_dir()
-                        and self.branch_exists(self.repo, ambig_b))
-        shutil.rmtree(ambig_admin.with_name("ambig-copy"))
+        for name, (d, _w, b, admin) in reg_cases.items():
+            protected = name != "left-clean"
+            self.assertEqual((d.exists(), admin.exists(), self.branch_exists(self.repo, b)),
+                             (protected, protected, True), name)
+            if not protected:
+                self.git(self.repo, "switch", "-q", b)
+                self.git(self.repo, "switch", "-q", "main")
+            if "ambig" in name:
+                shutil.rmtree(admin.with_name(f"{name}-copy"))
 
         # Manual GC still drops branches for missing merged checkouts and leftovers.
         man_d, man_w, man_b = self.receipt("manual-gone", self.repo, started_at=old, finished_at=old)

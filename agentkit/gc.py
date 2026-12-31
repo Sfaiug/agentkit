@@ -2659,7 +2659,10 @@ def gc(report, automatic=False):
                                 # drafts survive; merged deliveries only drop theirs when this
                                 # pass actually took the checkout under lock.
                                 keep_branch = automatic and not worktrees.merged_delivery(state)
-                                if scope == "missing":
+                                tree = own_tree(state)
+                                if scope == "missing" or (
+                                        scope == "whole" and tree is not None
+                                        and str(tree) in left and _present_state(tree) is False):
                                     if worktrees.stop_checkout(
                                             state, report, keep_branch=keep_branch,
                                             run_dir=directory, missing_only=True,
@@ -2671,7 +2674,6 @@ def gc(report, automatic=False):
                                         continue
                                     # The record naming this checkout and branch is going.
                                     # Never retry a tree already reported as left behind.
-                                    tree = own_tree(state)
                                     remote_tree = old_run_tree(state, left)
                                     if tree is not None and str(tree) in left:
                                         if not automatic and not keep_branch:
