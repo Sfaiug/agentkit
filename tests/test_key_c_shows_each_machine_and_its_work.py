@@ -217,8 +217,7 @@ class MachinesOnC(unittest.TestCase):
     def test_a_silent_machine_and_a_phone_keep_the_recorded_facts(self):
         silent = self.machine("macOS", 4, 8, 6, 1, answering=False)
         silent["checks"].append([self.at + MINUTE, False])
-        # no machine has a bar to widen the columns, and what each says is whole
-        self.home.write(".agentkit/state/machines.json", {"acme-mac": silent})
+        self.home.write(".agentkit/state/machines.json", {"acme-mac": silent})     # no row has bars
         screen = self.page(
             f"acme-mac not answering since {minute(self.at)} 100 GB □ builds ■ tests",
             "acme-linux never answered □ builds ■ tests", width=80)
