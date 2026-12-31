@@ -17,7 +17,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import (config, gitcall, hand_in, history, plan, record as run_record, task as taskfile,
+from . import (command_help, config, gitcall, hand_in, history, plan, record as run_record, task as taskfile,
                transitions, turns, worker)
 
 
@@ -692,23 +692,6 @@ def dispute_rows(lp):
     return rows
 
 
-def disputed_proofs(earlier, disputes):
-    """Only the saved finding's proof is disputed. A legacy site alone must identify one proof."""
-    disputed = set()
-    for row in disputes:
-        # Hand-in may have resolved the dispute through a symlink added by the fix.
-        proof = hand_in.site_proof(row.get("finding") or {})
-        if proof[2]:
-            disputed.add(proof)
-            continue
-        site = proof[:2] if proof[0] else (row["path"], row["line"])
-        matches = {hand_in.site_proof(each) for each in earlier
-                   if (each["path"], each["line"]) == site}
-        if len(matches) == 1:
-            disputed.update(matches)
-    return disputed
-
-
 def moved_lines(lp, path, line, since, head):
     """(the lines on `head` where line `line` of `path` at `since` can sit, whether the diff
     between them touched the line): one line where a fix above it moved a line it never
@@ -750,14 +733,12 @@ def line_of(lp, commit, path, line):
 
 
 def earlier_sites(lp, head, since):
-    """Where the last review's blocking findings can stand on `head` (`moved_lines`: moved, or
-    any of the lines the fix put in their place): a finding handed in again there upholds an
-    earlier one, in whatever words, inside the fix delta or not."""
+    """Sites of earlier blocking findings, still in scope wherever the fix moved them."""
     return {(row["path"], at) for row in earlier_findings(lp.state)
             for at in moved_lines(lp, row["path"], row["line"], since, head)[0]}
 
 
-def replay_findings(lp, rows, head):
+def replay_findings(lp, rows, head, start=1):
     """Each earlier `--run` finding proven again on `head`: (the row, its evidence now, whether
     it blocks).  A proof failing as it was proven (`hand_in.fails_as`) blocks whatever the
     reviewer hands in; one that cannot run or finish is a note, as in the first round, and so
@@ -765,9 +746,9 @@ def replay_findings(lp, rows, head):
     replayed = []
     if rows:
         lp.round_dir.mkdir(parents=True, exist_ok=True)   # the replay logs come before the turn
-    for index, row in enumerate(rows, 1):
+    for index, row in enumerate(rows, start):
         command = row["evidence"]["run"]
-        now = {"run": command, "commit": head,
+        now = {"run": command, "commit": head or "workspace",
                **proof_on(lp, command, lp.round_dir / f"replay-{index}.log", head)}
         replayed.append((row, now, hand_in.fails_as(now, row["evidence"])))
     return replayed
@@ -793,12 +774,13 @@ def replay_section(replayed, left, since):
     and the ones it leaves to the reviewer (`left`: each with why), never a question."""
     lines = [f"- {row['path']}:{row['line']} - {row['what']} - {replay_word(row, now, failing)}"
              for row, now, failing in replayed]
-    yours = [f"- {row['path']}:{row['line']} - {row['what']} - {why}" for row, why in left]
+    yours = [f"- {site} - {row['what']} - disputed by the fixer" for site, row in hand_in.numbered(left)]
+    if yours:
+        yours.append(command_help.ANSWER_DISPUTES)
     return (f"## Earlier findings, re-proven by ak on this commit\n"
             + ("\n".join(lines) if lines else "(none)")
             + ("\n\n## Earlier findings left to you\n" + "\n".join(yours) if yours else "")
-            + "\nA finding still failing blocks whatever you hand in; one you hand in again at its "
-              "site with its proof is weighed as ak's replay is; one fixed needs no word. "
+            + "\nA proof still failing as proven blocks. A passing proof is a note. "
             + (f"A new finding blocks only inside the fix delta since {since[:12]}, or with a "
                "proof that passes on that commit or on base: the change broke it. Any other is "
                "a follow-up." if since else
@@ -810,8 +792,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
 
     In a later round (`since` names the commit the last review judged) a new finding blocks
     only inside the fix delta, or with a proof that passes on `since` or on base, and is a
-    follow-up elsewhere; one handed in again at an earlier finding's site upholds it (a dispute
-    the reviewer rejects) and is weighed as ever.  ak's own replay of the earlier findings
+    follow-up elsewhere. Earlier sites remain in scope. ak's own replay of earlier findings
     (`replayed`) is weighed with the reviewer's, each where the fix left its line (`placed`): one
     still failing as proven blocks whether or not the reviewer handed it in again; one fixed,
     failing otherwise or unable to run is a note.
@@ -914,10 +895,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                               if now["returncode"] == 0 and not now.get("killed")
                               else replay_word(row, now, failing)})
                 continue
-            # the reviewer's own hand-in carrying this finding's very proof at its site, and
-            # weighed to block, is this finding upheld, and ak adds no copy beside it;
-            # anywhere else, or weighed down to a note or a follow-up, it is the reviewer's
-            # words, and ak's own copy stands beside them
+            # Count a blocking proof the reviewer also submitted at this site only once.
             if any(each["evidence"].get("run") == now["run"] and each["kind"] == "finding"
                    and each["path"] == row["path"] and each["line"] in sites for each in handed):
                 continue

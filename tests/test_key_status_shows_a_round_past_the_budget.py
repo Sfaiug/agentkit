@@ -32,7 +32,7 @@ def finding(path):
 
 
 ONE = {"final": "Found one.", "hand_in": [finding("retry.txt"), ["done"]]}
-THREE = {"final": "Found three.", "hand_in": [finding("retry.txt"), finding("other.txt"),
+THREE = {"final": "Found three.", "hand_in": [fakeadapter.UPHOLD["hand_in"][0], finding("other.txt"),
                                              finding("third.txt"), ["done"]]}
 # words but no verdict: the reviewer never answers, asked once more or not
 SILENT = {"final": "Looks fine."}
@@ -106,7 +106,7 @@ class Rows(unittest.TestCase):
 
 class FourthReviewParked(Rows):
     claude = [WORK, DISPUTE, DISPUTE, FIX]
-    codex = [ONE, ONE, ONE, SILENT]
+    codex = [ONE, "uphold", "uphold", SILENT]
 
     def test_its_row_shows_round_4_of_3(self):
         self.assertNotEqual(self.done.code, 0, self.done.out + self.done.err)
@@ -122,7 +122,7 @@ class FourthReviewParked(Rows):
 class FourthFixerWaitingForItsRetry(Rows):
     # a 500 from the provider: its bad minute, which the run waits out before it resumes the turn
     claude = [WORK, DISPUTE, DISPUTE, "flaky", FIX]
-    codex = [ONE]
+    codex = [ONE, "uphold"]
     wait_for = staticmethod(lambda state: state.get("transient_wait") and state.get("state") == "queued")
 
     def test_its_row_shows_round_4_of_3(self):
@@ -133,7 +133,7 @@ class FourthFixerWaitingForItsRetry(Rows):
 
 class FailedAfterThree(Rows):
     claude = [WORK, DISPUTE, DISPUTE_ADDING]
-    codex = [ONE, ONE, THREE]
+    codex = [ONE, "uphold", THREE]
 
     def test_its_row_shows_round_3_of_3(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)

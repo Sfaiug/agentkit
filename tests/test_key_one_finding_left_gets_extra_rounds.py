@@ -32,7 +32,7 @@ def finding(path):
 
 
 ONE = {"final": "Found one.", "hand_in": [finding("retry.txt"), ["done"]]}
-THREE = {"final": "Found three.", "hand_in": [finding("retry.txt"), finding("other.txt"),
+THREE = {"final": "Found three.", "hand_in": [fakeadapter.UPHOLD["hand_in"][0], finding("other.txt"),
                                              finding("third.txt"), ["done"]]}
 # words but no verdict: the reviewer never answers, asked once more or not
 SILENT = {"final": "Looks fine."}
@@ -77,7 +77,7 @@ def rounds(state):
 class OneLeftAfterThree(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        run(cls, [WORK, DISPUTE, DISPUTE, FIX], [ONE, ONE, ONE, "pass"])
+        run(cls, [WORK, DISPUTE, DISPUTE, FIX], [ONE, "uphold", "uphold", "pass"])
 
     def test_a_fourth_round_fixes_it_and_the_change_merges(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
@@ -92,7 +92,7 @@ class OneLeftAfterThree(unittest.TestCase):
 class ThreeLeftAfterThree(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        run(cls, [WORK, DISPUTE, DISPUTE_ADDING], [ONE, ONE, THREE, "pass"], None, "--no-merge")
+        run(cls, [WORK, DISPUTE, DISPUTE_ADDING], [ONE, "uphold", THREE, "pass"], None, "--no-merge")
 
     def test_the_run_ends_fail_after_three(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)
@@ -103,7 +103,7 @@ class ThreeLeftAfterThree(unittest.TestCase):
 class OneLeftEveryTime(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        run(cls, [WORK, DISPUTE], ONE, None, "--no-merge")
+        run(cls, [WORK, DISPUTE], [ONE, "uphold"], None, "--no-merge")
         # the same change again, from the branch the first run kept
         task = taskfile.write(cls.home, cls.rig.path, "Finish retry file",
                               front={"from": cls.state["branch"]})
@@ -130,7 +130,7 @@ class OneLeftEveryTime(unittest.TestCase):
 class ExtraRoundsOff(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        run(cls, [WORK, DISPUTE, DISPUTE, FIX], [ONE, ONE, ONE, "pass"], {"extra_rounds": 0},
+        run(cls, [WORK, DISPUTE, DISPUTE, FIX], [ONE, "uphold", "uphold", "pass"], {"extra_rounds": 0},
             "--no-merge")
 
     def test_one_finding_left_after_three_ends_fail(self):
@@ -143,7 +143,7 @@ class NumbersTooLongForDecimal(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         held = 10 ** 4300       # a digit past Python's most in decimal (sys.get_int_max_str_digits)
-        run(cls, [WORK, DISPUTE, DISPUTE, FIX], [ONE, ONE, ONE, "pass"],
+        run(cls, [WORK, DISPUTE, DISPUTE, FIX], [ONE, "uphold", "uphold", "pass"],
             {"extra_rounds": held, "rescope_findings": held}, "--no-merge")
 
     def test_one_finding_left_after_three_gets_a_fourth_round(self):
@@ -159,7 +159,7 @@ class FourthReviewNeverAnswered(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        run(cls, [WORK, DISPUTE, DISPUTE, FIX], [ONE, ONE, ONE, SILENT, SILENT, "pass"], None,
+        run(cls, [WORK, DISPUTE, DISPUTE, FIX], [ONE, "uphold", "uphold", SILENT, SILENT, "pass"], None,
             "--no-merge")
         cls.resumed = cls.home.ak("run", "resume", cls.run_dir.name, timeout=300)
         cls.after = state(cls.run_dir)

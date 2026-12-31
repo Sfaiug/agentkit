@@ -169,10 +169,10 @@ class FourLeftUnderAProjectsFour(Ends, unittest.TestCase):
 class TwoLeftAtTheThirdRoundUnderTwo(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        two = {"final": "Found two.", "hand_in": [extra.finding("retry.txt"),
+        two = {"final": "Found two.", "hand_in": [extra.THREE["hand_in"][0],
                                                   extra.finding("other.txt"), ["done"]]}
         extra.run(cls, [extra.WORK, extra.DISPUTE, extra.DISPUTE_ADDING],
-                  [extra.ONE, extra.ONE, two, "pass"], {"rescope_findings": 2}, "--no-merge")
+                  [extra.ONE, "uphold", two, "pass"], {"rescope_findings": 2}, "--no-merge")
 
     def test_the_run_ends_failed_after_three_with_no_extra_round(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)

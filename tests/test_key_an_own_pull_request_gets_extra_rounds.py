@@ -31,7 +31,8 @@ def finding(path):
 
 
 ONE = {"final": "Found one.", "hand_in": [finding("contrib.txt"), ["done"]]}
-THREE = {"final": "Found three.", "hand_in": [finding("contrib.txt"), finding("other.txt"),
+UPHOLD = {"final": "Upheld.", "hand_in": [["uphold", "contrib.txt:1", "Required"], ["done"]]}
+THREE = {"final": "Found three.", "hand_in": [UPHOLD["hand_in"][0], finding("other.txt"),
                                              finding("third.txt"), ["done"]]}
 # a fixer that fixes nothing: its done waits on the finding's proof, so it disputes the finding
 DISPUTE = {"final": "Disputed.", "hand_in": [
@@ -69,7 +70,7 @@ def rounds(state):
 class OneLeftAfterThree(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        reviewed(cls, [DISPUTE, DISPUTE, FIX], [ONE, ONE, ONE, "pass"])
+        reviewed(cls, [DISPUTE, DISPUTE, FIX], [ONE, UPHOLD, UPHOLD, "pass"])
 
     def test_what_its_seat_pushes_is_reviewed_a_fourth_time_and_merges(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
@@ -87,7 +88,7 @@ class OneLeftAfterThree(unittest.TestCase):
 class OneLeftEveryTime(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        reviewed(cls, DISPUTE, ONE)
+        reviewed(cls, DISPUTE, [ONE, UPHOLD])
 
     def test_the_run_ends_fail_after_five(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)
@@ -101,7 +102,7 @@ class OneLeftEveryTime(unittest.TestCase):
 class ThreeLeftAfterThree(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        reviewed(cls, [DISPUTE, DISPUTE_ADDING], [ONE, ONE, THREE, "pass"])
+        reviewed(cls, [DISPUTE, DISPUTE_ADDING], [ONE, UPHOLD, THREE, "pass"])
 
     def test_the_run_ends_fail_after_three(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)

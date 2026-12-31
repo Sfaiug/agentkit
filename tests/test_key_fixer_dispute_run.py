@@ -3,8 +3,7 @@
 A fixer handed a blocking finding may answer it with `ak hand-in dispute` and a passing proof
 instead of changing code; it may not file findings of its own, and no other turn may dispute.
 ak gives the next reviewer the dispute and ak's own run of its proof beside the finding and
-does not re-prove the disputed finding itself: a reviewer who hands it in again upholds it and
-the round fails. Explicit concessions and refused silence have their own key. Black-box:
+re-proves the original finding when the reviewer upholds it. Explicit concessions and refused silence have their own key. Black-box:
 the program `AK_BIN` names runs `ak run --no-merge` from
 outside through tests/fixtures/akbin.py, on a project from gitrig.py with scripted harnesses
 from fakeadapter.py; the reviewer's finding is fakeadapter's `fail`.
@@ -30,7 +29,7 @@ FIXER = {"final": "Disputed.", "hand_in": [
     ["dispute", "retry.txt:1", "it is right", "--run", "true"], ["done"]]}
 REVIEWER_DISPUTES = {"final": "Looks right.", "hand_in": [
     ["dispute", "retry.txt:1", "a reviewer's dispute", "--run", "true"],
-    *fakeadapter.FAIL["hand_in"]]}
+    *fakeadapter.UPHOLD["hand_in"]]}
 
 
 def start(cls, reviews, rounds=None, fixer=FIXER, env=None):
@@ -69,7 +68,7 @@ class DisputeReconsidered(unittest.TestCase):
                          ["executor", "fixer"])
         self.assertEqual(self.codes("claude", 2), [
             ("finding", 2), ("dispute", 2), ("dispute", 2), ("dispute", 0), ("done", 0)])
-        self.assertEqual(self.codes("codex", 2), [("dispute", 2), ("finding", 0), ("done", 0)])
+        self.assertEqual(self.codes("codex", 2), [("dispute", 2), ("uphold", 0), ("done", 0)])
         # A refused hand-in leaves nothing in the turn's record.
         record = self.run_dir / "round-2/executor/hand-in.jsonl"
         rows = [json.loads(line) for line in record.read_text().splitlines()]
@@ -85,7 +84,6 @@ class DisputeReconsidered(unittest.TestCase):
         head = self.rig.head("ak/add-retry-file", remote=False)
         self.assertIn(f"  $ true\n  Commit {head}:\n  [exit 0]", told)
         self.assertTrue((self.run_dir / "round-2/dispute-1.log").is_file())
-        # Disputed, it is the reviewer's to weigh: ak lists it and does not re-prove it.
         left = "\n".join(section(prompt, "## Earlier findings left to you"))
         self.assertIn("retry.txt:1 - fixture defect", left)
         self.assertIn("disputed", left)
@@ -94,9 +92,9 @@ class DisputeReconsidered(unittest.TestCase):
 class DisputeUpheld(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        start(cls, ["fail", "fail"], rounds=2)
+        start(cls, ["fail", "uphold"], rounds=2)
 
-    def test_a_finding_handed_in_again_blocks_and_nothing_is_dropped(self):
+    def test_an_upheld_finding_blocks_and_nothing_is_dropped(self):
         self.assertEqual([run["role"] for run in self.fakes["claude"].runs()],
                          ["executor", "fixer"])
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)

@@ -1869,12 +1869,6 @@ def _moment(path):
         return None
 
 
-def _dispute_target(row):
-    """The finding a dispute answers: its handed snapshot's site where kept, else its own."""
-    target = row.get("finding") if isinstance(row.get("finding"), dict) else row
-    return target["path"], target["line"]
-
-
 def record_review(run_id, review_id, *, harness, model, blocking, followup, note, round, verdict,
                   effort=None, approved_at=None, reviewed_head_sha=None, records=(), log=None):
     """Keep one finished review's weighed counts, its round, the round's verdict (the review's,
@@ -1899,22 +1893,22 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
             # One dispute row per finding in a review carries `outcome`: an uphold beats a
             # concession/drop regardless of row order, so retry traversal order cannot flip
             # whether an upheld finding counts as taken back.
-            kept = [row for row in records if row["kind"] not in (*hand_in.CLOSING, "concede")]
-            winner = {}
+            kept = [row for row in records if row["kind"] not in (*hand_in.CLOSING, *hand_in.ANSWERS)]
+            winners = []
             for index, row in enumerate(kept):
-                if row["kind"] == "dispute" and isinstance(row.get("outcome"), str):
-                    site = _dispute_target(row)
-                    if site not in winner or (
-                            kept[winner[site]]["outcome"] in ("conceded", "dropped")
-                            and row["outcome"] not in ("conceded", "dropped")):
-                        winner[site] = index
-            rows = [
-                (run_id, review_id, round,
-                 *_finding({**row, "outcome": None}
-                           if row["kind"] == "dispute" and isinstance(row.get("outcome"), str)
-                           and winner[_dispute_target(row)] != index else row),
-                 at)
-                for index, row in enumerate(kept)]
+                if row["kind"] != "dispute" or not isinstance(row.get("outcome"), str):
+                    continue
+                other = next((i for i in winners if kept[i].get("finding") == row.get("finding")), None)
+                if other is None:
+                    winners.append(index)
+                    continue
+                if (kept[other]["outcome"] in ("conceded", "dropped")
+                        and row["outcome"] not in ("conceded", "dropped")):
+                    winners.remove(other)
+                    winners.append(index)
+                    index = other
+                kept[index] = {**kept[index], "outcome": None}
+            rows = [(run_id, review_id, round, *_finding(row), at) for row in kept]
             connection.executemany(
                 "INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, proof, "
                 "commit_exit, base_exit, replayed, reason, outcome, inside_fix, at) "

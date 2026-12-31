@@ -13,7 +13,11 @@ RUN_GC = "ak run gc [--dry-run [--automatic]]"
 HAND_IN_FINDING = 'ak hand-in finding PATH:LINE "WHAT" "WHY IT MATTERS" (--run COMMAND | --quote LINES)'
 HAND_IN_FOLLOWUP = 'ak hand-in follow-up PATH:LINE "WHAT" "WHY IT MATTERS" (--run COMMAND | --quote LINES) [--before PROOF]'
 HAND_IN_DISPUTE = 'ak hand-in dispute PATH:LINE "WHY IT IS WRONG" (--run COMMAND | --quote LINES)'
+HAND_IN_UPHOLD = 'ak hand-in uphold PATH:LINE "WHY"'
 HAND_IN_CONCEDE = 'ak hand-in concede PATH:LINE "WHY"'
+
+ANSWER_DISPUTES = (f'Answer each disputed finding with `{HAND_IN_UPHOLD}` or `{HAND_IN_CONCEDE}`. '
+                   "ak replays each upheld finding's own proof.")
 
 # Each entry is (usage, description, example). Model selections remain in config.toml;
 # MODEL in usage/examples stands for one of that file's keys.
@@ -27,7 +31,7 @@ COMMANDS = {
               "ak usage --json"),
     "worker": (WORKER_USAGE, "Run one headless model turn from a task or prompt file.",
                "ak worker MODEL task.md --role reviewer"),
-    "hand-in": (f"usage: {HAND_IN_FINDING}\n       {HAND_IN_FOLLOWUP}\n       {HAND_IN_DISPUTE}\n       {HAND_IN_CONCEDE}\n       ak hand-in done\n"
+    "hand-in": (f"usage: {HAND_IN_FINDING}\n       {HAND_IN_FOLLOWUP}\n       {HAND_IN_DISPUTE}\n       {HAND_IN_UPHOLD}\n       {HAND_IN_CONCEDE}\n       ak hand-in done\n"
                 '       ak hand-in blocked "WHY"\n       ak hand-in not-needed "WHY"',
                 "Hand in review evidence or close a worker turn.\n"
                 "The loop names AK_HAND_IN; outside a turn this command is refused.\n"
@@ -44,7 +48,7 @@ COMMANDS = {
                 "Only a fixer may dispute a blocking finding handed to its turn; its command must exit 0.\n"
                 "When findings share PATH:LINE, choose one with PATH:LINE@N.\n"
                 "ak gives the next reviewer the dispute and its own proof output beside the finding.\n"
-                "Answer every dispute: hand the finding in again to uphold it, or concede its site with why.\n"
+                f"{ANSWER_DISPUTES}\n"
                 "A review's done waits until every handed dispute has an answer.\n"
                 "done closes any turn; in a review, any blocking finding means FAIL, otherwise PASS.\n"
                 "Executors and fixers use blocked when the task is impossible or has a question only its author\n"
@@ -65,8 +69,11 @@ COMMANDS = {
                         "Dispute a blocking finding handed to this fixer, with a passing command or quoted evidence.\n"
                         "When findings share PATH:LINE, name PATH:LINE@N (counting handed findings there from 1).",
                         'ak hand-in dispute api.py:12 "The result is correct" --run "python3 check_result.py"'),
+    "hand-in uphold": (f"usage: {HAND_IN_UPHOLD}",
+                       "Uphold a disputed finding and have ak replay its proof. Use PATH:LINE@N for a shared line.",
+                       'ak hand-in uphold api.py:12 "The task requires a different default"'),
     "hand-in concede": (f"usage: {HAND_IN_CONCEDE}",
-                        "Accept a dispute handed to this reviewer and record why it is right.",
+                        "Accept a dispute and record why it is right. Use PATH:LINE@N for a shared line.",
                         'ak hand-in concede api.py:12 "The default is required"'),
     "hand-in done": ("usage: ak hand-in done", "Close this worker turn; a review derives its verdict.",
                      "ak hand-in done"),

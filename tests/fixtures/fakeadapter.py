@@ -18,6 +18,7 @@ is a word, which acts by the turn's role as its prompt's first line names it:
     fail        as work              as work              hand-in finding retry.txt:1, done
     dispute     as work              hand-in dispute      hand-in done
                                      retry.txt:1, done
+    uphold      hand-in uphold retry.txt:1, done (review only)
     concede     hand-in concede retry.txt:1, done (review only)
     blocked     hand-in blocked "the fixture needs the owner", in any role (a review
                 turn refuses it)
@@ -75,6 +76,8 @@ FAIL = {"final": "Found one.", "hand_in": [
      "test ! -f retry.txt"], ["done"]]}
 DISPUTE = {"final": "Disputed.", "hand_in": [
     ["dispute", "retry.txt:1", "not a defect", "--run", "true"], ["done"]]}
+UPHOLD = {"final": "Upheld.", "hand_in": [
+    ["uphold", "retry.txt:1", "The requirement stands."], ["done"]]}
 CONCEDE = {"final": "Conceded.", "hand_in": [
     ["concede", "retry.txt:1", "The task requires this file."], ["done"]]}
 LENT = ".fake/login.json"
@@ -121,6 +124,7 @@ def _every(step):
 WORDS = {"work": {**_every(WORK), "reviewer": PASS}, "pass": _every(PASS),
          "fail": {**_every(WORK), "reviewer": FAIL},
          "dispute": {"executor": WORK, "fixer": DISPUTE, "reviewer": PASS},
+         "uphold": _every(UPHOLD),
          "concede": _every(CONCEDE),
          "blocked": _every({"final": "Blocked.",
                             "hand_in": [["blocked", "the fixture needs the owner"]]}),
