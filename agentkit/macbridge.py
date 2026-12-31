@@ -644,6 +644,22 @@ def start_background():
         print(f"ak macbridge: could not start: {exc}", file=sys.stderr)
 
 
+def follow_home():
+    """Move ak here to its home's version once a day: on a Mac that only serves, nobody opens it.
+    Each install restarts this process, so the day's wait comes first: one that fails is never a
+    loop.  From then on hourly till one restarts it, as a home that moves often is seldom at a
+    final move (`update.follow`)."""
+    wait = 24 * 60 * 60
+    while True:
+        time.sleep(wait)
+        wait = 60 * 60
+        try:
+            from . import update    # here, not at the top: `ak fetch` needs none of it
+            update.start("--follow")
+        except Exception as exc:    # whatever failed, that import too, the next hour tries again
+            logging.getLogger("agentkit.macbridge").warning("ak's update did not start: %s", exc)
+
+
 def install_launch_agent(load=True):
     root = directories()
     path = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
@@ -651,7 +667,9 @@ def install_launch_agent(load=True):
     data = plistlib.dumps({
         "Label": LABEL,
         "ProgramArguments": [sys.executable, str(Path.home() / ".local/bin/ak"), "macbridge"],
-        "EnvironmentVariables": {"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        # each entry once: an install `follow_home` starts adds its own to this PATH again
+        "EnvironmentVariables": {"PATH": os.pathsep.join(dict.fromkeys(
+            os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep)))},
         "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
         "StandardOutPath": str(root / "macbridge.log"),
         "StandardErrorPath": str(root / "macbridge.log"),
@@ -700,6 +718,8 @@ def main(argv):
             if apppid is not None:
                 reader_loop(directories(), apppid, log)
             else:
+                if not argv:    # launchd's: where a menu started it, opening ak moves ak here
+                    threading.Thread(target=follow_home, daemon=True).start()
                 bridge_loop(directories(), log)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise config.Error(str(exc))

@@ -42,7 +42,7 @@ def main(argv):
                         else f": no tick of it completed within {within}", WAIT)
 
 
-def put_back(why, wait=0):
+def put_back(why, wait=0, role=()):
     """The last move of ~/agentkit put back once `wait` has passed from the link's time, said and
     paged with `why`; the exit code.  Its caller holds `update.MOVING`."""
     live, link = update.agentkit_dir().resolve(), versions.keep_link()
@@ -72,7 +72,8 @@ def put_back(why, wait=0):
             print(f"ak back: {kept} could not be swapped in for {live}: {exc}", file=sys.stderr)
             return 1
         link.unlink()
-    return _restored(live, moved, f"went back from {moved[:12]} to {back[:12]}{why}", kept=kept)
+    return _restored(live, moved, f"went back from {moved[:12]} to {back[:12]}{why}", kept=kept,
+                     role=role)
 
 
 def regression(commit, target, titles, output, log):
@@ -98,7 +99,7 @@ def regression(commit, target, titles, output, log):
     return True
 
 
-def _restored(live, moved, said, titles=(), output="", kept=None):
+def _restored(live, moved, said, titles=(), output="", kept=None, role=()):
     # its version is at ~/agentkit now: the adapters every child's environment is made from
     config.REPO = live
     pending = config.STATE / update.PENDING     # each tick runs install.sh until it passes
@@ -109,7 +110,7 @@ def _restored(live, moved, said, titles=(), output="", kept=None):
     notify.page(f"back:{moved}", "ak", f"🔴 ak {said}", line=f"🔴 ak {said}", happened=True)
     if not config.server_alias():   # a client has no seat to fix it, nor a tick to tell one
         update.put_back_hand_back(moved, said, titles, output)
-    code, output = versions.run([str(live / "install.sh")], live, **update.PINS)
+    code, output = versions.run([str(live / "install.sh"), *role], live, **update.PINS)
     if code:
         print(f"{output}\nak back: {live / 'install.sh'} exited {code}", file=sys.stderr)
         return 1

@@ -108,6 +108,21 @@ class AClientFollowsItsHome(unittest.TestCase):
         self.assertRegex(self.updated(), f"does not follow {self.home.name} yet: .*did not answer")
         self.assertEqual(self.seen(), (self.first, 0))
 
+    def test_a_bridges_own_update_goes_nowhere_once_its_record_names_another_home_or_none(self):
+        self.pair()
+        here = self.here
+        self.moved(self.home)
+        ssh = here.bin / "ssh"
+        ssh.rename(ssh.with_name("ssh-real"))
+        for then in ("echo acme-new >", "rm "):
+            here.fake("ssh", f'#!/bin/sh\n"$0-real" "$@"; code=$?\n'
+                             f'{then}"$HOME/.agentkit/state/server"\nexit $code\n')
+            here.client_of(self.home)
+            for _ in range(2):      # the second finds that record from its start
+                here.run(sys.executable, "-m", "agentkit.update", "--follow",
+                         cwd=str(here.install.at), timeout=300)
+                self.assertEqual(self.seen(), (self.first, 0))
+
     def test_the_update_opening_ak_starts_goes_there_too_though_the_remote_is_out_of_reach(self):
         self.pair()
         here, commit = self.here, self.moved(self.home)

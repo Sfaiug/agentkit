@@ -22,7 +22,8 @@ from unittest.mock import Mock, patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
-from agentkit import config, macbridge, menu
+import agentkit
+from agentkit import config, macbridge, menu, update
 from fixtures.clock import Clock
 
 
@@ -818,6 +819,41 @@ class Mac(Sandbox):
             menu.main([])
             start.assert_called_once()
 
+    def test_the_bridge_moves_ak_here_a_day_after_its_start_then_hourly_till_restarted(self):
+        done, ended = [], threading.Event()
+        fails = [OSError("no process to be had"), config.Error("cannot read a manifest")]
+
+        def sleep(seconds):
+            if done:        # the first try found no module to import
+                sys.modules["agentkit.update"] = update
+            if len(done) == 7:
+                ended.set()
+                raise SystemExit            # ends that thread alone
+            done.append(seconds)
+
+        def start(name):
+            done.append(name)
+            if fails:
+                raise fails.pop(0)
+        self.stack.enter_context(patch.object(agentkit, "update"))
+        del agentkit.update
+        self.stack.enter_context(patch.dict(sys.modules, {"agentkit.update": None}))
+        with patch.object(macbridge.sys, "platform", "darwin"), \
+                patch.object(macbridge.time, "sleep", sleep), patch.object(update, "start", start), \
+                patch.object(macbridge, "bridge_loop", lambda *_: ended.wait(60)), \
+                self.assertLogs("agentkit.macbridge", "WARNING"):
+            self.assertEqual(macbridge.main([]), 0)
+        self.assertEqual(done, [24 * 60 * 60, *[60 * 60, "--follow"] * 3])
+
+    def test_a_bridge_a_menu_started_leaves_moving_ak_here_to_opening_it(self):
+        lock = macbridge.acquire_lock()
+        with patch.object(macbridge.sys, "platform", "darwin"), \
+                patch.object(macbridge, "bridge_loop"), \
+                patch.object(macbridge, "follow_home") as follow:
+            self.assertEqual(macbridge.main(["--lock-fd", str(os.dup(lock.fileno()))]), 0)
+        lock.close()
+        follow.assert_not_called()
+
     def test_reconnect_backoff_and_retry_consumed_request(self):
         stream = Mock()
         stream.stdout = io.StringIO("0123456789abcdef\t/Users/me/logo.png\n")
@@ -888,7 +924,9 @@ class Install(Sandbox):
                          str(self.root / ".local/bin/ak"), "macbridge"])
         self.assertEqual(call.call_args.args[0], ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)])
         stamp = path.stat().st_mtime_ns
+        # the bridge's own daily install adds to the PATH this file gave it, and changes nothing
         with patch.object(macbridge.subprocess, "run", return_value=Mock(returncode=0)) as call, \
+                patch.dict(os.environ, {"PATH": ":".join([os.environ["PATH"]] * 2)}), \
                 redirect_stdout(io.StringIO()):
             macbridge.install_launch_agent()
             self.assertEqual(call.call_count, 2)

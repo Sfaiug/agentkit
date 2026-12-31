@@ -31,7 +31,7 @@ from fixtures.twohomes import Machines
 
 # the commit moved to's bin/ak: `{flag}` exits 1, every other verb is the program's
 FAILS = '#!/bin/sh\n[ "$1" != {flag} ] || exit 1\nexec "$(dirname "$0")/program" "$@"\n'
-INSTALL = '#!/bin/sh\n[ "$1" != --prepare ] || exit 0\necho moved >>"$HOME/installed"\n'
+INSTALL = '#!/bin/sh\n[ "$1" != --prepare ] || exit 0\necho moved "$@" >>"$HOME/installed"\n'
 ONCE = ('#!/bin/sh\n[ "$1" != --prepare ] || exit 0\n'    # INSTALL, its first run failing
         '[ -e "$HOME/tried" ] || { touch "$HOME/tried"; exit 3; }\n'
         'echo moved >>"$HOME/installed"\n')
@@ -44,7 +44,7 @@ KEPT = ".agentkit/tmp/keep/ak"     # where a move keeps the version it replaced 
 
 @unittest.skipUnless(boxable(), "no bwrap able to build a machine here")
 class AClientMoveThatCannotStartIsPutBack(unittest.TestCase):
-    def update(self, flag=None, client=True, script=INSTALL):
+    def update(self, flag=None, client=True, script=INSTALL, bridge=False):
         """`ak update` on `acme-vm`, with `client` a client of `acme-mini`, whose install is at
         origin's main one commit ahead, its bin/ak exiting 1 for `flag` and its install.sh
         `script`: what it did, the commit before and the one moved to."""
@@ -67,6 +67,9 @@ class AClientMoveThatCannotStartIsPutBack(unittest.TestCase):
         after = install.advance()
         server.install.git("fetch", "-q", "origin")
         server.install.git("merge", "-q", "--ff-only", after)
+        if bridge:      # the update a Mac's bridge starts for itself
+            return home.run(sys.executable, "-m", "agentkit.update", "--follow",
+                            cwd=str(install.at), timeout=300), before, after
         return home.ak("update", timeout=300), before, after
 
     def seen(self):
@@ -112,6 +115,13 @@ class AClientMoveThatCannotStartIsPutBack(unittest.TestCase):
     def test_a_home_its_install_makes_a_client_tries_both(self):
         script = INSTALL + 'echo acme-mini >"$HOME/.agentkit/state/server"\n'
         self.assert_put_back(*self.update("--dry-run", client=False, script=script), "--dry-run")
+
+    def test_a_bridges_own_update_installs_as_its_homes_client_and_so_does_its_way_back(self):
+        _, before, after = self.update(bridge=True)
+        self.assertEqual(self.seen(), (after, ["moved --client acme-mini"]))
+        _, before, after = self.update("--help", bridge=True)
+        self.assertEqual(self.seen(), (before, ["moved --client acme-mini",
+                                                "installed --client acme-mini"]))
 
     def test_a_program_that_starts_goes_live(self):
         done, before, after = self.update()

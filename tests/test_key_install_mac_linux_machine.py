@@ -419,6 +419,15 @@ class Client(unittest.TestCase):
                 self.assertEqual(mac.inside(), [])
                 self.assertEqual(mac.server(), alias)
 
+    def test_an_install_told_the_mac_is_its_own_machines_client_leaves_the_machine_alone(self):
+        mac = Mac()
+        self.addCleanup(mac.close)
+        mac.install()
+        before = mac.lima(), mac.inside(), mac.home.calls("sudo")
+        mac.install("--client", mac.server().strip())
+        self.assertEqual((mac.lima(), mac.inside(), mac.home.calls("sudo")), before)
+        self.assertEqual(mac.server(), "lima-ak\n")
+
 
 if __name__ == "__main__":
     unittest.main()

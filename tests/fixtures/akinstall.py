@@ -4,7 +4,7 @@ A tick moves agentkit only when it runs from HOME/agentkit, the checkout the cro
 a test of that copies the program there.  `make(root)` makes a bare origin,
 `<root>/remotes/acme/agentkit.git`, whose main holds the program as its checkout holds it --
 every file it tracks but its tests, which no tick runs, and the program itself however it was
-built -- with an install.sh that only adds a line to HOME/installed, and nothing at `--prepare`,
+built -- with an install.sh that only adds a line, its arguments in it, to HOME/installed, and nothing at `--prepare`,
 and a `notes` file, and `<root>/seed` pushing to it.  `Install(home)` makes one in the home's
 root, or takes the `origin` homes share (tests/fixtures/twohomes.py); HOME/agentkit is a clone
 of it on main, and `install.ak` its `bin/ak` as the home's commands find it.  Its origin reads
@@ -43,7 +43,7 @@ from .akseat import Seat
 # The checkout the program is in, whose ignore rules stay at their own paths.
 PROGRAM = next((folder for folder in Path(AK).resolve().parents if (folder / ".git").exists()),
                Path(AK).parents[1])
-INSTALL = '#!/bin/sh\n[ "$1" != --prepare ] || exit 0\necho installed >>"$HOME/installed"\n'
+INSTALL = '#!/bin/sh\n[ "$1" != --prepare ] || exit 0\necho installed "$@" >>"$HOME/installed"\n'
 ORIGIN = "git@github.com:acme/agentkit.git"
 # git fetches, and pushes, over ssh by running its last word on the far end, where the
 # repositories are; only ORIGIN's is served.
