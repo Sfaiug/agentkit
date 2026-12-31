@@ -1,6 +1,7 @@
 """CPU available to an idle sibling of the runs slice."""
 
 from contextlib import ExitStack
+import math
 import os
 from pathlib import Path
 
@@ -28,24 +29,29 @@ def _caller(root, cgroup_file):
     return root / relative[1:]
 
 
-def _full_affinity():
-    affinity = host._affinity_mask()
-    if not affinity or len(affinity) != os.cpu_count():
+def _processors():
+    """The processors this process may use, and how many the host has."""
+    affinity, cpus = host._affinity_mask(), os.cpu_count()
+    if not affinity or len(affinity) > cpus:
         raise ValueError
-    return affinity
+    return affinity, cpus
 
 
-def _limits(root, affinity, ceilings):
-    limits = {}
+def _limits(root, processors, ceilings):
+    """Each capped group's cores, and the processors that affinity and every cpuset allow."""
+    limits, (allowed, cpus) = {}, processors
     for path, (_, mask, cap) in ceilings.items():
         if mask is not None:
             count = host._parse_cpuset_effective(mask, ranges := [])
-            if count != len(affinity) or affinity != {cpu for span in ranges for cpu in span}:
+            if count is None or count > cpus:
                 raise ValueError
+            allowed &= {cpu for span in ranges for cpu in span}
         if cap is not None:
             limits[path] = cap
-    limits[root] = min(len(affinity), limits.get(root, len(affinity)))
-    return limits
+    if not allowed:
+        raise ValueError
+    limits[root] = min(cpus, limits.get(root, cpus))
+    return limits, allowed
 
 
 def measure(runs, group, *, cgroup_file=None):
@@ -54,7 +60,7 @@ def measure(runs, group, *, cgroup_file=None):
         root = host.cgroup_path().absolute()
         runs, group = Path(runs).absolute(), Path(group).absolute()
         caller = _caller(root, cgroup_file)
-        affinity = _full_affinity()
+        processors = _processors()
         if (caller.parent != runs or group.parent != runs.parent or group == runs
                 or group.name == ".." or runs == root):
             return None
@@ -72,22 +78,26 @@ def measure(runs, group, *, cgroup_file=None):
             def still_here():
                 current = {path: host._cpu_identity(path, fd) for path, fd in _walk(root, caller, group)}
                 return (current == identities and _caller(root, cgroup_file) == caller
-                        and _full_affinity() == affinity)
+                        and _processors() == processors)
 
             def ceilings():
                 return {path: host._cpu_ceiling_files(fd) for path, fd in directories.items()}
 
             before = ceilings()
-            limits = _limits(root, affinity, before)
+            limits, allowed = _limits(root, processors, before)
             if not still_here():
                 return None
+            # With every processor allowed, the root group's own use already says what is idle.
+            restricted = len(allowed) < processors[1]
+            ticks = host._exact_cpu_ticks(allowed) if restricted else None
             targets = dict.fromkeys((*limits, runs, group), root)
             rates = host._cpu_rates(targets, identities=identities, paths=targets)
+            idle = host._idle_cores(ticks, host._exact_cpu_ticks(allowed)) if restricted else math.inf
             if not rates.steady.issuperset(targets) or not still_here():
                 return None
             if ceilings() != before or not still_here():
                 return None
-            spare = min(limit - rates[path] for path, limit in limits.items())
+            spare = min(idle, *(limit - rates[path] for path, limit in limits.items()))
             return max(0.0, spare), rates[runs]
     except (OSError, ValueError, TypeError, ArithmeticError):
         return None

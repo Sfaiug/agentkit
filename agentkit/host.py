@@ -742,18 +742,57 @@ def _affinity_cpus():
     return len(mask) if (mask := _affinity_mask()) else None
 
 
+def _processor_rows():
+    """Each processor's number and tick counters as text, with the line they came from."""
+    for line in (PROC / "stat").read_text().splitlines():
+        fields = line.split()
+        if fields and fields[0].startswith("cpu") and fields[0][3:].isdigit():
+            yield int(fields[0][3:]), fields[1:], line
+
+
+def _total_idle(counters):
+    """Total and idle ticks. The guest counters after the eighth are already in user time."""
+    return sum(counters[:8]), sum(counters[3:5])
+
+
 def _cpu_ticks():
-    """Total and idle ticks per processor, excluding guest time already in user time."""
+    """Total and idle ticks per processor, leaving out any row too short to give them."""
     try:
-        ticks = {}
-        for line in (PROC / "stat").read_text().splitlines():
-            fields = line.split()
-            if len(fields) >= 5 and fields[0].startswith("cpu") and fields[0][3:].isdigit():
-                values = list(map(int, fields[1:9]))
-                ticks[int(fields[0][3:])] = sum(values), sum(values[3:5])
-        return ticks
+        return {cpu: _total_idle(list(map(int, fields[:8])))
+                for cpu, fields, _ in _processor_rows() if len(fields) >= 4}
     except (OSError, ValueError):
         return {}
+
+
+def _exact_cpu_ticks(cpus):
+    """Every tick counter of each of `cpus`, failing unless each has exactly one row, written as
+    the kernel writes it."""
+    ticks = {}
+    for cpu, fields, line in _processor_rows():
+        if cpu not in cpus:
+            continue
+        counters = tuple(map(int, fields))
+        if (cpu in ticks or len(counters) < 8 or min(counters) < 0 or max(counters) >= 1 << 64
+                or line != " ".join(map(str, (f"cpu{cpu}", *counters)))):
+            raise ValueError
+        ticks[cpu] = counters
+    if ticks.keys() != cpus:
+        raise ValueError
+    return ticks
+
+
+def _idle_cores(before, after):
+    """Cores left idle between two `_exact_cpu_ticks` of the same processors, failing on a counter
+    that went back or a processor that did not tick."""
+    shares = []
+    for cpu, start in before.items():
+        # Each counter alone: in a sum, one that went up hides another's reset.
+        gains = [now - then for then, now in zip(start, after[cpu], strict=True)]
+        if min(gains) < 0:
+            raise ValueError
+        total, idle = _total_idle(gains)
+        shares.append(idle / total)    # no tick at all fails here, as a division by zero
+    return math.fsum(shares)
 
 
 def _mask_busy(before, after, mask, fallback):
