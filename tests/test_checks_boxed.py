@@ -74,6 +74,37 @@ class ChecksBoxed(unittest.TestCase):
         self.assertEqual(json.loads(result["output"]), {"file": "", "token": None})
         self.assertEqual(self.credential.read_text(), "fixture-login")
 
+    def test_a_check_finds_ak_s_secrets_and_variables_folders_empty(self):
+        """In every home, wherever a link has them or what they hold, and what it writes there goes
+        with its box. A link back to a home stops no check; a closed folder on the way does."""
+        own, account, vault = self.root / ".agentkit", self.root / "account/.agentkit", self.root / "vault"
+        linked = self.root / "linked"
+        for place in (own / "env", vault, account / "secrets/old", linked / "keys"):
+            place.mkdir(parents=True)
+            (place / "acme").write_text("fixture-secret")
+        (own / "secrets").symlink_to(vault)
+        (account / "env").symlink_to("..")
+        (linked / "key").write_text("fixture-secret")
+        for name, target in (("key", linked / "key"), ("keys", linked / "keys"), ("home", self.root)):
+            (vault / name).symlink_to(target)
+        with account_home(account.parent):
+            result = self.proof(self.command(
+                "import os\n"
+                f"for place in {[str(own / 'env'), str(own / 'secrets'), str(account / 'secrets'), str(linked / 'keys')]!r}:\n"
+                "  print(os.listdir(place)); open(place + '/new', 'w').close()\n"
+                f"print([open({str(linked / 'key')!r}).read()])"))
+            self.assertEqual((result["returncode"], result["output"].split()), (0, ["[]"] * 4 + ["['']"]), result)
+            self.assertEqual(list(self.root.rglob("new")), [])
+            for closed in (vault, linked, account):
+                closed.chmod(0)
+                try:
+                    with self.subTest(closed=closed.name), \
+                            self.assertRaisesRegex(config.Error, f"{closed} is closed to you"), \
+                            box.command(["true"], dict(os.environ), cwd=self.root, home_overlay=True):
+                        pass
+                finally:
+                    closed.chmod(0o700)
+
     def test_done_when_cannot_read_credential_file_or_token(self):
         for suffix in ("", " # AK_SHARD"):
             with self.subTest(command=suffix or "whole"):
