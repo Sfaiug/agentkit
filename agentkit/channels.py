@@ -2,6 +2,7 @@
 
 A page connects a Telegram bot by two calls: `telegram_bot` names it, for the link its owner
 opens, and `telegram_chat`, asked again until it finds their chat, sends the cards there.
+If `mail_login` returns a mailbox while the page is still open, the page calls `keep()` on it.
 """
 
 from base64 import b64encode
