@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
 from agentkit import (behind, change_rules, config, deliver, gitcall, history, land, landing_history,
-                      prompts, record, round_tests, roundloop, run, watch)
+                      prompts, record, round_tests, roundloop, run, verification_selection, watch)
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -37,28 +37,24 @@ class Approved(unittest.TestCase):
         self.assertFalse(turn.with_suffix(".behind").exists())
 
     def test_chosen_tests_then_merge_then_whole_suite(self):
-        line = self.line("t/test_ok.sh", **{"AGENTS.md": RULES, "suite.sh": NESTED, "t/test_ok.sh": "true\n"})
+        line = self.line(**{"AGENTS.md": RULES})
         first = self.start(line, whole.IMAGE)
         cold = json.loads((first / "run.json").read_text())
         self.assertTrue(cold["merged"], cold)
         self.assertEqual(cold["final_check"]["where"], "landing")
         self.assertEqual(line.whole(), 1)
-        # No timed test beside it: the review leaves it out, so the suite comes first.
-        apart = self.start(line, {"t/bulk/test_new.sh": "true\n"})
-        self.assertEqual(json.loads((apart / "run.json").read_text())["final_check"]["where"], "landing")
-        self.assertEqual(line.whole(), 2)
         chosen = line.runs().count(("alone", ""))
         self.assertGreater(chosen, 0)
         runs = line.home.path / ".agentkit/runs"
         turn = runs / deliver.merge_lock_path(str(line.rig.bare), "origin/main").name
         with turn.with_suffix(".lander.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            directory = self.start(line, {**whole.PROSE, "t/test_new.sh": "true\n"})
+            directory = self.start(line, whole.PROSE)
             state = json.loads((directory / "run.json").read_text())
             self.assertTrue(state["merged"], state)
             self.assertEqual(state["final_check"]["where"], "behind")
             self.assertGreater(line.runs().count(("alone", "")), chosen)
-            self.assertEqual(line.whole(), 2)
+            self.assertEqual(line.whole(), 1)
             tree = line.rig.origin("rev-parse", "main^{tree}")
             message = line.rig.origin("log", "-1", "--format=%b", "main")
             self.assertTrue(message.endswith(f"\n\nSuite-Follows-Tree: {tree}"), message)
@@ -68,24 +64,41 @@ class Approved(unittest.TestCase):
         line.rig.git("update-ref", "refs/remotes/origin/main", line.base)
         done = line.home.ak("run", "--lander", turn.name, timeout=300)
         self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertEqual(line.whole(), 3)
+        self.assertEqual(line.whole(), 2)
         self.assertIn(tree, json.loads(turn.with_suffix(".green").read_text())["trees"])
         self.assertFalse(turn.with_suffix(".behind").exists())
+
+    def test_a_new_test_merges_first_only_where_its_review_ran_it(self):
+        line = self.line("t/test_ok.sh", **{"AGENTS.md": RULES, "suite.sh": NESTED, "t/test_ok.sh": "true\n"})
+        turn = deliver.merge_lock_path(str(line.rig.bare), "origin/main").with_suffix(".lander.lock").name
+
+        def landed(files):
+            state = json.loads((self.start(line, files) / "run.json").read_text())
+            self.assertTrue(state["merged"], state)
+            return state["final_check"]["where"], line.whole()
+
+        self.assertEqual(landed(whole.IMAGE), ("landing", 1))
+        # No timed test beside it: the review leaves it out, so the suite comes first.
+        self.assertEqual(landed({"t/bulk/test_new.sh": "true\n"}), ("landing", 2))
+        with (line.home.path / ".agentkit/runs" / turn).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)    # what follows the merge waits
+            self.assertEqual(landed({"t/test_new.sh": "true\n"}), ("behind", 2))
 
 
 class JoinBench(unittest.TestCase):
     setUp = step.MergeStep.setUp
     review_call = step.MergeStep.review_call
 
-    def chosen(self, lp, command="true", tests=("t/ok.sh",), timed=True):
-        """The review's receipt for `tests` and their passing go, `timed` where each reported."""
+    def chosen(self, lp, command="true", tests=(), **go):
+        """The passing go of the review's chosen tests, and the receipt naming any `tests`."""
         head = run.git(lp.wt, "rev-parse", "HEAD")
         receipt = lp.round_dir / f"selection-{head}.json"
-        # A file's time can lag the clock by a tick, and a review decides well before it writes.
-        round_tests._publish((receipt, lp.run_dir.name, lp.rnd, head), time.time() - 1, None, command,
-                             [(test, "edited", None) for test in tests], dict, None)
+        if tests:
+            # A file's time can lag the clock by a tick, and a review decides well before it writes.
+            round_tests._publish((receipt, lp.run_dir.name, lp.rnd, head), time.time() - 1, None, command,
+                                 [(test, "edited", None) for test in tests], dict, None)
         with history.check((lp.run_dir, lp.rnd, "chosen", head), command, time.time()) as check:
-            check.update(exit=0, **({"selected": dict.fromkeys(tests, 1)} if timed else {}))
+            check.update({"exit": 0, "selected": dict.fromkeys(tests or ["t/ok.sh"], 1), **go})
         return receipt
 
     def passed(self, users="none", kit="", once="true", body="", chosen="true", **files):
@@ -115,7 +128,7 @@ class JoinBench(unittest.TestCase):
             result.outcome, result.marks = "pass", [0]
         history.start_run(directory.name, repo="acme")
         if chosen:
-            self.chosen(lp, chosen, ("t/ok.sh", *filter(prompts.test_named, files)))
+            self.chosen(lp, chosen, list(filter(prompts.test_named, files)))
         (directory / "task.md").write_text(
             f"# Work\n\n## Done when\n```bash\ntest -f work.txt\n{once}  # once\n```\n")
         return lp
@@ -155,13 +168,16 @@ class Join(JoinBench):
         return deliver._merges_ahead(lp, run.git(lp.wt, "rev-parse", "origin/main"),
                                      deliver.turn_path(lp, lp.upstream).name)[0]
 
-    def ahead(self, lp, *tests, **go):
-        """Whether HEAD merges first where its review chose `tests`, nothing else on record."""
+    def choose(self, lp, *tests, **go):
+        """The receipt of a review of HEAD that chose `tests`, nothing else on record."""
         head = lp.state["review"]["reviewed_head_sha"] = run.git(lp.wt, "rev-parse", "HEAD")
         (lp.round_dir / f"selection-{head}.json").unlink(missing_ok=True)
         with closing(history._connect()) as db, db:
             db.execute("DELETE FROM checks WHERE run_id=?", (lp.run_dir.name,))
-        self.receipt = self.chosen(lp, tests=tests, **go)
+        return self.chosen(lp, tests=tests, **go)
+
+    def ahead(self, lp, *tests):
+        self.choose(lp, *tests)
         return self.decided(lp)
 
     def commit(self, lp):
@@ -171,26 +187,34 @@ class Join(JoinBench):
     def test_an_added_test_needs_proof_that_its_whole_file_ran(self):
         new = "t/bulk/test_limit.sh"
         lp = self.passed(**{new: "true"})
-        for name in (new, "./" + new):
-            self.assertTrue(self.ahead(lp, "t/ok.sh", name), name)
-        for name in ("t/ok.sh", new + "::limit", new + "#1", "bulk/test_limit.sh", "t/../" + new):
-            self.assertFalse(self.ahead(lp, name), name)
+        self.assertFalse(self.ahead(lp, "t/ok.sh"))
+        self.assertTrue(self.ahead(lp, "t/ok.sh", "./" + new))
+
+        def proven():
+            return new in verification_selection.whole_files(
+                lp.run_dir, lp.state["review"]["reviewed_head_sha"], "true")
+
+        for name in (new + "::limit", new + "#1", "bulk/test_limit.sh", "t/../" + new):
+            self.choose(lp, name)
+            self.assertFalse(proven(), name)
         # Named as not there (AK_NOT_THERE), it leaves a green go without its time.
-        self.assertFalse(self.ahead(lp, new, timed=False))
+        self.choose(lp, new, selected=None)
+        self.assertFalse(proven())
 
-        # A resumed review can choose again, while the receipt keeps the first choice.
-        self.assertTrue(self.ahead(lp, new))
-        self.chosen(lp, tests=("t/ok.sh",))
-        self.assertFalse(self.decided(lp))
-
-        self.assertTrue(self.ahead(lp, new))
-        saved = json.loads(self.receipt.read_text())
+        receipt = self.choose(lp, new)
+        self.assertTrue(proven())
+        saved = json.loads(receipt.read_text())
         for wrong in ({"command_fingerprint": "0" * 64}, {"head_sha": "a" * 40}, {"run_id": "other"},
                       {"round": lp.rnd + 1}, {"tests": []}, {"tests": [{"name": new}, {"name": "t/ok.sh"}]}):
-            self.receipt.write_text(json.dumps({**saved, **wrong}))
-            self.assertFalse(self.decided(lp), wrong)
-        self.receipt.unlink()
-        self.assertFalse(self.decided(lp))
+            receipt.write_text(json.dumps({**saved, **wrong}))
+            self.assertFalse(proven(), wrong)
+        receipt.unlink()
+        self.assertFalse(proven())
+
+        # A resumed review can choose again, while the receipt keeps the first choice.
+        self.choose(lp, new)
+        self.chosen(lp, tests=["t/ok.sh"])
+        self.assertFalse(proven())
 
     def test_an_added_test_that_git_cannot_show_as_run_waits(self):
         lp = self.passed()
@@ -226,6 +250,34 @@ class Join(JoinBench):
             run.git(lp.wt, "rebase", "origin/main")
             self.assertEqual(self.decided(lp), ahead, path)
         self.assertIn("false", (lp.wt / "test_release.sh").read_text())
+
+    def test_a_line_pass_covers_a_moved_test_only_as_the_suite_ran_it(self):
+        lines = [f"echo {n}\n" for n in range(20)]
+        lp = self.passed(kit="".join(lines), chosen=None, once="")
+        run.git(lp.wt, "mv", "release.py", "test_release.sh")
+        self.commit(lp)
+        identity = gitcall.commit_identity(lp.wt)
+        lp.state["review"].update(identity, reviewed_head_sha=identity["head_sha"])
+        lp.write()
+
+        def suite_passed_then(path, text):
+            self.parked(lp)
+            tree = lp.state["review"]["tree_sha"]
+            lp.state["waiting_on"].update(land=tree, after={})
+            land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=["true"])
+            (self.owner / path).write_text(text)
+            self.advance()
+
+        suite_passed_then("release.py", "".join(["false\n", *lines]))
+        self.parked(lp)
+        self.assertIn("false", (lp.wt / "test_release.sh").read_text())
+        lp.state.pop("waiting_on")
+        suite_passed_then("other", "unrelated")
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+        # An older ak saved no tree.
+        del lp.state["line_tree"]
+        self.assertFalse(self.decided(lp))
 
     def test_a_saved_early_decision_needs_its_added_tests_proven_on_the_same_tip(self):
         new = "t/bulk/test_limit.sh"
