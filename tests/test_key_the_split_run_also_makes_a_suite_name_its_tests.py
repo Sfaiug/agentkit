@@ -140,6 +140,29 @@ class TheSplitRunAlsoMakesASuiteNameItsTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertNotEqual(self.check(bad).code, 0)
 
+    def test_a_selected_run_reporting_a_flake_or_unreadable_report_fails(self):
+        # Positive control: clean selected runs pass.
+        self.assertEqual(self.check(NAMING).code, 0)
+        one = '[ -n "${AK_ONLY:-}" ] && [ "$(wc -l <"$AK_ONLY")" -eq 1 ] && [ -s "${AK_RAN:-/dev/null}" ]'
+        two = '[ -n "${AK_ONLY:-}" ] && [ "$(wc -l <"$AK_ONLY")" -eq 2 ] && [ ! -s "${AK_NOT_THERE:-/dev/null}" ]'
+        missing = '[ -n "${AK_ONLY:-}" ] && [ ! -s "${AK_RAN:-/dev/null}" ] && [ -s "${AK_NOT_THERE:-/dev/null}" ]'
+        both = '[ -n "${AK_ONLY:-}" ] && [ -s "${AK_RAN:-/dev/null}" ] && [ -s "${AK_NOT_THERE:-/dev/null}" ]'
+        for trial, cond, action, tokens in (
+                ("one", one, 'echo a >>"$AK_FLAKY"', ("one", "AK_FLAKY", "a")),
+                ("two", two, 'echo b >>"$AK_FLAKY"', ("two", "AK_FLAKY", "b")),
+                ("missing", missing, 'cat "$AK_NOT_THERE" >>"$AK_FLAKY"',
+                 ("missing", "AK_FLAKY", "-not-there")),
+                ("both-present", both, 'echo a >>"$AK_FLAKY"', ("both", "AK_FLAKY", "a")),
+                ("both-absent", both, 'cat "$AK_NOT_THERE" >>"$AK_FLAKY"',
+                 ("both", "AK_FLAKY", "-not-there")),
+                ("one-link", one, 'ln -s /dev/null "$AK_FLAKY"', ("one", "AK_FLAKY")),
+                ("both-dir", both, 'mkdir "$AK_FAILED"', ("both", "AK_FAILED"))):
+            with self.subTest(trial=trial):
+                done = self.check(NAMING + f'if {cond}; then {action}; fi\n')
+                self.assertNotEqual(done.code, 0, trial)
+                for token in tokens:
+                    self.assertIn(token, done.err, (trial, done.err))
+
 
 if __name__ == "__main__":
     unittest.main()

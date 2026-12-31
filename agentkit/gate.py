@@ -3929,35 +3929,62 @@ def inherit_suite_cost(command, source, cwd, *, exact=False):
         pass    # a cost not given keeps the initial estimate
 
 
+_PIECE_REPORTS = ("AK_RAN", "AK_FAILED", "AK_NOT_THERE", "AK_FLAKY")
+
+
 def check_suite_pieces(_argv=()):
     """`ak pieces`, the split run's check (`split_suite_run`): its branch's `tests:` line, never
     the target's fallback, as pieces 1/3, 2/3 and 3/3 at once, each naming what it ran in a file
     of its own (`AK_RAN`), then as one piece (1/1), passing and naming its tests in another: each
     test once there and once among the pieces (`unlike`), so a split proves itself against its
     own whole run.  All but that whole run get the recorded times as delivery hands them
-    (`AK_TIMES`): a share cut by them that loses a test differs from it.  Then as one piece with
-    `AK_ONLY` listing named tests (one, and two where the suite holds them), which must pass and
-    name just those as run (`AK_RAN`) with none failed
-    (`AK_FAILED`) or not there (`AK_NOT_THERE`); listing just a test none of them named, ended by
-    its runner (`ran_to_end`) and naming just it as not there; and listing both together, naming
-    just the first as run, just the second as not there, and nothing else as failed, exiting 0 or
-    ending by its runner attributing the failure to just that absent test in `AK_FAILED`: ak
-    retries a red piece's tests so, and narrows a red line by them (`passes_what_it_holds`)."""
+    (`AK_TIMES`): a share cut by them that loses a test differs from it.  Every invocation gets
+    its own report paths (`AK_RAN`, `AK_FAILED`, `AK_NOT_THERE`, `AK_FLAKY`), and any existing
+    report unreadable as a regular file or naming unexpected failures, absent tests or flakes
+    fails the proof.  Then as one piece with `AK_ONLY` listing named tests (one, and two where
+    the suite holds them), which must pass and name just those as run (`AK_RAN`) with none failed
+    (`AK_FAILED`), flaky (`AK_FLAKY`) or not there (`AK_NOT_THERE`); listing just a test none of
+    them named, ended by its runner (`ran_to_end`) and naming just it as not there; and listing
+    both together, naming just the first as run, just the second as not there, and nothing else
+    as failed or flaky, exiting 0 or ending by its runner attributing the failure to just that
+    absent test in `AK_FAILED`: ak retries a red piece's tests so, and narrows a red line by them
+    (`passes_what_it_holds`)."""
     command = gitcall.declared(Path.cwd(), "tests")
     if not command or not names_shard(command):
         raise SystemExit("The branch's tests: line must name AK_SHARD")
     env = suite_env()
     times = suite_times.handed(Path.cwd())
 
-    def reported(path):
+    def sample(names):
+        shown = list(dict.fromkeys(names))
+        return ", ".join([repr(name) for name in shown[:5]]
+                         + [f"{len(shown) - 5} more"] * (len(shown) > 5))
+
+    def read_report(trial, key, path):
         # Each nonblank line as written, byte for byte, as often as written: a line ends at a
         # newline, after a carriage return or not, as runners write either; a carriage return
-        # or Unicode line separator elsewhere is the name's own.  A link could reach a file of
-        # ak's (`worker.names`): it names none.
-        if not path.is_file() or path.is_symlink():
+        # or Unicode line separator elsewhere is the name's own.  Absent reports mean none; any
+        # existing path unreadable as a regular file (symlink, dir, fifo, unreadable) fails.
+        try:
+            with config.open_regular(path, nofollow=True) as fh:
+                raw = fh.read()
+        except FileNotFoundError:
             return []
-        return [line for line in re.split(r"\r?\n", path.read_bytes().decode(
+        except OSError as exc:
+            why = exc.strerror or "not a regular file"
+            raise SystemExit(f"{trial}: cannot read {key} as a regular file ({why})")
+        return [line for line in re.split(r"\r?\n", raw.decode(
             errors="surrogateescape")) if line.strip()]
+
+    def read_reports(trial, box):
+        return {key: read_report(trial, key, box[key]) for key in _PIECE_REPORTS}
+
+    def refuse_unexpected(trial, got, allowed=()):
+        allow = dict(allowed)
+        for key in ("AK_FAILED", "AK_NOT_THERE", "AK_FLAKY"):
+            extra = [name for name in got[key] if name not in allow.get(key, ())]
+            if extra:
+                raise SystemExit(f"{trial} reported unexpected {key}: {sample(extra)}")
 
     with tempfile.TemporaryDirectory() as scratch:
         def timed(label):
@@ -3966,58 +3993,79 @@ def check_suite_pieces(_argv=()):
             path.write_text(times)
             return {**env, "AK_TIMES": str(path)}
 
-        files = {name: Path(scratch, name) for name in ("1", "2", "3", "whole")}
+        def report_box(name, *, named_ran=False):
+            return {key: Path(scratch, f"{name}-{key}" if named_ran or key != "AK_RAN" else name)
+                    for key in _PIECE_REPORTS}
+
+        boxes = {name: report_box(name) for name in ("1", "2", "3", "whole")}
         pieces = [subprocess.Popen(["bash", "-c", command], env={
-            **timed(index), "AK_SHARD": f"{index}/3", "AK_RAN": str(files[str(index)])})
+            **timed(index), "AK_SHARD": f"{index}/3",
+            **{key: str(path) for key, path in boxes[str(index)].items()}})
             for index in range(1, 4)]
-        if any([piece.wait() for piece in pieces]):
-            raise SystemExit(1)
+        codes = [piece.wait() for piece in pieces]
+        for index, code in enumerate(codes, 1):
+            if code:
+                raise SystemExit(f"Piece {index}/3 failed (exit {code})")
+        piece_ran = []
+        for index in "123":
+            trial = f"piece {index}/3"
+            got = read_reports(trial, boxes[index])
+            refuse_unexpected(trial, got)
+            piece_ran.extend(got["AK_RAN"])
+
         whole = subprocess.run(["bash", "-c", command], env={
-            **env, "AK_SHARD": "1/1", "AK_RAN": str(files["whole"])}).returncode
-        named = reported(files["whole"])
-        if whole or not named:
+            **env, "AK_SHARD": "1/1",
+            **{key: str(path) for key, path in boxes["whole"].items()}}).returncode
+        if whole:
             raise SystemExit("Run as one piece (AK_SHARD=1/1), the line must pass and name each "
                              "test it ran in the file AK_RAN names")
-        off = unlike([test for index in "123" for test in reported(files[index])], named)
+        whole_got = read_reports("whole run (1/1)", boxes["whole"])
+        refuse_unexpected("whole run (1/1)", whole_got)
+        named = whole_got["AK_RAN"]
+        if not named:
+            raise SystemExit("Run as one piece (AK_SHARD=1/1), the line must pass and name each "
+                             "test it ran in the file AK_RAN names")
+        off = unlike(piece_ran, named)
         if off:
             raise SystemExit("Pieces 1/3, 2/3 and 3/3 together, and the line run as one piece "
                              "(1/1), must each name every test once in AK_RAN; times named by "
                              "the pieces/the whole: " + off)
 
         def only(label, tests):
-            box = {key: Path(scratch, f"{label}-{key}")
-                   for key in ("AK_ONLY", "AK_RAN", "AK_FAILED", "AK_NOT_THERE")}
+            box = {"AK_ONLY": Path(scratch, f"{label}-AK_ONLY"),
+                   **report_box(label, named_ran=True)}
             box["AK_ONLY"].write_bytes(
                 "".join(f"{test}\n" for test in tests).encode(errors="surrogateescape"))
             code = subprocess.run(["bash", "-c", command], env={
                 **timed(label), "AK_SHARD": "1/1",
                 **{key: str(path) for key, path in box.items()}
             }).returncode
-            return code, {key: set(reported(box[key]))
-                          for key in ("AK_RAN", "AK_FAILED", "AK_NOT_THERE")}
+            trial = f"AK_ONLY ({label}: {tests!r})"
+            return trial, code, read_reports(trial, box)
 
         asked, lacked = named[0], max(named, key=len) + "-not-there"   # longer than any named
         # which tests, not how often: a suite of parts may name an absent test once in each
         for label, tests in (("one", [asked]), *(("two", named[:2]),) * (len(named) >= 2)):
-            code, got = only(label, tests)
-            if code or got["AK_RAN"] != set(tests) or got["AK_FAILED"] or got["AK_NOT_THERE"]:
+            trial, code, got = only(label, tests)
+            refuse_unexpected(trial, got)
+            if code or set(got["AK_RAN"]) != set(tests):
                 raise SystemExit(f"Given AK_ONLY listing {tests!r}, the line must pass, running "
-                                 "just those and naming them in AK_RAN (none in AK_FAILED or "
-                                 "AK_NOT_THERE)")
-        code, got = only("missing", [lacked])
-        if (not ran_to_end(code) or got["AK_RAN"]
-                or got["AK_NOT_THERE"] != {lacked} or got["AK_FAILED"] - {lacked}):
+                                 "just those and naming them in AK_RAN (none in AK_FAILED, "
+                                 "AK_NOT_THERE or AK_FLAKY)")
+        trial, code, got = only("missing", [lacked])
+        refuse_unexpected(trial, got, {"AK_NOT_THERE": {lacked}, "AK_FAILED": {lacked}})
+        if not ran_to_end(code) or got["AK_RAN"] or set(got["AK_NOT_THERE"]) != {lacked}:
             raise SystemExit(f"Given AK_ONLY listing {lacked!r}, the line must end by its runner, "
                              f"running nothing and naming just {lacked!r} in AK_NOT_THERE "
-                             "(nothing else in AK_FAILED)")
-        code, got = only("both", [asked, lacked])
-        if (got["AK_RAN"] != {asked} or got["AK_NOT_THERE"] != {lacked}
-                or got["AK_FAILED"] - {lacked}
-                or code and not (ran_to_end(code) and got["AK_FAILED"] == {lacked})):
+                             "(nothing else in AK_FAILED, none in AK_FLAKY)")
+        trial, code, got = only("both", [asked, lacked])
+        refuse_unexpected(trial, got, {"AK_NOT_THERE": {lacked}, "AK_FAILED": {lacked}})
+        if (set(got["AK_RAN"]) != {asked} or set(got["AK_NOT_THERE"]) != {lacked}
+                or code and not (ran_to_end(code) and set(got["AK_FAILED"]) == {lacked})):
             raise SystemExit(f"Given AK_ONLY listing {asked!r} and {lacked!r}, the line must run "
                              f"just {asked!r}, naming it in AK_RAN, and name just {lacked!r} in "
                              "AK_NOT_THERE (exiting 0, or ending by its runner naming just "
-                             f"{lacked!r} in AK_FAILED)")
+                             f"{lacked!r} in AK_FAILED and none in AK_FLAKY)")
     return 0
 
 
