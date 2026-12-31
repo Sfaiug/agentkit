@@ -7,7 +7,6 @@ Offline: the real every_file.py, its minute (LEAST) lowered for this run alone, 
 temporary checkout of a stand-in noting each run, with injected host readings.
 """
 
-from itertools import repeat
 import json
 import os
 from pathlib import Path
@@ -80,7 +79,8 @@ class IdleWatchdog(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, AK_CGROUP_ROOT=str(self.root),
                                      AK_CGROUP_FILE=str(self.member), AK_ONLY="names"))
 
-    def attempt(self, *ticks, finish=None, recorded=2, status=None, reaped=False, read_delay=0):
+    def attempt(self, *ticks, finish=None, recorded=2, status=None, reaped=False, read_delay=0,
+                poll_delay=0):
         now, ticks = 0, iter(ticks)
         self.reads = []
         read = every_file.host._read_regular
@@ -91,6 +91,11 @@ class IdleWatchdog(unittest.TestCase):
             if name == "schedstat":
                 now += read_delay
             return read(name, *args, **kw)
+
+        def poll():
+            nonlocal now
+            now += poll_delay
+            return status
 
         def communicate(timeout):
             nonlocal now
@@ -108,7 +113,7 @@ class IdleWatchdog(unittest.TestCase):
             self.proc = proc = popen.return_value.__enter__.return_value
             proc.pid, proc.returncode = 42, 0 if reaped else None
             proc.stdout = self.pipe
-            proc.poll.side_effect = repeat(status)
+            proc.poll.side_effect = status if isinstance(status, OSError) else poll
             proc.communicate.side_effect = communicate
             return every_file.run_file(self.root, self.root / ACME, {}, recorded)
 
@@ -125,6 +130,11 @@ class IdleWatchdog(unittest.TestCase):
             self.assertEqual(self.attempt(60, status=9), (9, "TESTS_RUN=1\nぁ\n", 60))
         self.assertEqual(unread(self.pipe), len(b"later"))
         self.proc.kill.assert_not_called()
+
+    def test_exit_first_seen_past_the_limit_keeps_the_tail_but_times_out(self):
+        os.write(self.writer, b"\x81\x81\n")
+        self.assertEqual(self.attempt(59, status=0, poll_delay=4), (None, "TESTS_RUN=1\nぁ\n", 63))
+        self.assertEqual(self.reads, [])
 
     def test_a_timeout_after_eof_leaves_the_output_with_communicate(self):
         self.pipe.close()

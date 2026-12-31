@@ -253,6 +253,7 @@ def _file_result(proc, began, limit):
         if code is not None:
             break
 
+    stopped = limit is not None and time.monotonic() - began > limit + credit
     # A descendant can hold the pipe open or keep writing. Take only what was
     # queued when we saw the file exit, including bytes communicate missed.
     try:
@@ -266,8 +267,9 @@ def _file_result(proc, began, limit):
             partial += chunk
             remaining -= len(chunk)
     except (OSError, ValueError) as exc:
-        return code or 1, partial + f"\ncannot read test output: {exc}\n".encode()
-    return code, partial
+        code = code or 1
+        partial += f"\ncannot read test output: {exc}\n".encode()
+    return None if stopped else code, partial
 
 
 def run_file(root, path, env, recorded):
