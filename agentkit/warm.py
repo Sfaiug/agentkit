@@ -43,7 +43,7 @@ NICE = 10       # ... and it gives way to the rest of the host meanwhile
 MAX_SUBSCRIBERS = 64   # the most screens a server wakes (`subscribe`): the oldest goes for another
 MARK = "AK_OWNER"   # what an `ak` command marks all it starts with (`owner`): the menu's too
 TMUX_OWNER = "AK_TMUX_OWNER"   # the seat that tagged a side session (`guard`), no start of ak's
-READ = "AK_MENU_READ"   # the descriptor a menu starting itself again leaves its last read on
+READ = "AK_MENU_READ"   # the descriptor a menu or server leaves its last read on for the next
 _STRIP = (MARK, TMUX_OWNER)
 
 
@@ -75,15 +75,17 @@ def _exactly(conn, size, deadline=None):
     return data
 
 
-def _start(repo, what="serve"):
+def _start(repo, what="serve", handing={}):
     """A server, or for `look` a looker alone, unmarked: it outlives whatever `ak` started it.
-    Beside another it ends at once."""
+    Beside another it ends at once.  `handing` is what `hand_on` adds for it."""
     import subprocess
     try:
         subprocess.Popen([sys.executable, os.path.join(repo, "agentkit", "warm.py"), what],
-                         env={key: value for key, value in os.environ.items() if key not in _STRIP},
+                         env={**{key: value for key, value in os.environ.items()
+                                 if key not in _STRIP}, **handing},
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+                         stderr=subprocess.DEVNULL, start_new_session=True,
+                         pass_fds=[int(fd) for fd in handing.values()])
     except OSError:
         pass             # the menu opens all the same, and the next one starts one
 
@@ -124,8 +126,8 @@ def crossed(variable):
 
 
 def hand_on(last, code):
-    """What to add to the environment for `handed` to find `last`, a menu's last read made by
-    `code`, past an exec; a read not handed on is only a cold start."""
+    """What to add to the environment for `handed` to find `last`, a menu's or a server's last read
+    made by `code`, past an exec; a read not handed on is only a cold start."""
     import pickle
     try:
         return cross(READ, pickle.dumps([code, *last]))
@@ -167,6 +169,8 @@ def serve(lock):
     import math
     import struct
     config.load()                      # what it parses with, imported once here
+    # until the reader's first, the last read of the server an install ended
+    latest, read_at = handed(menu.CODE) or (None, None)
     for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", orch.MENU_ENV, *_STRIP):
         os.environ.pop(name, None)     # the menu's that started it: no seat is the reader's
     # each `ak` marks itself (`MARK`), drops any seat's tag (`TMUX_OWNER`) and sets the harnesses'
@@ -229,7 +233,7 @@ def serve(lock):
         subscriber.close()
 
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each fork reaped as it ends
-    latest, read_at, heard, moved = None, None, b"", False
+    heard, moved = b"", False
     while True:
         _resident()
         ready = {key.fileobj for key, _ in watched.select(menu.STIR)}
@@ -308,7 +312,7 @@ def serve(lock):
     # the new code's, but for an install stamped ahead of the clock: the next would be as stale
     # as this one, and start another
     if moved and notify.installed_at() <= time.time():
-        _start(str(config.REPO))
+        _start(str(config.REPO), handing=hand_on([latest, read_at], menu.CODE))
     os._exit(0)
 
 
