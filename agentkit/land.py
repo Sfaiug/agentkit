@@ -2025,8 +2025,9 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
     """Whether just `tests` of `command` pass on the stack `scratch` holds, run once as a suite
     helper's piece of `cost` (CPUs, MiB) runs them (`gate.pinned`), on a helper or `here` in a
     box as the single step runs them: True where each was named as run (`AK_RAN`) or as not
-    there (`gate.passes_what_it_holds`), False where the run failed naming one of them both as
-    run and as failed (`AK_FAILED`), or silence stopped it before it ended one of them
+    there (`gate.passes_what_it_holds`), False where a requested test or a part inside one shown
+    run (`gate._shown_run`, excluding tests named absent unless individually run) was named as
+    failed (`AK_FAILED`) even on exit 0, or silence stopped it before it ended one of them
     (`gate.unfinished`).  A failed run naming a requested test as failed but neither run nor
     absent gives only a "hint" to try earlier stacks.  None otherwise, including a runner
     that did not end (`gate.ran_to_end`) or a helper that lost a report.
@@ -2049,38 +2050,52 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
         on_wait = publish.wait(None) if alias and on_child else None
         identity = {"head_sha": head, "tree_sha": tree}
         attempt = done.enter_context(landing_history.check(directory, state, identity, "probe", batch))
-        with log_path.open("wb") as output, history.check(
-                (directory, None, "landing", head), command, asked, alias) as ended:
-            # A hang ends as a suite piece's first go does, at its suite's pace: its round
-            # waits for it.
-            how = {"cwd": str(scratch), "activity": log_path, "output": output,
-                   "silence": gate.quiet_window(command, scratch, None, silence) or silence,
-                   "on_timeout": lambda why, _pid: stops.append(why),
-                   "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL}
-            limit = 3600 * state.get("ceiling_hours", record.CEILING_HOURS)
-            try:
-                code, killed, named = piece(limit, ended, on_child=on_child, on_wait=on_wait, **how)
-            finally:
-                if on_wait:
-                    publish.finished(None)
-            ended["exit"] = None if killed else code
-        if stops == ["silence"] and gate.unfinished(tests, log_path, named["failed"]):
-            return False
-        if killed or not gate.ran_to_end(code):
-            return None
-        ran, failed, absent = named.values()
-        if None in (ran, failed, absent):
-            return None
-        attempt.marks.append(code)
-        if code and (reported := set(tests).intersection(failed)):
-            if reported.intersection(ran):
+        with history.check((directory, None, "landing", head), command, asked, alias) as ended:
+            with log_path.open("wb") as output:
+                # A hang ends as a suite piece's first go does, at its suite's pace: its round
+                # waits for it.
+                how = {"cwd": str(scratch), "activity": log_path, "output": output,
+                       "silence": gate.quiet_window(command, scratch, None, silence) or silence,
+                       "on_timeout": lambda why, _pid: stops.append(why),
+                       "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL}
+                limit = 3600 * state.get("ceiling_hours", record.CEILING_HOURS)
+                try:
+                    code, killed, named = piece(limit, ended, on_child=on_child, on_wait=on_wait,
+                                                **how)
+                finally:
+                    if on_wait:
+                        publish.finished(None)
+            # Resolve before history.check commits so exit 0 never masks a reported failure or lost report.
+            if stops == ["silence"] and gate.unfinished(tests, log_path, named["failed"]):
+                ended["exit"] = None if killed else code or 1
+                return False
+            if killed or not gate.ran_to_end(code):
+                ended["exit"] = None if killed else code
+                return None
+            ran, failed, absent = named.values()
+            if None in (ran, failed, absent):
+                ended["exit"] = code or None
+                return None
+            lost = [test for test in absent if test not in ran]
+            eligible = [test for test in failed if gate._in_tests(test, tests)
+                        and (test in ran or not gate._in_tests(test, lost))]
+            if gate._shown_run(tests, ran, eligible):
+                ended["exit"] = code or 1
+                attempt.marks.append(ended["exit"])
                 attempt.outcome = "fail"
                 return False
-            if reported.difference(absent):
+            if code and set(tests).intersection(failed).difference(absent):
+                ended["exit"] = code
+                attempt.marks.append(code)
                 return "hint"
-        if gate.passes_what_it_holds(code, tests, ran, failed, absent):
-            attempt.outcome = "pass"
-            return True
+            if gate.passes_what_it_holds(code, tests, ran, failed, absent):
+                ended["exit"] = code
+                attempt.marks.append(code)
+                attempt.outcome = "pass"
+                return True
+            ended["exit"] = code or None
+            attempt.marks.append(code)
+            return None
 
 
 def _round(stacks, floor, high, command, tests, log, batch):
