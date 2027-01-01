@@ -92,7 +92,8 @@ RECORD = """\
   `unknown` without matching evidence. A merge alone cannot prove a change is live. An
   unknown time proves neither success nor failure, and deployment health alone does not
   establish a requested user journey. `whole_suite` is there while the project's whole suite
-  has not passed since that merge, with when it last failed.
+  has not passed since that merge, with when it last failed and the tests that did, where named:
+  run those yourself, as what fails there now may be this work's.
 - overlap.jsonl: one shared path and its runs per line, within a repository across distinct
   PRs and merge commits. History's `task_files` lists are partial build-side observations.
   They can come from an earlier head, even before a rebase, and differ from what merged.
@@ -934,10 +935,12 @@ def going(view):
 def suite_since(run, state):
     """A line on the whole suite that follows a merge, for a run it has not passed for yet; "" for others."""
     owed = [merge for _, merge in behind.for_run(run, state) or ()]
-    failed = [at for merge in owed if record.finite_number(at := merge.get("failed_at"))
-              and merge["at"] <= at <= time.time()]
-    last = f", last failed {stamp(max(failed))}" if failed else ""
-    return f"whole_suite: not passed since the merge{last}\n" if owed else ""
+    last = max((merge for merge in owed if record.finite_number(at := merge.get("failed_at"))
+                and merge["at"] <= at <= time.time()), key=lambda merge: merge["failed_at"], default={})
+    said = f", last failed {stamp(last['failed_at'])}" if last else ""
+    if isinstance(tests := last.get("tests"), list):
+        said += f" in {json.dumps(tests[:10])}" + (f" and {len(tests) - 10} more" if tests[10:] else "")
+    return f"whole_suite: not passed since the merge{said}\n" if owed else ""
 
 
 def stamp(at):

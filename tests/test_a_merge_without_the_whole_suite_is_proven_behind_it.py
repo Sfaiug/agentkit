@@ -427,7 +427,8 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                                         "WHERE decision='behind' ORDER BY rowid").fetchall(),
                              [(first, "fail"), (second, "fail")])
         self.assertEqual(self.owed(), ["fix-a", "fix-b"] + ([repair.name] if owed else []))
-        self.assertEqual([m["run"] for m in behind.owed(self.turn) if "failed_at" in m], ["fix-a", "fix-b"])
+        self.assertEqual([(m["run"], m["tests"]) for m in behind.owed(self.turn) if "failed_at" in m],
+                         [("fix-a", ["test_tax.sh"]), ("fix-b", ["test_tax.sh"])])
         self.assertIsNone(land.passed(self.turn, run.git(self.repo, "rev-parse", "HEAD^{tree}")))
         return [(kw["only"], kw["checked"][3]) for _, _, kw in self.checks if kw["only"]]
 
@@ -1255,7 +1256,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
               patch.object(time, "time", return_value=time.time() + 4300) as now):
             land.check_line(self.turn)
             self.assertEqual(behind.owed(self.turn)[:-1],
-                             [dict(row, failed_at=now.return_value) for row in original])
+                             [dict(row, failed_at=now.return_value, tests=["test_tax.sh"]) for row in original])
             self.assertEqual(menu.task_projection(record.read_state(late), run_dir=late).reason,
                              "waiting for suite")
             self.assertEqual({t.reason for t in menu.own_tasks(members[1:])}, {"waiting for suite retry"})

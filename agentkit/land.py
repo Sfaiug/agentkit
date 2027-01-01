@@ -1552,7 +1552,7 @@ def _prove_tip(turn, held, log):
                                       attempt=attempt, repair_merge=merge,
                                       batch_start=left[0].get("commit"))
                 with check_activity._optional():
-                    behind.failed(turn, left)
+                    behind.failed(turn, left, again)
                 return result
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
     more = behind.settle(turn, [merge["run"] for merge in owed])

@@ -252,7 +252,10 @@ class EveryAskIsAnswered(unittest.TestCase):
                                                         "merge_sha": app.head(), "project": str(app.path)})
         owed, since = {"commit": app.head(), "run": "app", "at": now - 60}, "whole_suite: not passed since the merge"
         failed = f"{since}, last failed {time.strftime('%Y-%m-%d %H:%M', time.gmtime(now))}\n"
+        names = [f"tests/test_{n}.py" for n in range(12)]
         for merge, line in ((owed, since + "\n"), ({**owed, "failed_at": now}, failed),
+                            ({**owed, "failed_at": now, "tests": names},
+                             f"{failed[:-1]} in {json.dumps(names[:10])} and 2 more\n"),
                             ({**owed, "failed_at": 1e99}, since + "\n"), ({**owed, "proven": True}, "")):
             self.home.write(f".agentkit/runs/.merge-{'a' * 64}.behind", json.dumps([merge]))
             (self.home.path / ".agentkit/state/answers-acme.json").unlink(missing_ok=True)
