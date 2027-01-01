@@ -24,7 +24,8 @@ def over(name, client, wide, high, border):
     in seat `name`, or another box over it, they stay as they were, which is no terminal.
 
     tmux leaves a box where it stood as its client changes size, over the bar or away from it, so
-    a hook that stands as long as this box does closes it then, and no other."""
+    a hook that stands as long as this box does closes it then, and no other: braces, as a box
+    tmux refuses ends the commands beside it, and the hook would stay."""
     hook, resized = f"client-resized[{os.getpid()}]", f"#{{==:#{{hook_client}},{client}}}"
     with tempfile.NamedTemporaryFile() as told:
         opens = " ".join(map(orch.tmux_word, (
@@ -35,7 +36,7 @@ def over(name, client, wide, high, border):
             orch.socket_name(), "if-shell", "-F", "-t", f"={name}:",
             f"#{{m/r:(^|#,){client}(#,|$),#{{session_attached_list}}}}",
             f"""set-hook -g {hook} 'if-shell -F "{resized}" "display-popup -C -c {client}"' ; """
-            f"{opens} ; set-hook -gu {hook}"),
+            f"if-shell -F 1 {{ {opens} }} ; set-hook -gu {hook}"),
             stdin=subprocess.DEVNULL, env=orch.tmux_env())
         name = b""
         while not name.endswith(b"\n") and box.poll() is None:

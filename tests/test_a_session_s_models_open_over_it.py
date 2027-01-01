@@ -147,6 +147,8 @@ class ModelsOpenOverIt(unittest.TestCase):
         term.wait("working         south-maps")
         time.sleep(3)
         self.assertNotIn("esc close", term.screen())
+        tty = self.home.tmux("list-clients", "-F", "#{client_tty}").out.strip()
+        self.home.ak("orch", "box", "south-maps", tty, "1", "200", "8", "1", "1")    # too wide: refused
         self.home.tmux("bind-key", "v", "display-popup", "echo a draft; cat")
         term.keys("C-b", "v")
         term.wait("a draft")
