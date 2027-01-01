@@ -661,7 +661,8 @@ def answer_written(name, at=None, wait=0):
     another session's message, a notice that one was refused -- as it hands the owner's, and
     only its conversation marks them nobody's words (`owner_said`, which also leaves ak's own
     lines out).  `wait` gives a prompt's own message that long to arrive: a harness may write it
-    only after its prompt hook returns.  Read only while something asked stands; a question kept
+    only after its prompt hook returns.  Read only while something asked stands, or what ak gave up
+    on there (`watch.standing`), which any message since then ends; a question kept
     back whose turn's end is on record is asked first, as `answered` asks it, and one whose turn
     still runs waits for the look that asks it, which dates it.  None where the seat's harness
     cannot say whose its messages are, and only its hook can."""
@@ -688,11 +689,15 @@ def answer_written(name, at=None, wait=0):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
     alert = last(name) or {}
-    if (str(alert.get("source")).startswith("stall:") and reply_at(name, watch._stamp(alert.get("time")), seat)
-            and not any(words in alert["text"] for words in (watch.SAFETY_REFUSAL, watch.SAFETY_OFF))):      # those ask on
-        with session_lock(name) as locked:
-            if last(locked) == alert:       # a newer one may say the same words
-                clear(locked, notice=alert["text"])     # with it ends what ak had given up on (`watch.standing`)
+    if str(alert.get("source")).startswith("stall:"):
+        if (reply_at(name, watch._stamp(alert.get("time")), seat)
+                and not any(words in alert["text"] for words in (watch.SAFETY_REFUSAL, watch.SAFETY_OFF))):  # those ask on
+            with session_lock(name) as locked:
+                if last(locked) == alert:       # a newer one may say the same words
+                    clear(locked, notice=alert["text"])
+    elif (told := max(watch.standing(name, stall).get("told") or 0 for stall in (
+            watch.load_state()["stalls"].get(name), watch.seat_read(name).get("usage_refusal")))) and reply_at(name, told, seat):
+        watch.seat_write(name, taken_over=told)     # a question had taken that alert's place
     since = asked_at(name)
     if since is None:
         return native_answered
@@ -887,11 +892,11 @@ def clear(session, *, notice=None, prefix=None, wait=True):
         outbox().mkdir(parents=True, exist_ok=True)
         config._write_json(outbox() / f"{secrets.token_hex(16)}.clear",
                            {"session": session, "prefix": prefix})
+    from . import watch    # here, not at the top: watch imports this module
     with session_lock(session, wait=wait) as session:
         if session is None:
             return
         if notice is None:
-            from . import watch    # here, not at the top: watch imports this module
             if prefix is None:
                 watch.seat_write(session, unasked=None)
             else:
@@ -919,6 +924,8 @@ def clear(session, *, notice=None, prefix=None, wait=True):
                 record(session, previous["kind"], previous["text"],
                        **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
                 return
+        if str(previous.get("source")).startswith("stall:"):
+            watch.seat_write(session, taken_over=previous.get("time"))      # what ak gave up on ends with it
         # its episode ends here, as an answer's does, so a question asked before the next
         # tick gets a card of its own (`needs_transition`)
         card = _card_read(session)

@@ -870,10 +870,12 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
             config.card_path(NAME).unlink(missing_ok=True)
             self.typed, alerts = [], set()
             for count in 1, 2, 3:
-                for wait in 0, watch.STALL_WAIT, watch.GIVE_UP, watch.GIVE_UP:
+                # the alert's card is refused at first, and goes again at the next look
+                for wait, refused in (0, 0), (watch.STALL_WAIT, 0), (watch.GIVE_UP, 1), (watch.GIVE_UP, 0):
                     self.now += wait
                     self.meters(30, 20)
-                    self.tick()
+                    with patch.object(notify, "transition", return_value=refused):
+                        self.tick()
                 older, _ = watch.load_state(), alerts.add(notify.last(NAME)["source"])
                 self.assertEqual((self.answer()["word"], self.typed, len(alerts)), ("needs you", ["continue"] * count, count))
                 with patch.object(notify, "owner_messages", return_value=[{"at": self.now + 1, "text": "continue"}]):
@@ -889,27 +891,30 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
 
     def test_a_passing_error_is_typed_past_though_its_turn_had_a_question_open(self):
         """No hook of Codex says a turn failed: its seat's last word stays that prompt's."""
-        for error, gave_up in product(("API Error: 429 rate limit", "API Error: 500"), (False, True)):
+        for error, typed_past in product(("API Error: 429 rate limit", "API Error: 500"), (None, True, False)):
             self.setUp()
             self.meters(30, 20)
             config.record_hook_fact(NAME, {"session": NAME, "event": "UserPromptSubmit", "at": 20})
             self.pane = error
-            if gave_up:     # on an earlier turn, which its owner typed past
+            if typed_past is not None:      # ak had given up on it before
                 for wait in 0, watch.GIVE_UP:
                     self.now += wait
                     self.meters(30, 20)
                     self.tick()
-                self.now += 1
-                with patch.object(notify, "owner_messages", return_value=[{"at": self.now, "text": "continue"}]):
-                    notify.answer_written(NAME)
+                self.now += 2
             notify.record(NAME, "needs", "Which schema should acme use?")
+            if typed_past:      # before that question, and read only now
+                with patch.object(notify, "owner_messages", return_value=[{"at": self.now - 1, "text": "continue"}]):
+                    notify.answer_written(NAME)
+            lines = [] if typed_past is False else ["continue"]
             self.refusal_tick()
-            self.assertEqual(self.typed, ["continue"], (error, gave_up))
-            for _ in range(3):      # given up on, though that question keeps its alert out
+            self.assertEqual(self.typed, lines, (error, typed_past))
+            for version in 1, 2, 3:     # given up on: no question moves it
                 self.now += watch.GIVE_UP
                 self.meters(30, 20)
                 self.refusal_tick()
-            self.assertEqual(self.typed, ["continue"], (error, gave_up))
+                notify.shaped("needs", f"Should acme keep v{version}?", session=NAME)
+            self.assertEqual(self.typed, lines, (error, typed_past))
 
     def test_a_rate_limit_that_disappears_before_stall_wait_spends_nothing(self):
         self.meters(30, 20)

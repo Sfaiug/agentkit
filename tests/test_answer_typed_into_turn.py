@@ -258,6 +258,10 @@ class AnswerTypedIntoTurn(Sandbox):
             self.harness.said = [typed]
             self.tick_at(980.0)
             self.assertEqual(bool(notify.last(SEAT)), left, source)
+        for latch in {"kind": "auth", "told": 950.0}, {"heard": 900.0, "told": 950.0}:
+            watch._write_state({"stalls": {SEAT: latch}})
+            self.tick_at(980.0)
+            self.assertEqual(watch.standing(SEAT, latch), latch)
 
         def read_messages(*args, **kw):     # a newer one says the same words meanwhile
             notify.record(SEAT, "needs", "stalled", time=975.0, source=f"stall:{SEAT}:960", watcher=True)

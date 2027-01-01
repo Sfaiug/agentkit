@@ -661,19 +661,26 @@ def state_lock():
 
 
 def standing(name, stall):
-    """That stall of a seat, or that `usage_refusal`, as it stands: {} once ak gave up on it (`told`) and the alert
-    saying so has ended.  What is there then is a new one, though the save of an older read puts this record back."""
+    """That stall of a seat, or that `usage_refusal`, as it stands: {} once its owner has taken over what ak had given
+    up on (`told`) till then (`taken_over`: `notify.clear`, `notify.answer_written`).  What is there then is a new one,
+    though the save of an older read puts this record back.  A login or a safety check (`heard`) asks on, and a seat
+    stuck without an error ends with its screen."""
     stall = stall or {}
-    if stall.get("told") and not stall.get("kind"):
-        with suppress(config.Error):        # an alert that cannot be read may stand
-            if config._read_json(config.notify_path(name), shared=True):
-                alert = notify.last(name) or {}
-                # that alert by its event, as the seat may have been renamed since, or a question from before ak gave
-                # up, which kept it out (`notify._said`): a newer notice says nothing of this stall
-                if (str(alert.get("source")).rpartition(":")[2] != str(stall.get("since", stall.get("at")))
-                        and (_stamp(alert.get("time")) or math.inf) > stall["told"]):
-                    return {}
+    if (stall.get("told") and not stall.get("kind") and "heard" not in stall
+            and stall["told"] <= (_stamp(seat_read(name).get("taken_over")) or 0)):
+        return {}
     return stall
+
+
+def give_up(name, text, since):
+    """Ask the owner about the error that seat has stood on `since`, which ak types past no more: when that was told,
+    or None where the notice was not accepted.  The alert's own time, which an alert sent again keeps, so what ends it
+    ends this (`standing`); now where a question of the seat's kept it out (`notify._said`)."""
+    now, event = time.time(), f"stall:{name}:{since}"
+    if notify.shaped("needs", text, session=name, event_id=event) != 0:
+        return None
+    alert = notify.last(name, include_seen=True) or {}
+    return alert["time"] if alert.get("source") == event else now
 
 
 def sync_seen(data, current):
@@ -8146,10 +8153,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 if observed.get("told") or holds_typing(name):
                     return True     # a stall, and an open question is never a reason to type
                 if now - observed["at"] >= GIVE_UP:
-                    text = stuck_notice(name, harness)
-                    if notify.shaped("needs", text, session=name,
-                                     event_id=f"stall:{name}:{observed['at']}") == 0:
-                        seat_write(name, usage_refusal={**observed, "told": now})
+                    if told := give_up(name, stuck_notice(name, harness), observed["at"]):
+                        seat_write(name, usage_refusal={**observed, "told": told})
                 elif now - observed.get("nudged_at", 0) >= NUDGE_EVERY:
                     if type_into(current_seat, keystroke(harness, cue), log):
                         seat_write(name, usage_refusal={**observed, "nudged_at": now})
@@ -9258,11 +9263,11 @@ def health(cfg, state, dry_run, log, names=None):
                     if dry_run:
                         log(f"would notify needs: {text}")
                     else:
-                        event_id = f"stall:{name}:{entry['since']}"
-                        if notify.shaped("needs", text, session=name, event_id=event_id) != 0:
+                        told = give_up(name, text, entry["since"])
+                        if not told:
                             log(f"WARN {name}: notification was not accepted; retry required")
                             continue
-                        entry["told"] = now
+                        entry["told"] = told
                         if mark == SAFETY_REFUSAL:      # the one told error a later look takes back
                             entry["heard"] = _stamp(live.get("hooked_at")) or 0
                         _write_state(state)     # its row is drawn before this pass has ended, too
