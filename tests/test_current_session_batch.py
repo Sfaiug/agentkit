@@ -56,7 +56,8 @@ class CurrentSessionBatch(Sandbox):
     def test_a_model_continued_with_is_a_session_s_own_only_as_shown(self):
         draft = {"orchestrator": "opus", "workers": ["opus"], "continue_with": {"workers": ["gemini"]}}
         records = {"effort": {**draft, "efforts": {"gemini": {"effort": "low"}}},     # the other shows Gemini alone
-                   "same": {**draft, "continue_with": {"workers": ["opus", "gemini", "retired"]}}}
+                   "same": {**draft, "continue_with": {"workers": ["opus", "gemini", "retired"]}},
+                   "blank": {"orchestrator": " ", "workers": ["astra"]}}       # unreadable, as `batch` has it
         self.assertEqual(current_roles.own(self.cfg, records, draft, ()), {"executor": ["effort"]})
 
     def test_only_running_fable_includes_a_fallback(self):

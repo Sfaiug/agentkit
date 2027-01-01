@@ -277,7 +277,7 @@ def own(cfg, records, draft, others):
         return {*pairs}, {(name, role_choices.scalar_effort(cfg, record, role, name)) for name in later}
     return {role: names for role, _ in _WORKER_ROLES if role not in others and (names := [
         name for name, one in config.session_selections(cfg, records).items()
-        if one and shown(one, role) != shown(draft, role)])}
+        if session_rosters._group_key(cfg, one)[0] == "model" and shown(one, role) != shown(draft, role)])}
 
 
 def kept(cfg, records, proposed, role):
