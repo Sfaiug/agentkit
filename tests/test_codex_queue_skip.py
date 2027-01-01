@@ -234,12 +234,20 @@ class CodexQueueSkip(Sandbox):
             watch.seat_write(SEAT, queued_questions=[Q_SHAPE, Q_COLOR])
             self.observe(pane)
             self.assertEqual(codex.read(config.session_record(SEAT)).get("skipped_questions"), [gone] if gone else None, (text, turn, pane))
+        # its words alone name it where no look did, and a busy conversation holds up no key
+        self.receipt = codex.prepare(SEAT, self.root, None)
+        self.seat(taken_back={"questions": [{"text": shape, "id": Q_SHAPE, "at": 1, "native_turn": native}]})
+        watch.keep_questions(SEAT, [("Which size?", Q_COLOR)], ask_origin=(native, False))
+        with patch.object(notify, "owner_messages", side_effect=AssertionError("read at a key")):
+            self.observe(low)
+        self.assertEqual(codex.read(config.session_record(SEAT)).get("skipped_questions"), [Q_SHAPE])
         # a message the owner typed since put its card away
         self.receipt = codex.prepare(SEAT, self.root, None)
         self.seat(taken_back={"questions": [{"text": shape, "id": Q_SHAPE, "at": 1, "native_turn": native}]})
         watch.keep_questions(SEAT, [(shape, Q_COLOR)], ask_origin=(native, True))
         with patch.object(notify, "owner_messages", return_value=[{"at": 2, "text": "Continue"}]):
-            self.observe(CLIP_SPLIT)
+            watch._forget_gone(SEAT, watch.seat_read(SEAT)["taken_back"])      # as a look does
+        self.observe(CLIP_SPLIT)
         self.assertEqual(codex.read(config.session_record(SEAT)).get("skipped_questions"), [Q_COLOR])
 
     def test_stop_skip(self):

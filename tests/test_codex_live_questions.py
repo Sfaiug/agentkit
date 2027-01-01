@@ -299,8 +299,9 @@ class CodexLiveQuestions(Sandbox):
         a, b, c, d = (codex.question_id(f"call_{n}", 0) for n in range(4))
 
         def show(*ids, advance=1):
-            watch.seat_write(SEAT, unasked=None)    # history left no answered_at
-            for qid in ids:
+            kept = [q for q in watch.questions_kept(watch.seat_read(SEAT).get("unasked")) if q["id"] in ids]
+            watch.seat_write(SEAT, unasked=watch._kept(kept))    # history left no answered_at
+            for qid in ids[len(kept):]:
                 watch.keep(SEAT, "Which shape?", question_id=qid)
             self.assertEqual(self.looked("counting" if len(ids) == 1 else "queued", advance=advance)[0],
                              "needs you")
@@ -963,6 +964,24 @@ class CodexLiveQuestions(Sandbox):
                 self.looked("queued", advance=advance)
                 self.assertEqual(len(self.posts), posts, (waited, skips, advance))
             self.assertEqual(self.card_event()["question_ids"], ids[2:])
+        # taken back before a look saw it asked, one look finding no launch pane; a card more than these is news
+        self.looked("worked-on"), self.posts.clear()
+        watch.seat_write(SEAT, unasked=None, taken_back=None)
+        size, port = codex.question_id("call-3", 0), codex.question_id("call-3", 1)
+        watch.keep(SEAT, "Which size?", question_id=size), notify.settled()
+        self.looked("counting"), self.looked("counting")
+        with patch.object(orch, "launch_pane", return_value=None):
+            self.looked("counting")
+        watch.keep(SEAT, "Which port?", question_id=port)
+        for advance, posts in ((1, 0), (notify.CARD_WAIT, 1)):
+            self.looked("queued", advance=advance)
+            self.assertEqual(len(self.posts), posts)
+        self.looked("worked-on")
+        three = [WORKING, QUEUED[0], "  ? 3 questions", QUEUED[2], *COMPOSER]
+        self.looked("three", three), self.looked("three", three)
+        self.assertEqual((len(self.posts), watch.seat_read(SEAT)["queued_questions"]), (2, []))
+        watch.turn_ended(SEAT)
+        self.assertIsNone(watch.seat_read(SEAT)["taken_back"])
 
     def test_skip_retry(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))

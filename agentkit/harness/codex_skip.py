@@ -175,7 +175,7 @@ def observer(seat, capture, receipt=None):
         taken, asked = ([q for q in watch.questions_kept(state.get(key)) if isinstance(q.get("id"), str) and q["id"]]
                         for key in ("taken_back", "unasked"))
         # The cards of those the seat took back this turn are drawn on, ahead of those asked since.
-        kept = [*watch._unanswered(name, watch._of_turn(name, {"questions": taken})), *asked]
+        kept = [*watch._of_turn(name, {"questions": taken}), *asked]
         if not kept:
             return None
         unasked = {"questions": [*taken, *asked]}
@@ -195,8 +195,12 @@ def observer(seat, capture, receipt=None):
         fits = [asks(q["text"]) for q in kept] if asks else []
         # the most rows, as the title of one can begin with the whole of another
         same = [q for q, fit in zip(kept, fits) if fit and fit == max(fits)]
-        if of:
-            found = [q for q in same if q in drawn]
+        allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
+                   for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
+                   if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
+        # one skipped is drawn no more once a look names it no more
+        if same:
+            found = [q for q in same if q in drawn or not of and q["id"] in allowed]
             # Where as many cards are drawn, or more, the place of this one, counted from the last, has to fit too:
             # it alone tells apart those that read alike.
             place = lambda cards: cards[::-1][of - at:][:1]
@@ -207,17 +211,12 @@ def observer(seat, capture, receipt=None):
                 one = []
             if len(one) == 1:
                 return functools.partial(save, one[0]["id"])
-            if same and len(found) < 2:
-                return None
+            return None
         title, clipped, option = _visible_title(pane)
         # the row above its choices is the title only where the title is one row
         if not title or asks and title != first:
             return None
-        allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
-                   for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
-                   if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
-        # one skipped is drawn no more once a look names it no more
-        matched = [q for q in same or kept if (q in drawn or q["id"] in allowed) and _matches_title(q["text"], title)]
+        matched = [q for q in kept if (q in drawn or q["id"] in allowed) and _matches_title(q["text"], title)]
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and option:
             matches = _match_option(matched, title, option)

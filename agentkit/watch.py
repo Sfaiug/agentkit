@@ -2969,19 +2969,14 @@ def _of_turn(name, unasked):
 
 
 def _turn_questions(name, data=None):
-    """Those of the current turn (`_of_turn`) neither answered (`_unanswered`) nor explicitly skipped."""
+    """Those of the current turn (`_of_turn`) not yet answered, by a reply to its card or any message the
+    owner typed since (`notify.AGAIN`), nor explicitly skipped."""
     unasked = (seat_read(name) if data is None else data).get("unasked")
     kept = _of_turn(name, unasked)
     if kept:
         record = config.session_record(name)
         skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
         kept = [q for q in kept if q["id"] not in skipped]
-    return _unanswered(name, kept)
-
-
-def _unanswered(name, kept):
-    """Those of `kept` not yet answered, by a reply to its card or any message the owner typed since
-    (`notify.AGAIN`)."""
     if not kept:
         return []
     try:
@@ -2991,6 +2986,16 @@ def _unanswered(name, kept):
     answers = [(m["at"], m.get("replies")) for m in messages if _stamp(m.get("at")) is not None]
     return [q for q in kept if not any(q.get("at", at) < at and (ids is None or q["id"] in ids)
                                        for at, ids in answers)]
+
+
+def _forget_gone(name, taken):
+    """Forget those of `taken` back whose cards are drawn no more.  A look does, as it may wait for the
+    conversation and the receipt: a key the owner pressed (`codex_skip`) and an alert read what is left."""
+    left = [q["id"] for q in _turn_questions(name, {"unasked": taken})]
+    gone = [q["id"] for q in questions_kept(taken) if q["id"] not in left]
+    with suppress(OSError, config.Error), seat_lock(name):
+        data = seat_read(name)
+        _seat_put(name, data, {"taken_back": _kept([q for q in questions_kept(data.get("taken_back")) if q["id"] not in gone])})
 
 
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
@@ -3319,6 +3324,8 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     """
     name = session["name"]
     previous = seat_read(name)
+    if previous.get("taken_back"):
+        _forget_gone(name, previous["taken_back"])
     if harness is None:
         harness = seat_model(cfg if cfg is not None else config.load(), name)[0]
     if pane is None:
@@ -3654,15 +3661,16 @@ def turn_ended(name):
     """Write down that the turn that seat asked in has ended, on each question it kept back in
     that turn: by its stop hook as the stop stands, or by a look that finds it over.  The
     record's own lock is all it takes, so it is on record whoever holds the notice then."""
-    if not isinstance(seat_read(name).get("unasked"), dict):
+    record = seat_read(name)
+    if not isinstance(record.get("unasked"), dict) and not record.get("taken_back"):
         return      # nothing kept: a stop writes nothing
     try:
         with seat_lock(name):
             data = seat_read(name)
             now = time.time()
             kept = [{"ended": now, **q} for q in questions_kept(data.get("unasked"))]
-            if kept:
-                _seat_put(name, data, {"unasked": _kept(kept)})
+            # the cards of those taken back go with their turn
+            _seat_put(name, data, {"taken_back": None, **({"unasked": _kept(kept)} if kept else {})})
     except (OSError, config.Error):
         pass
 

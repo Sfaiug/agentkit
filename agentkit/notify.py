@@ -1540,21 +1540,20 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
         return unconfirmed
     if (state, rule) != ("asking", QUEUED_RULE):
         return unconfirmed
-    if not pane:
-        return [], [], 0
     after = _pending_question_ids(session)
     if prior and prior.isdisjoint(after):
         return None
     if after != before:
         return [], [], 0
     visible = _visible_queued(captured, evidence)
-    if back := watch._turn_questions(session, {"unasked": before.record.get("taken_back")}):
+    if back := watch._of_turn(session, before.record.get("taken_back")):
         # Their cards are drawn on: alone they get no alert, which would stand for the next one asked.
         standing = len(_pending_question_ids(session, skipped=False))
-        if not standing and (visible or 0) <= len(back):
-            return unconfirmed
-        visible = visible and min(visible, standing)
-    if not visible or visible > len(before):
+        if (visible or 0) <= standing + len(back):      # more than these is a question on no record
+            if not standing:
+                return unconfirmed
+            visible = visible and min(visible, standing)
+    if not pane or not visible or visible > len(before):
         return [], [], 0
     ids = list(before)
     if visible < len(before):
@@ -1887,14 +1886,17 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     if seat is None:
         from . import orch
         seat = orch.find(session) or {}
-    quiet = now - max(card["since"], _last_input(session, seat))
+    from . import watch
+    # A card taken back may have stood before the oldest question the look names.
+    asked = [q["at"] for q in watch.questions_kept(watch.seat_read(session).get("unasked"))
+             if "at" in q and q["id"] in (answer.get("question_ids") or ())]
+    quiet = now - max(card["since"], min(asked, default=0), _last_input(session, seat))
     present = bool(answer.get("question") and seat.get("attached") and quiet < READING)
     if bool(card.get("present")) != present:
         card.update(present=present, left=now)
         _card_write(session, card)
     if present or now - card.get("left", 0) < CARD_WAIT or quiet < wait:
         return 0
-    from . import watch
     if watch.seat_closed_by_owner(session):
         return 0
     displayed = card.get("displayed") or {}
