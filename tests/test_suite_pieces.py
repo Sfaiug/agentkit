@@ -1534,17 +1534,22 @@ class SuitePieces(unittest.TestCase):
                     self.assertEqual(suite_times.read(suite_times.handed(self.root)),
                                      {"test_tax.py": 60, "test_ok.py": 3})
 
-    def test_a_split_piece_that_exits_nonzero_keeps_its_clean_retry_time(self):
+    def test_a_split_piece_that_exits_nonzero_keeps_only_its_clean_retry_time(self):
         (self.root / "test_tax.py").touch()
-        cmd = ('[ "$AK_SHARD" != 2/2 ] || exit 0; '
-               'if [ -n "$AK_ONLY" ]; then cp "$AK_ONLY" "$AK_RAN"; '
-               'elif [ ! -e once ]; then touch once; echo test_tax.py >"$AK_FAILED"; exit 1; '
-               'else echo "PASS  test_tax.py (150s)"; fi')
-        timings = {}
-        ok, text = self.check([cmd], timings=timings)
-        self.assertTrue(ok, text)
-        self.assertEqual(timings[cmd], ({"test_tax.py": 150}, 2))
-        self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_tax.py": 150})
+        self.check(['echo "PASS  test_tax.py (60s)"'])
+        red = 'echo "PASS  test_tax.py (2s)"; echo test_tax.py >"$AK_FAILED"; exit 1'
+        for later, timed, kept in ((red, None, 60), ("exit 0", {}, 60), (
+                'echo "PASS  test_tax.py (150s)"', {"test_tax.py": 150}, 150)):
+            with self.subTest(later=later):
+                cmd = ('[ "$AK_SHARD" != 2/2 ] || exit 0; '
+                       '[ -z "$AK_ONLY" ] || cp "$AK_ONLY" "$AK_RAN"; '
+                       f'if [ ! -e once ]; then touch once; {red}; fi; {later}')
+                timings = {}
+                ok, text = self.check([cmd], timings=timings)
+                self.assertEqual(ok, timed is not None, text)
+                self.assertEqual(timings, {cmd: (timed, 2)} if ok else {})
+                self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_tax.py": kept})
+                (self.root / "once").unlink()
 
     def test_whole_local_command_skips_only_contradicted_pass_timings(self):
         literal = "test_\ufffd.py"

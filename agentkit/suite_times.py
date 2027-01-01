@@ -402,21 +402,25 @@ def timed(cwd, versions, command):
     return found
 
 
+def without_holders(found, requested):
+    """`found` less each label holding a requested case: a runner can time the case under any."""
+    # No label read by reported can fill LINE.
+    names = sorted(test[:LINE] for test in requested or ())
+
+    def holds(prefix):
+        index = bisect_left(names, prefix)
+        return index < len(names) and names[index].startswith(prefix)
+
+    return {label: seconds for label, seconds in found.items()
+            if not (holds(label + "::") or holds(label + "#"))}
+
+
 def keep(cwd, log, requested=(), *, env=None, reports=None):
     """Keep the latest times in `log` or the raw `reports` across attempts, dropping tests
     whose files the checkout `cwd` no longer has."""
     # A replacement spelling unique in one command may collide with another command's label.
     found = measured(log) if reports is None else resolve_labels(reports.copy())
-    if requested:
-        # A runner can time a requested case under any enclosing label. The combined times
-        # cannot tell which go timed it whole. No label read by reported can fill LINE.
-        names = sorted(test[:LINE] for test in requested)
-        for label in list(found):
-            for prefix in (label + "::", label + "#"):
-                index = bisect_left(names, prefix)
-                if index < len(names) and names[index].startswith(prefix):
-                    del found[label]
-                    break
+    found = without_holders(found, requested)
     if not found:
         return
     from . import watch

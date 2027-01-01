@@ -203,9 +203,10 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
         self.assertEqual(check([part], {file: 2, part: 2}), kept | {part: 2})
         self.assertEqual(check(None, {file: 20}), kept | {part: 2, file: 20})
 
-    def test_a_named_retry_keeps_the_other_pieces_file_time(self):
+    def test_a_named_retry_cannot_time_its_file_but_a_later_whole_go_can(self):
         case = "tests/test_slow.py#case"
         retried = []
+        whole = b""
 
         def piece(_cmd, _limit, *, env, output, only, ran, failed, **_kw):
             if env["AK_SHARD"] == "2/2":
@@ -218,19 +219,22 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
                 failed.append(case)
                 return 1, "", False
             else:
-                # Even a later whole go shares this log with the restricted one.
-                output.write(b"PASS  tests/test_slow.py (18.2s)\n")
+                output.write(whole)
             return 0, "", False
 
-        with patch.object(gate, "derived_heavy_limit", return_value=2), \
-                patch.object(worker, "boxed", side_effect=piece), \
-                patch.object(worker, "kill_marked"):
-            ok, text = gate.run_done_when(['check "$AK_SHARD"'], self.root,
-                                          self.sandbox / "gate.log", None, 60)
-        self.assertTrue(ok, text)
-        self.assertEqual(retried, [case])
-        self.assertEqual(suite_times.read(suite_times.handed(self.root)),
-                         {"tests/test_big.py": 11.4})
+        for whole, timed in ((b"", {}), (b"PASS  tests/test_slow.py (18.2s)\n",
+                                         {"tests/test_slow.py": 18.2})):
+            with self.subTest(whole=whole), \
+                    patch.object(gate, "derived_heavy_limit", return_value=2), \
+                    patch.object(worker, "boxed", side_effect=piece), \
+                    patch.object(worker, "kill_marked"):
+                ok, text = gate.run_done_when(['check "$AK_SHARD"'], self.root,
+                                              self.sandbox / "gate.log", None, 60)
+                self.assertTrue(ok, text)
+                self.assertEqual(retried, [case])
+                self.assertEqual(suite_times.read(suite_times.handed(self.root)),
+                                 {"tests/test_big.py": 11.4} | timed)
+                retried.clear()
 
     def test_a_night_fix_cannot_reprice_the_file_of_a_case_it_names(self):
         slow, big = "tests/test_slow.py", "tests/test_big.py"

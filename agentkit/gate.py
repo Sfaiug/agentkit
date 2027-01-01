@@ -4630,7 +4630,7 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
 
 def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir=None, log=None,
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
-              confirmed, flaky=None, named=None, requested=None, checked=None, asked=None,
+              confirmed, flaky=None, named=None, timed=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
@@ -4668,14 +4668,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     so (`AK_FLAKY`), here or on the suite helper, and a red piece's named tests that passed run
     alone.  `named`, a list, gets those a failing run of the command as one piece (not split,
     or `shard`) named as failed, confirmed or not.
-    `requested`, a set, collects every name handed in AK_ONLY, including a piece's retries.
+    `timed`, a dict, gets a split's passing times, each go's from its own output alone: none of a
+    test that go named as failed, nor of a file it was handed only a part of.
     `raw` receives each piece's process exits by share, before checking coverage of `only`.
     `absent`, a list, gets with `shard` and `only` the tests the run named as not there where it
     passed what its tree holds (`passes_what_it_holds`), and none otherwise; `lacked`, a list,
     those of `only` it named as not there and not as run, however it ended; `seen`, `missing` and
     `failures`, lists, all tests it named as run (`AK_RAN`), those it named as not there and not
-    as run, and those it named as failed (`AK_FAILED`), whatever its exit. For a split,
-    `failures` collects only labels to exclude from its shared timing log. `replayed`, a list on
+    as run, and those it named as failed (`AK_FAILED`), whatever its exit. `replayed`, a list on
     the goes after an interrupted first go (`run_done_when`), what those before named as run or
     showed ran failing (`_shown_run`), and empty on each go of a `night`: a test it names as not
     there that it or they named so, or a part of one so named, was there, and a failure it does not
@@ -4785,8 +4785,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                          .encode("utf-8", "surrogateescape"))
             code = 1
         if only is not None:
-            if requested is not None:
-                requested.update(only)
             if stops == ["silence"]:
                 confirmed[shard] = unfinished(ran, activity, failed, start, only=only, started=begun)
             else:
@@ -5146,15 +5144,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 and not reported and type(code) is int and code != 0
                                 and not _attempt_unclear(code, killed, tests, only, ran)[1]):
                             ended["early_failures"] = list(tests)
-                    rejected = failed if raw_code == 0 and not killed else ()
-                    if failures is not None and there and code in helper.GONE:
-                        # A lost piece can only disqualify times it printed itself.
-                        rejected = suite_times.reported(piece)
+                    passing = {}
+                    # Where its failed names cannot be read, any time it printed may be a failure's.
+                    if timed is not None and failed is not None:
+                        passing = suite_times.without_holders(
+                            _without_failed_reports(suite_times.reported(piece), failed), only)
                     with writing:   # its siblings' threads add theirs
-                        if failures is not None and rejected:
-                            failures.extend(rejected)
-                        if only and requested is not None:
-                            requested.update(only)
+                        if passing:
+                            timed.update(passing)
                         if used is not None and not there:
                             used["cpu_seconds"] = (used.get("cpu_seconds", 0)
                                                    + (ended.get("cpu_seconds") or 0))
@@ -6243,6 +6240,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     before = _before_artifacts(cwd, artifacts, git_env=git_env)
     chunks, ok, held_none = [], True, False
     requested = None if chosen else exported(cmds)
+    if requested is not None:
+        requested.update(only or ())
     observed = {}
     fill_only = chosen and only and all(test in fill for test in only)
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
@@ -6343,7 +6342,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                                    and checked[2] == "chosen" else None)
                     first_attempt = False
                     clashed = [] if deciding is not None else None
-                    failures, go_requested = [], set()      # this go's alone
+                    failures, reports = [], {}      # this go's alone
                     # The summary loses raw filename bytes. Write it only after timing the log.
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest, append_summary=False,
@@ -6355,7 +6354,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         run_dir=run_dir, log=log, on_wait=waited, measure=heavy, shard=shard,
                         pieces=None if pieces is None else pieces.setdefault(cmd, {}),
                         only=handed, confirmed=reds, flaky=flakes, named=named,
-                        chosen=chosen_go, requested=go_requested,
+                        chosen=chosen_go, timed=reports,
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing, failures=failures,
@@ -6375,14 +6374,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         waited(clock() - began)
                 go = left - (deadline - clock())
                 # The next command or retry can append its header to an unterminated PASS line.
-                if requested is not None or timings is not None:
+                if not split(cmd) and (requested is not None or timings is not None):
                     reports = _without_failed_reports(
                         suite_times.reported(log_path, offset), failures)
-                    if requested is not None:
-                        # The failed labels and their parents were filtered above. A retry of
-                        # a case must not discard a different command's time for the whole file.
-                        requested.update(go_requested.difference(failures))
-                    observed.update(reports)
+                observed.update(reports)
                 cpu[cmd] = cpu.get(cmd, 0) + _local_cpu(ended)
                 if log is not None and run_dir is not None:
                     turns.memory_cap_note(run_dir, log)
