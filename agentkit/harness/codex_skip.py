@@ -184,6 +184,9 @@ def observer(seat, capture, receipt=None):
                         data[KEY] = list(dict.fromkeys([*seen, qid]))
         done = skipped(record, unasked, blocking=False)
         drawn = [q for q in kept if q["id"] not in done]
+        # those taken back in the same turn, whose cards are drawn on
+        turn = lambda q: q.get("native_turn", q.get("prompted_at"))
+        back = [q for q in watch.questions_kept(state.get("taken_back")) if turn(q) in map(turn, kept)]
         # A side chat queues cards of its own: beside one no skip is read, and its question stands meanwhile.
         if watch.side_chat("codex", (pane := capture()) or ""):
             return None
@@ -214,13 +217,13 @@ def observer(seat, capture, receipt=None):
                    for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
                    if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
         # one skipped is drawn no more once a look names it no more
-        matched = [q for q in kept if (q in drawn or q["id"] in allowed) and _matches_title(q["text"], title)]
+        # nothing but its choices tells one taken back from that title asked again
+        matched = [q for q in [*kept, *back] if (q in [*drawn, *back] or q["id"] in allowed) and _matches_title(q["text"], title)]
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and option:
             matches = _match_option(matched, title, option)
-        if len(matches) != 1:
+        if len(matches) != 1 or (qid := matches.pop()) not in kept_ids:
             return None
-        qid = matches.pop()
         if qid not in allowed:
             if not clipped:
                 return None

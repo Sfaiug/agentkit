@@ -215,6 +215,20 @@ class CodexQueueSkip(Sandbox):
         watch.seat_write(SEAT, unasked={"questions": [{"text": shape, "id": "[" * 200_000}]})     # an id nothing can read
         self.assertEqual(skip(alone)[1], [])
 
+    def test_one_taken_back_is_skipped_for_itself(self):
+        """Codex draws its card on, ahead of the same question asked again.  Nothing but the place or the choices tells the two apart."""
+        shape, oval, low = "Which shape? Options: 1. Circle · 2. Square", "Which shape? Options: 1. Round · 2. Oval", [FULL[0], *FULL[2:]]
+        last, its, native = [row.replace("1 of 2", "2 of 2") for row in FULL], [row.replace("Circle", "Round") for row in CLIP_SPLIT], ["acme", "now"]
+        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 2, "native_turn": native})
+        for text, turn, pane, counts in ((shape, "now", FULL, False), (shape, "now", last, True), (shape, "now", low, False), (shape, "now", CLIP_SPLIT, False),
+                                         (oval, "now", CLIP_SPLIT, True), (oval, "now", its, False), (shape, "over", low, True)):
+            self.receipt = codex.prepare(SEAT, self.root, None)
+            self.seat(taken_back={"questions": [{"text": text, "id": Q_SHAPE, "at": 1, "native_turn": ["acme", turn]}]})
+            self.assertTrue(watch.keep_questions(SEAT, [(shape, Q_COLOR)], ask_origin=(native, True)))
+            watch.seat_write(SEAT, queued_questions=[Q_SHAPE, Q_COLOR])
+            self.observe(pane)
+            self.assertEqual(codex.read(config.session_record(SEAT)).get("skipped_questions"), [Q_COLOR] if counts else None, (text, turn, pane))
+
     def test_stop_skip(self):
         shape, color, size = (q["text"] for q in UNASKED["questions"])
         row = lambda title, opt1, opt2: [*FULL[:2], f"  \x1b[38;5;75m{title}\x1b[39m   ", FULL[3],

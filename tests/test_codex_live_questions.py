@@ -942,6 +942,25 @@ class CodexLiveQuestions(Sandbox):
         notify.answered(SEAT, self.now + 1, replies=[latest])
         self.assertEqual(notify._pending_question_ids(SEAT), [first])
 
+    def test_one_asked_beside_one_taken_back_has_its_own_alert(self):
+        """Codex draws the other's card on beside it.  Its minute runs from when it was asked, though the other's was alerted or due."""
+        self.stack.enter_context(patch.multiple(orch, launch_pane=lambda *_a: "%7", find=lambda _name: {"name": SEAT}))
+        self.stack.enter_context(patch.object(notify.time, "time", lambda: self.now))
+        self.status = "delivered"
+        for n, (waited, went, skips) in enumerate(((60, 1, False), (59, 0, False), (60, 1, True))):
+            ids, launch = [codex.question_id(f"call-{n}", index) for index in range(3)], codex.prepare(SEAT, self.root, None)
+            watch.seat_write(SEAT, unasked=None, taken_back=None), self.looked("worked-on"), self.posts.clear()
+            watch.keep(SEAT, "Which size?", question_id=ids[0])
+            self.looked("counting"), self.looked("counting", advance=waited), notify.settled()
+            if skips:       # one between the two, put away
+                watch.keep(SEAT, "Which hue?", question_id=ids[1])
+                config._write_json(launch, {**config._read_json(launch), "skipped_questions": ids[1:2]})
+            watch.keep(SEAT, "Which port?", question_id=ids[2])
+            for advance, posts in ((1, went), (notify.CARD_WAIT, went + 1)):
+                self.looked("queued", advance=advance)
+                self.assertEqual(len(self.posts), posts, (waited, skips, advance))
+            self.assertEqual(self.card_event()["question_ids"], ids[2:])
+
     def test_skip_retry(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))

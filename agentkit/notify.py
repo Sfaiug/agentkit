@@ -887,7 +887,10 @@ def clear(session, *, notice=None, prefix=None, wait=True):
         if notice is None:
             from . import watch    # here, not at the top: watch imports this module
             if prefix is None:
-                watch.seat_write(session, unasked=None)
+                # its harness draws the cards of those still open on, until the turn ends or the owner puts them away
+                data = watch.seat_read(session)
+                back = [q for key in ("taken_back", "unasked") for q in watch._turn_questions(session, {"unasked": data.get(key)})]
+                watch.seat_write(session, unasked=None, taken_back=watch._kept(back))
             else:
                 with watch.seat_lock(session):
                     data = watch.seat_read(session)
@@ -1546,6 +1549,8 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     if after != before:
         return [], [], 0
     visible = _visible_queued(captured, evidence)
+    if visible and watch._turn_questions(session, {"unasked": before.record.get("taken_back")}):
+        visible = min(visible, len(_pending_question_ids(session, skipped=False)))      # beside the cards of those taken back
     if not visible or visible > len(before):
         return [], [], 0
     ids = list(before)
