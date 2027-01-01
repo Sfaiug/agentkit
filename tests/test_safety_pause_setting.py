@@ -1,4 +1,4 @@
-"""With "Continue after safety pause" off, a seat a safety check stopped is left to its owner."""
+"""Waiting after a safety pause, a seat a safety check stopped is left to its owner."""
 import unittest
 from unittest.mock import patch
 
@@ -28,7 +28,7 @@ class SafetyPauseSetting(unittest.TestCase):
     def test_off_it_is_left_to_its_owner_who_is_told_once(self):
         self.refused("Not shown under the cybersecurity rate limit.")   # no quota
         first = self.look()
-        self.assertIn("Continue after safety pause is off", first["text"])
+        self.assertIn("waits for you, as Settings says", first["text"])
         for after, on in (watch.STALL_WAIT, False), (watch.GIVE_UP, "yes"):     # or mistyped
             self.assertEqual(self.look(after, on), first)
         row = watch.session_state(self.name, stalls=self.state["stalls"])

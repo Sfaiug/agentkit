@@ -117,6 +117,22 @@ class ReloadOnWake(Sandbox):
         self.assertIn("300 lines a task, 3 reviews", drawn[-1][1])
         self.assertIn(ADDED["model"], [one["model"] for one in config.load()["models"].values()])
 
+    def test_settings_keys_clicks_and_pointer_each_light_one_setting_or_row(self):
+        pause, review, lines = (("row", name) for name in (
+            menu.settings_page.PAUSE, "review_rounds", "executor_lines"))
+        drawn = self.keyed(
+            key("enter", ("row", "Settings")),
+            key("enter", review),                       # Enter or a click on a setting: its row
+            key(None, ("row", "extra_rounds")),         # the pointer passing another: as it was
+            key("up", pause), key("enter", review), key("back"),        # off its first row, or Esc
+            key(None, pause), key("down", (*pause, True)),
+            key("enter", lines), key(None, (*lines, 400)),
+            key(None, first=lambda: saved(lambda cfg: cfg.update(executor_lines=50))),  # row gone
+            *[key("back")] * 3)
+        self.assertEqual([here for title, _, _, here in drawn if title == "config · settings"], [
+            lines, (*review, 3), (*review, 3), review, (*review, 3), review, pause, (*pause, False),
+            (*lines, 300), (*lines, 400), (*lines, 50), lines])
+
     def test_a_list_open_across_the_draw_closes_and_opened_again_picks_from_the_read(self):
         drawn = self.keyed(key("enter", menu.AUDIT), key("enter", ("row", 1)),
                            key(None, first=lambda: saved(lambda cfg: cfg.update(

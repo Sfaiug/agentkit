@@ -469,9 +469,9 @@ class Screens(Sandbox):
     def test_a_setting_lights_alone_in_its_sentence_and_a_row_under_it_whole(self):
         self.stack.enter_context(no_frame_passes())
         first, cell, _, row = run(lambda: menu.settings_page.show(self.cfg), b"", move(16, 6),
-                                  b"\x1b[<0;16;6M\x1b[<0;16;6m", move(5, 12), ESC, ESC)[1][:4]
+                                  b"\x1b[<0;16;6M\x1b[<0;16;6m", move(5, 14), ESC, ESC)[1][:4]
         self.assertEqual([marked(grid, "lit") for grid in (first, cell, row)],
-                         [{4: "300"}, {6: "3"}, {12: "› ○ 2 reviews"}])
+                         [{4: "300"}, {6: "3"}, {14: "› ○ 2 reviews"}])
 
     def test_the_new_session_screen_lights_a_model_and_its_mark(self):
         def picking(keys):

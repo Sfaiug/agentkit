@@ -4734,14 +4734,10 @@ def show_notices(messages):
 # The rows under the models, each running its own step.  Owner, 10 Nov 2026: "Remove the weekly
 # audit feature for now. Dont delete it, but remove it."  `Weekly audit` (AUDIT), its value
 # audit_value's, stood between `Notifications` and `Machines`.
-CONFIG_ROWS = ("Models", "Subscriptions", "Notifications", "Machines", "Settings",
-               "Continue after safety pause", "Your runs")
+CONFIG_ROWS = ("Models", "Subscriptions", "Notifications", "Machines", "Settings", "Your runs")
 AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (config.audit)
 MACHINES = ("row", "Machines")
-SETTINGS = ("row", "Settings")   # config.POLICY's numbers (settings_page)
-SAFETY_PAUSE = ("row", "Continue after safety pause")  # flipped in place: one value, no page
-SAFETY_PAUSE_NOTE = ("On, ak declines a safety pause's model switch and the seat continues; off, "
-                     "it waits for you.")     # its line under it
+SETTINGS = ("row", "Settings")   # config.POLICY's numbers and the safety pause (settings_page)
 YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_page)
 GRID = "usage", "model", "effort"    # what a row over Apply's panel is: a meter, a model, its efforts
 # What a subscription offers on its row of `Subscriptions`, each where it applies
@@ -5023,9 +5019,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     (config_columns): words, ranges or their count (effort_row.cell).  With
     no `selected` the marks are new seats'; `moves` gets marks' and efforts' clock moves.
     A model `providers` read as spent is dim.  Then `Models`,
-    `Subscriptions`, `Notifications`, `Machines`, `Settings`, `Continue after safety
-    pause`, what it does under it, and `Your runs`, with their values, as a page's rows
-    (page_body), unless `rows` is empty (a session's screen).  A row is `("model", name)`
+    `Subscriptions`, `Notifications`, `Machines`, `Settings` and `Your runs`, with their values, as
+    a page's rows (page_body), unless `rows` is empty (a session's screen).  A row is `("model", name)`
     or `("row", one of CONFIG_ROWS)`, so a model that
     happens to be called `Notifications` is still a model; `at` is the highlighted one and `column`
     the cell on it the keys act on.  `cells` are a model row's (first, last, column), for a
@@ -5138,17 +5133,10 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                              if at == row else part.rstrip())
     if not rows:
         return lines, places
-    try:
-        pause = on_value(config.continue_safety_pause(cfg))
-    except config.Error as exc:
-        pause = str(exc)
     values = ("", subscriptions_value(cfg, usage_rows(cfg)), notifications_page.value(),
-              machines_value(), settings_page.value(cfg), pause, "")
+              machines_value(), settings_page.value(cfg), "")
     drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
              for row, value in zip(CONFIG_ROWS, values)]
-    # what it does, a line of the row's own under it
-    drawn.insert(CONFIG_ROWS.index(SAFETY_PAUSE[1]) + 1,
-                 (SAFETY_PAUSE, None, [(SAFETY_PAUSE_NOTE, "dim")]))
     start, marked = len(lines) + 1, []
     body, spots = page_body(drawn, at, marked, room)
     places.update((start + line, place) for line, place in spots.items())
@@ -5779,8 +5767,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     resize, the pointer, a click with no act, `wake` with something to read (`_HubWake.fd`), or
     `timeout` seconds with no key, `tick` for the last where `ticks` -- a character key's character, its
     key-line item's too (`a apply to current sessions`), and any other key's name, `enter` a click
-    on `⏎`'s and `space` one on `␣`'s, `left` and `right` one on an arrow of `lead`, a page mark,
-    or on a cell that is `left` or `right`.
+    on `⏎`'s and `space` one on `␣`'s, `left` and `right` one on an arrow of `lead`, a page mark.
     `began` says since when what `body` was read from was being fetched, or None, looked at
     before reading it, so one landing since is never missed; while `going()`, the rule under the
     header glides (`motion.fetching`), `doing`, given with `began`, says last what it waits on
@@ -5858,9 +5845,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
             here, act = (beside, "enter") if act is None and beside else (here, act)
         else:
             act = "enter" if here[0] in ("row", "usage", "harness", "listed") else None   # its step
-            if column in ("left", "right"):
-                act = column          # an arrow drawn on a row (config_page's step)
-            elif column is not None:
+            if column is not None:
                 act = "space" if column < marks else "click"
     if clock is not None and act is not None:
         clock.settle()                # a key ends what moves on its last frame
@@ -6045,7 +6030,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                       max((col for col in columns if col < mark), default=columns[0]))
         on_model = here[0] == "model"
         acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column, pool=pool)
-        opens = lambda row: row[0] in ("row", "usage") and row != SAFETY_PAUSE     # else in place
+        opens = lambda row: row[0] in ("row", "usage")     # else in place
         continues = not born and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w", pool=pool)
         steps = on_model and column >= 3 and (pool or column % 3) and len(  # one ticked alone
             ticked_efforts(cfg, as_drawn, here[1], column)) == 1
@@ -6055,7 +6040,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             pool or column or not ticked_efforts(cfg, as_drawn, here[1], 0))) and (     # a `▒`
             column % 3 + 3 in columns and cell_acts(
                 cfg, as_drawn, selected, here[1], column % 3 + 3, pool=pool))
-        ticks = here == SAFETY_PAUSE or listed and here[1] is not None and (dropped or (
+        ticks = listed and here[1] is not None and (dropped or (
             here[1] not in ticked if one else ticked != [here[1]] or cell_acts(
                 cfg, as_drawn, selected, opened[0], opened[1] % 3, pool=pool)))
 
@@ -6195,14 +6180,6 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             elif here == ("row", CONFIG_ROWS[1]):
                 if act == "enter":
                     note = config_subscriptions(cfg, keyboard)
-            elif here == SAFETY_PAUSE:
-                if act in ("space", "enter"):     # Enter too, as a click on the row is
-                    before = copy.deepcopy(cfg)
-                    cfg["continue_safety_pause"] = not config.continue_safety_pause(cfg)
-                    if not (note := _saved(cfg, cfg, before)):
-                        blink(held_cells(places, here))
-                    # its label back on a page turned to the lines under it: the state it holds
-                    top = min(top, min(line for line, (row, _) in places.items() if row == here))
             elif here[0] == "row":
                 if act == "enter":
                     if here == AUDIT:
@@ -7309,12 +7286,10 @@ def page_body(rows, at=None, moves=None, room=None):
     beside a value as `c`'s own rows are, or with no label indented under the row above it, as
     a choice of a list opened there is and `add a subscription`'s are, or as a line of that
     row's own, lit with it but never marked; `room` wide.  A value is
-    text, or parts: (text, kind) each -- or (text, kind, cell), its columns one of the line's
-    cells, as matrix_key reads them -- a space apart, or a list of (text, kind) kept whole as one
+    text, or parts: (text, kind) each, a space apart, or a list of (text, kind) kept whole as one
     unit with a two-space gutter after it, wrapped at a word under itself as `c`'s
     own values are, never cut: one with a word too wide beside its label folds under it,
-    indented as a choice, and so does one with a cell, kept whole, as `◂ 300 ▸` steps; `at` is
-    the row lit, on the selection unless its cell is what is lit, and `moves` is handed each
+    indented as a choice; `at` is the row lit, and `moves` is handed each
     mark leading a value (`■`, `□`, `●`, `○`) as config_body hands its own; the words after a
     mark leading a value (MARKS) wrap beside it, never leaving it alone on its line."""
     room = terminal.layout_width() if room is None else room
@@ -7335,21 +7310,15 @@ def page_body(rows, at=None, moves=None, room=None):
         mark = (value[0] if not isinstance(value, str) and value
                 and isinstance(value[0], tuple) and value[0][0] in MARKS else None)
         hang = terminal.cells(mark[0]) + 1 if mark else 0       # its width, and the space after
-        # what never parts across lines: each word, a mark-and-word list, and a value with a cell
-        # whole, so an arrow stays beside what it steps
-        celled = any(isinstance(part, tuple) and len(part) > 2 for part in parts)
-        # such a row is still the row around its cells, on every line of it (terminal.under)
-        around = [(1, room, None)] if celled else []
-        whole = ([" ".join(text for text, *_ in parts)] if celled
-                 else [word for part in parts for word in (
-                     ["".join(text for text, _ in part)] if isinstance(part, list)
-                     else part[0].split())])
+        # what never parts across lines: each word and a mark-and-word list
+        whole = [word for part in parts for word in (
+            ["".join(text for text, _ in part)] if isinstance(part, list) else part[0].split())]
         if label is not None and any(terminal.cells(word) > left - hang for word in whole):
             # too wide beside the label: the value folds under it, never cut in a word, and so
             # does a label too wide for its line, wrapped at its words
             for number, part in enumerate(terminal.wrap(label, room - 2, spaced=True)):
-                places[len(lines)] = (row, around)
-                lines.append(terminal.highlight(f"  {part}", number == 0, band=not celled)
+                places[len(lines)] = (row, [])
+                lines.append(terminal.highlight(f"  {part}", number == 0)
                              if row == at else f"  {part}")
             lead, left, folded = "    ", max(1, room - 4), True
         if mark and mark[0] in motion.HALF and moves is not None:
@@ -7366,25 +7335,21 @@ def page_body(rows, at=None, moves=None, room=None):
                 span = terminal.cells(piece)
                 if used and used + gap + span > left:
                     wrapped, used, gap = [*wrapped, []], 0, 0
-                wrapped[-1].append((" " * gap + piece, []))
+                wrapped[-1].append(" " * gap + piece)
                 used, gap = used + gap + span, 2
                 continue
-            text, kind, *cell = part
+            text, kind = part
             for piece in terminal.wrap(text, left):
                 span = terminal.cells(piece)
                 if used and used + gap + span > left:
                     wrapped, used, gap = [*wrapped, []], 0, 0
-                used += gap + span
-                first = indent + used - span + 1
-                wrapped[-1].append((" " * gap + (terminal.styled(piece, kind) if kind else piece),
-                                    [(first, indent + used, *cell)] if cell else []))
-                gap = 1
-        for number, parts in enumerate(wrapped):
-            line = ((lead if number == 0 else " " * indent)
-                    + "".join(piece for piece, _ in parts)).rstrip()
-            places[len(lines)] = (row, [*(spot for _, cells in parts for spot in cells), *around])
-            lines.append(terminal.highlight(line, number == 0 and not folded and begins,
-                                            band=not celled) if row == at else line)
+                wrapped[-1].append(" " * gap + (terminal.styled(piece, kind) if kind else piece))
+                used, gap = used + gap + span, 1
+        for number, pieces in enumerate(wrapped):
+            line = ((lead if number == 0 else " " * indent) + "".join(pieces)).rstrip()
+            places[len(lines)] = (row, [])
+            lines.append(terminal.highlight(line, number == 0 and not folded and begins)
+                         if row == at else line)
     return lines, places
 
 
@@ -7393,16 +7358,13 @@ class New(str):
 
 
 @terminal.clicks_its_own
-def config_page(name, page, move=True):
-    """`config · <name>`, a page `c` opens: `page()` gives its rows -- (label, value, act) each,
-    or with a note of the row's own after, said instead of the page's while the row is pointed,
-    and lines of its own after that, drawn under the rows, ↓ and ↑ paging them as a tall row's
-    and keeping a row lit when the pointer leaves them (`terminal.keep_lit`)
+def config_page(name, page):
+    """`config · <name>`, a page `c` opens: `page()` gives its rows -- (label, value, act) each
     -- and the note under them, asked again for every draw, drawn as page_body draws them and
-    read with `c`'s keys until Esc, the key line saying what the arrows `move` (terminal.keys).
+    read with `c`'s keys until Esc.
     It comes up as `c` does as it opens, its name writing itself out in the header
     (motion.Clock), and a mark leading a value fills or empties as it flips (motion.toggled),
-    after the row a press flipped it on, or the arrow one stepped a value through, or the row
+    after the row a press flipped it on, or the row
     whose act's word Enter did, saying and drawing nothing, blinks (blink); one gone back to
     from a list or a field is drawn as it is, blinking the field's row once drawn again where it
     returned `New`; a row gone alone fades out where it stood (`fade_placed`) and one arriving
@@ -7411,9 +7373,7 @@ def config_page(name, page, move=True):
     them.
 
     A row's act is None for a row that only shows; a mark, ("mark", flip), Space or a click
-    flipping it; a step, ("step", near, take), ← and → calling `take(near(-1))` and
-    `take(near(1))`, nothing where `near` gives None, an
-    end, and the lit row's value drawn `◂ value ▸`, each arrow where it moves; a list,
+    flipping it; a list,
     (choices, several), Enter or a click opening it under the row, coming up there
     (motion.fading), the highlight on the first choice marked; or a field, Enter or a click
     calling it with `draw` -- `(field, word)` naming `word` on the key line instead of `open` --
@@ -7430,18 +7390,18 @@ def config_page(name, page, move=True):
     returns is said under the rows, over the note, until the next key.  A row with no label is
     drawn indented under the one above (page_body)."""
     with _HubWake() as hub:
-        return _config_page(name, page, move, hub)
+        return _config_page(name, page, hub)
 
 
-def _config_page(name, page, move, hub):
+def _config_page(name, page, hub):
     """config_page's page, drawn again, its rows asked anew, on `hub`'s word."""
-    here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
+    here, top, said, opened, title = ("row", 0), 0, "", None, f"config · {name}"
     flash = None                      # row identity (`who`) whose field just saved a new value
     rows, listed, placed = [], [], {}  # the page and open list's choices, and the last draw's spots
     sized = None                       # the key line the page's room is sized by (matrix_key)
     clock = motion.Clock(page=True)   # it comes up as `c` does, and its marks move as `c`'s
 
-    def kind(act):                    # a mark's or a step's word, else None
+    def kind(act):                    # a mark's word, else None
         return act[0] if isinstance(act, tuple) and isinstance(act[0], str) else None
 
     def does(row):                    # what Space and Enter do on `row` (terminal.keys)
@@ -7450,17 +7410,12 @@ def _config_page(name, page, move, hub):
             return ((None, mark) if isinstance(mark, str)
                     else ("mark", "close" if opened[2] else "pick"))
         act = rows[row[1]][2]
-        if act is None or kind(act) == "step":
+        if act is None:
             return None, None
         if kind(act) == "mark":
             return "mark", None
         return None, act[1] if isinstance(act, tuple) and isinstance(act[1], str) else "open"
 
-    def stepping(value, near):        # a lit step's value, an arrow each side it moves to
-        left, right = ("◂", "▸") if terminal.utf8() else ("<", ">")
-        first, *rest = [(value, None)] if isinstance(value, str) else value
-        return [*([(left, "dim", "left")] if near(-1) is not None else []), first,
-                *([(right, "dim", "right")] if near(1) is not None else []), *rest]
     # Each row as each draw knows it again: its identity (its label, or the key of a `(shown, key)`
     # pair where the visible label can change across draws), and how many rows above share it, as
     # two harnesses the name their manifests give: not what it does, which may change under it.
@@ -7476,8 +7431,8 @@ def _config_page(name, page, move, hub):
                     max(0, min(number, len(now) - 1)))
 
     def seen(rows):                   # each row as drawn, minus its act: a changed survivor lands
-        return [(identity, shown(label), value, *rest)
-                for identity, (label, value, _, *rest) in zip(who(rows), rows)]
+        return [(identity, shown(label), value)
+                for identity, (label, value, _) in zip(who(rows), rows)]
 
     while True:
         prev, was_seen = who(rows), seen(rows)
@@ -7495,19 +7450,10 @@ def _config_page(name, page, move, hub):
                 clock.touch(("came", came[0]))
         if not rows:                  # every row gone, as a stand-in's page's may go
             return said
-        # The owner, 1 Dec 2026: "right now the option exist ont he limits page to not have any of
-        # the limits selcted, thent he page is just empty. I want always one to be selected."
-        # The lines under the rows are the lit row's, so a page whose rows carry any keeps one lit.
-        terminal.keep_lit(any(len(row) > 4 and row[4] for row in rows))
         if not opened:                # a pick removed the last row: the highlight on the new last
             here = ("row", found(now, was, here[1]))
-        drawn = [(("row", number), shown(label),
-                  stepping(value, act[1]) if kind(act) == "step" and here == ("row", number)
-                  and not terminal.away() else value)
-                 for number, (label, value, act, *_) in enumerate(rows)]
-        # the pointed row's own note and lines, while a row is lit
-        note, under = ((*rows[here[1]][3:], ())[:2] if len(rows[here[1]]) > 3
-                       and not terminal.away() else (note, ()))
+        drawn = [(("row", number), shown(label), value)
+                 for number, (label, value, *_) in enumerate(rows)]
         names = {("row", number): row for number, row in enumerate(now)}
         if opened:
             drawn[opened[0] + 1:opened[0] + 1] = [(("listed", opened[0], number), None, value)
@@ -7525,21 +7471,13 @@ def _config_page(name, page, move, hub):
         # with no act takes no pointer or click (a cell over no column keeps it the row's for
         # paging while terminal.under reads it as nothing)
         places = {line: (row, [(1, terminal.layout_width(), 0)] if does(row)[0]
-                         else cells if does(row)[1] or len(row) == 2 and kind(rows[row[1]][2]) == "step"
-                         else [(1, 0, None)])
+                         else cells if does(row)[1] else [(1, 0, None)])
                   for line, (row, cells) in places.items()}
-        # the pointed row's lines under the rows, its own: ↓ and ↑ turn their pages before they
-        # leave it, as a tall row's (matrix_key), from the row each time the pointer comes to it
-        top = min(top, next(line for line, (row, _) in places.items() if row[1] == here[1])
-                  ) if here[1] != pointed else top
-        places.update((len(body) + number, (("row", here[1]), [(1, terminal.layout_width(), None)]))
-                      for number in range(len(under)))
-        body, pointed = [*body, *under], here[1]
         moves += [(line, ("came", now[row[1]]), None, motion.fading(body[line]))
                   for line, (row, _) in places.items() if len(row) == 2]
         space, enter = does(here)
         below = note_lines("\n".join(filter(None, (said, note))))
-        keys = terminal.keys("esc back", space=space, enter=enter, move=move)
+        keys = terminal.keys("esc back", space=space, enter=enter)
         # the room the key line left as the keys last had the highlight: one the pointer moves,
         # its key line wrapping onto the frame's spare line, moves no row under the pointer
         sized = keys if terminal.pointer() is None and not terminal.away() else sized
@@ -7563,13 +7501,6 @@ def _config_page(name, page, move, hub):
             if not opened:
                 return
             here, opened = ("row", opened[0]), None
-        elif (act in ("left", "right") and len(here) == 2 and kind(rows[here[1]][2]) == "step"
-              and not terminal.unseen()):      # unseen, it only brings the highlight back
-            _, near, take = rows[here[1]][2]
-            value = near(1 if act == "right" else -1)
-            said = "" if value is None else take(value) or ""
-            if value is not None and not said:      # on the arrow it went through
-                blink(held_cells(places, here, act))
         elif not (act == "space" and space or act == "enter" and enter):
             continue
         elif len(here) == 3:
