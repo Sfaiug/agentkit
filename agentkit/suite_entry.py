@@ -133,14 +133,14 @@ PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTES
 
 # A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
 # Only a test function defined in tests/ counts as its pass, not one imported or inherited from elsewhere.
-# Project code can create a link after the walk. A cached import opens only the bytecode,
-# so check the source path again before executing the module. Discovery supplies absolute
-# paths, and resolving generated names like <string> would need a working directory.
+# Project code can create a link after the walk. A cached import only stats its source,
+# so check that path as well as every file opened under tests/.
 # An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
 # __init__.py the checkout has gained.
 UNITTEST = "python3 -B -E -c 'exec(" + json.dumps("""import sys
 del sys.path[0]
 import functools, os, unittest
+from importlib.machinery import SourceFileLoader
 
 tests = os.path.join(os.getcwd(), "tests")
 
@@ -155,15 +155,19 @@ class Results(unittest.TextTestResult):
         module = sys.modules.get(getattr(ran, "__module__", None))
         self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)
 
-def refuse_links(event, args):
-    if event == "exec":
-        path = os.path.normpath(args[0].co_filename)
-    elif event == "open" and not isinstance(args[0], int):
-        path = os.path.abspath(os.fsdecode(args[0]))
-    else:
-        return
+def refuse_link(path):
+    path = os.path.abspath(os.fsdecode(path))
     if path.startswith(tests + os.sep) and os.path.realpath(path) != path:
         raise RuntimeError("tests/ contains a link: " + path)
+
+def check_open(event, args):
+    if event == "open" and not isinstance(args[0], int):
+        refuse_link(args[0])
+
+path_stats = SourceFileLoader.path_stats
+def checked_stats(self, path):
+    refuse_link(path)
+    return path_stats(self, path)
 
 if not os.path.isdir(tests) or os.path.islink(tests):
     sys.exit("missing tests directory, or it is a link")
@@ -171,7 +175,8 @@ for path, dirs, files in os.walk(tests):
     for name in dirs + files:
         if os.path.islink(os.path.join(path, name)):
             sys.exit("tests/ contains a link: " + os.path.join(path, name))
-sys.addaudithook(refuse_links)
+sys.addaudithook(check_open)
+SourceFileLoader.path_stats = checked_stats
 sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
 top = "." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None
 del sys.argv[1:]

@@ -892,14 +892,19 @@ class Pending(unittest.TestCase):
             link.unlink()
         # The root's own discovery never imports test_a.py, so only the run of tests/ makes these links.
         (tests / "zone").mkdir()
-        cached = ("test_cached.py", "data/shared.py")
-        for late in ("test_z.py", "zone/__init__.py", "shared.py", *cached):
+        cached = {
+            "test_cached.py": "",
+            "data/shared.py": "import os, sys\nsys.path.insert(0, os.getcwd() + '/./tests/data')\nimport shared\n",
+            "data/helper.py": "from importlib.machinery import SourceFileLoader\nfrom types import ModuleType\n"
+                              "SourceFileLoader('helper', 'tests/data/helper.py').exec_module(ModuleType('helper'))\n",
+        }
+        sources = {"test_z.py": "", "zone/__init__.py": "", "shared.py": "import shared\n", **cached}
+        for late, load in sources.items():
             if late in cached:
                 shutil.copy2(outside, tests / late)  # Keep the bytecode valid across the swap.
                 subprocess.run(["python3", "-E", "-m", "compileall", "-q", f"tests/{late}"],
                                cwd=self.repo, check=True)
-            (tests / "test_z.py").write_text("import os, sys\nsys.path.insert(0, os.getcwd() + '/./tests/data')\n"
-                                             "import shared\n" if late.endswith("shared.py") else "")
+            (tests / "test_z.py").write_text(load)
             (tests / "test_a.py").write_text("import os\nos.symlink(os.path.abspath('outside.py'), 'link')\n"
                                              f"os.replace('link', 'tests/{late}')\n")
             self.assertFalse(passes(CASE))
