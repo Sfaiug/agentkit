@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import REPO, SHM, Sandbox
 from fixtures.seats import chat
-from agentkit import config, notify, orch, record, statusbar, update, watch
+from agentkit import config, history, notify, orch, record, statusbar, update, watch
 from agentkit.guard import commands
 
 SEAT = "fix-api"
@@ -162,6 +162,45 @@ class QuestionsDuringWork(Sandbox):
         self.asks(SECOND)
         self.assertTrue(notify.answered(SEAT, self.now, replies=[[FIRST]]))
         self.assertEqual(len(self.carded()), 5)     # one minute from the answer, even without a tick
+
+    def test_one_taken_back_leaves_the_others_their_dates_and_alert(self):
+        """`+` asks, `=` keeps a dialog's back for the turn's end, `-` takes back, `~` as `d` is asked that moment; a
+        number is as long a wait, then the card pass, `?` a minute and that pass while Discord takes
+        nothing, `s` the turn's end; `!` damages the card."""
+        says = {"a": FIRST, "b": SECOND, "c": "Ship v2 to whom?", "d": "Which schema should acme use?", "e": "Ship v3? Also: to whom?"}
+        self.harness, answered = "claude", notify.answered
+
+        def dates():        # of each still asked
+            notice, kept = notify.last(SEAT) or {}, watch.questions_kept(watch.seat_read(SEAT).get("unasked"))
+            return {q: ([(notice.get(field) or {}).get(notify.question_key(q)) for field in ("asked_at", "question_times")],
+                        [k["at"] for k in kept if k["text"] == q]) for q in watch.questions.pending(SEAT)}
+
+        def back(q):
+            was = dates()
+            with patch.object(watch, "forget", side_effect=AssertionError("it takes the state lock, under the notice's")):
+                notify.main(["settled", *filter(None, [q])])
+            self.assertLessEqual(dates().items(), was.items())
+
+        def meanwhile(q):
+            with patch.object(notify, "answered", lambda *a, **k: (watch.keep(SEAT, says["d"]), answered(*a, **k))):
+                notify.main(["settled", q])
+
+        def down(_q):
+            with self.clock(60), patch.object(notify, "post", side_effect=lambda *a: a[-1].update(status="pending", error="down") or 1):
+                notify.transition(SEAT)
+        does = {"+": lambda q: notify.main(["needs", q]), "=": lambda q: watch.keep(SEAT, q), "-": back, "~": meanwhile, "?": down,
+                "s": lambda _q: self.looked("prompt", self.fact("at_prompt")), "!": lambda _q: config.card_path(SEAT).write_text("{")}
+        for alerts, asked, steps in (      # the alerts so far, and what is asked still
+                (1, "cb", "+a +c -a =b 60"), (1, "cb", "stop 60"), (1, "b", "-c 60"), (1, "ba", "+a"), (2, "a", "+d -b -d 60"), (4, "b", "- +a =b 60 -a stop 60"), (4, "", "- -a"),
+                (4, "c", "+a 50 -a +c 50"), (5, "bc", "- +b +c 60"), (5, "c", "+c -b 60 60"), (7, "d", "- +a 60 60 +d -a 60"), (7, "a", "+a -d"),
+                (8, "e", "- +c +e 60 +e -c 60 60"), (8, "b", "- +a ? +b -a"), (9, "b", "60"), (9, "bd", "=a ~a"), (9, "", "- =b ! -b")):
+            for step in steps.split():
+                with self.clock(int(step) if step.isdigit() else 1), self.sees("working", self.fact("working")), patch.object(orch, "find", return_value={"name": SEAT}):
+                    does.get(step[0], lambda _q: notify.transition(SEAT))(says.get(step[-1]))
+            self.assertEqual((len(self.posts), watch.questions.pending(SEAT)), (alerts, [says[each] for each in asked]), steps)
+            self.assertNotIn('"pending"', "".join(f.read_text() for f in notify.outbox().glob("*.json")), steps)
+            [self.assertRaises(config.Error, notify.main, ["settled", words]) for words in ("",) + ("--session", "Who", "Ship v2", "ship v2 to whom?") * ({*asked} > {"c"})]
+        self.assertNotIn("answered", [kind for _, kind, _ in history.owner(0, 1e12)])       # by nobody
 
     def test_a_dialog_s_alert_stands_for_its_question_and_no_other(self):
         for beside, alerts in ((False, [1, 1, 1]), (True, [1, 1, 2])):

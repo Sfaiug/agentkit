@@ -422,20 +422,24 @@ def dialog_takes(kept, notice, at, replies, asked):
     return took, card_answered(notice, replies, at, renewed, again(took), renewed_at, left)
 
 
-def _answered_kept(name, replies, at, renewed, renewed_at, left=(), *, after=None):
+def _answered_kept(name, replies, at, renewed, renewed_at, left=(), *, after=None, withdrawn=False):
     """Answer kept questions matching `replies` (`_kept_answers`), and record waits not covered by
-    the notice."""
+    the notice; or those in their words, which their seat took back (`withdrawn`), and no wait."""
     from . import watch
     with watch.seat_lock(name):
         data = watch.seat_read(name)
         kept = watch.questions_kept(data.get("unasked"))
         found, first, lead, answers = _kept_answers(kept, replies, at, renewed, renewed_at, left)
+        if withdrawn:
+            found = [q for q in kept if q["text"] in replies]
         if not found:
             return []
         watch._seat_put(name, data, {"unasked": watch._kept([q for q in kept if q not in found])})
     removed = {qid for q in found if isinstance(qid := q.get("id"), str) and qid}
     if _prune_delivered(name, removed) and after is not None:
         after.callback(_prune_delivered, name, removed)
+    if withdrawn:
+        return found
     notice = last(name)
     noticed = [reply for reply in replies if notice and card_answered(
         notice, [reply], at, renewed, again(found) if first and answers(reply, first) else -math.inf,
@@ -483,7 +487,7 @@ def _prune_delivered(session, removed):
     return False
 
 
-def answered(session, at, typed=None, replies=None, asked=()):
+def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
     """The owner submitted a prompt; only the seat's question already standing is answered.
 
     The hook owns this fact. Keep it on the notice so a later line of ak's own or a rename
@@ -498,14 +502,16 @@ def answered(session, at, typed=None, replies=None, asked=()):
     it answers each question said before it (`said`), judged here, where the seat cannot
     ask another meanwhile.  `replies` name what a native card's answer answered (`replied`):
     only those, and those one takes the place of (`again`), but none that card `asked` too and
-    got no answer to, however alike the two read.  True once one was answered.
+    got no answer to, however alike the two read.  `withdrawn`, they are questions their seat took
+    back (`settled`), and no answer of the owner's is on record.  True once one was answered.
     """
     from . import watch    # here, not at the top: watch imports this module
     with session_lock(session) as session, ExitStack() as after:
         renewed, renewed_at = _renewed(watch.questions_kept(watch.seat_read(session).get("unasked")))
         reply_at = typed or at
         left = _left(asked, replies or ())
-        took = _answered_kept(session, replies, reply_at, renewed, renewed_at, left, after=after) if replies is not None else []
+        took = _answered_kept(session, replies, reply_at, renewed, renewed_at, left, after=after,
+                              withdrawn=withdrawn) if replies is not None else []
         partial = bool(took)
         ask_kept(session, ended=True)
         previous = dict(last(session) or {})      # its own: what is answered goes in below
@@ -526,7 +532,8 @@ def answered(session, at, typed=None, replies=None, asked=()):
                 _prune_delivered(session, notice_ids)
 
         if (replies is not None or typed is not None) and previous:
-            matched = ([q for q in questions(previous) if said(previous, q) < typed] if replies is None
+            matched = ([q for q in questions(previous) if q in replies] if withdrawn else
+                       [q for q in questions(previous) if said(previous, q) < typed] if replies is None
                        else card_answered(previous, replies, reply_at, renewed, again(took), renewed_at, left))
             if not matched:
                 return partial
@@ -534,8 +541,9 @@ def answered(session, at, typed=None, replies=None, asked=()):
             remaining = [q for q in questions(previous) if q not in matched]
             if remaining:
                 matched_keys = {question_key(q) for q in matched}
-                waited(session, {"asked_at": {k: v for k, v in (previous.get("asked_at") or {}).items()
-                                             if k in matched_keys}}, at)
+                if not withdrawn:
+                    waited(session, {"asked_at": {k: v for k, v in (previous.get("asked_at") or {}).items()
+                                                 if k in matched_keys}}, at)
                 previous.update(text=ALSO.join(remaining), questions=remaining)
                 for field in ("asked_at", "question_times", "question_ids", "card_times"):
                     if field in previous:
@@ -565,9 +573,11 @@ def answered(session, at, typed=None, replies=None, asked=()):
             return
         if at > card.get("since", math.inf) and not _queue_card_open(session, card):
             _retire(card)
-        waited(session, previous, at)
+        if not withdrawn:
+            waited(session, previous, at)
         record_answer()
-    watch.forget(session, acknowledge=False)    # after the notice lock: forget takes the state lock
+    if not withdrawn:
+        watch.forget(session, acknowledge=False)    # after the notice lock: forget takes the state lock
     return True
 
 
@@ -935,11 +945,12 @@ def clear(session, *, notice=None, prefix=None, wait=True):
         return cleared
 
 
-def settled():
+def settled(words=""):
     """`ak notify settled`: the seat it runs in takes back every question it asks, standing or
-    kept back for its turn's end, as the owner's stop ends them (`clear`); a watcher's alert
-    is no question of the seat's, and with none asked it stays.  Only the seat's own word: a
-    question over without the owner is the asker's to know."""
+    kept back for its turn's end, as the owner's stop ends them (`clear`), or the one those
+    `words` are or begin, which leaves the others as an answer to it does (`answered`); a
+    watcher's alert is no question of the seat's, and with none asked it stays.  Only the seat's
+    own word: a question over without the owner is the asker's to know."""
     from . import plan, questions, watch
     if worker_blocked("settled"):
         return 0
@@ -948,22 +959,24 @@ def settled():
         raise config.Error("notify settled takes back the questions of the seat it runs in: "
                            "run it inside that seat")
     with session_lock(name) as name:
-        cards = None
-        with suppress(Exception):
-            cards = _pending_question_ids(name, skipped=False)
-        taken = questions.pending(name)
+        unasked = watch.seat_read(name).get("unasked")      # before the rest: one asked meanwhile is none of them
+        asked, key = questions.pending(name), question_key(words)
+        taken = [q for q in asked if question_key(q) == key] or [q for q in asked if question_key(q).startswith(key)]
+        if words and asked and len({question_key(q) for q in taken}) != 1:
+            raise config.Error(f"name one question of this seat's: {ALSO.join(asked)}")
         if taken:
-            cleared = clear(name)
+            if taken != asked:
+                answered(name, time.time(), replies=taken, withdrawn=True)
+            elif clear(name) != unasked:      # one not drawn yet has joined them
+                unasked = None
             with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
-                if cards and cards.record.get("unasked") == cleared:    # even one not drawn yet can have joined them
-                    watch.put_away(name, len(cards))
+                watch.put_away(name, unasked, taken)
             plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")
     if not taken:
         print(f"{name}: asks no question")
     return 0
-
 
 def outbox():
     return config.STATE / "notification-outbox"
@@ -2462,8 +2475,8 @@ def main(argv):
         return 0
     if argv == ["--check"]:
         return channels.check()
-    if argv == ["settled"]:
-        return settled()
+    if argv[:1] == ["settled"] and all(arg.strip() for arg in argv):
+        return settled(" ".join(argv[1:]))
     kind = argv[0] if argv[:1] == ["needs"] else None
     rest, session, dry_run, i = [], None, False, 1 if kind else 0
     while i < len(argv):
