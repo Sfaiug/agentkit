@@ -734,6 +734,8 @@ def _waits_for_tick():
     remains before `back.WAIT`: deferring another forward move lets a healthy tick finish
     on the folder it began in and confirm the install. Missing evidence never holds a move.
     """
+    if config.server_alias() or (config.STATE / PENDING).exists():
+        return False
     from . import watch
     try:
         info = versions.keep_link().lstat()
@@ -792,10 +794,9 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
             if not pending.exists():
                 return 0
             pull = False
-        if pull and not config.server_alias() and not pending.exists() and _waits_for_tick():
-            # Late in the rollback window, let the running tick finish on this folder so
-            # sustained merges do not starve finalization until `back.WAIT`.
-            say("update: agentkit: moves once the tick running now completes")
+        wait = "update: agentkit: moves once the tick running now completes"
+        if pull and _waits_for_tick():
+            say(wait)
             return 0
         install = [str(directory / "install.sh")]
         swap = ["swap"]     # to a commit known later, by `versions.switch`: no command of its own
@@ -825,8 +826,12 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
                         if hold else
                         "update: agentkit: no new version to move to")
                     return 0
+                why = versions.switch(directory, target)
+                if why is None:
+                    say(wait)
+                    return 0
                 say(f"update: {directory} goes to {target[:12]}")
-                if why := versions.switch(directory, target):
+                if why:
                     say(f"update: {why}")
                     return 1
                 if hold:    # this move holds the fix, so from here on nothing is held
