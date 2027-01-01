@@ -332,7 +332,8 @@ def _subject(git, tree):
         return None
     try:
         command = suite_entry.discover(lambda *paths: _candidates(git, listing, tree, paths),
-                                       lambda: _unittest_suite(git, listing, tree))
+                                       lambda: _unittest_suite(git, listing, tree),
+                                       exists=lambda path: any(_entries(listing(tree), len(tree), {path})))
     except ValueError:
         return None
     return (tree, blob, command) if command else None
