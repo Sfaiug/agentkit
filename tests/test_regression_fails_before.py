@@ -464,6 +464,24 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertTrue(ok, text)
         self.assertEqual(record.read_state(self.directory)["base_proof"], "proven")
 
+    def test_a_folder_standing_where_a_removed_test_was_reaches_the_commit_a_review_judged(self):
+        # no file test_runner on the head nor that commit, yet git lays the folder there over
+        (self.wt / "test_runner").write_text("runner\n")
+        self.commit("A runner in one file")
+        self.base = run.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "test_runner").unlink()
+        (self.wt / "test_runner").mkdir()
+        (self.wt / "test_runner/driver.py").write_text("judged\n")
+        self.commit("The runner as a folder")
+        judged = run.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "test_runner/driver.py").write_text("head\n")
+        self.commit("The runner fixed")
+        head = run.git(self.wt, "rev-parse", "HEAD")
+        proof = prompts.proof_on(self.loop(), "grep -qx head test_runner/driver.py",
+                                 self.directory / "proof.log", judged, head)
+        self.assertEqual(proof["returncode"], 0, proof)
+        self.assert_restored(head)
+
     def test_tests_named_as_git_s_text_would_misread_them_reach_base_as_named(self):
         # a leading space on the first name, a carriage return, a byte that is not UTF-8
         names = (" leading/tests/check.py", "tests/case\r1.py", os.fsdecode(b"tests/case\xff.py"))

@@ -125,6 +125,23 @@ class FixerReport(unittest.TestCase):
                 laid = prompts.proof_before(self.lp, f"test -f {held}", self.directory / "proof.log", older, newer)
                 self.assertEqual(laid["returncode"], 0)
 
+    def test_a_test_split_into_a_folder_or_joined_again_is_laid_over_as_the_test_it_was(self):
+        runner, commits = self.wt / "test_runner", []
+        for path, said in ((runner, "whole"), (runner / "driver.py", "split"),
+                           (runner / "driver.py", "mended"), (runner, "joined")):
+            shutil.rmtree(runner, ignore_errors=True)
+            runner.unlink(missing_ok=True)
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f"raise SystemExit({said!r})\n")
+            self.commit(said)
+            commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
+        self.lp.state["base_sha"], split, mended, joined = commits
+        for older, newer, command, said in ((split, mended, "python3 test_runner/driver.py", "mended"),
+                                            (mended, joined, "python3 test_runner", "joined")):
+            with self.subTest(said=said):
+                tried = prompts.proof_before(self.lp, command, self.directory / "proof.log", older, newer)
+                self.assertEqual(tried["output"], said + "\n")
+
     def test_a_program_still_starts_on_base_where_the_change_has_a_folder_with_tests_in_its_place(self):
         tool, commits = self.wt / "bin/export", []
         for path in tool, tool / "test_export.py":

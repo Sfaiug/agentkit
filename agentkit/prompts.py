@@ -460,6 +460,15 @@ def changed_test_paths(lp, head="HEAD", named=True, changed=None):
         or (named and any(p in cmd for cmd in getattr(lp, "cmds", []))))]
 
 
+def tests_between(lp, since, head, named=True):
+    """The tests `head` has otherwise than `since`, one the last fix restored to base's among them. A
+    test split into a folder, or joined again, is still that test: its `test_runner/driver.py` is
+    named like none, so what the branch's own diff and this one call a test counts with all below it."""
+    changed = changed_paths(lp, head, since=since)
+    tests = {*changed_test_paths(lp, head, named), *changed_test_paths(lp, named=named, changed=changed)}
+    return [p for p in changed if not tests.isdisjoint((p, *map(str, Path(p).parents)))]
+
+
 def test_named(path):
     return Path(path).name.startswith("test_") or any(Path(path).match(shape)
                                                        for shape in TEST_NAMES)
@@ -580,8 +589,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
     asked = time.time()
     run_record.stop_check(lp.run_dir)
     if laid is None:
-        laid = (changed_test_paths(lp, changed=changed_paths(lp, tests_from, since=revision))
-                if tests_from and not lp.scratch else [])
+        laid = tests_between(lp, revision, tests_from) if tests_from and not lp.scratch else []
     first = None if lp.scratch else at_commit(revision, tests_from, laid)
     lp.log(f"--- review proof: checking {revision or 'workspace'}")
     env = {key: value for key, value in {**gate.suite_env(), **(env or {})}.items()
@@ -618,9 +626,7 @@ def proof_before(lp, command, log_path, revision, head, cited=None):
     very product that broke: `revision` keeps its own, what fails then is run again with the change's laid
     over too, then with tests alone, and a pass decides (15 findings in 8 of 445 runs were weighed wrongly,
     Dec 2026), else the first that could run."""
-    # `since`: a test the last fix restored to base's is changed from that review's commit alone
-    changed = changed_paths(lp, head, since=revision)
-    named, tests = changed_test_paths(lp, changed=changed), changed_test_paths(lp, named=False, changed=changed)
+    named, tests = tests_between(lp, revision, head), tests_between(lp, revision, head, named=False)
     # a folder on one side and a file on the other are one place
     own = [f"{path}/" for path in {*changed_paths(lp, head, "--diff-filter=a", since=revision)} - {*tests}]
     kept = tuple(path for path in named
