@@ -21,7 +21,7 @@ NEWER = {"id": "turn-2", "status": "inProgress", "items": [OTHER]}
 READ = {"id": 2, "method": "thread/read", "params": {"threadId": "main", "includeTurns": False}}
 LIST = {"id": 3, "method": "thread/turns/list",
         "params": {"threadId": "main", "limit": 2, "deferImages": True}}
-QUEUE = {"id": 4, "method": "thread/queue/list", "params": {"threadId": "main"}}
+QUEUE = {"id": 4, "method": "thread/queue/list", "params": {"threadId": "main", "limit": 100}}
 WHOLE = {"id": 5, "method": "thread/turns/list", "params": LIST["params"] | {"limit": 1, "itemsView": "full"}}
 
 
@@ -79,13 +79,16 @@ class MainReceipt(LocalPeer, FreshStart):
 
     def test_behind_its_owner_s_message(self):
         """A turn's summary has its first message alone, the owner's where the line went in after.
-        No turn is read whole for a line its queue still holds."""
+        No turn is read whole unless the queue says that it does not hold the line."""
         joined = {"id": "turn-3", "items": [OTHER, USER], "startedAt": 100}
-        for held, items, seen in (("other", [OTHER, USER], True), ("other", [OTHER], None),
-                                  (MESSAGE, [OTHER, USER], None)):
-            queue = frame({"id": 4, "result": {"data": [{"clientUserMessageId": held}]}})
-            self.check(seen, turns([joined | {"items": [OTHER]}, NEWER]), queue, turns([joined | {"items": items}], 5),
-                       packets=[READ, LIST, QUEUE] + [WHOLE] * (held != MESSAGE), whole=True, at=100.5)
+        other, held = ({"data": [{"clientUserMessageId": name}]} for name in ("other", MESSAGE))
+        for reply, items, seen in (({"result": other}, [OTHER, USER], True), ({"result": other}, [OTHER], None),
+                                   ({"result": held}, [OTHER, USER], None),
+                                   ({"result": other | {"nextCursor": "more"}}, [OTHER, USER], None),
+                                   ({"error": {"code": -32001, "message": "Server overloaded"}}, [OTHER, USER], None)):
+            self.check(seen, turns([joined | {"items": [OTHER]}, NEWER]), frame({"id": 4, **reply}),
+                       turns([joined | {"items": items}], 5), whole=True, at=100.5,
+                       packets=[READ, LIST, QUEUE] + [WHOLE] * (reply == {"result": other}))
 
     def test_earlier_turn(self):
         """Offered at `at`, the result's turn started in that whole second or later: older pages
@@ -140,21 +143,17 @@ class MainReceipt(LocalPeer, FreshStart):
             self.check(expected, newer, turns(result, 4), at=100.5, deadline=deadline, tick=1,
                        packets=[READ, LIST, older(4, "older")])
 
-    def _look_never(self, expected, *queued, moved=100, page=None, full=None, then=(), again=None, **extra):
-        """`then` is what the queue's second page holds and `again` that page's own cursor."""
-        entries = lambda names: [{"id": f"queued-{name}", "clientUserMessageId": name} for name in names]
+    def _look_never(self, expected, *queued, moved=100, page=None, full=None, **extra):
         data = {"data": [{"id": "turn-99", "items": [OTHER], "startedAt": 99}] if page is None else page}
-        queue = [(QUEUE, {"data": entries(queued), **extra})]
-        if extra.get("nextCursor"):
-            queue.append((QUEUE | {"params": QUEUE["params"] | {"cursor": extra["nextCursor"]}},
-                          {"data": entries(then), "nextCursor": again}))
+        queue = (QUEUE, {"data": [{"id": f"queued-{name}", "clientUserMessageId": name} for name in queued], **extra})
         # a queue that did not say is asked once more; the reply to a whole read stands ready, asked for or not
-        steps = [*queue, (READ, {"thread": {"id": "main", "updatedAt": moved}}), (LIST, data),
-                 *(queue if again else ()), (WHOLE, data)]
+        steps = [queue, (READ, {"thread": {"id": "main", "updatedAt": moved}}), (LIST, data),
+                 *[queue] * bool(extra.get("nextCursor")), (WHOLE, data)]
         replies = [frame({"id": serial, "result": result}) for serial, (_, result) in enumerate(steps, 3)]
         asked = [request | {"id": serial} for serial, (request, _) in enumerate(steps, 3)]
+        unread = expected or MESSAGE in queued or extra.get("nextCursor")
         self.check(expected, *replies[:-1], full or replies[-1], at=100.5, status="idle", whole=True,
-                   packets=[READ, *(asked[:-1] if expected or MESSAGE in (*queued, *then) else asked)])
+                   packets=[READ, *(asked[:-1] if unread else asked)])
 
     def test_never_arrived(self):
         """Offered longer than LOST_AFTER ago, in no queue and no turn since, and its launch and
@@ -168,9 +167,7 @@ class MainReceipt(LocalPeer, FreshStart):
                                 (False, (), dict(full=too_large)), (None, (MESSAGE,), dict(full=too_large)),
                                 (None, (), dict(full=closed)), (None, (), dict(full=refused)),
                                 (True, (), dict(page=[TURN | {"startedAt": 101}])),
-                                (None, ("other", MESSAGE), {}), (False, ("other",), dict(nextCursor="more")),
-                                (None, ("other",), dict(nextCursor="more", then=(MESSAGE,))),
-                                (None, (), dict(nextCursor="more", again="more")),
+                                (None, ("other", MESSAGE), {}), (None, (), dict(nextCursor="more")),
                                 *( (None, (), dict(moved=m)) for m in (101, 0, None) ),
                                 *( (None, (), dict(page=p)) for p in ([None], [before[0], None]) )):
             self._look_never(exp, *queued, **kw)

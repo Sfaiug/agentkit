@@ -2252,20 +2252,14 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
         return 0 < stamp < time.time() - LOST_AFTER
 
     def queued(client):
-        """Whether the queue holds the line, None where its pages do not say."""
-        page, cursors = client.call("thread/queue/list", {"threadId": expected}), set()
-        while True:
-            entries, cursor = page.get("data"), page.get("nextCursor")
-            if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
-                return None
-            if any(entry.get("clientUserMessageId") == message_id for entry in entries):
-                return True
-            if cursor is None:
-                return False
-            if not isinstance(cursor, str) or not cursor or cursor in cursors:
-                return None
-            cursors.add(cursor)
-            page = client.call("thread/queue/list", {"threadId": expected, "cursor": cursor})
+        """Whether the queue holds the line, None where its answer does not say."""
+        # One page is the whole queue: Codex refuses a 101st line (0.180.0, 1 Jan 2027).  Read over
+        # several, a line moves onto a page already read when one before it goes.
+        page = client.call("thread/queue/list", {"threadId": expected, "limit": 100})
+        if (page.get("nextCursor") is not None or not isinstance(entries := page.get("data"), list)
+                or not all(isinstance(entry, dict) for entry in entries)):
+            return None
+        return any(entry.get("clientUserMessageId") == message_id for entry in entries)
 
     def read(client, target):
         held = absent = None
@@ -2280,15 +2274,18 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
                     absent = False
         found = pages(client, params, absent)
         # What the queue holds no turn has yet.  One of hours takes 2 to 5.5 s to read whole
-        # (1 Jan 2027), which its caller needs to begin that line (`start_submission`).
-        with contextlib.suppress(OSError, config.Error):
-            if found is None and (queued(client) if held is None else held):
-                return None
+        # (1 Jan 2027), which its caller needs to begin that line (`start_submission`): none is
+        # unless the queue says that it does not hold it.
+        if found is None and held is None:
+            with contextlib.suppress(OSError, config.Error):
+                held = queued(client)
+        if found or held is not False:
+            return found
         # A summary gives a turn's first message alone: one that went into a turn its owner had
         # just begun stands behind theirs (measured on 0.180.0, 27 Dec 2026).  Where that whole
         # turn is too large to read, what its summary said stands.
         with contextlib.suppress(_TooLarge):
-            return found or pages(client, params | {"limit": 1, "itemsView": "full"}, absent)
+            return pages(client, params | {"limit": 1, "itemsView": "full"}, absent)
         return found
 
     def pages(client, params, absent):
