@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,41 @@ def end_runs_going():
 
 
 class OwnPr(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Build the bare remote and prepared commits once per class; each test gets an isolated copy.
+        tpl = tempfile.TemporaryDirectory(prefix=".ak-test-own-pr-tpl-", dir=SHM)
+        cls.addClassCleanup(tpl.cleanup)
+        root = Path(tpl.name)
+        cls._template_remote = root / "origin.git"
+        cls._template_repo = root / "acme"
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=main",
+                        str(cls._template_remote)], check=True, env=env)
+        cls._template_repo.mkdir()
+        def git(*args):
+            return subprocess.run(["git", "-C", str(cls._template_repo), *args], check=True,
+                                  capture_output=True, text=True, env=env).stdout.strip()
+        git("init", "-q", "-b", "main")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@localhost")
+        git("remote", "add", "origin", str(cls._template_remote))
+        (cls._template_repo / "AGENTS.md").write_text(
+            "---\nusers: real\ntests: test -f fence.txt\nhealth: none\n---\nSuite-Passed-Tree\n# acme\n")
+        (cls._template_repo / "fence.txt").write_text("base\n")
+        git("add", ".")
+        git("commit", "-qm", "Base")
+        git("push", "-q", "origin", "main")
+        git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
+        git("checkout", "-qb", BRANCH)
+        cls._template_heads = []
+        for n in range(1, 5):
+            (cls._template_repo / "fence.txt").write_text(f"fix {n}\n" * (5000 if n > 1 else 1))
+            git("commit", "-qam", f"Fix {n}")
+            cls._template_heads.append(git("rev-parse", "HEAD"))
+        git("push", "-q", "origin", f"{cls._template_heads[0]}:refs/heads/{BRANCH}")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-own-pr-", dir=SHM)
         self.addCleanup(tmp.cleanup)
@@ -60,33 +96,21 @@ class OwnPr(unittest.TestCase):
         self.cfg = config.load()
         config.save_session(self.cfg, "fix-api", "opus", ["opus", "astra"])
         self.remote = self.root / "origin.git"
-        subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=main", str(self.remote)],
-                       check=True)
         self.repo = self.root / "acme"
-        self.repo.mkdir()
-        self.git("init", "-q", "-b", "main")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "user.email", "fixture@localhost")
-        self.git("remote", "add", "origin", str(self.remote))
-        (self.repo / "AGENTS.md").write_text(
-            "---\nusers: real\ntests: test -f fence.txt\nhealth: none\n---\nSuite-Passed-Tree\n# acme\n")
-        (self.repo / "fence.txt").write_text("base\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "Base")
-        self.git("push", "-q", "origin", "main")
-        self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
-        self.git("checkout", "-qb", BRANCH)
-        self.heads = []
-        for n in range(1, 5):
-            (self.repo / "fence.txt").write_text(f"fix {n}\n" * (5000 if n > 1 else 1))
-            self.git("commit", "-qam", f"Fix {n}")
-            self.heads.append(self.git("rev-parse", "HEAD"))
-        self.git("push", "-q", "origin", f"{self.heads[0]}:refs/heads/{BRANCH}")
+        shutil.copytree(self._template_remote, self.remote)
+        shutil.copytree(self._template_repo, self.repo)
+        cfg_path = self.repo / ".git/config"
+        cfg_path.write_text(cfg_path.read_text().replace(
+            str(self._template_remote), str(self.remote)))
+        self.heads = list(self._template_heads)
         self.pr = {"state": "OPEN", "title": "Mend the fence", "author": "owner",
                    "baseRefName": "main", "body": "Fix the fence"}
         self.run_dir = config.RUNS / "own-pr-rounds"
         self.run_dir.mkdir()
         (self.run_dir / "log.txt").touch()
+        # Seats are fakes here: never spawn tmux to refresh a nonexistent bar.
+        self.stack.enter_context(patch.object(handback, "redress_seat"))
+        self.stack.enter_context(patch.object(run, "redress_seat"))
         run.capture_launch(self.run_dir, {"--review-pr": URL})
         self.prompts, self.fixes, self.notices, self.events, self.merges = [], [], [], [], []
         self.reviewers, self.fix_names, self.sessions = [], [], []
@@ -126,6 +150,11 @@ class OwnPr(unittest.TestCase):
 
     def remote_head(self):
         """The PR's head as GitHub would report it: what the remote branch holds."""
+        ref = self.remote / "refs/heads" / BRANCH
+        if ref.is_file():
+            sha = ref.read_text().strip()
+            if len(sha) == 40 and all(c in "0123456789abcdef" for c in sha):
+                return sha
         return subprocess.run(["git", "-C", str(self.remote), "rev-parse", BRANCH], check=True,
                               capture_output=True, text=True).stdout.strip()
 
