@@ -937,7 +937,7 @@ def settled():
     kept back for its turn's end, as the owner's stop ends them (`clear`); a watcher's alert
     is no question of the seat's, and with none asked it stays.  Only the seat's own word: a
     question over without the owner is the asker's to know."""
-    from . import plan, questions
+    from . import plan, questions, watch
     if worker_blocked("settled"):
         return 0
     name = config.current_session()
@@ -945,9 +945,12 @@ def settled():
         raise config.Error("notify settled takes back the questions of the seat it runs in: "
                            "run it inside that seat")
     with session_lock(name) as name:
+        cards = len(_pending_question_ids(name, skipped=False))     # before the rest: one asked meanwhile is none of them
         taken = questions.pending(name)
         if taken:
             clear(name)
+            with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
+                watch.put_away(name, cards)
             plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")

@@ -3,13 +3,18 @@
 The panes are Codex 0.177.4's, captured on a real seat with blank rows left out and names
 invented: `request_user_input_async` questions queued over the composer, and opened in its place.
 Read through the look, the ladder and the card pass over the seat's `UserPromptSubmit` fact; a
-sandbox HOME, a fixed clock, tmux and Discord faked.
+sandbox HOME, a fixed clock, tmux and Discord faked; the keys that put one away go to a real tmux.
 """
 
 import fcntl
 import json
 import os
+import re
+import shlex
+import sys
+import time
 import unittest
+from contextlib import ExitStack
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
@@ -17,6 +22,7 @@ from agentkit import config, history, look, notify, orch, record, watch
 from agentkit.harness import codex
 
 SEAT = "fix-api"
+TMUX_OUT = orch.tmux_out        # the real one, before any test mocks it
 WORKING = "◦ Working (7s • esc to interrupt)"
 COMPOSER = ["─" * 59, "› Ask Codex to do anything", "─" * 59,
             "  GPT-6.3-Astra medium · ~/code · Test native question UI",
@@ -109,6 +115,35 @@ NOT_ASKING = {
     "plain queued input": [WORKING, QUEUED[0], "  ↳ Also update the changelog",
                            "    alt+↑ edit", *COMPOSER],
 }
+
+
+# Codex's queue as 0.180.0 works it, a message waiting behind its cards: shift+← opens it at the card Escape left, else
+# the first, and there the next card, and behind the last takes the message back, as it does where no card is left; ctrl+]
+# skips the card shown, for the next or else the one before; shift+→ goes back; an open card hides the cursor until its
+# text field is chosen.  The message's row is cut as in a pane of 21 columns.  `r` reads what it is to draw.  Its title
+# says how many of those and of `.` it had, which card is open (less than none once the message is back), and which are left.
+QUEUE = r"""import json, os, re, sys, tty
+tty.setraw(0)
+over, shut, opened, cards, place, typing, stood, told = [], [], [], [], 0, 0, 0, 0
+while True:
+    count = f"{len(cards)} question{'s' * (len(cards) > 1)}"
+    rows = [row.replace("2 questions", count) for row in shut] if cards else ["    shift+← edit last"]
+    rows = opened if place > 0 else rows
+    print(end="\x1b[2J\x1b[H" + "\r\n".join(over + rows) + f"\x1b[?25{'lh'[typing or place < 1]}\x1b]2;{told} {place} {' '.join(cards)}\a", flush=True)
+    for key in re.findall(r"\x1b\[1;2[CD]|\x1b|\x1d|[r.]", os.read(0, 999).decode()):
+        if key == "r":
+            over, shut, opened, cards, place, typing, stood = json.load(open(sys.argv[1]))
+        elif key == "\x1b" and place > 0:
+            stood, place = place, 0
+        elif key == "\x1d" and place > 0:
+            del cards[place - 1]
+            place = min(place, len(cards))
+        elif key == "\x1b[1;2D":
+            place, stood = -1 if place == len(cards) or place < 0 else place + 1 if place else max(stood, 1), 0
+        elif key == "\x1b[1;2C" and place > 0:
+            place -= 1
+        told += key in "r."
+"""
 
 
 class CodexLiveQuestions(Sandbox):
@@ -941,6 +976,96 @@ class CodexLiveQuestions(Sandbox):
         watch.keep(SEAT, text, question_id=latest)
         notify.answered(SEAT, self.now + 1, replies=[latest])
         self.assertEqual(notify._pending_question_ids(SEAT), [first])
+
+    def test_questions_taken_back_are_put_away_with_their_owners_own_keys(self):
+        """Each row: the cards drawn (`>` the first is open, `_` at its text field or opens there, `!` with no room for its
+        hints, `^` its owner left the queue at that one), the questions on record (`B` is skipped), the rows drawn above, what
+        happens, mostly once the pane is read, and the cards left."""
+        drawing, played, told, pending = self.root / "drawing.json", self.root / "queue.py", [0], watch.questions.pending
+        played.write_text(QUEUE)
+
+        def says(*keys):        # the card open and those left, once those keys are through
+            if keys:
+                told[0] += 1
+                TMUX_OUT("send-keys", "-t", pane, *keys)
+            for _ in range(3000):
+                title = TMUX_OUT("display-message", "-p", "-t", pane, "#{pane_title}")[1].split(" ")
+                if title[0] == str(told[0]):
+                    return int(title[1]), " ".join(title[2:]).strip()
+                time.sleep(.01)
+            self.fail("its pane stands still")
+
+        def ask(*titles):
+            for at, title in enumerate(titles):
+                watch.keep(SEAT, f"Which {title}?", question_id=codex.question_id(f"call-{title}-{at}", 0))
+        self.addCleanup(TMUX_OUT, "kill-server")
+        rc, pane = TMUX_OUT("-f", "/dev/null", "new-session", "-dP", "-F", "#{pane_id}", "-s", SEAT, "-x", "100", "-y", "40",
+                            shlex.join([sys.executable, str(played), str(drawing)]))
+        self.assertEqual(rc, 0, pane)
+        TMUX_OUT("new-window", "-t", SEAT, "cat")       # which its owner looks at instead
+        says()
+        aside, quoted = [" Aside ×                 +  ›"], ["• Press ^] skip, or shift+← edit:", *QUEUED[1:]]
+        opens, skips = lambda: says("S-Left", "."), lambda: says("S-Left", "C-]", "C-]", ".")
+        asks = lambda: watch.keep(SEAT, "Which c?", question_id=codex.question_id("call-a-0", 0))       # under an id of theirs
+        comes = lambda: (drawing.write_text(drawing.read_text().replace('"b"]', '"b", "c"]')), says("r"))
+        unread, unsure = (lambda: row.enter_context(patch.object(watch, "pane_unread", return_value=each)) for each in (True, None))
+        torn = lambda: config.seat_state_path(SEAT).write_text("{")
+        shared = lambda: TMUX_OUT("set-option", "-w", "-t", pane, "synchronize-panes", "on")
+        for drawn, kept, over, then, left in (
+                ("a b", "a b", [], None, ""), ("a ^b", "a b", [], None, ""), ("a b", "a b c", [], None, ""),
+                ("a b", "a b c", [], comes, ""), ("a", "a B", quoted, None, ""),
+                # more than its record asks; an open one; no queue to be seen; none
+                ("a b", "a B", [], None, "a b"), ("> a b", "a b", [], None, "> a b"), (">_ a b", "a b", quoted, None, "> a b"),
+                ("a b", "a b", [], "hidden", "a b"),
+                ("", "a", quoted, None, ""), ("a b", "a b", quoted, opens, "> a b"), ("_ a b", "a b", quoted, opens, "> a b"),
+                ("! a b", "a b", quoted, opens, "> a b"),
+                ("a b", "a b", quoted, skips, ""),
+                ("a b", "a b", [], asks, "a b"), ("a b c", "a b", [], "asked before", "a b c"), ("a b", "a b", [], torn, "a b"),
+                ("a b", "a b", [], unread, "a b"), ("a b", "a b", [], unsure, "a b"), ("a b", "a b", aside, None, "a b"),
+                ("a b", "a b", [], shared, "a b"), ("a b", "a b", [], "refused", "a b"), ("a b", "a b", [], "unnamed", "a b")):
+            happens, unnamed = [then] if callable(then) else [], then == "unnamed"
+
+            def asked(*args):       # one more, just as it reads what to take back
+                if then == "asked before":
+                    ask("c")
+                return pending(*args)
+
+            def server(*args, **how):
+                if args[0] == "if-shell":
+                    with watch.seat_lock(SEAT, wait=False) as free:     # none can be asked there
+                        self.assertFalse(free)
+                    if then == "refused":
+                        raise OSError("no tmux")
+                answer = TMUX_OUT(*args, **how)
+                if "capture-pane" in args and happens:
+                    happens.pop()()
+                return answer
+
+            TMUX_OUT("set-option", "-w", "-t", pane, "synchronize-panes", "off")
+            TMUX_OUT("set-option", *["-u"] * unnamed, "-t", SEAT, orch.PANE_OPTION, *[pane] * (not unnamed))
+            if unnamed:     # not known for its launch's, though they look at it
+                TMUX_OUT("select-window", "-t", pane)
+            shut = "worked-on" if then == "hidden" else "recounting" if "c" in kept else "queued"
+            drawing.write_text(json.dumps([[*over, WORKING], PANES[shut][1:], SECOND["last"][1:] * ("!" not in drawn),
+                                           re.findall("[a-z]", drawn), drawn.count(">"), drawn.count("_"),
+                                           len(re.findall("[a-z]", drawn.partition("^")[0])) + 1 if "^" in drawn else 0]))
+            with self.subTest(drawn=drawn, kept=kept, over=over, left=left), ExitStack() as row, \
+                    patch.object(orch, "tmux_out", server), patch.object(watch.questions, "pending", asked), \
+                    patch.object(watch.questions, "dismissed", lambda _name, kept: {q["id"] for q in kept if "Which B?" in q["text"]}):
+                says("r"), ask(*kept.split()), notify.settled()
+                self.assertEqual((says("."), happens), ((left.count(">"), left.strip("> ")), []))
+                self.assertEqual(pending(SEAT), ["Which c?"] * (then is asks))
+            notify.clear(SEAT)
+        with patch.object(orch, "tmux_out", TMUX_OUT):      # a terminal that cannot be asked is not one without keys
+            self.assertEqual([watch.pane_unread({"name": SEAT, "pane": each}) for each in (pane, "%99")], [False, None])
+            with patch.object(os, "open", side_effect=OSError):
+                self.assertIsNone(watch.pane_unread({"name": SEAT, "pane": pane}))
+        # its card gone, the seat works on, and the next one gets an alert of its own
+        self.status = "delivered"
+        ask("size"), self.looked("counting"), self.looked("counting"), notify.settled()
+        self.assertEqual((self.looked("worked-on")[0], len(self.posts)), ("working", 1))
+        ask("color")
+        self.assertEqual(([self.looked("counting")[0] for _ in "ab"][-1], len(self.posts)), ("needs you", 2))
 
     def test_skip_retry(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
