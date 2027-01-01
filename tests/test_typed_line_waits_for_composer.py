@@ -317,6 +317,29 @@ at_composer = true
                 self.assertEqual(self.panes, [full, empty])
         self.assertEqual(self.sends("Enter"), [])
 
+    def test_unread_input_after_enter_gets_only_the_second_confirmation_wait(self):
+        self.configure_seat()
+        polls = int(watch.SENT_WAIT / watch.SENT_POLL)
+        line = "Review the build."
+        empty, full = framed(""), framed(line)
+        for unread, held, sent in ((True, polls - 1, True), (True, polls, False),
+                                   (False, polls - 1, True)):
+            with self.subTest(unread=unread, held=held):
+                self.events.clear()
+                self.logs.clear()
+                entered = []
+                # The configured seat takes a second look at the draft before Enter.
+                panes = [empty, empty, full] + [full] * (polls + held) + [empty]
+                with (self.fake_tmux(panes, typed=full),
+                      patch.object(watch, "pane_unread", side_effect=[False, unread])):
+                    self.assertEqual(watch.type_checked(
+                        self.session, line, self.logs.append, "codex", entered=entered.append), sent)
+                count = 1 if unread else 2
+                self.assertEqual([args[-1] for args in self.sends()], [line] + ["Enter"] * count)
+                self.assertEqual(entered, [[line]] * count)
+                warned = [log for log in self.logs if "unsent in its composer" in log]
+                self.assertEqual(len(warned), 0 if sent else 1)
+
     def test_v5p_holding_composer_gets_one_more_enter_then_true(self):
         panes = [SENT] + [UNSENT] * (int(watch.SENT_WAIT / watch.SENT_POLL) + 1) + [SENT]
         with self.fake_tmux(panes):

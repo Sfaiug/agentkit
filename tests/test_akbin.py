@@ -93,18 +93,24 @@ class Runner(unittest.TestCase):
 
     def test_each_box_is_probed_once_as_itself(self):
         self.addCleanup(boxable.cache_clear)
-        for able in (_FILES, _BOX):
+        mark = self.home.root / ".akbin-boxable"    # never the piece's own, which may be made
+        for able, built, probes in ((_FILES, (True, False), [_FILES, _BOX]),
+                                    (_BOX, (False, True), [_FILES, _BOX]),
+                                    (None, (False, True), [_FILES])):    # by the marker _BOX left
             boxable.cache_clear()
             probed = []
 
             def bwrap(argv, **_kw):
-                probed.append(tuple(argv))
-                return SimpleNamespace(returncode=int(tuple(argv) != (*able, "--", "true")))
-            with patch("fixtures.akbin.shutil.which", return_value="bwrap"), \
+                probed.append(tuple(argv[:-2]))
+                return SimpleNamespace(returncode=int(probed[-1] != able))
+            with self.subTest(able=able), \
+                    patch.dict(os.environ, {"AKBIN_BOXABLE_FILE": str(mark)}), \
+                    patch("fixtures.akbin.shutil.which", return_value="bwrap"), \
                     patch("fixtures.akbin.subprocess.run", bwrap):
                 for _ in "12":
-                    self.assertEqual((boxable(_FILES), boxable()), (able == _FILES, able == _BOX))
-            self.assertEqual(probed, [(*_FILES, "--", "true"), (*_BOX, "--", "true")])
+                    self.assertEqual((boxable(_FILES), boxable()), built)
+                self.assertEqual(probed, probes)
+                self.assertEqual(mark.exists(), built[1])
 
     @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
     def test_a_tick_waits_out_what_it_detached_however_long_it_runs(self):
@@ -171,6 +177,33 @@ class Runner(unittest.TestCase):
         self.home.fake("tool", "#!/bin/sh\necho replaced\n")
         done = self.home.run("tool")
         self.assertEqual((done.code, done.out), (0, "replaced\n"))
+
+    def test_boxable_caches_a_working_probe_in_its_marker_without_a_short_timeout(self):
+        self.addCleanup(boxable.cache_clear)
+        mark = self.home.root / ".akbin-boxable"
+        boxable.cache_clear()
+        with patch.dict(os.environ, {"AKBIN_BOXABLE_FILE": str(mark)}), \
+                patch("fixtures.akbin.shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("fixtures.akbin.subprocess.run",
+                      return_value=SimpleNamespace(returncode=1)) as run:
+            self.assertIs(boxable(), False)
+            run.assert_called_once()
+            self.assertNotIn("timeout", run.call_args.kwargs)
+            self.assertFalse(mark.exists())
+        boxable.cache_clear()
+        with patch.dict(os.environ, {"AKBIN_BOXABLE_FILE": str(mark)}), \
+                patch("fixtures.akbin.shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("fixtures.akbin.subprocess.run",
+                      return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertIs(boxable(), True)
+            run.assert_called_once()
+            self.assertNotIn("timeout", run.call_args.kwargs)
+            self.assertTrue(mark.is_file())
+        boxable.cache_clear()
+        with patch.dict(os.environ, {"AKBIN_BOXABLE_FILE": str(mark)}), \
+                patch("fixtures.akbin.subprocess.run") as run:
+            self.assertIs(boxable(), True)
+            run.assert_not_called()
 
 
 if __name__ == "__main__":

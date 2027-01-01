@@ -1775,11 +1775,12 @@ def _session_row(name, path, created, attached, legacy, sid):
 
 def server_sessions(socket, marked_only, legacy, finding=None):
     """The seats one tmux server is holding (`seated`): name, path, created, attached, exited."""
-    rc, out = tmux_out("list-sessions", "-F", _SESSION_FIELDS, socket=socket,
+    # One flag per pane across all windows, while the name still belongs to this id.
+    rc, out = tmux_out("list-sessions", "-F", _SESSION_FIELDS + " #{W:#{P:#{pane_dead}}}", socket=socket,
                        errors="surrogateescape")
     if rc != 0:
         return []
-    found, listed = [], {}
+    found, listed, flags = [], {}, {}
     for line in out.split("\n"):
         parts = line.split("\t")
         if len(parts) != 6:
@@ -1787,11 +1788,17 @@ def server_sessions(socket, marked_only, legacy, finding=None):
         name, path, created, attached, mark, sid = parts
         if marked_only and mark != "1":
             continue
+        sid, _, panes = sid.partition(" ")
+        if re.fullmatch("[01]+", panes):
+            flags[name] = panes
         found.append(_session_row(name, path, created, attached, legacy, sid))
         listed[name] = (sid, mark)
     seats = seated(socket, listed, finding)
     found = [session for session in found if session["name"] in seats]
-    exited = dead(socket) if found else set()   # a second ask, and only where there is a seat
+    if any(s["name"] not in flags for s in found):   # tmux didn't expand the pane loop
+        exited = dead(socket)
+    else:
+        exited = {name for name, panes in flags.items() if "0" not in panes}
     for session in found:
         session["exited"] = session["name"] in exited
     return found
@@ -3470,10 +3477,15 @@ def _start_harness(name, cwd, cmd, session, started=lambda: None, still=None,
             if still:
                 # Keys pressed from here on reach no harness, so none is lost in the old one's
                 # composer as it is killed: dropped as on any restart, until the new one runs.
-                frozen = tmux_out("set-option", "-p", "-t", target, FROZEN_OPTION, "1", ";",
+                # A previous move's timer can fire during this freeze. Let if-shell compare
+                # its tag at expiry, past run-shell's own format expansion when scheduled.
+                tag = secrets.token_hex(16)
+                same = tmux_format_literal(f"#{{==:#{{{FROZEN_OPTION}}},{tag}}}")
+                release = " ".join(w if w == ";" else shlex.quote(w) for w in thaw)
+                frozen = tmux_out("set-option", "-p", "-t", target, FROZEN_OPTION, tag, ";",
                                   "select-pane", "-d", "-t", target, ";", "run-shell", "-b", "-d",
                                   str(FROZEN_MOST), "-C",
-                                  " ".join(w if w == ";" else shlex.quote(w) for w in thaw),
+                                  f"if-shell -F -t {target} '{same}' {{ {release} }}",
                                   socket=server)[0] == 0
                 if not (frozen and still(target)):
                     # Its answer goes unread: FROZEN_MOST's timer gives the keys back whatever it

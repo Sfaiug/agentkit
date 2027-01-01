@@ -727,6 +727,27 @@ def startup():
     return failed
 
 
+def _waits_for_tick():
+    """Whether a home's forward move waits for an in-flight tick near the rollback deadline.
+
+    Once the keep link is at least `watch.TICK_HUNG` old, at most one normal tick budget
+    remains before `back.WAIT`: deferring another forward move lets a healthy tick finish
+    on the folder it began in and confirm the install. Missing evidence never holds a move.
+    """
+    from . import watch
+    try:
+        info = versions.keep_link().lstat()
+    except OSError:
+        return False
+    if not stat.S_ISLNK(info.st_mode) or time.time() - info.st_mtime < watch.TICK_HUNG:
+        return False
+    running = watch.tick_running()
+    if not running:
+        return False
+    pid, held = running
+    return pid > 0 and 0 <= held < watch.TICK_HUNG
+
+
 def update_agentkit(progress=None, pull=True, *, locked=False):
     """Move ~/agentkit forward and reinstall from it; the exit code.
 
@@ -771,6 +792,11 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
             if not pending.exists():
                 return 0
             pull = False
+        if pull and not config.server_alias() and not pending.exists() and _waits_for_tick():
+            # Late in the rollback window, let the running tick finish on this folder so
+            # sustained merges do not starve finalization until `back.WAIT`.
+            say("update: agentkit: moves once the tick running now completes")
+            return 0
         install = [str(directory / "install.sh")]
         swap = ["swap"]     # to a commit known later, by `versions.switch`: no command of its own
         steps = ([["git", "-C", str(directory), "fetch", "--quiet", "origin", "main"], swap]

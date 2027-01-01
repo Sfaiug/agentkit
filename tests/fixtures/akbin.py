@@ -87,8 +87,20 @@ def boxable(box=_BOX):
     """Whether bubblewrap can build `box` here, `home.tick()`'s unless named.  A test that only
     ever boxes with `boxed=True` names `_FILES`: a loaded host can take over a minute to make the
     network namespace it never enters."""
-    return bool(shutil.which("bwrap")) and subprocess.run(
-        [*box, "--", "true"], capture_output=True, timeout=60).returncode == 0
+    # The piece's shared marker speaks for the tick's box alone: a host may build only `_FILES`.
+    mark = os.environ.get("AKBIN_BOXABLE_FILE") if box == _BOX else None
+    if mark and Path(mark).is_file():
+        return True
+    # No short wall-clock cap: on a CPU-starved host `bwrap` can wait past a minute while the
+    # test runner's own bound still allows the file to finish.
+    ok = bool(shutil.which("bwrap")) and subprocess.run(
+        [*box, "--", "true"], capture_output=True).returncode == 0
+    if ok and mark:
+        try:
+            Path(mark).touch()
+        except OSError:
+            pass
+    return ok
 
 
 def _binds(*paths):
