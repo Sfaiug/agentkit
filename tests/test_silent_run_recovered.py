@@ -198,6 +198,7 @@ class V5X(unittest.TestCase):
                  "findings": "", "merge_method": "squash", "no_merge": True,
                  "pr": None, "merged": False, "merge_note": None, "reported": False,
                  "stalls": list(stalls or [])}
+        Path(state["worktree"]).mkdir(parents=True, exist_ok=True)
         if minutes is not None:
             state["stall_minutes"] = minutes
         if pid is not None:
