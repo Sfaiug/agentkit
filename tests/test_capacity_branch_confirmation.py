@@ -110,6 +110,17 @@ class BranchConfirmation(Sandbox):
         self.ended("old", state="stopped", stop_kept=False, branch="ak/old", branch_removed=True)
         self.assertEqual(self.stop("old"), "stopped old: branch ak/old removal unconfirmed\n")
 
+    def test_a_kept_branch_its_seats_release_deleted_is_no_longer_named_to_relaunch_from(self):
+        self.running("fix", launched_session="acme-api")
+        with redirect_stdout(io.StringIO()) as out:
+            stop.cmd_stop(["fix", "--keep"])
+        self.assertEqual(out.getvalue(), KEPT)
+        stop.release_session("acme-api")
+        self.assertFalse(self.branch_exists("ak/fix"))
+        self.assertEqual(self.stop("fix"), UNCONFIRMED)
+        with self.assertRaisesRegex(config.Error, f"^stopped runs are not resumed; {UNCONFIRMED.strip()}$"):
+            run.cmd_resume(["fix"])
+
     def test_release_retries_unconfirmed_branches_of_registered_and_unregistered_checkouts(self):
         runs = [self.running(name, launched_session="acme-api", state="error", finished_at=1,
                              delivery_sha=self.git("rev-parse", "HEAD")) for name in ("fix", "api")]

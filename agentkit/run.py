@@ -2806,7 +2806,7 @@ def resume_run(argv, seen=None):
         raise config.Error(f"not needed: {state['not_needed']}")
     if state.get("state") == "stopped":
         # A deliberate end, not an accident: there is nothing to carry on, and the
-        # line the stop printed says what a relaunch can start from.
+        # line a stop of it prints says what a relaunch can start from, if anything.
         raise config.Error(f"stopped runs are not resumed; {stop.stop_line(run_id, state)}")
     # The tick stopped a silent loop and ordered this resume, or is holding a dead one
     # through its backoff: the record still says `running`, which is the order itself,

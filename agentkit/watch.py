@@ -85,6 +85,9 @@ ASKED_LINE = ("Your process was ended, not by you, while your question to the ow
 # ... and one whose turn its usage or its login's end cut off, on an account that can go on, this or another
 ACCOUNT_LINE = ("Your turn was cut off when its usage ran out or its login ended, and it can go on now. "
                 "Continue that turn and finish it; do not start over.")
+# ... as ak typed it until 1 Jan 2027: never typed now, but one left in a composer still gets its Enter
+OLD_ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
+                    "Continue that turn and finish it; do not start over.")
 # ... and, after any of these or alone, one whose background work went with its process
 HELD_LINE = ("Your process was ended, not by you, while it held background work: {}. Resume "
              "what can be resumed and start the rest again.")
@@ -1118,7 +1121,7 @@ def _own_lines(name, harness, session, *, mark=None, pane=None, owner=True):
     resume = config.manifest(harness).get("resume")
     key = resume.get("key") if isinstance(resume, dict) else None
     marked = (mark.get("line") or MIDTURN_LINE) if isinstance(mark, dict) else None
-    return (marked, ACCOUNT_LINE, MIDTURN_LINE, MOVED_LINE, ASKED_LINE, CONTINUE_LINE,
+    return (marked, ACCOUNT_LINE, OLD_ACCOUNT_LINE, MIDTURN_LINE, MOVED_LINE, ASKED_LINE, CONTINUE_LINE,
             key, own_line(name, harness, session, pane=pane, owner=owner))
 
 

@@ -361,7 +361,8 @@ def stop_line(run_id, state):
     branch = state.get("branch")
     if not branch:
         return f"stopped {run_id}"
-    if state.get("stop_kept"):
+    # a stop that kept the branch says so for good, also once its seat's release deleted it
+    if state.get("stop_kept") and not run_record.branch_gone(state):
         return f"stopped {run_id}: branch {branch} kept; " + (
             "its reviews are spent: split or redesign the task" if transitions.change_spent(state)
             else f"relaunch with from: {branch}")

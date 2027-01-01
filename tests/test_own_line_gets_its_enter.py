@@ -113,7 +113,10 @@ class OwnLineGetsItsEnter(Sandbox):
 
     def test_both_recovery_lines_and_stop_nudges_are_recognized_on_captured_composers(self):
         for harness in COMPOSERS:
-            lines = [watch.ACCOUNT_LINE, watch.MIDTURN_LINE, "continue"]
+            # the second as an ak before 1 Jan 2027 typed it, which an upgrade finds unsent
+            lines = [watch.ACCOUNT_LINE, "Your turn was cut off when its usage ran out, and there is usage "
+                     "again. Continue that turn and finish it; do not start over.",
+                     watch.MIDTURN_LINE, "continue"]
             if harness == "codex":
                 lines.append(config.manifest(harness)["resume"]["key"])
             for line in lines:
