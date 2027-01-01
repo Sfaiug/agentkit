@@ -38,7 +38,17 @@ def main(argv):
         return put_back(f": its install.sh has not passed within {within}"
                         if (config.STATE / update.PENDING).exists()
                         else f": no pass of it copied {machines.label(alias)} within {within}" if alias
-                        else f": no tick of it completed within {within}", WAIT, measure=not alias)
+                        else f": no tick of it completed within {within}", WAIT, measure=_home())
+
+
+def _home():
+    """Whether this machine surely copies no other: `config.server_alias` also answers None for a
+    record it could not read, and a copied history never says its home went back."""
+    try:
+        os.lstat(config.STATE / "server")
+    except OSError as exc:
+        return isinstance(exc, FileNotFoundError)
+    return False
 
 
 def put_back(why, wait=0, *, role=(), measure=False):
