@@ -690,7 +690,9 @@ def answer_written(name, at=None, wait=0):
     alert = last(name) or {}
     if (str(alert.get("source")).startswith("stall:") and reply_at(name, watch._stamp(alert.get("time")), seat)
             and not any(words in alert["text"] for words in (watch.SAFETY_REFUSAL, watch.SAFETY_OFF))):      # those ask on
-        clear(name, notice=alert["text"])       # with it ends what ak had given up on (`watch.given_up`)
+        with session_lock(name) as locked:
+            if last(locked) == alert:       # a newer one may say the same words
+                clear(locked, notice=alert["text"])     # with it ends what ak had given up on (`watch.standing`)
     since = asked_at(name)
     if since is None:
         return native_answered

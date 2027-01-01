@@ -259,6 +259,14 @@ class AnswerTypedIntoTurn(Sandbox):
             self.tick_at(980.0)
             self.assertEqual(bool(notify.last(SEAT)), left, source)
 
+        def read_messages(*args, **kw):     # a newer one says the same words meanwhile
+            notify.record(SEAT, "needs", "stalled", time=975.0, source=f"stall:{SEAT}:960", watcher=True)
+            return [{"at": 970.0, "text": "continue"}]
+        notify.record(SEAT, "needs", "stalled", time=955.0, source=f"stall:{SEAT}:900", watcher=True)
+        self.harness.user_messages = read_messages
+        self.tick_at(980.0)
+        self.assertEqual(notify.last(SEAT)["time"], 975.0)
+
     def test_a_harness_that_reads_no_messages_answers_nothing(self):
         self.asks_at(1000.0)
         self.harness.user_messages = lambda *args, **kw: (_ for _ in ()).throw(OSError("gone"))

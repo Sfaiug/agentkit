@@ -1,6 +1,7 @@
 """A seat keeps its conversation when its provider's next subscription takes over; offline."""
 
 from contextlib import ExitStack, contextmanager
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -881,17 +882,34 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
                 watch._write_state(older)
                 if count == 2:      # said before the next look
                     notify.record(NAME, "done", "finished")
+            config.record_hook_fact(NAME, {"session": NAME, "event": "Stop", "at": self.now + 2})
+            self.pane = (REPO / "tests/fixtures/claude-prompt-pane.txt").read_text()    # its turn ended clean instead
+            watch.live_state(self.seat, "claude", pane=self.pane, cfg=self.cfg)
+            self.assertEqual(self.answer()["reason"], "going back to its open work: Finish the endpoint")
 
     def test_a_passing_error_is_typed_past_though_its_turn_had_a_question_open(self):
         """No hook of Codex says a turn failed: its seat's last word stays that prompt's."""
-        for error in ("API Error: 429 rate limit", "API Error: 500"):
+        for error, gave_up in product(("API Error: 429 rate limit", "API Error: 500"), (False, True)):
             self.setUp()
             self.meters(30, 20)
             config.record_hook_fact(NAME, {"session": NAME, "event": "UserPromptSubmit", "at": 20})
-            notify.record(NAME, "needs", "Which schema should acme use?")
             self.pane = error
+            if gave_up:     # on an earlier turn, which its owner typed past
+                for wait in 0, watch.GIVE_UP:
+                    self.now += wait
+                    self.meters(30, 20)
+                    self.tick()
+                self.now += 1
+                with patch.object(notify, "owner_messages", return_value=[{"at": self.now, "text": "continue"}]):
+                    notify.answer_written(NAME)
+            notify.record(NAME, "needs", "Which schema should acme use?")
             self.refusal_tick()
-            self.assertEqual(self.typed, ["continue"], error)
+            self.assertEqual(self.typed, ["continue"], (error, gave_up))
+            for _ in range(3):      # given up on, though that question keeps its alert out
+                self.now += watch.GIVE_UP
+                self.meters(30, 20)
+                self.refusal_tick()
+            self.assertEqual(self.typed, ["continue"], (error, gave_up))
 
     def test_a_rate_limit_that_disappears_before_stall_wait_spends_nothing(self):
         self.meters(30, 20)
