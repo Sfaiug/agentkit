@@ -374,7 +374,7 @@ _SCHEMA_TABLES = frozenset((
 _AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat_turn_models"}
 _SCHEMA_INDEXES = frozenset((
     "finished_runs_by_repo", "checks_run_id", "checks_repository_id", "turn_usage_run_id",
-    "checks_split_times", "checks_split_runs", "sharded_runs", "suite_keys_by_repo", "measured_peaks",
+    "checks_split_times", "checks_split_runs", "suite_keys_by_repo", "measured_peaks",
     "findings_run_round", "running_runs",
 ))
 
@@ -457,26 +457,38 @@ def _connect(*, readonly=False):
     return connection
 
 
+_SHARD_TRIGGERS = (
+    ("shards_add_check", "INSERT ON checks", "NEW"),
+    ("shards_drop_check", "DELETE ON checks", "OLD"),
+    ("shards_move_check", "UPDATE OF run_id ON checks", "OLD"),
+    ("shards_change_check", "UPDATE OF run_id, command, started_at, finished_at ON checks", "NEW"),
+    ("shards_add_run", "INSERT ON runs", "NEW"),
+    ("shards_move_run", "UPDATE OF run_id ON runs", "NEW"),
+)
+
+
+def _shards_indexed(db, indexes):
+    # Dropping checks takes its triggers with it but leaves the index on runs.
+    if "sharded_runs" not in indexes:
+        return False
+    triggers = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+    return all(name in triggers for name, _, _ in _SHARD_TRIGGERS)
+
+
 def _index_sharded_runs(db):
     # Neither the project's runs nor the sharded runs alone bound the work.
     # Index their intersection, including checks imported before their run.
-    if "sharded_runs" in _indexes(db):
+    if _shards_indexed(db, _indexes(db)):
         return
     present = ("EXISTS (SELECT 1 FROM checks INDEXED BY checks_split_runs "
                f"WHERE run_id=runs.run_id AND {_SHARD_TIMES})")
     refresh = f"UPDATE runs SET has_shards={present} WHERE has_shards IS NOT {present}"
-    # Separate equality probes keep stale statistics from scanning runs on each finish.
-    for name, event, key in (
-            ("add_check", "INSERT ON checks", "NEW"),
-            ("drop_check", "DELETE ON checks", "OLD"),
-            ("move_check", "UPDATE OF run_id ON checks", "OLD"),
-            ("change_check", "UPDATE OF run_id, command, started_at, finished_at ON checks", "NEW"),
-            ("add_run", "INSERT ON runs", "NEW"),
-            ("move_run", "UPDATE OF run_id ON runs", "NEW")):
-        db.execute(f"CREATE TRIGGER IF NOT EXISTS shards_{name} AFTER {event} "
-                   f"BEGIN {refresh} AND run_id={key}.run_id; END")
     with db:
         db.execute(refresh)
+        # Separate equality probes keep stale statistics from scanning runs on each finish.
+        for name, event, key in _SHARD_TRIGGERS:
+            db.execute(f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} "
+                       f"BEGIN {refresh} AND run_id={key}.run_id; END")
         db.execute("CREATE INDEX IF NOT EXISTS sharded_runs ON runs(repo, run_id) WHERE has_shards=1")
 
 
@@ -1229,7 +1241,7 @@ def _whole_split(db, source, value):
 def _split_candidates(db, repo, indexes):
     """Newest finish first, with the project's earliest start even if we stop there."""
     runs = "runs WHERE repo=?1"
-    if {"checks_split_runs", "sharded_runs"} <= indexes:
+    if "checks_split_runs" in indexes and _shards_indexed(db, indexes):
         marked = "runs INDEXED BY sharded_runs WHERE has_shards=1"
         runs = f"{marked} AND repo=?1"
         # Seek only this project's runs when other projects share the time index.
@@ -2876,7 +2888,9 @@ def _needs_migration(connection, *, writing=False):
     tables = {name for name, in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not writing and not (tables & _AK_TABLES):
         return False
-    if not (_SCHEMA_TABLES <= tables) or not (_SCHEMA_INDEXES <= _indexes(connection)):
+    indexes = _indexes(connection)
+    if not (_SCHEMA_TABLES <= tables and _SCHEMA_INDEXES <= indexes
+            and _shards_indexed(connection, indexes)):
         return True
     if (connection.execute("PRAGMA user_version").fetchone()[0] < 3
             or not connection.execute("SELECT 1 FROM kept").fetchone()):
