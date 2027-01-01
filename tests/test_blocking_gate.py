@@ -47,7 +47,8 @@ def proof(cmd, limit, *, cwd, first, env, output, stdin, stderr, **_kw):
     # box for every revision of every finding outlasted the file's budget on busy hosts.
     with tempfile.TemporaryDirectory(dir=SHM) as copy:
         shutil.copytree(cwd, copy, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
-        subprocess.run(["bash", "-ec", first], cwd=copy, env=env, check=True)
+        if first is not None:
+            subprocess.run(["bash", "-ec", first], cwd=copy, env=env, check=True)
         code = subprocess.call(cmd, cwd=copy, env=env, stdin=stdin, stdout=output, stderr=stderr)
         return code, "", False
 
