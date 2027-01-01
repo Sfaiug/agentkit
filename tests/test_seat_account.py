@@ -863,6 +863,29 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         self.assertEqual(self.typed, ["continue"])
         self.assertFalse(usage.collect(self.cfg)["anthropic"]["accounts"]["default"]["exhausted"])
 
+    def test_a_look_that_read_meters_while_its_owner_typed_past_the_alert_restores_no_give_up(self):
+        config.card_path(NAME).unlink()
+        self.pane = "API Error: 429 rate limit"
+        self.meters(30, 20)
+        self.tick()
+        self.now += watch.GIVE_UP + 1
+        self.meters(30, 20)
+        collect = usage.collect
+
+        def meanwhile(*args, **kw):
+            with patch.object(usage, "collect", collect):
+                self.tick()
+                self.assertTrue(notify.last(NAME)["source"].startswith("stall:"))
+                self.now += 1
+                with patch.object(notify, "owner_messages", return_value=[{"at": self.now, "text": "continue"}]):
+                    notify.answer_written(NAME)
+                return collect(*args, **kw)
+        with patch.object(usage, "collect", meanwhile):
+            watch.settle_account(self.cfg, self.seat, self.logs.append)
+        self.assertIsNone(watch.seat_read(NAME).get("usage_refusal"))
+        self.refusal_tick()
+        self.assertEqual(self.typed, ["continue"])
+
     def test_a_passing_error_is_typed_past_though_its_turn_had_a_question_open(self):
         """No hook of Codex says a turn failed: its seat's last word stays that prompt's."""
         for error in ("API Error: 429 rate limit", "API Error: 500"):

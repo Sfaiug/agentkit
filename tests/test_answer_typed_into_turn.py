@@ -287,13 +287,28 @@ class AnswerTypedIntoTurn(Sandbox):
                     if str(path) in (str(first), *map(str, args)):
                         raise OSError("transient")
                     return real(first, *args, **kw)
+                tick, seat = watch.load_state(), config.seat_state_path(SEAT)
                 with patch.object(owner, call, fails):
                     self.tick_at(980.0)
+                whole = seat.read_bytes()
+                seat.write_bytes(whole[:len(whole) // 2])
+                self.tick_at(985.0)
+                seat.write_bytes(whole)
                 self.assertTrue(notify.last(SEAT))
                 self.tick_at(990.0)
+                if path == watch.state_path():      # nor does a tick's save bring back what it ended
+                    with patch.object(owner, call, fails), self.assertRaises(OSError):
+                        watch.save_state(tick)
                 self.assertIsNone(notify.last(SEAT))
                 self.assertEqual(watch.load_state()["stalls"], {"acme": other})
                 self.assertIsNone(watch.seat_read(SEAT).get("usage_refusal"))
+
+    def test_a_safety_check_s_alert_read_once_is_told_by_its_words(self):
+        notify.record(SEAT, "needs", SEAT + watch.SAFETY_OFF, time=955.0, source="stall:old-name:900.0", watcher=True)
+        alert = notify.last(SEAT)
+        with patch.object(notify, "last", side_effect=[alert, None]):      # a second read fails
+            watch.typed_past(SEAT, alert)
+        self.assertEqual(notify.last(SEAT), alert)
 
     def test_a_harness_that_reads_no_messages_answers_nothing(self):
         self.asks_at(1000.0)

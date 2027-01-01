@@ -743,7 +743,7 @@ def opened(session, capture):
         previous = dict(last(session) or {})      # its own: an old notice is dated below
         if not previous or previous.get("opened_at") is not None:
             return                 # two quick opens must not erase progress between them
-        if previous.get("watcher") is True and watch.asks_on(session):
+        if previous.get("watcher") is True and watch.asks_on(session, previous):
             return
         pane = capture()
         stamp = previous.get("time")
@@ -1974,7 +1974,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             # no news.  Nor is an alert that asks on through a turn, as each of ak's own tries at
             # a refused one would page its owner anew.
             kept = (card.get("word") == "needs you" and word in ("working", "paused")
-                    and (asked is not None or watch.asks_on(name)))
+                    and (asked is not None or watch.asks_on(name, last(name))))
             if (poll and not kept and card.get("word") == "needs you"
                     and word not in ("needs you", "done")
                     and not watch.seat_closed_by_owner(name)):

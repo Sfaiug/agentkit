@@ -694,7 +694,11 @@ def save_state(data):
 
 
 def _save_state_locked(data):
-    current = load_state()
+    try:
+        # a failed read saves nothing: a stall ended meanwhile would come back unseen
+        current = load_state(strict=True)
+    except ValueError:
+        current = load_state()      # a damaged file is mended by this save
     sync_seen(data, current)
     # A menu may have completed boot recovery while this watcher was checking GitHub.
     for key in ("boot_id", "boot_resume"):
@@ -1710,7 +1714,7 @@ def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=Non
             state["seen_at"][name] = max(time.time(), math.nextafter(previous, math.inf))
             last = notify.last(name)
             # the user is taking over the watcher's recovery, but from an alert that asks on
-            theirs = opening and last and last.get("watcher") is True and not asks_on(name)
+            theirs = opening and last and last.get("watcher") is True and not asks_on(name, last)
             if theirs:
                 notice = last["text"]
             if not opening or not last or theirs:
@@ -1732,7 +1736,7 @@ def typed_past(name, alert):
     """Its owner typed there after that `alert` of a stall, which takes the seat over as opening it does:
     it ends with the stall it dates and any told before it, so a later one is typed past and told anew."""
     with suppress(config.Error, OSError, ValueError), state_lock():      # the next look tries again
-        if notify.last(name) != alert or asks_on(name):
+        if notify.last(name) != alert or asks_on(name, alert):
             return
         # strict, and the alert last: a failed read or write must leave the alert to try again by
         state, began = load_state(strict=True), alert["source"].rpartition(":")[2]
@@ -3201,7 +3205,9 @@ def seat_read(name, strict=False):
         return {}
     try:
         data = json.loads(got[1].decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
+    except (ValueError, RecursionError) as exc:
+        if strict:
+            raise ValueError(f"{path} is damaged") from exc
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -4585,18 +4591,18 @@ def refusing_login(run_dir, state):
     return login_refusals.owed(run_dir) if state.get("state") in run_record.GOING else None
 
 
-def _refused(name):
-    """The text of ak's alert that a safety check stopped that seat, whose stall a look cut short, a rename or a failed read can lose."""
-    alert = notify.last(name) or {}
-    return alert["text"] if alert.get("watcher") and any(w in alert["text"] for w in (SAFETY_REFUSAL, SAFETY_OFF)) else None
+def _refused(alert):
+    """The text of that `alert` where it is ak's that a safety check stopped its seat, whose stall a
+    look cut short, a rename or a failed read can lose."""
+    return alert["text"] if alert and alert.get("watcher") and any(w in alert["text"] for w in (SAFETY_REFUSAL, SAFETY_OFF)) else None
 
 
-def asks_on(name):
-    """Whether an alert of ak's goes on asking that seat's owner though they open it or a turn
+def asks_on(name, alert):
+    """Whether that `alert` of ak's goes on asking that seat's owner though they open it or a turn
     begins there, until a look finds its cause over: a safety check refused its last turn
     (`heard`), or a login keeps refusing a run of its."""
     from . import menu as menu_mod    # the menu imports this module
-    return bool(_refused(name)) or "heard" in (load_state()["stalls"].get(name) or {}) or any(
+    return bool(_refused(alert)) or "heard" in (load_state()["stalls"].get(name) or {}) or any(
         refusing_login(run_dir, state) for run_dir, state in own_runs(name, menu_mod.run_records()))
 
 
@@ -8160,6 +8166,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             # A bare 429/rate limit is not proof a subscription is empty. Retry the
             # stable error locally; only a spent window or deadline parks an account.
             if until is None and outcome == LIMITED:
+                if current_live.get("usage_refusal") != observed:
+                    return True     # another look acted on it meanwhile, or its owner ended it
                 if observed.get("told") or holds_typing(name):
                     return True     # a stall, and an open question is never a reason to type
                 if now - observed["at"] >= GIVE_UP:
@@ -9021,7 +9029,7 @@ def health(cfg, state, dry_run, log, names=None):
             # A refused seat can go on without its owner: once its record ends on a refusal no more,
             # whatever its screen shows, what asked them goes, and a later error is a stall of its
             # own. Its row says so too, which a blank screen keeps as the last one left it.
-            refused = _refused(name)
+            refused = _refused(notify.last(name))
             stalled = refused or stalls.get(name, {}).get("signature") == SAFETY_REFUSAL
             error = None
             if stalled or blank and seat_read(name).get("stall") == SAFETY_REFUSAL:
