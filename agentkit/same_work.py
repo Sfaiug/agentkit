@@ -2,7 +2,7 @@
 value, in sums that add up over any teams.  The owner, 25 Dec 2026: "Would we actually save time
 as a whole, even though the time goes now down, but then we would need more task and stuff?" """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from fractions import Fraction
 import math
 
@@ -47,15 +47,29 @@ def _hours(spans):
     return covered / 3600
 
 
-def _took(launch, phases, until):
-    """The sums of `launch` alone, ended at `until`: usage by (provider, plan), and the tokens no
-    rate is known for."""
+def _span(launch, until=math.inf):
+    """`launch` from its start to its finish, every wait and its landing in it, or to `until`."""
+    return launch["started_at"] or launch["finished_at"], min(launch["finished_at"], until)
+
+
+def _paces(launches):
+    """{day: the hours a launch takes over those of one started that day}.  One team's tasks of 100
+    lines, most of a quick day, took 0.7 of the hours its 300-line ones did for as many lines
+    merged; those of the same days 1.5 times as many (31 Dec 2026)."""
+    days = defaultdict(list)
+    for span in map(_span, launches):
+        days[span[0] // 86400].append(_hours([span]))
+    each = sum(map(sum, days.values())) / (len(launches) or 1)
+    return {day: each * len(hours) / (sum(hours) or 1) for day, hours in days.items()}
+
+
+def _took(launch, until):
+    """The sums of `launch` alone, ended at `until`: its hours, as on an average day (`_paces`),
+    those lost as it did not merge, usage by (provider, plan), and the tokens no rate is known for."""
     merged = launch["merged"] and until == math.inf
-    hours = lambda *kinds: _hours((row["started_at"], min(row["ended_at"], until))
-                                  for row in phases if row["phase"] in kinds)
+    hours = _hours([_span(launch, until)]) * launch["pace"]
     sums = Counter(launches=1, merged=int(merged), lines=launch["first_review_lines"] * merged,
-                   worked=hours("executor", "reviewer", "done-when"),
-                   landing=hours("merge wait", "merge") * merged)
+                   hours=hours, lost=hours * (not merged))
     for at, used, share in launch["took"]:
         if at <= until:
             for key, value in (*used.plans().items(), ("unrated", used.unrated.total())):
@@ -64,14 +78,21 @@ def _took(launch, phases, until):
 
 
 def counted(launches):
-    """[each own team's roles and `at`, {(setting, value): sums}] of `ledger._launches`, what each
-    review left and which launch merged read only now: a page counting for itself waits for neither."""
-    teams, left = {}, launches and history.review_ends()
+    """([each own team's roles and `at`, {(setting, value): sums}], how many tasks ran at once: the
+    hours all of them took over the hours any of them ran, each session's its own) of
+    `ledger._launches`, what each review left and which launch merged read only now: a page
+    counting for itself waits for neither."""
+    teams, sessions, left = {}, defaultdict(list), launches and history.review_ends()
+    paces = _paces(launches)
     for launch in launches:
-        launch |= {"left": left, "merged": history.merged(launch)}
+        launch |= {"left": left, "merged": history.merged(launch),
+                   "pace": paces[_span(launch)[0] // 86400]}
+        if launch["kind"] != "seat PR":
+            sessions[launch.get("session") or launch["run_id"]].append(_span(launch))
         at = teams.setdefault(repr(launch["team"]), {**launch["team"], "at": {}})["at"]
-        ends, phases = dict(_values(launch)), history.phases(launch["run_id"])
-        took = {until: _took(launch, phases, until) for until in {*ends.values()} - {None}}
+        ends = dict(_values(launch))
+        took = {until: _took(launch, until) for until in {*ends.values()} - {None}}
         for key in (key for key, until in ends.items() if until in took):
             at.setdefault(key, Counter()).update(took[ends[key]])
-    return list(teams.values())
+    hours = sum(_hours([span]) for spans in sessions.values() for span in spans)
+    return list(teams.values()), hours / sum(map(_hours, sessions.values())) if hours else 1
