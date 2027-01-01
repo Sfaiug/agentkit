@@ -85,7 +85,7 @@ class LiveAtMerge(unittest.TestCase):
         before = self.install.head()
         tip = self.install.advance()
 
-        def during(*_args):
+        def during(*_args, **_kw):
             self.merge("fix-api")
             self.finish()
             self.assertEqual(self.install.head(), before)

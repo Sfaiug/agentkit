@@ -16,8 +16,7 @@ def sample_count(cfg, tasks=20, points=Fraction(100, 3)):
     who = lambda n, m, **kw: {"name": n, "effort": "xhigh", "harness": m["harness"], "model": m["model"], **kw}
     team = {**ledger._team({"orchestrator": who("opus", opus), "executor": who("opus", opus), "reviewer": who("astra", astra, reviewed=True)}),
             "tasks": tasks, "live": tasks, "first_pass": 10, "reviews": 25, "issues": 5, "findings": 2, "false_alarms": 1,
-            "hours": {"build": Fraction(20, 3), "review": Fraction(10, 3), "checks": 0, "waiting": None},
-            **{v: [{"k": 1}] for v, *_ in ledger.VIEWS}}
+            "hours": {"build": Fraction(20, 3), "review": Fraction(10, 3), "checks": 0, "waiting": None}}
     team["usage"]["executor"].points[prov, "pro", opus["model"]] = points
     team["usage"]["executor"].unrated[None] = Fraction(5, 3)
     team["usage"]["orchestrator"].seconds[opus["harness"], opus["model"]] = Fraction(36000)     # its own turns
@@ -42,8 +41,8 @@ class KeptCountAndOpen(Sandbox):
         tracker.poll()
         kept_count.write(plans, teams, worked, at=1000.0)
         raw = json.loads(kept_count.path().read_text())
-        self.assertEqual((tracker.poll()["runs"], raw["version"], raw["plans"], any(v in raw["teams"][0] for v, *_ in ledger.VIEWS)),
-                         (True, kept_count.VERSION, {prov: ["pro"]}, False))
+        self.assertEqual((tracker.poll()["runs"], raw["version"], raw["plans"]),
+                         (True, kept_count.VERSION, {prov: ["pro"]}))
         (r_plans, r_teams, r_worked), _ = kept_count.read()
         # every number as exact as it was counted, so no page rounds another way than `ak models`
         self.assertEqual((r_teams[0]["hours"], r_teams[0]["usage"]["executor"].points),

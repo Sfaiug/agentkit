@@ -41,7 +41,7 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
     previous places) while word `selected` of row `lit` is among them.  With `own`, a column,
     the first word of the lit row is that cell itself.  With `runs`, a second cell before an empty
     third is a text that runs on over the empty cells after it, cut with `…`, and the names take a
-    third at most."""
+    third at most.  A word with no identity only explains."""
     texts = {row: cells[1] for row, cells in rows if runs and not cells[2]}
     kept, rows = list(range(len(columns))), [(None, columns), *(
         (row, (cells[0], "", *cells[2:]) if row in texts else cells) for row, cells in rows)]
@@ -69,7 +69,9 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
         faces = [f"[{words[n][0]}]" if n == on and not terminal.colour_depth() else
                  f" {terminal.styled(words[n][0], 'muted')} " for n in shown]
         room = (start := width - sum(map(terminal.cells, faces))) - bool(shown)
-        line, rest = "  " + terminal.pad(cells[0], min(wide[0], room - 2)), kept[1:]
+        size, rest = min(wide[0], room - 2), kept[1:]
+        line = "  " + (terminal.pad(cells[0], size) if terminal.cells(cells[0]) > size else
+                       cells[0] + " " * (size - terminal.cells(cells[0])))
         if row in texts:        # over its empty cells, up to the next that is not or the end
             then = next((n for n in rest if cells[n]), None)
             free = (sum(wide[n] + 2 for n in rest if n < then) if then else
@@ -89,12 +91,13 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
         line, places[at] = (line + gap).rstrip(), (row, [(1, width, None)])
         if active:
             line = terminal.highlight(line, band=not shown)
-        if shown:
-            line += " " * (start - terminal.cells(line))
+        if shown:       # by column: a terminal may draw an emoji before them narrower than counted
+            line += f"{' ' * (start - terminal.cells(line))}\033[K\033[{start + 1}G"
         for n, face in zip(shown, faces):
             size = terminal.cells(face)
             line += terminal.selected(face, 1, size) if n == on else face
-            places[at][1].insert(-1, (start + 1, start + size, n, row, words[n][1]))
+            places[at][1].insert(-1, (start + 1, start + size, *(
+                (n, row, words[n][1]) if words[n][1] else (None, None))))
             start += size
         if cell:
             line = terminal.selected(line, *cell[:2]) if on == 0 else line

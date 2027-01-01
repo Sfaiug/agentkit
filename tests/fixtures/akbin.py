@@ -83,10 +83,7 @@ _BOX = (*_FILES, "--unshare-net", "--unshare-pid", "--proc", "/proc")
 
 
 @functools.cache
-def boxable(box=_BOX):
-    """Whether bubblewrap can build `box` here, `home.tick()`'s unless named.  A test that only
-    ever boxes with `boxed=True` names `_FILES`: a loaded host can take over a minute to make the
-    network namespace it never enters."""
+def _boxable(box):
     # The piece's shared marker speaks for the tick's box alone: a host may build only `_FILES`.
     mark = os.environ.get("AKBIN_BOXABLE_FILE") if box == _BOX else None
     if mark and Path(mark).is_file():
@@ -101,6 +98,16 @@ def boxable(box=_BOX):
         except OSError:
             pass
     return ok
+
+
+def boxable(box=_BOX):
+    """Whether bubblewrap can build `box` here, `home.tick()`'s unless named.  A test that only
+    ever boxes with `boxed=True` names `_FILES`: a loaded host can take over a minute to make the
+    network namespace it never enters."""
+    return _boxable(tuple(box))
+
+
+boxable.cache_clear = _boxable.cache_clear
 
 
 def _binds(*paths):

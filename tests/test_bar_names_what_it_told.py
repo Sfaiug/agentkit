@@ -346,7 +346,7 @@ class NamesWhatItTold(Sandbox):
         statusbar.retell({"name": "beta"})
         self.assertEqual(self.written(), {self.ids["acme"], self.ids["gamma"]})
         self.assertEqual(self.marker.stat().st_mtime, 300)
-        self.assertIn("1 other seat needs you", self.option("acme", statusbar.NEED))
+        self.assertIn("1 other needs you", self.option("acme", statusbar.NEED))
         self.calls.clear()
         self.look()      # each own options' digest is true still, and each right end's
         self.assertEqual(self.written(), set())
@@ -366,7 +366,7 @@ class NamesWhatItTold(Sandbox):
             statusbar._write("acme", "idle")
             watch.seat_write("beta", word="needs you", reason="", word_since=None)
             statusbar._write("gamma", "working")
-        self.assertIn("1 other seat needs you", self.option("gamma", statusbar.NEED))
+        self.assertIn("1 other needs you", self.option("gamma", statusbar.NEED))
 
     def test_a_cached_listing_cannot_write_a_reused_id_in_another_home(self):
         with look.one_look():
@@ -434,7 +434,7 @@ class NamesWhatItTold(Sandbox):
         watch.seat_write("beta", word="needs you", reason="", word_since=None)
         with patch.object(orch, "tmux_options", replace), look.one_look():
             statusbar._write("acme", "working", every=True)
-        self.assertIn("1 other seat needs you", self.option("gamma", statusbar.NEED))
+        self.assertIn("1 other needs you", self.option("gamma", statusbar.NEED))
 
     def test_own_options_refused_part_way_come_right_on_the_next_look_whatever_it_says(self):
         self.refused = (self.ids["acme"], statusbar.TOPS[1])
@@ -496,7 +496,7 @@ class NamesWhatItTold(Sandbox):
         self.refused = (self.ids["acme"], statusbar.FOLD)
         watch.seat_write("beta", word="needs you", reason="", word_since=None)
         statusbar.retell({"name": "beta"})
-        self.assertIn("1 other seat needs you", self.option("acme", statusbar.NEED))
+        self.assertIn("1 other needs you", self.option("acme", statusbar.NEED))
         self.refused = None
         watch.seat_write("beta", word="idle", reason="", word_since=None)
         self.look()

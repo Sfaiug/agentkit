@@ -40,12 +40,12 @@ def typed(cfg, provider, plan, paid="USD"):
 
 
 def parse(text):
-    """`text` as a price a month: digits, with at most two more after one `.`, at most
+    """`text` as a price a month: digits, with at most two more after one `.` or `,`, at most
     MAX_PRICE, int where whole else float; None for anything else.  0 is
     a price: a plan that ended can go on as a free one no manifest names."""
-    if not isinstance(text, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", text):
+    if not isinstance(text, str) or not re.fullmatch(r"[0-9]+(?:[.,][0-9]{1,2})?", text):
         return None
-    value = decimal.Decimal(text)
+    value = decimal.Decimal(text.replace(",", "."))
     if value > MAX_PRICE:
         return None
     return int(value) if value == value.to_integral_value() else float(value)

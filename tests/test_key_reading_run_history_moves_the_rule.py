@@ -1,8 +1,8 @@
-"""`Your runs` and `Limits` on `c` wait on the home's run history off the drawing thread:
-each shows its own title in the header, `reading what your runs did` beside the spinner under
-it, and the header rule's rainbow gliding past `motion.WAIT` with its characters unchanged.
-Only Your runs offers `esc back`. Other keys are let go, and once the read lands each page
-settles on what a home never held settles on, with nothing those keys would have done.
+"""`Your runs` on `c` waits on the home's run history off the drawing thread: it shows its own
+title in the header, `reading what your runs did` beside the spinner under it, and the header
+rule's rainbow gliding past `motion.WAIT` with its characters unchanged.  It offers `esc back`,
+other keys are let go, and once the read lands the page settles on what a home never held
+settles on, with nothing those keys would have done.  `Settings` opens without reading it.
 
 The owner (24 Nov 2026): every wait shows the header rule's light.  Black-box: `AK_BIN` in a
 true-colour terminal (tests/fixtures/akterm.py) with `AK_MOTION_CLOCK` held, over an unfinished
@@ -32,7 +32,6 @@ NOW = int(time.time())
 DOING = "reading what your runs did"
 SPINNER = "▖▘▝▗"                # motion.SPINNER: a glyph of it beside what a wait waits on
 YOUR_RUNS = "agentkit · config · your runs"
-LIMITS = "agentkit · config · limits"
 
 
 def settled(screen):
@@ -160,8 +159,10 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
                                 or any(line.startswith("□") for line in lines(s))))
         self.assertEqual([line for line in shown if line.startswith("□")], ["□ Opus 5.5 xhigh      0"])
 
-    def test_limits_waits_with_gliding_rule_and_drops_keys(self):
-        self.verify_page("Limits", LIMITS, lambda s: "←→ value" in s, ("Escape", "p", "Right"))
+    def test_settings_opens_while_nothing_can_read_the_history(self):
+        term = self.config(self.home(held=True)[0])
+        term.open("Settings")
+        self.assertIn("› Review rounds", term.wait("←→ value"))
 
 
 if __name__ == "__main__":

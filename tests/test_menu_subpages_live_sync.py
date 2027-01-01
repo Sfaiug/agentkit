@@ -16,7 +16,7 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, handback, menu, orch, terminal, warm  # noqa: E402
+from agentkit import config, handback, menu, orch, past_page, terminal, warm  # noqa: E402
 
 OPENED = 100.0                     # when `p` opens, on the test's monotonic clock
 ALPHA, BETA, GAMMA, DELTA = ({"name": name, "repo": "/x/acme", "path": "/", "closed": 900 - n}
@@ -99,11 +99,9 @@ class Past(unittest.TestCase):
         for target, name, value in (
                 (warm, "subscribe", lambda *_a, **_kw: self.ours),
                 (warm, "latest_stamped", Mock(side_effect=lambda *_a, **_kw: self.frame)),
-                (orch, "listing", Mock(side_effect=self.listing)), (menu, "time", clock),
+                (orch, "listing", Mock(side_effect=self.listing)), (past_page, "time", clock),
                 (menu, "matrix_key", self.matrix_key), (menu, "remove_seat", Mock()),
-                (menu, "past_said", Mock(return_value=("", ""))),
-                (menu, "past_body", Mock(wraps=menu.past_body)),
-                (menu, "seat_progress", lambda *_a, **_kw: (0, 0)),
+                (past_page, "said", Mock(return_value=(0, 0, ""))),
                 (orch, "listed", lambda *_a, **_kw: {}),
                 (orch, "checkout_of", lambda repo, **_kw: Path(repo))):
             stack.enter_context(patch.object(target, name, value))
@@ -118,8 +116,9 @@ class Past(unittest.TestCase):
         return self.listed
 
     def matrix_key(self, _title, _body, _places, rows, here, top, *_a, timeout=None, wake=None,
-                   ticks=False, **_kw):
+                   ticks=False, placed=None, **_kw):
         self.assertTrue(ticks)
+        placed[0] = ()                  # drawn
         self.waits.append(([name for _, name in rows], timeout, wake))
         return next(self.steps)(), here, None, top
 
@@ -140,9 +139,8 @@ class Past(unittest.TestCase):
         drawn = self.opened([ALPHA, BETA], self.read([dict(BETA, restart="starts fresh"), GAMMA],
                                                      OPENED + 1))
         self.assertEqual(drawn, [["alpha", "beta"], ["beta", "gamma"]])
-        self.assertEqual([call.args[0]["name"] for call in menu.past_said.call_args_list],
-                         ["alpha", "beta", "beta", "gamma"])       # a seat read changed, again
-        self.assertEqual(list(menu.past_body.call_args.args[3]), ["beta", "gamma"])  # alpha gone
+        self.assertEqual([call.args[0] for call in past_page.said.call_args_list],
+                         ["alpha", "beta", "beta", "gamma"])       # each plan every draw
         self.assertEqual({wait[1:] for wait in self.waits}, {(None, self.ours)})  # the word alone
         orch.listing.assert_not_called()
 
@@ -159,11 +157,11 @@ class Past(unittest.TestCase):
             work()
             self.now += 5
         self.listed = [BETA]
-        with patch.object(menu, "asking", lambda *_a: lambda *_q: True), \
-                patch.object(menu, "fade_out"), patch.object(menu, "waited", removing):
-            drawn = self.opened([ALPHA, BETA], lambda: "x", self.read([ALPHA, BETA], OPENED + 3))
+        with patch.object(menu, "fade_placed"), patch.object(menu, "waited", removing):
+            drawn = self.opened([ALPHA, BETA], lambda: "x", lambda: "left", lambda: "enter",
+                                self.read([ALPHA, BETA], OPENED + 3))
         menu.remove_seat.assert_called_once_with("alpha", False)
-        self.assertEqual(drawn, [["alpha", "beta"], ["beta"], ["beta"]])
+        self.assertEqual(drawn, [["alpha", "beta"]] * 3 + [["beta"], ["beta"]])
         orch.listing.assert_called_once_with()
 
     def test_the_pointer_reads_nothing_with_a_server_or_without(self):

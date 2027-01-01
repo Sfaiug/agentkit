@@ -79,16 +79,17 @@ class DoneCheckMeasurements(unittest.TestCase):
         self.assertEqual(len({first, second, third}), 3)
 
         rows = self.db.execute("SELECT session, model, effort, at, gaps, checker, checker_harness, "
-                               "checker_model, seconds, fingerprint FROM done_checks ORDER BY rowid").fetchall()
+                               "checker_model, seconds, fingerprint, asks_once FROM done_checks "
+                               "ORDER BY rowid").fetchall()
         seat = ("lagoon", "opus", self.cfg["models"]["opus"]["effort"], 100)
         astra = ("astra", "codex", self.cfg["models"]["astra"]["model"])
         opus = ("opus", "claude", self.cfg["models"]["opus"]["model"])
         self.assertEqual(rows, [
-            ("acme", "lead", "low", 1, 3, None, None, None, None, None),
-            (*seat, 0, *astra, 2.75, first),
-            (*seat, 1, *astra, 5.5, first),
-            (*seat, 0, *opus, 2.75, second),
-            (*seat, 0, *opus, 2.75, third)])
+            ("acme", "lead", "low", 1, 3, None, None, None, None, None, None),
+            (*seat, 0, *astra, 2.75, first, 1),
+            (*seat, 1, *astra, 5.5, first, 1),
+            (*seat, 0, *opus, 2.75, second, 1),
+            (*seat, 0, *opus, 2.75, third, 1)])
         saved = "\n".join(self.db.iterdump())
         self.assertNotIn(ASK, saved)
         self.assertNotIn(STEP, saved)

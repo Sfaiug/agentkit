@@ -460,12 +460,13 @@ class SeatMove(Sandbox):
 
     def test_a_side_chat_on_its_pane_keeps_a_codex_seat_running_without_its_server(self):
         config.update_session(SEAT, orchestrator="astra")
-        self.pane = capture("codex-covered-pane.txt")
+        covered, self.pane = capture("codex-covered-pane.txt"), capture("codex-prompt-pane.txt")
         before = self.record()
-        with patch.object(harness.Harness, "side_chat_open", return_value=None):
-            self.assertEqual(self.move("opus"), f"{SEAT} stays on astra: close its side chat first")
-        self.assertEqual((self.respawned, self.record()), ([], before))
-        self.pane = capture("codex-prompt-pane.txt")
+        for screens in [covered], [self.pane, covered], [None, covered]:    # opened since its first look, or that one failed
+            with patch.object(harness.Harness, "side_chat_open", return_value=None), \
+                    patch.object(watch, "screen_of", side_effect=screens):
+                self.assertEqual(self.move("opus"), f"{SEAT} stays on astra: close its side chat first")
+            self.assertEqual((self.respawned, self.record()), ([], before))
         self.assertEqual(self.move("opus"), "")
 
     def test_a_side_chat_check_reads_models_added_while_confirming(self):
@@ -481,7 +482,7 @@ class SeatMove(Sandbox):
         with look.one_look(), patch.object(harness.Harness, "side_chat_open", return_value=None):
             orch.loaded()   # primes the pass with pre-confirmation config
             note = orch.switch_orchestrator(self.cfg, SEAT, "opus", providers={}, asked=confirm)
-        self.assertEqual(note, f"{SEAT} stays on astra: close its side chat first")
+        self.assertEqual(note, f"{SEAT} stays on luna: close its side chat first")
         self.assertEqual((self.respawned, self.record()["orchestrator"]), ([], "luna"))
 
     def test_a_side_chat_on_its_pane_keeps_a_seat_whose_model_left_config(self):

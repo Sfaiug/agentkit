@@ -6,7 +6,7 @@ its state as a chip -- its glyph and word on its colour in the text that reads o
 `! needs you` (`chip`) -- then the seat's name in bold, no model's (the owner,
 25 Dec 2026: "that's a pop-up"), then its progress line, as its menu row draws it, as wide as `BARS`
 lets it be.  Its right end, while another seat on ak's own server needs you, says so in its yellow,
-`! 2 other seats need you`, a click away from the first of them; where it does not fit beside
+`! 2 others need you`, a click away from the first of them; where it does not fit beside
 the left part the line narrows, then it folds to `! 2 need you`, and only then is the left part
 cut.  Line two is each task in flight as its squares, then what
 the seat needs you for where its chat cannot say it: an expired login, a parked run,
@@ -218,7 +218,7 @@ def _left():
         found = whole(reasoned, _cut(reasoned, short, prefix, whole(alone, found)))
     # Reserve every button (or the key). Until the write finishes (`_own`), a long
     # explanation may still be arriving in pieces, so none fits.
-    spare = "#{?" + TOLD + "," + beside(_LONGER[-1]) + ",-1}"
+    spare = "#{?" + TOLD + "," + beside(_LONGER[-1], cut=2) + ",-1}"
     for option in reversed(DETAILS):
         found = whole(option, found, spare)
     return found
@@ -439,7 +439,7 @@ def seats(listed=None):
 
 def others(found, name):
     """The right end of `name`'s line one, from `seats()`, each option that draws it and its
-    text: how many other seats need you, `! 2 other seats need you` in that word's colour and
+    text: how many other seats need you, `! 2 others need you` in that word's colour and
     bold, as its chip is (`NEED`), and the same short, `! 2 need you`, for a client too narrow
     for both it and this seat's name (`FOLD`); each again lit (`LIT`), in the tone a cell
     turning that word pulses to on the `ak` screen (`motion.pulsing`); or nothing; and `HIT`,
@@ -451,7 +451,7 @@ def others(found, name):
     if not needs:
         return dict.fromkeys((*LIT, *LIT.values(), HIT), "")
     mark, many = terminal.state_glyph("needs you"), len(needs)
-    said = f"{mark} {many} other {'seat needs' if many == 1 else 'seats need'} you"
+    said = f"{mark} {many} {'other needs' if many == 1 else 'others need'} you"
     short = f"{mark} {many} {'needs' if many == 1 else 'need'} you"
     edge = terminal.cells(said) + 1     # the space after it, at the client's edge
     hit = f"#{{?#{{&&:#{{e|>:{AT},1}},#{{e|<=:{AT},{edge}}}}},{needs[0]},}}"

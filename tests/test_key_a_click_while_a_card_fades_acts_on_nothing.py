@@ -2,8 +2,8 @@
 fade would read it at rows that moved under it.  The owner, 10 Nov 2026: "Make sure every screen
 feels and is operated in the same sort of way."
 
-On past sessions, `x` on the first and a click on `× Remove`, then, the clock held inside the
-card's fade, a click where a session's row stands once the list is back: past the fade the list
+On past sessions, `x` on the first and a click on `yes`, then, the clock held inside the
+row's fade, a click where a session's row stands once the list is back: past the fade the list
 is back without the first, and Esc, read after that click had it been kept, leaves it, no session
 reopened.  On `Subscriptions`, `Remove` picked and a click on `✓ Keep`'s cell inside the fade:
 past it the page is `Subscriptions`, and Up, read after that click had it been kept, moves its
@@ -53,21 +53,19 @@ class AClickWhileACardFadesActsOnNothing(unittest.TestCase):
     def test_on_past_sessions_a_click_where_a_row_comes_reopens_nothing(self):
         self.home, self.term, _ = opened(self, held=OPENED, COLORTERM="truecolor")
         self.term.keys("x")
-        self.term.wait("› ✓ Keep")
         self.at(PICKED)
-        card = [plain(line) for line in settled(self.term, "× Remove")]
-        remove, below = (next(n for n, line in enumerate(card) if text in line)
-                         for text in ("× Remove", "It can no longer be reopened."))
+        asked = [plain(line) for line in settled(self.term, "remove it?")]
+        row = next(n for n, line in enumerate(asked) if "remove it?" in line)
         self.raw = self.home.root / "raw"
         self.raw.touch()
         self.home.tmux("pipe-pane", "-t", self.term.pane, f"cat >{self.raw}", server=SERVER)
-        self.click(card[remove].index("×") + 1, remove + 1)
-        self.click_while_fading("Remove fix-api", 3, below + 1)
+        self.click(asked[row].index("yes") + 1, row + 1)
+        self.click_while_fading("remove it?", 3, row + 1)
         self.at(GONE)
         screen = self.term.wait(lambda screen: (KEYS in screen and "fix-api" not in screen)
                                 or "reopened conv-" in screen)
         self.assertNotIn("reopened conv-", screen)
-        self.assertRegex(lines(screen)[below], r"^. \d+  old-search ")
+        self.assertRegex(lines(screen)[row], r"^. \d+  fix-web ")
         self.term.keys("Escape")        # read after that click, had it been kept
         left = self.term.wait(lambda screen: "esc leave" in screen or "reopened conv-" in screen)
         self.assertIn("esc leave", left)

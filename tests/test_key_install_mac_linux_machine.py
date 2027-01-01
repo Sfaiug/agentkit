@@ -8,6 +8,8 @@ one of its own where Lima takes one, and the Mac's checkout at the same commit, 
 Mac's or none where the Mac has none; runs the Linux server install in it, with a terminal when it
 has one; starts it with the Mac; and records it as the Mac's server, reached over a local ssh
 alias.  A second install finds it and changes nothing already right; a client stays a client.
+The bridge's explicit `--client ALIAS` leaves even the Mac's own machine alone, with no calls to
+limactl or sudo and no command inside the machine.
 A machine made before its folder gets it as ak next starts it, Lima editing a stopped machine's
 file only, and an install that finds it running without says how to bring that on.
 Black-box: install.sh of the checkout `AK_BIN` names, or of a Mac's own copy of it, runs in an
@@ -418,6 +420,15 @@ class Client(unittest.TestCase):
                 self.assertEqual(mac.lima(), [])
                 self.assertEqual(mac.inside(), [])
                 self.assertEqual(mac.server(), alias)
+
+    def test_an_install_told_the_mac_is_its_own_machines_client_leaves_the_machine_alone(self):
+        mac = Mac()
+        self.addCleanup(mac.close)
+        mac.install()
+        before = mac.lima(), mac.inside(), mac.home.calls("sudo")
+        mac.install("--client", mac.server().strip())
+        self.assertEqual((mac.lima(), mac.inside(), mac.home.calls("sudo")), before)
+        self.assertEqual(mac.server(), "lima-ak\n")
 
 
 if __name__ == "__main__":

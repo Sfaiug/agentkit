@@ -26,7 +26,8 @@ MARK = ""
 
 # a sentence's end: its stop, any closing quote, bracket or emphasis, then the spaces before
 # the next sentence on the same line
-END = re.compile(r"[.!?;][\"')\]*_`]* +(?=\S)")
+CLOSERS = r"[\"')\]*_`”’»]*"
+END = re.compile(rf"[.!?;]{CLOSERS} +(?=\S)")
 
 
 def cut(text):
