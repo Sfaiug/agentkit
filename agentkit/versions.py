@@ -492,7 +492,7 @@ def keep_times(live, new, commit):
         pass            # a time not kept costs one restart
 
 
-def switch(live, commit, *, rollback=False):
+def switch(live, commit, *, rollback=False, cleanup=None):
     """Put `commit` live at `live`, swapped in whole: "" once it is or there is nothing to move,
     None to wait for a tick, else why it failed. Forward only, except a rollback to an ancestor."""
     from . import update
@@ -547,8 +547,11 @@ def switch(live, commit, *, rollback=False):
         return None
     if rollback:
         keep.unlink(missing_ok=True)
-    if intermediate:
+    if intermediate and cleanup is None:
         tidy(live)
     else:
         repair(live, new)
+        if intermediate:
+            # The installer needs the two records right away. Scan the rest once it finishes.
+            cleanup.callback(tidy, live)
     return ""

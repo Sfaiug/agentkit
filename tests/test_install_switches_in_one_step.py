@@ -243,6 +243,54 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         self.assertEqual(self.swapped_out(), [self.old])
         self.assertEqual(git(versions.kept(), "rev-parse", "HEAD"), self.old)
 
+    def test_intermediate_moves_repair_before_install_and_scan_after_it(self):
+        self.go_live(final=False)
+        keep, scans = versions.kept(), []
+        pending = config.STATE / update.PENDING
+
+        def progress(done, total):
+            if done == total - 1:     # install.sh is about to read the checkout
+                replaced, = set(keep.parent.iterdir()) - {keep}
+                for path in (self.clone, replaced):
+                    self.assertEqual((versions.owned(path) / "gitdir").read_text().strip(),
+                                     str(path / ".git"))
+                self.held.add(str(replaced))
+
+        def processes():
+            with update.moving() as lock:
+                self.assertIsNone(lock)
+            scans.append((self.installs(), pending.exists(), versions.kept()))
+            return self.held, {}
+
+        with patch.object(gc, "tmp_processes", processes), redirect_stdout(io.StringIO()):
+            third = self.push("third")
+            self.assertEqual(update.update_agentkit(progress), 0)
+            self.live(third)
+            self.assertEqual(self.swapped_out(), sorted([self.old, self.new]))
+            self.held.clear()
+            (self.clone / "mine").touch()
+            (self.root / "broken").touch()
+            fourth = self.push("fourth")
+            self.assertEqual(update.update_agentkit(), 3)
+        self.live(fourth)
+        self.assertEqual(scans, [(2, False, keep), (3, True, keep)])
+        self.assertTrue(pending.exists())
+        self.assertEqual(self.swapped_out(), sorted([self.old, third]))
+
+    def test_a_failed_client_start_keeps_the_failed_checkout_after_restoring(self):
+        self.go_live(final=False)
+        (config.STATE / "server").write_text("acme\n")
+        third = self.push("third")     # no bin/ak to start
+        with patch.dict(os.environ, {"AK_NOTIFY_SINK": "dry-run"}), \
+                patch.object(gc, "tmp_processes", return_value=(set(), {})), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(update.update_agentkit(), 1)
+        self.live(self.old)
+        self.assertEqual(self.installs(), 3)
+        self.assertFalse((config.STATE / update.PENDING).exists())
+        self.assertIsNone(versions.kept())
+        self.assertEqual(self.swapped_out(), [third])
+
     def test_a_tick_completing_during_checkout_sets_the_new_way_back(self):
         self.go_live(final=False)
         third = self.push("third")
