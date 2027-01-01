@@ -5565,15 +5565,18 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     read on.  `top` stays where it was while the page holds every line of `here`, or for a row
     taller than the page its `keyed`th line (from 0), or with none any of its lines, clear of
     page_said where the page has room for both, as it has for a list's row, else moves the least
-    that makes it so, never past the last page; the pointer lighting a row, or leaving rows,
-    never turns it."""
+    that makes it so, never past the last page; a cell of a row that is one of its own (a choice
+    of tables.OPEN) keeps all of that row where the page has room for it; the pointer lighting a
+    row, or leaving rows, never turns it."""
     room = page_room(under, keys, over, lead)
     short = room < page_least(body, places)
     room = max(2, room - 1) if short and room > 1 else max(1, room)
     # A page too short for every row follows `here` rather than keep its top, which a review of
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
-    drawn = [line for line in places if here in rows_on(places, line)] or [0]
+    drawn = [line for line in places if here in rows_on(places, line)]
+    whole = [line for line in places if drawn and places[line][0] == places[drawn[0]][0] is not None]
+    drawn = whole if whole and whole[-1] - whole[0] < room else drawn or [0]
     if (terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
@@ -5707,8 +5710,7 @@ def note_lines(note):
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
                over_places=None, lead=None, keyed=None, placed=None, doing="",
-               room_keys=None, flash=None, wake=None, ticks=False, decorate=None, beside=None,
-               on=None):
+               room_keys=None, flash=None, wake=None, ticks=False, decorate=None, beside=None):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -5719,9 +5721,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     `body`'s, and `over_places` are `over`'s, each cell on a line a row of its own (a meter on
     `c`).  ↑/↓, k/j and the wheel move `here` through `rows`, turning the pages of a row
     taller than the page, as far as its line `keyed` stays shown (matrix_page), before
-    they leave it, and ←/→ along those that share a line (terminal.moved).  Where `rows` names
-    the cells of `here` in its place, each is a row to them: they go from `on`, the one lit, and the
-    `here` returned is the one they reach.  A click on a row
+    they leave it, and ←/→ along those that share a line (terminal.moved), turning those pages
+    too; a swipe goes where its notches would one by one.  A click on a row
     makes it `here`, and one on a cell makes that the column, acting `space` on the first
     `marks` columns and `click` on another's; `column` is None where
     no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
@@ -5817,20 +5818,22 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         clock.settle()                # a key ends what moves on its last frame
     if act in ("esc", "eof"):       # the end of a box's keys closes it and asks nothing
         return "eof" if terminal.BOX and act == "eof" else "back", here, column, top
-    step, drawn = terminal.step(key), [*(over_places or {}).values(), *places.values()]
-    lit = on or here
-    if step and rows:
-        mine = [line for line, (row, _) in places.items() if row == lit]
+    step, along = terminal.step(key), (act == "right") - (act == "left")
+    drawn, way = [*(over_places or {}).values(), *places.values()], 1 if step + along > 0 else -1
+
+    def paged(top):
+        return matrix_page(body, places, here, top, below, sized, over, lead, keyed)[0]
+    for notch in range(abs(step or along) if here in rows or step and rows else 0):
+        top = paged(top) if notch else top        # as the next draw would have it
+        to = terminal.moved(here, rows, drawn, way * bool(step), along)
+        mine = [line for line in places if here in rows_on(places, line)]
         # a short page's top line is not its own once turned past the row's first (page_shown)
-        turn = room - (1 < room < page_least(body, places))
-        turned = matrix_page(body, places, here, top + step * turn, below, sized, over, lead,
-                             keyed)[0]
-        if mine and (mine[-1] >= top + room if step > 0 else mine[0] < top) and turned != top:
+        turned = paged(top + way * (room - (1 < room < page_least(body, places))))
+        if ((step or to != here) and mine and turned != top
+                and (mine[-1] >= top + room if way > 0 else mine[0] < top)):
             top = turned          # a row taller than the page: its next page before the next row
         else:
-            here = terminal.moved(lit, rows, drawn, step)
-    elif act in ("left", "right") and lit in rows:
-        here = terminal.moved(lit, rows, drawn, along=1 if act == "right" else -1)
+            here = to
     return act, here, column, top
 
 
@@ -7084,14 +7087,13 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              if on in acts else None)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
         # shows, gliding there. When the choices wrap, let the keys take the frame's spare line.
-        choice = on if here == tables.OPEN else None      # an arrow goes to one as to a row
+        picks = here == tables.OPEN and on in acts      # each choice a row, `on` the one lit
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places,
-                                              [*ids[:-1], *choices] if choice else ids, here,
-                                              top, said, keys, timeout=STIR, marks=0, on=choice,
+                                              [*ids[:-1], *choices] if picks else ids,
+                                              on if picks else here,
+                                              top, said, keys, timeout=STIR, marks=0,
                                               room_keys="" if len(spots) > 1 else None,
                                               clock=clock, moves=moves, wake=hub.fd,
-                                              keyed=next((line for line, (_, words) in spots.items()
-                                                          for word in words if word[-1] == on), 0),
                                               flash=(here, choices.index(on))
                                               if flash and on in acts else None)
         # a spend's light and an added login's rise are the page back's, kept while each draw
@@ -7101,15 +7103,15 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             clock.touched = {key: lights.get(key, since) for key, since in clock.touched.items()
                              if (key[0] != "spent" or key in lights)
                              and (key[0] != "added" or key in coming)}
-        if clicked is not None:
+        if moved in acts:
+            moved, on = tables.OPEN, moved
+        elif clicked is not None:
             if moved != at and moved in visible:    # a standing answer, pressed from another row
                 at, lit, acts = moved, moved[1], visible[moved]
                 visible = {at: acts}
                 choices = list(acts)
                 opened = fresh, True
             on = choices[clicked]
-        elif choice and moved in choices:
-            moved, on = tables.OPEN, moved
         here, flash = moved, None
         if act is None:
             hub.drain()               # the warm server's word, if one woke it, taken

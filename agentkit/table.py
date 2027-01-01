@@ -116,8 +116,7 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
 def offered(lead, words, width, on=None):
     """(lines, `matrix_key`'s places from 0) of row OPEN: `lead`, then `words`, (text, identity)
     each, number `on` lit, wrapped in `width` between two of them, under the first; one wider
-    than a line of its own folds at its words.  An arrow goes from one to another where
-    `matrix_key` has their identities as its rows, and the one lit `on`."""
+    than a line of its own folds at its words.  Each is a row of its own."""
     line = f"  {lead}" if on is None else terminal.highlight(f"  {lead}", band=False)
     lines, begins, spots, gap = [], terminal.cells(lead) + 4, {}, 2
     for n, (word, identity) in enumerate(words):
@@ -131,7 +130,8 @@ def offered(lead, words, width, on=None):
                     f" {terminal.styled(piece, 'muted')} ")
             line += " " * (start - terminal.cells(line)) + (
                 terminal.selected(face, 1, size) if n == on else face)
-            spots.setdefault(len(lines), []).append((start + 1, start + size, n, OPEN, identity))
+            spots.setdefault(len(lines), []).append(
+                (start + 1, start + size, n, identity, identity))
             gap = 1
     lines.append(line.rstrip())
     return lines, {n: (OPEN, [*spots.get(n, ()), (1, width, None)]) for n in range(len(lines))}

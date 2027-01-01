@@ -253,25 +253,26 @@ class AddedInItsLine(unittest.TestCase):
         self.assertEqual(call["argv"], [])
         self.assertNotIn(call["env"].get("AGENTKIT_ACCOUNT"), (None, "default", "two"))
 
-    def test_a_choice_folded_at_its_words_is_beside_over_and_under_others_by_each_line(self):
+    def test_a_choice_folded_at_its_words_is_one_row_on_each_of_its_lines(self):
         akconfig.write(self.home, {"fable": "claude", "astra": "codex"}, providers={
             "openai": {"mode": "subscription", "name": "Acme Cloud Services International"}})
         self.term.resize(40, 20)
         self.term.wait("Acme Cloud…")
         self.term.keys("+")
         self.term.wait("› Add  [Claude]  Acme Cloud Services\n        International   Muse   Grok\n")
-        for way, choice in (("Right", "International"), ("Right", "Muse"), ("Up", "International"),
-                            ("Left", "Claude"), ("Down", "International"), ("Down", "Gemini")):
+        for way, lit in (("Right", "[International]"), ("Right", "[Muse]"), ("Up", "[International]"),
+                         ("Left", "[Claude]"), ("Down", "[International]"), ("Down", "[Gemini]")):
             self.term.keys(way)
-            self.term.wait(f"[{choice}]")
-
-    def test_a_swipe_goes_as_far_as_its_notches_sent_one_by_one(self):
-        self.term.resize(40, 20)
-        self.term.offers()
-        self.term.keys("Down")
-        self.term.wait("[Gemini]")
-        self.term.type("\x1b[<64;10;9M" * 4)      # the line over it, then a login each
-        self.term.wait("› Claude I ")
+            self.term.wait(lit)
+        self.term.type("\x1b[<64;10;9M" * 2)      # one swipe, as far as ↑ twice
+        self.term.wait("› Acme Cloud… ")
+        self.term.resize(40, 6)     # a page of one line: all of its name before the next choice
+        self.term.keys("+")
+        for way, lit in (("Right", "[Acme Cloud Services]"), ("Right", "[International]"),
+                         ("Down", "[Gemini]"), ("Up", "[International]"),
+                         ("Up", "[Acme Cloud Services]"), ("Down", "[International]")):
+            self.term.keys(way)
+            self.term.wait(lit)
 
     def test_a_click_beside_its_choices_adds_nothing(self):
         self.term.offers()

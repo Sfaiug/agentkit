@@ -1782,14 +1782,14 @@ def step(key):
 def moved(here, rows, drawn, down=0, along=0):
     """The one of `rows` an arrow takes the highlight to from `here`: `down` that many lines or
     `along` its own, stopping at the ends.  Each row is a line but those that are cells of one
-    line `drawn`, as `under` reads them, or their names -- meters, buttons, choices -- which ↑/↓
-    leave for the one over or under their middle, or the nearest to it.  One folded onto more
-    lines is a cell of each: ↑ and ← leave it from its first line, ↓ and → from its last."""
+    line `drawn`, as `under` reads them -- meters, buttons, choices -- which ↑/↓ leave for
+    the one over or under their middle, or the nearest to it.  One folded onto more lines is a
+    cell of each: ↑ and ← leave it from its first line, ↓ and → from its last."""
     spots = {}
     for line, (_, cells, *_) in enumerate(drawn):
         for cell in cells:
             if cell[3:]:
-                spots.setdefault(cell[-1], []).append((line, *cell[:2]))
+                spots.setdefault(cell[3], []).append((line, *cell[:2]))
     lines = [list(line) for _, line in groupby(
         ((row, *spot) for row in rows for spot in spots.get(row, [(row, 0, 0)])),
         lambda cell: cell[1])]
