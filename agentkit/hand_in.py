@@ -766,6 +766,9 @@ def main(argv):
                                        + '\nFix the cause or hand in `ak hand-in blocked "why"`.')
                 if rows[0].get("role", "").startswith("fixer"):
                     check_fixer_proofs(rows[0], rows[1:])
+                # Again: those commands can write here too, as a formatter does, and the loop commits
+                # what they leave.  The first look spares a refused change their wait.
+                check_workspace(channel, rows)
             # what `checked` let a finding hand in over a follow-up with its proof, it replaces
             kept = [old for old in rows[1:] if row["kind"] != "finding"
                     or old.get("kind") != "follow-up" or site_proof(old) != site_proof(row)]
