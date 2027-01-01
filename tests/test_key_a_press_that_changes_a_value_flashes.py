@@ -1,6 +1,6 @@
 """A press on a `c` page that changed something blinks where it landed while the clock stands:
 Space on Weekly audit's `On`, highlighted or clicked with the highlight on `Orchestrator`, that row on the
-accent, column 1 to the layout's last; → or ← on Settings' `Review rounds` its `▸` or `◂`; the rest
+accent, column 1 to the layout's last, the rest
 as before; of Space twice the second ends the first's blink.  Past motion.FADE and what moves after,
 the page as opened afresh (the owner, 12 and 28 Nov 2026); a press that changes nothing is held
 in tests/test_a_press_that_changes_nothing_blinks_nothing.py.
@@ -129,17 +129,6 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
         self.term.type(f"\x1b[<0;3;{on + 1}M\x1b[<0;3;{on + 1}m")
         self.blinks(before, on, range(100))
         self.assertEqual(plain(self.past(on)[on]), plain(first[on]))
-
-    def test_a_step_blinks_the_arrow_it_went_through(self):
-        off = self.opened("config_settings", review_rounds=0)
-        rounds = next(n for n, row in enumerate(off) if "Review rounds" in plain(row))
-        self.term.keys("Right")
-        self.blinks(off, rounds, [plain(off[rounds]).index("▸")])
-        one = self.past(rounds)
-        self.assertIn("◂ 1 ▸", plain(one[rounds]))
-        self.term.keys("Left")
-        self.blinks(one, rounds, [plain(one[rounds]).index("◂")])
-        self.assertEqual(plain(self.past(rounds)[rounds]), plain(off[rounds]))
 
     def test_a_second_press_ends_the_first_s_blink(self):
         first = self.opened("config_audit")

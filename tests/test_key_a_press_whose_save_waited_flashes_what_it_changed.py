@@ -1,7 +1,7 @@
 """A press whose save waited flashes what it changed, as one saved at once does: Space on the
-second model's worker mark on `c`, and → on Settings' `Review rounds` while its page still comes up,
+second model's worker mark on `c`, and on Settings' `tasks of 250 lines`,
 each with the config lock (the directory config.toml is in) held, `saving config` standing in the
-page's key line's place; the lock let go, what changed, the arrow on Settings, is on the accent,
+page's key line's place; the lock let go, the mark or the row pressed is on the accent, on `c`
 every other row as before the press, and past motion.FADE the page as opened afresh shows the new
 value, which config.toml holds. A wait resized away and back flashes nothing, nor does a save
 refused after its wait, config.toml changed meanwhile by another process, nor a seat's reviewer
@@ -17,7 +17,6 @@ import json
 from pathlib import Path
 import re
 import sys
-import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -58,7 +57,8 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
     held = saving.SavingTheConfigWaitsWithTheRule.held
 
     def terminal(self):
-        """`c`, a login's meter over it, or Settings opened from it, in a terminal of its own."""
+        """`c`, a login's meter over it, or Settings opened from it, its row in force lit, in a
+        terminal of its own."""
         self.fakes["claude"].answer("usage", '{"meters": [{"name": "weekly", "used": 20}]}')
         self.home.ak("usage")       # read before it opens: a first reading moves the page down
         if not self.page:
@@ -66,7 +66,8 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
         term = Terminal(self.home, size=(100, 30), env={
             "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
         term.open("Settings")
-        term.wait("› Review rounds")
+        term.keys("Space")
+        term.wait("› ● tasks of")
         return term
 
     @contextmanager
@@ -90,20 +91,6 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
         opus = row_of(before, "› Opus 5.5")
         return before, opus, grid.lit(before[opus])
 
-    def on_limits(self):
-        """Settings coming up on the held clock: the screen part way, but `Review rounds`' row as
-        at rest, which is how its arrow's flash writes it (menu.blink), and that row's number."""
-        rest = self.opened("config_settings")
-        self.term.keys("Escape")
-        self.term.wait("› Settings")
-        self.term.keys("Enter")
-        was = None
-        while (rows := self.shows(lambda rows: any(
-                plain(row).startswith("› Review rounds") for row in rows))) != was:
-            was = time.sleep(0.2) or rows
-        rounds = row_of(rows, "› Review rounds")
-        return [*rows[:rounds], rest[rounds], *rows[rounds + 1:]], rounds
-
     def test_a_mark_whose_save_waited_flashes_its_cell(self):
         before, opus, mark = self.on_opus()
         self.reached = lambda rows: plain(rows[opus]).startswith("›") and "■" in grid.cell_text(
@@ -121,13 +108,15 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
             self.shows(lambda rows: rows[2:keys] == before[2:keys] and SAVING.fullmatch(
                 plain(rows[keys])))
 
-    def test_a_step_whose_save_waited_flashes_its_arrow_over_the_page_coming_up(self):
-        before, rounds = self.on_limits()
-        with self.saving("Right"):
+    def test_a_choice_whose_save_waited_flashes_its_row(self):
+        chosen = row_of(self.opened("settings"), "› ● tasks of 300") - 1
+        self.term.keys("Up")
+        self.shows(lambda rows: plain(rows[chosen]).startswith("› ○ tasks of 250"))
+        with self.saving("Space"):
             pass
-        self.blinks(before, rounds, [plain(before[rounds]).index("▸")])
-        self.assertIn("◂ 4 ▸", plain(self.past(rounds)[rounds]))
-        self.assertEqual(akconfig.read(self.home)["review_rounds"], 4)
+        self.shows(lambda rows: all(self.accent in look for _, look in rows[chosen][:100]))
+        self.assertIn("› ● tasks of 250", plain(self.past(chosen)[chosen]))
+        self.assertEqual(akconfig.read(self.home)["executor_lines"], 250)
 
     def test_a_wait_resized_away_and_back_flashes_nothing(self):
         _, opus, _ = self.on_opus()
