@@ -614,6 +614,12 @@ class Pending(unittest.TestCase):
         self.assertIsNone(found(same))
         self.assertEqual(found({**same, "tests/__init__.py": ""}), suite_entry.PYTEST)
 
+        # A test's own text can look like Git's reply for the empty __init__.py, and a trace is no failure.
+        reply = f"{self.git('hash-object', '-t', 'blob', '/dev/null')} missing\n"
+        sample = f'def test_reply():\n    reply = """\n{reply}"""\n    assert reply.split()[1] == "missing"\n'
+        with patch.dict(os.environ, GIT_TRACE="1", GIT_TRACE2_EVENT="1", GIT_TRACE_SETUP="1"):
+            self.assertEqual(found({"tests/fee_test.py": sample, "tests/__init__.py": ""}), suite_entry.PYTEST)
+
         # An object lost between two reads, or an object store Git only warns about, is no missing suite.
         self.assertEqual(found({"fee_test.py": plain}), suite_entry.PYTEST)
         blob = self.git("rev-parse", "HEAD:fee_test.py")
