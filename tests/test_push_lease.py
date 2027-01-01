@@ -57,6 +57,49 @@ class PushLease(unittest.TestCase):
         lp = self.reuse_branch()
         self.assertTrue(landing(lp, lambda: run.push(lp)), lp.state.get("merge_note"))
         self.assertEqual(self.on_origin(), run.git(self.wt, "rev-parse", "HEAD"))
+        self.assertEqual(run.git(self.wt, "rev-parse", "--abbrev-ref", "ak/test@{upstream}"), "origin/ak/test")
+        self.assertFalse(run.git(self.wt, "config", "branch.ak/test.rebase", check=False))
+
+    def test_the_branch_tracks_its_own_name_whatever_else_has_it(self):
+        # a clone that fetches only main has no tracking ref, and a tag can share that ref's name
+        for narrow, auto in ((False, "remote"), (True, "always")):
+            with self.subTest(narrow=narrow):
+                run.git(self.wt, "branch", "--set-upstream-to=origin/main", "ak/test")
+                run.git(self.wt, "config", "branch.autoSetupRebase", auto)
+                run.git(self.wt, "config", "branch.ak/test.rebase", "false")
+                if narrow:
+                    run.git(self.wt, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+                else:
+                    run.git(self.wt, "tag", "origin/ak/test", "origin/main")
+                lp, _, _ = make_loop(self.root, self.wt)
+                self.assertTrue(run.push(lp), lp.state.get("merge_note"))
+                self.assertEqual([run.git(self.wt, "config", f"branch.ak/test.{key}")
+                                  for key in ("remote", "merge", "rebase")],
+                                 ["origin", "refs/heads/ak/test", "true"])
+                run.git(self.owner, "push", "origin", "--delete", "ak/test")
+                run.git(self.wt, "update-ref", "-d", "refs/remotes/origin/ak/test")
+                run.git(self.wt, "tag", "-d", "origin/ak/test", check=False)
+
+    def test_a_commit_made_since_the_review_is_never_pushed(self):
+        lp, _, _ = make_loop(self.root, self.wt)
+        reviewed = run.git(self.wt, "rev-parse", "HEAD")
+        # a tag named for the reviewed commit's ID, on another one
+        run.git(self.wt, "tag", reviewed, run.git(self.wt, "commit-tree", "-m", "local build", "HEAD^{tree}"))
+        for method in ("squash", "rebase"):
+            for step in ("_origin_ready", "git_push"):      # right after the review's check, and at the push
+                with self.subTest(method=method, step=step):
+                    run.git(self.wt, "reset", "--hard", reviewed)
+                    lp.state["merge_method"] = method
+                    real = getattr(deliver, step)
+
+                    def late(*args, **kw):
+                        run.git(self.wt, "commit", "--allow-empty", "-m", "draft")
+                        return real(*args, **kw)
+
+                    with patch.object(deliver, step, side_effect=late):
+                        self.assertTrue(run.push(lp), lp.state.get("merge_note"))
+                    self.assertNotEqual(run.git(self.wt, "rev-parse", "HEAD"), reviewed)
+                    self.assertEqual((self.on_origin(), lp.state["delivery_sha"]), (reviewed, reviewed))
 
     def stale_branch(self):
         lp = self.reuse_branch()

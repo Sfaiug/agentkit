@@ -257,11 +257,12 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                     self.assertEqual(raw, {"1/2": [1, 0], "2/2": [1, 1, 1]})
                     self.assertLess(text.index("AK_SHARD=1/2 ---"), text.index("AK_SHARD=2/2 ---"))
 
-    def test_only_separate_confirmed_tip_pieces_can_offer_all_their_tests_for_pricing(self):
+    def test_only_plainly_confirmed_tip_pieces_can_offer_all_their_tests_for_pricing(self):
         checked = self.run_dir, None, "tip", "a" * 40
         for label, second, third, how in (
                 ("too dear", NAMED, ["other.py"], {}),
                 ("one piece", NAMED, [], {}),
+                ("one piece a repair may excuse", NAMED, [], {"split_attempts": []}),
                 ("shared", NAMED, NAMED[:1], {}),
                 ("file and case", NAMED, ["tests/test_acme.py"], {}),
                 ("contradictory exit", NAMED, ["other.py"], {}),
@@ -286,7 +287,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 self.assertEqual((code, killed), (1, False))
                 self.assertIn(("1/3", None), retries)
                 self.assertNotIn("whole replay was omitted", text)
-                if label == "too dear":
+                if label in ("too dear", "one piece"):
                     tests, = asked
                     self.assertCountEqual(tests, second + third)
                 else:
