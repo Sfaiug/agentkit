@@ -235,6 +235,18 @@ def timed_second(wt, repo, repository_id, command, since, at, current_run, curre
     return _Timed([other], current_blobs) if count == PAIR_SAMPLES and leader_max + other_max <= allowance else None
 
 
+def before_choice(run_dir, head, written):
+    """Whether the timing record predates every chosen group on this head."""
+    try:
+        with _snapshot() as db:
+            (first,), = db.execute(
+                "SELECT min(requested_at) FROM checks INDEXED BY checks_run_id "
+                "WHERE run_id=? AND kind='chosen' AND tree=?", (Path(run_dir).name, head))
+            return batch_replay._in_order(0, written, first)
+    except (OSError, sqlite3.Error):
+        return False
+
+
 def whole_files(run_dir, head, command):
     """The files, as Git spells them, that the review's selection of `command` on `head` ran whole.
     None count unless a single clean go timed exactly the tests its receipt names."""

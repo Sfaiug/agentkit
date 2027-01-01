@@ -2354,6 +2354,9 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         if history.check_passed(Path(lp.run_dir).name, "chosen", at, command=named[0]):
             lp.log(f"chosen tests: already passed on {at[:12]}; not running again")
         else:
+            # A resumed review can see newer prices even when it reuses this check.
+            lp.state["chosen_times"] = {at: getattr(named[1], "timed", None)}
+            lp.save()
             quick = _QuickTests(lp, named, at)
             quick.yield_cpu()
             checks_stack.callback(quick.close)

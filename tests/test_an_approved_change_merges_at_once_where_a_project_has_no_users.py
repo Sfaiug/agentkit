@@ -12,7 +12,8 @@ from unittest.mock import Mock, patch
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
 from agentkit import (behind, change_rules, config, deliver, gitcall, history, land, landing_history,
-                      prompts, record, round_tests, roundloop, run, suite_times, verification_delta, watch)
+                      prompts, record, round_tests, roundloop, run, suite_times, verification_delta,
+                      verification_patterns, watch)
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -284,6 +285,12 @@ class Join(JoinBench):
 
         times.write_text(json.dumps({"./" + peer: round_tests.LONGEST}))
         self.assertFalse(self.ahead(lp, peer))
+        # A check predating the saved timing evidence cannot borrow another run's later report.
+        times.write_text(json.dumps({peer: 1, missing: 1}))
+        self.assertFalse(self.decided(lp))
+        times.write_text(json.dumps({peer: round_tests.LONGEST + 1}))
+        self.assertFalse(self.decided(lp))
+        times.write_text(json.dumps({peer: 1}))
         self.assertFalse(self.ahead(lp, missing + "::case"))
         self.assertFalse(self.ahead(lp, missing, selected=None))
         self.assertTrue(self.ahead(lp, "./" + missing))
@@ -302,6 +309,41 @@ class Join(JoinBench):
         times.write_text(json.dumps({"t/test_gone.sh": 1, "t/test_link.sh": 1, "t/helper.sh": 1}))
         self.assertTrue(self.decided(lp))
 
+    def test_delivery_keeps_the_selectors_prices_through_a_restart(self):
+        lp = self.passed(chosen=None)
+        peer, missing = "test_one.sh", "test_two.sh"
+        for path in (peer, missing):
+            (self.owner / path).write_text("true\n")
+        self.integrate_target(lp)
+        lp.state.update(run_id=lp.run_dir.name, base_sha=run.git(lp.wt, "rev-parse", "origin/main"))
+        lp.validation = gitcall.commit_identity(lp.wt)
+        times = suite_times._path(gitcall.repository_ids(lp.wt)[1])
+        times.write_text(json.dumps({peer: 1}))
+
+        def check(lp, named, head):
+            command, tests = named
+            self.assertEqual(tests, [peer])
+            # Another run writes even before the first chosen group starts.
+            times.write_text(json.dumps({peer: 1, missing: round_tests.LONGEST}))
+            with history.check((lp.run_dir, lp.rnd, "chosen", head), command, time.time()) as done:
+                done.update(exit=0, selected={peer: 1})
+            return True, ""
+
+        with patch.object(roundloop, "chosen_tests", check):
+            self.assertEqual(roundloop.review(lp, "work", True, ""), "PASS")
+        lp.state = record.read_state(lp.run_dir)
+        self.assertFalse(self.decided(lp))
+        times.write_text(json.dumps({peer: 1, missing: 1}))
+        self.assertFalse(self.decided(lp))
+
+    def test_a_large_suite_can_still_merge_ahead_with_more_than_a_megabyte_of_timings(self):
+        lp = self.passed(chosen=None)
+        raw = json.dumps({f"packages/module-{n:05}/src/components/__tests__/test_component_{n:05}.py": 1.5
+                          for n in range(15000)})
+        self.assertGreater(len(raw), verification_delta.LIMIT)
+        suite_times._path(gitcall.repository_ids(lp.wt)[1]).write_text(raw)
+        self.assertTrue(self.ahead(lp))
+
     def test_unreadable_or_ambiguous_times_cannot_establish_coverage(self):
         lp = self.passed()
         times = suite_times._path(gitcall.repository_ids(lp.wt)[1])
@@ -310,7 +352,7 @@ class Join(JoinBench):
             self.assertFalse(self.decided(lp), raw)
         times.write_text("{}")
         self.assertTrue(self.decided(lp))
-        with patch.object(verification_delta, "LIMIT", 1):
+        with patch.object(verification_patterns, "MAX_CHANGE_BYTES", 1):
             self.assertFalse(self.decided(lp))
 
     def test_an_untimed_peer_needs_proof_on_its_integrated_version(self):

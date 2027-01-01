@@ -589,12 +589,42 @@ def _ranked(times, likeness, files, reds, past):
     return sorted(scores, key=lambda n: (-scores[n] / (1 + times[n]), times[n], n))
 
 
-class _Chosen(list):
-    """Keep the names added just to fill spare time through the deal into parallel groups."""
+def _short_suite(raw, times, *, changed=False):
+    """Which timed conventional paths have a whole-file price, {} over budget, None if unknown."""
+    from . import prompts
 
-    def __init__(self, names, fill):
+    if len(raw) <= verification_patterns.MAX_CHANGE_BYTES:
+        try:
+            prices = json.loads(raw, object_pairs_hook=landing_history._unique)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(prices, dict) or len(times) != len(prices):
+            return None
+
+    # Charge each label as the selector does, even when both a file and its cases have times.
+    # A later record proves neither the original total nor which files had whole-file prices.
+    remaining = Fraction(LONGEST)
+    for cost in times.values():
+        if not record.finite_number(cost):
+            return None
+        if not changed:
+            remaining -= Fraction(str(cost))
+            if remaining < 0:
+                return {}
+    if len(raw) > verification_patterns.MAX_CHANGE_BYTES or len(times) > verification_patterns.MAX_TESTS:
+        return None
+    names = {verification_patterns._DOT.sub("", name) for name in times}
+    paths = {path for path in _files(names) if _whole_file(path) and prompts.test_named(path)}
+    return {path: not changed and path in names for path in paths}
+
+
+class _Chosen(list):
+    """Keep fill for the deal into groups and the selector's timing evidence for delivery."""
+
+    def __init__(self, names, fill, timed):
         super().__init__(names)
         self.fill = fill
+        self.timed = timed
 
 
 def chosen(lp):
@@ -1300,4 +1330,4 @@ def chosen(lp):
         if publish:
             _publish(context, at, repository_id, line, proposals, observe,
                      (lambda _items: shadow_omissions()) if readers is not None else None)
-    return (line, _Chosen(tests, fill)) if tests else None
+    return (line, _Chosen(tests, fill, _observed(_short_suite, raw_times, times))) if tests else None

@@ -18,7 +18,6 @@ import threading
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
-from fractions import Fraction
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -1451,47 +1450,37 @@ def _saved_line_pass(lp, tip, suite, own):
                          and _added_tests(lp, tip, tested) is not None)
 
 
-def _short_suite(wt, env):
-    """The selector's timed labels when their recorded cost fits one review."""
-    from . import landing_history, round_tests, suite_times, verification_delta, verification_patterns
+def _prior_times(lp, reviewed, env):
+    """For older reviews, only a record predating the check can excuse an unproven peer."""
+    from . import round_tests, suite_times, verification_patterns, verification_selection
 
-    project, raw = suite_times.snapshot(wt, limit=verification_delta.LIMIT, env=env)
-    if not raw:
-        # A missing record imposes no extra check. An unreadable or oversized one is unknown.
-        try:
-            suite_times._path(project).lstat()
-        except FileNotFoundError:
-            return set()
-        raise ValueError("unreadable test times")
+    project, raw = suite_times.snapshot(lp.wt, limit=verification_patterns.MAX_CHANGE_BYTES, env=env)
     try:
-        record = json.loads(raw, object_pairs_hook=landing_history._unique)
-    except RecursionError as exc:
-        raise ValueError("invalid test times") from exc
-    times = suite_times.read(raw)
-    if (not isinstance(record, dict) or len(times) != len(record)
-            or not all(map(run_record.finite_number, times.values()))):
-        raise ValueError("invalid test times")
-    # Charge each label as the selector does, even when a whole file and its cases both have times.
-    if not times or sum(Fraction(str(cost)) for cost in times.values()) > round_tests.LONGEST:
-        return set()
-    if len(times) > verification_patterns.MAX_TESTS:
-        raise ValueError("too many test times")
-    return {verification_patterns._DOT.sub("", name) for name in times}
+        written = suite_times._path(project).lstat().st_ctime
+    except FileNotFoundError:
+        return None if raw else {}
+    changed = not verification_selection.before_choice(lp.run_dir, reviewed, written)
+    return round_tests._short_suite(raw, suite_times.read(raw), changed=changed)
 
 
-def _untimed_peers(wt, tree, env):
+def _untimed_peers(lp, reviewed, tree, env):
     """Conventional siblings a short timing record cannot account for on the integrated tree."""
     from . import round_tests, verification_delta, verification_history
 
-    names = _short_suite(wt, env)
-    timed = {path for path in round_tests._files(names)
-             if round_tests._whole_file(path) and prompts.test_named(path)}
+    if "chosen_times" in lp.state:
+        saved = lp.state["chosen_times"]
+        timed = saved.get(reviewed) if isinstance(saved, dict) else None
+    else:
+        timed = _prior_times(lp, reviewed, env)
+    if not isinstance(timed, dict) or not all(type(whole) is bool and round_tests._whole_file(path)
+                                              and prompts.test_named(path) for path, whole in timed.items()):
+        raise ValueError("invalid test times")
     if not timed:
         return set()
 
     group = round_tests._test_group
     directories = {(group(path)[0] or ".") + "/" for path in timed}
-    listed = verification_delta._git(wt, gitcall.call_env(env), "--literal-pathspecs", "ls-tree",
+    listed = verification_delta._git(lp.wt, gitcall.call_env(env), "--literal-pathspecs", "ls-tree",
                                      "-z", "--full-tree", tree, "--", *directories)
     if listed is None:
         raise ValueError("unreadable test directories")
@@ -1499,10 +1488,10 @@ def _untimed_peers(wt, tree, env):
                if entry in verification_history._REGULAR}
     # A case can identify a group, but only a file timing accounts for a whole sibling.
     groups = {}
-    for path in timed & regular:
+    for path in timed.keys() & regular:
         groups.setdefault(group(path), set()).add(path)
-    return {path for path in regular - (names & timed)
-            if (peers := groups.get(group(path))) and peers != {path} and prompts.test_named(path)}
+    return {path for path in regular if not timed.get(path) and (peers := groups.get(group(path)))
+            and peers != {path} and prompts.test_named(path)}
 
 
 def _added_tests(lp, tip, tested, *, chosen=False):
@@ -1526,7 +1515,7 @@ def _added_tests(lp, tip, tested, *, chosen=False):
         return None
     required = set(added)
     if chosen:
-        required.update(_untimed_peers(lp.wt, tree, env))
+        required.update(_untimed_peers(lp, tested, tree, env))
     # Any name but a full object ID, such as HEAD, can mean another tree now than it did then.
     if required and not (prompts.commit_sha(tested) and required.isdisjoint(changes(tested, "--name-only"))):
         return None
