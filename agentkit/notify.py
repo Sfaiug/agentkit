@@ -1657,18 +1657,12 @@ def _next_card(session, card, answer, since):
             "sent": False, **_carry_card(session, card)}
 
 
-def _queued(key):
-    """That card's event, or None: one withdrawn before it went out is queued anew, as it asks again."""
-    event = _read_event(key)
-    return None if event and event["status"] == "disabled" and event.get("error") else event
-
-
 def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
     covers `completion`.  With `recheck`, a first needs waits while its queue cannot be confirmed."""
     from . import watch
     key = _card_key(card["episode"])
-    asking = kind == "needs" and _queued(key) is None
+    asking = kind == "needs" and _read_event(key) is None
     # A crash can leave an event queued before the card is marked sent. Never delay its retry.
     if asking and hold:
         return 0
@@ -1695,8 +1689,15 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                               for current, field in DELIVERED.items())):
         return 0
     with ExitStack() as after, outbox_lock():
-        event = _queued(key)
+        event = _read_event(key)
         fresh = event is None
+        if event and answer.get("alert"):
+            if event["status"] == "disabled" and event.get("error") == RETIRED_ERROR:
+                # Withdrawn, and asking again: Discord is still owed it, the terminal had its notice.
+                event.update(status="pending", created_at=time.time(), attempts=0, next_attempt=0)
+                _write_event(event)
+            elif event["status"] in ("delivered", "disabled"):
+                return 0     # this card stays unsent, so what the seat asks next alerts (`needs_transition`)
         if fresh:
             event = {"id": key, "source": "card:" + card["episode"], "episode": card["episode"],
                      "session": session, "kind": kind, "text": text, "files": [],
@@ -1877,7 +1878,11 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     # question the seat asked, and his answer or the word changing (`transition`) ends its
     # episode.
     previous = card
-    if answered_here or _replaced(session, card, answer, pending_sole=poll and wait > 0):
+    # A card not out yet goes out as what the seat needs now: an alert of ak's own under that
+    # alert's id, anything else never under one, which may have gone out long ago.
+    alert, episode = answer.get("alert"), card["episode"]
+    renamed = not card.get("sent") and (episode != alert if alert else _watcher_source(episode))
+    if renamed or answered_here or _replaced(session, card, answer, pending_sole=poll and wait > 0):
         # A question left standing gets its minute from the answer, a new one from when
         # it was asked. A replacement only the screen says starts at this look.
         since = max(answered_at, declared.get("time", 0)) if answered_here and chat else now

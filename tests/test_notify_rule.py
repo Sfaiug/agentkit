@@ -284,16 +284,38 @@ class Rule(unittest.TestCase):
         asks = {**quiet, "state": "asking", "authority": "hook", "evidence": "Make a.txt?"}
         spent = {**quiet, "usage_wait": {"reason": "out of usage", "since": 9, "until": 9e9}}
         clock = self.stack.enter_context(patch.object(time, "time", return_value=time.time()))
+        toast = self.stack.enter_context(patch.object(notify, "terminal_notice", return_value=True))
         with patch("urllib.request.urlopen", side_effect=OSError):      # Discord takes none yet
             self.stall_tick("at_prompt")
         for found, after, sent in (
                 (turn, 9, 0), (quiet, 9, 0), (quiet, 99, 1), (turn, 9, 1), (quiet, 9, 1),
                 (quiet, 99, 1), (spent, 9, 1), (quiet, 9, 1), (quiet, 99, 1), (turn, 9, 1),
-                (asks, 9, 1), (asks, 99, 2), (turn, 9, 2), (quiet, 9, 2), (quiet, 99, 2)):
+                (asks, 9, 1), (asks, 99, 2), (turn, 9, 2), (quiet, 9, 2), (quiet, 99, 2),
+                # with no turn between them, a question has its own alert and its own minute
+                (asks, 9, 2), (asks, 99, 3), (turn, 9, 3), (quiet, 9, 3), (asks, 9, 3),
+                (asks, 99, 4), (turn, 9, 4), (asks, 9, 4), (quiet, 9, 4), (quiet, 99, 4)):
             clock.return_value += after
             watch.seat_write("seat", **found)
             notify.transition("seat", seat=self.seat())
             self.assertEqual(len(self.posts), sent, (found, self.log))
+            self.assertEqual(toast.call_count, max(sent, 1), found)     # the terminal took the first
+
+    def test_a_stall_s_alert_an_install_dropped_stays_dropped(self):
+        self.stack.enter_context(patch.object(watch, "seat_model",
+                                              return_value=("claude", "anthropic")))
+        write = notify._card_write
+
+        def cut(name, card):
+            if card.get("sent"):
+                raise OSError
+            write(name, card)
+
+        with patch.object(notify, "_card_write", side_effect=cut):      # queued, never marked sent
+            self.stall_tick("at_prompt")
+        with patch.object(notify, "installed_at", return_value=time.time() + 1):
+            notify.retry_pending()
+            notify.transition("seat", seat=self.seat())
+        self.assertEqual(self.posts, [])
 
     def test_v5d_an_hour_of_stall_on_a_working_seat_asks_once(self):
         state = self.stall_tick("working")
