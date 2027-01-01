@@ -3496,8 +3496,9 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
 
 @contextmanager
 def spare_turn(repo, log_path, command=None):
-    """`suite_env()` while this thread holds one heavy-suite turn on this host for a check of the
-    checkout `repo` that nothing waits for, or None where none is surely free now.
+    """`suite_env()` with `repo`'s own pytest options while this thread holds one heavy-suite turn
+    on this host for a check of that checkout that nothing waits for, or None where none is surely
+    free now.
 
     One turn, priced as `command` was measured, even for a suite in pieces.  It is admitted as
     any other (`_acquire_gate_turn`) but never waits, asks no helper, takes none inside a turn
@@ -3506,15 +3507,19 @@ def spare_turn(repo, log_path, command=None):
     a stop of the run this is part of is raised.
     """
     try:
+        project = config.repo_env(repo)
         hold = _spare_hold(repo, log_path, command)
-    except (config.Error, OSError):
+    except (config.Error, OSError, UnicodeError):
         hold = None
     if hold is None:
         yield None
         return
     _GATE_HELD.hold = hold
     try:
-        yield suite_env()
+        env = suite_env()
+        # One poll checks many projects, and may have started below the run of any of them.
+        gitcall.set_addopts(env, project)
+        yield env
     finally:
         release_turn()
 

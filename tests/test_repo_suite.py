@@ -136,20 +136,27 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
             with gitcall.run_env():
                 self.assertIsNone(check_gate.suite_env().get("PYTEST_ADDOPTS"))
 
-    def test_a_background_check_gets_no_other_projects_pytest_options(self):
-        command = 'test -z "$PYTEST_ADDOPTS"'
+    def test_a_background_check_gets_only_its_own_projects_pytest_options(self):
+        command = 'test "$PYTEST_ADDOPTS" = "$OWN"'
         self.commit(f"---\ntests: {command}\n---\n")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
         check_gate.checked_green(self.repo, {command: (4, 4)})
         verification.publish({self.repo: {}})
         (config.ENV / "other.env").write_text("PYTEST_ADDOPTS=-k smoke\n")
-        run.load_repo_env(self.root / "other")
-        self.assertEqual(check_gate.suite_env()["PYTEST_ADDOPTS"], "-k smoke")
-        with patch.object(check_gate, "_spare_hold"), patch.object(verification_service, "_allowed", return_value=True):
-            verification_service.poll([self.repo])
-        attempts = json.loads((config.STATE / "verification-ledger.json").read_text())["attempts"]
-        self.assertEqual(attempts[str(self.repo)]["report"]["outcome"], "pass")
+        ledger = config.STATE / "verification-ledger.json"
+        for own in ("", "--strict-markers"):
+            if own:
+                (config.ENV / "acme.env").write_text(f"PYTEST_ADDOPTS={own}\n")
+            for launcher in ("other", "acme"):
+                with self.subTest(own=own, launcher=launcher), patch.dict(os.environ, OWN=own), \
+                        patch.object(check_gate, "_spare_hold"), \
+                        patch.object(verification_service, "_allowed", return_value=True):
+                    run.load_repo_env(self.root / launcher)
+                    ledger.unlink(missing_ok=True)
+                    verification_service.poll([self.repo])
+                    attempts = json.loads(ledger.read_text())["attempts"]
+                    self.assertEqual(attempts[str(self.repo)]["report"]["outcome"], "pass")
 
     def test_one_tracked_shell_suite_runs_at_landing(self):
         self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
