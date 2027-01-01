@@ -199,7 +199,7 @@ def _redress(name, **how):
     """The seat's bar, which counts this plan, dressed at once rather than at the next look.
     Under the seat's lock -- held on inside `held` -- so no rename retires the seat between
     finding it and dressing its bar, which would write a seat file back under the old name.
-    A bar that cannot be dressed never fails the plan written."""
+    A bar that cannot be dressed never fails the plan written: what it was dressed in, else None."""
     try:
         from . import notify, orch, watch
         with notify.session_lock(name) as current:
@@ -207,7 +207,7 @@ def _redress(name, **how):
             # the locked seat alone: `find` falls back to the name's slug, another seat's lock
             if (config.normalize_session(seat.get("name")) == current and orch.on_own_server(seat)
                     and not any(seat.get(k) for k in orch.CLOSED)):
-                watch.announce_state(seat, **how)
+                return watch.announce_state(seat, **how)
     except Exception:
         pass
 

@@ -940,8 +940,10 @@ def settled():
         taken = questions.pending(name)
         if taken:
             clear(name)
-            plan._redress(name, look=True, held=True)     # its word and its bar with it, as asking showed them
-            transition(name)        # and its alert is over where it stood for nothing still needed
+            # its word and its bar with it, as asking showed them, and its alert where it stood for nothing still needed:
+            # only on a look since, as the one before still saw the question
+            if plan._redress(name, look=True, held=True):
+                transition(name)
     for question in taken:
         print(f"{name}: took back {question}")
     if not taken:

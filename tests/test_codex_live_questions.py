@@ -944,23 +944,31 @@ class CodexLiveQuestions(Sandbox):
 
     def test_one_taken_back_asks_no_more_though_codex_still_draws_it(self):
         """Codex draws its card until the turn ends.  Each row: the alerts so far, the word, how many cards are drawn
-        (`open`: one of them, opened, tells no count; `four`: in four rows) and what went before."""
-        for patched in (patch.multiple(orch, launch_pane=lambda *_a: "%7", find=lambda _name: {"name": SEAT}), patch.object(watch.time, "time", lambda: self.now),
+        (`open`: one of them, opened, tells no count; `four`: in four rows; `own`: in five, on Codex's own choice; `fruit`: one
+        it never kept; `chooser`: another dialog) and what went before."""
+        missed = []
+        for patched in (patch.multiple(orch, launch_pane=lambda *_a: "%7", find=lambda _name: missed.pop() if missed else {"name": SEAT}), patch.object(watch.time, "time", lambda: self.now),
                         patch.multiple(watch, hook_facts=lambda *_a, **_k: self.fact, pane_text=lambda *_a, **_k: "\n".join(pane))):     # as last drawn
             self.stack.enter_context(patched)
         self.status, launch, ids, fact = "delivered", codex.prepare(SEAT, self.root, None), [], self.fact.update
-        panes = {**PANES, "four": [" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small   ", "\x1b[0m "]}
-        does = {"back": notify.settled, "held": lambda: fact(event="Stop", kind="held"), "asks": lambda: fact(event="PermissionRequest", text="?"),
+        panes = {**PANES, "four": [" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small   ", "\x1b[0m "],
+                 "own": [" ", "  \x1b[2m1 of 2", "\x1b[0m  \x1b[38;5;75mWhich \x1b[38;2;166;227;161mtls\x1b[38;5;75m?", "\x1b[39m  \x1b[1;7m› 3. Other   ", " "],
+                 "fruit": [" ", "  \x1b[38;5;75mWhich fruit?", "\x1b[39m  \x1b[1;7m› 1. Small   ", "\x1b[0m "], "chooser": ["› 1. Allow", "  2. Deny", "  Press enter to confirm?"]}
+        keep = lambda text: (ids.append(codex.question_id(f"call-{len(ids)}", 0)), watch.keep(SEAT, text, question_id=ids[-1]))
+        does = {"confirm": lambda: keep("Press enter to confirm?"),     # `late`: its alert is due, and the seat is not found once
+                "late": lambda: (self.looked("", pane), setattr(self, "now", self.now + notify.CARD_WAIT), missed.append(None)),
+                "back": notify.settled, "held": lambda: fact(event="Stop", kind="held"), "asks": lambda: fact(event="PermissionRequest", text="?"),
                 "skip": lambda: config._write_json(launch, {**(had := config._read_json(launch)), "skipped_questions": [*had.get("skipped_questions", ()), ids[-1]]}),
                 "turn": lambda: (fact(event="UserPromptSubmit"), config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now}))}
         for alerts, word, drawn, steps in (
                 (1, "needs you", 1, "turn size"), (1, "working", 1, "back"), (2, "needs you", 2, "color"), (2, "needs you", "open", ""), (2, "working", 2, "back"),
                 (2, "working", "open", ""), (2, "working", "four", "held"), (2, "working", 2, "port skip"), (3, "needs you", 3, ""), (3, "working", 3, "host back"),
-                (4, "needs you", 1, "turn"), (5, "needs you", 1, "size back asks"), (5, "needs you", 1, "port back")):
-            for step in steps.split():
-                does.get(step, lambda: (ids.append(codex.question_id(f"call-{len(ids)}", 0)), watch.keep(
-                    SEAT, f"Which {step}? Options: 1. Small · 2. Large", question_id=ids[-1])))()
+                (4, "needs you", 1, "turn"), (5, "needs you", 1, "size back asks"), (5, "needs you", 1, "port back"),
+                (5, "working", "worked-on", "turn"), (5, "working", "open", "port host late back"), (5, "working", "own", "`tls` back"),
+                (6, "needs you", "fruit", ""), (6, "needs you", "chooser", "confirm back")):
             pane = panes.get(drawn) or [row.replace("2 q", f"{drawn} q") for row in PANES["queued"]]
+            for step in steps.split():
+                does.get(step, lambda: keep(f"Which {step}? Options: 1. Small · 2. Large"))()
             self.assertEqual(([self.looked("", pane)[0] for _ in "ab"][-1], len(self.posts)), (word, alerts), (drawn, steps))
 
     def test_skip_retry(self):

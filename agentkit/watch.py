@@ -2988,6 +2988,16 @@ def _turn_questions(name, data=None):
                                        for at, ids in answers)]
 
 
+def _draws_only(pane, drawn, back):
+    """Whether the cards `drawn` on that pane are no more than those questions `back`.  The lowest windows draw of a card
+    only its place, its title and the choice selected, which others offer too: there the title says whose it is."""
+    if drawn["rule"] == notify.QUEUED_RULE:
+        return (notify._visible_queued(pane, drawn["evidence"]) or 1) <= len(back)
+    said = lambda text: "".join(filter(str.isalnum, text))      # a title's Markdown is drawn in other signs, or none
+    title = re.sub(r"\A\s*\d+ of \d+(?: · \d+s)? *\n", "", strip_sgr(pane).rpartition(drawn["evidence"])[0])
+    return drawn["rule"] == "asking.choice" and any(said(q["text"]).startswith(said(title + " Options: 1. ")) for q in back)
+
+
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     """{id: whether its card still waits} of the questions looks saw in the queue or held hidden, for a
     side chat hides which left it: one is gone, as a skip no receipt names leaves it, once the seat's
@@ -3404,10 +3414,9 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
     main = _main_state(name, harness, record) if side or stopped else None
     if (side or stopped) and hook_state(harness, seat_fact(name, harness, record))[:2] != hook_state(harness, fact)[:2]:
         return observed(name, harness, pane, previous, at, saw=saw, record=record)      # its hooks say another by now
-    # Nor does a queue ask that draws only cards the seat took back (in the lowest window a title and one choice): its turn runs.
+    # Nor does a queue ask that draws only cards the seat took back: its turn runs.
     back = in_turn(name, previous.get("taken_back")) if busy and drawn["state"] == "asking" else []
-    over = ((drawn["rule"] == notify.QUEUED_RULE and (notify._visible_queued(pane, drawn["evidence"]) or 1) <= len(back)
-             or any(drawn["evidence"].lstrip("› ") in q["text"] for q in back)) and not notify._pending_question_ids(name, skipped=False))
+    over = back and _draws_only(pane, drawn, back) and not notify._pending_question_ids(name, skipped=False)
     if side or over or stopped and main == "at_prompt":
         found = {**classify(harness, "", *facts, main if side or stopped else "working"), "screen_working": drawn["screen_working"]}
     found["side"], found["screen_busy"] = side, busy and not side and found["state"] == "at_prompt"
