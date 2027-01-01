@@ -88,7 +88,7 @@ class ReloadOnWake(Sandbox):
                  lambda text, _: "nobody" in text,
                  lambda cfg: cfg["audit"] == {"workers": []}),
                 (("row", "Settings"), lambda: saved(lambda cfg: cfg.update(review_rounds=5)),
-                 lambda text, _: f"default {config.POLICY['review_rounds'][0]}" in text,
+                 lambda text, _: "gets 5 reviews" in text,
                  lambda cfg: cfg["review_rounds"] == 5),
                 (("row", "Subscriptions"), lambda: saved(
                     lambda cfg: config.remove_provider(cfg, dropped)),
@@ -99,6 +99,23 @@ class ReloadOnWake(Sandbox):
                 self.assertEqual(title, f"config · {row[1].lower()}")
                 self.assertTrue(shown(text, rows), text)
                 self.assertTrue(kept(config.load()))             # `c`'s save kept the edit
+
+    def test_an_invalid_limit_closes_settings_on_the_next_press(self):
+        path = config.HOME / config.CONFIG_NAME
+        drawn = self.keyed(key("enter", menu.SETTINGS),
+                           key(None, first=lambda: path.write_text("review_rounds = -1\n")),
+                           key("space"), key("back"))
+        self.assertIn(menu.CHANGED, drawn[-1][1])
+
+    def test_settings_saves_nothing_over_a_file_changed_since_its_draw(self):
+        row = ("row", "review_rounds", 1)
+        drawn = self.keyed(
+            key("enter", ("row", "Settings")), key("enter", row[:2]),
+            key("space", row, first=lambda: config.add_model(config.load(), dict(ADDED), "Acme 1")),
+            key("back"))
+        self.assertIn(menu.CHANGED, drawn[-1][1])           # the page closed, `c` says why
+        self.assertIn("300 lines a task, 3 reviews", drawn[-1][1])
+        self.assertIn(ADDED["model"], [one["model"] for one in config.load()["models"].values()])
 
     def test_a_list_open_across_the_draw_closes_and_opened_again_picks_from_the_read(self):
         drawn = self.keyed(key("enter", menu.AUDIT), key("enter", ("row", 1)),

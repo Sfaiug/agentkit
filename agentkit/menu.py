@@ -145,6 +145,7 @@ from . import pty_relay, record, releases, role_choices, role_draft, seat_option
 from . import machines_page, table as tables, week_meters
 from .harness import load as harness_plugin
 from .past_page import show_past
+from . import settings_page
 
 KEYS = "n new   c config   esc leave"
 STOP_ASK = "Stop {} and everything it runs?"   # what stopping a seat that is not done asks first
@@ -4737,23 +4738,12 @@ CONFIG_ROWS = ("Models", "Subscriptions", "Notifications", "Machines", "Settings
                "Continue after safety pause", "Your runs")
 AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (config.audit)
 MACHINES = ("row", "Machines")
-SETTINGS = ("row", "Settings")   # config.POLICY's numbers (config_settings)
+SETTINGS = ("row", "Settings")   # config.POLICY's numbers (settings_page)
 SAFETY_PAUSE = ("row", "Continue after safety pause")  # flipped in place: one value, no page
 SAFETY_PAUSE_NOTE = ("On, ak declines a safety pause's model switch and the seat continues; off, "
                      "it waits for you.")     # its line under it
 YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_page)
 GRID = "usage", "model", "effort"    # what a row over Apply's panel is: a meter, a model, its efforts
-# The config.POLICY numbers on `Settings`: each one's name there and the steps ← and → move it
-# through (limit_step), None where they count by one from 0 with no top, as config.toml has none.
-# Owner, 3 Nov 2026: the keys' own names were unclear to users; 5 Nov 2026: "The executor cap
-# moves in steps of 100, the orchestrator's in steps of 25."; 22 Nov 2026: "Let the page count on."
-LIMIT_NAMES = {"review_rounds": ("Review rounds", range(0, 6)),
-               "executor_lines": ("Max lines per executor task",
-                                  (*range(0, 1001, 100), "no limit")),
-               "orchestrator_lines": ("Max lines per orchestrator task",
-                                      (*range(0, 201, 25), "no limit")),
-               "extra_rounds": ("Extra rounds with two or fewer findings left", None),
-               "rescope_findings": ("Rescoping threshold", None)}
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
 # Its line opens lit on `sign in` or `keep`, else on a price offered, and on nothing else: `reset`
@@ -5138,7 +5128,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     except config.Error as exc:
         pause = str(exc)
     values = ("", subscriptions_value(cfg, usage_rows(cfg)), notifications_page.value(),
-              machines_value(), settings_value(cfg), pause, "")
+              machines_value(), settings_page.value(cfg), pause, "")
     drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
              for row, value in zip(CONFIG_ROWS, values)]
     # what it does, a line of the row's own under it
@@ -5904,8 +5894,7 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     A harness on `c` drops its models open the same way (model_lists).
     A model's label takes no click: only its marks and efforts do.  Enter or a
     click on `Models` opens its page (models_page), on `Subscriptions` its page
-    (config_subscriptions), on `Settings` its page (config_settings), and on `Your runs` the
-    tables of your own runs (your_runs_page.show).
+    (config_subscriptions), and on `Settings` and `Your runs` theirs.
     ↑ past the first model, and the pointer, reach, and ←/→ go along,
     the meters over the page: one is lit as the main screen lights it, and Enter or a click
     opens its row on `Subscriptions` (config_subscriptions); `Notifications` opens
@@ -6188,7 +6177,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     elif here == MACHINES:
                         config_machines(cfg)
                     elif here == SETTINGS:
-                        config_settings(cfg)
+                        settings_page.show(cfg)
                     elif here == YOUR_RUNS:
                         your_runs_page.show(cfg)
                     else:
@@ -8192,65 +8181,6 @@ def config_machines(cfg):
         return cfg
     machines_page.show(read, lambda key, label: (
         opens if key[0] == "machine" else stand_in_opens)(key[1], label), add_field)
-
-
-def limit_shown(value):
-    """One of config.POLICY's numbers as `Settings` says it, as config.toml writes a number
-    (config.whole): 0, the limit off, as `off`."""
-    return config.whole(value) if value else "off"
-
-
-def settings_value(cfg):
-    """`Settings`' value on `c`, the two limits a task meets first: `300 lines a task, 3 reviews`."""
-    held = config.host_policy(cfg)
-    lines, reviews = held["executor_lines"], held["review_rounds"]
-    return (f"{'no line limit' if lines == 'no limit' else config.whole(lines) + ' lines a task'}"
-            f", {config.whole(reviews)} review{'s' * (reviews != 1)}")
-
-
-def limit_step(key, held, step):
-    """`key`'s step (LIMIT_NAMES) next from `held` up, `step` 1, or down, -1, `no limit` over
-    every number: one between steps, as typed by hand, moves onto the next; None past an end.
-    A number with no steps moves onto the whole number beside `held`, none under 0."""
-    if LIMIT_NAMES[key][1] is None:
-        return held + step if held + step >= 0 else None
-    rank = lambda value: (value == "no limit", value)
-    return next((value for value in LIMIT_NAMES[key][1][::step]
-                 if (rank(held) < rank(value) if step > 0 else rank(value) < rank(held))), None)
-
-
-def config_settings(cfg):
-    """`Settings`: each of LIMIT_NAMES' numbers a row (config_page) under its name there,
-    its value and `default N` where that is not ak's default, then under each what it means,
-    at 0 what off does (config.POLICY).  ← and → move the pointed one a step (limit_step), saved
-    to config.toml at once where config.host_policy takes it.  The owner's design of 5 Nov 2026."""
-    def under(key, held):
-        _, _, meaning, off = config.POLICY[key]
-        said = [f"{meaning[0].upper()}{meaning[1:]}.", *[off] * (held == 0)]
-        return ["", *("  " + part for text in said
-                      for part in terminal.wrap(text, terminal.layout_width() - 2))]
-
-    def take(key, value):
-        try:
-            config.host_policy({**cfg, key: value})
-        except config.Error as exc:
-            return f"config: {exc}"
-        before = copy.deepcopy(cfg)
-        cfg[key] = value
-        return _saved(cfg, cfg, before)
-
-    def page():
-        nonlocal cfg
-        cfg = _reread(cfg)
-        numbers = config.host_policy(cfg)
-        return [(LIMIT_NAMES[key][0],
-                 [(limit_shown(numbers[key]), None),
-                  *([] if numbers[key] == default else [(f"default {default}", "dim")])],
-                 ("step", lambda step, key=key: limit_step(key, numbers[key], step),
-                  lambda value, key=key: take(key, value)),
-                 "", under(key, numbers[key]))
-                for key, (default, *_) in config.POLICY.items()], ""
-    config_page("settings", page, move=("limit", "value"))
 
 
 def show_config(dry_run=False, keyboard=None, session=None):

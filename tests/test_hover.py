@@ -464,16 +464,12 @@ class Screens(Sandbox):
         self.assertEqual(marked(last, "lit"), {row: "○"})
         self.assertEqual(marked(last, "reverse"), {})
 
-    def test_a_limits_step_arrow_lights_alone_on_a_row_with_no_band(self):
-        # a step's arrows are cells a click acts on, so the keys' row stands on no band
+    def test_a_setting_lights_alone_in_its_sentence_and_a_row_under_it_whole(self):
         self.stack.enter_context(no_frame_passes())
-        first = run(lambda: menu.config_settings(self.cfg), b"", ESC)[1][0]
-        self.assertOneHighlight(first, "Review rounds")
-        self.assertEqual(marked(first, "lit"), {})
-        arrow = at(first, "◂")
-        last = run(lambda: menu.config_settings(self.cfg), b"", move(*arrow), ESC)[1][-1]
-        self.assertOneHighlight(last, "Review rounds")
-        self.assertEqual(marked(last, "lit"), {arrow[1]: "◂"})
+        first, cell, _, row = run(lambda: menu.settings_page.show(self.cfg), b"", move(16, 6),
+                                  b"\x1b[<0;16;6M\x1b[<0;16;6m", move(5, 12), ESC, ESC)[1][:4]
+        self.assertEqual([marked(grid, "lit") for grid in (first, cell, row)],
+                         [{4: "300"}, {6: "3"}, {12: "› ○ 2 reviews"}])
 
     def test_the_new_session_screen_lights_a_model_and_its_mark(self):
         def picking(keys):
