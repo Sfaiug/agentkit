@@ -51,7 +51,7 @@ def reviewed(cls, claude, codex, *, own=True, settings=None, rules=extra.RULES, 
                    settings=settings)
     cls.fakes = fakeadapter.install(cls.home, claude=claude, codex=codex)
     if own:
-        Seat(cls.home, "acme", cwd=cls.rig.path, alive=False,
+        Seat(cls.home, "acme", cwd=cls.rig.path, asleep=True,
              record={"workers": ["opus", "astra"]}, planned=True)
     cls.head = cls.rig.branch("contrib", {"contrib.txt": "wrong\n" * LINES})
     url = cls.gh.open_pr(cls.rig, "contrib", title="Add contrib",
