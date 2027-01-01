@@ -5575,7 +5575,8 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
     drawn = [line for line in places if here in rows_on(places, line)]
-    whole = [line for line in places if drawn and places[line][0] == places[drawn[0]][0] is not None]
+    row = places[drawn[0]][0] if drawn else None
+    whole = [line for line in places if row is not None and places[line][0] == row]
     drawn = whole if whole and whole[-1] - whole[0] < room else drawn or [0]
     if (terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
@@ -5724,8 +5725,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     they leave it, and ←/→ along those that share a line (terminal.moved), turning those pages
     too; a swipe goes where its notches would one by one, but ends with a row it begins in and
     turns the pages of.  A click on a row makes it `here`, and one on a cell makes that the
-    column, acting `space` on the first `marks` columns and `click` on another's; `column` is None where
-    no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
+    column, acting `space` on the first `marks` columns and `click` on another's; `column` is
+    None where no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
     on nothing, the cell it is on lit.  `act` is `back` for Esc or a click on `esc back`, `close`
     for one on a box's `esc close`, None when the screen wants drawing again -- a
     resize, the pointer, a click with no act, `wake` with something to read (`_HubWake.fd`), or
