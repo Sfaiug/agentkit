@@ -2588,8 +2588,11 @@ def _run_fields(row, omit=()):
 
 
 @contextlib.contextmanager
-def run_reader():
-    """Share one connection for status lookups, leaving writers free between rows."""
+def _checked_reader():
+    """Share one connection, checking legacy token totals outside each read transaction.
+
+    `query(db)` must fetch its results and may be retried on a new connection.
+    """
     connection = opened = checked = None
 
     def close():
@@ -2625,7 +2628,7 @@ def run_reader():
         connection.row_factory = sqlite3.Row
         return connection
 
-    def lookup(run_id):
+    def read(query, *, unreadable=None):
         nonlocal checked
         attempts = {}
         retry = True
@@ -2638,31 +2641,55 @@ def run_reader():
                     if db.execute("PRAGMA user_version").fetchone()[0] < 2:
                         # SQLite's data_version is comparable only on the same connection.
                         snapshot = db, db.execute("PRAGMA data_version").fetchone()[0]
-                    row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+                    try:
+                        result = query(db)
+                    except sqlite3.Error:
+                        if snapshot is None or unreadable is None:
+                            raise
+                        # COMMIT can repeat SQLITE_CORRUPT and skip the recount of healthy rows.
+                        db.rollback()
+                        # Retry an interrupted scan without recounting permanent damage twice.
+                        # The next pass checks both file identity and version again.
+                        if snapshot == checked and retry:
+                            retry = False
+                            continue
+                        result = unreadable
             except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
                 close()
                 if not retry:
-                    return None
+                    return unreadable
                 retry = False
                 continue
 
             if snapshot is None or snapshot == checked:
                 break
-            # Allow one restored snapshot and one failed open on each. A row from a further
-            # restore was never checked, so its counts can't be trusted.
+            # Allow one restored snapshot and one failed open on each. What a further
+            # restore holds was never checked, so its counts can't be trusted.
             if snapshot not in attempts and len(attempts) == 2:
-                return None
+                return unreadable
             if attempts.get(snapshot) == 2:
                 break
             attempts[snapshot] = attempts.get(snapshot, 0) + 1
             if _ensure_tokens_recounted():
                 checked = snapshot
-        return _run_fields(row, MEASURES) if row else None
+        return result
 
     try:
-        yield lookup
+        yield read
     finally:
         close()
+
+
+@contextlib.contextmanager
+def run_reader():
+    """Yield the lookup `get` makes, sharing one connection across rows."""
+    with _checked_reader() as read:
+        def lookup(run_id):
+            row = read(lambda db: db.execute(
+                "SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone())
+            return _run_fields(row, MEASURES) if row else None
+
+        yield lookup
 
 
 def get(run_id):
@@ -3103,6 +3130,18 @@ def machine_work(since, until):
     }
 
 
+def _runs_where(condition, values, suite=None):
+    """Fetch matching rows, installing the caller's receipt filter on each connection."""
+    def rows(db):
+        if suite:
+            db.create_function("suite_run", 2, suite)
+        return [_run_fields(row) for row in db.execute(
+            f"SELECT * FROM runs WHERE {condition}", values)]
+
+    with _checked_reader() as read:
+        return read(rows, unreadable=[])
+
+
 def ended_runs(since, until, receipts=None):
     """Real runs with a finish date in the inclusive range, read as plain mappings."""
     def suite(run_id, repo):
@@ -3110,42 +3149,18 @@ def ended_runs(since, until, receipts=None):
             return sandbox(repo) or receipts[run_id].sandbox
         return suite_run(run_id, repo)
 
-    _ensure_tokens_recounted()
-    try:
-        with _LOCK:
-            connection = _connect(readonly=True)
-            connection.row_factory = sqlite3.Row
-            try:
-                if receipts is not None:
-                    connection.create_function("suite_run", 2, suite)
-                # CASE checks the dates first. With the repository index SQLite otherwise
-                # opened every finished run's record in suite_run on each doctor probe.
-                return [_run_fields(row) for row in connection.execute(
-                    "SELECT * FROM runs WHERE CASE WHEN finished_at >= ? AND finished_at <= ? "
-                    f"THEN {REAL_WORK} END", (since, until))]
-            finally:
-                connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        return []
+    # CASE checks the dates first. With the repository index SQLite otherwise
+    # opened every finished run's record in suite_run on each doctor probe.
+    return _runs_where(f"CASE WHEN finished_at >= ? AND finished_at <= ? THEN {REAL_WORK} END",
+                       (since, until), None if receipts is None else suite)
 
 
 def changes_since(since):
     """Every run, whatever its state, of each change a run of which ended at or after `since`,
     read as plain mappings; none of a suite's (`suite_run`)."""
-    _ensure_tokens_recounted()
     change = "COALESCE(NULLIF(\"change\", ''), run_id)"
-    try:
-        with _LOCK:
-            connection = _connect(readonly=True)
-            connection.row_factory = sqlite3.Row
-            try:
-                return [_run_fields(row) for row in connection.execute(
-                    f"SELECT * FROM runs WHERE {change} IN (SELECT {change} FROM runs "
-                    "WHERE finished_at >= ?) AND NOT suite_run(run_id, repo)", (since,))]
-            finally:
-                connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        return []
+    return _runs_where(f"{change} IN (SELECT {change} FROM runs WHERE finished_at >= ?) "
+                       "AND NOT suite_run(run_id, repo)", (since,))
 
 
 def conflict_rows(since, until):
