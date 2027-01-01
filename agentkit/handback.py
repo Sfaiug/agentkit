@@ -1846,6 +1846,10 @@ def handback_line(state, run_dir, cfg=None, save=True, live=False):
         return seat_notice(state["merge_handback"] + gone_live, state, run_dir,
                            f"run {run_dir.name}: the maintainer decided on its PR.",
                            "Decide the next step." + gone_live, save)
+    if state.get("state") == "stalled":     # parked, not ended: its resume is the next step
+        return seat_notice(f"run {run_dir.name} {state.get('error')}", state, run_dir,
+                           f"run {run_dir.name} stalled three times; parked.",
+                           f"Resume: ak run resume {run_dir.name}.", save)
     outcome = transitions.delivery(state, cfg)
     decided = decision_line(state, run_dir, outcome, save)
     if decided:

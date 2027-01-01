@@ -7047,7 +7047,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             return False        # the text is typed; what is left is the Enter that sends it
         composed.append(True)
         # text ak's editor keeps, or gave back, can be drawn late: only that editor reads it
-        return not quiet_prompt(session, held, cfg, switch=switch) or _editor_kept(session) != {}
+        return (not quiet_prompt(session, held, cfg, switch=switch) or _editor_kept(session) != {}
+                or plugin and thread is False and _main_route(held, cfg)[1] is not False)   # its server opened since
 
     return (type_checked(session, text, log, None,
                          guard=lambda: notify.session_lock(session["name"]), veto=veto,
@@ -9749,9 +9750,11 @@ def tell_parked(run_id, step, seat, log):
     launched from no seat is one nothing else can move, so its owner is paged, the card's
     title naming how to resume it.
 
-    True once the notice is delivered -- typed into a live seat, or accepted as a card.
+    True once the notice is delivered -- typed into a live seat, handed back as an ending is to one
+    whose harness's server takes lines (`handback.hand_back`), or accepted as a card.
     A refused card stays pending in `stalled_notified` and is retried on a later tick.
     """
+    run_dir = config.RUNS / run_id
     line = f"run {run_id} stalled three times at {step}; parked: ak run resume {run_id}"
     if seat:
         if config.paused(seat):
@@ -9760,19 +9763,20 @@ def tell_parked(run_id, step, seat, log):
             alive = handback.launcher_watched(seat)
         except (config.Error, OSError):
             alive = False
+        if alive and orch.seat_plugin(config.session_record(seat) or {})._hook("result_thread"):
+            # told once queued, it stood there unheard after its owner's Escape (1 Jan 2027)
+            return handback.hand_back(run_record.read_state(run_dir) or {}, run_dir, log)
         if alive:
             found = _harness_session(orch.find(seat) or {"name": seat})
             try:
-                run_dir = config.RUNS / run_id
                 line = handback.seat_notice(
                     line, run_record.read_state(run_dir) or {}, run_dir,
                     f"run {run_id} stalled three times; parked.",
                     f"Resume: ak run resume {run_id}.")
                 told = type_into(found, line, log)
                 harness = orch.seat_plugin(config.session_record(found["name"]) or {}).name
-                if (told or marked_line(found["name"]) or told is None and (
-                        _main_route(found["name"], None)[1]
-                        or _beside(harness, pane_text(found)) and seat_editor(found))):
+                if (told or marked_line(found["name"])
+                        or told is None and _beside(harness, pane_text(found)) and seat_editor(found)):
                     return bool(told)   # not yet: the seat takes it on a later tick
             except (config.Error, OSError):
                 pass
