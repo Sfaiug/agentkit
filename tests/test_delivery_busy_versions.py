@@ -219,6 +219,19 @@ class BusyVersionsTidy(unittest.TestCase):
         self.assertEqual(removes, [])
         self.assertEqual({p.name for p in self.versions_dir.iterdir()}, set(entries))
 
+    def test_a_mac_has_no_proc_so_it_keeps_what_its_lsof_names_and_removes_the_rest(self):
+        used, idle = (self.add_worktree(self.versions_dir / name) for name in ("v-used", "v-idle"))
+        real_run = versions.run
+
+        def run(cmd, *args, **env):
+            return said if cmd[0] == "/usr/sbin/lsof" else real_run(cmd, *args, **env)
+
+        with patch.object(sys, "platform", "darwin"), patch.object(versions, "run", run):
+            said = 1, ""        # it could not tell: every version stays
+            self.assertEqual(self.run_tidy(None)[3], [])
+            said = 0, f"p7\nfcwd\nn{used}/agentkit\nf3\nnlocalhost:22"
+            self.assertEqual(self.run_tidy(None)[3], [idle])
+
     def test_failed_repair_stops_before_any_status_or_removal(self):
         entries, held, _ = self.populate()
         repairs, listed, statuses, removes = self.run_tidy(held, fail_repair=True)

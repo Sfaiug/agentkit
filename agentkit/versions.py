@@ -450,15 +450,26 @@ def tidy(live):
         _tidy(live)
 
 
+def _in_use():
+    """Every path a process here uses, or None where that cannot be told."""
+    if sys.platform != "darwin":
+        from . import gc
+        return gc.tmp_processes()[0]
+    # A Mac has no /proc: its lsof names what this user's processes run, have open and work in.
+    # Without a UTF-8 locale, as under launchd, it would escape a name such as /Users/jörg.
+    code, said = run(["/usr/sbin/lsof", "-wnP", "-u", str(os.getuid()), "-Fn"],
+                     LC_ALL="en_US.UTF-8")
+    return None if code else {line[1:] for line in said.splitlines() if line.startswith("n/")}
+
+
 def _tidy(live):
-    from . import gc
     try:
         found = sorted((config.HOME / VERSIONS).iterdir())
     except OSError:
         return
     if not repair(live, *found):
         return      # a record still crossed would have git remove the live one's
-    held, keep = gc.tmp_processes()[0], kept()
+    held, keep = _in_use(), kept()
     if held is None:
         return      # unknown process use keeps every version; skip every git status
     for path in found:
