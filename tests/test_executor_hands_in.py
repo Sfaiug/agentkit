@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 import test_followup_runs as followup
 import test_review_gate as gate
-from agentkit import record, roundloop, run, turns
+from agentkit import box, config, record, roundloop, run, turns
+from fixtures.akbin import rerun_on_tmpfs
 
 
 ADAPTER = r'''import json, os, pathlib, subprocess, sys
@@ -64,7 +65,11 @@ elif row.get("concede"):
 
 def adapters(fixture):
     fixture.stack.enter_context(patch.dict(os.environ, {
-        "HAND_IN_BIN": str(gate.REPO / "bin/ak")}))
+        "HAND_IN_BIN": str(config.REPO / "bin/ak"),
+        # A scratch gate must not inventory the checkout around the fixture.
+        "GIT_CEILING_DIRECTORIES": str(fixture.root.parent)}))
+    # These Python turns need no extra boxes to locate and mount a host Go cache.
+    fixture.stack.enter_context(patch.object(box, "_go_cache", return_value=None))
     fixture.stack.enter_context(patch.object(turns, "transient_wait",
                                            side_effect=AssertionError("unexpected retry")))
     for harness in {entry["harness"] for entry in fixture.cfg["models"].values()}:
@@ -216,4 +221,6 @@ class FixRunHandsIn(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    # Keep the repositories, run records and worker boxes off the shared checkout disk.
+    gate.REPO = rerun_on_tmpfs(gate.REPO)
     unittest.main(verbosity=2)
