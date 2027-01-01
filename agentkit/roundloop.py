@@ -366,12 +366,14 @@ def check_fix_on_tip(lp):
         raise turns.NotNeeded(f"{commands} passed on {lp.upstream} at {tip}")
 
 
+def review_matches_head(lp):
+    review = lp.state.get("review") or {}
+    return all(review.get(k) == v for k, v in gitcall.commit_identity(lp.wt).items())
+
+
 def current_review(lp):
     """A successful review belongs to exactly the commit that was tested and reviewed."""
-    if not transitions.review_pass(lp.state, lp.cfg):
-        return False
-    return lp.scratch or all(lp.state["review"].get(k) == v
-                             for k, v in gitcall.commit_identity(lp.wt).items())
+    return transitions.review_pass(lp.state, lp.cfg) and (lp.scratch or review_matches_head(lp))
 
 
 def files_scope(lp):
