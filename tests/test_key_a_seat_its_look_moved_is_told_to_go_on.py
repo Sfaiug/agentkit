@@ -25,7 +25,7 @@ import test_key_an_asking_starts_a_tick_when_none_runs as asking
 from test_key_muse_hooks import FIXTURES
 from test_key_muse_tells_ak_of_a_failed_turn import WITH_FAILURE, fire, refusal
 
-ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
+ACCOUNT_LINE = ("Your turn was cut off when its usage ran out or its login ended, and it can go on now. "
                 "Continue that turn and finish it; do not start over.")
 LIMIT = REFUSED["message"]["content"][0]["text"]
 LOGGED_MUSE = """#!/bin/sh

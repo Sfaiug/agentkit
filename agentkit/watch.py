@@ -82,8 +82,8 @@ MIDTURN_LINE = ("Your process was ended, not by you, in the middle of a turn. "
 # ... and one reopened while it asked the owner: its harness marks the open question interrupted
 ASKED_LINE = ("Your process was ended, not by you, while your question to the owner was still "
               "open. Ask it again.")
-# ... and one whose turn its usage cut off, on an account with usage again, this or another
-ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
+# ... and one whose turn its usage or its login's end cut off, on an account that can go on, this or another
+ACCOUNT_LINE = ("Your turn was cut off when its usage ran out or its login ended, and it can go on now. "
                 "Continue that turn and finish it; do not start over.")
 # ... and, after any of these or alone, one whose background work went with its process
 HELD_LINE = ("Your process was ended, not by you, while it held background work: {}. Resume "

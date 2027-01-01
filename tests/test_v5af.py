@@ -309,7 +309,7 @@ class V5af(unittest.TestCase):
         self.assertEqual(code, 0, self.log_text())
         prompt = (self.directory / "round-1" / "executor" / "prompt.md").read_text()
         self.assertIn("Done-when commands, all must exit 0", prompt)
-        heading = "The loop runs these once your work is done; do not run them yourself:"
+        heading = "The loop runs these once your work is done, sometimes only after it merged; do not run them yourself:"
         self.assertIn(heading, prompt)
         self.assertLess(prompt.index("Done-when commands, all must exit 0"),
                         prompt.index(heading))

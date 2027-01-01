@@ -212,8 +212,8 @@ class SuiteInRound(unittest.TestCase):
         self.assertTrue(reviews)
         prompt = reviews[0]
         self.assertIn(f"runs after a passing review: {SUITE}", prompt)
-        self.assertIn("These run after a passing review; their absence here is by design "
-                      "and is never a finding.", prompt)
+        self.assertIn("These run after a passing review, sometimes only after the merge; their absence here is "
+                      "by design and is never a finding.", prompt)
         self.assertIn("ak runs the project's own tests itself once you pass the change", prompt)
         self.assertNotIn(SUITE + "\n[exit", prompt)
         clause = "the repository's `tests:` suite, and checks marked deferred"

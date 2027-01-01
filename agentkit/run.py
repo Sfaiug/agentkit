@@ -688,7 +688,8 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                f"Done-when commands, all must exit 0 (run them in {wt}):\n"
                + "\n".join(f"  $ {c}" for c in lp.every))
     if lp.once:
-        context += ("\nThe loop runs these once your work is done; do not run them yourself:\n"
+        context += ("\nThe loop runs these once your work is done, sometimes only after it merged; "
+                    "do not run them yourself:\n"
                     + "\n".join(f"  $ {c}" for c in lp.once))
     lp.body, lp.context = body, context
     try:
@@ -2805,8 +2806,8 @@ def resume_run(argv, seen=None):
         raise config.Error(f"not needed: {state['not_needed']}")
     if state.get("state") == "stopped":
         # A deliberate end, not an accident: there is nothing to carry on, and the
-        # branch the stop printed is what a relaunch starts from.
-        raise config.Error("stopped runs are not resumed; start a new task from its branch")
+        # line the stop printed says what a relaunch can start from.
+        raise config.Error(f"stopped runs are not resumed; {stop.stop_line(run_id, state)}")
     # The tick stopped a silent loop and ordered this resume, or is holding a dead one
     # through its backoff: the record still says `running`, which is the order itself,
     # not a live run to refuse.

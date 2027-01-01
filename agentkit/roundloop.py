@@ -2192,13 +2192,14 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         heading = (f"## Done-when output (run by the loop on commit "
                    f"{identity.get('head_sha', '')[:12]}; {passed} of {total} commands exited 0)")
     # before the merge or behind it, as `deliver._merges_ahead` decides on the change that passed
-    later = getattr(lp, "once", ()) or (getattr(lp, "every", ()) if lp.state.get("review_pr")
-                                        and not lp.state.get("own_pr") else ())
+    # another author's PR has no landing line: what runs after its review runs before its merge
+    foreign = lp.state.get("review_pr") and not lp.state.get("own_pr")
+    later = getattr(lp, "once", ()) or (getattr(lp, "every", ()) if foreign else ())
     deferred = ""
     if later:
         deferred = ("\n".join(f"runs after a passing review: {cmd}" for cmd in later)
-                    + "\nThese run after a passing review; their absence here is by design "
-                      "and is never a finding.")
+                    + f"\nThese run after a passing review{'' if foreign else ', sometimes only after the merge'}; "
+                      "their absence here is by design and is never a finding.")
     if deferred and gitcall.declared(lp.wt, "tests") in (*getattr(lp, "once", ()),
                                                          *getattr(lp, "every", ())):
         # On 24 and 25 Dec 2026 half the time reviewers' own test runs took went to tests the

@@ -94,6 +94,9 @@ class DecisionLine(Sandbox):
         line, stopped = told()
         self.assertIn("Next: split or redesign the task (original branch `ak/late`). Result:", line)
         self.assertEqual(stopped, "stopped late: branch ak/late kept; its reviews are spent: split or redesign the task")
+        record.save_state(directory, {**state, "state": "stopped", "verdict": "STOPPED", "stop_kept": True})
+        with self.assertRaisesRegex(config.Error, f"^stopped runs are not resumed; {stopped}$"):
+            run.cmd_resume(["late"])
         # only a seat's own pull request has a budget to spend
         for own, step in ((True, "split or redesign the task"), (False, "read the result")):
             self.assertEqual(handback.next_move({**review, "own_pr": own}, "")[0], step)

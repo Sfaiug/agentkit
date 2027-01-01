@@ -121,7 +121,7 @@ class ReviewPrSuiteFallback(unittest.TestCase):
         self.review(target, head)
         self.assertEqual(self.gates, [[]], self.logs)
         prompt = self.reviews[-1]
-        self.assertIn(f"runs after a passing review: {SUITE}", prompt)
+        self.assertIn(f"runs after a passing review: {SUITE}\nThese run after a passing review; their", prompt)
 
     def test_own_pr_with_comment_apostrophe_still_says_suite_runs_later(self):
         suite = f"{SUITE} # it's a smoke check"

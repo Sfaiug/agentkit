@@ -86,8 +86,8 @@ class DeferredChecks(unittest.TestCase):
         prompt = self.reviewer_prompt(("bash tests/smoke.sh", "python3 tests/test_extra.py"))
         first = "runs after a passing review: bash tests/smoke.sh"
         second = "runs after a passing review: python3 tests/test_extra.py"
-        sentence = ("These run after a passing review; their absence here is by design "
-                    "and is never a finding.")
+        sentence = ("These run after a passing review, sometimes only after the merge; their absence here is "
+                    "by design and is never a finding.")
         self.assertIn(first, prompt)
         self.assertIn(second, prompt)
         self.assertIn(sentence, prompt)
