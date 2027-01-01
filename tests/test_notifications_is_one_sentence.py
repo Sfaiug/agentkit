@@ -50,7 +50,7 @@ class Notifications(unittest.TestCase):
             term.wait(lambda s: "when a session" in s and "No notifications selected" in s)
             term.resize(100, 10)            # and where it does not fit under the marks
             term.keys("Up", "Down", "Down")
-            term.wait("No notifications selected")
+            term.wait(lambda s: "when a session" not in s and "No notifications selected" in s)
             term.keys("Right")
             term.resize(100, 16)
             term.keys("Down", "Space")      # the last row yet: the light stays on it
