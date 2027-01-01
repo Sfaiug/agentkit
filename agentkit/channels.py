@@ -182,12 +182,12 @@ def connected(data, name):
     return None if isinstance(place, str) and place.lower() == "off" else place
 
 
-def sample(name):
+def sample(name, line):
     from . import notify
     place = connected(settings(), name)
     if not place:
         return "This service is not connected yet."
-    line, receipt = notify.title("needs", None), {}
+    receipt = {}
     # The page owns the terminal even after Esc. Redirecting stderr would affect other threads.
     token = _SILENT.set(True)
     try:
