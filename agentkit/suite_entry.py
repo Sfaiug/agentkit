@@ -156,12 +156,11 @@ class Results(unittest.TextTestResult):
 
 def refuse_links(event, args):
     if event == "exec":
-        path = args[0].co_filename
+        path = args[0].co_filename  # Discovery supplies absolute paths. Generated code may have only a label.
     elif event == "open" and not isinstance(args[0], int):
-        path = os.fsdecode(args[0])
+        path = os.path.abspath(os.fsdecode(args[0]))
     else:
         return
-    path = os.path.abspath(path)
     if path.startswith(tests + os.sep) and os.path.realpath(path) != path:
         raise RuntimeError("tests/ contains a link: " + path)
 

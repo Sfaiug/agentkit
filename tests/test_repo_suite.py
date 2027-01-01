@@ -864,6 +864,8 @@ class Pending(unittest.TestCase):
         self.assertTrue(passes(partial % "check, 4"))
         self.assertTrue(passes(CASE.replace("    def", "    @patch('os.sep', '/')\n    def")
                                .replace("class", "from unittest.mock import patch\nclass")))
+        self.assertTrue(passes("from unittest.mock import patch\n"
+                               f"with patch('os.getcwd', side_effect=FileNotFoundError): exec({CASE!r})\n"))
         for source in ("", skipped, failing, partial % "check, 5", partial % "test_smoke.Charge.test_fee",
                        "import sys\nsys.argv[:] = ['x', '--help']\n" + failing,
                        "from test_smoke import Charge as Smoke\n" + skipped,
