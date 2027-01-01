@@ -28,7 +28,7 @@ LEASE = (" ! [rejected]        ak/acme-row -> ak/acme-row (stale info)\n"
 class Fake:
     def __init__(self, root):
         self.run_dir, self.wt = root, root
-        self.state = {"branch": "ak/acme-row", "verdict": "PASS", "review": {"verdict": "PASS"}}
+        self.state = {"branch": "ak/acme-row", "verdict": "PASS", "review": {"verdict": "PASS", "head_sha": "a" * 40}}
         self.lines = []
 
     def log(self, line):

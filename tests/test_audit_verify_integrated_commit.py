@@ -170,9 +170,9 @@ sys.exit(0 if ok else 1)
         def observed_git(cwd, *args, **kw):
             if args[0] == "push":
                 self.assertEqual(Path(cwd), self.wt)
-                self.assertEqual(args[-2:], ("origin", "refs/heads/ak/task"))
                 self.record("push")
                 self.pr_head = run.git(self.wt, "rev-parse", "HEAD")
+                self.assertEqual(args[-2:], ("origin", f"{self.pr_head}^{{commit}}:refs/heads/ak/task"))
             return git_out(cwd, *args, **kw)
         self.stack.enter_context(patch.object(gitcall, "git_out", side_effect=observed_git))
         self.stack.enter_context(redirect_stdout(io.StringIO()))

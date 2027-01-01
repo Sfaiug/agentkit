@@ -204,7 +204,7 @@ class RejectedPush(unittest.TestCase):
         def __init__(self, root):
             self.run_dir, self.wt = root, root
             self.state = {"branch": "ak/smoke-make-hello-pass", "verdict": "PASS",
-                          "review": {"verdict": "PASS"}}
+                          "review": {"verdict": "PASS", "head_sha": "a" * 40}}
             self.lines = []
 
         def log(self, line):
