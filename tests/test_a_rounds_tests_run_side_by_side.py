@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
+from fixtures.clock import Clock
 from fixtures.hand_in import submitting
 from agentkit import (activity, beside_review, config, delivery_latency, gate, gitcall, helper, history,
                       host, menu, piece_activity, prompts, record, retry_slot, round_tests, roundloop,
@@ -53,6 +54,17 @@ class Groups(Sandbox):
             (self.repo / name.partition("::")[0]).touch()
         (log := self.root / "times.log").write_text("".join(f"PASS  {k} ({v}s)\n" for k, v in items.items()))
         suite_times.keep(self.repo, log)
+
+    def time_local_groups(self, seconds):
+        clock, boxed = Clock(time.sleep), worker.boxed
+        clock.now = 0
+        clock.monotonic = lambda: clock.now
+        def run(*args, **kw):
+            result = boxed(*args, **kw)
+            clock.now += seconds
+            return result
+        self.enterContext(patch.object(gate, "time", clock))
+        self.enterContext(patch.object(worker, "boxed", run))
 
 
 class RoundsTestsSideBySide(Groups):
@@ -118,6 +130,51 @@ class RoundsTestsSideBySide(Groups):
         ):
             times = dict(zip("abcdefghi", times))
             self.assertEqual(roundloop._deal_chosen(list(times), times, room), list(map(list, want)))
+
+    def test_only_a_clean_first_group_prices_setup(self):
+        path, *_ = gate.suite_cost("bash suite.sh", self.repo, self.run_dir)
+        gate.write_suite_cost(path, {"chosen_mb": [321], "quiet": [7], "chosen_setup": [99] + [1] * 19})
+        self.time_local_groups(10)
+        ran = 'cp "$AK_ONLY" "$AK_RAN"\n'
+        report = "echo 'PASS  a (3s)'\necho 'PASS  b (5s)'\n"
+        suite = self.repo / "suite.sh"
+        suite.write_text(ran + report)
+        self.assertTrue(self.run_chosen(["a", "b"])[0])
+        cost = gate.read_suite_cost(path)
+        expected = [1] * 19 + [2]
+        self.assertEqual((cost["chosen_mb"][0], cost["quiet"], cost["chosen_setup"]), (321, [7], expected))
+        for script, ok in (
+                (ran + "echo 'PASS  a (3s)'", True),
+                (ran + report * 2, True),
+                (ran + report.replace("5s", "7s"), True),
+                (ran + report.replace("5s", "8s"), True),
+                (ran + report + 'echo a >"$AK_FLAKY"', True),
+                (ran + report + 'echo b >"$AK_NOT_THERE"', True),
+                (ran + report + 'echo c >>"$AK_RAN"', True),
+                ('echo a >"$AK_RAN"\n' + report, False),
+                (ran + report + 'echo a >"$AK_FAILED"', False),
+                ('[ -e tried ] || { touch tried; exit 1; }\n' + ran + report, True)):
+            with self.subTest(script=script):
+                suite.write_text(script + "\n")
+                self.assertIs(self.run_chosen(["a", "b"])[0], ok)
+                self.assertEqual(gate.read_suite_cost(path)["chosen_setup"], expected)
+
+    def test_cheap_setup_spreads_the_selection_and_a_red_still_fails_it(self):
+        median, tail = delivery_latency.TARGETS
+        times = {"a": tail, **dict.fromkeys("bcdefghi", median)}
+        self.seed_times(times)
+        cmd = "bash suite.sh"
+        path, *_ = gate.suite_cost(cmd, self.repo, self.run_dir)
+        gate.write_suite_cost(path, {"chosen_setup": [190] * 5 + [2] * 15})
+        (self.repo / "suite.sh").write_text(
+            'cp "$AK_ONLY" "$AK_RAN"\n'
+            'cp "$AK_ONLY" "sync/$(head -1 "$AK_ONLY")"\n'
+            'if grep -qx h "$AK_ONLY"; then echo h >"$AK_FAILED"; exit 1; fi\n')
+        gate.checked_green(self.repo, {cmd: (tail, tail)})
+        self.assertIs(self.run_chosen(list(times), cpus=14)[0], False)
+        self.assertEqual(sorted("".join(p.read_text().splitlines()) for p in self.sync.iterdir()),
+                         ["a", "bi", "c", "d", "e", "f", "g", "h"])
+        self.assertFalse(history.check_passed(self.run_id, "chosen", self.head, command=cmd))
 
     def test_zero_times_spread_across_nearly_even_groups(self):
         tests = list("abcdefghijk")
@@ -475,6 +532,7 @@ class ElsewhereToo(Groups):
 
     def test_only_the_exact_clean_helper_report_leaves_times_on_its_check(self):
         self.machine()
+        self.time_local_groups(10)
         checks, original = [], history.check
 
         @contextmanager
@@ -527,6 +585,8 @@ class ElsewhereToo(Groups):
         self.piece.side_effect = lambda *_: ["sh", "-c", f"echo '{clean}'; exit 1"]
         self.assertTrue(self.run_chosen(tests, cpus=1)[0])
         self.assertEqual(checks, [("acme", 1, "absent"), (None, 0, {"a": 3, "b::part": 3})])
+        path, *_ = gate.suite_cost("bash suite.sh", self.repo, self.run_dir)
+        self.assertNotIn("chosen_setup", gate.read_suite_cost(path))
 
     def test_send_from_review_checkout_while_local_clock_is_paused(self):
         recipe = self.repo / helper.RECIPE
