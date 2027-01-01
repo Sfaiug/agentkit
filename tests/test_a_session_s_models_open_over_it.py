@@ -33,7 +33,7 @@ LONG = "acme-monthly-billing-report"
 ROWS = ["┌" + "─" * 110 + "┐",
         "│night-charts             orchestrates                 builds                       "
         "reviews         esc close  │", "│Claude Code" + " " * 99 + "│", "└" + "─" * 110 + "┘"]
-HELD = {"opus": {"effort": "xhigh", "exec_effort": "max"}}    # `builds` stepped from `xhigh`
+HELD = {"opus": {"effort": "max", "exec_effort": "xhigh", "review_effort": "xhigh"}}
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
@@ -63,17 +63,10 @@ class ModelsOpenOverIt(unittest.TestCase):
         return term
 
     def step(self, term, name="night-charts"):
-        """`builds`' effort of the lit model stepped, which its page holds till it closes."""
-        term.keys("Right", "Right", "Right", "Space")
-        term.wait("■ max")
+        """The orchestrator's effort picked in its list, which its page holds till it closes."""
+        term.keys("Right", "Enter", "Down", "Space", "Escape")
+        term.wait(lambda screen: "● max" in screen and screen.count("┌") < 2)
         self.assertEqual(self.efforts(name, 0), {})
-
-    def pick(self, term):
-        """The orchestrator's effort after `step`, picked in its list."""
-        term.keys("Left", "Left", "Space")
-        term.wait("○ max")
-        term.keys("Down", "Space", "Enter")
-        term.wait(lambda screen: "● max" in screen and "○ low" not in screen)
 
     def efforts(self, name="night-charts", bound=600):
         """`name`'s efforts, once no box of it is left running."""
@@ -81,8 +74,10 @@ class ModelsOpenOverIt(unittest.TestCase):
             if self.home.run("pgrep", "-f", f"box {name} .*{self.home.path}").code:
                 break
             time.sleep(0.1)
-        state = self.home.path / f".agentkit/state/session-{name}.json"
-        return json.loads(state.read_text()).get("efforts", {})
+        return self.record(name).get("efforts", {})
+
+    def record(self, name="night-charts"):
+        return json.loads((self.home.path / f".agentkit/state/session-{name}.json").read_text())
 
     def test_it_stands_over_the_session_above_the_bar_and_esc_keeps_what_it_held(self):
         term = self.boxed()
@@ -94,11 +89,9 @@ class ModelsOpenOverIt(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(term.screen().splitlines()[-1].rstrip()[-len(bar.BUTTONS):], bar.BUTTONS)
         self.step(term)
-        self.pick(term)     # and its orchestrator's own, typed into it
         term.keys("Escape")
         term.wait(lambda screen: "esc close" not in screen)
-        self.assertEqual(self.efforts(), {"opus": {"effort": "max", "exec_effort": "max",
-                                                   "review_effort": "xhigh"}})
+        self.assertEqual(self.efforts(), HELD)
 
     def test_esc_close_is_a_click_away_on_a_page_that_scrolls_says_why_or_has_a_list_open(self):
         term = self.boxed(rows=7)
@@ -107,8 +100,8 @@ class ModelsOpenOverIt(unittest.TestCase):
         term.keys("Right", "Right", "Space")
         self.assertIn("esc close", term.wait("Is a directory").splitlines()[0])
         failing.rmdir()
-        term.keys("Right", "Space", "Enter")
-        term.wait("│ ■ max")
+        term.keys("Left", "Enter", "Down", "Space")
+        term.wait("│ ● max")
         self.click(term, "esc close", 1)
         self.assertEqual(self.efforts(), HELD)
 
@@ -135,7 +128,8 @@ class ModelsOpenOverIt(unittest.TestCase):
                 self.assertRegex(term.screen(), f"│{name} +esc close  │.*\n.*│ +orchestrates ")
             self.step(term, name)
             close(term)
-            self.assertEqual(self.efforts(name), HELD)
+            # one whose session ended has no orchestrator left to run at it
+            self.assertEqual(self.efforts(name), {} if name == "south-maps" else HELD)
 
     def test_it_takes_no_line_for_a_border_that_leaves_under_ten_and_shows_what_a_key_acts_on(self):
         self.assertIn("esc close", self.boxed(rows=12).screen().splitlines()[0])
@@ -169,10 +163,12 @@ class ModelsOpenOverIt(unittest.TestCase):
         self.home.tmux("set-environment", "-g", "AGENTKIT_ADAPTER_DIR", self.home.env["AGENTKIT_ADAPTER_DIR"])
         term = self.boxed()
         self.step(term)
-        self.pick(term)
+        term.keys("Right", "Right", "Enter", "Down", "Space", "Escape")     # a builder's too
+        term.wait("■ xhigh, max")
         term.keys("C-d")
         term.wait(lambda screen: "esc close" not in screen and "┌" not in screen)
-        self.assertEqual(self.efforts(), HELD)
+        self.assertEqual(self.efforts(), {})
+        self.assertEqual(self.record()["role_choices"], {"executor": {"opus": ["xhigh", "max"]}})
 
 
 class TerminalGone(unittest.TestCase):
