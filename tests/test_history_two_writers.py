@@ -6,19 +6,22 @@ let go, and this process's sqlite wait is cut to nothing, so only the writers' s
 keep its write.  A completed automatic rollback is kept on the one run it reversed.
 """
 
+import io
 import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
+sys.path[:0] = [str(REPO), str(REPO / "tests")]
+import test_install_switches_in_one_step as switches  # noqa: E402
 from agentkit import back, config, history, update, versions  # noqa: E402
 
 # The other writer: inserts its own row, says so, and holds the write until its stdin closes.
@@ -129,6 +132,41 @@ class TwoWriters(unittest.TestCase):
                     patch.object(back, "_restored", return_value=0), \
                     patch.object(history, "_connect", side_effect=error):
                 self.assertTrue(back.regression(bad, good, [], "", Mock(side_effect=BrokenPipeError)))
+
+    def test_only_the_watchdog_s_completed_put_back_on_a_home_is_kept(self):
+        def put_back(argv=("--when-broken",), age=back.WAIT + 60, alias="", broken=False,
+                     exchange=versions.exchange, connect=history._connect):
+            """A real move and `ak back`: its exit code, whether it went back, what was kept."""
+            move = switches.InstallSwitchesInOneStep()
+            self.addCleanup(move.doCleanups)
+            move.setUp()
+            move.go_live(final=False)
+            move.age_keep(age, time.time())
+            self.merge("mine", move.new, repo=move.clone)
+            if alias:
+                (config.STATE / "server").write_text(alias)
+            if broken:
+                (move.root / "broken").touch()
+            with patch.dict(os.environ, {"AK_NOTIFY_SINK": "dry-run"}), \
+                    patch.object(versions, "exchange", exchange), \
+                    patch.object(history, "_connect", connect), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = back.main(list(argv))
+            kept = [(run, type(at), sha == move.old, *rest) for run, at, sha, *rest in self.rollbacks()]
+            went = switches.git(move.clone, "rev-parse", "HEAD") == move.old
+            move.doCleanups()
+            return code, went, kept
+
+        self.assertEqual(put_back(), (0, True, [("mine", float, True, 25, "tip")]))
+        for name, case, code, went in (
+                ("by hand", {"argv": ()}, 0, True), ("client or standby", {"alias": "acme\n"}, 0, True),
+                ("too early", {"age": 0}, 0, False), ("failed install", {"broken": True}, 1, True),
+                ("failed exchange", {"exchange": Mock(side_effect=OSError("cut"))}, 1, False)):
+            with self.subTest(name):
+                self.assertEqual(put_back(**case), (code, went, []))
+        for error in (sqlite3.OperationalError("locked"), RecursionError("a deeply nested saved event")):
+            with self.subTest(error=error):
+                self.assertEqual(put_back(connect=Mock(side_effect=error)), (0, True, []))
 
 
 if __name__ == "__main__":

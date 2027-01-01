@@ -12,7 +12,6 @@ seat is handed it to fix (`update.put_back_hand_back`), whose merge every move t
 Every later step reads and runs from the version put back at ~/agentkit.
 """
 
-import contextlib
 import importlib
 import os
 import pkgutil
@@ -75,7 +74,10 @@ def put_back(why, wait=0, *, role=()):
             return 1
         link.unlink()
     said = f"went back from {moved[:12]} to {back[:12]}{why}"
-    return _restored(live, moved, said, kept=kept, role=role)
+    code = _restored(live, moved, said, kept=kept, role=role)
+    if wait and not code and not config.server_alias():     # a home's own watchdog, not a hand
+        _measure(live, moved, back)
+    return code
 
 
 def regression(commit, target, titles, output, log):
@@ -93,12 +95,16 @@ def regression(commit, target, titles, output, log):
         return
     said = f"went back to {target[:12]} after tests/live.sh failed at {commit[:12]}"
     if not _restored(live, commit, said, titles, output):
-        try:    # runs are kept under the name of the checkout a link at ~/agentkit names
-            history.rolled_back(live.resolve(), commit, target, time.time(), log=log)
-        except Exception as exc:    # a lost measurement must not prevent the caller's hand-back
-            with contextlib.suppress(Exception):    # nor must saying so, as where its reader left
-                log(f"WARN ak back: could not keep the rollback: {exc}")
+        _measure(live, commit, target, log)
     return True
+
+
+def _measure(live, moved, restored, log=None):
+    """Keep a completed automatic rollback beside the merge it reversed, if that can be kept."""
+    try:    # runs are kept under the name of the checkout a link at ~/agentkit names
+        history.rolled_back(live.resolve(), moved, restored, time.time(), log=log)
+    except Exception as exc:    # a lost measurement must not undo or fail what was restored
+        history.warn(f"could not keep the rollback: {exc}", log)
 
 
 def _restored(live, moved, said, titles=(), output="", kept=None, role=()):
