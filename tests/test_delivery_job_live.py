@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, done_check, job as jobs, notify, orch, plan, watch
+from agentkit import config, done_check, job as jobs, notify, orch, plan, status, watch
 from agentkit import record as run_record
 
 SEAT = "seat-acme"
@@ -111,6 +111,26 @@ class DeliveryJobLive(Sandbox):
         self.assertEqual(self.typed, [])
         self.assertEqual(jobs.read_job(self.job_dir), job)
         self.live("b")
+        self.tick()
+        self.assert_told_once(job)
+
+    def test_its_line_says_its_seat_is_closed_only_until_that_is_open_again(self):
+        def pending():
+            with redirect_stdout(io.StringIO()) as said:
+                status.cmd_status(["--pending"])
+            return [row.strip() for row in said.getvalue().splitlines() if "hand-back" in row]
+
+        task = self.merged("a")
+        self.live("a")
+        watch.seat_write(SEAT, closed_by_owner=True)
+        with patch.object(orch, "watching", return_value=False):
+            job = self.end(task)
+            self.tick()
+        self.assertEqual(pending(), ["hand-back waiting: session closed by the owner"])
+        watch.seat_write(SEAT, closed_by_owner=None)
+        with patch.object(watch, "pane_text", return_value="\u276f half a thought\n"):
+            self.tick()     # opened again, and its composer holds its owner's text
+        self.assertEqual(pending(), ["hand-back waiting"])
         self.tick()
         self.assert_told_once(job)
 
