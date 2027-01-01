@@ -12,7 +12,8 @@ from unittest.mock import Mock, patch
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
 from agentkit import (behind, change_rules, config, deliver, gitcall, history, land, landing_history,
-                      prompts, record, round_tests, roundloop, run, watch)
+                      prompts, record, round_tests, roundloop, run, suite_times, verification_delta,
+                      verification_patterns, watch)
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -265,6 +266,110 @@ class Join(JoinBench):
     def commit(self, lp):
         run.git(lp.wt, "add", "-A")
         run.git(lp.wt, "commit", "-m", "more")
+
+    def integrate_target(self, lp):
+        self.advance()
+        run.git(lp.wt, "fetch", "origin")
+        run.git(lp.wt, "rebase", "origin/main")
+
+    def test_a_short_suite_owes_its_untimed_peers_unless_the_review_ran_them_whole(self):
+        lp = self.passed()
+        peer, missing = "t/test_ok.sh", "t/limit_test.sh"
+        (self.owner / "t").mkdir()
+        for path in (peer, missing, "t/helper.sh", "t/test_other.py", "test_elsewhere.sh"):
+            (self.owner / path).write_text("true\n")
+        (self.owner / missing).chmod(0o755)
+        (self.owner / "t/test_link.sh").symlink_to("test_ok.sh")
+        self.integrate_target(lp)
+        times = suite_times._path(gitcall.repository_ids(lp.wt)[1])
+
+        times.write_text(json.dumps({"./" + peer: round_tests.LONGEST}))
+        self.assertFalse(self.ahead(lp, peer))
+        # A check predating the saved timing evidence cannot borrow another run's later report.
+        times.write_text(json.dumps({peer: 1, missing: 1}))
+        self.assertFalse(self.decided(lp))
+        times.write_text(json.dumps({peer: round_tests.LONGEST + 1}))
+        self.assertFalse(self.decided(lp))
+        times.write_text(json.dumps({peer: 1}))
+        self.assertFalse(self.ahead(lp, missing + "::case"))
+        self.assertFalse(self.ahead(lp, missing, selected=None))
+        self.assertTrue(self.ahead(lp, "./" + missing))
+        times.write_text(json.dumps({peer: 1, missing + "::case": 2}))
+        self.assertFalse(self.ahead(lp, peer, missing + "::case"))
+        times.write_text(json.dumps({"./" + peer + "::case": 1}))
+        self.assertFalse(self.ahead(lp, peer))
+        times.write_text(json.dumps({peer: round_tests.LONGEST, peer + "::case": 0.1}))
+        self.assertTrue(self.ahead(lp, peer))
+        times.write_text(json.dumps({peer: 1, "./" + missing: 1}))
+        self.assertTrue(self.ahead(lp))
+        with patch.object(verification_delta, "LIMIT", times.stat().st_size):
+            self.assertFalse(self.decided(lp))   # the directory listing cannot fit
+        # A stale path, a link and a helper cannot establish a test group.
+        (lp.wt / "t/test_gone.sh").write_text("true\n")
+        times.write_text(json.dumps({"t/test_gone.sh": 1, "t/test_link.sh": 1, "t/helper.sh": 1}))
+        self.assertTrue(self.decided(lp))
+
+    def test_delivery_keeps_the_selectors_prices_through_a_restart(self):
+        lp = self.passed(chosen=None)
+        peer, missing = "test_one.sh", "test_two.sh"
+        for path in (peer, missing):
+            (self.owner / path).write_text("true\n")
+        self.integrate_target(lp)
+        lp.state.update(run_id=lp.run_dir.name, base_sha=run.git(lp.wt, "rev-parse", "origin/main"))
+        lp.validation = gitcall.commit_identity(lp.wt)
+        times = suite_times._path(gitcall.repository_ids(lp.wt)[1])
+        times.write_text(json.dumps({peer: 1}))
+
+        def check(lp, named, head):
+            command, tests = named
+            self.assertEqual(tests, [peer])
+            # Another run writes even before the first chosen group starts.
+            times.write_text(json.dumps({peer: 1, missing: round_tests.LONGEST}))
+            with history.check((lp.run_dir, lp.rnd, "chosen", head), command, time.time()) as done:
+                done.update(exit=0, selected={peer: 1})
+            return True, ""
+
+        with patch.object(roundloop, "chosen_tests", check):
+            self.assertEqual(roundloop.review(lp, "work", True, ""), "PASS")
+        lp.state = record.read_state(lp.run_dir)
+        self.assertFalse(self.decided(lp))
+        times.write_text(json.dumps({peer: 1, missing: 1}))
+        self.assertFalse(self.decided(lp))
+
+    def test_a_large_suite_can_still_merge_ahead_with_more_than_a_megabyte_of_timings(self):
+        lp = self.passed(chosen=None)
+        raw = json.dumps({f"packages/module-{n:05}/src/components/__tests__/test_component_{n:05}.py": 1.5
+                          for n in range(15000)})
+        self.assertGreater(len(raw), verification_delta.LIMIT)
+        suite_times._path(gitcall.repository_ids(lp.wt)[1]).write_text(raw)
+        self.assertTrue(self.ahead(lp))
+
+    def test_unreadable_or_ambiguous_times_cannot_establish_coverage(self):
+        lp = self.passed()
+        times = suite_times._path(gitcall.repository_ids(lp.wt)[1])
+        for raw in ('null', '{"test_a.py":1,"test_a.py":2}', '{"test_a.py":Infinity}', '{"test_a.py":false}'):
+            times.write_text(raw)
+            self.assertFalse(self.decided(lp), raw)
+        times.write_text("{}")
+        self.assertTrue(self.decided(lp))
+        with patch.object(verification_patterns, "MAX_CHANGE_BYTES", 1):
+            self.assertFalse(self.decided(lp))
+
+    def test_an_untimed_peer_needs_proof_on_its_integrated_version(self):
+        lp = self.passed()
+        peer, missing = "test_ok.sh", "test_limit.sh"
+        before = run.git(lp.wt, "rev-parse", "HEAD")
+        for name in (peer, missing):
+            (self.owner / name).write_text("true\n")
+        self.integrate_target(lp)
+        suite_times._path(gitcall.repository_ids(lp.wt)[1]).write_text(json.dumps({peer: 1}))
+        self.assertTrue(self.ahead(lp, missing))
+        (self.owner / missing).write_text("false\n")
+        self.integrate_target(lp)
+        self.assertFalse(self.decided(lp))
+        (lp.wt / missing).unlink()
+        run.git(lp.wt, "replace", "HEAD", before)
+        self.assertFalse(self.ahead(lp, peer))
 
     def test_an_added_test_needs_proof_that_its_whole_file_ran(self):
         new = "t/bulk/test_limit.sh"

@@ -106,6 +106,10 @@ def _whole_file(name):
             and not re.search(r"[\s:\\]", name))
 
 
+def _test_group(path):
+    return posixpath.dirname(path), posixpath.splitext(path)[1]
+
+
 def _new_tests(lp, head, timed, held, env):
     """Only infer a runner spelling from conventional tests alongside the addition on HEAD."""
     from . import prompts
@@ -124,18 +128,15 @@ def _new_tests(lp, head, timed, held, env):
     if not candidates:
         return set()
 
-    def group(path):
-        return posixpath.dirname(path), posixpath.splitext(path)[1]
-
     # With core.symlinks off, even a clean checkout can have regular files for links.
-    prefixes = {group(path): set() for path in candidates}
+    prefixes = {_test_group(path): set() for path in candidates}
     directories = {(directory or ".") + "/" for directory, _ in prefixes}
     listing = gitcall.git_bytes(lp.wt, "--literal-pathspecs", "ls-tree", "-z", head, "--",
                                 *directories, env=env)
     regular = {entry.partition("\t")[2] for entry in listing.split("\0")
                if entry.startswith(("100644 blob ", "100755 blob "))}
     for path in regular:
-        if (styles := prefixes.get(group(path))) is None:
+        if (styles := prefixes.get(_test_group(path))) is None:
             continue
         for prefix in ("", "./"):
             if (prefix not in styles and prefix + path in timed and _whole_file(path)
@@ -144,7 +145,7 @@ def _new_tests(lp, head, timed, held, env):
 
     new = set()
     for path in candidates & regular:
-        styles = prefixes[group(path)]
+        styles = prefixes[_test_group(path)]
         if len(styles) == 1 and _regular(lp.wt, path) and (Path(lp.wt) / path).lstat().st_nlink == 1:
             prefix, = styles
             new.add(prefix + path)
@@ -588,12 +589,42 @@ def _ranked(times, likeness, files, reds, past):
     return sorted(scores, key=lambda n: (-scores[n] / (1 + times[n]), times[n], n))
 
 
-class _Chosen(list):
-    """Keep the names added just to fill spare time through the deal into parallel groups."""
+def _short_suite(raw, times, *, changed=False):
+    """Which timed conventional paths have a whole-file price, {} over budget, None if unknown."""
+    from . import prompts
 
-    def __init__(self, names, fill):
+    if len(raw) <= verification_patterns.MAX_CHANGE_BYTES:
+        try:
+            prices = json.loads(raw, object_pairs_hook=landing_history._unique)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(prices, dict) or len(times) != len(prices):
+            return None
+
+    # Charge each label as the selector does, even when both a file and its cases have times.
+    # A later record proves neither the original total nor which files had whole-file prices.
+    remaining = Fraction(LONGEST)
+    for cost in times.values():
+        if not record.finite_number(cost):
+            return None
+        if not changed:
+            remaining -= Fraction(str(cost))
+            if remaining < 0:
+                return {}
+    if len(raw) > verification_patterns.MAX_CHANGE_BYTES or len(times) > verification_patterns.MAX_TESTS:
+        return None
+    names = {verification_patterns._DOT.sub("", name) for name in times}
+    paths = {path for path in _files(names) if _whole_file(path) and prompts.test_named(path)}
+    return {path: not changed and path in names for path in paths}
+
+
+class _Chosen(list):
+    """Keep fill for the deal into groups and the selector's timing evidence for delivery."""
+
+    def __init__(self, names, fill, timed):
         super().__init__(names)
         self.fill = fill
+        self.timed = timed
 
 
 def chosen(lp):
@@ -1299,4 +1330,4 @@ def chosen(lp):
         if publish:
             _publish(context, at, repository_id, line, proposals, observe,
                      (lambda _items: shadow_omissions()) if readers is not None else None)
-    return (line, _Chosen(tests, fill)) if tests else None
+    return (line, _Chosen(tests, fill, _observed(_short_suite, raw_times, times))) if tests else None
