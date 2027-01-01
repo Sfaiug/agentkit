@@ -57,6 +57,8 @@ class OriginalSource(unittest.TestCase):
             return self.origin
         if args == ("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{BRANCH}"):
             return ""
+        if args == ("config", "branch.autoSetupRebase") or args[:2] == ("config", "--replace-all"):
+            return ""
         self.assertEqual(args, ("rev-parse", "HEAD"))
         return SHA
 

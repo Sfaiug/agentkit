@@ -2130,28 +2130,11 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         # re-review (`record` off: the repair that brought it here is nobody's fix round),
         # the whole change is judged again
         delta = prompts.reviewed_before(lp, delta_from, at) if record and earlier else None
-        if record and earlier:
-            disputed = prompts.disputed_proofs(earlier, prompts.dispute_rows(lp))
-            proven, left = [], []
-            for row in earlier:
-                if hand_in.site_proof(row) in disputed:
-                    left.append((row, "disputed by the fixer: hand it in again to uphold it"))
-                elif "run" in (row.get("evidence") or {}):
-                    proven.append(row)
-            replayed = prompts.replay_findings(lp, proven, at)
-            # each earlier finding is listed, and handed to the reviewer's turn, where it
-            # stands on this commit (`placed`): the one site a hand-in upholds it at
-            standing = {id(row): prompts.placed(lp, row, delta, at)[0] for row in earlier}
-            listed_rows = [{**row, "line": standing[id(row)]} for row in earlier]
-            shown = [({**row, "line": standing[id(row)]}, now, failing) for row, now, failing in replayed]
-            told = [({**row, "line": standing[id(row)]}, why) for row, why in left]
-            if delta:
-                changed = prompts.capped(lp, gitcall.git(lp.wt, "diff", delta, head, check=False))
-                work = (f"## Fix delta ({delta[:12]}...HEAD in {lp.wt}; what changed since the "
-                        f"last review)\n```diff\n{changed}\n```\n\n{prompts.replay_section(shown, told, delta)}")
-            else:
-                work = f"{whole}\n\n{prompts.replay_section(shown, told, None)}"
-        elif record:
+        if delta:
+            changed = prompts.capped(lp, gitcall.git(lp.wt, "diff", delta, head, check=False))
+            work = (f"## Fix delta ({delta[:12]}...HEAD in {lp.wt}; what changed since the "
+                    f"last review)\n```diff\n{changed}\n```")
+        elif record and not earlier:
             work += prompts.inherited_section(lp)
         paths = prompts.changed_test_paths(lp, head)
         if paths:
@@ -2177,11 +2160,23 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         lp.state["review_pending"]["reviewed_commit"] = current_commit
         lp.save()
     prior_set = set(prior)
-    disputes = prompts.review_disputes(lp, identity.get("head_sha"))
-    handed_disputes = [{"kind": "dispute", "path": row["path"], "line": row["line"],
-                       "lines": list(prompts.moved_lines(lp, row["path"], row["line"], delta,
-                                                        identity.get("head_sha"))[0])}
-                      for row in disputes.disputes]
+    disputes = prompts.review_disputes(lp, at)
+    disputed, handed_disputes = [], []
+    for row in disputes.disputes:
+        finding = row["finding"]
+        if finding not in disputed:
+            disputed.append(finding)
+            handed_disputes.append({"kind": "dispute", "path": finding["path"], "what": finding["what"],
+                                    "line": prompts.placed(lp, finding, delta, at)[0], "finding": finding})
+    if record and earlier and not lp.scratch:
+        proven = [row for row in earlier if row not in disputed and "run" in (row.get("evidence") or {})]
+        replayed = prompts.replay_findings(lp, proven, at)
+        standing = {id(row): {**row, "line": prompts.placed(lp, row, delta, at)[0]} for row in earlier}
+        listed_rows = list(standing.values())
+        shown = [(standing[id(row)], now, failing) for row, now, failing in replayed]
+        work += "\n\n" + prompts.replay_section(shown, delta)
+    if handed_disputes:
+        work += "\n\n" + prompts.dispute_section(disputes, handed_disputes)
     if listed_rows or handed_disputes:
         listed = lp.round_dir / "earlier.json"
         listed.parent.mkdir(parents=True, exist_ok=True)
@@ -2219,7 +2214,6 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
 
     def body_with(section):
         text = (f"{lp.body}\n\n{decided}{section}\n\n"
-                + (disputes.text() + "\n" if disputes.disputes else "")
                 + f"{heading}\n"
                 + (f"{deferred}\n" if deferred else "")
                 + (f"{flaky}\n" if flaky else "")
@@ -2462,7 +2456,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             lp.save()
             name = fall_back(why, out, ending=ending)
             continue
-        if submitted.done:
+        if submitted.done and all(hand_in.answer(row, submitted.records) for row in disputed):
             break
         # A missing verdict is a reviewer that has not answered, never an answer: ask the
         # same session once more, same round, no backoff, through the same call as the
@@ -2490,8 +2484,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         checkout_changed = checkout_changed or moved()
         if not checkout_changed:
             record_base_proof(lp, why, base=proof_commits[0], head=proof_commits[1])
-    # Weighing may turn an explicit uphold into a note, never into a concession.
-    answers = hand_in.dispute_answers(handed_disputes, submitted.records)
+    upheld = [row for row in disputed if hand_in.answer(row, submitted.records)["kind"] == "uphold"]
+    replayed += prompts.replay_findings(lp, upheld, at, start=len(replayed) + 1)
     submitted = prompts.weigh_review(lp, submitted, identity.get("head_sha"), since=delta, replayed=replayed)
     verdict = submitted.verdict
     overridden = None       # why the loop failed what the reviewer passed, for the hand-back
@@ -2621,7 +2615,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                           **({"target_red": target_red} if target_red else {})}
     # Until the verdict is saved, a resumed reviewer still needs the fixer's disputes.
     for row in disputes.disputes:
-        answer = answers[(row["path"], row["line"])]
+        answer = hand_in.answer(row["finding"], submitted.records)
         row["outcome"] = "conceded" if answer["kind"] == "concede" else "upheld"
         if row["outcome"] == "conceded":
             row["conceded"] = answer["why"]

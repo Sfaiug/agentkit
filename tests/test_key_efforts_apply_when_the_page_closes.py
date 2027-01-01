@@ -1,4 +1,4 @@
-"""A seat's models page holds each effort changed on it, with where it began, and applies what it
+"""A seat's models page holds each effort picked on it, with where it began, and applies what it
 holds once, as it closes or before a model is picked on it: the owner (17 Nov 2026), "see the
 closing of the hover menu as kind of like 'apply'".  It holds no mark: one made is in the seat's
 record before the page closes, and the close applies nothing of it.  Black-box: `AK_BIN`, as the
@@ -20,7 +20,7 @@ from fixtures.akterm import models_page
 
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   esc back"
-LEVELS = ("low", "medium", "high", "xhigh", "max")      # Claude's, Space going up and round
+LEVELS = ("low", "medium", "high", "xhigh", "max")      # Claude's, as a list holds them
 # each role's effort key, as Opus's row orders them, and the keys from its first mark onto its own
 ROLES = {"effort": (), "exec_effort": ("Right", "Right"), "review_effort": ("Right",) * 4}
 OFFLINE = {name: "http://127.0.0.1:9"
@@ -38,11 +38,14 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
         self.home = home = Home()
         self.addCleanup(home.close)
         fakeadapter.install(home, claude="pass", codex="pass")
-        # the newest Fable its manifest lists: an older one takes no new mark once a step on an
+        # the newest Fable its manifest lists: an older one takes no new mark once a press on an
         # effort has asked the listing (menu._superseded_note)
-        akconfig.write(home, {"opus": {}, "fable": {"model": "claude-fable-5-2"}}, workers=["opus"])
+        akconfig.write(home, {"opus": {}, "fable": {"model": "claude-fable-5-2"}, "astra": {}},
+                       workers=["opus"])
+        # Astra builds and reviews, and goes on with Opus: one effort a role, picked and held
         self.seat = Seat(home, SEAT, model="opus", record={
-            "reviewers": ["opus"], "efforts": {"opus": {"effort": "xhigh"}}})
+            "workers": ["astra"], "reviewers": ["astra"], "efforts": {"opus": {"effort": "xhigh"}},
+            "continue_with": {"workers": ["opus"], "reviewers": ["opus"]}})
         self.path = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"
         self.term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         self.shown()
@@ -83,11 +86,10 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
         return self.seat.lines()
 
     def step(self, role, *words):
-        """Space on Opus's `role` effort, the keys on it, `words` drawn there in turn: the next, up
-        and round, or the orchestrator's list, where each is picked."""
+        """Each of `words` picked in Opus's `role` list, the keys on its effort, and drawn there."""
         for word in words:
             pick, word = word if isinstance(word, tuple) else (word, word)      # drawn another
-            self.term.tick(pick) if role == "effort" else self.term.keys("Space")
+            self.term.tick(pick)
             self.term.wait(lambda screen: drawn(screen)[role] == word)
 
     def picked_and_back(self, role):
@@ -111,7 +113,7 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
         self.marked("Opus 5.5")
         self.term.keys("Right")
 
-    def marked(self, model, glyphs="●■"):
+    def marked(self, model, glyphs="●■▒"):
         """`model`'s mark under the highlight drawn as one of `glyphs`, filled by default: the
         press's save or move has ended, and with it its wait, which lets go of what is typed
         while it runs (menu.waited)."""
@@ -149,7 +151,7 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
                 self.term.keys(*keys, "Right")
                 self.step(role, "max")
                 self.saved(role, "medium")
-                # up and round to xhigh, where it began: the record's own, medium, again
+                # back to xhigh, where it began: the record's own, medium, again
                 self.step(role, "low", "medium", "high", ("xhigh", "medium"))
                 self.closed()
                 self.assertEqual(self.says(role), "medium")
@@ -171,10 +173,10 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
 
     def test_a_mark_is_saved_before_the_page_closes_and_the_close_applies_nothing(self):
         self.term.keys("Down", "Right", "Space")     # Fable 5.2's build mark
-        self.until(lambda: self.record()["workers"] == ["opus", "fable"], "the mark was not saved")
+        self.until(lambda: self.record()["workers"] == ["astra", "fable"], "the mark was not saved")
         self.marked("Fable 5.2")
         self.closed()
-        self.assertEqual(self.record()["workers"], ["opus", "fable"])
+        self.assertEqual(self.record()["workers"], ["astra", "fable"])
 
 
 if __name__ == "__main__":

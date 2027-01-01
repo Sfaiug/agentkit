@@ -1,5 +1,5 @@
 """A new session's models screen (`n`, then Tab) is `c`'s: each marked role's effort beside its
-mark, at [defaults]' efforts, stepped there for the new seat alone; its record holds them, its
+mark, at [defaults]' efforts, ticked there for the new seat alone; its record holds them, its
 harness is launched at its orchestrator's, and the config is left as it was.
 
 The owner (27 Oct 2026): "In the config screen, we have a new feature to change effort depending
@@ -69,19 +69,19 @@ class NewSessionEfforts(unittest.TestCase):
         self.assertEqual(opus(self.screen), [
             "[●]", "low", "■", "high", "■", "medium"])
 
-    def test_a_reviewer_effort_stepped_is_the_new_seat_s_and_the_config_s_bytes_stay(self):
+    def test_a_reviewer_effort_ticked_is_the_new_seat_s_and_the_config_s_bytes_stay(self):
         before = self.config.read_bytes()
         self.menu.keys(*["Right"] * 5)          # past each mark and effort to the review one
-        self.menu.wait(lambda screen: key_line(screen) == KEYS.replace("mark", "step"))
-        self.menu.keys("Space")
+        self.menu.wait(lambda screen: key_line(screen) == KEYS.replace("mark", "efforts"))
+        self.menu.tick("high", "medium")
         self.menu.wait(lambda screen: opus(screen)[-2:] == ["■", "high"])
         self.menu.keys("Escape")
         self.menu.wait(ROW_KEYS)
         self.menu.keys("Enter")
-        self.assertEqual(self.started()["efforts"]["opus"], {**EFFORTS, "review_effort": "high"})
+        self.assertEqual(self.started()["role_choices"]["reviewer"]["opus"], ["high"])
         self.assertEqual(self.config.read_bytes(), before)
 
-    def test_efforts_new_seats_tick_are_shown_and_one_stepped_is_the_new_seat_s(self):
+    def test_efforts_new_seats_tick_are_shown_and_one_ticked_is_the_new_seat_s(self):
         config = akconfig.write(self.home, {"opus": EFFORTS}, extra=TICKED)
         before = config.read_bytes()
         self.menu.keys("Escape", "Escape")
@@ -92,7 +92,8 @@ class NewSessionEfforts(unittest.TestCase):
         self.menu.keys("Tab")
         self.menu.wait(lambda screen: key_line(screen) == ORCH_KEYS and "low, high" in screen
                        and opus(screen)[-1] == "low")
-        self.menu.keys(*["Right"] * 5, "Space")
+        self.menu.keys(*["Right"] * 5)
+        self.menu.tick("medium", "low")
         self.menu.wait(lambda screen: opus(screen)[-1] == "medium")
         self.menu.keys("Enter")
         self.assertEqual(self.started()["role_choices"],

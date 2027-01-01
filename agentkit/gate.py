@@ -5837,11 +5837,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
                 def settled_by():
                     """The confirmed tests beside which the remaining whole goes decide nothing.
-                    A single red on the tip still needs the replays for repair attribution."""
+                    A tip check that keeps `split_attempts` may excuse a single red for a repair
+                    merged meanwhile (`land._one_confirmed_piece`), which needs the replays."""
                     if known or doubtful or None in results:
                         return []
                     if whole_tip:
-                        if (len(confirmed) < 2 or not all(confirmed.values()) or pending
+                        if (len(confirmed) < (1 if split_attempts is None else 2)
+                                or not all(confirmed.values()) or pending
                                 or pieces_left.lost or last):
                             return []
                         tests = [test for names in confirmed.values() for test in names]

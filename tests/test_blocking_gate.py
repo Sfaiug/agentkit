@@ -47,7 +47,8 @@ def proof(cmd, limit, *, cwd, first, env, output, stdin, stderr, **_kw):
     # box for every revision of every finding outlasted the file's budget on busy hosts.
     with tempfile.TemporaryDirectory(dir=SHM) as copy:
         shutil.copytree(cwd, copy, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
-        subprocess.run(["bash", "-ec", first], cwd=copy, env=env, check=True)
+        if first is not None:
+            subprocess.run(["bash", "-ec", first], cwd=copy, env=env, check=True)
         code = subprocess.call(cmd, cwd=copy, env=env, stdin=stdin, stdout=output, stderr=stderr)
         return code, "", False
 
@@ -312,15 +313,15 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed), *others), "FAIL")
         self.dispute("api.py", 2, "flag is wrong", probe("True"))
 
-    def test_a_finding_the_reviewer_hands_in_again_at_a_disputed_site_blocks(self):
+    def test_an_independent_finding_blocks_beside_an_upheld_but_fixed_one(self):
         other = finding("api.py:2", "flag is misnamed", self.never)
         self.disputed(other)
         self.write('mode = "branch"\nflag = "fixed"\nextra = 1\n', "Fix the flag; the name is right")
-        self.assertEqual(self.review(other), "FAIL")
+        self.assertEqual(self.review(other, ["uphold", "api.py:2", "Required"]), "FAIL")
         self.assertEqual(self.records("finding"), [("api.py", 2, "")])
         self.assertNotIn("disputes", self.lp.state)
 
-    def test_a_quote_is_a_note_in_every_round_and_a_disputed_finding_the_reviewers_to_weigh(self):
+    def test_a_quote_is_a_note_in_every_round(self):
         # by quote: a note on a changed line, in the round after a FAIL too, and nothing to list
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed),
                                      quoted("api.py:2", "flag is wrong", 'flag = "branch"')), "FAIL")
@@ -333,18 +334,6 @@ class BlockingGate(unittest.TestCase):
         self.assertIn("api.py:1 - mode is wrong - fixed", prompt)
         self.assertNotIn("api.py:2 - flag is wrong", prompt)
         self.assertNotIn("## Earlier findings left to you", prompt)
-        # ... and after a dispute: the --run finding is the reviewer's to weigh, not ak's
-        self.setUp()
-        self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
-        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
-        self.dispute("api.py", 2, "flag is wrong", probe("True"))
-        # ... rejected in the reviewer's own words
-        self.assertEqual(self.review(finding("api.py:2", "the flag still reads branch", self.flag_fixed)), "FAIL")
-        self.assertEqual(self.records("finding"), [("api.py", 2, "")])
-        self.assertEqual(self.lp.state.get("disputes", []), [])      # the dispute lost: nothing dropped
-        prompt = self.prompt()
-        self.assertIn("api.py:2 - flag is wrong - disputed by the fixer", prompt)
-        self.assertNotIn("still fails", prompt)
 
     def test_a_replay_that_cannot_run_or_finish_is_a_note(self):
         (self.wt / "probe.sh").write_text('python3 -c \'import api; raise SystemExit(0 if api.flag == "fixed" else 7)\'\n')
@@ -420,26 +409,29 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.records("finding"), [])
         self.assertEqual(self.records("follow-up"), [("api.py", 2, "")])
 
-    def test_a_finding_handed_in_again_at_its_moved_line_upholds_it(self):
-        # after a dispute: the --run finding is the reviewer's to weigh, not ak's
+    def test_a_finding_is_upheld_at_its_moved_line(self):
+        run.history.start_run("gate-fixture", repo="acme")
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
         self.write('mode = "fixed"\nimport os\nflag = "branch"\nextra = 1\n', "Fix the mode, add an import")
         self.dispute("api.py", 2, "flag is wrong", probe("True"))
-        # ... rejected in the reviewer's own words, at the line the flag sits on now
-        self.assertEqual(self.review(finding("api.py:3", "the flag still reads branch", self.flag_fixed)), "FAIL")
-        self.assertEqual(self.records("finding"), [("api.py", 3, "")])
+        self.assertEqual(self.review(["uphold", "api.py:3", "Required"]), "FAIL")
+        self.assertEqual([row[:2] for row in self.records("finding")], [("api.py", 3)])
         self.assertEqual(self.lp.state.get("disputes", []), [])      # the dispute lost: nothing dropped
         prompt = self.prompt()
         self.assertIn("api.py:3 - flag is wrong - disputed by the fixer", prompt)
         self.assertNotIn("still fails", prompt)
+        self.assertEqual(run.history._reviews_read()[2]["gate-fixture"], (1, 0))
+        self.dispute("api.py", 3, "flag is wrong", probe("True"))
+        self.assertEqual(self.review(["concede", "api.py:3", "Allowed"]), "PASS")
+        self.assertEqual(run.history._reviews_read()[2]["gate-fixture"], (1, 1))
         # ... and where the fix rewrote the disputed line and added one above it: upheld at the
         # line the fix put in its place
         self.setUp()
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
         self.write('import os\nmode = "fixed"\nflag = "still wrong"\nextra = 1\n', "Rewrite the flag, add an import")
         self.dispute("api.py", 2, "flag is wrong", probe("True"))
-        self.assertEqual(self.review(finding("api.py:3", "the flag still reads wrong", self.flag_fixed)), "FAIL")
-        self.assertEqual(self.records("finding"), [("api.py", 3, "")])
+        self.assertEqual(self.review(["uphold", "api.py:3", "Required"]), "FAIL")
+        self.assertEqual([row[:2] for row in self.records("finding")], [("api.py", 3)])
         self.assertEqual(self.lp.state.get("disputes", []), [])
 
     def test_a_still_failing_finding_is_weighed_where_the_fix_moved_its_line(self):
@@ -524,9 +516,9 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.review(finding("api.py:2", "the flag is wrong", self.flag_fixed)), "FAIL")
         self.write('mode = "branch"\nextra = 1\n', "Delete the flag")
         self.dispute("api.py", 2, "the flag is wrong", probe("True"))
-        self.assertEqual(self.review(finding("api.py:1", "the flag is gone, not fixed", self.flag_fixed)), "FAIL")
+        self.assertEqual(self.review(["uphold", "api.py:1", "Required"]), "FAIL")
         self.assertIn("api.py:1 - the flag is wrong", self.records_text())      # listed where it stands
-        self.assertEqual(self.records("finding"), [("api.py", 1, "")])
+        self.assertEqual([row[:2] for row in self.records("finding")], [("api.py", 1)])
         self.assertEqual(self.lp.state.get("disputes", []), [])
         self.assertIn("api.py:1 - the flag is wrong - disputed by the fixer", self.prompt())
 
@@ -547,8 +539,8 @@ class BlockingGate(unittest.TestCase):
             hand_in.checked(["finding", "api.py:2", "x", "y", "--quote", "flag"], self.wt, findings=[handed])
         self.dispute("api.py", 2, "the flag is wrong", "true")
         # ... and the reviewer upholds it where it stands, the removal's anchor, file or no file
-        self.assertEqual(self.review(finding("api.py:1", "the flag went with the file", self.flag_fixed)), "FAIL")
-        self.assertEqual(self.records("finding"), [("api.py", 1, "")])
+        self.assertEqual(self.review(["uphold", "api.py:1", "Required"]), "PASS")
+        self.assertEqual([row[:2] for row in self.records("note")], [("api.py", 1)])
         self.assertEqual(self.lp.state.get("disputes", []), [])
         self.assertIn("api.py:1 - the flag is wrong - disputed by the fixer", self.prompt())
 

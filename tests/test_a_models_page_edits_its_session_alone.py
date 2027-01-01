@@ -64,7 +64,7 @@ class EditsAlone(Sandbox):
         config.save_session(self.cfg, "new-seats", "opus", ["opus"])    # its name's slug
         others = config.session_path("new-seats"), config.HOME / config.CONFIG_NAME
         before, name = [path.read_bytes() for path in others], "new seats"
-        for keys in (("right", "space"), ("down", "right", "right", "right", "space")):
+        for keys in (("right", "space"), ("down", *["right"] * 3, "space", "down", "space")):
             for gone in ([], ["gone"]):
                 with self.subTest(keys=keys, gone=gone):
                     was = config.save_session(self.cfg, name, "opus", ["opus"])

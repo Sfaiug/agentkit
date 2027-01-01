@@ -5163,8 +5163,7 @@ def ticked_efforts(cfg, record, name, column):
 
 def effort_levels(entry, cfg):
     """The efforts a model offers: config.efforts off the catalog `cfg`'s logins on its
-    harness last listed (config.catalog_held), the one list a step on it walks (config_effort).  None where they
-    cannot be read."""
+    harness last listed (config.catalog_held).  None where they cannot be read."""
     try:
         return config.efforts(entry.get("harness"), entry.get("model"),
                               lambda harness: config.catalog_held(harness, cfg))
@@ -5173,7 +5172,6 @@ def effort_levels(entry, cfg):
 
 
 def _effort_moves(levels, effort, kind, bright, word):
-    """Only stepping onto the model's highest effort lights its word."""
     def start(clock, row, since, before):
         if effort == levels[-1]:
             clock.start([(row, word)], *motion.shimmering(effort, since, kind, bright))
@@ -5214,36 +5212,6 @@ def _write_config(cfg, table, before, defaults=None):
     return ""
 
 
-def config_effort(cfg, name, step, wrap=False, role="orchestrator", seat=None,
-                  hold=(), defaults=None, save=None):
-    """`name`'s effort in `role` (config.role_effort: a worker's is the effort while its own
-    key is unset) one step along that model's own efforts (config.efforts), never past either
-    end unless `wrap` takes it round to the other,
-    and saved, a `seat`'s (record, held) to what its page holds (held_over), else to new seats'
-    entry; one set to an effort it does not take lands on its first, and a worker's stepped
-    onto the effort itself is unset again (_follows), while the effort's own step moves no other
-    key; `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping
-    it.  Where the seat, or new seats' `defaults`, tick it at one effort there, that steps in its
-    place; with `save`, `defaults` are a draft and every step is made in it.  The efforts are
-    read now (efforts_now).  What to say under the matrix, or ""."""
-    entry, key = cfg["models"][name], config.ROLE_EFFORTS[role]
-    try:
-        levels = efforts_now(cfg, name)
-    except config.Error as exc:
-        return f"config: {exc}"
-    record = held_over(cfg, *seat) if seat else defaults
-    shown = config.at_efforts(cfg, record)["models"][name]
-    lone = role_choices.lone(cfg, record, role, name)
-    current = shown.get(key, shown.get("effort")) if lone is None else lone
-    at = levels.index(current) + step if current in levels else 0
-    at = at % len(levels) if wrap else at
-    if not 0 <= at < len(levels) or (to := levels[at]) == current:
-        return ""
-    if lone is not None and not save:
-        save = lambda changed: defaults_saved(cfg, defaults, changed)
-    return pick_effort(cfg, name, to, role, record, seat and seat[1], save, hold)
-
-
 def pick_effort(cfg, name, to, role, record, held=None, save=None, hold=()):
     """`to` picked for `name` in `role`, where it runs at one effort: a seat's orchestrator, or what
     `record`'s role continues with.  `held` on a seat's page till it closes (held_over, apply_held),
@@ -5265,17 +5233,7 @@ def pick_effort(cfg, name, to, role, record, held=None, save=None, hold=()):
     return _saved(cfg, entry, before)
 
 
-def efforts_now(cfg, name):
-    """The efforts `name`'s entry takes as a key reads them (config.efforts), off the catalog
-    already in hand (config.catalog_now): a listing never stands between the key and its frame.
-    config.Error where they cannot be read."""
-    entry = cfg["models"][name]
-    return config.efforts(entry.get("harness"), entry.get("model"),
-                          lambda harness: config.catalog_now(harness, cfg))
-
-
 def effort_hold(columns, column):
-    """The other visible efforts a step on `column` leaves where they stand."""
     keys = list(config.ROLE_EFFORTS.values())
     return [keys[number - 3] for number in columns if number >= 3 and number != column]
 
@@ -5893,18 +5851,9 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     changing till Enter on `a` gives them to the seats ticked under the models (apply_defaults).
     ↑/↓, k/j and the wheel move between rows, the keys line by line where each role has one
     (_role_lined), and ←/→ between each mark and the effort beside a marked one, on that line
-    alone there (config_columns).  Space on an effort ticked alone steps that role's alone up,
-    from its highest round to its lowest: each
-    change is saved where it is new seats' (config_effort), a seat's page holding it till it
-    closes or a model is picked on it, which apply it first (apply_held), and drawn at
-    once. A step onto the model's highest sends a light through its word (config_body). Nothing
-    replays after another screen.
-    Enter on a model's mark or effort drops that role's efforts open there, over the rows
-    under it (effort_row.listed, drop_list.laid), as does a click on the effort's words, and
-    Space where it steps none; not by Enter on a seat's orchestrator's mark, nor on `born`'s
-    screen.  ↑/↓ move in it, and Space or a click ticks or unticks one effort, saved at once,
-    the last one taking the model out of the role (tick_effort), or picks the one a seat's
-    orchestrator, or a model its role continues with, runs at (pick_effort), held as a step is.
+    alone there (config_columns). Nothing replays after another screen.
+    Space or a click on an effort opens its list, as does Enter where the key line says so.
+    Space or a click in it ticks an effort (tick_effort) or picks one (pick_effort).
     Enter, Esc, a click beside it, which does nothing else, or its model unmarked closes it.
     A harness on `c` drops its models open the same way (model_lists).
     A model's label takes no click: only its marks and efforts do.  Enter or a
@@ -5941,7 +5890,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     from . import watch   # here, not at the top: the menu draws without the tick
     standing = watch.token_standing() or ""     # a file's date, read once a visit
     title, under = ("new session", ()) if born else ("config", ()) if sheet else config_face(session)
-    seat = (session, selected) if session or born else None     # whose efforts a step changes
+    seat = (session, selected) if session or born else None
     pool = not seat                                             # new seats' page: any number of orchs
     build = None if seat or sheet else Fetch(update.agentkit_version)     # `c`'s own last line
     note, held = "", {}     # what the last key said; what it holds till it closes (held_over)
@@ -6029,8 +5978,6 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column, pool=pool)
         opens = lambda row: row[0] in ("row", "usage")     # else in place
         continues = not born and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w", pool=pool)
-        steps = on_model and column >= 3 and (pool or column % 3) and len(  # one ticked alone
-            ticked_efforts(cfg, as_drawn, here[1], column)) == 1
 
         # Enter starts born's session, applies on a mark of Apply's; a seat's own mark opens none
         enters = on_model and not born and (column >= 3 or not sheet and (
@@ -6049,7 +5996,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             return terminal.keys(
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
                 *([APPLY_KEY] if under else []), "esc back",
-                space="mark" if ticks else None if not (acts and shown) else "step" if steps else
+                space="mark" if ticks else None if not (acts and shown) else
                 ("efforts" if born else None) if column >= 3 else
                 "main" if continues or not (born or column) else "mark",
                 enter="models" if here[0] == "harness" else "open" if opens(here) else
@@ -6225,23 +6172,12 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     clock.touch(("mark", here[1], mark))
                 elif not isinstance(note, Unchanged) and terminal.on_screen() == screen:
                     blink(held_cells(places, here, mark))
-            elif act == "enter" and on_page and enters or can_act and (
-                    act == "click" or act == "space" and not steps):
+            elif act == "enter" and on_page and enters or can_act and act in ("space", "click"):
                 config.catalog_now(cfg["models"][here[1]]["harness"], cfg)      # behind it
                 if cell_acts(cfg, as_drawn, selected, here[1], column % 3 + 3, pool=pool):
                     # on the first ticked, as drawn; roles_shown has no effort of a `▒`
                     here, opened = ("effort", None), (here[1], column)
                     presses.worked = [list(config.ROLE_EFFORTS)[column % 3]]
-            elif can_act and act == "space" and steps:
-                role = list(config.ROLE_EFFORTS)[column - 3]
-                before = cell_efforts(cfg, as_drawn, here[1], role)
-                hold = effort_hold(shows[here[1]], column)
-                page, screen = seat and (selected, held), terminal.on_screen()
-                note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page, hold=hold,
-                                     defaults=None if seat else selected, save=sheet and save)
-                if (not note and terminal.on_screen() == screen and before
-                        != cell_efforts(cfg, held_over(cfg, selected, held), here[1], role)):
-                    blink(held_cells(places, here, column))
             if here[0] == "model" and (act in ("left", "right") or (
                     on_page or clicked is not None) and act in ("space", "w", "click")):
                 if mine := [line for line, (row, _) in places.items() if row == here]:
@@ -8302,14 +8238,14 @@ def tick_effort(cfg, session, selected, held, model, column, word, providers, as
     """Tick or untick `word` for `model` in the role of `c`'s `column`, as drawn
     (role_draft.toggle): saved at once on seat `session`'s record as it stands (roles_saved),
     else by the page's `save`.  The last one unticked is Space on the model's mark (flip_mark),
-    but the orchestrator a seat runs stays, saying so (KEEP_ORCHESTRATOR).  A step the page holds on that cell, in `held`, is
+    but the orchestrator a seat runs stays, saying so (KEEP_ORCHESTRATOR).  A pick the page holds on that cell, in `held`, is
     ticked with it and held no more.  What to say under the rows, "", or Unchanged where it
     changed nothing."""
     role = list(config.ROLE_EFFORTS)[column % 3]
     cell = model, config.ROLE_EFFORTS[role]
-    step = {cell: held[cell]} if cell in held else {}
+    pick = {cell: held[cell]} if cell in held else {}
     levels = effort_levels(cfg["models"][model], cfg)
-    ticked = ticked_efforts(cfg, held_over(cfg, selected, step), model, column)
+    ticked = ticked_efforts(cfg, held_over(cfg, selected, pick), model, column)
     on = word in ticked
     if ticked == [word]:
         if (session or born) and column % 3 == 0:
@@ -8317,10 +8253,13 @@ def tick_effort(cfg, session, selected, held, model, column, word, providers, as
         return flip_mark(cfg, session, selected, held, model, column % 3, providers, ask, born, save)
 
     def change(record, now):
-        drawn = held_over(now, record, step)
+        drawn = held_over(now, record, pick)
         if (word in ticked_efforts(now, drawn, model, column)) != on:
             return record, ""       # another window ticked or unticked it since the draw
         changed = role_draft.toggle(now, drawn, role, model, word, levels)
+        if not on:    # a draft can carry a blank legacy scalar, a saved choice cannot
+            choices = changed[role_choices.FIELD][role]
+            choices[model] = [level for level in choices[model] if level.strip()]
         return record if changed is drawn else changed, ""
     if session:
         note = roles_saved(cfg, session, selected, change)

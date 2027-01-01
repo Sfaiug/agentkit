@@ -86,7 +86,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         on, off = marks
         no_press = f"  ↑↓←→ move   {opens}{tail}"
         mark_keys = f"  ↑↓←→ move   ␣ main   w ▒ continue with   {tail}"
-        orch_step_keys = f"  ↑↓←→ move   {'␣ step   ' if opens else ''}⏎ efforts   {tail}"
+        orch_step_keys = f"  ↑↓←→ move   ⏎ efforts   {tail}"
         before = [path.read_bytes() for path in saved]
 
         # Opens on Fable 5.1's orchestrator mark (in use): key line offers neither Space nor `w`.

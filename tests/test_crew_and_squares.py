@@ -12,8 +12,10 @@ Offline: a temporary HOME, fake run records, no tmux.
 
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
+import errno
 import fcntl
 import io
+from itertools import product
 import json
 import math
 import os
@@ -32,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_capacity_reserve_before_slots import descriptors  # noqa: E402
 from agentkit import (activity, bar_tasks, behind, check_activity, config, deliver, gc, gitcall,  # noqa: E402
-                      handback, history, host, menu, record, status, terminal, turns, watch)
+                      handback, history, host, menu, record, retention, status, terminal, turns, watch)
 
 SEAT = "acme-api"
 NOW = 1_800_000_000
@@ -522,6 +524,87 @@ class CrewAndSquares(Sandbox):
               descriptors(1), activity.scope(directory, "test"), open(os.devnull)):
             self.assertFalse(gc.scratch_lives(directory))
 
+    def test_failed_mapping_keeps_the_directory_pinned_through_rmdir_on_the_last_descriptor(self):
+        directory = self.ended("checks")
+        rmdir = os.rmdir
+
+        def remove(name, *, dir_fd):
+            # Closing the last handle would let a restore reuse this inode number.
+            self.assertTrue(os.path.samestat(os.fstat(dir_fd), os.lstat(name, dir_fd=dir_fd)))
+            rmdir(name, dir_fd=dir_fd)
+
+        for publish in (activity.scope, activity.progress):
+            with (self.subTest(publish=publish.__name__), patch.object(activity, "_map", side_effect=OSError),
+                  patch.object(os, "rmdir", wraps=remove) as removed, descriptors(1), publish(directory, "test")):
+                removed.assert_called_once()
+            self.assertFalse(any(directory.glob("tmp-activity-*")))
+
+    def test_cleanup_spares_restores_before_and_after_claiming_each_name(self):
+        move = retention.rename_noreplace
+
+        def claim(fd, source, target):
+            nonlocal public
+            name = Path(source).name
+            if public is not None or bool(activity.REPORT.fullmatch(name)) != folder:
+                return move(fd, source, target)
+            parent = directory if folder else next(directory.glob("tmp-activity-*"))
+            public = parent / name
+            if when != "after":
+                public.rename(directory / "old")
+                incoming.rename(public)
+            move(fd, source, target)
+            if when == "stop":
+                raise record.StopRequested
+            if when == "after":
+                incoming.rename(public)
+
+        for publish, failed, folder, when in product((activity.scope, activity.progress), (False, True),
+                                                     (False, True), ("before", "after", "stop")):
+            case = f"{publish.__name__}-{failed}-{folder}-{when}"
+            with self.subTest(case=case):
+                directory = self.ended(case)
+                public, incoming = None, directory / "incoming"
+                if folder:
+                    incoming.mkdir()
+                else:
+                    incoming.write_text("pending")
+                expected = incoming.stat()
+                lock = patch.object(activity, "_lock", side_effect=OSError) if failed else nullcontext()
+                stop = self.assertRaises(record.StopRequested) if when == "stop" else nullcontext()
+                with (stop, lock, patch.object(retention, "rename_noreplace", claim),
+                      publish(directory, "test")):
+                    pass
+                self.assertTrue(os.path.samestat(public.stat(), expected))
+
+    def test_cleanup_without_rename_noreplace(self):
+        replace = os.replace
+
+        def restore(source, target, **kw):
+            if Path(source).name == folder.name:
+                folder.rename(directory / "old")
+                incoming.rename(folder)
+            replace(source, target, **kw)
+
+        for error in (AttributeError(), OSError(errno.EINVAL, "unsupported")):
+            with self.subTest(error=error), patch.object(retention, "rename_noreplace", side_effect=error):
+                directory = self.ended(type(error).__name__)
+                for publish in (activity.scope, activity.progress):
+                    with publish(directory, "test"):
+                        folder, = directory.glob("tmp-activity-*")
+                        folder.chmod(0o300)
+                    self.assertFalse(any(directory.glob("tmp-activity-*")))
+                incoming = directory / "incoming"
+                incoming.mkdir()
+                (incoming / "saved").write_text("other")
+                with patch.object(os, "replace", restore), activity.scope(directory, "test"):
+                    folder, = directory.glob("tmp-activity-*")
+                self.assertEqual((folder / "saved").read_text(), "other")
+                with activity.scope(directory, "test"):
+                    report, = directory.glob("tmp-activity-*/*.json")
+                    saved = report.with_name("saved")
+                    saved.write_text("other")
+                self.assertEqual(list(saved.parent.iterdir()), [saved])
+
     def test_cleanup_removes_only_the_published_name_and_rechecks_before_rmdir(self):
         directory = self.ended("checks")
         chmod = os.chmod
@@ -535,10 +618,10 @@ class CrewAndSquares(Sandbox):
         directory = self.ended("moved")
         unlink = os.unlink
 
-        def move_after_unlink(*args, **kw):
+        def move_after_unlink(name, **kw):
             # The mapping still pins the original inodes at unlink.
-            self.assertEqual(activity.current(directory), [("test", 10000, {})])
-            unlink(*args, **kw)
+            self.assertEqual(activity._read(folder / name), ("test", 10000, {}))
+            unlink(name, **kw)
             folder.rename(directory / "old")
             folder.mkdir()
 
@@ -599,14 +682,15 @@ class CrewAndSquares(Sandbox):
         directory = self.ended("checks")
         unlink = os.unlink
 
-        def shutdown(*args, **kw):
+        def shutdown(name, **kw):
             signal.alarm(5)
             try:
                 reports.close()
             finally:
                 signal.alarm(0)
-            self.assertEqual(activity.current(directory), [("worker", 10000, {"waiting": 123})])
-            unlink(*args, **kw)
+            folder, = directory.glob("tmp-activity-*")
+            self.assertEqual(activity._read(folder / name), ("worker", 10000, {"waiting": 123}))
+            unlink(name, **kw)
 
         old = signal.signal(signal.SIGALRM, lambda *_: self.fail("shutdown waited on itself"))
         self.addCleanup(signal.signal, signal.SIGALRM, old)
@@ -692,18 +776,20 @@ class CrewAndSquares(Sandbox):
         directory = self.ended("checks")
         with activity.scope(directory, "health"):
             before = set(directory.iterdir())
-            for interrupted in (True, False):
+            for operation in ("_lock", "unlink", "rmdir", "denied"):
                 child = os.fork()
                 if not child:
                     try:
-                        if interrupted:
-                            with patch.object(activity, "_lock", side_effect=lambda *_: os._exit(0)), \
-                                    activity.progress(directory, "landing"):
-                                os._exit(1)
-                        with patch.object(os, "rmdir", side_effect=PermissionError), \
-                                activity.progress(directory, "landing") as show:
+                        def die(*_args, **_kw):
+                            os._exit(0)
+
+                        if operation == "denied":
+                            stop = patch.object(os, "rmdir", side_effect=PermissionError)
+                        else:
+                            stop = patch.object(activity if operation == "_lock" else os, operation, die)
+                        with stop, activity.progress(directory, "landing") as show:
                             show(child=22)
-                        os._exit(0)
+                        os._exit(0 if operation == "denied" else 1)
                     finally:
                         os._exit(1)
                 self.assertEqual(os.waitpid(child, 0), (child, 0))

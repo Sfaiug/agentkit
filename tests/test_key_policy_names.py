@@ -41,7 +41,7 @@ class PolicyNames(unittest.TestCase):
     def two_rounds(self):
         # each test's config has no extra round for the one finding left: two rounds are the budget
         self.fakes["claude"].behave("work", "dispute")
-        self.fakes["codex"].behave(FAILING)
+        self.fakes["codex"].behave(FAILING, "uphold")
         done = self.home.ak("run", str(self.task), "--no-merge", timeout=300)
         directory = taskfile.only_run(self.home)
         state = json.loads((directory / "run.json").read_text())
