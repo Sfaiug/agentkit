@@ -397,6 +397,8 @@ def _connect(*, readonly=False):
         connection.create_function("suite_run", 2, suite_run)     # what REAL_WORK reads by
         return connection
     connection = waiter.connect(path())
+    if not _needs_migration(connection, writing=True):
+        return connection
     connection.execute(KEPT_SCHEMA)
     # Read before `runs` is made, in the statement that writes it, so two first connects agree;
     # committed at once, as the tables below are made outside a transaction.
@@ -2868,10 +2870,11 @@ def running():
         return []
 
 
-def _needs_migration(connection):
-    """Whether an existing database holds an ak table still behind the current schema."""
+def _needs_migration(connection, *, writing=False):
+    """Whether a database is behind the current schema.  One holding no ak table is for a write
+    to set up and for a read to leave alone."""
     tables = {name for name, in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if not (tables & _AK_TABLES):
+    if not writing and not (tables & _AK_TABLES):
         return False
     if not (_SCHEMA_TABLES <= tables) or not (_SCHEMA_INDEXES <= _indexes(connection)):
         return True
