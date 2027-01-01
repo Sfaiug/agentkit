@@ -4314,9 +4314,8 @@ def check_cheaper(argv):
     argv = argv[2 * given:]
     changed = gitcall.git_bytes(here, "diff", "--name-only", "--no-renames", "-z", f"{tip}...HEAD")
     files = sorted({*argv, *filter(prompts.test_named, changed.split("\0"))})
-    config.ensure_dirs()
     sides, took = [], []
-    with tempfile.TemporaryDirectory(prefix="cheaper-", dir=config.TMP) as scratch:
+    with tempfile.TemporaryDirectory(prefix="cheaper-") as scratch:
         checkout = Path(scratch, "checkout")
         roundloop._check_checkout(here, checkout, tip)
         # Handed over as every suite's is: a runner may print its times only where ak gives it these.
