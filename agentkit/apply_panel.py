@@ -148,13 +148,21 @@ def _selection(checked, total, groups, labels, room):
     return summary
 
 
-def change(proposed, labels, rest=()):
+def rest(others, own, unreadable):
+    """What differs from the settings once no ticked role changes a session, "" where nothing does: the
+    `others` that would, what sessions keep as their `own` (current_roles.own) and records not read."""
+    heads, names = dict(zip(config.ROLE_EFFORTS, orch.ROLE_HEADS)), sorted(set().union(*own.values()))
+    parts = [heads[role] for role in others]
+    if names:
+        who = f"{len(names)} sessions'" if names[1:] else terminal.plain(names[0], spaced=True).strip() + "'s"
+        parts.append(f"{who} own {' and '.join(heads[role] for role in own)}")
+    parts += ["unreadable records"] * bool(unreadable)
+    return f"Up to date except {' and '.join(parts)}" if parts else ""
+
+
+def change(proposed, labels):
     """The one change all of `proposed` (current_roles.SessionChanges) make, in the roster's words;
-    "" where two differ, one does more than its marks say or what goes reads as what comes.
-    Where no ticked role changes a session, `rest` are the others that would."""
-    if rest:
-        return "Up to date except " + " and ".join(
-            head for role, head in zip(config.ROLE_EFFORTS, orch.ROLE_HEADS) if role in rest)
+    "" where two differ, one does more than its marks say or what goes reads as what comes."""
     moves = [(role == "orchestrator", *marks) for one in proposed for role, marks in one.marks.items()]
     if not moves or any(one.continues or one.drop_back_to for one in proposed):
         return ""
