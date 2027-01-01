@@ -365,6 +365,34 @@ class SeatErrorRecord(unittest.TestCase):
                 self.assertEqual(self.typed, [])
                 self.auth.assert_not_called()
 
+    def test_a_stall_s_alert_is_over_once_a_turn_has_ended_since_on_no_error(self):
+        """Each row: what came after the error, the hooks of it and how long after the alert."""
+        said, idle = answered, ("Notification", "idle_prompt", 70)
+        outage = {"claude": CASES[3][1:4], "codex": CASES[7][1:4]}
+        for harness, later, hooks, over in (
+                ("claude", said("claude", "Done."), [("Stop", "", 10), idle], True),
+                ("claude", failed("claude", *outage["claude"]), [("StopFailure", "", 10), idle], False),
+                ("claude", failed("claude", *CASES[2][1:4]), [("StopFailure", "", 10)], False),
+                ("codex", said("codex", "Done."), [("Stop", "", 10)], True),
+                # its goal's next turn, which runs no hook as it begins nor where it fails
+                ("codex", [started("turn-2")], [("Stop", "", -10)], False),
+                ("codex", [started("turn-2")], [("UserPromptSubmit", "", 10)], False),      # it may fail too
+                ("codex", said("codex", "Done.") + failed("codex", *outage["codex"]),
+                 [("Stop", "", 10)], False)):
+            with self.subTest(harness=harness, hooks=hooks, later=later[-1]), patch.object(watch, "sync_title"):
+                name = self.record(harness, failed(harness, *outage[harness]) + later, "❯")
+                watch.notify.record(name, "needs", "stalled", watcher=True,
+                                    source=f"stall:{name}:{self.now - watch.GIVE_UP}")
+                state = watch.load_state()
+                state["stalls"][name] = {"since": self.now - watch.GIVE_UP, "told": self.now}
+                watch.save_state(state)
+                for event, kind, at in hooks:
+                    config.record_hook_fact(name, {"event": event, "kind": kind, "at": self.now + at})
+                self.now += 180
+                watch.health({}, state, False, self.lines.append)
+                self.assertEqual((watch.notify.last(name) is None, name in state["stalls"]),
+                                 (over, not over))
+
     def test_an_answer_quoting_a_quota_is_no_stall_and_parks_nothing(self):
         for harness, pane in ANSWERS:
             with self.subTest(harness=harness, pane=pane):

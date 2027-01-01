@@ -9077,6 +9077,13 @@ def health(cfg, state, dry_run, log, names=None):
                     with announcing(name):
                         if seat_read(name).get("stall") == SAFETY_REFUSAL:
                             seat_write(name, stall=stall_mark(harness, pane, name, lambda _: None))
+            # So can a stalled one: once a turn has ended there since they were asked, and nothing
+            # says an error any more, that alert is over.
+            if (typed_past(alert) and live.get("hooked") == "at_prompt"
+                    and (_stamp(live.get("hooked_at")) or 0) > (_stamp(alert.get("time")) or math.inf)
+                    and not stall_mark(harness, pane, name, log) and not stuck_on(harness, tail, name)):
+                clear_stall(name, {"told": True, "notice": alert["text"]})
+                log(f"{name}: moving again")
             if paused or config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
                 continue
