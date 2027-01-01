@@ -24,8 +24,8 @@ MORE = [f"Model {n}" for n in range(12)]
 
 
 def hidden(lines):
-    """The rows a page says it hides, above and below."""
-    said = dict(re.findall(r"  ([↑^↓v]) (\d+) more(?=  |$)", "\n".join(lines), re.M))
+    """The rows a page says it hides, above and below, on the header's rule too."""
+    said = dict(re.findall(r"[ ─] ([↑^↓v]) (\d+) more(?=  | ─|$)", "\n".join(lines), re.M))
     return int(said.get("↑", said.get("^", 0))), int(said.get("↓", said.get("v", 0)))
 
 
