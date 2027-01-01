@@ -1784,8 +1784,10 @@ def moved(here, rows, drawn, down=0, along=0):
     `along` its own, stopping at the ends.  Each row is a line but those that are cells of one
     line `drawn`, as `under` reads them -- meters, buttons, places -- which ↑/↓ leave for the
     one over or under their middle, or the nearest to it."""
-    spots = {cell[3]: (line, *cell[:2]) for line, (row, cells, *_) in enumerate(drawn)
-             for cell in cells if cell[3:] and cell[3] != row}
+    # a row's own buttons are no place of it, its one cell is; of a name on two lines, the one left
+    spots = {cell[3]: (line, *cell[:2])
+             for line, (row, cells, *_) in [*enumerate(drawn)][::-1 if down < 0 else 1]
+             for cell in cells if cell[3:] and (cell[3] != row or len(cells) == 1)}
     lines = [list(line) for _, line in groupby(rows, lambda row: spots.get(row, (row,))[0])]
     at = next((at for at, line in enumerate(lines) if here in line), len(lines))
     to = min(max(at + down, 0), len(lines) - 1)

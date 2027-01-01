@@ -117,7 +117,7 @@ def render(cfg, sessions, checked, *, labels=None, at=None, width=None):
 
     def add(text, spans=()):
         if spans:
-            places[len(lines)] = ((spans[0][3], [spans[0][:3]]) if len(spans) == 1 else (None, list(spans)))
+            places[len(lines)] = (spans[0][3] if len(spans) == 1 else None), list(spans)
         lines.append(text.rstrip())
 
     def emit(lead, hang, chip, text, style, target, mark=None):

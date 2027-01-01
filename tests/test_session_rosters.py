@@ -117,6 +117,13 @@ class SessionRostersTest(unittest.TestCase):
             first = menu.matrix_page(lines, places, here, top, [], "esc back", over)[0]
             _, here, _, top = menu.matrix_key("config", lines, places, targets, here, first, "", "esc back", over=over)
             self.assertTrue(here == seat and menu.matrix_page(lines, places, here, top, [], "esc back", over)[0] > first)
+        for alone, over, below in (("fix-mobile-notification-badges", "dashboard", "web-client"),
+                                   ("fix-mobile-notification-badges-and-tone", "dashboard", "jobs-feed")):
+            names = ("api", "dashboard", alone, "jobs-feed", "web-client")     # one alone on its line or two
+            _, places, targets = session_rosters.render(
+                cfg, {name: {"orchestrator": "fable"} for name in names}, names, labels=labels, width=40)
+            self.assertEqual([terminal.moved(("session", alone), targets, places.values(), step)[1]
+                              for step in (-1, 1)], [over, below])
         for extra, other in (({"astra": {"effort": "high", "exec_effort": "high\n"}}, False),
                              ({"astra": {"effort": "high", "review_effort": "high\n"}}, False),
                              ({"fable": {"effort": "high\nxhigh"}}, False), ({"fable": {"effort": "high\nxhigh"}}, True)):
@@ -129,7 +136,7 @@ class SessionRostersTest(unittest.TestCase):
         with patch.object(terminal, "utf8", return_value=False):
             ls, pl, ts = session_rosters.render(cfg, [], [], labels=labels, width=40)
             self.assertEqual(([terminal.plain(ln, spaced=True) for ln in ls], ts, pl),
-                             (["  . All (0)"], [("all",)], {0: (("all",), [(3, 11, 0)])}))
+                             (["  . All (0)"], [("all",)], {0: (("all",), [(3, 11, 0, ("all",))])}))
             ls2, _, targets2 = session_rosters.render(cfg, iter([("a", {"orchestrator": "fable", "workers": [], "reviewers": []}),
                                                                  ("b", {"orchestrator": "fable", "workers": [], "reviewers": []})]), ["a"], labels=labels, width=40)
             self.assertEqual([terminal.plain(ln, spaced=True) for ln in ls2],
