@@ -212,7 +212,7 @@ class PageComesUp(Sandbox):
         as `c` is back from its models."""
         seats = [{"name": name, "repo": None, "path": "/", "created": 9000, "closed": 9500}
                  for name in ("fix-api", "fix-web")]
-        keys = iter([terminal.Key("char", "x"), terminal.Key("down"), terminal.Key("enter"),
+        keys = iter([terminal.Key("char", "x"), terminal.Key("left"), terminal.Key("enter"),
                      terminal.Key("esc")])
 
         def read_key(*_args, **_kwargs):

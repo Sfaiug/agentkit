@@ -91,7 +91,7 @@ class APastSessionReopenedShowsStarting(unittest.TestCase):
                         {"stopped_at": time.time() - 9000, "closed_by_owner": True})
         self.menu(lambda screen: "p past" in lines(screen)[-1])
         self.term.keys("p")
-        self.term.wait(lambda screen: "fix-api" in screen and "⏎ reopen" in screen)
+        self.term.wait(lambda screen: "fix-api" in screen and "⏎ open again" in screen)
         # its title comes up on the clock: moved on, so it is whole
         moved = self.clock.with_name("clock.new")
         moved.write_text("1010")

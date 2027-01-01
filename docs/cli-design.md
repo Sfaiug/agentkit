@@ -67,7 +67,7 @@ Screens read single keys.
 - **Arrows, Space and Enter:** arrows move the highlight as they point (`terminal.moved`), on
   selection: a row whole, a cell, row bold; in a lit row, accent (`terminal.highlight`,
   `terminal.selected`). Space marks; Enter opens (`terminal.keys`), `c`'s pages from its rows;
-  either presses main's options. A card asking has the highlight.
+  either presses main's options. What asks has the highlight.
 - **Lists:** a press on what holds several choices drops their list open there, over the rows
   below (`drop_list`).
 - **Esc:** goes back; on main, leaves.
