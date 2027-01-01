@@ -324,7 +324,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         def suite(path, status=0, reports="pass"):
             return subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, env={
                 **os.environ, "PATH": f"{env}/bin:{os.environ['PATH']}", "PYTHONPATH": path,
-                "STATUS": str(status), "REPORTS": reports})
+                "PYTEST_ADDOPTS": "-k smoke", "STATUS": str(status), "REPORTS": reports})
 
         def code(*args, **kwargs):
             return suite(*args, **kwargs).returncode
@@ -341,6 +341,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         runner.write_text("""import os, sys, types
 def main(args=None, plugins=()):
     import root_helper, src_helper
+    assert not os.getenv("PYTEST_ADDOPTS")
     assert sys.argv == ['pytest', '-p', 'no:cacheprovider']
     plugin, = plugins
     monitors = []
