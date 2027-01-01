@@ -74,11 +74,12 @@ class SavingASeatsHeldEffortsWaitsWithTheRule(unittest.TestCase):
         return spun, second_rule
 
     def test_saving_a_workers_effort_waits_with_the_rule_then_closes(self):
-        # Opus 5.5 is orchestrator and worker: three Rights land on its worker effort (xhigh -> max)
-        self.term.keys("Right", "Right", "Right", "Space", "z")   # z, ignored, ends the blink
-        self.term.wait(lambda screen: any(
-            line.startswith("› Opus 5.5") and "max" in line.split("■", 1)[1]
-            for line in lines(screen) if "■" in line))
+        record = json.loads(self.record.read_text())    # Astra only continues Opus's builds: held
+        self.record.write_text(json.dumps({**record, "continue_with": {"workers": ["astra"]}}))
+        self.term.wait("▒ xhigh")
+        # the one under xhigh in its list; Enter, which closes it, ends the pick's blink
+        self.term.keys("Down", "Right", "Right", "Space", "Down", "Space", "Enter")
+        self.term.wait("▒ max")
 
         self.at(1001.0)
         with self.held(self.state / f".session-{SEAT}.lock", "Escape"):
@@ -94,7 +95,7 @@ class SavingASeatsHeldEffortsWaitsWithTheRule(unittest.TestCase):
 
         closed = self.term.wait("esc leave")
         self.assertNotIn("␣ main", closed)
-        self.assertEqual(json.loads(self.record.read_text())["efforts"]["opus"]["exec_effort"],
+        self.assertEqual(json.loads(self.record.read_text())["efforts"]["astra"]["exec_effort"],
                          "max")
 
 

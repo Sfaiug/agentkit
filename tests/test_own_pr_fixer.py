@@ -299,10 +299,10 @@ class OwnPrFixer(OwnPr):
     def test_a_push_right_after_the_fix_was_pushed_is_what_the_next_round_reviews(self):
         push = run.push_pr_branch
 
-        def then_the_seat(lp, remote, reviewed):
-            push(lp, remote, reviewed)
+        def then_the_seat(*args):
+            push(*args)
             self.hand_push(2)
-            self.assertEqual(run.git(lp.wt, "rev-parse", "HEAD"), self.heads[1])   # the fix, not the seat's head
+            self.assertEqual(run.git(args[0].wt, "rev-parse", "HEAD"), self.heads[1])   # the fix, not the seat's head
 
         with patch.object(run, "push_pr_branch", side_effect=then_the_seat):
             state = self.review(["FAIL", "PASS"])

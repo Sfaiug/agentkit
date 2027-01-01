@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
+from fixtures.landing import proven
 from agentkit import batch_replay, behind, menu, status
 from agentkit import (config, delivery_latency, gitcall, history, landing_history, machines, owner,
                       suite_times, verification, verification_delta, verification_history, verification_patterns,
@@ -34,12 +35,45 @@ class LandingHistoryFixture(LanderFixture):
         self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=2))
         history.start_run("first", repo=self.repo)
         history.start_run("last", repo=self.repo)
+        self.established = set()
+
+    def establish(self, command):
+        if not command or not gate.names_shard(command) or command in self.established:
+            return
+        earlier = self.root / "earlier.db"
+        with patch.object(history, "path", return_value=earlier):
+            proven(self.repo, self.turn.name, command)
+            self.assertTrue(verification_result.suite_passed(
+                self.turn.name, history.suite_repository(self.repo), command))
+
+        # Only the lander reads the earlier passes. Observations count every new row by id.
+        if not self.established:
+            def snapshot():
+                return closing(sqlite3.connect(earlier.as_uri() + "?mode=ro", uri=True))
+
+            @contextmanager
+            def checking():
+                with patch.object(verification_result, "_snapshot", snapshot):
+                    yield
+
+            for name in ("_check_members", "_check_tree"):
+                self.stack.enter_context(patch.object(land, name, checking()(getattr(land, name))))
+        self.established.add(command)
+
+    def advance(self, **files):
+        self.establish(gitcall.front_value(files.get("AGENTS.md", ""), "tests"))
+        super().advance(**files)
+
+    def member(self, *args, **files):
+        self.establish(gitcall.front_value(files.get("AGENTS.md", ""), "tests"))
+        return super().member(*args, **files)
 
     def rows(self, sql):
         with closing(sqlite3.connect(history.path())) as db:
             return db.execute(sql).fetchall()
 
     def unanswered_pair(self, members, pieces=2, command=': "$AK_SHARD"; true'):
+        self.establish(command)
         directory = self.member(members[-1], once="", **{"case.txt": members[-1]})
         state = record.read_state(directory)
         scratch, _ = land._scratch(self.repo, state["review"]["head_sha"], self.stack)

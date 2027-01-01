@@ -106,8 +106,7 @@ turn, past the options of a row the owner points at, from a pipe the one `j` and
 it is drawn, so what a number opens never depends on the page that is up.
 
 `Ctrl-b m` inside a seat comes back here, that seat's row lit (`orch.left_seat`), and a click on
-its bar's `models` or `close`, or `stop it` there (`statusbar`), presses that here, the seat again
-after `models`.
+its bar's `close`, or `stop it` there (`statusbar`), stops it here.
 
 On the server the menu is this process.  On a client -- a machine where install.sh recorded the
 server's ssh alias in ~/.agentkit/state/server -- `ak` runs the same menu over `ssh -t <alias>
@@ -138,17 +137,18 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import channels, command_help, config, gitcall, handback, matrix, motion, notifications_page, notify, orch, owner, staffing, terminal, transitions, update, usage, your_runs_page
+from . import command_help, config, gitcall, handback, matrix, motion, notifications_page, notify, orch, owner, staffing, terminal, transitions, update, usage, your_runs_page
 from . import (apply_panel, behind, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, parsed)
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, standby, takers, warm
-from . import machines_page, table as tables, week_meters
+from . import machines_page, popup, table as tables, week_meters
 from .harness import load as harness_plugin
 from .past_page import show_past
 from . import settings_page
 
 KEYS = "n new   c config   esc leave"
 STOP_ASK = "Stop {} and everything it runs?"   # what stopping a seat that is not done asks first
+BOX, CLOSE = (112, 12), "esc close"   # a seat's models box (`box`): its most columns, least lines
 _CANCELLED = object()    # what _adapter_verbs says of a login a bare Esc stopped
 PAGE_KEYS = "j more   k previous"   # added to the key line when the list runs to more pages
 BORN = " new"            # the name of the row `n` makes: none of a seat's, which holds no space
@@ -1044,8 +1044,9 @@ def framed(clock, title, lines, at, card, keys, places=None, said=""):
     where it was, and fades it there (`motion.Clock.light`).  `said` is on the rule."""
     terminal.frame(title, lines, keys, places=places, said=said, drawn=lambda: clock.drawn(
         [(line, ("asked",), True, motion.fading(lines[line]))
-         for line in range(max(0, at), min(len(lines), at + len(card)))], lambda line: 3 + line))
-    return 3 + at
+         for line in range(max(0, at), min(len(lines), at + len(card)))],
+        lambda line: terminal.top() + line))
+    return terminal.top() + at
 
 
 def fade_out(clock, rows):
@@ -1279,7 +1280,7 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
                     spots = terminal.frame(title, lines, keys, waits=len(said),
                                            drawn=lambda: clock.drawn((), None, began=fetch.began))
                     if said:              # under the header and its rule
-                        clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
+                        clock.start([(terminal.top() - 1 + len(lines), 3)], motion.spinning(fetch.began))
                     key = moving(clock, timeout=TICK, going=fetch.is_alive)
                     while key is not None and (not back or key.name != "point"):
                         if back and leaves(key):
@@ -5053,9 +5054,17 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
         head_width = max(1, min(head, room - 9 - count))
         share = room - 6 - head_width    # indent, head, gap
     width = (3,) * 3 + (share - 3,) * 3
-    lines = [] if folded else [Heads(terminal.styled(" " * (left + 3) + "  ".join(
+    lines = [] if folded else [Heads(" " * (left + 3) + terminal.styled("  ".join(
         terminal.pad(head, share) for head in orch.ROLE_HEADS).rstrip(), "dim"))]
     places = {}
+    if terminal.BOX:    # its seat's name where the names have no heading, else over the headings
+        end = room - len(CLOSE) - 2
+        title = terminal.styled(terminal.cut(terminal.BOX, end - 2), "bold")
+        if lines and terminal.cells(title) < left + 3 and terminal.cells(lines[0]) < end - 1:
+            title += lines.pop()[terminal.cells(title):]
+        title += " " * (end - terminal.cells(title)) + terminal.key_line(CLOSE)[0].strip()
+        lines = [title, *lines]
+        places[0] = (None, [(end + 1, room - 2, "close")])
     for harness in (_stood or config.model_harnesses(cfg)) if rows else dict.fromkeys(
             models[name]["harness"] for name in names):
         heading, lit = model_heading(harness), at == ("harness", harness)
@@ -5163,8 +5172,7 @@ def ticked_efforts(cfg, record, name, column):
 
 def effort_levels(entry, cfg):
     """The efforts a model offers: config.efforts off the catalog `cfg`'s logins on its
-    harness last listed (config.catalog_held), the one list a step on it walks (config_effort).  None where they
-    cannot be read."""
+    harness last listed (config.catalog_held).  None where they cannot be read."""
     try:
         return config.efforts(entry.get("harness"), entry.get("model"),
                               lambda harness: config.catalog_held(harness, cfg))
@@ -5173,7 +5181,6 @@ def effort_levels(entry, cfg):
 
 
 def _effort_moves(levels, effort, kind, bright, word):
-    """Only stepping onto the model's highest effort lights its word."""
     def start(clock, row, since, before):
         if effort == levels[-1]:
             clock.start([(row, word)], *motion.shimmering(effort, since, kind, bright))
@@ -5214,36 +5221,6 @@ def _write_config(cfg, table, before, defaults=None):
     return ""
 
 
-def config_effort(cfg, name, step, wrap=False, role="orchestrator", seat=None,
-                  hold=(), defaults=None, save=None):
-    """`name`'s effort in `role` (config.role_effort: a worker's is the effort while its own
-    key is unset) one step along that model's own efforts (config.efforts), never past either
-    end unless `wrap` takes it round to the other,
-    and saved, a `seat`'s (record, held) to what its page holds (held_over), else to new seats'
-    entry; one set to an effort it does not take lands on its first, and a worker's stepped
-    onto the effort itself is unset again (_follows), while the effort's own step moves no other
-    key; `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping
-    it.  Where the seat, or new seats' `defaults`, tick it at one effort there, that steps in its
-    place; with `save`, `defaults` are a draft and every step is made in it.  The efforts are
-    read now (efforts_now).  What to say under the matrix, or ""."""
-    entry, key = cfg["models"][name], config.ROLE_EFFORTS[role]
-    try:
-        levels = efforts_now(cfg, name)
-    except config.Error as exc:
-        return f"config: {exc}"
-    record = held_over(cfg, *seat) if seat else defaults
-    shown = config.at_efforts(cfg, record)["models"][name]
-    lone = role_choices.lone(cfg, record, role, name)
-    current = shown.get(key, shown.get("effort")) if lone is None else lone
-    at = levels.index(current) + step if current in levels else 0
-    at = at % len(levels) if wrap else at
-    if not 0 <= at < len(levels) or (to := levels[at]) == current:
-        return ""
-    if lone is not None and not save:
-        save = lambda changed: defaults_saved(cfg, defaults, changed)
-    return pick_effort(cfg, name, to, role, record, seat and seat[1], save, hold)
-
-
 def pick_effort(cfg, name, to, role, record, held=None, save=None, hold=()):
     """`to` picked for `name` in `role`, where it runs at one effort: a seat's orchestrator, or what
     `record`'s role continues with.  `held` on a seat's page till it closes (held_over, apply_held),
@@ -5265,17 +5242,7 @@ def pick_effort(cfg, name, to, role, record, held=None, save=None, hold=()):
     return _saved(cfg, entry, before)
 
 
-def efforts_now(cfg, name):
-    """The efforts `name`'s entry takes as a key reads them (config.efforts), off the catalog
-    already in hand (config.catalog_now): a listing never stands between the key and its frame.
-    config.Error where they cannot be read."""
-    entry = cfg["models"][name]
-    return config.efforts(entry.get("harness"), entry.get("model"),
-                          lambda harness: config.catalog_now(harness, cfg))
-
-
 def effort_hold(columns, column):
-    """The other visible efforts a step on `column` leaves where they stand."""
     keys = list(config.ROLE_EFFORTS.values())
     return [keys[number - 3] for number in columns if number >= 3 and number != column]
 
@@ -5542,11 +5509,11 @@ def config_meters(cfg, at=None, moves=None):
     (meter_spots): each subscription's meter as the main screen draws it (`usage_lines`),
     and under them a line that, while a meter is `at`, the row with the
     highlight, says what its cell has no room for (`usage_detail`), its meter lit as the pointer
-    lights it there; none without a grid.  Each meter is one of `moves` where given, gliding to
+    lights it there; none without a grid or in a box.  Each is one of `moves` where given, gliding to
     a new reading (`meter_moves`), the lines counted back from the page's first (matrix_key)."""
     # one reading of the wall clock, so the meters at rest and each frame are of these cells
     now = time.time()
-    rows, width = grid_rows(cfg, now), terminal.layout_width()
+    rows, width = () if terminal.BOX else grid_rows(cfg, now), terminal.layout_width()
     at = metered(at[1], rows) if at and at[0] == "usage" else None
     ending, cells = login_notes(rows, now), usage_cells(cfg, now, rows)
 
@@ -5570,6 +5537,11 @@ def meters_led(meters, body, places, under, keys, moves=()):
     places) over the page while they leave it page_least, else its first lines, which scroll
     with it, so a short screen keeps its room for what is under the page."""
     over, spots = meters
+    if terminal.BOX:        # its name and its key stay over the page, but on one row the lit line has it
+        led = terminal.height() > 1
+        return (body[:led], {0: places[0]} if led else {}, body[1:],
+                {line - 1: place for line, place in places.items() if line},
+                [(line - 1, *rest) for line, *rest in moves])
     if page_room(under, keys, over) >= page_least(body, places):
         return over, spots, body, places, list(moves)
     return [], {}, [*over, *body], {**spots, **{line + len(over): place for line, place
@@ -5579,8 +5551,9 @@ def meters_led(meters, body, places, under, keys, moves=()):
 
 def page_room(under, keys, over=(), lead=None):
     """The lines a matrix screen has for its rows between `over` and `under`, lines of its own
-    above and below them, and its key line: under 1 where those leave none."""
-    return terminal.height() - 5 - len(terminal.key_line(keys, first=lead)) - len(under) - len(over)
+    above and below them, and its key line, a box having neither: under 1 where those leave none."""
+    own = 0 if terminal.BOX else 5 + len(terminal.key_line(keys, first=lead))
+    return terminal.height() - own - len(under) - len(over)
 
 
 LISTS = ("effort", "listed", "login")    # what a row of an open list is
@@ -5616,7 +5589,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     if (terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
-                 and 0 <= (at := ptr.row - 3 - len(over)) < room and top + at in drawn)):
+                 and 0 <= (at := ptr.row - terminal.top() - len(over)) < room and top + at in drawn)):
         return top, room
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: keep line `keyed` shown
@@ -5761,7 +5734,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     makes it `here`, and one on a cell makes that the column, acting `space` on the first
     `marks` columns and `click` on another's; `column` is None where
     no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
-    on nothing, the cell it is on lit.  `act` is `back` for Esc or a click on `esc back`, None when the screen wants drawing again -- a
+    on nothing, the cell it is on lit.  `act` is `back` for Esc or a click on `esc back`, `close`
+    for one on a box's `esc close`, None when the screen wants drawing again -- a
     resize, the pointer, a click with no act, `wake` with something to read (`_HubWake.fd`), or
     `timeout` seconds with no key, `tick` for the last where `ticks` -- a character key's character, its
     key-line item's too (`a apply to current sessions`), and any other key's name, `enter` a click
@@ -5791,9 +5765,11 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     below = [*under, *said]
     top, room = matrix_page(body, places, here, top, below, sized, over, lead, keyed)
     shown, visible = page_shown(body, places, here, top, room, len(over))
+    if terminal.BOX:        # no line to spare for a short page's counts
+        shown = shown[:max(1, page_room(below, sized, over))]
     if (came := terminal.came(here, visible)) is not None:
         return None, here, came, top      # its word under the pointer lit with the row
-    first = 3 + len(over)     # the screen row of the page's first
+    first = terminal.top() + len(over)     # the screen row of the page's first
     if began is not None and clock is None:
         clock = motion.Clock()
     lines = [*over, *shown, *under, *said]
@@ -5837,18 +5813,19 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         if spot.what is None:         # a key-line item does what its key does
             item = {"esc": "back", "⏎": "enter", "␣": "space", "←": "left", "<": "left",
                     "→": "right", ">": "right"}.get(spot.cell, spot.cell or "")
-            act = (item if item in ("back", "enter", "space", "left", "right")
+            act = (item if item in ("back", "close", "enter", "space", "left", "right")
                    or len(item) == 1 and item.isalpha()
                    or item == "+" else None)
             here, act = (beside, "enter") if act is None and beside else (here, act)
         else:
-            act = "enter" if here[0] in ("row", "usage", "harness", "listed") else None   # its step
+            act = ("enter" if isinstance(here, str) or here[0] in ("row", "usage", "harness", "listed")
+                   else None)   # runs its step
             if column is not None:
                 act = "space" if column < marks else "click"
     if clock is not None and act is not None:
         clock.settle()                # a key ends what moves on its last frame
-    if act in ("esc", "eof"):
-        return "back", here, column, top
+    if act in ("esc", "eof"):       # the end of a box's keys closes it and asks nothing
+        return "eof" if terminal.BOX and act == "eof" else "back", here, column, top
     step, drawn = terminal.step(key), [*(over_places or {}).values(), *places.values()]
     if step and rows:
         mine = [line for line, (row, _) in places.items() if row == here]
@@ -5893,18 +5870,9 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     changing till Enter on `a` gives them to the seats ticked under the models (apply_defaults).
     ↑/↓, k/j and the wheel move between rows, the keys line by line where each role has one
     (_role_lined), and ←/→ between each mark and the effort beside a marked one, on that line
-    alone there (config_columns).  Space on an effort ticked alone steps that role's alone up,
-    from its highest round to its lowest: each
-    change is saved where it is new seats' (config_effort), a seat's page holding it till it
-    closes or a model is picked on it, which apply it first (apply_held), and drawn at
-    once. A step onto the model's highest sends a light through its word (config_body). Nothing
-    replays after another screen.
-    Enter on a model's mark or effort drops that role's efforts open there, over the rows
-    under it (effort_row.listed, drop_list.laid), as does a click on the effort's words, and
-    Space where it steps none; not by Enter on a seat's orchestrator's mark, nor on `born`'s
-    screen.  ↑/↓ move in it, and Space or a click ticks or unticks one effort, saved at once,
-    the last one taking the model out of the role (tick_effort), or picks the one a seat's
-    orchestrator, or a model its role continues with, runs at (pick_effort), held as a step is.
+    alone there (config_columns). Nothing replays after another screen.
+    Space or a click on an effort opens its list, as does Enter where the key line says so.
+    Space or a click in it ticks an effort (tick_effort) or picks one (pick_effort).
     Enter, Esc, a click beside it, which does nothing else, or its model unmarked closes it.
     A harness on `c` drops its models open the same way (model_lists).
     A model's label takes no click: only its marks and efforts do.  Enter or a
@@ -5939,9 +5907,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     stands under the models."""
     global _stood, _presses
     from . import watch   # here, not at the top: the menu draws without the tick
-    standing = watch.token_standing() or ""     # a file's date, read once a visit
+    standing = "" if terminal.BOX else watch.token_standing() or ""     # a file's date, read once a visit
     title, under = ("new session", ()) if born else ("config", ()) if sheet else config_face(session)
-    seat = (session, selected) if session or born else None     # whose efforts a step changes
+    seat = (session, selected) if session or born else None
     pool = not seat                                             # new seats' page: any number of orchs
     build = None if seat or sheet else Fetch(update.agentkit_version)     # `c`'s own last line
     note, held = "", {}     # what the last key said; what it holds till it closes (held_over)
@@ -5957,6 +5925,10 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
             clock.forget()
+        if session:     # by the name it has now: one given while its page is open
+            session = config.resolve_session(session)
+            title, seat = config_face(session)[0], (session, selected)
+            terminal.BOX = terminal.BOX and session
         # a file that will not load is tried each pass (holding); the config held, as a page
         # opened here may have read it again (_reread)
         if not born:
@@ -6029,8 +6001,6 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column, pool=pool)
         opens = lambda row: row[0] in ("row", "usage")     # else in place
         continues = not born and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w", pool=pool)
-        steps = on_model and column >= 3 and (pool or column % 3) and len(  # one ticked alone
-            ticked_efforts(cfg, as_drawn, here[1], column)) == 1
 
         # Enter starts born's session, applies on a mark of Apply's; a seat's own mark opens none
         enters = on_model and not born and (column >= 3 or not sheet and (
@@ -6049,7 +6019,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             return terminal.keys(
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
                 *([APPLY_KEY] if under else []), "esc back",
-                space="mark" if ticks else None if not (acts and shown) else "step" if steps else
+                space="mark" if ticks else None if not (acts and shown) else
                 ("efforts" if born else None) if column >= 3 else
                 "main" if continues or not (born or column) else "mark",
                 enter="models" if here[0] == "harness" else "open" if opens(here) else
@@ -6101,7 +6071,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 ("harness", dropped), 0, 1, min(drawn_room, max(boxes[dropped][2], 5 + max(
                     terminal.cells(text) for _, _, text, _ in listed))))    # no name cut
             body, places = drop_list.laid(body, places, cell, listed, here)
-            meters = dict.fromkeys(meters, (drop_list.BESIDE, []))
+            meters = meters if terminal.BOX else dict.fromkeys(meters, (drop_list.BESIDE, []))
             # what moves on a line it covers would be drawn over it
             moves = [move for move in moves if move[0] < 0 or body[move[0]] == before[move[0]]]
         keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
@@ -6131,7 +6101,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a tick, a resize or the pointer: drawn again
         note = ""
-        if listed and act != "space":     # Enter, Esc or a click beside it closes it, no more
+        if listed and act not in ("space", "close", "eof"):   # Enter, Esc or a click beside it closes it, no more
             if act in ("enter", "back"):
                 here, column = (("model", opened[0]), opened[1]) if opened else (
                     ("harness", dropped), column)
@@ -6142,6 +6112,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             continue
 
         def around(card, keys):   # the matrix laid out at this draw's size, the question under it
+            if terminal.BOX:      # the question alone, which Esc answers there: no `esc close`
+                return framed(clock, title, card[1:], -1, card, keys)
             over, meters, body, places, _ = meters_led(config_meters(cfg), *config_body(
                 cfg, None if terminal.away() else here, column, as_drawn, providers, rows=under,
                 shows=shows, pool=pool), card, keys)
@@ -6155,8 +6127,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         def grid(draft, sheet):     # new seats' models over the sessions `a` lists, as `c` has them
             _config_matrix(cfg, keyboard, None, draft, providers, False, hub, sheet)
         ask = asking(clock, around)
-        if act == "back" or born and act == "enter" and here[0] != "usage":   # a meter opens
+        if act in ("back", "close", "eof") or born and act == "enter" and here[0] != "usage":   # a meter opens
             # closing applies what the page holds; what that could not do keeps it open, said
+            ask = ask if act != "eof" else lambda *_: False
             if not (note := seat and apply_held(cfg, seat, held, ask, providers)):
                 return act == "enter" if born else cfg
             continue
@@ -6225,23 +6198,12 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     clock.touch(("mark", here[1], mark))
                 elif not isinstance(note, Unchanged) and terminal.on_screen() == screen:
                     blink(held_cells(places, here, mark))
-            elif act == "enter" and on_page and enters or can_act and (
-                    act == "click" or act == "space" and not steps):
+            elif act == "enter" and on_page and enters or can_act and act in ("space", "click"):
                 config.catalog_now(cfg["models"][here[1]]["harness"], cfg)      # behind it
                 if cell_acts(cfg, as_drawn, selected, here[1], column % 3 + 3, pool=pool):
                     # on the first ticked, as drawn; roles_shown has no effort of a `▒`
                     here, opened = ("effort", None), (here[1], column)
                     presses.worked = [list(config.ROLE_EFFORTS)[column % 3]]
-            elif can_act and act == "space" and steps:
-                role = list(config.ROLE_EFFORTS)[column - 3]
-                before = cell_efforts(cfg, as_drawn, here[1], role)
-                hold = effort_hold(shows[here[1]], column)
-                page, screen = seat and (selected, held), terminal.on_screen()
-                note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page, hold=hold,
-                                     defaults=None if seat else selected, save=sheet and save)
-                if (not note and terminal.on_screen() == screen and before
-                        != cell_efforts(cfg, held_over(cfg, selected, held), here[1], role)):
-                    blink(held_cells(places, here, column))
             if here[0] == "model" and (act in ("left", "right") or (
                     on_page or clicked is not None) and act in ("space", "w", "click")):
                 if mine := [line for line, (row, _) in places.items() if row == here]:
@@ -7749,41 +7711,6 @@ def model_lists(cfg, keyboard):
     return page, listed, harnesses
 
 
-def config_discord():
-    """`Discord`: who a card mentions and the webhook it goes to, a row each (config_page),
-    each typed anew under its row (discord_secret)."""
-    def page():
-        who, hook = channels.discord_shown()
-        return [("Mention", who or "nobody", lambda draw: discord_secret(
-                    draw, "discord_user_id", "your Discord user id")),
-                ("Webhook", hook or "not connected", lambda draw: discord_secret(
-                    draw, "discord_webhook", "your channel's webhook URL"))], ""
-    config_page("discord", page)
-
-
-def discord_secret(draw, name, hint):
-    """One of `Discord`'s secrets typed under its row (terminal.field) and written the way
-    install.sh writes it; Enter with nothing typed, or Esc, keeps what is there, and a user id
-    that is not digits is refused.  What to say under the rows, `New` where what it wrote
-    differs from the secret as the field opened on it, or ""."""
-    # the person's change is from what they opened on: install.sh may write it meanwhile
-    was = channels.saved_secret(name)
-    value = terminal.field("    ", hint, around=lambda line: draw([line]))
-    value = "" if value is None or terminal.is_esc(value) else value.strip()
-    if not value:
-        return ""
-    if name == "discord_user_id" and not re.fullmatch(r"[0-9]+", value):
-        return "a user id is only digits: Discord's Copy User ID gives it"
-    try:
-        config.ensure_dirs()
-        path = config.SECRETS / name
-        path.write_text(value + "\n")
-        os.chmod(path, 0o600)
-    except OSError as exc:
-        return f"discord: {exc}"
-    return "" if value == was else New()
-
-
 def audit_value(cfg):
     """`Weekly audit`'s value: on or off, and who orchestrates, executes and reviews it, under
     the matrix's own column words, each model by its full name, `on · orchestrates Opus 5.5 · builds
@@ -8135,6 +8062,37 @@ def show_config(dry_run=False, keyboard=None, session=None):
     return config_matrix(cfg, keyboard, session, selected, providers)
 
 
+def box(name, client, pid, columns, rows, utf8, rgb):
+    """`ak orch box`, what `models` on a seat's bar runs for the client that clicked: the seat's
+    page of models (`show_config`) alone in a box over it, right above the bar (`popup`), its name
+    and CLOSE on its first line (terminal.BOX).  It is as high as its rows, higher where a question
+    or a list of efforts would have no room (BOX); rows that do not fit over the bar with a border
+    get all there is and none."""
+    # drawn as its client draws, not as its seat or whoever started the seat's tmux would; the
+    # client's own NO_COLOR, where this system tells the environment of a process
+    plain = "NO_COLOR" in (owner.environ(pid) or os.environ)
+    for told in (config.SESSION_ENV, "TMUX", "TMUX_PANE", "LINES", "COLUMNS", "NO_COLOR"):
+        os.environ.pop(told, None)
+    os.environ.update({"NO_COLOR": "1"} if plain else {}, LC_ALL="C.UTF-8" if utf8 == "1" else "C",
+                      COLORTERM="truecolor" if rgb == "1" else "")
+    sys.stdout.reconfigure(encoding="utf-8")
+    terminal.BOX = name
+    wide, high, most = min(int(columns), BOX[0]), BOX[1], int(rows) - 2      # the bar's two lines
+    with suppress(config.Error):        # one that does not load is said in it
+        cfg = config.load()
+        high = 2 + len(config_body(cfg, selected=config.load_session(cfg, name), room=wide - 2,
+                                   providers=usage.held(cfg), rows=())[0])
+    high = max(high, BOX[1]) if most >= BOX[1] - 2 else high    # a border never costs the least lines
+    shape = (wide, high, True) if high <= most else (columns, most, False)
+    with popup.over(config.resolve_session(name), client, *shape):
+        terminal.screens()
+        keyboard = terminal.Keyboard()
+        if keyboard.take():
+            with terminal.no_control():     # ^C ends no page that holds a change
+                show_config(keyboard=keyboard, session=name)
+    return 0
+
+
 def config_face(session):
     """The title of `c` and its rows under the matrix: a seat's own page has the matrix alone."""
     return (f"{session} · models", ()) if session else ("config", CONFIG_ROWS)
@@ -8302,14 +8260,14 @@ def tick_effort(cfg, session, selected, held, model, column, word, providers, as
     """Tick or untick `word` for `model` in the role of `c`'s `column`, as drawn
     (role_draft.toggle): saved at once on seat `session`'s record as it stands (roles_saved),
     else by the page's `save`.  The last one unticked is Space on the model's mark (flip_mark),
-    but the orchestrator a seat runs stays, saying so (KEEP_ORCHESTRATOR).  A step the page holds on that cell, in `held`, is
+    but the orchestrator a seat runs stays, saying so (KEEP_ORCHESTRATOR).  A pick the page holds on that cell, in `held`, is
     ticked with it and held no more.  What to say under the rows, "", or Unchanged where it
     changed nothing."""
     role = list(config.ROLE_EFFORTS)[column % 3]
     cell = model, config.ROLE_EFFORTS[role]
-    step = {cell: held[cell]} if cell in held else {}
+    pick = {cell: held[cell]} if cell in held else {}
     levels = effort_levels(cfg["models"][model], cfg)
-    ticked = ticked_efforts(cfg, held_over(cfg, selected, step), model, column)
+    ticked = ticked_efforts(cfg, held_over(cfg, selected, pick), model, column)
     on = word in ticked
     if ticked == [word]:
         if (session or born) and column % 3 == 0:
@@ -8317,10 +8275,13 @@ def tick_effort(cfg, session, selected, held, model, column, word, providers, as
         return flip_mark(cfg, session, selected, held, model, column % 3, providers, ask, born, save)
 
     def change(record, now):
-        drawn = held_over(now, record, step)
+        drawn = held_over(now, record, pick)
         if (word in ticked_efforts(now, drawn, model, column)) != on:
             return record, ""       # another window ticked or unticked it since the draw
         changed = role_draft.toggle(now, drawn, role, model, word, levels)
+        if not on:    # a draft can carry a blank legacy scalar, a saved choice cannot
+            choices = changed[role_choices.FIELD][role]
+            choices[model] = [level for level in choices[model] if level.strip()]
         return record if changed is drawn else changed, ""
     if session:
         note = roles_saved(cfg, session, selected, change)
@@ -9206,11 +9167,6 @@ def loop(cfg, client=False, dry_run=False, said=()):
             if back:
                 if newborn is None and not dry_run:
                     left, wanted = orch.left_seat()
-                if wanted == "models":    # its own page, then the seat again
-                    show_config(dry_run, keyboard, left)
-                    live.away()
-                    open_session(cfg, {"name": left}, dry_run, keyboard=keyboard)
-                    continue
                 live.back()               # drawn as the last read left it, read behind it
                 clock.forget()            # drawn anew: nothing it drew before fades or replays
                 back = False

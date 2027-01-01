@@ -3,7 +3,7 @@
 A temporary HOME holds config.toml and the secrets.  The matrix is driven in-process with
 `terminal.read_key` fed its keys and a keyboard that is always taken (tests/test_config_matrix.py
 drives it on a real pty), and the meters are an empty reading.  What is pinned is the round
-trip: a mark writes the seat `fix-api`'s record and never `[defaults]`, effort steps within its
+trip: a mark writes the seat `fix-api`'s record and never `[defaults]`, efforts are ticked off its
 model's own words, a harness's list ticks a whole block in, and Version asks no harness
 anything.
 """
@@ -32,7 +32,7 @@ B = ["solo"]
 [models.solo]
 harness = "claude"
 model = "m"
-effort = "xhigh"
+effort = ""
 provider = "anthropic"
 
 [providers.anthropic]
@@ -74,7 +74,8 @@ class Editor(unittest.TestCase):
         config.ensure_dirs()
         config.save_session(config.load(), "fix-api", "opus", ["opus", "astra"])
 
-    def drive(self, *keys, session=None):
+    @staticmethod
+    def drive(*keys, session=None):
         """The `c` screen, on `session` when one is named, against `keys`, then Esc; (the config
         it left, everything it printed)."""
         keys = [terminal.Key(*key) if isinstance(key, tuple) else terminal.Key(key)
@@ -109,23 +110,24 @@ class Editor(unittest.TestCase):
         self.path.write_text(OWN)
         self.drive("down")
         self.assertEqual(self.path.read_text(), OWN)      # nothing changed: nothing to save
-        self.drive("right", "space")
+        self.drive("right", "space", "up", "space", "esc")
         saved = tomllib.loads(self.path.read_text())
         self.assertNotIn("tiers", saved)
-        self.assertEqual(saved["defaults"], {"orchestrator": "solo", "workers": ["solo"]})
-        self.assertEqual(saved["models"]["solo"]["effort"], "max")
+        self.assertEqual(saved["defaults"], {"orchestrator": "solo", "workers": ["solo"],
+                                             "role_choices": {"orchestrator": {"solo": ["max"]}}})
+        self.assertEqual(saved["models"]["solo"]["effort"], "")
 
-    def test_stepping_effort_writes_new_value(self):
-        # opus, new seats' orchestrator, is a claude, xhigh today; its own words run low to
-        # max, and go round
+    def test_ticking_efforts_writes_new_seats_choice_and_leaves_the_model_s_own(self):
         levels = [{"id": "claude-opus-5-5", "label": "Opus 5.5",
                    "efforts": ["low", "medium", "high", "xhigh", "max"]}]
         with patch.object(config, "catalog", return_value=levels):
-            for keys, want in ((("space",), "max"), (("space",), "low"), (("space", "space"), "high")):
+            for keys, want in ((("down", "space"), {"xhigh", "max"}), (("space",), {"max"}),
+                               (("up", "up", "space", "down", "space"), {"high", "xhigh", "max"})):
                 with self.subTest(want=want):
-                    self.drive("down", "right", *keys)
-                    effort = tomllib.loads(self.path.read_text())["models"]["opus"]["effort"]
-                    self.assertEqual(effort, want)
+                    self.drive("down", "right", "space", *keys, "esc")
+                    saved = tomllib.loads(self.path.read_text())
+                    self.assertCountEqual(saved["defaults"]["role_choices"]["orchestrator"]["opus"], want)
+                    self.assertEqual(saved["models"]["opus"]["effort"], "xhigh")
 
     def test_add_model_writes_complete_entry(self):
         # Codex's name, and its one model, over astra, which it does not list, at astra's
@@ -161,12 +163,12 @@ class Editor(unittest.TestCase):
         levels = [{"id": "claude-opus-5-5", "label": "Opus 5.5",
                    "efforts": ["low", "medium", "high", "xhigh", "max"]}]
         with patch.object(config, "catalog", return_value=levels):
-            self.drive("down", "right", "space")
+            self.drive("down", "right", "space", "down", "space", "esc")
         again = tomllib.loads(self.path.read_text())
         self.assertEqual(again["mystery"], 7)
         self.assertEqual(again["models"]["fable"]["nickname"], "f")
         self.assertEqual(again["extra"], {"answer": 42, "nested": {"deep": True}})
-        self.assertEqual(again["models"]["opus"]["effort"], "max")
+        self.assertEqual(again["defaults"]["role_choices"], {"orchestrator": {"opus": ["xhigh", "max"]}})
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
 
     def test_the_version_is_read_once_per_visit_and_no_harness_is_asked(self):

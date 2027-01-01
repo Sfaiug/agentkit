@@ -29,9 +29,8 @@ class CPageOverAConfigThatWillNotLoad(unittest.TestCase):
                                    extra="[machines.acme-linux]\n")
         self.broken = self.path.read_text() + "\n[unfinished\n"
         self.term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
-        self.term.wait("esc leave")
-        self.term.keys("c", *["j"] * 6)     # Codex, the two models, Models, Subscriptions, Discord
-        self.term.wait("› Machines")
+        self.term.open("Machines")
+        self.term.wait("+ add a machine")
 
     def breaks(self):
         """The other process's write: a table left unfinished, the file replaced whole."""
@@ -50,15 +49,11 @@ class CPageOverAConfigThatWillNotLoad(unittest.TestCase):
         self.assertEqual(self.path.read_text(), self.broken)
 
     def test_machines_open_as_the_file_breaks(self):
-        self.term.keys("Enter")
-        self.term.wait("+ add a machine")
         self.breaks()
         self.term.keys("j")
         self.back_on_c()
 
     def test_a_machine_open_as_the_file_breaks(self):
-        self.term.keys("Enter")
-        self.term.wait("+ add a machine")
         self.term.keys("j")
         self.term.wait("› acme-linux")
         self.term.keys("Enter")
@@ -68,6 +63,8 @@ class CPageOverAConfigThatWillNotLoad(unittest.TestCase):
         self.back_on_c()
 
     def test_machines_opened_after(self):
+        self.term.keys("Escape")
+        self.term.wait("› Machines")
         self.breaks()
         self.term.wait(lambda screen: str(self.path) in " ".join(screen.split()))
         self.term.keys("Enter")

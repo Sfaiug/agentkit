@@ -58,7 +58,7 @@ class ReviewOff(unittest.TestCase):
         if pr:
             rig.branch("contrib", files or {"retry.txt": "hello\n"})
             if own:
-                Seat(home, "acme", model="opus", cwd=rig.path, alive=False, planned=True)
+                Seat(home, "acme", model="opus", cwd=rig.path, asleep=True, planned=True)
             args = ("--review-pr", gh.open_pr(rig, "contrib", author="acme" if own else "other-dev"))
         else:
             args = (str(taskfile.write(home, rig.path, done_when=checks)),)
@@ -67,40 +67,39 @@ class ReviewOff(unittest.TestCase):
         state = json.loads((directory / "run.json").read_text())
         return home, rig, fakes, done, directory, state
 
-    def test_host_and_project_zero_land_without_a_reviewer_and_one_fails_after_one(self):
-        for project in (False, True):
-            for rounds in (0, 1):
-                with self.subTest(project=project, rounds=rounds):
-                    home, rig, fakes, done, directory, state = self.launch(rounds, project=project)
-                    self.assertEqual(done.code, rounds, done.out + done.err)
-                    self.assertEqual((state["verdict"], state["merged"]),
-                                     ("PASS", True) if rounds == 0 else ("FAIL", False))
-                    self.assertEqual((state["rounds"], fakes["codex"].n), (rounds, rounds))
-                    result = (directory / "result.md").read_text().splitlines()
-                    self.assertIn("no review" if rounds == 0 else "rounds: 1 of 1", result)
-                    with contextlib.closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db:
-                        row = db.execute("SELECT no_review, rounds_used FROM runs WHERE run_id=?",
-                                         (directory.name,)).fetchone()
-                        self.assertEqual(row, (1 - rounds, rounds))
-                        if rounds == 0:
-                            self.assertIn(("landing", 0), db.execute(
-                                "SELECT kind, exit FROM checks WHERE run_id=?", (directory.name,)).fetchall())
+    def test_a_project_s_zero_lands_without_a_reviewer_and_its_one_fails_after_one(self):
+        # the host's is the other number; the task with a red landing suite has the host's zero
+        for rounds in (0, 1):
+            with self.subTest(rounds=rounds):
+                home, rig, fakes, done, directory, state = self.launch(rounds, project=True)
+                self.assertEqual(done.code, rounds, done.out + done.err)
+                self.assertEqual((state["verdict"], state["merged"]),
+                                 ("PASS", True) if rounds == 0 else ("FAIL", False))
+                self.assertEqual((state["rounds"], fakes["codex"].n), (rounds, rounds))
+                result = (directory / "result.md").read_text().splitlines()
+                self.assertIn("no review" if rounds == 0 else "rounds: 1 of 1", result)
+                with contextlib.closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db:
+                    row = db.execute("SELECT no_review, rounds_used FROM runs WHERE run_id=?",
+                                     (directory.name,)).fetchone()
+                    self.assertEqual(row, (1 - rounds, rounds))
                     if rounds == 0:
-                        self.assertIsNone(state["reviewer"])
-                        self.assertIn("retry.txt", rig.files())
-                        shown = home.ak("run", "status", directory.name, "--plain")
-                        self.assertIn("no review", shown.out)
+                        self.assertIn(("landing", 0), db.execute(
+                            "SELECT kind, exit FROM checks WHERE run_id=?", (directory.name,)).fetchall())
+                if rounds == 0:
+                    self.assertIsNone(state["reviewer"])
+                    self.assertIn("retry.txt", rig.files())
+                    shown = home.ak("run", "status", directory.name, "--plain")
+                    self.assertIn("no review", shown.out)
 
     def test_a_pr_also_lands_without_a_reviewer_or_a_published_review(self):
-        for project, own in ((False, False), (True, False), (True, True)):
-            with self.subTest(project=project, own=own):
-                home, rig, fakes, done, directory, state = self.launch(0, project=project, pr=True, own=own)
-                self.assertEqual(done.code, 0, done.out + done.err)
-                self.assertEqual((state["verdict"], state["merged"]), ("PASS", True))
-                self.assertEqual((fakes["claude"].n, fakes["codex"].n), (0, 0))
-                self.assertIn("retry.txt", rig.files())
-                self.assertFalse(state["review_posted"])
-                self.assertIn("no review", (directory / "result.md").read_text().splitlines())
+        # a seat's own lands once its red suite is fixed, below
+        home, rig, fakes, done, directory, state = self.launch(0, project=True, pr=True)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual((state["verdict"], state["merged"]), ("PASS", True))
+        self.assertEqual((fakes["claude"].n, fakes["codex"].n), (0, 0))
+        self.assertIn("retry.txt", rig.files())
+        self.assertFalse(state["review_posted"])
+        self.assertIn("no review", (directory / "result.md").read_text().splitlines())
 
     def test_done_when_and_rules_still_refuse_delivery(self):
         bad_rules = {**fakeadapter.WORK, "write": {"retry.txt": "hello\n", "guide.md": "prose\n"}}
@@ -117,25 +116,34 @@ class ReviewOff(unittest.TestCase):
                "final": "## Summary\nremoved bad.txt"}
         for pr in (False, True):
             with self.subTest(pr=pr):
-                _, _, fakes, done, _, state = self.launch(
-                    0, pr=pr, own=pr, work=fix if pr else [bad, fix], files=bad["write"])
+                _, _, fakes, done, directory, state = self.launch(
+                    0, project=pr, pr=pr, own=pr, work=fix if pr else [bad, fix], files=bad["write"])
                 self.assertEqual(done.code, 0, done.out + done.err)
-                self.assertTrue(state["merged"])
+                self.assertEqual((state["verdict"], state["merged"]), ("PASS", True))
+                self.assertFalse(state.get("review_posted"))
+                self.assertIn("no review", (directory / "result.md").read_text().splitlines())
                 self.assertEqual([turn["role"] for turn in fakes["claude"].runs()],
                                  ["fixer"] if pr else ["executor", "fixer"])
                 self.assertEqual(fakes["codex"].n, 0)
 
-    def test_unmerged_prs_run_the_suite_without_review(self):
+    def test_an_unmerged_pr_fails_on_a_red_suite_without_review(self):
+        # another's green one is the PR's whose suite regenerates a tracked file
         for own in (False, True):
-            for red in (False, True):
-                with self.subTest(own=own, red=red):
-                    files = {"retry.txt": "hello\n", **({"bad.txt": "bad\n"} if red else {})}
-                    _, _, fakes, done, directory, state = self.launch(
-                        0, pr=True, own=own, files=files, flags=("--no-merge",))
-                    self.assertEqual(done.code, int(red), done.out + done.err)
-                    self.assertFalse(state["merged"])
-                    self.assertEqual((fakes["claude"].n, fakes["codex"].n), (0, 0))
-                    self.assertIn("$ test ! -f bad.txt", (directory / "round-1/donewhen.log").read_text())
+            with self.subTest(own=own):
+                _, _, fakes, done, directory, state = self.launch(
+                    0, pr=True, own=own, files={"retry.txt": "hello\n", "bad.txt": "bad\n"},
+                    flags=("--no-merge",))
+                self.assertEqual(done.code, 1, done.out + done.err)
+                self.assertEqual((state["state"], state["merged"]), ("fail", False))
+                self.assertEqual((fakes["claude"].n, fakes["codex"].n), (0, 0))
+                self.assertIn("$ test ! -f bad.txt", (directory / "round-1/donewhen.log").read_text())
+
+    def test_a_seat_s_own_unmerged_pr_passes_its_green_suite_and_stays_open(self):
+        _, _, fakes, done, directory, state = self.launch(0, pr=True, own=True, flags=("--no-merge",))
+        self.assertEqual((done.code, state["verdict"], state["merged"]), (0, "PASS", False),
+                         done.out + done.err)
+        self.assertEqual((fakes["claude"].n, fakes["codex"].n), (0, 0))
+        self.assertIn("$ test ! -f bad.txt", (directory / "round-1/donewhen.log").read_text())
 
     def test_batches_need_only_the_executor_when_review_is_off(self):
         for project in (False, True):
@@ -164,7 +172,8 @@ class ReviewOff(unittest.TestCase):
                        "--no-merge", timeout=90)
         directory = taskfile.only_run(home)
         state = json.loads((directory / "run.json").read_text())
-        self.assertEqual((done.code, state["verdict"]), (0, "PASS"), done.out + done.err)
+        self.assertEqual((done.code, state["verdict"], state["merged"]), (0, "PASS", False),
+                         done.out + done.err)
         self.assertEqual((fakes["claude"].n, fakes["codex"].n), (0, 0))
         self.assertEqual(Path(state["worktree"], "cache.txt").read_text(), "original\n")
         self.assertIn("+regenerated", (directory / "tests-changes.patch").read_text())

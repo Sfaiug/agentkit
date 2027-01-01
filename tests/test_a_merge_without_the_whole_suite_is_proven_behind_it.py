@@ -531,6 +531,31 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         for name in ("tax.sh", "case4.sh"):
             self.assertIn(f"FAIL {name} wrong total", brief)
 
+    def test_one_confirmed_piece_spares_the_whole_replays_only_where_no_repair_can_excuse_it(self):
+        suite = NAMING.replace("2/*) tests=$(ls test_*.sh)", "*/3) tests=case${AK_SHARD%/*}.sh")
+        recovers = 'test -n "$AK_ONLY" || { echo "FAIL $0 port in use"; exit 1; }\n'
+        flaky = recovers + 'echo "$0" > "$AK_FLAKY"\n'
+        pr = {"review_pr": "https://github.com/acme/widget/pull/9"}
+        repair = {"repair": {"target": "main", "command": suite}}
+        self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=3))
+        self.stack.enter_context(patch.object(land, "_blame_tip"))
+        for name, fields, case, spared in (("pr", pr, recovers, True), ("repair", repair, recovers, True),
+                                           ("ordinary", {}, recovers, False), ("unsure", pr, flaky, False)):
+            with self.subTest(name):
+                history.start_run(name, started_at=1)
+                directory = self.merge(name, **{"AGENTS.md": f"---\ntests: {suite}\n---\n", "case1.sh": case,
+                                                "case2.sh": case, "case3.sh": "exit 1\n"})
+                with record.record(directory) as state:
+                    state.update(fields)
+                land.check_line(self.turn)
+                check = self.checks[-1][2]
+                self.assertEqual(check["confirmed"][suite], {"3/3": ["case3.sh"]})
+                self.assertEqual(check["pieces"][suite], {f"{i}/3": 1 for i in (1, 2, 3)})
+                red = [1, 0] if spared else [1, 0, 1]
+                self.assertCountEqual(check["exits"], [red, red, [1, 1, 1]])
+                self.assertEqual(self.observed()[0], "fail")
+                self.assertIn(name, self.owed())
+
     def test_a_repair_not_owed_on_this_line_does_not_trigger_a_probe(self):
         self.assert_repair_without_probe(owed=False)
 

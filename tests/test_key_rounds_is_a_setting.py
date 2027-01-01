@@ -73,7 +73,7 @@ class TwoRounds(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # each fixer disputes it, as a fixer's done waits on every earlier finding's proof
-        project(cls, 2, ["work", "dispute"], FAILING)
+        project(cls, 2, ["work", "dispute"], [FAILING, "uphold"])
         finish(cls)
 
     def test_a_reviewer_failing_every_round_ends_the_run_fail_after_two(self):

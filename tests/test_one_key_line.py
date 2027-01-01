@@ -65,7 +65,7 @@ class OneKeyLine(unittest.TestCase):
                           **{where: NEW_KEYS.replace(marks, "⏎ models")    # a harness's name
                              for where in stops if where.endswith(" ›")},
                           "a meter": NEW_KEYS.replace(marks, "⏎ open"),
-                          "an effort": NEW_KEYS.replace(marks, "␣ step   ⏎ efforts"),
+                          "an effort": NEW_KEYS.replace(marks, "⏎ efforts"),
                           # Enter's word there is its lit act's: none, no login of it ending
                           # nor reset in hand
                           "Subscriptions' page": "  ↑↓←→ move   + add   esc back"})

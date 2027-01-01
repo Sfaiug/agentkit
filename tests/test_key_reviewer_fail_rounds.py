@@ -1,4 +1,4 @@
-"""A reviewer that files a blocking finding every round spends the round budget and the run FAILs.
+"""A reviewer that stands by a blocking finding every round spends the round budget and the run FAILs.
 
 Rounds are the repair: after a FAIL the executor goes again as a fixer, handed the finding, and
 the reviewer looks again, until the work passes or the task's rounds (three, or fewer if its
@@ -28,13 +28,13 @@ LINE = "- retry.txt:1 - fake defect - it matters"
 
 
 def failing_run(cls, front=None):
-    """One --no-merge run whose reviewer files FINDING every round, in a Home of the class's."""
+    """One --no-merge run whose reviewer stands by FINDING every round, in a Home of the class's."""
     cls.home = Home()
     cls.addClassCleanup(cls.home.close)
     cls.rig = Rig(cls.home, "widgets")
     akconfig.write(cls.home, ["opus", "astra"], settings={"extra_rounds": 0})
     # each fixer disputes it, as a fixer's done waits on every earlier finding's proof
-    cls.fakes = fakeadapter.install(cls.home, claude=["work", "dispute"], codex=REVIEW)
+    cls.fakes = fakeadapter.install(cls.home, claude=["work", "dispute"], codex=[REVIEW, "uphold"])
     task = taskfile.write(cls.home, cls.rig.path, "Add retry file", front=front)
     cls.done = cls.home.ak("run", str(task), "--no-merge", timeout=300)
     cls.run_dir = taskfile.only_run(cls.home)
@@ -66,11 +66,10 @@ class EveryRoundFails(unittest.TestCase):
                          ["executor", "fixer", "fixer"])
         reviews = self.fakes["codex"].runs()
         self.assertEqual([run["role"] for run in reviews], ["reviewer"] * 3)
-        # Each review's finding was taken, so each FAIL is the reviewer's and not a refusal.
-        for review in reviews:
+        for review, verb in zip(reviews, ("finding", "uphold", "uphold")):
             self.assertEqual([(hand_in["argv"][0], hand_in["code"])
                               for hand_in in review["hand_ins"]],
-                             [("finding", 0), ("done", 0)], review["hand_ins"])
+                             [(verb, 0), ("done", 0)], review["hand_ins"])
 
     def test_each_fixer_turn_is_handed_the_finding_it_must_fix(self):
         first = (self.run_dir / "round-1/executor/prompt.md").read_text()
