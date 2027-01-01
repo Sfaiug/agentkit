@@ -660,6 +660,15 @@ def state_lock():
         yield
 
 
+def given_up(name, stall):
+    """Whether ak gave up on that stall of a seat, or that `usage_refusal`: it told the owner, and that alert has not
+    ended.  Once it has, what stands there is a new one, though the save of an older read puts this record back."""
+    if stall.get("told") and not stall.get("kind"):
+        with suppress(config.Error):        # an alert that cannot be read may stand
+            return not config._read_json(config.notify_path(name), shared=True) or bool(notify.last(name))
+    return bool(stall.get("told"))
+
+
 def sync_seen(data, current):
     """A newer lifecycle generation wins over any stall record a tick kept in memory."""
     seen = data["seen_at"] = {name: generation(stamp)
@@ -674,7 +683,7 @@ def sync_seen(data, current):
                 data["stalls"][name] = dict(current["stalls"][name])
             seen[name] = stamp
     for name, entry in current["stalls"].items():
-        if entry.get("told"):
+        if given_up(name, entry):
             data["stalls"][name] = dict(entry)
     return changed
 
@@ -4782,8 +4791,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             "its login works again" if found.get("login") and stall.get("kind") == "login"
             and not stall.get("nudged_at") else None)
         if (error and not gone and not session.get("legacy")
-                and not seat_closed_by_owner(name) and not stall.get("told")
-                and not (seat_read(name).get("usage_refusal") or {}).get("told")
+                and not seat_closed_by_owner(name) and not given_up(name, stall)
+                and not given_up(name, seat_read(name).get("usage_refusal") or {})
                 and not done()):
             return {"word": "working", "reason": f"retrying: {error}",
                     "since": found.get("began")}
@@ -7494,7 +7503,7 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
     tail = pane_tail(pane)
     if (auth_expired_on(harness, tail, name) or stuck_on(harness, tail, name)
             or stall_mark(harness, pane, name, lambda _: None)
-            or (load_state()["stalls"].get(name) or {}).get("told")):
+            or given_up(name, load_state()["stalls"].get(name) or {})):
         return
     began = _stamp(live.get("turn_began"))
     said = live.get("stop_said") or "" if side else progress_output(harness, tail)
@@ -8001,7 +8010,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     if refusal and not waiting and not spent(current) and outcome == LIMITED:
         # A bare 429 has to stand before it counts; a spent window is acted on at once, so
         # the seat never sits at its prompt reading idle while it is out of usage.
-        if observed.get("line") != line:
+        if observed.get("line") != line or observed.get("told") and not given_up(name, observed):
             if not dry_run:
                 seat_write(name, usage_refusal={"line": line, "at": now})
             return True
@@ -9126,8 +9135,11 @@ def health(cfg, state, dry_run, log, names=None):
             if holds_typing(name) and continued is None:
                 stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
                 continue        # an unanswered owner decision is never a reason to type a resume
-            if entry.get("told"):
+            if given_up(name, entry):
                 continue
+            if entry.get("told"):
+                entry = {}
+                stalls.pop(name, None)
             # Its harness's own login words, that login asked this pass and passing: a login that
             # failed and came back is a passing error, typed past once while the words stand,
             # however the screen around them is redrawn.

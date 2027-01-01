@@ -250,6 +250,15 @@ class AnswerTypedIntoTurn(Sandbox):
                 self.tick_at(1010.0)
             self.assertEqual(read.called, self.harness.names_answered)
 
+    def test_what_they_type_after_the_alert_of_a_stall_ends_it(self):
+        """It was said at 955.  One of a safety check, or of a login, asks on."""
+        for source, text, typed, left in (("stall:old-name:900", "stalled", 970.0, False), (f"stall:{SEAT}:900", "stalled", 940.0, True),
+                                          (f"stall:{SEAT}:900", SEAT + watch.SAFETY_OFF, 970.0, True), (f"auth:{SEAT}:claude:900", "logged out", 970.0, True)):
+            notify.record(SEAT, "needs", text, time=955.0, source=source, watcher=True)
+            self.harness.said = [typed]
+            self.tick_at(980.0)
+            self.assertEqual(bool(notify.last(SEAT)), left, source)
+
     def test_a_harness_that_reads_no_messages_answers_nothing(self):
         self.asks_at(1000.0)
         self.harness.user_messages = lambda *args, **kw: (_ for _ in ()).throw(OSError("gone"))

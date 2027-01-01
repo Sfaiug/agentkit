@@ -687,6 +687,10 @@ def answer_written(name, at=None, wait=0):
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
+    alert = last(name) or {}
+    if (str(alert.get("source")).startswith("stall:") and reply_at(name, watch._stamp(alert.get("time")), seat)
+            and not any(words in alert["text"] for words in (watch.SAFETY_REFUSAL, watch.SAFETY_OFF))):      # those ask on
+        clear(name, notice=alert["text"])       # with it ends what ak had given up on (`watch.given_up`)
     since = asked_at(name)
     if since is None:
         return native_answered

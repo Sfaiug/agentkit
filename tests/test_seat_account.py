@@ -863,6 +863,25 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         self.assertEqual(self.typed, ["continue"])
         self.assertFalse(usage.collect(self.cfg)["anthropic"]["accounts"]["default"]["exhausted"])
 
+    def test_an_error_its_owner_types_past_after_ak_gave_up_is_retried_and_told_anew(self):
+        """Also where the save of an older read puts back what ak had given up on."""
+        for self.pane in "API Error: 429 rate limit", "API Error: 500":
+            config.card_path(NAME).unlink(missing_ok=True)
+            self.typed, alerts = [], set()
+            for count in 1, 2, 3:
+                for wait in 0, watch.STALL_WAIT, watch.GIVE_UP, watch.GIVE_UP:
+                    self.now += wait
+                    self.meters(30, 20)
+                    self.tick()
+                older, _ = watch.load_state(), alerts.add(notify.last(NAME)["source"])
+                self.assertEqual((self.answer()["word"], self.typed, len(alerts)), ("needs you", ["continue"] * count, count))
+                with patch.object(notify, "owner_messages", return_value=[{"at": self.now + 1, "text": "continue"}]):
+                    notify.answer_written(NAME)
+                self.assertEqual(self.answer()["word"], "working")
+                watch._write_state(older)
+                if count == 2:      # said before the next look
+                    notify.record(NAME, "done", "finished")
+
     def test_a_passing_error_is_typed_past_though_its_turn_had_a_question_open(self):
         """No hook of Codex says a turn failed: its seat's last word stays that prompt's."""
         for error in ("API Error: 429 rate limit", "API Error: 500"):
