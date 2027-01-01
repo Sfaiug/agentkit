@@ -654,17 +654,20 @@ class Pending(unittest.TestCase):
         plain = "test:\n\tpytest\n"
         for other, expected in (({"pytest_ini": b"[pytest]\n"}, suite_entry.CONFIGURED_PYTEST),
                                 ({"test_sh": b"#!/bin/sh\nfalse\n"}, "sh test.sh"),
-                                ({"test_sh": b"#!/bin/sh\nfalse\n", "package_json": b'{"scripts":{"test":"node t"}}'}, None),
+                                ({"test_sh": b"#!/bin/sh\nfalse\n", "package_json": b'{"scripts":{"test":"node t"}}'},
+                                 None),
                                 ({"pyproject_toml": b"[tool.poe.tasks]\ntest = 'x'\n"}, None),
                                 ({"GNUmakefile": b""}, None), ({"tox_ini": b"[testenv]\n"}, None)):
             self.assertEqual(discover(plain, **other), expected, other)
         for recipe in ("python3 -B -m unittest discover -s tests", "python -m pytest", "go test ./...", "@pytest -q",
                        "sh check.sh", "./run-tests", "test ! -e broken", "echo start\n\tcargo test\n\t@echo done"):
-            self.assertEqual(discover(f"# It's $(fine)\n\n.PHONY: test\ntest:\n\t{recipe}"), suite_entry.MAKE_TEST, recipe)
+            text = f"# It's $(fine)\n\n.PHONY: test\ntest:\n\t{recipe}"
+            self.assertEqual(discover(text), suite_entry.MAKE_TEST, recipe)
         for recipe in ("echo tested", "echo pytest >proof", "true", "# pytest", "-pytest", "@-pytest", "pytest || true",
                        "pytest; true", "pytest &", "pytest $(ARGS)", "pytest 'tests'", "pytest tests\\", "A=1 pytest",
                        "pytest --help", "pytest --collect-only", "go test -c", "sh -n check.sh", "./build", "test word",
-                       "pip install acme\n\tpytest", "if true\n\tpytest", "pytest `x`", "pytest | cat", "pytest\r"):
+                       "pip install acme\n\tpytest", "if true\n\tpytest", "pytest `x`", "pytest | cat", "pytest\r",
+                       "pytest" + " -s a" * 99 + " $"):  # An ambiguous grammar backtracks forever here.
             self.assertIsNone(discover(f"test:\n\t{recipe}\n"), recipe)
         for text in ("# note \\\n" + plain, "A = 1\n" + plain, "include x\n" + plain, ".IGNORE:\n" + plain,
                      plain + "other:\n\ttrue\n", plain + plain, "test: build\n\tpytest\n", "test: ; pytest\n",
