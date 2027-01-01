@@ -1,5 +1,5 @@
 """`c` shows `executor_lines` and `review_rounds` on one `Settings` row, at a glance, and Enter
-there opens `config · settings`, three sentences over the rows of one setting.
+there opens `config · settings`, four sentences over the rows of one setting.
 
 The owner's ask of 25 Dec 2026.  Black-box: the program
 `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py), its harnesses the fakes of
@@ -22,7 +22,8 @@ MODELS = {"bolt": {"harness": "claude", "effort": "max"},
           "crux": {"harness": "codex", "effort": "medium"}}
 SAID = ["  A builder adds at most [300] lines in one task, an orchestrator at most  50  itself.",
         "", "  A task gets  3  reviews, and  2  more when only one or two findings are left.", "",
-        "  It is stopped and split when a review finds  6  or more.", "", "─" * 100]
+        "  It is stopped and split when a review finds  6  or more.", "",
+        "  After a safety pause a session  waits for me", "", "─" * 100]
 
 
 def lines(screen):
@@ -34,7 +35,7 @@ def rows(shown):
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class SentencesOverOneTable(unittest.TestCase):
+class FourSentencesOverOneTable(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.home = Home()
@@ -65,7 +66,7 @@ class SentencesOverOneTable(unittest.TestCase):
                 term, _ = self.c(settings)
                 term.keys("Escape")
                 shown = lines(term.wait("› Settings"))
-                self.assertIn(f"› Settings                     {said}", shown)
+                self.assertIn(f"› Settings       {said}", shown)
 
     def test_sentences_over_the_lit_one_s_rows(self):
         _, shown = self.c()
