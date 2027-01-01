@@ -1334,6 +1334,10 @@ def cmd_status(argv):
     if wanted:
         for directory, job in receipts:
             if directory.name == wanted:
+                waiting = job_handback_waiting(job)
+                if pending and not waiting:
+                    print("[]" if machine else "no pending result")
+                    return 0
                 if machine:
                     print(json.dumps(job_row(directory, job), indent=2))
                     return 0
@@ -1349,7 +1353,7 @@ def cmd_status(argv):
                     if task.get("verdict_line"):
                         line += f"  {task['verdict_line']}"
                     print(line)
-                if waiting := job_handback_waiting(job):
+                if waiting:
                     print(f"  {waiting}")
                 print(f"  record/log: {jobs.receipt_path(directory)} {directory}/log.txt")
                 return 0
