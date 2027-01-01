@@ -65,15 +65,15 @@ def _store(repo):
                 raise config.Error("Git store identity changed")
         identity = (top, _snap(repo, None, True), own, store, _key(own_found), _key(found), _snap(top / ".git"),
                     _snap("commondir", own_fd), *(_snap(n, fd, True) for n in ("refs", "reftable")))
-
-        def digest(cmd, exact):
-            # JSON otherwise gives a share and a run with AK_SHARD unset the same price key.
-            if type(cmd) is gate.Unsharded:
-                cmd = ["unsharded", cmd]
-            bound = [os.fsencode(store).hex(), found.st_dev, found.st_ino, cmd, *map(str, exact)]
-            return hashlib.sha256(json.dumps(bound).encode()).hexdigest()
-
+        digest = lambda cmd, exact: hashlib.sha256(json.dumps(
+            [os.fsencode(store).hex(), found.st_dev, found.st_ino, cmd, *map(str, exact)]).encode()).hexdigest()
         yield held, own_fd, fd, digest, identity
+
+
+def _unsharded(command, price):
+    # A split round can replace both turn costs without writing a new green. Even at the
+    # memory floor the gate distinguishes measured memory from an estimate.
+    return ["unsharded", command, *price, gate._measured(price)]
 
 
 def source(repo, command, seconds, cpus):
@@ -84,6 +84,8 @@ def source(repo, command, seconds, cpus):
         if not checkout or not (type(command) is str or unsharded) or not command or None in exact:
             return None
         with _store(checkout) as (_, _, _, digest, _):
+            if unsharded:
+                command = _unsharded(command, gate.suite_cost(command, checkout, None)[1:])
             return digest(command, exact)
     except gitcall.Stopped:
         raise
@@ -169,12 +171,17 @@ def _split_files(checkout, env, target, tree, command, wall, cpu):
     return sorted(kept["single"])
 
 
-def _whole_fits(checkout, held, digest, command, wall, cpu):
-    main = gitcall._repository_paths(checkout, held)[0].resolve()
-    cost = gate.read_suite_cost(gate._suite_cost_path(command, main))
+def _whole_fits(checkout, path, digest, command, wall, cpu):
+    cost = gate.read_suite_cost(path)
     seconds, cpus = _exact(cost.get("green_seconds")), _exact(cost.get("green_cpus"))
-    return (None not in (seconds, cpus) and seconds <= wall and seconds * cpus <= cpu
-            and cost.get("green_source") == digest(command, (seconds, cpus)))
+    if None in (seconds, cpus) or seconds > wall or seconds * cpus > cpu:
+        return False
+    if type(command) is gate.Unsharded:
+        current, *price = gate.suite_cost(command, checkout, None)
+        if current != path or cpus > _exact(price[0]):
+            return False
+        command = _unsharded(command, price)
+    return cost.get("green_source") == digest(command, (seconds, cpus))
 
 
 def measured(repo, target, tip, wall_seconds, cpu_seconds):
@@ -186,7 +193,7 @@ def measured(repo, target, tip, wall_seconds, cpu_seconds):
 
 
 def _priced(repo, target, tip, wall_seconds, cpu_seconds):
-    """(`measured`'s command, its `_split_files` or None for an unsharded run), or None."""
+    """Command, required split reports and any price file that must survive acquisition, or None."""
     try:
         checkout = Path(p) if isinstance(p := os.fspath(repo), str) and p else None
         wall, cpu = _exact(wall_seconds), _exact(cpu_seconds)
@@ -196,17 +203,23 @@ def _priced(repo, target, tip, wall_seconds, cpu_seconds):
         tree, _, command = rule
         files = None
         with _store(checkout) as (held, own_fd, store_fd, digest, before):
+            main = gitcall._repository_paths(checkout, held)[0].resolve()
+            path = gate._suite_cost_path(command, main)
             split = gate.names_shard(command)
             whole = gate.Unsharded(command) if split else command
-            if not _whole_fits(checkout, held, digest, whole, wall, cpu):
+            # A split price could last only long enough to buy the turn. Each cost write
+            # replaces the file, even one restoring the original price before the recheck.
+            version = _snap(path) if split else None
+            if not _whole_fits(checkout, path, digest, whole, wall, cpu):
                 if not split or not (files := _split_files(checkout, held, target, tree, command, wall, cpu)):
                     return None
+                version = None
             with _pinned_dir(checkout, held, own_fd, store_fd) as (pin_env, unchanged):
                 request = verification._request(checkout, pin_env, None)
                 if not request or (request["target"], request["tip"]) != (target, tip) or not unchanged(target):
                     return None
         with _store(checkout) as (_, _, _, _, after):
-            return (command, files) if after == before else None
+            return (command, files, version) if after == before else None
     except gitcall.Stopped:
         raise
     except (config.Error, OSError, TypeError, ValueError, RecursionError):
@@ -223,7 +236,7 @@ def turn(repo, row, log_path, wall, cpu):
     priced = (_priced(repo, target, tip, wall, cpu)
               if type(target) is str and target and type(tip) is str and tip else None)
     if priced:
-        command, files = priced
+        command, files, _ = priced
         with gate.spare_turn(repo, log_path, command) as env:
             if env is not None and _priced(repo, target, tip, wall, cpu) == priced:
                 yield env, files

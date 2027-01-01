@@ -355,16 +355,16 @@ class Admission(Sandbox):
                     self.assertEqual(events[-1], "closed")
                 restore()
             hook[0] = None
-            with patch.object(verification_admission, "_priced", side_effect=[(SUITE, None), (OTHER, None)]):
+            priced = (SUITE, None, None)
+            with patch.object(verification_admission, "_priced", side_effect=[priced, (OTHER, None, None)]):
                 with attempt() as slot:
                     self.assertIsNone(slot)
                     self.assertEqual(events[-1], "closed")
-            with patch.object(verification_admission, "_priced",
-                              side_effect=[(SUITE, None), gitcall.Stopped]):
+            with patch.object(verification_admission, "_priced", side_effect=[priced, gitcall.Stopped]):
                 with self.assertRaises(gitcall.Stopped), attempt(): self.fail("stopped recheck")
                 self.assertEqual(events[-1], "closed")
         with patch.object(gate, "spare_turn", return_value=nullcontext()) as spare, \
-                patch.object(verification_admission, "_priced", return_value=(SUITE, None)) as check:
+                patch.object(verification_admission, "_priced", return_value=priced) as check:
             with attempt() as slot: self.assertIsNone(slot)
             self.assertEqual((spare.call_count, check.call_count), (1, 1))
         for exc in (gitcall.Stopped, record.StopRequested):
@@ -379,6 +379,48 @@ class Admission(Sandbox):
         verification_service.poll([repo])
         entry = verification._ledger(config.STATE / "verification-ledger.json")["attempts"].get(str(repo))
         return entry and entry["report"]
+
+    def test_a_split_round_can_replace_the_turn_price_without_replacing_the_green(self):
+        r, _ = self.project("acme")
+        self.tip = self.pin(r, SPLIT)
+        git(r, "remote", "add", "origin", "git@example.com:acme/widget.git")
+        path = gate.suite_cost(SPLIT, r, None)[0]
+
+        def ran(pieces, cpus, memory):
+            measure = gate._SuiteMeasure(None)
+            measure.cpu = [(4 * cpus, 4)] * pieces
+            measure.baseline, measure.peak = 0, pieces * memory
+            measure.save(path, pieces, pieces, True)
+
+        ran(1, 4, 900)
+        whole = {gate.Unsharded(SPLIT): (4, 16)}
+        gate.checked_green(r, whole)
+        self.assertEqual(self.fits(r, 4, 16), SPLIT)
+        acquire = gate._spare_hold
+
+        def cheap_turn(*args, **kw):
+            ran(2, 0.7, 410)
+            try:
+                return acquire(*args, **kw)
+            finally:
+                ran(1, 4, 900)
+
+        with (patch.dict(os.environ), patch.object(machines, "work", return_value=["tests"]),
+              patch.object(gate, "spare_capacity", return_value=lambda others: not others) as room):
+            for key in ("AK_MAX_RUNS", "AK_HEAVY_TURN", worker.RUN_MARKER):
+                os.environ.pop(key, None)
+            row = dict(target="origin/main", tip=self.tip)
+            with turn(r, row, None, 4, 16) as slot:
+                self.assertIsNotNone(slot)
+            room.assert_called_with((4, 900))
+            with patch.object(gate, "_spare_hold", cheap_turn), turn(r, row, None, 4, 16) as slot:
+                self.assertIsNone(slot)
+            room.assert_called_with((0.7, 410))
+        for cpus, memory in ((4, 410), (0.7, 900)):
+            ran(2, cpus, memory)
+            self.assertIsNone(self.fits(r, 4, 16))
+        gate.checked_green(r, whole)    # even at recording time the turn must cover green_cpus
+        self.assertIsNone(self.fits(r, 4, 16))
 
     def test_an_unsharded_price_pays_only_for_the_pinned_command_without_a_share(self):
         r, _ = self.project("acme")
