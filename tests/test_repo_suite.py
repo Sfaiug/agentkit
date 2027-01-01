@@ -866,6 +866,8 @@ class Pending(unittest.TestCase):
                                .replace("class", "from unittest.mock import patch\nclass")))
         self.assertTrue(passes("from unittest.mock import patch\n"
                                f"with patch('os.getcwd', side_effect=FileNotFoundError): exec({CASE!r})\n"))
+        self.assertTrue(passes("import os, sys\nsys.path.insert(0, os.path.dirname(__file__) + '/..')\n"
+                               "import test_smoke\n" + CASE))
         for source in ("", skipped, failing, partial % "check, 5", partial % "test_smoke.Charge.test_fee",
                        "import sys\nsys.argv[:] = ['x', '--help']\n" + failing,
                        "from test_smoke import Charge as Smoke\n" + skipped,
@@ -890,12 +892,14 @@ class Pending(unittest.TestCase):
             link.unlink()
         # The root's own discovery never imports test_a.py, so only the run of tests/ makes these links.
         (tests / "zone").mkdir()
-        for late in ("test_z.py", "zone/__init__.py", "shared.py", "test_cached.py"):
-            if late == "test_cached.py":
+        cached = ("test_cached.py", "data/shared.py")
+        for late in ("test_z.py", "zone/__init__.py", "shared.py", *cached):
+            if late in cached:
                 shutil.copy2(outside, tests / late)  # Keep the bytecode valid across the swap.
                 subprocess.run(["python3", "-E", "-m", "compileall", "-q", f"tests/{late}"],
                                cwd=self.repo, check=True)
-            (tests / "test_z.py").write_text("import shared\n" if late == "shared.py" else "")
+            (tests / "test_z.py").write_text("import os, sys\nsys.path.insert(0, os.getcwd() + '/./tests/data')\n"
+                                             "import shared\n" if late.endswith("shared.py") else "")
             (tests / "test_a.py").write_text("import os\nos.symlink(os.path.abspath('outside.py'), 'link')\n"
                                              f"os.replace('link', 'tests/{late}')\n")
             self.assertFalse(passes(CASE))

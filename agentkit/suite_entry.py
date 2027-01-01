@@ -134,7 +134,8 @@ PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTES
 # A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
 # Only a test function defined in tests/ counts as its pass, not one imported or inherited from elsewhere.
 # Project code can create a link after the walk. A cached import opens only the bytecode,
-# so check the source path again before executing the module.
+# so check the source path again before executing the module. Discovery supplies absolute
+# paths, and resolving generated names like <string> would need a working directory.
 # An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
 # __init__.py the checkout has gained.
 UNITTEST = "python3 -B -E -c 'exec(" + json.dumps("""import sys
@@ -156,7 +157,7 @@ class Results(unittest.TextTestResult):
 
 def refuse_links(event, args):
     if event == "exec":
-        path = args[0].co_filename  # Discovery supplies absolute paths. Generated code may have only a label.
+        path = os.path.normpath(args[0].co_filename)
     elif event == "open" and not isinstance(args[0], int):
         path = os.path.abspath(os.fsdecode(args[0]))
     else:
