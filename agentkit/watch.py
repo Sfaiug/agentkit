@@ -1274,8 +1274,8 @@ def screen(harness):
              else None,
              "queue_rows": (v if isinstance(v := block.get("queue_rows"), int)
                             and not isinstance(v, bool) else None),
-             # the keys that skip the questions waiting there, one opens them, one skips each, and what tmux
-             # has to find as it sends them (`put_away`)
+             # the keys that skip a question waiting there, to it, skip, back, and what tmux has to find as it
+             # sends them (`put_away`)
              "queue_skip": tuple(block.get("queue_skip") or ()), "queue_shut": block.get("queue_shut"),
              "folded": _pattern(block.get("folded"), path),
              "scrolled": _pattern(block.get("scrolled"), path),
@@ -8458,19 +8458,23 @@ def dismiss(session, harness):
         return took
 
 
-def put_away(name, cards):
-    """Have its harness put away the questions it draws queued over that seat's composer, as the
-    seat has just taken back all it asks: drawn on, they would ask until its turn ends.  `cards`
-    is how many of those its record held that can still be drawn.
+def put_away(name, unasked, taken=None):
+    """Have its harness put away the questions it draws queued over that seat's composer which the
+    seat has just taken back, all or those in the words `taken`. Drawn on, they would ask until
+    its turn ends. `unasked` is what its record held before, in the order asked.
 
     Their owner's own keys for it (`[screen] queue_skip`) go in one go to the pane its launch made,
-    and only while a read there finds no more of them drawn than `cards`, each of which gets its
-    skip, drawn by then or not.  Nor may its record hold one asked since: it is there before its
-    card is (`keep_questions`), and waits for the record's lock while the keys go.
+    and only while a read there finds no more of them drawn than can still be, each of which gets
+    its skip, drawn by then or not, or, where some stay, exactly as many.  Nor may its record hold
+    one asked since: it is there before its card is (`keep_questions`), and waits for the record's
+    lock while the keys go.
 
     One that is open stays, as its owner may be halfway to an answer.  They can open it at any
     moment, or answer it, so tmux itself looks as it sends (`queue_shut`), and whether it would
     hand the keys on to other panes."""
+    gone = [taken is None or q["text"] in taken for q in questions.unskipped(name, questions_kept(unasked)) if q["id"]]
+    if not any(gone):
+        return
     harness = seat_model(config.load(), name)[0]
     block = screen(harness) if harness else {}
     server = os.environ.get(orch.SOCKET_ENV, orch.home_socket())   # empty names the owner's server
@@ -8482,14 +8486,22 @@ def put_away(name, cards):
     seat = {"name": name, "pane": pane}
     text = pane_text(seat)
     _, rule, evidence = screen_state(harness, text)
-    if rule != notify.QUEUED_RULE or not 0 < notify.shut_count(evidence) <= cards or side_chat(harness, text):
+    drawn = notify.shut_count(evidence) if rule == notify.QUEUED_RULE else 0
+    if not (0 < drawn <= len(gone) if taken is None else drawn == len(gone)) or side_chat(harness, text):
         return
-    opens, skips = block["queue_skip"]
+    there, skip, back = block["queue_skip"]
+    if all(gone):
+        send = [there] + [skip] * len(gone)
+    else:
+        home = [back] * len(gone)       # from any card, as it opens at the one its owner left it at
+        last = len(gone) - gone[::-1].index(True)
+        send = [there, *home, there, *(skip if each else there for each in gone[:last]), *home]
     with seat_lock(name):
         record = seat_read(name)        # one that cannot be read may hold a new one
-        if record and not record.get("unasked") and pane_unread(seat) is False:
+        now, before = ({(q["id"], q.get("at"), q["text"]) for q in questions_kept(held)} for held in (record.get("unasked"), unasked))
+        if record and now <= before and pane_unread(seat) is False:
             orch.tmux_out("if-shell", "-F", "-t", pane, f"#{{?#{{pane_synchronized}},0,{block['queue_shut']}}}",
-                          " ".join(("send-keys -t", pane, opens, *[skips] * cards)), socket=server)
+                          " ".join(("send-keys -t", pane, *send)), socket=server)
 
 
 def settle_account(cfg, session, log, records=None):

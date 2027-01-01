@@ -1,4 +1,4 @@
-"""Without a worker's key request, `→ log in again` is offered only for an ending or ended login.
+"""`→ log in again` is offered only while a subscription's own login is ending or has ended.
 
 The owner (27 Oct 2026): "Why when I press on usage meters, do I get the option to log in again?
 I think this feature is redundant. The user should be alerted, like we do right now for claude

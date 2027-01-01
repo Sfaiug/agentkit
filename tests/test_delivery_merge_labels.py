@@ -61,14 +61,14 @@ class DeliveryMergeLabels(unittest.TestCase):
 
         # All 12 points of usage came from the unsuccessful task. Divide by the 20 merges.
         folded = shown(home, 40)
-        self.assertIn("  tasks 22  merged 91% 72–97", folded)
+        self.assertIn("  tasks 22  merged 91%", folded)
         for width, lines in ((40, folded), (120, shown(home))):
             with self.subTest(width=width):
                 self.assertTrue(all(len(line) <= width for line in lines), lines)
                 text = " ".join(" ".join(lines).split())
                 self.assertIn("22 tasks 91% merged 1.8 h of work and $0.28 a merged task", text)
                 self.assertIn("1.2 h $0.28", text)
-                self.assertIn("0.6 h -", text)
+                self.assertIn("0.6 h –", text)
                 self.assertNotIn("went live", text)
                 self.assertNotIn("per task live", text)
 
