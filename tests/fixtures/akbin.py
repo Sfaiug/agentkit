@@ -79,7 +79,8 @@ CRON = '"$0" watch "$@" >>"$HOME/.agentkit/tmp/watch.log" 2>&1'
 # ak's collection sweeps /tmp: a /tmp of the box's own keeps the host's out of its reach.
 _FILES = ("bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp")
 # A tick's box (`Home.tick`), where it runs this file's `_last`.
-_BOX = (*_FILES, "--unshare-net", "--unshare-pid", "--proc", "/proc")
+_PID_BOX = (*_FILES, "--unshare-pid", "--proc", "/proc")
+_BOX = (*_PID_BOX, "--unshare-net")
 
 
 @functools.cache
@@ -121,17 +122,16 @@ def _binds(*paths):
 BOXED = "AKBIN_BOXED" in os.environ
 
 
-def rerun_boxed(box=_BOX):
-    """Run this test file again in one box, of `home.tick()`'s kind unless `box` names bwrap's
-    words, every Home and ak of it inside, and exit with its status; inside one, or where bwrap
-    cannot build one, return."""
+def rerun_boxed():
+    """Run this test file in one tick box, every Home and ak of it inside, and exit with its
+    status; inside one, or where bwrap cannot build one, return."""
     if BOXED or not shutil.which("bwrap"):
         return
     # The launch is its own probe: a box built only to ask waits a second time for the host's
     # network lock, which a busy host holds for over a minute.
     with tempfile.TemporaryFile() as status:
         code = subprocess.call(
-            [*box, *_binds(REPO, Path(AK).resolve().parent), "--json-status-fd",
+            [*_BOX, *_binds(REPO, Path(AK).resolve().parent), "--json-status-fd",
              str(status.fileno()), "--setenv", "AKBIN_BOXED", "1", "--", sys.executable,
              os.path.abspath(sys.argv[0]), *sys.argv[1:]], pass_fds=[status.fileno()])
         status.seek(0)
@@ -400,12 +400,22 @@ class Home:
         return Done(proc.returncode, out, err)
 
     def tick(self, env=None, box=(), cron=False, raw=False):
-        """One `ak watch`, boxed: a tick asks the public boards and the shared browser on
-        loopback, so it gets its own, where only a sink on the host's is relayed
-        (tests/fixtures/sink.py), and its collection sweeps /tmp, so it gets one holding only
-        this Home and the program.  `box` adds bwrap's words to that box: a file of the test's
+        """One `ak watch` on private loopback. A boxed file already has the sink there, so
+        only an unboxed file needs a new network and a relay to the sink. Collection sweeps
+        /tmp, so each tick gets one holding only this Home and the program.
+        `box` adds bwrap's words to that box: a file of the test's
         bound over one of the machine's, say.  `cron` runs it by cron's line, `CRON`.  `raw`
         keeps the bytes it printed, undecoded."""
+        def watch(sandbox, port="", way=""):
+            # a run the tick resumes goes on in the box to its end: as long as an `ak run`
+            return self.run(*self.box((*sandbox, *box)), sys.executable, "-I",
+                            Path(__file__).resolve(), "tick", port, way,
+                            *(("sh", "-c", CRON, self.program) if cron else
+                              (self.program, "watch")), env=env, timeout=300, raw=raw)
+
+        # Even in a boxed file, _last needs a private /proc to wait out the tick's children.
+        if BOXED:
+            return watch(_PID_BOX)
         named = self._env(env)
         sink = urlsplit(named.get("AK_NOTIFY_SINK", ""))
         port = sink.port if sink.hostname == "127.0.0.1" else None
@@ -413,11 +423,7 @@ class Home:
         listener = socket.create_server(str(way), family=socket.AF_UNIX)
         relay = _relay(listener, socket.AF_INET, ("127.0.0.1", port))
         try:
-            # a run the tick resumes goes on in the box to its end: as long as an `ak run`
-            return self.run(*self.box((*_BOX, *box)), sys.executable, "-I",
-                            Path(__file__).resolve(), "tick", str(port or ""), str(way),
-                            *(("sh", "-c", CRON, self.program) if cron else
-                              (self.program, "watch")), env=env, timeout=300, raw=raw)
+            return watch(_BOX, str(port or ""), str(way))
         finally:
             listener.shutdown(socket.SHUT_RDWR)     # wakes its `accept`, as `close` would not
             listener.close()
