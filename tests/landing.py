@@ -39,6 +39,8 @@ os.environ["AK_SMOKE_FAILED"] = blocks.name
 def part(*command):
     """`command`, whose last word is its test's ID, or one that runs nothing when AK_ONLY lists
     tests and neither that one nor a block of it."""
+    if only is not None and command[-1] in only:
+        name_failed([command[-1]], "AK_STARTED")
     return (command if only is None or any(test.split("#")[0] == command[-1] for test in only)
             else (sys.executable, "-c", ""))
 
@@ -60,21 +62,25 @@ def run_contract(enabled):
         yield None, None, None
         return
     proc, took = None, []
+
+    def wait():
+        code = proc.wait()
+        elapsed = time.monotonic() - began
+        # A file beside the contract can hang before its buffered output is drained.
+        name_ran([CONTRACT], [CONTRACT] if code else ())
+        took.append(elapsed)
+
     with tempfile.NamedTemporaryFile() as checked:
         try:
             began = time.monotonic()
-            with subprocess.Popen((sys.executable, CONTRACT), stdout=checked,
+            with subprocess.Popen(part(sys.executable, CONTRACT), stdout=checked,
                                   stderr=subprocess.STDOUT) as proc:
-                # Wait in a daemon thread so the check's seconds end when it does, not when the
-                # slower parts beside it finish; Popen.__exit__ still leaves promptly on SIGINT.
-                watcher = threading.Thread(
-                    target=lambda: (proc.wait(), took.append(time.monotonic() - began)),
-                    daemon=True)
+                watcher = threading.Thread(target=wait, daemon=True)
                 watcher.start()
                 yield proc, checked.name, lambda: (watcher.join(), took[0])[1]
         finally:
             if proc is not None and proc.returncode is not None:
-                name_ran([CONTRACT], [CONTRACT] if proc.returncode else ())
+                watcher.join()
 
 
 def status(code):

@@ -27,7 +27,8 @@ repository, including files smoke.sh already ran. A file failing again is also n
 file AK_FAILED names, and one passing it in AK_FLAKY's.  A whole run names each test in the file
 AK_RAN names as it starts it, so one that silence stops names what it had begun (gate.unfinished);
 with AK_ONLY set only the files its file lists run, whatever the share, smoke.sh's among them,
-each named there as the run ends.  The imports are a test of their own, IMPORTS, named as run,
+each named in AK_STARTED as it starts and in AK_RAN once its result is known.
+The imports are a test of their own, IMPORTS, named as run,
 as failed and as passed like a file, in a whole run too; AK_ONLY set, they are checked only where
 it lists them.
 
@@ -372,14 +373,18 @@ def main(root, others=None, *, early=()):
         print(exc, file=sys.stderr)
         return 2
     only = listed()
+    starts = "AK_RAN" if only is None else "AK_STARTED"
     imports = [IMPORTS] if only is None or IMPORTS in only else []
-    name_failed(imports, "AK_RAN")
+    name_failed(imports, starts)
     began = time.monotonic()
     errors = import_errors(root) if imports else []
     if errors:
         for error in errors:
             print(f"FAIL  {error}", flush=True)
         name_failed(imports)
+    if only is not None:
+        name_failed(imports, "AK_RAN")
+    if errors:
         return 1
     for test in imports:
         print(suite_times.passed(test, time.monotonic() - began), flush=True)
@@ -429,6 +434,8 @@ def main(root, others=None, *, early=()):
                 file = running.pop(done)
                 code, out, took = done.result()
                 if code == 0 and cases_run(out) > 0:
+                    if only is not None:
+                        name_failed([file], "AK_RAN")
                     print(suite_times.passed(file, took), flush=True)
                 else:
                     again.append((file, out))
@@ -444,8 +451,7 @@ def main(root, others=None, *, early=()):
                 serial = total > 1 or only is not None
                 if len(running) < (1 if serial else pool_limit(host.host_readings(
                         slice_dir=orch.slice_cgroup, pressure_window=POLL, all_limits=True))):
-                    if only is None:
-                        name_failed([name], "AK_RAN")
+                    name_failed([name], starts)
                     running[pool.submit(run_file, root, root / name, env,
                                         recorded=times.get(name))] = name
                     jobs = max(jobs, len(running))
@@ -475,7 +481,7 @@ def main(root, others=None, *, early=()):
     name_failed(failed)
     name_failed(flaky, "AK_FLAKY")
     if only is not None:
-        name_failed((test for test in only if test in cost), "AK_RAN")
+        name_failed((test for test, _ in again), "AK_RAN")
     return 1 if failed else 0
 
 

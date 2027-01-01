@@ -542,8 +542,7 @@ def _isolation(directory, state, covered):
 
 def _repeats(marks, exits):
     """Whether the one piece a check ran failed on every go, more than one, each ended by its
-    runner.  A go stopped for silence names the tests it had yet to end (`gate.unfinished`),
-    which may never have started."""
+    runner. A hang (`gate.unfinished`) supplies no failing exit."""
     from . import gate
     return (len(marks) == len(exits) == 1 and isinstance(exits[0], list) and len(exits[0]) > 1
             and all(type(code) is int and code != 0 and gate.ran_to_end(code)
