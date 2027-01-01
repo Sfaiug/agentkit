@@ -524,15 +524,31 @@ class CrewAndSquares(Sandbox):
               descriptors(1), activity.scope(directory, "test"), open(os.devnull)):
             self.assertFalse(gc.scratch_lives(directory))
 
+    def test_failed_mapping_keeps_the_directory_pinned_through_rmdir_on_the_last_descriptor(self):
+        directory = self.ended("checks")
+        rmdir = os.rmdir
+
+        def remove(name, *, dir_fd):
+            # Closing the last handle would let a restore reuse this inode number.
+            self.assertTrue(os.path.samestat(os.fstat(dir_fd), os.lstat(name, dir_fd=dir_fd)))
+            rmdir(name, dir_fd=dir_fd)
+
+        for publish in (activity.scope, activity.progress):
+            with (self.subTest(publish=publish.__name__), patch.object(activity, "_map", side_effect=OSError),
+                  patch.object(os, "rmdir", wraps=remove) as removed, descriptors(1), publish(directory, "test")):
+                removed.assert_called_once()
+            self.assertFalse(any(directory.glob("tmp-activity-*")))
+
     def test_cleanup_spares_restores_before_and_after_claiming_each_name(self):
         move = retention.rename_noreplace
 
         def claim(fd, source, target):
             nonlocal public
-            if public is not None or bool(activity.REPORT.fullmatch(source)) != folder:
+            name = Path(source).name
+            if public is not None or bool(activity.REPORT.fullmatch(name)) != folder:
                 return move(fd, source, target)
             parent = directory if folder else next(directory.glob("tmp-activity-*"))
-            public = parent / source
+            public = parent / name
             if when != "after":
                 public.rename(directory / "old")
                 incoming.rename(public)
@@ -564,7 +580,7 @@ class CrewAndSquares(Sandbox):
         replace = os.replace
 
         def restore(source, target, **kw):
-            if source == folder.name:
+            if Path(source).name == folder.name:
                 folder.rename(directory / "old")
                 incoming.rename(folder)
             replace(source, target, **kw)

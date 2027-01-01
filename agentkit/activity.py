@@ -179,18 +179,9 @@ def _remove_entry(fd, name, private, expected, remove):
                     os.mknod("report", 0o600, dir_fd=fd)
 
 
-@contextmanager
-def _directory(path, flags=0):
-    fd = os.open(path, os.O_PATH | os.O_DIRECTORY | flags)
-    try:
-        yield fd
-    finally:
-        with suppress(*_ERRORS):    # a close error must not replace a stop
-            os.close(fd)
-
-
 def _remove_own(folder, directory, names, payload):
-    with _directory(folder, os.O_NOFOLLOW) as fd:
+    fd = os.open(folder, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
         opened = os.fstat(fd)
         if not os.path.samestat(opened, directory):
             return
@@ -199,14 +190,24 @@ def _remove_own(folder, directory, names, payload):
         if names and not any(_remove_entry(fd, name, _retired(folder.name, name), payload, os.unlink)
                              for name in names):
             return
-    # Avoid moving other files even briefly.
-    with os.scandir(folder) as entries:
-        if next(entries, None) is not None:
+        if not os.path.samestat(folder.lstat(), opened):
             return
-    # Reuse the last available descriptor. Keep the writer's mark across a SIGKILL.
-    with _directory(folder.parent) as parent:
+        # Avoid moving other files even briefly. With only one descriptor the
+        # kernel still checks for an empty directory at rmdir.
+        try:
+            with os.scandir(f"/proc/self/fd/{fd}") as entries:
+                if next(entries, None) is not None:
+                    return
+        except OSError as exc:
+            if exc.errno != errno.EMFILE:
+                raise
+        # If mapping failed, only this handle prevents reuse of the inode.
+        # Reach the parent through it and keep the writer's mark across a SIGKILL.
         private = folder.name.rpartition("-")[0] + "-" + secrets.token_hex(8)
-        _remove_entry(parent, folder.name, private, opened, os.rmdir)
+        _remove_entry(fd, "../" + folder.name, "../" + private, opened, os.rmdir)
+    finally:
+        with suppress(*_ERRORS):    # a close error must not replace a stop
+            os.close(fd)
 
 
 @contextmanager
