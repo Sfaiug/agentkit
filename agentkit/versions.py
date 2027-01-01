@@ -25,7 +25,7 @@ step is one rename or one write, and one cut off is done again by the next move.
 """
 
 import ctypes
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import errno
 import fcntl
 import json
@@ -420,11 +420,11 @@ def exchange(one, other):
 
 def remove(path):
     """A version under `VERSIONS` and git's record of it, gone."""
-    if git(repository(), "worktree", "remove", "--force", "--force", str(path))[0]:
-        if retention.safe(path):        # never through a link
-            shutil.rmtree(path, ignore_errors=True)
-        git(repository(), "worktree", "unlock", str(path))
-        git(repository(), "worktree", "prune")
+    record = owned(path)
+    # not git's `worktree remove`, which follows a link to a checkout elsewhere: this refuses one
+    shutil.rmtree(path, ignore_errors=True)
+    if record and not os.path.lexists(path):
+        shutil.rmtree(record, ignore_errors=True)
 
 
 def repair(*paths):
@@ -435,17 +435,16 @@ def repair(*paths):
 
 
 def _busy(path, held):
-    """Whether `path` resolves to a held location or is a link, through which git would remove a
-    checkout elsewhere, failing closed if resolution fails."""
+    """Whether `path` resolves to a held location, failing closed if resolution fails."""
     try:
-        return path.is_symlink() or retention.busy(path.resolve(), held)
+        return retention.busy(path.resolve(), held)
     except (OSError, RuntimeError):
         return True
 
 
 def tidy(live, last=None):
     """Each version under `VERSIONS` no process uses, on a Mac each but `last`, the one just
-    swapped out, that no move keeps (`kept`) and that holds nothing git finds changed or added in
+    swapped out, and the one this process works in, that is not `live`, that no move keeps (`kept`) and that holds nothing git finds changed or added in
     it, gone.  Each worktree's record of where it is is put right first: one swap cut off before it
     left the two crossed, and git would remove the wrong one's."""
     with holding():
@@ -470,10 +469,14 @@ def _tidy(live, last):
     held, keep = gc.tmp_processes()[0], kept()
     if held is None and last and sys.platform == "darwin":
         # No /proc says here what is in use.  But a Mac is only ever a client, which starts nothing
-        # from a version swapped out but `kept`, and the update that swaps one out works in `last`.
+        # from a version swapped out but `kept`, and the update that swaps one out works in `last`,
+        # or where its shell has stood since a move before.
         held = {str(last.resolve())}
+        with suppress(OSError):     # that folder gone already
+            held.add(os.getcwd())
     if held is None:
         return      # unknown process use keeps every version; skip every git status
+    held = held | {str(live.resolve())}     # a link at ~/agentkit can name one under `VERSIONS`
     for path in found:
         if path == keep or _busy(path, held):
             continue    # skip git status for a version this pass cannot remove
@@ -487,8 +490,7 @@ def _tidy(live, last):
         # a checkout cut off part way lists only what it never wrote: nobody's work; a status
         # git could not read proves nothing
         changed = code != 0 or any(line[:2] not in (" D", "D ") for line in changes.splitlines())
-        # re-resolve after status: a link can change to a held path while git runs
-        if not changed and path != keep and not _busy(path, held):
+        if not changed:
             remove(path)
 
 

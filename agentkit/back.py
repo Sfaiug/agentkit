@@ -89,6 +89,8 @@ def put_back(why, wait=0, *, role=(), measure=False):
         versions._repair_all(live)
     said = f"went back from {moved[:12]} to {back[:12]}{why}"
     code = _restored(live, moved, said, role=role)
+    if sys.platform == "darwin":    # the version replaced last there is now the one put back from
+        versions.tidy(live, kept)
     if measure and not code:
         # a loss goes unsaid: opening history.log can wait for ever, as on a pipe, and a line a full
         # disk keeps in stderr's buffer makes python exit 120

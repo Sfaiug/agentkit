@@ -412,6 +412,16 @@ class InstallSwitchesInOneStep(unittest.TestCase):
             self.assertEqual(update.update_agentkit(), 0)
             self.live(fixed)
             self.assertIn(failed, self.swapped_out())
+            broken.touch()
+            self.push("fails to install")
+            self.assertEqual(update.update_agentkit(), 3)
+            broken.unlink()
+            ak.write_text("#!/bin/sh\nexit 1\n")
+            unstarted = self.push("fails to start")
+            with patch.dict(os.environ, {"AK_NOTIFY_SINK": "dry-run"}):
+                self.assertEqual(update.update_agentkit(), 1)
+            self.live(fixed)
+            self.assertEqual(self.swapped_out(), [unstarted])
 
     def test_an_adoption_cut_off_between_its_renames_is_finished(self):
         (self.clone / ".git").rename(versions.repository())
@@ -470,20 +480,17 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         self.pruned_unseen(Path((record / "gitdir").read_text().strip()).parent)
         self.live(third)
 
-    def test_a_version_git_will_not_remove_leaves_no_record(self):
+    def test_a_version_removed_leaves_no_record_and_a_link_is_not_followed(self):
         self.go_live()
         third = self.push("third")
         self.go_live()
-        real = versions.git
-
-        def refusing(where, *args):
-            return (1, "refused") if args[:2] == ("worktree", "remove") else real(where, *args)
         swapped = next(path for path in (config.HOME / versions.VERSIONS).iterdir()
                        if git(path, "rev-parse", "HEAD") == self.new)
-        with patch.object(versions, "git", refusing):
-            versions.remove(swapped)
+        versions.remove(swapped)
         self.assertFalse(swapped.exists())
         self.assertNotIn(self.new, git(self.clone, "worktree", "list", "--porcelain"))
+        swapped.symlink_to(self.clone)
+        versions.remove(swapped)
         self.live(third)
 
     def test_checkout_and_pinned_resume_ignore_inherited_git_env(self):
