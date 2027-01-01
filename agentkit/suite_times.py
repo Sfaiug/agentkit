@@ -304,7 +304,7 @@ def _comparison_times(times):
     found = {}
     for name, seconds in times.items():
         # Path drops dot segments without following links or collapsing '..'.
-        path = name if "::" in name or "#" in name else str(Path(name))
+        path = str(Path(name))
         found[path] = max(found.get(path, 0), seconds)
     return found
 

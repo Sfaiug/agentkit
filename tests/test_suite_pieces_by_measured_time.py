@@ -131,10 +131,18 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
             for label in (f"./{name}::case", f"{name}#one", f"link/../{name}", "test_added.py"):
                 self.assertFalse(refusal({label: 130}), label)
 
+    def test_case_separators_can_be_part_of_the_file_path(self):
+        names = ("tests/c#/test_added.py", "tests/test_a#b.py", "tests/test_a::b.py")
+        times = {f"./{name}": 130 for name in names}
+        with patch.object(suite_times, "origins", return_value=dict.fromkeys(names)):
+            reason = suite_times.refusal(self.root, "base", "check", {"check": (times, 6)})
+        for name in names:
+            self.assertIn(f"FAIL  {name}: 130s exceeds the piece target 65s", reason)
+
     def test_piece_target_matches_fresh_relative_paths_on_both_sides_of_a_move(self):
-        old, new = "tests/test_old.py", "tests/test_new.py"
+        old, new = "tests/test_a::b.py", "tests/c#/test_new.py"
         before = {f"././{old}": 10}
-        after = {"tests/./test_new.py": 130, new: 2}
+        after = {"tests/c#/./test_new.py": 130, new: 2}
         with patch.object(suite_times, "origins", return_value={new: old}), \
                 patch.object(suite_times, "timed", return_value=(before, after)):
             reason = suite_times.refusal(self.root, "base", "check", {"check": ({new: 130}, 2)})
