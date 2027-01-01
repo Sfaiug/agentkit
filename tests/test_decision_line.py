@@ -77,9 +77,14 @@ class DecisionLine(Sandbox):
     def test_a_failed_build_is_never_sent_on_from_a_branch_with_no_review_left(self):
         directory, state = self.ending("late", spent=1, state="fail", verdict="FAIL", recovery_pending=True,
                                        merge_note="done-when or review after the final check did not pass",
-                                       landing_reds=1, landing_red="`make test` - FAIL the gate")
-        self.assertIn("\nfinal check: failed at landing: `make test` - FAIL the gate\n",
-                      (directory / "result.md").read_text())
+                                       landing_reds=1)
+        self.assertIn("\nfinal check: failed at landing\n", (directory / "result.md").read_text())
+        # the red check is named, beside the pass it came after
+        red = {**state, "landing_red": "`make test` - FAIL the gate"}
+        for checked, said in (({}, ""), ({"where": "behind"}, ""),
+                              ({"outcome": "passed", "where": "landing", "sha": "a1"}, "passed at landing on a1; ")):
+            self.assertEqual(handback.final_check_line({**red, "final_check": checked}, []),
+                             f"final check: {said}failed at landing: `make test` - FAIL the gate")
 
         def told():
             return (handback.handback_line(state, directory, self.cfg),
@@ -104,6 +109,21 @@ class DecisionLine(Sandbox):
         for own, step in ((True, "split or redesign the task"), (False, "read the result")):
             self.assertEqual(handback.next_move({**review, "own_pr": own}, "")[0], step)
             self.assertEqual("reviews are spent" in stop.stop_line("late", {**review, "own_pr": own, "stop_kept": True}), own)
+
+    def test_a_rejected_rebase_names_its_resume_only_while_a_review_is_left(self):
+        directory, state = self.ending("late", spent=2, state="fail", verdict="FAIL", base="origin/main",
+                                       merge_note="done-when or review after the rebase of origin/main did not pass")
+        state["round_summaries"][-1].update(head_sha="b" * 40)
+        record.save_state(directory, state)
+        (directory / "log.txt").write_text(f"WARN not merged: {state['merge_note']}\n")
+        with patch.object(gitcall, "git", return_value="(fixture diff)"):
+            run.write_result(directory, state, [])
+        for left in (True, False):
+            if not left:
+                self.ending("again", spent=1, state="fail", verdict="FAIL", change="late")
+            shown = (handback.handback_line(state, directory, self.cfg), (directory / "result.md").read_text(),
+                     "\n".join(status.status_details(directory, state, activity=None)))
+            self.assertEqual(["ak run resume late" in text for text in shown], [left] * 3, shown)
 
     def test_each_ending_is_one_line_cut_at_a_sentence_with_its_next_step(self):
         for name, spent, extra, word, starts, ends, move in ENDINGS:

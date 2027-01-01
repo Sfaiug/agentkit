@@ -923,7 +923,7 @@ def continue_line(state, run_dir=None):
         return f"continue: ak run resume {state['run_id']} --rounds {rounds}"
     if failed_in_integration(state, run_dir):
         return f"continue: ak run resume {state['run_id']}"
-    if judged_in_integration(state, run_dir):
+    if judged_in_integration(state, run_dir) and not change_spent(state):    # its fixer round needs a review
         return f"continue: ak run resume {state['run_id']}"
     if _rejected_rebased_review(state, run_dir):
         return f"continue: ak run resume {state['run_id']}"

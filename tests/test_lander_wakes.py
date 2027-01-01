@@ -322,6 +322,22 @@ class LanderWakes(Sandbox):
         self.assertEqual(self.merges, [])
         self.assert_rounds(state)
 
+    def test_a_rejected_repair_names_the_last_red_check_beside_the_suites_pass(self):
+        self.verdicts = iter(["PASS", "FAIL"])
+        self.lp.state["policy"] = {**config.policy(), "extra_rounds": 0}
+        self.check_result = (False, "required checks failed: unit")
+        self.park(broken=True)
+        self.assertEqual(run.cmd_resume([self.directory.name]), 0)      # the suite's red, repaired
+        land.check_line(self.turn)
+        self.assertEqual(run.cmd_resume([self.directory.name]), 0)      # the suite passes, `unit` is red
+        state = record.read_state(self.directory)
+        self.assertNotIn("landing_red", state)
+        land.check_line(self.turn)
+        self.assertEqual(run.cmd_resume([self.directory.name]), 1)
+        self.assertIn(f"\nfinal check: passed at landing on {state['final_check']['sha']}; "
+                      "failed at landing: required checks failed: unit\n",
+                      (self.directory / "result.md").read_text())
+
     def test_required_check_output_reaches_the_fixer(self):
         self.park()
         classic = {"data": {"repository": {"ref": {"branchProtectionRule": None}}}}
