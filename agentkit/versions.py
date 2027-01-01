@@ -450,13 +450,20 @@ def tidy(live):
         _tidy(live)
 
 
-def _tidy(live):
-    from . import gc
+def _repair_all(live):
+    # A swap cut short can leave another record naming live. Git can rewrite live/.git
+    # from that stale record if we give it only the two paths just swapped.
     try:
         found = sorted((config.HOME / VERSIONS).iterdir())
     except OSError:
         return
-    if not repair(live, *found):
+    return found if repair(live, *found) else None
+
+
+def _tidy(live):
+    from . import gc
+    found = _repair_all(live)
+    if found is None:
         return      # a record still crossed would have git remove the live one's
     held, keep = gc.tmp_processes()[0], kept()
     if held is None:
@@ -547,11 +554,12 @@ def switch(live, commit, *, rollback=False, cleanup=None):
         return None
     if rollback:
         keep.unlink(missing_ok=True)
-    if intermediate and cleanup is None:
+    if not intermediate:
+        repair(live, new)
+    elif cleanup is None:
         tidy(live)
     else:
-        repair(live, new)
-        if intermediate:
-            # The installer needs the two records right away. Scan the rest once it finishes.
-            cleanup.callback(tidy, live)
+        with holding():
+            _repair_all(live)
+        cleanup.callback(tidy, live)
     return ""
