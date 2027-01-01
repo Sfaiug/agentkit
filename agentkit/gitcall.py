@@ -2635,9 +2635,19 @@ def _pick_index(wt, tmp, tree, base, refs, head, retry, locks, attached, seen):
 
 
 def _pick_tree(wt, pick, tip, head, action, attached):
-    # Rebase omits patches already upstream and moves a pick to done before applying it.
-    series = git(wt, "rev-list", "--reverse", "--topo-order", "--no-merges", "--cherry-pick",
-                 "--right-only", f"{tip}...{head}").splitlines()
+    # Rebase skips equivalent patches but keeps commits that started empty, even if marked equivalent.
+    marked = git(wt, "rev-list", "--reverse", "--topo-order", "--no-merges", "--cherry-mark",
+                 "--right-only", f"{tip}...{head}")
+    series = []
+    for line in marked.splitlines():
+        oid = line[1:]
+        if line.startswith("="):
+            tree, parent = git(wt, "rev-parse", oid + "^{tree}", oid + "^^{tree}").splitlines()
+            if tree != parent:
+                continue
+        series.append(oid)
+
+    # Git moves a pick to done before applying it.
     done, todo = (_metadata_input(pick / name)[2].splitlines(keepends=True)
                   for name in ("done", "git-rebase-todo"))
     if (not done or len(done) + len(todo) != len(series)
