@@ -215,16 +215,17 @@ def _listing(git, tree):
     return entries
 
 
-def _tree_blob(listing, tree, path):
+def _tree_entry(listing, tree, path):
     name, sep, tail = path.partition("/")
-    entry, oid = listing(tree).get(name, (None, None))
-    if sep and entry == "040000 tree":
-        return _tree_blob(listing, oid, tail)
-    return oid if not sep and entry in _REGULAR else None
+    entry, oid = listing(tree).get(name, ("", None))
+    if sep:
+        return _tree_entry(listing, oid, tail) if entry == "040000 tree" else ("", None)
+    return entry, oid
 
 
 def _candidates(git, listing, tree, paths):
-    blobs = {path: oid for path in paths if (oid := _tree_blob(listing, tree, path))}
+    entries = {path: _tree_entry(listing, tree, path) for path in paths}
+    blobs = {path: oid for path, (entry, oid) in entries.items() if entry in _REGULAR}
     data = {oid: _blob(git, oid) for oid in dict.fromkeys(blobs.values())}
     return {path: data[oid] for path, oid in blobs.items()}
 
@@ -318,7 +319,7 @@ def _subject(git, tree):
     try:
         command = suite_entry.discover(lambda *paths: _candidates(git, listing, tree, paths),
                                        lambda: _flat_suite(git, listing, tree),
-                                       exists=root.__contains__)
+                                       mode=lambda path: _tree_entry(listing, tree, path)[0].partition(" ")[0])
     except ValueError:
         return None
     return (tree, rules, command) if command else None

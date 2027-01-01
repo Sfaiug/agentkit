@@ -794,6 +794,111 @@ class Pending(unittest.TestCase):
         for flags, passes in (("-p=2", True), ("-run=TestSmoke", False), ("-p=2 -short", False)):
             self.assertEqual(suite(good, flags=flags).returncode == 0, passes, flags)
 
+    def test_a_makefiles_root_unittest_discovery_also_needs_the_tests_directory_it_skips(self):
+        def owed(recipe, **modes):
+            """The Pythons that run tests/ after make."""
+            modes = {"tests": "040000", "tests/__init__.py": modes.pop("init", ""), **modes}
+            command = suite_entry.discover(lambda *paths: {"Makefile": f"test:\n\t{recipe}\n".encode()}
+                                           if "Makefile" in paths else {}, mode=lambda path: modes.get(path, ""))
+            self.assertTrue(command.startswith(suite_entry.MAKE_TEST))
+            runs = command.removeprefix(suite_entry.MAKE_TEST).split(" && ")[1:]
+            for run in runs:
+                self.assertEqual(run.partition(" ")[2], suite_entry.UNITTEST.partition(" ")[2] + " no-package")
+            return [run.partition(" ")[0] for run in runs]
+
+        for args in ("", " -v", " discover", " DISCOVER -vs tests/..", " discover -s tests -s .", " discover -s tests .",
+                     " discover ./ -t ."):
+            self.assertEqual(owed(f"python3.9 -B -m unittest{args}"), ["python3.9"], args)
+        for args in ("discover tests", "discover . -s ./tests/", "discover -s checks", "test_smoke",
+                     "discover -p test_smoke.py", "discover -s"):
+            self.assertEqual(owed(f"python3 -m unittest {args}"), [], args)
+        root, explicit = "python3 -m unittest", "python3 -m unittest discover -s tests"
+        for recipe, expected in ((f"{root}\n\t{explicit}", []), (f"{explicit}\n\t{root}", []),
+                                 (f"{explicit} -p test_fee.py\n\t{root}", ["python3"]),
+                                 (f"{root}\n\t{explicit.replace('3', '3.11')}", ["python3"]),
+                                 (f"{root}\n\t@python -m unittest -q\n\t{root} -f", ["python3", "python"]),
+                                 (f"{root}\n\tpytest", []), (f"python3 -m pytest\n\t{root}", []),
+                                 (f"{root}\n\tgo test ./...\n\techo pytest", ["python3"])):
+            self.assertEqual(owed(recipe), expected, recipe)
+        for modes, expected in (({"tests": ""}, []), ({"tests": "100644"}, []), ({"init": "100755"}, []),
+                                ({"tests": "120000"}, ["python3"]), ({"init": "120000"}, ["python3"])):
+            self.assertEqual(owed(root, **modes), expected, modes)
+
+        tests, init = self.repo / "tests", self.repo / "tests/__init__.py"
+
+        def pinned():
+            self.git("add", "-A")
+            self.commit("---\nusers: none\nhealth: none\n---\n")
+            head = self.git("rev-parse", "HEAD")
+            command = gitcall.declared_suite(self.repo, ref=head)
+            self.assertEqual(verification_history.subject(self.repo, head)[2], command)
+            return command
+
+        large = "#" * (verification_history.RULE_BYTES + 1)     # History refuses to read this much.
+        (self.repo / "Makefile").write_text("test:\n\t@test ! -e broken\n\tpython3 -m unittest discover\n")
+        (self.repo / "test_smoke.py").write_text(CASE)
+        tests.write_text(large)
+        self.assertEqual(pinned(), suite_entry.MAKE_TEST)
+        tests.unlink()
+        tests.mkdir()
+        module = tests / "test_bulk.py"
+        module.write_text("open('ran', 'w').close()\n")
+        init.write_text(large)
+        self.assertEqual(pinned(), suite_entry.MAKE_TEST)
+        init.unlink()
+        command = pinned()
+        self.assertNotEqual(command, suite_entry.MAKE_TEST)
+        self.assertFalse((self.repo / "ran").exists())
+
+        def passes(source):
+            module.write_text(source)
+            return not subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True).returncode
+
+        skipped = CASE.replace("class", "@unittest.skip('later')\nclass")
+        failing = CASE.replace("4, 4", "4, 5")
+        self.assertTrue(passes("import sys\nassert not sys.argv[1:]\nsys.argv[:] = ['x']\n" + CASE))
+        self.assertTrue(passes("import unittest\ndef check(): assert 4 == 4\ndef load_tests(loader, tests, pattern):\n"
+                               "    return unittest.TestSuite([unittest.FunctionTestCase(check)])\n"))
+        partial = "import functools, test_smoke, unittest\nclass Bulk(unittest.TestCase):\n" \
+                  "    def check(self, n): self.assertEqual(n, 4)\n    test_fee = functools.partialmethod(%s)\n"
+        self.assertTrue(passes(partial % "check, 4"))
+        self.assertTrue(passes(CASE.replace("    def", "    @patch('os.sep', '/')\n    def")
+                               .replace("class", "from unittest.mock import patch\nclass")))
+        for source in ("", skipped, failing, partial % "check, 5", partial % "test_smoke.Charge.test_fee",
+                       "import sys\nsys.argv[:] = ['x', '--help']\n" + failing,
+                       "from test_smoke import Charge as Smoke\n" + skipped,
+                       "import test_smoke, unittest\nclass Bulk(test_smoke.Charge):\n"
+                       "    @unittest.skip('later')\n    def test_bulk(self): self.fail()\n",
+                       "import test_smoke, unittest\nclass Bulk(unittest.TestCase):\n"
+                       "    test_fee = test_smoke.Charge.test_fee\n"):
+            self.assertFalse(passes(source), source)
+        init.write_text("def load_tests(loader, tests, pattern): return tests\n")  # Untracked: no package.
+        self.assertFalse(passes(failing))
+        self.assertTrue(passes(CASE))
+        init.unlink()
+        (self.repo / "broken").touch()
+        self.assertFalse(passes(CASE))
+        (self.repo / "broken").unlink()
+        outside = self.repo / "outside.py"
+        outside.write_text("open('followed', 'w').close()\n" + CASE)
+        (tests / "data").mkdir()
+        for link in (tests / "test_z.py", tests / "data/test_z.py"):
+            link.symlink_to(outside)
+            self.assertFalse(passes(CASE))
+            link.unlink()
+        # The root's own discovery never imports test_a.py, so only the run of tests/ makes these links.
+        (tests / "zone").mkdir()
+        for late in ("test_z.py", "zone/__init__.py", "shared.py"):
+            (tests / "test_z.py").write_text("import shared\n" if late == "shared.py" else "")
+            (tests / "test_a.py").write_text("import os\nos.symlink(os.path.abspath('outside.py'), 'link')\n"
+                                             f"os.replace('link', 'tests/{late}')\n")
+            self.assertFalse(passes(CASE))
+            self.assertTrue((tests / late).is_symlink())
+            self.assertFalse((self.repo / "followed").exists())
+            (tests / late).unlink()
+        shutil.rmtree(tests)
+        self.assertNotEqual(subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True).returncode, 0)
+
     def test_only_plain_node_test_gets_the_reporter(self):
         def discover(test, **package):
             raw = json.dumps(dict(package, scripts={"pretest": "touch ran", "test": test, "posttest": "true"}))

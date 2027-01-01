@@ -6,7 +6,9 @@ their bytes. Discovery runs no project code and returns only fixed commands.
 
 import ast
 import configparser
+import getopt
 import json
+import posixpath
 import re
 import shlex
 import tomllib
@@ -129,19 +131,44 @@ sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
 PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTEST
           + " -c /dev/null --rootdir=. --confcutdir=.")
 
-UNITTEST = "python3 -B -E -P -c 'exec(" + json.dumps("""import os, sys, unittest
+# A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
+# Only a test function defined in tests/ counts as its pass, not one imported or inherited from elsewhere.
+# Project code can create a link after the walk, so every later open in tests/ is checked too, imports included.
+# An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
+# __init__.py the checkout has gained.
+UNITTEST = "python3 -B -E -c 'exec(" + json.dumps("""import sys
+del sys.path[0]
+import functools, os, unittest
+
+tests = os.path.join(os.getcwd(), "tests")
 
 class Results(unittest.TextTestResult):
     passed = False
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        self.passed = True
+        ran = getattr(test, "_testFunc", None) or getattr(test, getattr(test, "_testMethodName", ""), None)
+        while isinstance(ran, functools.partial):
+            ran = ran.func
+        module = sys.modules.get(getattr(ran, "__module__", None))
+        self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)
 
-if not os.path.isdir("tests") or os.path.islink("tests"):
-    sys.exit("missing tests directory")
+def refuse_links(event, args):
+    if event == "open" and not isinstance(args[0], int):
+        path = os.path.abspath(os.fsdecode(args[0]))
+        if path.startswith(tests + os.sep) and os.path.realpath(path) != path:
+            raise RuntimeError("tests/ contains a link: " + path)
+
+if not os.path.isdir(tests) or os.path.islink(tests):
+    sys.exit("missing tests directory, or it is a link")
+for path, dirs, files in os.walk(tests):
+    for name in dirs + files:
+        if os.path.islink(os.path.join(path, name)):
+            sys.exit("tests/ contains a link: " + os.path.join(path, name))
+sys.addaudithook(refuse_links)
 sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
-top = "." if os.path.isfile("tests/__init__.py") else None
+top = "." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None
+del sys.argv[1:]
 try:
     suite = unittest.defaultTestLoader.discover("tests", top_level_dir=top)
     result = unittest.TextTestRunner(verbosity=2, resultclass=Results).run(suite)
@@ -259,17 +286,18 @@ _MAKE_ECHO = rf"\t@?echo(?: +{_MAKE_WORD})*(?: +> *{_MAKE_WORD})? *\n"
 _MAKE_OTHER = r"(?: *(?:#[^\\\r\0\n]*)?\n|\.PHONY: *test *\n)*"
 _MAKEFILE = re.compile(rf"{_MAKE_OTHER}test: *\n(?:{_MAKE_ECHO})*{_MAKE_CHECK}"
                        rf"(?:{_MAKE_ECHO}|{_MAKE_CHECK})*{_MAKE_OTHER}", re.ASCII)
+_MAKE_PYTHON_TEST = re.compile(r"^\t@?(?:(python\S*) +(?:-B +)?-m +)?(pytest|unittest)(.*)", re.M)
 # The host's make settings can skip recipes or ignore failures. -B runs them despite a file named test.
 MAKE_TEST = "env -u MAKEFLAGS -u GNUMAKEFLAGS -u MFLAGS -u MAKEFILES make -f Makefile -B test"
 
 
-def discover(read, fallback=None, *, exists=None):
+def discover(read, fallback=None, *, mode=None):
     shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh")
     files = read("package.json", *shell, *(path for path, _ in _PYTEST_INI), "pyproject.toml")
     commands = []
-    # Even a symlink can configure npm. Git readers check presence without reading the settings.
-    exists = exists or (lambda path: path in read(path))
-    if "package.json" in files and (npm := _npm_test(files["package.json"], exists)):
+    # Even a symlink can configure npm. Git readers give a path's mode, empty if absent, without reading it.
+    mode = mode or (lambda path: "100644" if path in read(path) else "")
+    if "package.json" in files and (npm := _npm_test(files["package.json"], mode)):
         commands.append(npm)
     for path in shell:
         first, _, body = files.get(path, b"").decode(errors="replace").partition("\n")
@@ -281,15 +309,42 @@ def discover(read, fallback=None, *, exists=None):
         return f"{NODE_TEST} && {CONFIGURED_PYTEST}"
     if commands:
         return commands[0] if len(commands) == 1 else None
-    return _python_suite(files, lambda: _make_test(read, exists) or (fallback and fallback()))
+    return _python_suite(files, lambda: _make_test(read, mode) or (fallback and fallback()))
 
 
-def _make_test(read, exists):
+def _make_test(read, mode):
     text = read("Makefile").get("Makefile", b"").decode(errors="replace")
     # Plain make prefers the first two over Makefile; the others hold test commands of their own.
-    if _MAKEFILE.fullmatch(text + "\n") and not any(map(exists, ("GNUmakefile", "makefile", "tox.ini", "noxfile.py"))):
+    if not _MAKEFILE.fullmatch(text + "\n") or any(map(mode, ("GNUmakefile", "makefile", "tox.ini", "noxfile.py"))):
+        return None
+    runs = _MAKE_PYTHON_TEST.findall(text)
+    if any(runner == "pytest" for _, runner, _ in runs):
         return MAKE_TEST
-    return None
+    starts = [(python, _discovery_start(args.split())) for python, _, args in runs]
+    owed = dict.fromkeys(python for python, start in starts if start == "." and (python, "tests") not in starts)
+    # Discovery from the root walks past a tests/ that is not a package. Whether it enters a link depends
+    # on what is behind it, so a linked tests or __init__.py is owed too, and UNITTEST refuses it.
+    if not owed or mode("tests")[:3] in ("", "100") or mode("tests/__init__.py").startswith("100"):
+        return MAKE_TEST
+    return " && ".join([MAKE_TEST, *(UNITTEST.replace("python3", python, 1) + " no-package" for python in owed)])
+
+
+def _discovery_start(args):
+    """Where these unittest arguments discover its default test*.py, None if they select other tests."""
+    if args and args[0].lower() == "discover":
+        args = args[1:]
+    elif any(not arg.startswith("-") for arg in args):
+        return None
+    found, names = {"-s": "."}, ["-s", "-p", "-t"]
+    try:
+        while args:  # Options and plain words set the same three values, and the last one counts.
+            options, args = getopt.getopt(args, "vqfbs:p:t:")
+            found.update(options)
+            if args:
+                found[names.pop(0)], *args = args
+    except (getopt.GetoptError, IndexError):
+        return None  # unittest refuses these itself.
+    return None if "-p" in found else posixpath.normpath(found["-s"])
 
 
 def _python_suite(files, fallback=None):
@@ -529,7 +584,7 @@ def _commands(text):
             yield line
 
 
-def _npm_test(raw, exists):
+def _npm_test(raw, mode):
     try:
         package = json.loads(raw.decode("utf-8-sig"))
         test = package["scripts"]["test"]
@@ -539,7 +594,7 @@ def _npm_test(raw, exists):
         return None
     # npm appends arguments to the script. Even a trailing newline can start another command.
     if (test.strip(" \t") == "node --test" and "workspaces" not in package
-            and "config" not in package and not exists(".npmrc")):
+            and "config" not in package and not mode(".npmrc")):
         return NODE_TEST
     # npm init supplies an echo followed by exit 1.
     placeholder = r"(?:(?:echo|printf)\b[^;&|]*(?:(?:&&|;)\s*exit\s+\d+)?|exit\s+\d+|true|false|:);?"
