@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextlib import closing
+from fractions import Fraction
 import json
 import re
 import sqlite3
@@ -170,12 +171,12 @@ class SameWorkAtEachValue(unittest.TestCase):
             "launches": n, "merged": merged, "lines": lines, "hours": hours, "lost": n - merged,
             ("acme", "x"): 2 * n})}
         teams = [{"at": at(40, 3, 2, 100, 6)}, {"at": {**at(50, 2, 2, 100, 4), **at(60, 1, 0, 0, 2)}}]
-        sums = same_work.summed(teams, "executor_lines", [40, 50])
-        self.assertEqual(same_work.done(sums, 2, 1000), (25, 5, 25, 0.1, {("acme", "x"): 50}))
+        sums, tenth = same_work.summed(teams, "executor_lines", [40, 50]), Fraction(1, 10)
+        self.assertEqual(same_work.done(sums, 2, 1000), (25, 5, 25, tenth, {("acme", "x"): 50}))
         self.assertEqual(same_work.done(sums, 40, 1000)[2], 2)      # all at once, as one takes
         half = at(260, 39, 12, 3120, 78)["executor_lines", 260]
         self.assertEqual(same_work.done(half, 2, 1000)[0], 12.5)
-        self.assertEqual(same_work.done(sums), (1.25, 0.25, 2.5, 0.1, {("acme", "x"): 2.5}))
+        self.assertEqual(same_work.done(sums), (1.25, 0.25, 2.5, tenth, {("acme", "x"): 2.5}))
         self.assertIsNone(same_work.done(same_work.summed(teams, "executor_lines", [60]), 1, 1000))
         self.assertEqual(same_work.counted([]), ([], 1))     # none ran: not tried, yet counted
 
@@ -185,7 +186,8 @@ class TablesAtEveryWidth(Sandbox):
         text = ('{"at_once":2,"teams":[{"orchestrator":null,"executor":null,"reviewer":null,"at":[['
                 '"lines",300,[["merged",30],[["a","b"],9]]]]}],"version":%d}') % kept_count.VERSION
         for old, new in (("", ""), ("300", '"300"'), ("300", "null"), ("30]", "NaN]"), ("null", "3"),
-                         ("2,", "0,"), ('"at_once":2,', ""), ('"version":', '"version":1'), ("}]", "")):
+                         ("9]", "1e999999999]"), ("2,", "0,"), ('"at_once":2,', ""),
+                         ('"version":', '"version":1'), ("}]", "")):
             (self.root / "kept.json").write_text(text.replace(old, new, 1))
             self.assertEqual(kept_count._same_work(self.root / "kept.json") is None, bool(old), new)
 
