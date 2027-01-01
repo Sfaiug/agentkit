@@ -107,8 +107,8 @@ out = pathlib.Path(sys.argv[6])
         self.assertEqual(len(calls), 4)
         executor, first, fixer, second = (call["prompt"] for call in calls)
         self.assertIn("feature on by default", fixer)            # the fix answers the FAIL
-        for prompt in (first, second):
-            self.assertIn("## Diff", prompt)
+        for prompt, work in (first, "## Diff"), (second, "## Fix delta"):
+            self.assertIn(work, prompt)
             self.assertNotIn(CLAIM, prompt)
         self.assertIn(WHY, second)                          # the dispute ak recorded
         summaries = [row["summary"] for row in self.lp.state["round_summaries"]]

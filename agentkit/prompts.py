@@ -651,13 +651,6 @@ def before_at_base(lp, row):
     return code == 0 and before in content
 
 
-def reviewed_before(lp, before, head):
-    """The commit the last review of this run judged (`before`), when `head` is a later one:
-    the delta from it is what a later round reviews.  None in round 1, in a scratch run, and
-    for a review of that same commit again."""
-    return before if before and not lp.scratch and before != head else None
-
-
 def earlier_findings(state):
     """The blocking findings the last review handed in, as weighed then: the copy this review
     took when it started (`review_pending`), which no dying attempt overwrites, else the records."""
@@ -812,9 +805,9 @@ def replay_section(replayed, since):
     return (f"## Earlier findings, re-proven by ak on this commit\n"
             + ("\n".join(lines) if lines else "(none)")
             + "\nA proof still failing as proven blocks. A passing proof is a note. "
-            + (f"A new finding blocks only inside the fix delta since {since[:12]}, or with a "
-               "proof that passes on that commit or on base: the change broke it. Any other is "
-               "a follow-up." if since else
+            + (f"A new finding blocks only on the line of an earlier blocking finding, inside the "
+               f"fix delta since {since[:12]}, or with a proof that passes on that commit or on "
+               "base: the change broke it. Any other is a follow-up." if since else
                "A new finding blocks wherever it is in the change."))
 
 
