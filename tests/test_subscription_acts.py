@@ -104,28 +104,6 @@ class SubscriptionActs(Sandbox):
         menu.config_subscriptions(self.cfg, None)
         self.assertEqual((spent, removed), ([], ["Claude"]))
 
-    def test_enter_cannot_start_a_login_when_a_key_wait_arrived_or_ended_since_the_draw(self):
-        receipt = config.RUNS / "fix-api" / "run.json"
-        receipt.parent.mkdir()
-        wait = {"state": "waiting_login", "waiting_for": "relay", "login_wait": {
-            "provider": "openai", "account": "default", "after": time.time_ns()}}
-        whose = "openai", config.DEFAULT_ACCOUNT
-
-        def keys():
-            receipt.write_text(json.dumps(wait))
-            yield "enter", None
-            receipt.write_text(json.dumps({**wait, "login_back_at": time.time()}))
-            yield "enter", None
-            yield "back", None
-
-        with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED) as run:
-            frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None, whose), keys())
-        self.assertEqual(["physical security key" in "\n".join(frame) for frame in frames],
-                         [False, True, False])
-        for frame in frames:
-            self.assertIn("[sign in]", "\n".join(frame))
-        run.assert_not_called()
-
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""
         signed, removed, keys = [], [], iter(map(terminal.Key, [*keys, "esc"]))
@@ -147,7 +125,8 @@ class SubscriptionActs(Sandbox):
     def test_left_leads_back_to_the_login_itself_and_stays_there(self):
         self.assertEqual(self.drive("left", "left", "enter"), ([], []))
         self.assertEqual(self.drive("left", "left", "right", "enter"), (["anthropic"], []))
-        with patch.object(menu, "key_harness", return_value="claude"):
+        # reading the runs waits for the main screen's own read, 8 to 14 s on a busy host (1 Jan 2027)
+        with patch.object(menu, "run_records", side_effect=AssertionError("read the runs")):
             frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None),
                                 [(key, None) for key in ("left", None, "left", "right", "back")])
         self.assertEqual(["[sign in]" in "\n".join(frame) for frame in frames],

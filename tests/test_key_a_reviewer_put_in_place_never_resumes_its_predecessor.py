@@ -50,6 +50,14 @@ def _kill_strays(home):
                 pass
 
 
+def _until_marked(run, marker):
+    """Wait for `marker` from the `home.ak` thread `run`, whose own timeout is the only deadline: a
+    second clock on part of the same run fails on a busy host."""
+    while run.is_alive() and not marker.exists():
+        run.join(timeout=0.1)
+    assert marker.exists(), f"the run ended without {marker.name!r}"
+
+
 def _refill(home, fake, provider):
     """Move `provider`'s cached meter past its reset so the next probe reads a fresh window."""
     now = time.time()
@@ -99,13 +107,13 @@ class ReviewerPutInPlaceMidReview(unittest.TestCase):
         proc = threading.Thread(target=home.ak, args=("run", str(task)), kwargs={"timeout": 180})
         proc.start()
         try:
-            until_true(fixing.exists, bound=60)
+            _until_marked(proc, fixing)
             run_dir = taskfile.only_run(home)
             # Close the earlier review as a harness that handed in `done` with no final text does.
             (run_dir / "round-1/reviewer/final.md").unlink()
             _refill(home, fakes["codex"], "prov-b")
             go.touch()
-            until_true(picked.exists, bound=60)
+            _until_marked(proc, picked)
         finally:
             _kill_strays(home)
             proc.join(timeout=30)
