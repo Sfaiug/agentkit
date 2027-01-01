@@ -7,6 +7,7 @@ import copy
 import functools
 import itertools
 import math
+from fractions import Fraction
 
 from . import config, kept_count, menu, money, own, same_work, terminal
 
@@ -15,11 +16,12 @@ ORDER = ("executor_lines", ITSELF, "review_rounds", "extra_rounds", "rescope_fin
 CHOICES = {True: "goes on by itself", False: "waits for me"}
 ROWS = {"executor_lines": "tasks of {} lines", ITSELF: "{} lines",
         "review_rounds": "{} review", "extra_rounds": "{} more", "rescope_findings": "{} finding"}
-STEPS = {"executor_lines": 50, ITSELF: 10}      # of lines, else one
+STEPS = {"executor_lines": 50, ITSELF: same_work.LINES}      # of lines, else one
 # a table's numbers: heading, width, colour
 HEADS = ("tasks", 8, "muted"), ("go through", 11, None), ("held up", 9, "amber")
 _rank = lambda value: math.inf if value == "no limit" else value
 _up = lambda value, step: -(-value // step) * step
+_percent = lambda share: f"{round(100 * share)}%"
 _named = lambda on, name: terminal.styled(("●○", "*.")[not terminal.utf8()][not on], "accent" if on
                                           else "dim") + " " + (terminal.bright(name) if on else name)
 
@@ -80,7 +82,11 @@ def _tables(cfg, held, kept):
             key, ((key, mine, ("by your team", "by every team"), at_once, 1000),))]
         # Both sides count today's marks, or both everyone's: today's builders beside any
         # orchestrator would set today's reviewers beside all those of 30 days.
-        ours = all(_enough(*side[:4]) for side in shown)
+        # A typed limit can split a step, and "no limit" can put many in one row. The
+        # comparison needs adjacent recorded sizes on each side regardless of those rows.
+        step = same_work.LINES
+        ours = all(_enough(([at - step], [at], [at + step]) if key == ITSELF else groups.values(),
+                           at, setting, some) for groups, at, setting, some, *_ in shown)
         tables[key] = rows, [
             (whose[not ours], _figures(price, rows, groups, setting, some if ours else teams, *of))
             if kept else ("", [""] * len(rows))
@@ -107,7 +113,7 @@ def _enough(groups, at, setting, mine):
     one beside it."""
     enough = lambda group: same_work.summed(mine, setting, group)["launches"] >= own.FEW
     return any((at in left or at in right) and enough(left) and enough(right)
-               for left, right in itertools.pairwise(groups.values()))
+               for left, right in itertools.pairwise(groups))
 
 
 def _figures(price, rows, groups, setting, teams, *of):
@@ -120,7 +126,7 @@ def _figures(price, rows, groups, setting, teams, *of):
         if got:
             launches, held_up, hours, lost, used = got
             prices = [(points, price(*plan)) for plan, points in used.items()]
-            got = (f"{round(launches)}", f"{round(100 * sums['merged'] / sums['launches'])}%",
+            got = (f"{round(launches)}", Fraction(sums["merged"], sums["launches"]),
                    f"{round(held_up)}", hours, lost, own.fixed(own.cost(prices, 1), 2)
                    if prices and all(paid is not None for _, paid in prices) else "")
         figures.append(got or ("too few yet" if sums["launches"] else "not tried yet"))
@@ -169,6 +175,7 @@ def _table(key, tables, held, width, sign):
         numbers, text, end = blank, figures, ""
         if type(figures) is tuple:
             *numbers, took, lost, end = figures
+            numbers[1] = _percent(numbers[1])
             numbers = [terminal.styled(number.rjust(wide), kind) if kind else number.rjust(wide)
                        for number, (_, wide, kind) in zip(numbers, HEADS)]
             length = round(bar * took / longest) if bar >= 4 and longest else 0
@@ -208,10 +215,10 @@ def _beside(key, tables, held, width, sign):
         for n, got in enumerate(figures):
             idle = type(got) is str or over != bool(n)
             if type(got) is tuple:
-                bars = terminal.share_parts(int(got[1][:-1]) / 100, bar)
+                bars = terminal.share_parts(got[1], bar)
                 if not idle:
                     bars = map(terminal.styled, bars, ("accent", "border"))
-                got = "".join((*bars, got[1].rjust(rooms[0] - bar), *(
+                got = "".join((*bars, _percent(got[1]).rjust(rooms[0] - bar), *(
                     f"{own.fixed(got[3], 1)} h".rjust(13), got[5].rjust(10))[:count - 1]))
             texts.append(terminal.styled(got, "dim") if idle else got)
         name = terminal.pad(name, first - 2)

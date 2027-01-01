@@ -238,6 +238,7 @@ class TablesAtEveryWidth(Sandbox):
         took = lambda n, merged, hours: Counter(
             {("openai", "pro"): 9}, launches=n, merged=merged, lines=9 * merged, hours=hours)
         team = {**dict.fromkeys(("orchestrator", "executor", "reviewer")), "at": {
+            ("orchestrator_lines", 10): took(21, 10, 10), ("executor_lines", 10): took(20, 0, 10),
             ("orchestrator_lines", 40): took(30, 24, 60), ("orchestrator_lines", 70): took(19, 9, 9),
             ("executor_lines", 40): took(20, 15, 18), ("executor_lines", 70): took(20, 10, 15)}}
         held = {**config.host_policy({}), settings_page.PAUSE: False}       # 50 in force
@@ -254,6 +255,9 @@ class TablesAtEveryWidth(Sandbox):
                         "orchestrator_lines", one, held, width, sign) for one in (tables, bare))
                     head, said = " ".join(map(plain, heading)).split(), [*map(plain, rows)]
                     there = [name in head for name in ("builder", "live", sign)] + [fill in said[3]]
+                    if there[3] and utf8:      # 10 of 21 is short of half, even when 48% rounds up
+                        self.assertIn("━━━━━╸──────  48%", said[0])
+                        self.assertTrue(said[0].endswith("too few yet"))
                     self.assertEqual(there, sorted(there, reverse=True))
                     self.assertLessEqual(sum(there), seen)      # none comes back
                     seen = sum(there)
@@ -273,18 +277,22 @@ class TablesAtEveryWidth(Sandbox):
         now = {role: own.model_row(next(iter(ones))) for role, ones in
                menu.team_over(self.cfg, self.cfg["defaults"])[1].items()}
         nobody, held = dict.fromkeys(now), {**config.host_policy({}), settings_page.PAUSE: False}
-        took = lambda hours, n, *keys: {(f"{key}_lines", size): Counter(
-            launches=n, merged=n, lines=9 * n, hours=hours * n) for key in keys for size in (40, 50)}
-        for own_changes, tasks, said in (
-                (20, 20, [("done by the orchestrator", "1.0"), ("done by a builder", "1.0")]),
-                (19, 20, [("done by any orchestrator", "2.0"), ("done by any builder", "2.0")]),
-                (20, 19, [("done by any orchestrator", "2.0"), ("done by any builder", "2.0")])):
+        ours = [("done by the orchestrator", "1.0"), ("done by a builder", "1.0")]
+        every = [("done by any orchestrator", "2.0"), ("done by any builder", "2.0")]
+        for limit, sizes, own_changes, tasks, said in (
+                (50, (40, 50), 20, 20, ours), (50, (40, 50), 19, 20, every),
+                (50, (40, 50), 20, 19, every), (45, (40, 50), 20, 20, ours),
+                ("no limit", (230, 240), 20, 20, ours), ("no limit", (220, 250), 20, 20, every)):
+            held["orchestrator_lines"] = limit
+            took = lambda hours, n, *keys: {(f"{key}_lines", size): Counter(
+                launches=n, merged=n, lines=9 * n, hours=hours * n) for key in keys for size in sizes}
             teams = [{**nobody, "orchestrator": now["orchestrator"],
                       "at": took(1, own_changes, "orchestrator")},
                      {**now, "orchestrator": None, "at": took(1, tasks, "executor")},
                      {**nobody, "at": took(3, 20, "orchestrator", "executor")}]
             sides = settings_page._tables(self.cfg, held, (teams, 1))["orchestrator_lines"][1]
-            self.assertEqual([(whose, own.fixed(figures[4][3], 1)) for whose, figures in sides], said)
+            hours = lambda figures: next(row[3] for row in figures if type(row) is tuple)
+            self.assertEqual([(whose, own.fixed(hours(figures), 1)) for whose, figures in sides], said)
 
     def test_an_orchestrator_s_rows_are_the_sizes_between_its_steps_and_the_value_in_force(self):
         names = lambda now: [name for _, name in settings_page._rows(
