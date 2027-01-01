@@ -96,8 +96,10 @@ class AStopUnparksOnANudgedHarness(unittest.TestCase):
             with self.subTest(with_log=with_log):
                 log.unlink(missing_ok=True)
                 if with_log: log.parent.mkdir(parents=True, exist_ok=True); log.write_text("")
-                self.park_both(); self.fire(PROMPT); self.fire(STOP)
+                before = time.time(); self.park_both(); self.fire(PROMPT); self.fire(STOP)
                 self.assertEqual(parked(self.home), {"default": True, "second": False})
+                seat = json.loads((self.home.path / ".agentkit/state/seat-acme.json").read_text())
+                self.assertGreater(seat["stall_over"], before)      # what stalled there before is over, too
 
     def test_a_parking_made_after_the_prompt_stays(self):
         now = write_usage(self.home); mark(self.home, "default", now - 60)

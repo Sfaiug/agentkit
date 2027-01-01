@@ -662,11 +662,11 @@ def state_lock():
 
 
 def standing(name, stall):
-    """That stall of a seat, or that `usage_refusal`; {} where it began before its owner typed past the alert of one
-    (`stall_over`), though an older read holds it or puts it back: what is there then is a new one.  A login's and a
-    safety check's ask on, and a limit acted on (`handled`) stays so."""
+    """That stall of a seat, or that `usage_refusal`; {} where it began before its owner typed past the alert of one or
+    a turn there was answered (`stall_over`), though an older read holds it or puts it back: what is there then is a new
+    one.  A login's and a safety check's ask on, and a limit acted on (`handled`) stays so."""
     stall = stall if isinstance(stall, dict) else {}
-    if stall.get("kind") not in (None, "quiet") or stall.get("handled"):
+    if stall.get("kind") not in (None, "quiet") or stall.get("handled") or stall.get("signature") == SAFETY_REFUSAL:
         return stall
     began = _stamp(stall.get("since", stall.get("at")))
     return {} if began is not None and began < (_stamp(seat_read(name).get("stall_over")) or 0) else stall
@@ -1715,6 +1715,12 @@ def typed_past(notice):
     """Only an error ak gave up on can be typed past. A safety check asks on."""
     return str(notice.get("source")).startswith("stall:") and not any(
         words in notice["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF))
+
+
+def told_over(name, notice):
+    """Whether that alert is of a stall that seat is past (`standing`)."""
+    told = re.fullmatch(r"(stall|stuck):.*:(\d+(?:\.\d+)?)", str(notice.get("source")))
+    return bool(told and (typed_past(notice) or told[1] == "stuck") and not standing(name, {"since": float(told[2])}))
 
 
 def holds_typing(name):
@@ -9000,6 +9006,10 @@ def health(cfg, state, dry_run, log, names=None):
         live = {}
         account = None
         try:
+            alert = notify.last(name) or {}
+            if told_over(name, alert):
+                clear_stall(name, {"told": True, "notice": alert["text"]})
+                log(f"{name}: moving again")
             if name in sync_seen(state, load_state()):
                 continue
             dismissed = set()

@@ -54,12 +54,13 @@ so no screen ever reads one before it has been judged.
 
 import json
 import os
+import time
 from contextlib import suppress
 
 from . import config, harness, lifecycle, notify, questions, usage
 from .handback import handback_reason
 from .stop import live_unrecorded, question_refused, recorded_ending, untested, ways_out
-from .watch import keep, start_look, turn_ended
+from .watch import keep, seat_write, start_look, turn_ended
 
 LIMIT = 2           # blocks in one turn; the third stop stands
 REASON = ("You stopped with work open and nothing recorded: no question asked through the question "
@@ -243,7 +244,8 @@ def asked_owner(seat, said):
 def unpark(launched, payload):
     """The login this Stop's harness runs on loses the refusals the turn it ends shows were
     wrong (`usage.answered`), where that login answered it; whatever fails here, the Stop is
-    judged, written down and answered as without it.
+    judged, written down and answered as without it.  And what stalled in that seat before an
+    answered turn is over (`watch.standing`).
 
     On 19 Nov 2026 a login 25% used was parked for an hour while it answered the owner: "even
     this session says out of usage".  Asked on 20 Nov whether ak should unpark an account as
@@ -310,6 +312,7 @@ def unpark(launched, payload):
                     or plugin.wrapped_up(record, cwd, conversation) is not None):
                 return
             sent = plugin.last_request(record, cwd, conversation)
+        seat_write(resolve(launched), stall_over=time.time())
         usage.answered(cfg, entry["provider"], told or None, record["orchestrator"],
                        turn if sent is None else max(turn, sent))
     except Exception:

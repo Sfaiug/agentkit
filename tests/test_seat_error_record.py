@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, orch, run, turns, usage, watch  # noqa: E402
+from agentkit import config, orch, run, turn_end, turns, usage, watch  # noqa: E402
 from agentkit.harness import SAFETY_REFUSAL, claude, codex  # noqa: E402
 
 MODELS = {"claude": ("opus", "anthropic"), "codex": ("astra", "openai")}
@@ -364,6 +364,33 @@ class SeatErrorRecord(unittest.TestCase):
                 self.assertEqual(self.health(name), {})
                 self.assertEqual(self.typed, [])
                 self.auth.assert_not_called()
+
+    def test_a_stall_s_alert_is_over_once_a_turn_has_ended_since_on_no_error(self):
+        """Each row: what its owner was told, its stall, how its next turn ended, whether that ends the stall, and whether
+        the notice stands at the tick after that, by when one more turn has failed."""
+        outage = CASES[3][1:4]
+        for source, text, stall, reason, over, stands in (
+                ("stall", "stalled", {}, None, True, False),
+                ("stuck", "stalled", {"kind": "quiet", "pane": "❯"}, None, True, False),
+                ("", "Which port?", {}, None, True, True),                  # a question asked since stays
+                ("stall", "stalled", {}, "ERROR", False, True),
+                ("stall", "stalled", {}, "", False, True),                  # its record ends on the error still
+                ("auth", "logged out", {"kind": "auth"}, None, False, True),
+                # a safety check's is for the record to end, which names another error by then
+                ("stall", SAFETY_REFUSAL, {"signature": SAFETY_REFUSAL, "heard": 0}, None, False, False)):
+            with self.subTest(source=source, text=text, reason=reason), patch.object(watch, "sync_title"):
+                name = self.record("claude", failed("claude", *outage) + [prompt("Next.")] * (reason != ""), "❯")
+                told = {"since": self.now - watch.GIVE_UP, "told": self.now, **stall}
+                watch.notify.record(name, "needs", text, watcher=bool(source), source=f"{source}:{name}:{told['since']}")
+                watch.save_state(state := {**watch.load_state(), "stalls": {name: told}})
+                config.write_latch(config.stop_path(name), {"turn": self.now})
+                turn_end.judge(name, json.dumps({"last_assistant_message": "Done.", "terminationReason": reason}), records=[])
+                self.assertEqual((watch.standing(name, told), watch.told_over(name, watch.notify.last(name))),
+                                 ({}, not stands) if over else (told, False))
+                with max((self.root / ".claude").rglob("*.jsonl")).open("a") as log:
+                    log.write(json.dumps(api_error(*outage)) + "\n")
+                watch.health({}, state, False, self.lines.append)
+                self.assertEqual((bool(watch.notify.last(name)), "told" in state["stalls"].get(name, {})), (stands, stands > over))
 
     def test_an_answer_quoting_a_quota_is_no_stall_and_parks_nothing(self):
         for harness, pane in ANSWERS:
