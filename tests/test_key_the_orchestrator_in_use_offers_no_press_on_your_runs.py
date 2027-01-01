@@ -86,7 +86,7 @@ class TheOrchestratorInUseOffersNoPressOnYourRuns(unittest.TestCase):
         self.assertEqual(lit_rows(first), {high_row: list(range(1, 101))})
         self.assertNotIn("␣", plain(first[keys_row - 1]))
 
-        # Keys move onto every other row: each names `␣ mark`.
+        # Keys move onto every other row: each names `␣ in the team or not`.
         for row in other_rows:
             term.keys("Down")
             on_row = self.calm(term, lambda s, row=row: lit_rows(s) == {row: list(range(1, 101))})
@@ -111,12 +111,12 @@ class TheOrchestratorInUseOffersNoPressOnYourRuns(unittest.TestCase):
         # Pointer on the orchestrator mark in use (●): nothing lit, no highlight on any row.
         term.type(point(1, low_row))
         self.calm(term, lambda s: lit_rows(s) == {low_row: list(range(1, 101))})
-        term.type(point(1, high_row))
+        term.type(point(60, high_row))
         hovered = self.calm(term, lambda s: not lit_rows(s))
         self.assertEqual(unclocked(hovered), unclocked(blank))
 
         # Clicking it changes nothing; marking Nova low swaps which orchestrator offers no press.
-        term.type(click(1, high_row))
+        term.type(click(60, high_row) + click(1, high_row))
         clicked = self.calm(term, lambda s: not lit_rows(s))
         self.assertEqual(unclocked(clicked), unclocked(blank))
         # First Space wakes highlight on Nova low without flipping; second Space marks it in use.

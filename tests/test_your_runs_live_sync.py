@@ -51,7 +51,7 @@ class YourRunsLiveSync(Sandbox):
                 patch.object(menu, "blink"), \
                 patch.dict(os.environ, {"COLUMNS": "100", "LINES": "24", "LANG": "C.UTF-8",
                                         "LC_ALL": "C.UTF-8"}):
-            menu.your_runs_screen(self.cfg)
+            menu.your_runs_page.show(self.cfg)
 
     def woken(self, then=lambda: None):
         """A step: `then` done, the server's word sent, the wait ended on it."""
@@ -84,6 +84,17 @@ class YourRunsLiveSync(Sandbox):
         self.assertEqual(path.read_text(), marked)
         self.assertIs(self.wakes[0], self.ours)
         self.assertEqual(len(self.counts), 1)
+
+    def test_a_pool_reordered_elsewhere_reorders_its_rows(self):
+        path = config.HOME / config.CONFIG_NAME
+        text, pool = path.read_text(), ['opus = ["xhigh"]', 'astra = ["xhigh"]']
+
+        def held(pool):
+            path.write_text(f"{text}\n[defaults.role_choices]\norchestrator = {{ {', '.join(pool)} }}\n")
+        held(pool)
+        self.opened(self.woken(lambda: held(pool[::-1])))
+        self.assertEqual([self.table(frame, "ORCHESTRATOR") for frame in self.frames], [
+            "> ● Opus 5.5 xhigh 0, ● 6 Astra xhigh 0", "● 6 Astra xhigh 0, > ● Opus 5.5 xhigh 0"])
 
     def test_new_kept_count_and_typed_price_redraw_without_recounting_on_moves(self):
         provider, plans, teams, worked = sample_count(self.cfg, 20, 100)

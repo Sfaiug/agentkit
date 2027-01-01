@@ -127,7 +127,7 @@ class ListsSpaceMarksEnterPicks(unittest.TestCase):
         self.assertEqual(self.audit()["orchestrator"], "fable")
 
     def test_on_subscriptions_enter_or_a_click_runs_an_act_and_space_runs_nothing(self):
-        acts = "  ↑↓←→ move   ⏎ sign in   esc back"
+        acts = "  ↑↓←→ move   ⏎ sign in   + add   esc back"
         # a login ending tomorrow, as each sign-in here answers, so `→ log in again` stays offered
         login = {"email": None, "ends": time.time() + 86400}
         self.home.write(".agentkit/state/logins.json", {"anthropic": {"default": login}})

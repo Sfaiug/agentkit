@@ -568,7 +568,8 @@ def regression_reads(lp):
     tests = prompts.changed_test_paths(lp, changed=changed)
     overlaid = [(path, changed[path]) for path in tests] if len(tests) < len(changed) else []
     beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
-    files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
+    files = [(str(path), path.stat().st_mode & 0o111, hashlib.sha256(path.read_bytes()).hexdigest())
+             for path in (script, *beside)
              if path.is_file() and "__pycache__" not in path.parts]
     saved = lp.state.get("regression_checked")      # True from the oldest ak
     return {"base_sha": lp.base_sha, "ended": saved.get("ended") if isinstance(saved, dict) else None,

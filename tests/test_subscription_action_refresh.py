@@ -137,8 +137,8 @@ class SubscriptionActionRefresh(Sandbox):
             self.click_across(before, remove_last, after, expected, col=col, into=into,
                               number=len(accounts))
 
-    def test_removing_the_last_login_moves_open_under_esc_back(self):
-        self.remove_last_on_short_screen("esc back", "⏎ open")
+    def test_removing_the_last_login_moves_open_under_add(self):
+        self.remove_last_on_short_screen("+ add", "⏎ open")
 
 
 if __name__ == "__main__":

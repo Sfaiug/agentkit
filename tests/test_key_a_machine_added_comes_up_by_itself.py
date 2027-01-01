@@ -1,6 +1,6 @@
 """One machine added on `c` → Machines comes up where it lands, by itself, in `motion.FADE`: its
 row and whatever lines it brings with it; the header, the rule and every row that was there stand
-at rest from the first draw back, the highlight where the page puts it, and past FADE the page is
+at rest from the first draw back, the highlight where the page puts it, and past FADE its table is
 the one Machines opened afresh on that home shows.  At 8 colours nothing moves.
 The owner, 24 Nov 2026: "a removed row fades out and a new one comes up, on every list"; 6 Dec
 2026: "A single change animates and a batch lands at once ... It works the same way on every list."
@@ -40,9 +40,9 @@ def timeless(screen):
     return [head, *screen[1:]]
 
 
-def without(screen, rows):
-    """Every row of `timeless(screen)` but the indices in `rows`."""
-    kept = timeless(screen)
+def without(screen, rows=()):
+    """Each row of `timeless(screen)` that time leaves as it is but the indices in `rows`."""
+    kept = [timeless(screen)[0], *machines.kept(screen)]
     return [line for number, line in enumerate(kept) if number not in rows]
 
 
@@ -167,7 +167,7 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
             self.assertTrue(ink not in (rest, back) and all(
                 min(one) <= own <= max(one) for own, *one in zip(ink, rest, back)), (ink, rest))
         # past FADE, the page matches Machines opened afresh
-        self.assertEqual(timeless(self.afresh()), timeless(past))
+        self.assertEqual(without(self.afresh()), without(past))
 
     def test_one_machine_added_comes_up_by_itself(self):
         self.open_with_one()
@@ -177,7 +177,7 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
     def test_nothing_moves_at_eight_colours(self):
         self.open_with_one(env={"TERM": "xterm", "COLORTERM": ""})
         first = self.add_first(SECOND)
-        self.assertEqual(timeless(self.afresh()), timeless(first))
+        self.assertEqual(without(self.afresh()), without(first))
         self.leave()
 
     def test_a_stand_in_drawn_behind_the_field_stays_at_rest_and_does_not_mask_a_save(self):

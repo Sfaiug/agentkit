@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, machines, readings  # noqa: E402
+from agentkit import config, machines, machines_page, readings, terminal  # noqa: E402
 
 H, M, Y9999 = 3600, calendar.timegm((2026, 11, 26, 0, 0, 0, 0, 0, 0)), 253402300799
 
@@ -25,10 +25,10 @@ def _no_clock(*_a, **_kw):
 
 
 class ReadingsByTheHour(unittest.TestCase):
-    def check(self, query, expected):
+    def check(self, query, expected, **length):
         with (patch.object(readings.time, "time", _no_clock), patch.object(readings.time, "monotonic", _no_clock),
               patch.object(readings.time, "gmtime", _no_clock)):
-            got = readings.hours(*query[:-1], home=query[-1])
+            got = readings.hours(*query[:-1], home=query[-1], **length)
         self.assertEqual([h.start for h in got], [e[0] for e in expected])
         for h, row in zip(got, expected):
             _, ep, em = row[:3]
@@ -89,6 +89,26 @@ class ReadingsByTheHour(unittest.TestCase):
             finally:
                 if locked.exists():
                     locked.chmod(0o600)
+
+    def test_the_charts_stand_until_the_next_reading_as_wide_as_a_volume_leaves(self):
+        here, disk = machines.HERE, 120000 * 1024
+        said = dict(load=200, cores=2, memory_mb=100, free_mb=50, disk_mb=disk, disk_free_mb=disk)
+        with (tempfile.TemporaryDirectory(prefix="ak-readings-charts-") as tmp,
+              patch.object(config, "HOME", Path(tmp)), patch.object(terminal, "layout_width", return_value=120)):
+            config.STATE.mkdir()
+            for at in (M, M + 200):     # exactly on a clock tick, then across one
+                readings.keep(at, {here: said})
+                machine = machines.Machine(here, [[at, True]], {**said, "at": at})
+                made = [(("machine", here), ("acme", *machines_page.cells(machine, [])))]
+                drawn = []
+                for now in (at + 1, at + 185, at + 285):     # the next check can run late
+                    with patch.object(machines_page.time, "time", return_value=now):
+                        drawn.append([terminal.plain(line, spaced=True) for line, _ in machines_page.charts(
+                            made, [], [machine], here, 0, False)])
+                self.assertEqual(drawn, drawn[:1] * 3)
+                self.assertTrue(drawn[0][5].endswith(" 10000%"))
+                mark = "▁" if terminal.utf8() else "_"
+                self.assertEqual(drawn[0][-2], "  storage".ljust(109) + f"{mark} 120000 GB")
 
     def test_memory_wait_and_shortages(self):
         tenth = 360_000_000
@@ -175,6 +195,7 @@ class ReadingsByTheHour(unittest.TestCase):
                 (("acme-home", M + H, 1, False), [(M, 0.5, 0.5, None, ())]),
             ):
                 self.check(q, exp)
+            self.check(("acme-cap", M + 2 * H, 1, False), [(M, 0.25, 0.5, 0.625, ("memory",))], length=2 * H)
 
 
 if __name__ == "__main__":
