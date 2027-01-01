@@ -942,6 +942,27 @@ class CodexLiveQuestions(Sandbox):
         notify.answered(SEAT, self.now + 1, replies=[latest])
         self.assertEqual(notify._pending_question_ids(SEAT), [first])
 
+    def test_one_taken_back_asks_no_more_though_codex_still_draws_it(self):
+        """Codex draws its card until the turn ends.  Each row: the alerts so far, the word, how many cards are drawn
+        (`open`: one of them, opened, tells no count; `four`: in four rows) and what went before."""
+        for patched in (patch.multiple(orch, launch_pane=lambda *_a: "%7", find=lambda _name: {"name": SEAT}), patch.object(watch.time, "time", lambda: self.now),
+                        patch.multiple(watch, hook_facts=lambda *_a, **_k: self.fact, pane_text=lambda *_a, **_k: "\n".join(pane))):     # as last drawn
+            self.stack.enter_context(patched)
+        self.status, launch, ids, fact = "delivered", codex.prepare(SEAT, self.root, None), [], self.fact.update
+        panes = {**PANES, "four": [" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small   ", "\x1b[0m "]}
+        does = {"back": notify.settled, "held": lambda: fact(event="Stop", kind="held"), "asks": lambda: fact(event="PermissionRequest", text="?"),
+                "skip": lambda: config._write_json(launch, {**(had := config._read_json(launch)), "skipped_questions": [*had.get("skipped_questions", ()), ids[-1]]}),
+                "turn": lambda: (fact(event="UserPromptSubmit"), config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now}))}
+        for alerts, word, drawn, steps in (
+                (1, "needs you", 1, "turn size"), (1, "working", 1, "back"), (2, "needs you", 2, "color"), (2, "needs you", "open", ""), (2, "working", 2, "back"),
+                (2, "working", "open", ""), (2, "working", "four", "held"), (2, "working", 2, "port skip"), (3, "needs you", 3, ""), (3, "working", 3, "host back"),
+                (4, "needs you", 1, "turn"), (5, "needs you", 1, "size back asks"), (5, "needs you", 1, "port back")):
+            for step in steps.split():
+                does.get(step, lambda: (ids.append(codex.question_id(f"call-{len(ids)}", 0)), watch.keep(
+                    SEAT, f"Which {step}? Options: 1. Small · 2. Large", question_id=ids[-1])))()
+            pane = panes.get(drawn) or [row.replace("2 q", f"{drawn} q") for row in PANES["queued"]]
+            self.assertEqual(([self.looked("", pane)[0] for _ in "ab"][-1], len(self.posts)), (word, alerts), (drawn, steps))
+
     def test_skip_retry(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))

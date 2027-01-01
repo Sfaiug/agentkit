@@ -2957,17 +2957,22 @@ def _prompt_turn(name):
     return turn, config.native_turn(data.get("native_turn"))
 
 
-def _turn_questions(name, data=None):
-    """Kept native questions owned by the current turn (native id when available, else `prompted_at`),
-    not yet answered, by a reply to its card or any message the owner typed since (`notify.AGAIN`),
-    nor explicitly skipped.  A goal's own next turn has the last prompt's stamp."""
+def in_turn(name, kept):
+    """Those native questions `kept` that the current turn owns (native id when available, else `prompted_at`).
+    A goal's own next turn has the last prompt's stamp."""
     turn, native = _prompt_turn(name)
     current = native if native is not None else turn
-    unasked = (seat_read(name) if data is None else data).get("unasked")
-    kept = [q for q in questions_kept(unasked)
+    return [q for q in questions_kept(kept)
             if isinstance(q.get("id"), str) and q["id"] and not q.get("ended")
             and (q.get("native_turn", q.get("prompted_at")) == current or q.get("native_turn")
                  and q.get("prompted_at") == turn and (not native or q["native_turn"][0] == native[0]))]
+
+
+def _turn_questions(name, data=None):
+    """Kept native questions owned by the current turn (`in_turn`), not yet answered, by a reply to
+    its card or any message the owner typed since (`notify.AGAIN`), nor explicitly skipped."""
+    unasked = (seat_read(name) if data is None else data).get("unasked")
+    kept = in_turn(name, unasked)
     if kept:
         record = config.session_record(name)
         skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
@@ -3399,8 +3404,12 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
     main = _main_state(name, harness, record) if side or stopped else None
     if (side or stopped) and hook_state(harness, seat_fact(name, harness, record))[:2] != hook_state(harness, fact)[:2]:
         return observed(name, harness, pane, previous, at, saw=saw, record=record)      # its hooks say another by now
-    if side or stopped and main == "at_prompt":
-        found = {**classify(harness, "", *facts, main), "screen_working": drawn["screen_working"]}
+    # Nor does a queue ask that draws only cards the seat took back (in the lowest window a title and one choice): its turn runs.
+    back = in_turn(name, previous.get("taken_back")) if busy and drawn["state"] == "asking" else []
+    over = ((drawn["rule"] == notify.QUEUED_RULE and (notify._visible_queued(pane, drawn["evidence"]) or 1) <= len(back)
+             or any(drawn["evidence"].lstrip("› ") in q["text"] for q in back)) and not notify._pending_question_ids(name, skipped=False))
+    if side or over or stopped and main == "at_prompt":
+        found = {**classify(harness, "", *facts, main if side or stopped else "working"), "screen_working": drawn["screen_working"]}
     found["side"], found["screen_busy"] = side, busy and not side and found["state"] == "at_prompt"
     found["side_draft"] = drawn["evidence"] if side and drawn["state"] == "draft" else None
     # read off this same capture, so a turn since answers it as soon as the screen does; a

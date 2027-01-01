@@ -886,15 +886,14 @@ def clear(session, *, notice=None, prefix=None, wait=True):
             return
         if notice is None:
             from . import watch    # here, not at the top: watch imports this module
-            if prefix is None:
-                watch.seat_write(session, unasked=None)
-            else:
-                with watch.seat_lock(session):
-                    data = watch.seat_read(session)
-                    kept = watch.questions_kept(data.get("unasked"))
-                    remaining = [q for q in kept if not q["text"].startswith(prefix)]
-                    if remaining != kept:
-                        watch._seat_put(session, data, {"unasked": watch._kept(remaining)})
+            with watch.seat_lock(session):
+                data = watch.seat_read(session)
+                kept = watch.questions_kept(data.get("unasked"))
+                remaining = [q for q in kept if prefix is not None and not q["text"].startswith(prefix)]
+                if remaining != kept:
+                    # its harness draws the card of one taken back on until the turn ends
+                    back = watch.in_turn(session, data.get("taken_back")) + [q for q in kept if q["id"] and q not in remaining]
+                    watch._seat_put(session, data, {"unasked": watch._kept(remaining), "taken_back": watch._kept(back)})
         previous = dict(last(session, include_seen=True) or {})
         if not previous or previous.get("seen"):
             return
@@ -941,7 +940,8 @@ def settled():
         taken = questions.pending(name)
         if taken:
             clear(name)
-            plan._redress(name)     # its word and its bar with it, as asking showed them
+            plan._redress(name, look=True, held=True)     # its word and its bar with it, as asking showed them
+            transition(name)        # and its alert is over where it stood for nothing still needed
     for question in taken:
         print(f"{name}: took back {question}")
     if not taken:
