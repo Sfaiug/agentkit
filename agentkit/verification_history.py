@@ -197,14 +197,19 @@ def _listing(git, tree):
     size = re.fullmatch(rb"tree ([0-9]+)\n", stored)
     if not size or int(size[1]) > TREE_BYTES:
         raise ValueError("unreadable Git tree")
-    listed = _checked(git, "ls-tree", "-z", tree)
+    entries = _entries(_checked(git, "ls-tree", "-z", tree), tree)
+    if any("/" in name for name in entries):
+        raise ValueError("invalid single-level tree entry")
+    return entries
+
+
+def _entries(listed, tree):
     if listed and not listed.endswith(b"\0"):
         raise ValueError("malformed tree listing")
     entries = {}
     for raw in listed.split(b"\0")[:-1]:
         meta, sep, name = raw.decode("utf-8", "surrogateescape").partition("\t")
-        # A valid single-level tree entry never holds a path separator or dot segment.
-        if not sep or not name or name in (".", "..") or "/" in name:
+        if not sep or any(part in ("", ".", "..") for part in name.split("/")):
             raise ValueError("invalid tree entry")
         entry, _, oid = meta.rpartition(" ")
         if name in entries or not local_objects._oid(oid, len(tree)):

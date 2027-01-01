@@ -1450,35 +1450,85 @@ def _saved_line_pass(lp, tip, suite, own):
                          and _added_tests(lp, tip, tested) is not None)
 
 
-def _added_tests(lp, tip, tested):
-    """The test files HEAD adds to `tip`, None unless each is a plain file just as `tested` held it.
+def _prior_times(lp, reviewed, env):
+    """For older reviews, only a record predating the check can excuse an unproven peer."""
+    from . import round_tests, suite_times, verification_patterns, verification_selection
+
+    project, raw = suite_times.snapshot(lp.wt, limit=verification_patterns.MAX_CHANGE_BYTES, env=env)
+    try:
+        written = suite_times._path(project).lstat().st_ctime
+    except FileNotFoundError:
+        return None if raw else {}
+    changed = not verification_selection.before_choice(lp.run_dir, reviewed, written)
+    return round_tests._short_suite(raw, suite_times.read(raw), changed=changed)
+
+
+def _untimed_peers(lp, reviewed, tree, env):
+    """Conventional siblings a short timing record cannot account for on the integrated tree."""
+    from . import round_tests, verification_delta, verification_history
+
+    if "chosen_times" in lp.state:
+        saved = lp.state["chosen_times"]
+        timed = saved.get(reviewed) if isinstance(saved, dict) else None
+    else:
+        timed = _prior_times(lp, reviewed, env)
+    if not isinstance(timed, dict) or not all(type(whole) is bool and round_tests._whole_file(path)
+                                              and prompts.test_named(path) for path, whole in timed.items()):
+        raise ValueError("invalid test times")
+    if not timed:
+        return set()
+
+    group = round_tests._test_group
+    directories = {(group(path)[0] or ".") + "/" for path in timed}
+    listed = verification_delta._git(lp.wt, gitcall.call_env(env), "--literal-pathspecs", "ls-tree",
+                                     "-z", "--full-tree", tree, "--", *directories)
+    if listed is None:
+        raise ValueError("unreadable test directories")
+    regular = {path for path, (entry, _) in verification_history._entries(listed, tree).items()
+               if entry in verification_history._REGULAR}
+    # A case can identify a group, but only a file timing accounts for a whole sibling.
+    groups = {}
+    for path in timed.keys() & regular:
+        groups.setdefault(group(path), set()).add(path)
+    return {path for path in regular if not timed.get(path) and (peers := groups.get(group(path)))
+            and peers != {path} and prompts.test_named(path)}
+
+
+def _added_tests(lp, tip, tested, *, chosen=False):
+    """The added tests (and for a selection, untimed peers), None unless unchanged since `tested`.
 
     A rebase can bring the target's edits into a moved test after its checks passed, and a link
     says nothing of the file behind it."""
+    env = {**gitcall.base_env(lp.wt), **gitcall.EXACT_PATHS, **gitcall.LOCAL_OBJECTS,
+           "GIT_NO_REPLACE_OBJECTS": "1"}
+    tree = gitcall.commit_identity(lp.wt, env=env)["tree_sha"]
+
     def changes(since, *how):
-        return gitcall.git_bytes(lp.wt, "diff-tree", "-r", "-z", "--no-renames", *how, since, "HEAD", "--",
-                                 env={"GIT_NO_REPLACE_OBJECTS": "1"}).split("\0")[:-1]
+        return gitcall.git_bytes(lp.wt, "diff-tree", "-r", "-z", "--no-renames", *how, since, tree, "--",
+                                 env=env).split("\0")[:-1]
 
     # A move can break a test or make it discoverable, as can replacing a link with a file.
     fields = changes(tip, "--raw", "--diff-filter=AT")
     added = {path: entry.split()[1] for entry, path in zip(fields[::2], fields[1::2], strict=True)
              if prompts.test_named(path)}
-    # Any name but a full object ID, such as HEAD, can mean another tree now than it did then.
-    if added and not (prompts.commit_sha(tested)
-                      and all(mode in ("100644", "100755") for mode in added.values())
-                      and added.keys().isdisjoint(changes(tested, "--name-only"))):
+    if not all(mode in ("100644", "100755") for mode in added.values()):
         return None
-    return added.keys()
+    required = set(added)
+    if chosen:
+        required.update(_untimed_peers(lp, tested, tree, env))
+    # Any name but a full object ID, such as HEAD, can mean another tree now than it did then.
+    if required and not (prompts.commit_sha(tested) and required.isdisjoint(changes(tested, "--name-only"))):
+        return None
+    return required
 
 
 def _chose_added_tests(lp, tip, reviewed, suite):
-    """Whether the review ran each added test whole: it leaves out one with no timed test beside
-    it (`round_tests`), which only the suite runs."""
-    added = _added_tests(lp, tip, reviewed)
-    if not added:
-        return added is not None
+    """Whether the review ran each added test and each untimed peer it owes whole."""
+    required = _added_tests(lp, tip, reviewed, chosen=True)
+    if not required:
+        return required is not None
     from . import verification_selection
-    return added <= verification_selection.whole_files(lp.run_dir, reviewed, suite)
+    return required <= verification_selection.whole_files(lp.run_dir, reviewed, suite)
 
 
 def _merges_ahead(lp, tip, line, *, checked=False):
