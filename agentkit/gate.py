@@ -6289,8 +6289,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             whole = alone = flaked = narrow_failed = None
             recorded = set()    # flaky tests already written for this command, so a later write
                                 # never duplicates one reported again on the whole go
-            lacked, seen, missing, failures = (
-                ([], [], [], []) if chosen else (None, out_seen, out_missing, None))
+            lacked, seen, missing = ([], [], []) if chosen else (None, out_seen, out_missing)
             replayed = None     # after an interrupted first go, what its goes named as run
             flake = True        # a red go then a green one
             raw = {} if exits is not None or timings is not None or fill_only or night else None
@@ -6344,8 +6343,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                                    and checked[2] == "chosen" else None)
                     first_attempt = False
                     clashed = [] if deciding is not None else None
-                    attempt_failed = [] if not chosen and (shard is None or handed is None) else None
-                    attempt_requested = set() if attempt_failed is not None else requested
+                    failures, go_requested = [], set()      # this go's alone
                     # The summary loses raw filename bytes. Write it only after timing the log.
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest, append_summary=False,
@@ -6357,11 +6355,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         run_dir=run_dir, log=log, on_wait=waited, measure=heavy, shard=shard,
                         pieces=None if pieces is None else pieces.setdefault(cmd, {}),
                         only=handed, confirmed=reds, flaky=flakes, named=named,
-                        chosen=chosen_go, requested=attempt_requested,
+                        chosen=chosen_go, requested=go_requested,
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
-                        absent=held, lacked=lacked, seen=seen, missing=missing,
-                        failures=attempt_failed if attempt_failed is not None else failures,
+                        absent=held, lacked=lacked, seen=seen, missing=missing, failures=failures,
                         replayed=[] if night else replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
@@ -6379,13 +6376,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 go = left - (deadline - clock())
                 # The next command or retry can append its header to an unterminated PASS line.
                 if requested is not None or timings is not None:
-                    reports = suite_times.reported(log_path, offset)
-                    if attempt_failed:
-                        reports = _without_failed_reports(reports, attempt_failed)
-                    if requested is not None and attempt_failed is not None:
+                    reports = _without_failed_reports(
+                        suite_times.reported(log_path, offset), failures)
+                    if requested is not None:
                         # The failed labels and their parents were filtered above. A retry of
                         # a case must not discard a different command's time for the whole file.
-                        requested.update(attempt_requested.difference(attempt_failed))
+                        requested.update(go_requested.difference(failures))
                     observed.update(reports)
                 cpu[cmd] = cpu.get(cmd, 0) + _local_cpu(ended)
                 if log is not None and run_dir is not None:
