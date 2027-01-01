@@ -132,17 +132,30 @@ PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTES
           + " -c /dev/null --rootdir=. --confcutdir=.")
 
 # A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
-# Only a test function defined in tests/ counts as its pass, not one imported or inherited from elsewhere.
+# Only a test function defined in the discovered test root counts as its pass, not one imported or inherited
+# from elsewhere (for root discovery, a root test_*.py module, not an imported root helper like prices.py).
 # Project code can create a link after the walk. A cached import only stats its source,
-# so check that path as well as every file opened under tests/.
+# so check that path as well as every file opened under the discovered root.
 # An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
 # __init__.py the checkout has gained.
-UNITTEST = "python3 -B -E -c 'exec(" + json.dumps("""import sys
+def _unittest(start):
+    root = start == "."
+    target = "os.getcwd()" if root else f'os.path.join(os.getcwd(), "{start}")'
+    passed = (
+        'file = os.path.normpath(getattr(module, "__file__", None) or "")\n'
+        '        self.passed |= (os.path.dirname(file) == tests'
+        ' and os.path.basename(file).startswith("test_") and file.endswith(".py"))'
+        if root else
+        'self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)'
+    )
+    skip_git = '\n    if path == tests and ".git" in dirs:\n        dirs.remove(".git")' if root else ""
+    top = "None" if root else '"." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None'
+    return "python3 -B -E -c 'exec(" + json.dumps(f"""import sys
 del sys.path[0]
 import functools, os, unittest
 from importlib.machinery import SourceFileLoader
 
-tests = os.path.join(os.getcwd(), "tests")
+tests = {target}
 
 class Results(unittest.TextTestResult):
     passed = False
@@ -153,12 +166,12 @@ class Results(unittest.TextTestResult):
         while isinstance(ran, functools.partial):
             ran = ran.func
         module = sys.modules.get(getattr(ran, "__module__", None))
-        self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)
+        {passed}
 
 def refuse_link(path):
     path = os.path.abspath(os.fsdecode(path))
     if path.startswith(tests + os.sep) and os.path.realpath(path) != path:
-        raise RuntimeError("tests/ contains a link: " + path)
+        raise RuntimeError("{start}/ contains a link: " + path)
 
 def check_open(event, args):
     if event == "open" and not isinstance(args[0], int):
@@ -170,18 +183,18 @@ def checked_stats(self, path):
     return path_stats(self, path)
 
 if not os.path.isdir(tests) or os.path.islink(tests):
-    sys.exit("missing tests directory, or it is a link")
-for path, dirs, files in os.walk(tests):
+    sys.exit("missing {start} directory, or it is a link")
+for path, dirs, files in os.walk(tests):{skip_git}
     for name in dirs + files:
         if os.path.islink(os.path.join(path, name)):
-            sys.exit("tests/ contains a link: " + os.path.join(path, name))
+            sys.exit("{start}/ contains a link: " + os.path.join(path, name))
 sys.addaudithook(check_open)
 SourceFileLoader.path_stats = checked_stats
 sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
-top = "." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None
+top = {top}
 del sys.argv[1:]
 try:
-    suite = unittest.defaultTestLoader.discover("tests", top_level_dir=top)
+    suite = unittest.defaultTestLoader.discover("{start}", top_level_dir=top)
     result = unittest.TextTestRunner(verbosity=2, resultclass=Results).run(suite)
 except SystemExit:
     sys.exit(1)
@@ -189,6 +202,10 @@ if not result.passed:
     sys.exit("unittest reported no passing test calls")
 sys.exit(not result.wasSuccessful())
 """) + ")'"
+
+
+UNITTEST = _unittest("tests")
+ROOT_UNITTEST = _unittest(".")
 
 # Go can exit 0 without running tests or when TestMain drops a failure. Require a passing
 # leaf in a passing package. Internal and external tests can run under the same name at once.
@@ -476,9 +493,12 @@ def flat_suite(sources):
                 if not all(map(_inert, body)):
                     return None
             elif _test_cases(body):
-                if not path.startswith("tests/test_"):
-                    return None  # UNITTEST discovers only test*.py under tests/.
-                commands.add(UNITTEST)
+                if path.startswith("tests/test_") and path.count("/") == 1:
+                    commands.add(UNITTEST)
+                elif path.startswith("test_") and "/" not in path:
+                    commands.add(ROOT_UNITTEST)
+                else:
+                    return None  # UNITTEST discovers only test*.py under tests/ or the root.
             elif _test_functions(body):
                 commands.add(PYTEST)
             else:
