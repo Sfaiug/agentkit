@@ -13,6 +13,8 @@ import tomllib
 # Load the installed runner before exposing the checkout and PYTHONPATH to test imports.
 # A project can rewrite what pytest.main returns, so the plugin keeps what pytest itself saw:
 # reports count as in pytest's own Session, and pytest_sessionfinish gets the original status.
+# A project hook can exit before a hook of ours, but never before the plugin manager's monitor.
+# The shell sees only a status's low byte, so 256, a raw os.system() failure, would read as 0.
 PYTEST = """python3 -B -E -P -c $'import os, sys
 
 class Results:
@@ -29,8 +31,14 @@ class Results:
     def pytest_keyboard_interrupt(self, excinfo):
         self.stopped = True
 
-    def pytest_sessionfinish(self, exitstatus):
-        self.status = exitstatus
+    def pytest_configure(self, config):
+        config.pluginmanager.add_hookcall_monitoring(self.watch, lambda *_: None)
+
+    def watch(self, hook, impls, kwargs):
+        if hook == "pytest_internalerror":
+            self.stopped = True
+        elif hook == "pytest_sessionfinish":
+            self.status = kwargs["exitstatus"]
 
 results = Results()
 try:
@@ -41,11 +49,13 @@ try:
 except SystemExit as exc:
     status = exc.code
     results.stopped = True
-sys.exit(status or results.status
-         or results.stopped and "pytest stopped before it finished"
-         or results.failed and "pytest reported a failure"
-         or not results.passed and "pytest reported no passing test calls"
-)' pytest -p no:cacheprovider""".replace("\n", r"\n")
+status = (status or results.status
+          or results.stopped and "pytest stopped before it finished"
+          or results.failed and "pytest reported a failure"
+          or not results.passed and "pytest reported no passing test calls")
+if isinstance(status, int):
+    status = status & 255 or bool(status)
+sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
 
 UNITTEST = "python3 -B -E -P -c 'exec(" + json.dumps("""import os, sys, unittest
 

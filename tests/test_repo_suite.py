@@ -302,6 +302,9 @@ def main(args=None, plugins=()):
     import root_helper, src_helper
     assert sys.argv == ['pytest', '-p', 'no:cacheprovider']
     plugin, = plugins
+    monitors = []
+    plugin.pytest_configure(types.SimpleNamespace(pluginmanager=types.SimpleNamespace(
+        add_hookcall_monitoring=lambda before, after: monitors.append(before))))
     for event in os.environ['REPORTS'].split():
         outcome, _, phase = event.partition(':')
         if outcome == 'exit':
@@ -309,8 +312,8 @@ def main(args=None, plugins=()):
         if outcome == 'interrupt':
             plugin.pytest_keyboard_interrupt(None)
             continue
-        if outcome == 'finish':
-            plugin.pytest_sessionfinish(int(phase))
+        if outcome in ('internalerror', 'sessionfinish'):
+            monitors[0]('pytest_' + outcome, [], {'exitstatus': int(phase or 0)})
             continue
         report = types.SimpleNamespace(when=phase or 'call', passed=outcome in ('pass', 'xpass'),
                                        skipped=outcome in ('skip', 'xfail'), failed=outcome == 'fail')
@@ -324,19 +327,24 @@ def main(args=None, plugins=()):
                 self.assertEqual(code(path, status), status)
         for says, runs in (
                 (b"no passing test calls", ("", "pass:collect", "pass:setup skip pass:teardown", "xfail", "xpass")),
-                (b"reported a failure", ("pass fail", "fail pass finish:0", "pass fail:setup", "pass fail:teardown",
+                (b"reported a failure", ("pass fail", "fail pass sessionfinish:0", "pass fail:setup", "pass fail:teardown",
                                          "fail:collect pass")),
-                (b"stopped before it finished", ("interrupt", "pass interrupt finish:0", "pass exit"))):
+                (b"stopped before it finished", ("interrupt", "pass interrupt sessionfinish:0", "pass exit",
+                                                 "pass internalerror sessionfinish:0"))):
             for reports in runs:
                 with self.subTest(reports=reports):
                     ended = suite("src", reports=reports)
                     self.assertEqual(ended.returncode, 1)
                     self.assertIn(says, ended.stderr)
                     self.assertEqual(code("src", 2, reports), 1 if "exit" in reports else 2)
+        self.assertEqual(code("src", reports="skip pass skip"), 0)
+        self.assertEqual(code("src", 5, reports=""), 5)
         # A retry plugin reports "rerun" for an attempt that does not count.
-        self.assertEqual(code("src", reports="pass:collect skip pass xfail rerun pass finish:0"), 0)
+        self.assertEqual(code("src", reports="pass:collect xfail rerun pass sessionfinish:0"), 0)
         # The project replaced the status pytest itself ended with.
-        self.assertEqual(code("src", reports="pass finish:3"), 3)
+        self.assertEqual(code("src", reports="pass sessionfinish:3"), 3)
+        for status, reports in ((256, "pass"), (256, "pass interrupt"), (0, "pass sessionfinish:256")):
+            self.assertEqual(code("src", status, reports), 1)
         # A project import such as conftest.py can exit before pytest starts its session.
         (self.repo / "root_helper.py").write_text("import os, sys\nsys.exit(int(os.environ['STATUS']))\n")
         self.assertNotEqual(code("src"), 0)
