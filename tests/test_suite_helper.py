@@ -33,8 +33,8 @@ from fixtures.clock import Clock
 from fixtures.sandbox import account_home
 from test_capacity_reserve_before_slots import descriptors
 from agentkit import (config, delivery_latency, gate, gitcall, helper, history, land, machine_turn,
-                      machines, piece_activity, record, suite_times, verification_delta,
-                      verification_worker, worker)
+                      machines, piece_activity, prompts, record, suite_times,
+                      verification_delta, verification_worker, worker)
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
 NEW = f"ak-helper:new-{os.getuid()}-{os.getgid()}"    # the Mac's name for ak's ak-helper:new
@@ -975,6 +975,7 @@ failed) [ "$8" = failed ] && [ "$mode" = separate ] || exit 255
 finish) awk 'END{print "1-1 1250000 1048576", $2 * 1048576}' "$here/sizes"; exit ;;
 esac
 case $5 in"""))
+        first = r"printf 'first\n\nflaky: nested check\n\nmore\n'"   # quotes a gate's record
         price = 'echo test_price.py >>"$AK_FAILED"'
         for i, (mode, there, here, expected) in enumerate((
                 ("together", price, price, 1),
@@ -987,11 +988,15 @@ case $5 in"""))
                 (self.fake / "mode").write_text(mode)
                 cmd = (f'if [ "$ON_HELPER" = yes ]; then printf "PASS  test_price.py (3s)"; '
                        f'{there}; else {here}; fi')
-                cmds = ["echo first", cmd, "echo last"]
+                cmds = [first, cmd, "echo last"]
                 ok, text = gate.run_round(cmds, self.repo, log, set(), 30, None, 30, run_dir,
                                           checked=(run_dir, i, "done-when", "a" * 40))
-                self.assertEqual(ok, here != price, text)
+                self.assertEqual(ok, here != price)
                 self.assertEqual(text, log.read_text())
+                self.assertIn("\n\n flaky: nested check\n", text)
+                state = {}
+                prompts.record_flakes(state, text)
+                self.assertEqual(state, {})
                 verbs = calls.read_text().split()
                 read = ["reports"] if mode == "together" else ["reports", "failed"]
                 self.assertEqual(verbs[verbs.index("run"):], ["run", *read, "finish"])
@@ -1000,7 +1005,7 @@ case $5 in"""))
                                            "FROM checks WHERE round=? ORDER BY rowid", (i,)))
                     reds = list(db.execute("SELECT test FROM test_reds WHERE round=?", (i,)))
                 self.assertEqual(rows[0], ("acme-mac", expected, "\n".join(cmds), 1.25))
-                local = [("echo first", 0), (cmd, 0), ("echo last", 0)]
+                local = [(first, 0), (cmd, 0), ("echo last", 0)]
                 if here == price:
                     local[1:2] = [(cmd, 1)] * 2
                 self.assertEqual(rows[1:], [(history.machine_name(), code, line, None)
