@@ -52,6 +52,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True   # another piece may be compiling the checkout
 sys.path.insert(0, str(REPO))
 from agentkit import guard, host, orch, suite_times
+from fixtures.akbin import boxable
 from fixtures.unread import unread
 from suite_shares import HEADERS, LIVE_CHECKS, STATIC_CHECKS, listed, name_failed, shard, shares
 
@@ -415,6 +416,10 @@ def main(root, others=None, *, early=()):
     # host has written there is synced: seconds or more on a busy one, twice a fake turn.
     env.pop("GOCACHE", None)
     env["PYTHONPYCACHEPREFIX"] = pycache.name
+    if todo and env.get("AKBIN_BOXABLE") not in ("0", "1"):
+        # One probe per piece instead of one per file: parallel pieces otherwise spawn hundreds
+        # of namespace teardowns before tests start.
+        env["AKBIN_BOXABLE"] = "1" if boxable() else "0"
     pending = iter(todo)
     name = next(pending, None)
     again, failed, flaky, jobs = [], [], [], 0
