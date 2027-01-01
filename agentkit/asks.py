@@ -241,10 +241,11 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
     "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, is
     one on each line its turn said goes with it too (`also`), gets a line of its own where it stood on
     none, and a line nobody came to an answer on stays as `before`, the check before, left it.
-    Each of `found` is told the `first` of its lines, whichever its turn named it on: gaps sharing a
-    line, whoever found them, have one, so no line counts twice.  And whether `before` left its own
-    line open, or one made for a gap that stood on none (`again`)."""
-    lines, on, was, one = [*lines], {}, before or {"held": {}, "gaps": {}}, {}
+    Each of `found` is told the `first` of its lines, whichever its turn named it on, of those that
+    each turn with a gap on its own line said go with it: so a line found missing counts once, and two
+    that one turn found apart count as two.  And whether `before` left its own line open, or one made
+    for a gap that stood on none (`again`)."""
+    lines, on, was, agreed = [*lines], {}, before or {"held": {}, "gaps": {}}, {}
     for row in found:
         n = row["line"]
         if row["path"] != FILE:
@@ -259,14 +260,13 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
             n = lines.index(line) + 1
         numbers = dict.fromkeys((n, *row.get("also", ())))
         row["first"] = n
-        together = {*numbers}.union(*(one.get(m, ()) for m in numbers))
-        one.update(dict.fromkeys(together, together))
+        agreed[n] = agreed.get(n, numbers.keys()) & numbers.keys()
         # An empty list in `gaps` is an unchecked or dropped line, not a gap the check before named.
         row["again"] = any(was["gaps"].get(lines[m - 1]) for m in numbers if m == n or _mended(lines[m - 1], owner))
         for m in numbers:
             on.setdefault(m, []).append([row["what"], row["why"], commits])
-    for row in found:       # once all are in: a later gap can join two before it
-        row["first"] = min(one[row["first"]])
+    for row in found:
+        row["first"] = min(agreed[row["first"]])
     held, gaps = {}, {}
     where = ", ".join(f"{Path(project).name} {commit.split()[0]}" for project, commit in dict(fetched).items())
     for n, line in enumerate(lines, 1):
