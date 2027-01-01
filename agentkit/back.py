@@ -84,8 +84,11 @@ def put_back(why, wait=0, *, role=(), measure=False):
             print(f"ak back: {kept} could not be swapped in for {live}: {exc}", file=sys.stderr)
             return 1
         link.unlink()
+        config.REPO = live     # even the repair reads the restored adapters for its child environment
+        (config.STATE / update.PENDING).touch()     # each tick runs install.sh until it passes
+        versions._repair_all(live)
     said = f"went back from {moved[:12]} to {back[:12]}{why}"
-    code = _restored(live, moved, said, kept=kept, role=role)
+    code = _restored(live, moved, said, role=role)
     if measure and not code:
         # a loss goes unsaid: opening history.log can wait for ever, as on a pipe, and a line a full
         # disk keeps in stderr's buffer makes python exit 120
@@ -106,6 +109,7 @@ def regression(commit, target, titles, output, log):
     if why := versions.switch(live, target, rollback=True):
         log(f"WARN ak back: {why}")
         return
+    config.REPO = live
     said = f"went back to {target[:12]} after tests/live.sh failed at {commit[:12]}"
     if not _restored(live, commit, said, titles, output):
         _measure(live, commit, target, log)
@@ -120,13 +124,7 @@ def _measure(live, moved, restored, log):
         history.warn(f"could not keep the rollback: {exc}", log)
 
 
-def _restored(live, moved, said, titles=(), output="", kept=None, role=()):
-    # its version is at ~/agentkit now: the adapters every child's environment is made from
-    config.REPO = live
-    pending = config.STATE / update.PENDING     # each tick runs install.sh until it passes
-    pending.touch()
-    if kept:
-        versions.repair(live, kept)
+def _restored(live, moved, said, titles=(), output="", role=()):
     print(f"ak back: {said}")
     notify.page(f"back:{moved}", "ak", f"🔴 ak {said}", line=f"🔴 ak {said}", happened=True)
     if _home():    # a standby's next tick after takeover must not hand back its own timeout
@@ -135,5 +133,5 @@ def _restored(live, moved, said, titles=(), output="", kept=None, role=()):
     if code:
         print(f"{output}\nak back: {live / 'install.sh'} exited {code}", file=sys.stderr)
         return 1
-    pending.unlink()
+    (config.STATE / update.PENDING).unlink()
     return 0
