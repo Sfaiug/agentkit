@@ -872,10 +872,11 @@ def progress(session, capture, seat_harness):
             return True
 
 
-def clear(session, *, notice=None, prefix=None, wait=True):
+def clear(session, *, notice=None, prefix=None, taken=(), wait=True):
     """Retire a conversation's notice and the question it kept back for its turn's end, or
     retract only the watcher's matching alert. With `prefix`, retire only those questions,
-    standing or kept back; every other question keeps its words and dates. A hook's
+    standing or kept back; every other question keeps its words and dates. Of those kept back,
+    only what the seat has `taken` back goes, where that is given. A hook's
     `wait=False` leaves retirement for the next lock holder if this one is busy."""
     if prefix is not None and not wait:
         outbox().mkdir(parents=True, exist_ok=True)
@@ -886,15 +887,16 @@ def clear(session, *, notice=None, prefix=None, wait=True):
             return
         if notice is None:
             from . import watch    # here, not at the top: watch imports this module
-            if prefix is None:
+            if prefix is None and not taken:
                 watch.seat_write(session, unasked=None)
             else:
                 with watch.seat_lock(session):
                     data = watch.seat_read(session)
                     kept = watch.questions_kept(data.get("unasked"))
-                    remaining = [q for q in kept if not q["text"].startswith(prefix)]
-                    if remaining != kept:
-                        watch._seat_put(session, data, {"unasked": watch._kept(remaining)})
+                    gone = [q for q in kept if (q["text"] in taken if taken else q["text"].startswith(prefix))]
+                    if gone:        # a card of theirs is drawn on while the turn runs (`watch.drawn_on`)
+                        back = watch.questions_kept(data.get("taken_back")) + gone
+                        watch._seat_put(session, data, {"unasked": watch._kept([q for q in kept if q not in gone]), "taken_back": watch._kept(back)})
         previous = dict(last(session, include_seen=True) or {})
         if not previous or previous.get("seen"):
             return
@@ -940,7 +942,7 @@ def settled():
     with session_lock(name) as name:
         taken = questions.pending(name)
         if taken:
-            clear(name)
+            clear(name, taken=taken)
             plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")
@@ -1546,6 +1548,9 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     if after != before:
         return [], [], 0
     visible = _visible_queued(captured, evidence)
+    if visible and (back := watch.drawn_on(session, before.record)):
+        left = len(_pending_question_ids(session, skipped=False))
+        visible = min(visible, left) if visible <= left + back else 0      # more than these is one on no record
     if not visible or visible > len(before):
         return [], [], 0
     ids = list(before)
