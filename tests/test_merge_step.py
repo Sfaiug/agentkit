@@ -607,6 +607,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                            f"acceptance: FAILED (see /tmp/smoke-{len(suites)})")
 
         def fixer(lp2, role, text, name):
+            self.assertEqual(self.log_text(run_dir).count("no delete_repo scope"), len(suites))
             turns.append((name, lp2.rnd))
             (wt / f"try{len(turns)}.txt").write_text("tried\n")
             run.git(wt, "add", ".")
