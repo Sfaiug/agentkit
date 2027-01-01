@@ -6252,10 +6252,10 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     lines[index] = after
                     return
 
-        # agentkit's build, read under every page with room for it, and what was said under it
+        # agentkit's build, read under every page with room for it, or what was said in its place
         going = build.is_alive if build and build.is_alive() else None
         said = note or (standing if page_room(note_lines(standing), keys) > 1 else "")
-        version_line = ("" if not build or page_room(note_lines(f"Version\n{said}"), keys)
+        version_line = ("" if not build or note or page_room(note_lines(f"Version\n{said}"), keys)
                         < page_least(body, places) else "Version" if going else
                         f"Version {build.answer() or '?'}")
         shown_note = (note.fit(terminal.layout_width() - 2,
@@ -7662,7 +7662,7 @@ def _config_page(name, page, move, hub):
         moves += [(line, ("came", now[row[1]]), None, motion.fading(body[line]))
                   for line, (row, _) in places.items() if len(row) == 2]
         space, enter = does(here)
-        below = note_lines("\n".join(filter(None, (said, note))))
+        below = note_lines(said or note)       # a press's word in place of the page's own line
         keys = terminal.keys("esc back", space=space, enter=enter, move=move)
         # the room the key line left as the keys last had the highlight: one the pointer moves,
         # its key line wrapping onto the frame's spare line, moves no row under the pointer

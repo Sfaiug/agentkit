@@ -13,6 +13,7 @@ import tomllib
 import unittest
 
 from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen, highlighted
+from agentkit import menu
 
 TO_MAX = ["low", "medium", "high", "xhigh", "max"]
 CATALOGS = {"claude": [("claude-opus-5-5", "Opus 5.5", TO_MAX),
@@ -159,6 +160,15 @@ class ModelsPage(unittest.TestCase):
         self.assertEqual(screen.path.read_bytes(), before)
         screen.through(ESC)
         screen.leave()
+
+    def test_what_a_press_says_takes_the_place_of_the_line_under_the_page(self):
+        for page, keys, own in ((Screen.frame, UP + ENTER, "Version abc1234"),
+                                (models_page, ENTER, menu.TICKS_NOTE)):
+            screen = Screen(self, child=CHILD, text=ONE, session=None)
+            page(screen)
+            drawn = screen.press(keys, lambda lines: "■ Opus 5.5" in str(lines) and f"  {own}" in lines)
+            lines = screen.press(SPACE, lambda lines: "  the config needs one model" in lines)
+            self.assertEqual(lines, [line.replace(own, "the config needs one model") for line in drawn])
 
 
 if __name__ == "__main__":
