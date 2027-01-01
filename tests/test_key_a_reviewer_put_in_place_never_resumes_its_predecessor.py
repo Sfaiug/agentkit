@@ -11,6 +11,7 @@ Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/a
 project from gitrig.py, with scripted harnesses from fakeadapter.py.
 """
 
+from contextlib import contextmanager
 import json
 import os
 import shutil
@@ -26,7 +27,7 @@ from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home, _strays
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
-from test_key_writer_reviews_only_without_room import OFFLINE, WEEK, meter, record, until_true
+from test_key_writer_reviews_only_without_room import OFFLINE, WEEK, meter, record
 
 DAY = 86400
 # Three-provider layout: alpha and seat share one lab (claude / prov-a); beta is on codex (prov-b);
@@ -48,6 +49,18 @@ def _kill_strays(home):
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+@contextmanager
+def _interrupted(home, *args, env=None):
+    """`ak` with `args` in a thread, everything it runs killed when the block ends."""
+    run = threading.Thread(target=home.ak, args=args, kwargs={"env": env, "timeout": 180})
+    run.start()
+    try:
+        yield run
+    finally:
+        _kill_strays(home)
+        run.join(timeout=30)
 
 
 def _until_marked(run, marker):
@@ -104,9 +117,7 @@ class ReviewerPutInPlaceMidReview(unittest.TestCase):
         fakes["claude"].behave(work, "pass", fix)
         fakes["codex"].behave({"sh": f"touch {picked}; sleep 60"})
         task = taskfile.write(home, rig.path)
-        proc = threading.Thread(target=home.ak, args=("run", str(task)), kwargs={"timeout": 180})
-        proc.start()
-        try:
+        with _interrupted(home, "run", str(task)) as proc:
             _until_marked(proc, fixing)
             run_dir = taskfile.only_run(home)
             # Close the earlier review as a harness that handed in `done` with no final text does.
@@ -114,9 +125,6 @@ class ReviewerPutInPlaceMidReview(unittest.TestCase):
             _refill(home, fakes["codex"], "prov-b")
             go.touch()
             _until_marked(proc, picked)
-        finally:
-            _kill_strays(home)
-            proc.join(timeout=30)
 
         # Simulate interruption right after lp.save() and before beta's first turn folder exists.
         shutil.rmtree(run_dir / "round-1/reviewer-beta")
@@ -147,12 +155,8 @@ class ReviewerPutInPlaceMidReview(unittest.TestCase):
         task = taskfile.write(home, rig.path)
         # Ensure gamma is drawn ahead of beta so gamma reviews first and falls back to beta.
         env = {"AK_PICK_DRAW": FALLBACK_DRAW}
-        proc = home.spawn("run", str(task), "--no-merge", env=env)
-        try:
-            until_true(picked.exists, bound=60)
-        finally:
-            _kill_strays(home)
-            proc.wait(timeout=30)
+        with _interrupted(home, "run", str(task), "--no-merge", env=env) as proc:
+            _until_marked(proc, picked)
         run_dir = taskfile.only_run(home)
         self.assertEqual([r["role"] for r in fakes["muse"].runs()], ["reviewer"])
 
@@ -167,12 +171,8 @@ class ReviewerPutInPlaceMidReview(unittest.TestCase):
         # else mints sid-codex-<n>, so sid-codex-2 proves beta started with no session.
         picked2 = fakes["codex"].dir / "picked2"
         fakes["codex"].behave({"sh": f"touch {picked2}; sleep 60"})
-        proc2 = home.spawn("run", "resume", run_dir.name, env=env)
-        try:
-            until_true(picked2.exists, bound=60)
-        finally:
-            _kill_strays(home)
-            proc2.wait(timeout=30)
+        with _interrupted(home, "run", "resume", run_dir.name, env=env) as proc:
+            _until_marked(proc, picked2)
         beta_sid = (run_dir / "round-1/reviewer-beta/session_id").read_text().strip()
         self.assertEqual(beta_sid, "sid-codex-2")
 
