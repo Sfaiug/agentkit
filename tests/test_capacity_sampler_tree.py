@@ -2,9 +2,11 @@
 
 from contextlib import contextmanager
 import ctypes
+import fcntl
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -445,11 +447,19 @@ class RunStorageTreeBytes(unittest.TestCase):
         finally:
             close_fn(fd)
 
-    def _statx(self, answer):
+    def _statx(self, answer, *, blocks=None):
         """Stand in for libc's statx on any host: `answer(fd)` is (result, returned mask, mount ID)."""
+        real_fstat = os.fstat
         def call(fd, path, flags, mask, out):
-            self.assertEqual((path, flags, mask), (b"", 0x1000, 0x1000))
-            result, out.mask, out.mnt_id = answer(fd)
+            self.assertEqual((path, flags, mask), (b"", 0x1000, 0x1405))
+            result, returned, mount = answer(fd)
+            info = real_fstat(fd)
+            # Write the Linux layout independently of the sampler's ctypes fields.
+            struct.pack_into("=I", out, 0, returned)
+            struct.pack_into("=I", out, 0x10, info.st_nlink)
+            struct.pack_into("=H", out, 0x1c, info.st_mode)
+            struct.pack_into("=q", out, 0x30, info.st_blocks if blocks is None else blocks)
+            struct.pack_into("=Q", out, 0x90, mount)
             return result
         return patch.object(run_storage, "_statx", return_value=call)
 
@@ -460,13 +470,52 @@ class RunStorageTreeBytes(unittest.TestCase):
                 patch.object(retention, "mount_id", side_effect=AssertionError("proc read") if direct else answer):
             yield
 
-    def test_a_mount_report_on_the_open_entry_spares_a_proc_file_per_name(self):
+    def _populated_tree(self):
         tree = self._tmp() / "acme"
         (tree / "sub").mkdir(parents=True)
         files = [d / f"f{i}" for d in (tree, tree / "sub") for i in range(20)]
         for p in files:
             p.write_bytes(b"x" * 4096)
-        expected, real_mount = sum(p.lstat().st_blocks * 512 for p in files), retention.mount_id
+        return tree, files, sum(p.lstat().st_blocks * 512 for p in files)
+
+    def test_one_report_can_cover_mount_and_allocation(self):
+        tree, files, expected = self._populated_tree()
+        entries = [p.lstat().st_ino for p in [*files, tree / "sub"]]
+        mount, real_fstat = 1 << 35, os.fstat
+
+        def record(fd, calls):
+            info = real_fstat(fd)
+            if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_PATH:
+                calls.append(info.st_ino)
+            return info
+
+        def answer(fd):
+            record(fd, reports)
+            return 0, mask, mount
+
+        for mask in (0x1405, 0x1404, 0x1401, 0x1005, 0x405, 0x5405):
+            reports, stats = [], []
+            with self.subTest(mask=hex(mask)), self._statx(answer), \
+                    patch.object(os, "fstat", lambda fd: record(fd, stats)), \
+                    patch.object(retention, "mount_id", return_value=mount) as fallback:
+                self.assertEqual(self._measure(tree, mount=mount), expected)
+                self.assertCountEqual(reports, entries)
+                self.assertCountEqual(stats, [] if mask == 0x1405 else entries)
+                self.assertEqual(fallback.called, mask in (0x405, 0x5405))
+
+        target = files[-1].stat()
+        for mask in (0x1405, 0x1005):
+            with self.subTest(foreign=hex(mask)), self._statx(lambda fd: (
+                    0, mask, mount + os.path.samestat(real_fstat(fd), target))), \
+                    patch.object(retention, "mount_id", side_effect=AssertionError("proc read")):
+                self.assertIsNone(self._measure(tree, mount=mount))
+        for blocks in (-1, 1 << 32):
+            with self.subTest(blocks=blocks), self._statx(lambda fd: (0, 0x1405, mount), blocks=blocks):
+                self.assertEqual(self._measure(tree, mount=mount), None if blocks < 0 else len(files) * blocks * 512)
+
+    def test_a_mount_report_on_the_open_entry_spares_a_proc_file_per_name(self):
+        tree, files, expected = self._populated_tree()
+        real_mount = retention.mount_id
         fd = os.open(tree, retention.read_flags(directory=True))
         self.addCleanup(os.close, fd)
         mount = real_mount(fd)
@@ -495,7 +544,9 @@ class RunStorageTreeBytes(unittest.TestCase):
         # The host's own statx, where it has one, names the same mount as the fallback.
         run_storage._statx.cache_clear()
         self.assertEqual((ctypes.sizeof(run_storage._Statx), run_storage._Statx.mnt_id.offset), (256, 0x90))
-        self.assertIn(run_storage._reported_mount(fd), (None, mount))
+        report = run_storage._mount_report(fd)
+        if report is not None:
+            self.assertEqual(report.mnt_id, mount)
 
     def test_counts_single_link_regular_files_and_skips_others_without_atime_change(self):
         root = self._tmp()
@@ -616,7 +667,6 @@ class RunStorageTreeBytes(unittest.TestCase):
                 False if next(s, False) else (_ for _ in ()).throw(NotADirectoryError("stop")))))
 
     def test_vanishing_entries_unreadable_directory_failure_and_retry(self):
-        import fcntl
         root = self._tmp()
         tree, sub = root / "tree", root / "tree" / "sub"
         (sub / "leaf").mkdir(parents=True)
@@ -651,7 +701,7 @@ class RunStorageTreeBytes(unittest.TestCase):
         self.assertEqual(self._measure(tree), expected)
         keep_stat = keep.lstat()
         bad_stat = type("BadStat", (), {"__getattr__": lambda self, n: getattr(keep_stat, n), "st_blocks": -1})()
-        with patch.object(os, "fstat", side_effect=lambda f: (
+        with patch.object(run_storage, "_statx", return_value=None), patch.object(os, "fstat", side_effect=lambda f: (
                 bad_stat if os.path.samestat(st := real_fstat(f), keep_stat) else st)):
             self.assertIsNone(self._measure(tree))
         # Close errors during descent or cancellation still unwind every owned handle.
