@@ -171,6 +171,44 @@ class CapacityMeasuredPeaks(unittest.TestCase):
         self.assertEqual(history.recent_peak_rss_mb(prices), 7)
         self.assertEqual(set(prices.runs), {"suite"})
 
+    def test_admission_prices_recent_runs_from_the_index_alone(self):
+        checkout = "/work/acme"
+        for i in range(4):
+            self.add_run(f"r{i}", peak=100 + i, finished=WINDOW_START + i, receipt_repo=checkout)
+        self.add_run("old", peak=900, finished=WINDOW_START - 1, receipt_repo=checkout)
+        self.add_run("stopped", peak=800, state="stopped", receipt_repo=checkout)
+        self.add_run("suite", peak=700, receipt_repo="/work/.agentkit/tmp/acme")
+
+        def price_plan():
+            plan = []
+
+            class Reader(sqlite3.Connection):
+                def execute(self, sql, *args):
+                    rows = super().execute("EXPLAIN QUERY PLAN " + sql, *args)
+                    plan.extend(row[3] for row in rows)
+                    return super().execute(sql, *args)
+
+            connect = sqlite3.connect
+            by_repo = history.PeakPrices()
+            with patch.object(sqlite3, "connect", lambda *a, **kw: connect(*a, factory=Reader, **kw)):
+                self.assertEqual(history.recent_peak_rss_mb(by_repo), 101.5)
+            self.assertEqual(by_repo, {checkout: 102})
+            self.assertEqual(len(plan), 1)
+            return plan[0]
+
+        covering = "SEARCH runs USING COVERING INDEX measured_peaks (finished_at>? AND finished_at<?)"
+        self.assertIn(covering, price_plan())
+        with closing(sqlite3.connect(history.path())) as db:
+            db.execute("DROP INDEX measured_peaks")
+            db.execute("CREATE INDEX measured_peaks ON runs(finished_at) "
+                       "WHERE finished_at IS NOT NULL AND peak_rss_mb > 0")
+            before = db.execute("PRAGMA schema_version").fetchone()
+            price_plan()
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone(), before)
+
+        history.update_run("r0", rounds_used=2)
+        self.assertIn(covering, price_plan())
+
     def test_admission_skips_old_rows_as_the_archive_grows(self):
         self.add_run("edge", finished=WINDOW_START)
         connect = history._connect
