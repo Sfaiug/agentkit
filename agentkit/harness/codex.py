@@ -2251,42 +2251,50 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
     def old(stamp):
         return 0 < stamp < time.time() - LOST_AFTER
 
-    def queued(client):
-        """Whether the queue holds the line, None where its answer does not say."""
-        # One page is the whole queue: Codex refuses a 101st line (0.180.0, 1 Jan 2027).  Read over
-        # several, a line moves onto a page already read when one before it goes.
-        page = client.call("thread/queue/list", {"threadId": expected, "limit": 100})
-        if (page.get("nextCursor") is not None or not isinstance(entries := page.get("data"), list)
-                or not all(isinstance(entry, dict) for entry in entries)):
-            return None
-        return any(entry.get("clientUserMessageId") == message_id for entry in entries)
+    def queue(client, size):
+        """The message id of each line in the queue, read `size` at a time."""
+        ids, more = [], {}
+        for _ in range(100 // size):        # Codex refuses a 101st line (0.180.0, 1 Jan 2027)
+            page = client.call("thread/queue/list", {"threadId": expected, "limit": size, **more})
+            ids += [entry["clientUserMessageId"] for entry in page["data"]]
+            if page.get("nextCursor") is None:
+                return ids
+            more = {"cursor": page["nextCursor"]}
+        raise config.Error("Codex's queue goes on past its most lines")
 
     def read(client, target):
-        if pages(client, params):
+        listed, whole = {}, {}
+        absent = pages(client, params, False, listed)
+        if absent:
             return True
         # What the queue holds no turn has yet.  One of hours takes 2 to 5.5 s to read whole
         # (1 Jan 2027), which its caller needs to begin that line (`start_submission`): none is
         # unless the queue says that it does not hold it.
-        held = None
-        with contextlib.suppress(OSError, config.Error):
-            held = queued(client)
-        if held is not False:
-            return None
-        absent, listed, whole = None, {}, {}
+        last = params | {"limit": 1, "itemsView": "full"}
+        try:
+            if message_id in queue(client, 100):
+                return None
+        except _TooLarge:
+            # Its images can pass what ak reads at once, and that answer then stands unread on this
+            # connection.  One line a page, any that goes meanwhile moves the next onto a page read
+            # already, so only two readings alike say what it holds: 1.5 s each of 17 MB (1 Jan 2027).
+            with contextlib.closing(Client(target.socket, deadline=deadline)) as client:
+                ids = queue(client, 1)
+                return None if message_id in ids or queue(client, 1) != ids else pages(client, last)
         launch = since is not None and old(offered_at) and path_for(config.session_record(name) or {})
+        still = False
         with contextlib.suppress(OSError, config.Error):
             if launch and old(launch.stat().st_mtime):
                 thread = client.call("thread/read", {"threadId": expected, "includeTurns": False}).get("thread")
-                if (isinstance(thread, dict) and thread.get("id") == expected
-                        and type(thread.get("updatedAt")) is int and old(thread["updatedAt"])):
-                    # listed afresh: the line may have left the queue for a turn since the first look
-                    absent = pages(client, params, False, listed)
-        if absent:
-            return True
+                still = (isinstance(thread, dict) and thread.get("id") == expected
+                         and type(thread.get("updatedAt")) is int and old(thread["updatedAt"]))
+        if not still:
+            absent = None
         # A summary gives a turn's first message alone: one that went into a turn its owner had
-        # just begun stands behind theirs (measured on 0.180.0, 27 Dec 2026).
+        # just begun stands behind theirs (measured on 0.180.0, 27 Dec 2026).  Read after the queue,
+        # this also has a turn the line left it for since the summaries.
         try:
-            return pages(client, params | {"limit": 1, "itemsView": "full"}, absent, whole)
+            return pages(client, last, absent, whole)
         except _TooLarge:
             # that turn may have the line, unless every one begun since the offer was read
             return absent if all(at < since or turn in whole for turn, at in listed.items()) else None

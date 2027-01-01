@@ -23,7 +23,8 @@ class SideChat(MainResult):
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
         self.overloaded, self.escaped, self.standing, self.cursor, self.after_list = False, False, [], None, QUIET
-        self.goal, self.whole = "usageLimited", 0       # seconds a turn takes to read whole
+        self.goal, self.whole, self.summary = "usageLimited", 0, 0      # seconds a turn takes to read, whole or not
+        self.heavy = False      # its queue is too large to read at once
         self.loaded = {}        # beside main: each thread's source, or the error its server answers of it
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
         codex.time.time = watch.time.time
@@ -64,10 +65,17 @@ class SideChat(MainResult):
                                "path": str(self.paths[params["threadId"]]), "updatedAt": 10000}}
         if method == "thread/queue/list":
             self.after_list()
+            if self.heavy and params.get("limit") != 1:
+                return self.chunks.append(b"\x81\x7f" + (17 << 20).to_bytes(8, "big"))     # a frame no look reads
+            if self.heavy:
+                at = int(params.get("cursor", 0))
+                return {"data": self.standing[at:at + 1], "nextCursor": str(at + 1) if at + 1 < len(self.standing) else None}
             return {"data": self.standing, "nextCursor": self.cursor}
         if method == "thread/turns/list":
-            self.now += self.whole if "itemsView" in params else 0
-            return {"data": self.turns if self.starts else [], "nextCursor": None}
+            self.now += self.whole if "itemsView" in params else self.summary
+            shown = None if "itemsView" in params else 1        # a summary has a turn's first message alone
+            return {"data": [turn | {"items": turn["items"][:shown]} for turn in self.turns] if self.starts else [],
+                    "nextCursor": None}
         if method.startswith("thread/goal/"):
             return {"goal": None if self.goal is None else {"status": self.goal}}
         if method == "thread/queue/add" and self.overloaded:
@@ -194,6 +202,37 @@ class SideChat(MainResult):
         self.escaped, self.whole = True, 5.1
         for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
             self.told_once(*caller())
+
+    def behind_its_owner(self):
+        """A wait's line, offered long ago, in the turn its owner had just begun."""
+        content = lambda text: [{"type": "text", "text": text}]
+        mark = {"harness": "codex", "conversation": "main", "message_id": "result", "at": 10000, "source": "ak",
+                "text": WAIT["over"], "line": WAIT["over"]}
+        watch.time.time.return_value = 10000 + codex.LOST_AFTER + 100
+        self.turns = [{"id": "latest", "startedAt": 10000, "items": [
+            {"type": "userMessage", "clientId": name, "content": content(text)}
+            for name, text in (("owner", "check this"), ("result", mark["text"]))]}]
+        return self.wait_end(typed=mark)
+
+    def test_one_look_has_time_for_a_summary_and_a_turn_read_whole(self):
+        self.summary, self.whole = 0.4, 4.4
+        send, _mark, told = self.behind_its_owner()
+        send()
+        self.assertEqual((told(), self.queued), (True, []))
+
+    def test_a_queue_too_large_to_read_at_once_is_read_line_by_line(self):
+        self.heavy, lines = True, [{"id": str(n), "clientUserMessageId": str(n), "input": []} for n in range(3)]
+        send, _mark, told = self.behind_its_owner()
+        self.standing, reads = lines[:], []
+        # one that goes while it is read moves another onto a page read already: read whole for none
+        self.after_list = lambda: reads.append(1) or len(reads) == 3 and self.standing.pop(0)
+        self.whole = 5.1
+        before = self.now
+        send()
+        self.assertEqual((told(), self.queued, self.now), (False, [], before))
+        self.after_list, self.whole, self.standing = QUIET, 0, lines[:]
+        send()
+        self.assertEqual((told(), self.queued), (True, []))
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True

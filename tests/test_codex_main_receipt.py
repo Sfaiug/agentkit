@@ -148,7 +148,7 @@ class MainReceipt(LocalPeer, FreshStart):
         data = {"data": [{"id": "turn-99", "items": [OTHER], "startedAt": 99}] if page is None else page}
         queue = {"data": [{"id": f"queued-{name}", "clientUserMessageId": name} for name in queued], **extra}
         steps = [(LIST, data), (QUEUE, queue), (READ, {"thread": {"id": "main", "updatedAt": moved}}),
-                 *[(LIST, data)] * (moved == 100), (WHOLE, whole or data), *then]
+                 (WHOLE, whole or data), *then]
         replies = [frame({"id": serial, "result": result}) for serial, (_, result) in enumerate(steps, 3)]
         asked = [request | {"id": serial} for serial, (request, _) in enumerate(steps, 3)]
         # the later replies stand ready, asked for or not
@@ -163,7 +163,7 @@ class MainReceipt(LocalPeer, FreshStart):
         os.utime(codex.path_for(config.session_record("acme")), (100, 100))
         before = [{"id": "turn-99", "items": [OTHER], "startedAt": 99}]
         too_large = b"\x81\x7f" + (17 << 20).to_bytes(8, "big")      # a frame no look reads
-        closed, refused = b"\x88\x00", frame({"id": 7, "error": {"message": "failed to load rollout"}})
+        closed, refused = b"\x88\x00", frame({"id": 6, "error": {"message": "failed to load rollout"}})
         # one begun since the offer may have the line behind its owner's message, one from before has not
         since = {"id": "turn-100", "items": [OTHER], "startedAt": 100}
         beyond = dict(page=[since, *before], whole={"data": [since], "nextCursor": "older"}, full=too_large,
