@@ -3,8 +3,8 @@
 A rule names the knowledge, a pattern `git grep` finds it by, the pathspecs that are its home,
 and `max`: the count of matching lines outside that home on the day the rule was written.
 A rule's `names` are what the pattern also finds that is not that knowledge, such as ak's own
-names or another rule's: a line counts only if the pattern still finds something once they are
-taken out of it.
+names or another rule's: a line counts only if the pattern still finds something in it once they
+are taken out of its file, a wrapped one too.
 A rule with `receivers` instead counts the lines of ak's own Python, as on disk, where an
 attribute on one of those spellings of its home's module, as written, names one of that module's
 recovery helpers (tests/every_file.py RECOVERY), each at the line the attribute ends on.
@@ -290,13 +290,13 @@ RULES = [
     # The next three are asked elsewhere and written at home alone.  Each line naming one, or
     # statement for the third, counts, whatever it does with it: a pattern of the ways to write
     # one missed more at each review.  Only a plain question (`names`) is left out: a `.get` of
-    # the key, or whether the receipt exists.
+    # the key, or whether the receipt exists, its path given with calls at most two deep.
     # A checkout whose work could not be saved is marked, and stays while it is: unmarked
     # elsewhere, the only copy could go.
     {"name": "kept checkout",
      "flags": (),
      "pattern": r"\bcheckout_kept\b",
-     "names": r"""\.get\(["']checkout_kept["']\)""",
+     "names": r"""\.get\(\s*["']checkout_kept["']""",
      "home": ("agentkit/worktrees.py",),
      "max": 0},
     # A job's receipt written past job.py is written past the claim that keeps two schedulers off
@@ -304,7 +304,7 @@ RULES = [
     {"name": "job receipt path",
      "flags": (),
      "pattern": r"\breceipt_path\(",
-     "names": r"\breceipt_path\([^()]*\)\.exists\(\)",
+     "names": r"\breceipt_path\(([^()]|\(([^()]|\([^()]*\))*\))*\)\s*\.exists\(\)",
      "home": ("agentkit/job.py",),
      "max": 3},
     # How a seat's `ak wait` ended, and that it was told, is `wait_mark`'s to write, which first
@@ -314,7 +314,7 @@ RULES = [
      "statements": True,
      "pattern": r"""\bwait\b.*\b(told|over)(["']|=)|\b(told|over)(["']|=).*\bwait\b|"""
                 r"seat_(write|put)\(.*\bwait\b",
-     "names": r"""\.get\(["'](told|over)["']\)""",
+     "names": r"""\.get\(\s*["'](told|over)["']""",
      "home": ("agentkit/watch.py",),
      "max": 2},
     # A recovery helper is its module's alone: each call of one elsewhere, or use as a callback,
@@ -404,15 +404,22 @@ def product_python():
 
 
 def statements(text):
-    """Each `(line, statement)` of Python's `text`: the line it starts on, and its lines as one."""
-    lines, start = text.split("\n"), None
+    """Each `(line, statement, keywords)` of Python's `text`: the line it starts on, its lines as
+    one, and each name given a value inside its brackets as `name= `, however that is spaced."""
+    lines, start, keywords, depth, before = text.split("\n"), None, "", 0, ""
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
         if token.type == tokenize.NEWLINE:     # a line end inside a statement is an NL
-            yield start, " ".join(line.strip() for line in lines[start - 1:token.start[0]])
-            start = None
+            yield (start, " ".join(line.strip() for line in lines[start - 1:token.start[0]]),
+                   keywords)
+            start, keywords = None, ""
         elif start is None and token.type not in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT,
                                                   tokenize.DEDENT):
             start = token.start[0]
+        if token.type == tokenize.OP:
+            depth += (token.string in "([{") - (token.string in ")]}")
+            if depth and token.string == "=":
+                keywords += f"{before}= "
+        before = token.string
 
 
 def references(rules):
@@ -454,8 +461,8 @@ def outside(rule):
         return references([rule])[rule["name"]]
     if "statements" in rule:
         return [f"{where}:{line}:{statement}" for where, text in product_python()
-                if where not in rule["home"] for line, statement in statements(text)
-                if re.search(rule["pattern"], re.sub(rule["names"], "", statement))]
+                if where not in rule["home"] for line, statement, keywords in statements(text)
+                if re.search(rule["pattern"], keywords + re.sub(rule["names"], "", statement))]
     proc = subprocess.run(["git", "-C", str(REPO), "grep", "-n", "-I", "--no-color", "-E",
                            *rule["flags"], "-e", rule["pattern"], *SCOPE,
                            *(f":!{home}" for home in rule["home"])],
@@ -466,8 +473,14 @@ def outside(rule):
     found = proc.stdout.split("\n")[:-1]
     if rule.get("names"):
         case = re.I if "-i" in rule["flags"] else 0     # as git grep matched: `İ` folds to `i`
-        found = [line for line in found if re.search(
-            rule["pattern"], re.sub(rule["names"], "", line.split(":", 2)[2], flags=case), case)]
+
+        @functools.cache
+        def left(where):
+            text = (REPO / where).read_bytes().decode(errors="replace")
+            return re.sub(rule["names"], lambda name: "\n" * name[0].count("\n"), text,
+                          flags=case).split("\n")
+        found = [line for line in found for where, number, _ in [line.split(":", 2)]
+                 if re.search(rule["pattern"], left(where)[int(number) - 1], case)]
     return found
 
 
