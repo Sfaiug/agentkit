@@ -54,7 +54,6 @@ class MeterSweepKeepsCrossing(unittest.TestCase):
             for module, values in (
                 (menu, dict(
                     usage_rows=lambda _, **_kw: [row],
-                    run_records=lambda **_kw: [],
                     usage_cells=lambda *args: [(row[0], row[1], state["left"],
                                                 f"{state['left']}% left")],
                     login_notes=lambda *args: [(None, None, None)],

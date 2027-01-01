@@ -209,10 +209,11 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
                                                                for line in s.splitlines()))
             self.assertIn("› Machines", cfg_screen)
             term.keys("Enter")
-            screen = step(lambda s: "config · machines" in s and "+ add a machine" in s, "Down", "Enter")
+            screen = step(lambda s: "config · machines" in s and "+ add a machine" in s,
+                          "Down", "Left", "Left", "Space")      # its builds mark, on its row
             self.assertTrue(all(n in screen for n in ("Home Studio", "Mac mini", "Backup Box")) and BOX not in screen)
-            step(lambda s: "config · machines · Mac mini" in s and "builds and reviews" in s, "Space")
-            step("○ off", *(["Escape"] * 4))
+            step(lambda s: "› Mac mini" in s and "□ builds" in s.split("› Mac mini")[1],
+                 *["Escape"] * 3)
             self.assertEqual((akconfig.read(home)["machines"][BOX]["work"], term.exit_code()), (["tests"], 0))
             home.write(".agentkit/state/server", "acme-mini\n")
             self.assertIn("client of Mac mini", home.ak("run", "status").err)

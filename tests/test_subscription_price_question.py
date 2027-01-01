@@ -202,18 +202,17 @@ class SubscriptionPriceQuestion(Sandbox):
                 config.save(c)
 
         self.cfg["providers"]["anthropic"]["accounts"] = [*first]
-        for wide, (plan, cost, keys, paid, waits) in itertools.product((80, 110), (
-                ("max 5x", 90, "enter", None, None), ("max 5x", 90, "right enter 9 5 enter", 95, None),
-                ("free", 0, "enter", None, None), ("pro", 18, "enter", None, None),
-                ("max 5x", 90, "left enter right enter", None, None),
-                ("max 5x", 90, "down up enter", None, None),
-                ("max 5x", 90, "add keep", None, None),
-                ("pro", 18, "up other 1 5 enter", 15, None),
-                ("pro", 18, "down other esc", None, None),
-                ("pro", 18, "+ other esc", None, None),
-                ("pro", 18, "120 up enter 95 esc down enter", None, None),  # resized as one is typed
-                ("Max 40x", None, "", None, None),              # a plan of no known price
-                ("max 5x", None, "", None, "claude"))):         # a run waits for its security key
+        for wide, (plan, cost, keys, paid) in itertools.product((80, 110), (
+                ("max 5x", 90, "enter", None), ("max 5x", 90, "right enter 9 5 enter", 95),
+                ("free", 0, "enter", None), ("pro", 18, "enter", None),
+                ("max 5x", 90, "left enter right enter", None),
+                ("max 5x", 90, "down up enter", None),
+                ("max 5x", 90, "add keep", None),
+                ("pro", 18, "up other 1 5 enter", 15),
+                ("pro", 18, "down other esc", None),
+                ("pro", 18, "+ other esc", None),
+                ("pro", 18, "120 up enter 95 esc down enter", None),    # resized as one is typed
+                ("Max 40x", None, "", None))):                  # a plan of no known price
             config.save(self.cfg)
             self.write_state(first, [])
             lines, frame = [], terminal.frame
@@ -262,18 +261,16 @@ class SubscriptionPriceQuestion(Sandbox):
                         self.assertIn("› Claude II", shown())
                         self.assertIn("⏎ save", shown())
                         self.assertIn("  + add a subscription", lines)
-            with self.subTest(wide=wide, plan=plan, keys=keys, waits=waits), redirect_stdout(io.StringIO()), \
+            with self.subTest(wide=wide, plan=plan, keys=keys), redirect_stdout(io.StringIO()), \
                     patch.multiple(terminal, frame=drawn, read_key=Mock(side_effect=keyed()),
                                    width=lambda: wide), \
                     patch.object(menu, "config_add_provider", add), \
                     patch.object(menu, "config_remove_provider", return_value=""), \
-                    patch.object(menu, "key_harness", lambda login, _: waits if login == (
-                        "anthropic", "new") else None), \
                     patch.object(logins, "renewed", lambda *_: self.write_state(
                         {**first, "new": (None if paid else plan, None)}, [])):
                 menu.config_subscriptions(self.cfg, None)
                 self.assertNotIn(asks, shown())
-                self.assertIn("⏎ sign in" if waits else "⏎ change the price", shown())
+                self.assertIn("⏎ change the price", shown())
                 self.assertEqual(config.load()["money"].get("paid"),
                                  paid and {"EUR": {"anthropic": {plan: paid}}})
 

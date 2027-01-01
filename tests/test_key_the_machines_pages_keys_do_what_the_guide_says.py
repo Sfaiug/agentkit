@@ -1,7 +1,6 @@
-"""On `c`, Machines, the home's page holds its `builds and reviews` and `tests` marks alone, Space
-alone flips them, Enter leaves config.toml's `work` as it was and the key line names no Enter; on a
-stand-in's page, the key line reads `⏎ pick` on `make this the home` and `⏎ take back` on
-`becoming the home`."""
+"""On `c`, Machines, Space alone flips the home's `builds` and `tests` marks, Enter
+leaves config.toml's `work` as it was and the key line names no Enter; on a stand-in's word, the
+key line reads `⏎ make home`, and `⏎ stay home` once it is to be the home."""
 
 from pathlib import Path
 import sys
@@ -17,7 +16,7 @@ TOLD, LATER, AT = "1789000000 50000 acme-boot-1", "1789000180 50180 acme-boot-1"
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class TheMachinesPagesKeysDoWhatTheGuideSays(unittest.TestCase):
-    def test_a_page_holds_its_marks_alone_and_its_keys_follow_the_guide(self):
+    def test_a_row_s_marks_and_word_follow_the_guide(self):
         reading = lambda name: {"checks": [[AT, True]], "said": {"at": AT, "name": name,
             "cores": 4, "battery": False, "memory_mb": 8192, "free_mb": 4096, "load": 1}}
         key_line = lambda s: next(line for line in reversed(s.splitlines()) if line.strip())
@@ -38,34 +37,22 @@ class TheMachinesPagesKeysDoWhatTheGuideSays(unittest.TestCase):
             term.open("Machines")
             term.wait(on_list)
 
-            # Home's page: Enter leaves work as it was, and the key line names no Enter.
-            term.keys("Enter")
-            for row, step, after in (("builds and reviews ● on", "Down", "tests ○ off"),
-                                     ("tests ○ off", "Up", "builds and reviews ● on")):
-                page = term.wait(lambda s, row=row: "config · machines · this one" in s
-                                 and f"› {row}" in " ".join(s.split()) and "esc back" in s)
-                self.assertEqual(len([*filter(str.strip, page.splitlines()[2:])]), 3, page)
-                keys = key_line(page)
-                self.assertTrue("␣ mark" in keys and "⏎" not in keys, keys)
-                term.keys("Enter", step)
-                term.wait(lambda s, row=after: f"› {row}" in " ".join(s.split()))
-                self.assertEqual(akconfig.read(home)["work"], ["turns"])
-            term.keys("Escape")
-            term.wait(on_list)
+            # The home's marks: Enter leaves work as it was, and the key line names no Enter.
+            for row in ("■ builds [□ tests]", "[■ builds] □ tests"):
+                term.keys("Left")
+                term.wait(lambda s, row=row: row in " ".join(s.split())
+                          and "␣ mark" in key_line(s) and "⏎" not in key_line(s))
+                term.keys("Enter")
 
-            # Stand-in's pages (listed and apart): `⏎ pick` and `⏎ take back`.
-            for title, downs in (("acme-box", 2), ("acme-mini", 0)):
-                term.keys("Down", "Enter")
-                term.wait(lambda s, title=title: f"config · machines · {title}" in s
-                          and "make this the home" in s and "esc back" in s)
-                if downs:
-                    term.keys(*(["Down"] * downs))
-                for want, key, act in (("› make this the home", "⏎ pick", ("Enter",)),
-                                       ("› becoming the home", "⏎ take back", ("Enter",)),
-                                       ("› make this the home", "⏎ pick", ("Escape",))):
-                    self.assertIn(key, key_line(term.wait(want)))
-                    term.keys(*act)
-                term.wait(on_list)
+            # A stand-in's word (listed and apart): `⏎ make home` and `⏎ stay home`.
+            for name, keys in (("acme-box", ("Down", "Right")), ("acme-mini", ("Down",))):
+                term.keys(*keys)
+                for want in ("make home", "stay home"):
+                    term.wait(lambda s, name=name, want=want: f"› {name} " in s
+                              and f"[{want}]" in s and f"⏎ {want} " in key_line(s))
+                    term.keys("Enter")
+                term.wait("[make home]")
+                self.assertEqual(akconfig.read(home)["work"], ["turns"])
 
             term.keys("Escape", "Escape", "Escape")
             self.assertEqual((term.exit_code(), home.calls("ssh")), (0, []))

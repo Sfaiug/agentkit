@@ -39,7 +39,7 @@ class ARowThePointerLightsStaysUnderIt(unittest.TestCase):
         self.term.wait("› + add a machine")     # the last row on the page, the keys above it
         self.term.keys("Up")
         shown = steady(self.term, lambda screen: len(screen.splitlines()[1]) == 27
-                       and "› acme-mini" in screen).splitlines()
+                       and "› acme-m…" in screen).splitlines()
         row = next(number for number, line in enumerate(shown, 1) if "+ add a machine" in line)
         self.term.type(point(5, row))
         lit = steady(self.term, lambda screen: "› + add a machine" in screen
