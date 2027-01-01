@@ -338,7 +338,7 @@ class Join(JoinBench):
 
         def stop(wt, tip):
             if hook:
-                # Git has moved the branch but has yet to clear the operation.
+                # Stop Git at the hook, before it clears the operation.
                 path = wt / ".git/hooks" / hook
                 path.parent.mkdir(exist_ok=True)
                 path.write_text("#!/bin/sh\nkill -9 $PPID\n")
@@ -358,11 +358,17 @@ class Join(JoinBench):
     def resumes_integration(self, how, hook=None):
         lp = self.interrupted_integration(how, hook)
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
-        self.assertFalse(gitcall.in_progress(lp.wt, how))
+        self.assertFalse(gitcall.in_progress(lp.wt, how, "cherry-pick"))
         self.assertEqual(run.git(lp.wt, "diff", "--name-only", "origin/main", "HEAD"), "work.txt")
 
     def test_an_interrupted_rebase_restarts_from_the_reviewed_branch(self):
         self.resumes_integration("rebase")
+
+    def test_an_interruption_before_committing_a_rebase_pick_resumes(self):
+        self.resumes_integration("rebase", "prepare-commit-msg")
+
+    def test_an_interruption_after_committing_a_rebase_pick_resumes(self):
+        self.resumes_integration("rebase", "post-commit")
 
     def test_an_interruption_in_post_rewrite_resumes(self):
         self.resumes_integration("rebase", "post-rewrite")

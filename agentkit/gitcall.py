@@ -2519,13 +2519,16 @@ _Integration = namedtuple("_Integration", "wt identity writing branch expected s
 
 
 def _operation(own):
-    stops = [(how, own / name) for how, names in STOPS.items() for name in names
-             if os.path.lexists(own / name)]
+    stops = {name: how for how, names in STOPS.items() for name in names if os.path.lexists(own / name)}
+    # Git keeps CHERRY_PICK_HEAD while committing each pick of a rebase, including during hooks.
+    if "rebase-merge" in stops:
+        stops.pop("CHERRY_PICK_HEAD", None)
     if not stops:
         return ()
     if len(stops) != 1:
         raise ValueError("multiple Git operations in progress")
-    how, path = stops[0]
+    name, how = stops.popitem()
+    path = own / name
     if how == "merge":
         marker = _metadata_input(path)
         return how, marker[2].strip(), marker
