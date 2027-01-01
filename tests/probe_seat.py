@@ -1,11 +1,12 @@
 """Prove a seat takes ak's longest lines and a Claude Code question reads as asking.
 
-    python3 tests/probe_seat.py NAME [--wait SECONDS]
+    python3 tests/probe_seat.py NAME [--wait SECONDS] [--send-status]
 
 At an empty prompt send a line of `watch.longest()` characters, send another while working
 and wait for the empty prompt again. On Claude Code also ask for one question, answer it
 and wait for the turn to end. Exit 1 naming the first unmet step and the pane's last rows,
-or os.EX_TEMPFAIL where ak put that step's line off before any of it went in.
+or os.EX_TEMPFAIL where ak put that step's line off before any of it went in.  With
+--send-status a first line typed but not sent exits NO_ENTER or ENTERED instead of 1.
 """
 
 import argparse
@@ -20,6 +21,8 @@ sys.path.insert(0, str(REPO))
 from agentkit import config, orch, watch  # noqa: E402
 
 POLL = 0.2
+# Whether tmux took an Enter for the first line: tests/smoke.sh labels each apart.
+NO_ENTER, ENTERED = 80, 81
 ERRORS = (config.Error, OSError, ValueError, TypeError, KeyError, re.error)
 HEADS = ("Run sleep 20 in the foreground, then reply with one word: OK.",
          "Run sleep 20 in the foreground, then reply OK.",
@@ -81,7 +84,7 @@ def fail(step, reason, pane="", notes=()):
     return 1
 
 
-def probe(name, wait):
+def probe(name, wait, send_status=False):
     try:
         session = orch.find(name)
         if session is None:
@@ -157,20 +160,23 @@ def probe(name, wait):
         return fail(step, f"did not read {label} (state={state!r}, rule={rule!r}, draft={shown!r})", pane)
 
     def send_step(step, heads=None, *, line=None, patience=0):
-        logs = []
+        logs, entered = [], []
         try:
             if heads:
                 line = probe_line(watch.longest(), heads)
             deadline = time.monotonic() + patience
             # None is a line put off before any of it went in, so it is safe to try again.
-            while ((sent := watch.type_checked(session, line, logs.append, harness=harness)) is None
+            while ((sent := watch.type_checked(session, line, logs.append, harness=harness,
+                                               entered=entered.append)) is None
                    and time.monotonic() < deadline):
                 time.sleep(POLL)
         except ERRORS as exc:
             return fail(step, str(exc), fresh_pane(), logs)
         if sent is not True:
             fail(step, f"type_checked returned {sent!r}", fresh_pane(), logs)
-            return os.EX_TEMPFAIL if sent is None else 1
+            if sent is None:
+                return os.EX_TEMPFAIL
+            return (ENTERED if entered else NO_ENTER) if send_status and step == 2 else 1
 
     def working(pane):
         return watch.screen_state(harness, pane)[0] == "working"
@@ -236,8 +242,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Probe a seat through watch.")
     parser.add_argument("name", help="seat name")
     parser.add_argument("--wait", type=whole_seconds, default=120, metavar="SECONDS")
+    parser.add_argument("--send-status", action="store_true",
+                        help=f"exit {NO_ENTER} where step 2 fails with no Enter, {ENTERED} after one")
     args = parser.parse_args(argv)
-    return probe(args.name, args.wait)
+    return probe(args.name, args.wait, args.send_status)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,8 @@
 from contextlib import closing
 import fcntl
 import json
+import os
+import subprocess
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -85,6 +87,10 @@ class Approved(unittest.TestCase):
             self.assertEqual(landed({"t/test_new.sh": "true\n"}), ("behind", 2))
 
 
+def contract(suite="true", *, users="real"):
+    return f"---\nhealth: none\nusers: {users}\ntests: {suite}\n---\n"
+
+
 class JoinBench(unittest.TestCase):
     setUp = step.MergeStep.setUp
     review_call = step.MergeStep.review_call
@@ -103,7 +109,7 @@ class JoinBench(unittest.TestCase):
 
     def passed(self, users="none", kit="", once="true", body="", chosen="true", **files):
         _, self.owner, wt = step.make_repos(self.root)
-        (self.owner / "AGENTS.md").write_text(f"---\nusers: {users}\ntests: true\n---\n{body}")
+        (self.owner / "AGENTS.md").write_text(contract(users=users) + body)
         (self.owner / "release.py").write_text(kit)
         self.advance()
         run.git(wt, "fetch", "origin")
@@ -153,7 +159,7 @@ class Join(JoinBench):
         del lp.state["review"]["reviewed_head_sha"]
         self.parked(lp)
         lp.state.pop("waiting_on")
-        (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: none\n---\n")
+        (self.owner / "AGENTS.md").write_text(contract("none", users="none"))
         self.advance()
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
@@ -163,6 +169,22 @@ class Join(JoinBench):
         lp.state["waiting_on"] = {"line": deliver.turn_path(lp, lp.upstream).name, "joined": 1,
                                   "land": lp.state["review"]["tree_sha"], "behind": True, "tip": lp.base_sha}
         self.parked(lp)
+
+    def test_a_saved_early_delivery_losing_health_must_run_the_whole_suite(self):
+        lp = self.passed()
+        with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        lp.state = record.read_state(lp.run_dir)
+        self.assertTrue(lp.state["waiting_on"]["behind"])
+        (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: true\n---\n")
+        self.advance()
+        self.parked(lp)
+        lp.state["waiting_on"].update(land=lp.state["review"]["tree_sha"], after={})
+        with patch.object(deliver.shutil, "which", return_value="/fixture/gh"), \
+                patch.object(deliver, "rights", return_value=("acme/widget", "WRITE")), \
+                self.assertRaisesRegex(run.Blocked, "health:"):
+            deliver.merge(lp)
+        self.assertEqual(lp.state["final_check"]["outcome"], "passed")
 
     def decided(self, lp):
         return deliver._merges_ahead(lp, run.git(lp.wt, "rev-parse", "origin/main"),
@@ -327,8 +349,17 @@ class Join(JoinBench):
         self.assertEqual(lp.base_sha, run.git(self.owner, "rev-parse", "HEAD"))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
-    def interrupted_integration(self, how, hook=None):
-        lp = self.passed()
+    def interrupted_integration(self, how, hook=None, *, pause=False, pick=1):
+        files = {"fix.pyc": "second commit"} if pause else {}
+        if pick > 1:
+            files.update({"work.txt": "updated", "second.txt": "second commit"})
+        lp = self.passed(**files)
+        if pause:
+            (self.owner / "link").symlink_to("other")
+            (self.owner / "lib").mkdir()
+            run.git(self.owner, "update-index", "--add", "--cacheinfo", "160000", lp.base_sha, "lib")
+            gitcall.exclude_junk(lp.wt, lp.log)
+            (lp.wt / "cache.pyc").write_text("ignored")
         with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             deliver.join_line(lp, lp.upstream, self.fail)
         (self.owner / "other").write_text("another change")
@@ -341,9 +372,19 @@ class Join(JoinBench):
                 # Stop Git at the hook, before it clears the operation.
                 path = wt / ".git/hooks" / hook
                 path.parent.mkdir(exist_ok=True)
-                path.write_text("#!/bin/sh\nkill -9 $PPID\n")
+                holding = "[ -e .git/index.lock ] || exit 0\n" if hook == "reference-transaction" else ""
+                if pick > 1:
+                    holding += f'[ "$(cat .git/rebase-merge/msgnum)" = {pick} ] || exit 0\n'
+                signal = "STOP" if pause else "KILL"
+                path.write_text(f"#!/bin/sh\n{holding}kill -{signal} $PPID\n")
                 path.chmod(0o755)
-                integrate(wt, tip)
+                if pause:
+                    self.git = subprocess.Popen(["git", "-C", wt, *gitcall.REBASE, tip], env=gitcall.tool_env())
+                    self.addCleanup(self.git.wait)
+                    self.addCleanup(self.git.kill)
+                    self.assertTrue(os.WIFSTOPPED(os.waitpid(self.git.pid, os.WUNTRACED)[1]))
+                else:
+                    integrate(wt, tip)
                 path.unlink()
             else:
                 run.git(wt, "rebase", "-x", "false", tip, check=False)
@@ -357,8 +398,16 @@ class Join(JoinBench):
 
     def resumes_integration(self, how, hook=None):
         lp = self.interrupted_integration(how, hook)
+        if how == "rebase":
+            lock = lp.wt / ".git/refs/heads/ak/test.lock"
+            lock.touch()
+            with self.assertRaisesRegex(config.Error, "branch is locked"):
+                deliver._finish_rewrite(lp, interrupted=True)
+            self.assertTrue(gitcall.in_progress(lp.wt, how))
+            lock.unlink()
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
         self.assertFalse(gitcall.in_progress(lp.wt, how, "cherry-pick"))
+        self.assertEqual(gitcall.head_branch(lp.wt), "refs/heads/ak/test")
         self.assertEqual(run.git(lp.wt, "diff", "--name-only", "origin/main", "HEAD"), "work.txt")
 
     def test_an_interrupted_rebase_restarts_from_the_reviewed_branch(self):
@@ -369,6 +418,150 @@ class Join(JoinBench):
 
     def test_an_interruption_after_committing_a_rebase_pick_resumes(self):
         self.resumes_integration("rebase", "post-commit")
+
+    def test_a_waiting_rewrite_alone_cannot_take_a_lock_or_discard_edits(self):
+        lp = self.passed()
+        path, lock = lp.wt / "work.txt", lp.wt / ".git/index.lock"
+        path.write_text("local work")
+        with lock.open("xb") as writer:
+            gitcall.abort_interrupted(lp.wt, "rebase", lp.base_sha, "refs/heads/ak/test",
+                                      lp.state["review"]["head_sha"], "ak-" + "0" * 32)
+            self.assertTrue(os.path.samestat(lock.stat(), os.fstat(writer.fileno())))
+        self.assertEqual(path.read_text(), "local work")
+
+    def test_a_pick_waits_for_git_in_its_hook_and_for_writers_to_either_lock(self):
+        lp = self.interrupted_integration("rebase", "reference-transaction", pause=True)
+        own = lp.wt / ".git"
+        index, lock, auto = (own / name for name in ("index", "index.lock", "AUTO_MERGE.lock"))
+
+        def blocked():
+            paths = (index, lock, auto, lp.wt / "work.txt", lp.wt / "other")
+            before = list(map(gitcall.retention.fingerprint, paths))
+            self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+            self.assertEqual(list(map(gitcall.retention.fingerprint, paths)), before)
+
+        blocked()
+        self.git.kill()
+        self.git.wait()
+        for path in (lock, auto):
+            with path.open("ab"):
+                blocked()
+        with patch.dict(lp.state["waiting_on"]["rewrite"], action="ak-" + "0" * 32):
+            blocked()
+        with patch.dict(os.environ, GIT_INDEX_FILE=str(index)):
+            blocked()
+        for name in ("work.txt", "other", "extra", "fix.pyc"):
+            path = lp.wt / name
+            original = path.read_bytes() if path.exists() else None
+            path.write_text("local work")
+            blocked()
+            self.assertEqual(path.read_text(), "local work")
+            path.unlink()
+            if original is not None:
+                path.write_bytes(original)
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+        self.assertEqual((lp.wt / "cache.pyc").read_text(), "ignored")
+
+    def test_a_pick_needs_its_own_tree(self):
+        lp = self.interrupted_integration("rebase", "reference-transaction")
+        auto = lp.wt / ".git/AUTO_MERGE.lock"
+        auto.write_text(run.git(lp.wt, "rev-parse", "HEAD^{tree}") + "\n")
+        self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+        auto.unlink()
+        auto.symlink_to(auto.parent / "HEAD")
+        self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+        self.assertTrue(auto.is_symlink())
+
+    def test_a_later_pick_needs_the_record_of_the_earlier_picks(self):
+        lp = self.interrupted_integration("rebase", "reference-transaction", pick=2)
+        own = lp.wt / ".git"
+        rewritten = own / "rebase-merge/rewritten-list"
+        original = rewritten.read_bytes()
+        rewritten.write_bytes(original.replace(run.git(lp.wt, "rev-parse", "HEAD").encode(), lp.base_sha.encode()))
+        self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+        self.assertTrue((own / "index.lock").exists())
+        self.assertTrue((own / "AUTO_MERGE.lock").exists())
+        rewritten.write_bytes(original)
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+        self.assertEqual((lp.wt / "work.txt").read_text(), "updated")
+        self.assertEqual((lp.wt / "second.txt").read_text(), "second commit")
+
+    def test_a_pick_resumes_with_empty_skipped_and_dropped_commits(self):
+        make_loop = step.make_loop
+
+        def more(root, wt):
+            run.git(self.owner, "commit", "--allow-empty", "-m", "rerun target checks")
+            run.git(wt, "commit", "--allow-empty", "-m", "rerun checks")
+            for name in ("alone", "combined", "last"):
+                (wt / name).write_text(name)
+                run.git(wt, "add", name)
+                run.git(wt, "commit", "-m", name)
+            run.git(wt, "commit", "--allow-empty", "-m", "check again")
+            (self.owner / "alone").write_text("alone")
+            run.git(self.owner, "add", "alone")
+            run.git(self.owner, "commit", "-m", "alone")
+            (self.owner / "combined").write_text("combined")
+            return make_loop(root, wt)
+
+        with patch.object(step, "make_loop", more):
+            lp = self.interrupted_integration("rebase", "reference-transaction", pick=5)
+        pick = lp.wt / ".git/rebase-merge"
+        self.assertEqual(len((pick / "done").read_text().splitlines()), 5)
+        self.assertEqual((lp.wt / "last").read_text(), "last")
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+        self.assertEqual(run.git(lp.wt, "log", "--format=%s", "origin/main..HEAD").splitlines(),
+                         ["check again", "last", "rerun checks", "change", "work"])
+        self.assertEqual(run.git(lp.wt, "diff", "--name-only", "origin/main", "HEAD"), "last\nsecond.txt\nwork.txt")
+
+    def test_an_ignored_file_in_the_way_of_an_earlier_pick_survives(self):
+        make_loop = step.make_loop
+
+        def third(root, wt):
+            run.git(wt, "rm", "second.txt")
+            run.git(wt, "commit", "-m", "remove temporary file")
+            return make_loop(root, wt)
+
+        with patch.object(step, "make_loop", third):
+            lp = self.interrupted_integration("rebase", "reference-transaction", pick=3)
+        (lp.wt / ".git/info/exclude").write_text("second.txt\n")
+        local = lp.wt / "second.txt"
+        local.write_text("local work")
+        self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+        self.assertEqual(local.read_text(), "local work")
+        local.unlink()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+
+    def test_recovery_can_stop_between_locks_and_at_either_ref_update_of_abort(self):
+        lp = self.interrupted_integration("rebase", "reference-transaction", pick=2)
+        own = lp.wt / ".git"
+        remove = gitcall.retention.remove_tmp_file
+
+        def interrupt(*args, **kwargs):
+            self.assertTrue(remove(*args, **kwargs))
+            raise KeyboardInterrupt
+
+        with patch.object(gitcall.retention, "remove_tmp_file", interrupt), self.assertRaises(KeyboardInterrupt):
+            deliver._finish_rewrite(lp, interrupted=True)
+        self.assertFalse((own / "AUTO_MERGE.lock").exists())
+        path = lp.wt / "work.txt"
+        path.rename(lp.wt / "later")
+        self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+        self.assertTrue((own / "index.lock").exists())
+        (lp.wt / "later").rename(path)
+        hook = own / "hooks/reference-transaction"
+        branch = "refs/heads/ak/test"
+        for phase, ref in (("prepared", branch), ("committed", branch), ("committed", "HEAD"), ("committed", "HEAD")):
+            hook.write_text(f'#!/bin/sh\n[ "$1" = {phase} ] && read old new ref && [ "$ref" = {ref} ] '
+                            '&& kill -9 $PPID\nexit 0\n')
+            hook.chmod(0o755)
+            self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+            hook.unlink()
+            if phase == "prepared":
+                self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+                self.assertTrue((own / "rebase-merge/ak-recovery").is_file())
+                (own / (ref + ".lock")).unlink()
+        self.assertEqual(gitcall.head_branch(lp.wt), branch)
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
 
     def test_an_interruption_in_post_rewrite_resumes(self):
         self.resumes_integration("rebase", "post-rewrite")
@@ -500,7 +693,7 @@ class Join(JoinBench):
         body = old if users == "real" else ""
         self.parked(lp)
         lp.state["waiting_on"]["land"] = run.git(lp.wt, "rev-parse", "HEAD^{tree}")
-        (self.owner / "AGENTS.md").write_text(f"---\nusers: {users}\ntests: true\n---\n{body}")
+        (self.owner / "AGENTS.md").write_text(contract(users=users) + body)
         (self.owner / "other").write_text("merged meanwhile\n")
         self.advance()
         return lp
@@ -600,7 +793,7 @@ class RealUsers(JoinBench):
         lp = self.approved(**{"web/table.css": "width: auto", "app/table.py": "login(session)",
                               "tests/billing/a.sql": "payment", "auth.spec.js": "password",
                               "docs/stripe.MD": "refund", "app/test_checkout.py": "secret",
-                              "AGENTS.md": "---\nusers: real\ntests: true\n---\n# Payments\n"})
+                              "AGENTS.md": contract() + "# Payments\n"})
         with patch.object(deliver, "_merges_ahead", wraps=deliver._merges_ahead) as ahead:
             self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         ahead.assert_called_once()
@@ -631,7 +824,7 @@ class RealUsers(JoinBench):
         self.parked(self.approved(kit="PASS.key\n", **{"release.py": "ok"}))
 
     def test_changing_the_suite_waits(self):
-        self.parked(self.approved(**{"AGENTS.md": "---\nusers: real\ntests: false\n---\n"}))
+        self.parked(self.approved(**{"AGENTS.md": contract("false")}))
 
     def test_an_unreadable_change_waits(self):
         lp = self.approved()
@@ -654,7 +847,7 @@ class RealUsers(JoinBench):
         lp = self.passed(**{"author.py": "new"})
         with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             deliver.join_line(lp, lp.upstream, self.fail)
-        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: true\n---\n")
+        (self.owner / "AGENTS.md").write_text(contract())
         self.advance()
         self.parked(lp)
         self.assertIn("payments or access (author.py)", lp.state["error"])
@@ -703,7 +896,7 @@ class RealUsers(JoinBench):
             lp.write()
 
         passed("true")
-        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f work.txt\n---\n")
+        (self.owner / "AGENTS.md").write_text(contract("test ! -f work.txt"))
         self.advance()
         self.parked(lp)
         self.assertTrue(roundloop.current_review(lp))
@@ -716,10 +909,10 @@ class RealUsers(JoinBench):
     def test_an_independent_check_only_temporarily_matches_the_suite(self):
         lp = self.approved(once="true  # once\ntest -f base.txt", **{"app/Sign_In.py": "work"})
         rules = self.owner / "AGENTS.md"
-        rules.write_text("---\nusers: real\ntests: test -f base.txt\n---\n")
+        rules.write_text(contract("test -f base.txt"))
         self.advance()
         self.parked(lp)
-        rules.write_text("---\nusers: real\ntests: test -f work.txt\n---\n")
+        rules.write_text(contract("test -f work.txt"))
         self.advance()
         run.git(lp.wt, "fetch", "origin")
         self.assertEqual(land.once_commands(lp.run_dir, lp.state, lp.wt, lp.upstream),
@@ -760,7 +953,7 @@ class RealUsers(JoinBench):
             self.assertFalse(deliver.join_line(lp, lp.upstream, self.fail))
         lp.state = record.read_state(lp.run_dir)
         lp.state.pop("waiting_on")
-        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f work.txt\n---\n")
+        (self.owner / "AGENTS.md").write_text(contract("test ! -f work.txt"))
         (self.owner / "other").write_text("mended with new suite")
         self.advance()
         lp.state["state"] = "running"
@@ -772,7 +965,7 @@ class RealUsers(JoinBench):
         verify = roundloop.verify_work
 
         def change_suite(lp):
-            (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f work.txt\n---\n")
+            (self.owner / "AGENTS.md").write_text(contract("test ! -f work.txt"))
             self.advance()
             return verify(lp)
 
@@ -785,7 +978,7 @@ class RealUsers(JoinBench):
         lp.state["line_pass"] = lp.state["review"]["head_sha"]
         self.parked(lp)
         lp.state.pop("waiting_on")
-        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: none\n---\n")
+        (self.owner / "AGENTS.md").write_text(contract("none"))
         self.advance()
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
@@ -793,7 +986,7 @@ class RealUsers(JoinBench):
     def test_a_saved_behind_delivery_rechecks_unproven_suite_on_the_same_tip(self):
         lp = self.checked(once="")
         turn = deliver.turn_path(lp, lp.upstream)
-        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f app/Sign_In.py\n---\n")
+        (self.owner / "AGENTS.md").write_text(contract("test ! -f app/Sign_In.py"))
         self.advance()
         lp.state.update(line_pass=deliver._approval(lp.state), line_head=lp.state["review"]["head_sha"])
         lp.state.pop("waiting_on")
@@ -814,14 +1007,14 @@ class RealUsers(JoinBench):
             wait["land"]: {"as": target_tree},
         })
         self.assertIsNone(land.passed(turn, wait["land"]))
-        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: none\n---\n")
+        (self.owner / "AGENTS.md").write_text(contract("none"))
         self.advance()
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
     def test_a_target_with_no_suite_needs_no_command_proof(self):
         lp = self.approved(once="", **{"app/Sign_In.py": "work"})
-        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: none\n---\n")
+        (self.owner / "AGENTS.md").write_text(contract("none"))
         self.advance()
         run.git(lp.wt, "fetch", "origin")
         run.git(lp.wt, "rebase", "origin/main")
@@ -836,7 +1029,7 @@ class RealUsers(JoinBench):
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
         lp.state.pop("waiting_on", None)
-        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f work.txt\n---\n")
+        (self.owner / "AGENTS.md").write_text(contract("test ! -f work.txt"))
         self.advance()
         self.parked(lp)
 

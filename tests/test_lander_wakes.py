@@ -35,7 +35,7 @@ class LanderWakes(Sandbox):
             "AGENTKIT_RUN_DIR": "", "AK_RUN_ROLE": "", "AGENTKIT_DISCORD_WEBHOOK": "off",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
         self.remote, self.owner, self.wt = make_repos(self.root)
-        (self.owner / "AGENTS.md").write_text(f"---\ntests: {SUITE}\n---\n")
+        (self.owner / "AGENTS.md").write_text(f"---\ntests: {SUITE}\nhealth: none\n---\n")
         self.commit(self.owner, "declare suite")
         run.git(self.owner, "push", "origin", "main")
         run.git(self.wt, "fetch", "origin")
@@ -361,6 +361,25 @@ class LanderWakes(Sandbox):
         self.assertEqual(self.merges, [])
         self.assertEqual(self.commands, commands)
         self.assert_rounds(state)
+
+    def test_an_unchanged_release_cannot_merge_if_the_default_loses_health_during_checks(self):
+        run.git(self.owner, "push", "origin", "main:release")
+        run.git(self.wt, "fetch", "origin")
+        self.lp.state.update(base="origin/release", target="origin/release")
+        self.turn = deliver.turn_path(self.lp, "origin/release")
+        self.park()
+
+        def checks(lp, url):
+            (self.owner / "AGENTS.md").unlink()
+            self.commit(self.owner, "remove health")
+            run.git(self.owner, "push", "origin", "main")
+            return True, ""
+
+        with patch.object(deliver, "checks", side_effect=checks) as checked:
+            self.assertEqual(run.cmd_resume([self.directory.name]), 1)
+        checked.assert_called_once()
+        self.assertEqual(self.merges, [])
+        self.assertEqual(record.read_state(self.directory)["state"], "blocked")
 
     def test_fourth_red_hands_back_its_last_failure_without_a_fourth_fixer(self):
         self.fix = False

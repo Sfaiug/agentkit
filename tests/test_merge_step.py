@@ -1074,6 +1074,25 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
     def test_an_exhausted_conflict_fixer_keeps_the_last_round_resumable(self):
         self.assert_stopped_conflict_fixer_resumes(run.QuotaDry("provider spent"), "exhausted")
 
+    def test_a_review_rebase_aborts_with_the_fixers_unfinished_revert(self):
+        _, owner, wt = make_repos(self.root)
+        conflict(owner, wt)
+        lp, _, _ = make_loop(self.root, wt)
+        head = run.git(wt, "rev-parse", "HEAD")
+
+        def fixer(lp, text, name):
+            run.git(wt, "checkout", "--ours", ".")
+            run.git(wt, "add", "-A")
+            run.git(wt, "revert", "--no-commit", "HEAD")
+            raise run.QuotaDry("out of usage")
+
+        with patch.object(roundloop, "landing_fixer", fixer), self.assertRaises(run.QuotaDry):
+            roundloop.rebase_for_review(lp)
+        self.assertFalse(gitcall.in_progress(wt, "rebase", "revert"))
+        self.assertEqual(gitcall.head_branch(wt), "refs/heads/ak/test")
+        self.assertEqual(run.git(wt, "rev-parse", "HEAD"), head)
+        self.assertEqual(run.git(wt, "status", "--short"), "")
+
     def test_an_expired_login_on_a_conflict_fixer_keeps_the_last_round_resumable(self):
         self.assert_stopped_conflict_fixer_resumes(
             run.worker.LoginExpired("claude", "sign in again"), "waiting_login")

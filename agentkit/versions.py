@@ -451,13 +451,20 @@ def tidy(live):
         _tidy(live)
 
 
-def _tidy(live):
-    from . import gc
+def _repair_all(live):
+    # A swap cut short can leave another record naming live. Git can rewrite live/.git
+    # from that stale record if we give it only the two paths just swapped.
     try:
         found = sorted((config.HOME / VERSIONS).iterdir())
     except OSError:
         return
-    if not repair(live, *found):
+    return found if repair(live, *found) else None
+
+
+def _tidy(live):
+    from . import gc
+    found = _repair_all(live)
+    if found is None:
         return      # a record still crossed would have git remove the live one's
     held, keep = gc.tmp_processes()[0], {kept()}
     if held is None and sys.platform == "darwin":
@@ -499,7 +506,7 @@ def keep_times(live, new, commit):
         pass            # a time not kept costs one restart
 
 
-def switch(live, commit, *, rollback=False):
+def switch(live, commit, *, rollback=False, cleanup=None):
     """Put `commit` live at `live`, swapped in whole: "" once it is or there is nothing to move,
     None to wait for a tick, else why it failed. Forward only, except a rollback to an ancestor."""
     from . import update
@@ -554,8 +561,12 @@ def switch(live, commit, *, rollback=False):
         return None
     if rollback:
         keep.unlink(missing_ok=True)
-    if intermediate:
+    if not intermediate:
+        repair(live, new)
+    elif cleanup is None:
         tidy(live)
     else:
-        repair(live, new)
+        with holding():
+            _repair_all(live)
+        cleanup.callback(tidy, live)
     return ""

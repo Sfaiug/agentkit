@@ -28,13 +28,13 @@ from pathlib import Path
 
 from . import (box, command_help, config, gate, gc, gitcall, history, host, job as jobs,
                land as landing, memory_forecast, orch, plan, record as run_record, status, stop,
-               task as taskfile, transitions, turns, usage, versions, waiter, watch, worker,
+               task as taskfile, transitions, turns, usage, verification_history, versions, waiter, watch, worker,
                worktrees)
 from .deliver import (GITHUB_RETRIES, MERGE_METHODS, do_merge, end_on_dependency,
     finish_blocked, join_line, land, merge, merge_own_pr, observe_delivery, own_pr_heads, pr_head,
     mark_merged, push_pr_branch, release_line, restore_weight)
 from .deliver import (LANDING_COUNTS, PUSH_RIGHTS, checks, gh_json, github_body,
-    push, require_review_pass, rights, wait_checks)
+    push, require_health, require_review_pass, rights, wait_checks)
 from .roundloop import execute, final_check, integrate, review, rounds
 from .roundloop import (Loop, check_fix_on_tip, note, pin_checkout, pinned_head,
     restore_review_checkout, round_continuation, rules_check, verify_work)
@@ -253,10 +253,15 @@ def require_project_contract(repo):
         if names is None or "AGENTS.md" in names.split("\0"):
             raise
         text = ""
+    health = gitcall.front_value(text, "health")
+    # Only a discovered suite can defer health. The verifier distinguishes omitted
+    # tests from an empty or malformed declaration and reads only committed objects.
+    if health is None and gitcall.front_value(text, "tests") is None and verification_history.subject(repo, tip):
+        return
     missing = []
     if gitcall.suite_at_tip(repo, tip, env, text) is None:
         missing.append("tests: the command that runs the whole suite, or none where the project has no suite")
-    if gitcall.front_value(text, "health") is None:
+    if health is None:
         missing.append("health: the command that checks the live product works, or none where nothing is live; "
                        f"to go live on a Linux host, copy {config.REPO}/tools/release.py: it releases "
                        "only commits ak merged under a tests: suite, so none under tests: none, "
@@ -2328,6 +2333,7 @@ def cmd_merge(argv):
                 upstream_repo, permission = rights(lp)
 
                 def deliver():
+                    require_health(lp)
                     return ((git(lp.wt, "rev-parse", "HEAD") == head or push(lp))
                             and wait_checks(lp, state["pr"])
                             and do_merge(lp, state["pr"], upstream))

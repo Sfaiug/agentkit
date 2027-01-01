@@ -775,7 +775,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
     from . import back   # here, before the move: after it, ~/agentkit holds the new version's code
     config.ensure_dirs()
     # go_live already holds the lock from fetch through the last look at origin.
-    with nullcontext() if locked else moving(wait=True):
+    with (nullcontext() if locked else moving(wait=True)), ExitStack() as cleanup:
         directory = agentkit_dir()
         why = left_as_is()
         if why:
@@ -833,7 +833,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
                         if hold else
                         "update: agentkit: no new version to move to")
                     return 0
-                why = versions.switch(directory, target)
+                why = versions.switch(directory, target, cleanup=cleanup)
                 if why is None:
                     say(wait)
                     return 0
@@ -866,6 +866,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
             for argv in ([ak, "--help"], [ak, "--dry-run"]):
                 code = versions.run(argv, **PINS)[0]
                 if code:
+                    cleanup.close()    # put_back leaves the failed checkout where the kept one was
                     back.put_back(f": its {shlex.join(argv)} exited {code}", role=role)
                     return 1
             if not versions.keeper():
@@ -875,6 +876,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
             # while the install is still owed, so no tick ending meanwhile makes the move final
             doctor = versions.run([ak, "doctor"], **PINS)[0]
             if doctor and not versions.run([str(versions.keep_link()), "doctor"], **PINS)[0]:
+                cleanup.close()
                 back.put_back(f": its ak doctor exited {doctor} where the kept version's exited 0")
                 return 1
         pending.unlink(missing_ok=True)
@@ -2041,6 +2043,18 @@ def start(name, *, log=subprocess.DEVNULL):
                      stdout=log, stderr=log, start_new_session=True)
 
 
+def _unproven_seats(labels, seats):
+    """The moved harnesses left unproven by each failed or skipped seat check."""
+    affected = {}
+    for label in labels:
+        check, _, name = label.partition(" ")
+        if label == "6h" and seats:    # smoke.sh could not list the models to check
+            affected[label] = seats
+        elif check.split(".")[0] == "6h" and name in seats:
+            affected[label] = {name}
+    return affected
+
+
 def _spent_path(name):
     """Where `name`'s spent-window deadline lives under config.STATE."""
     return config.STATE / HARNESS_GATES / name / "spent_until"
@@ -2449,19 +2463,15 @@ def upgrade(plan, before):
             return 1
         say(f"update: {', '.join(changed) if changed else 'no harness moved'}; "
             f"running {live.name}")
-        # A red gate runs again on the release before: the checks that fail there too are
-        # agentkit's own, never the harness's red, and the release the gate tested goes back in.
-        # A moved harness's own seat check (`6h <harness>`) is never excused that way or by a
-        # skip, a spent window's or what this host lacks: the new release is kept only when it
-        # passed.
-        # The hand-back names only the checks the red is the harness's for: never ones failing
-        # on the release before too, nor another gate's.
-        seat_checks = {f"6h {name}" for name in before if before[name] != after[name]}
-        red, titles, seat_red, spent_seat, outcome = "", [], set(), set(), {}
+        # Every moved harness must pass its seat check. Only other failures can be
+        # excused as agentkit's own by repeating the gate on the release before.
+        seats = {name for name in before if before[name] != after[name]}
+        red, titles, spent_seat, outcome = "", [], set(), {}
         for key in ("live", "fresh"):
             passed, failed, skipped, lines, outcome[key] = run_gate(key, fh)
             resets = _read_spent_until(fh) if key == "live" else {}
-            unproven = (failed | skipped) & seat_checks
+            affected = _unproven_seats(failed | skipped, seats)
+            unproven = affected.keys()
             if passed and not unproven:
                 continue
             why = outcome[key]
@@ -2472,7 +2482,6 @@ def upgrade(plan, before):
             if not other or stuck:
                 titles = (sorted(other) if other
                           else ([] if unproven and (passed or failed) else lines))
-                seat_red = unproven
                 if not stuck and (passed or failed):
                     spent_seat = (unproven - failed) & resets.keys()
                 break
@@ -2483,7 +2492,6 @@ def upgrade(plan, before):
                 titles = sorted(other - run_gate(key, fh)[1])
                 _unlink(_resets_path(fh))   # the release before's windows, not this one's
                 if titles or unproven:
-                    seat_red = unproven
                     spent_seat = (unproven - failed) & resets.keys()
                     break
                 say(f"update: {red} failed {own} on the release before too: "
@@ -2527,19 +2535,21 @@ def upgrade(plan, before):
                 snapshot.discard()
             harness_gate_result(plan, True, "", log_path)
             return 0
-    labeled = sorted((set() if titles is lines else set(titles)) | seat_red)
+    labeled = sorted((set() if titles is lines else set(titles)) | unproven)
     named = f" ({', '.join(labeled)})" if labeled else ""
     print(f"update: {red} FAILED after {', '.join(changed) if changed else 'no change'}"
           f"{named} -- see {log_path}", file=sys.stderr)
     report(landed, sys.stderr)
-    for seat in seat_red & resets.keys():   # retried once that window resets (`keep_current`)
-        _write_state(_spent_path(seat.removeprefix("6h ")), f"{resets[seat]:.0f}")
+    for seat in unproven & resets.keys():   # retried once that window resets (`keep_current`)
+        for name in affected[seat]:
+            _write_state(_spent_path(name), f"{resets[seat]:.0f}")
     # A moved harness's unproven seat check belongs only to that harness's notice, and one
     # skipped for a dated spent window waits instead of counting a red; ordinary gate
     # regressions still go to the whole plan as before.
-    if seat_red:
+    if unproven:
         for harness in plan:
-            mine = sorted(set(titles) | ({f"6h {harness['name']}"} & (seat_red - spent_seat)))
+            mine = sorted(set(titles) | {label for label in unproven - spent_seat
+                                         if harness["name"] in affected[label]})
             if mine:
                 harness_gate_result([harness], False, red, log_path, mine)
     else:
