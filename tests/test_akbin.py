@@ -157,6 +157,33 @@ class Runner(unittest.TestCase):
         done = self.home.run("tool")
         self.assertEqual((done.code, done.out), (0, "replaced\n"))
 
+    def test_boxable_caches_a_working_probe_in_its_marker_without_a_short_timeout(self):
+        self.addCleanup(boxable.cache_clear)
+        mark = self.home.root / ".akbin-boxable"
+        boxable.cache_clear()
+        with patch.dict(os.environ, {"AKBIN_BOXABLE_FILE": str(mark)}), \
+                patch("fixtures.akbin.shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("fixtures.akbin.subprocess.run",
+                      return_value=SimpleNamespace(returncode=1)) as run:
+            self.assertIs(boxable(), False)
+            run.assert_called_once()
+            self.assertNotIn("timeout", run.call_args.kwargs)
+            self.assertFalse(mark.exists())
+        boxable.cache_clear()
+        with patch.dict(os.environ, {"AKBIN_BOXABLE_FILE": str(mark)}), \
+                patch("fixtures.akbin.shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("fixtures.akbin.subprocess.run",
+                      return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertIs(boxable(), True)
+            run.assert_called_once()
+            self.assertNotIn("timeout", run.call_args.kwargs)
+            self.assertTrue(mark.is_file())
+        boxable.cache_clear()
+        with patch.dict(os.environ, {"AKBIN_BOXABLE_FILE": str(mark)}), \
+                patch("fixtures.akbin.subprocess.run") as run:
+            self.assertIs(boxable(), True)
+            run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

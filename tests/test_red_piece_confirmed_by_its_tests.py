@@ -411,6 +411,22 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                     shard="1/1", seen=seen)
             self.assertFalse(killed)
             self.assertEqual((code == 0, literal in seen, accent in seen), (present, present, True))
+        # Only LF and CRLF end a name: one holding any other break proves neither test it spells.
+        for sep in ("\n", "\r\n", "\r", "\v", "\x85", "\u2028"):
+            with self.subTest(sep=sep), log.open("wb") as out:
+                raw, ends = f"{literal}{sep}{accent}", sep in ("\n", "\r\n")
+                want = [literal, accent] if ends else [raw]
+                self.assertEqual(worker.parse_names(raw), want)
+                seen = []
+                def finish_joined(_cmd, _limit, *, env, **_kw):
+                    Path(env["AK_RAN"]).write_bytes(raw.encode())
+                    return 0, "", False
+                with patch.object(worker, "limited", side_effect=finish_joined):
+                    code, _, _ = gate.run_suite(
+                        "sh suite.sh", 10, cwd=self.root, activity=log, output=out,
+                        run_dir=self.run_dir, only=[literal, accent], chosen=[literal, accent],
+                        shard="1/1", seen=seen)
+                self.assertEqual((code == 0, seen), (ends, want))
         # Malformed bytes in failed/flaky/absent neither blame literal U+FFFD nor crash UTF-8 logs.
         seen, failures, flaky, absent = [], [], [], []
         def finish_bad(_cmd, _limit, *, env, **_kw):

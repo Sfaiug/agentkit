@@ -4,8 +4,9 @@ neither the seat's newer wait nor anything in the task's checkout is lost.
 The faults of the audit of 13 Dec 2026, one after the other on one job.  Two resumes by hand have
 each read the same dead launcher before either takes the job over.  The one that does runs the
 task, which ends blocked, its work in its checkout alone, and dies with that on the receipt but
-not the job's own ending.  By the next tick the seat waits on something else.  The project's
-`cleanup:` line writes a file as the checkout goes.
+not the job's own ending.  By the next tick the seat waits on something else, and on something
+else again as that tick types it the job's end.  The project's `cleanup:` line writes a file as
+the checkout goes.
 Black-box, on a real repository, runs and ticks: only those two resumes go through DRIVER, which
 holds each between its read and its claim, and ends it at that save.
 """
@@ -48,6 +49,15 @@ def saved(job_dir, receipt, *rest, **named):
 box.check, job.save_job = read, saved
 sys.argv = [ak, "run", "resume", sys.argv[3]]
 runpy.run_path(ak, run_name="__main__")
+"""
+# tmux for ak: the first key with the job's end changes the seat's wait, its record kept before and after
+TYPING = """#!/usr/bin/env python3
+import os, shutil, subprocess, sys
+if "send-keys" in sys.argv and {job!r} in " ".join(sys.argv) and not os.path.exists({kept!r}):
+    shutil.copy({seat!r}, {kept!r})
+    subprocess.run([*{wait!r}, "the notes"], check=True, env=dict(os.environ, AGENTKIT_SESSION="acme"))
+    shutil.copy({seat!r}, {kept!r} + ".after")
+os.execv({real!r}, ["tmux", *sys.argv[1:]])
 """
 
 
@@ -117,17 +127,26 @@ class RecoveryThroughHandback(unittest.TestCase):
         self.ak("wait", "until", "2099-01-01", "the release")
         newer = self.state("state/seat-acme.json")["wait"]
         self.assertEqual((newer["kind"], newer["on"]), ("until", "the release"))
+        real, kept = (home.bin / "tmux").rename(home.bin / "tmux-real"), home.root / "kept.json"
+        home.fake("tmux", TYPING.format(job=JOB, kept=str(kept), real=str(real), wait=[
+            AK, "wait", "until", "2099-01-02"], seat=str(home.path / ".agentkit/state/seat-acme.json")))
+        ends = set()
         for _ in range(3):      # the first ends the job; no later one has news
             done = home.tick()
             self.assertEqual(done.code, 0, done.out + done.err)
-            self.assertIsNotNone(self.state(f"jobs/{JOB}/job.json")["finished_at"])
+            ends.add(self.state(f"jobs/{JOB}/job.json")["finished_at"])
+        self.assertEqual((len(ends), None in ends), (1, False))
+        self.assertEqual((home.path / f".agentkit/jobs/{JOB}/log.txt").read_text().count("Needs you"), 1)
         self.ak("run", "resume", JOB, code=1)       # it has ended, with a task undelivered
         run = taskfile.only_run(home)
         self.assertEqual(builder.n, 1)
         lines = [line for line in seat.lines() if JOB in line or run.name in line]
         self.assertEqual(len(lines), 1, lines)
         self.assertIn(JOB, lines[0])
-        self.assertEqual(self.state("state/seat-acme.json")["wait"], newer)
+        self.assertEqual(json.loads(kept.read_text())["wait"], newer)
+        newest = json.loads(Path(f"{kept}.after").read_text())["wait"]
+        self.assertEqual(newest["on"], "the notes")
+        self.assertEqual(self.state("state/seat-acme.json")["wait"], newest)
 
         self.ak("run", "clean", run.name)
         self.assertFalse((home.path / ".agentkit/wt" / run.name).exists())

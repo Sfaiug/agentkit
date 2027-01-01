@@ -27,9 +27,10 @@ WHY = "cannot be done as written"
 # Work committed before the hand-in: blocked must still deliver none of it.
 BLOCKED = {**fakeadapter.WORK, "final": "Blocked.", "hand_in": [["blocked", WHY]]}
 NOT_NEEDED = {"final": "Not needed.", "hand_in": [["not-needed", "already done"]]}
+# Its proof fails on base too: one passing there blocks, as the change caused it.
 FOLLOW_UP = {"final": "One for later.", "hand_in": [
     ["follow-up", "retry.txt:1", "fixture defect", "the fixture says so", "--run",
-     "test ! -f retry.txt"], ["done"]]}
+     "test -f sturdy.txt"], ["done"]]}
 
 
 def state(run_dir):

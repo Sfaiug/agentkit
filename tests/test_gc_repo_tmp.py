@@ -16,7 +16,7 @@ import tracemalloc
 import unittest
 from unittest.mock import patch
 
-from fixtures.sandbox import Sandbox
+from fixtures.sandbox import SHM, Sandbox
 from agentkit import config, file_blocks, gc, orch, retention
 
 DAY = 86400
@@ -24,12 +24,13 @@ DAY = 86400
 
 class GcRepoTmp(Sandbox):
     def setUp(self):
-        self.now = time.time() + 1
-        super().setUp()
+        self.now = time.time()
+        super().setUp(directory=SHM)
         self.stack.enter_context(patch.object(time, "time", side_effect=lambda: self.now))
         self.stack.enter_context(patch.object(orch, "user_manager", return_value=False))
-        self.stack.enter_context(patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "100",
-                                                        "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
+        self.stack.enter_context(patch.dict(os.environ, {
+            "AK_HOST_READINGS": '{"disk_used_mb": 0, "disk_free_mb": 1000}',
+            "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
         for name in ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "CLAUDE_CONFIG_DIR"):
             os.environ.pop(name, None)
         self.stack.enter_context(patch.object(config, "JOBS", self.root / "jobs"))
@@ -63,6 +64,8 @@ class GcRepoTmp(Sandbox):
 
     def touch(self, path):
         os.utime(path, (self.now, self.now), follow_symlinks=False)
+        # utime advances ctime on the real clock. Count full days from that change.
+        self.now = max(self.now, path.lstat().st_ctime)
         return path
 
     def repo(self, name, tmpdir):

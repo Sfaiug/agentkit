@@ -6,6 +6,7 @@ Offline: the check runs on temporary trees, each a tests/ folder holding one key
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from test_keys_run_ak_from_outside import importers
 
@@ -28,6 +29,19 @@ class AKeyImportingAkThroughAHelperIsRefused(unittest.TestCase):
 
     def test_a_helper_importing_agentkit_is_refused(self):
         self.assertTrue(self.refused("from fixtures import acme\n", fixtures__acme=AK))
+
+    def test_a_shared_helper_is_resolved_once_per_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp)
+            keys = {"test_key_one", "test_key_two"}
+            for key in keys:
+                (tests / f"{key}.py").write_text("import shared\n")
+            helper = tests / "shared.py"
+            for source, refused in ((AK, keys), ("import sys\n", set())):
+                helper.write_text(source)
+                with patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve:
+                    self.assertEqual(importers(tests), refused)
+                self.assertEqual(sum(call.args == (helper,) for call in resolve.call_args_list), 1)
 
     def test_a_helper_importing_agentkit_relatively_through_another_is_refused(self):
         self.assertTrue(self.refused("from fixtures import acme\n",

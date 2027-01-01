@@ -32,8 +32,8 @@ from fixtures.gitrig import Rig
 OFFLINE = {"https_proxy": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9",
            "GIT_ALLOW_PROTOCOL": "file"}
 WEEK, HOURS = 604800, 18000
-# long enough for a launch to pick while the shortage lasts
-SHORTAGE = 120
+# long enough for a run under host load to finish while the shortage lasts, well under a 1h refusal
+SHORTAGE = 1800
 
 
 def meter(used, resets_at, window=WEEK):

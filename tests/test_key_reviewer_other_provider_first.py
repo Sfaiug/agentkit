@@ -5,7 +5,8 @@ the owner said "Draw 50/50" on 13 Dec 2026. Each provider here is a lab
 opus builds alone.  fable shares its provider and, listed first, comes first among the
 reviewers; astra is on another provider.  Black-box: the program `AK_BIN`
 names runs from outside through tests/fixtures/akbin.py, with harnesses from fakeadapter.py
-whose meters the test sets, on the bare origin of gitrig.py.
+whose meters the test sets, on a scratch task (`repo: none`) in a private tmpfs
+(`rerun_on_tmpfs()`).
 """
 
 import json
@@ -16,8 +17,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
-from fixtures.akbin import Home
-from fixtures.gitrig import Rig
+from fixtures.akbin import Home, rerun_on_tmpfs
 from test_key_writer_reviews_only_without_room import OFFLINE, WEEK, launched, record, roles
 
 
@@ -31,13 +31,13 @@ def reviewed(case, reviewers):
     case.home = home = Home()
     case.addClassCleanup(home.close)
     home.env.update(OFFLINE)
-    rig = Rig(home, "widgets")
     akconfig.write(home, ["opus", "fable", "astra"], workers=["opus"], reviewers=reviewers)
-    case.fakes = fakeadapter.install(home, claude="work", codex="pass")
+    case.fakes = fakeadapter.install(home, claude="pass", codex="pass")
     # fable's own meter is `weekly_scoped`; astra's provider has the least left
     case.fakes["claude"].answer("usage", json.dumps(meters(10, "weekly", "weekly_scoped")))
     case.fakes["codex"].answer("usage", json.dumps(meters(60, "weekly")))
-    case.done = home.ak("run", str(taskfile.write(home, rig.path)), "--no-merge", timeout=300)
+    task = taskfile.write(home, "none", done_when=("true",))
+    case.done = home.ak("run", str(task), "--no-merge", timeout=300)
     case.state = record(taskfile.only_run(home))
 
 
@@ -79,4 +79,5 @@ class OnlyTheWriter(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_on_tmpfs()
     unittest.main()

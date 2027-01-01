@@ -368,6 +368,9 @@ def run_pids(run_id, exact=False):
                 env = fh.read()
         except OSError:
             continue
+        # Most processes belong to other runs. Only a possible match needs its entries split.
+        if want not in env:
+            continue
         for part in env.split(b"\0"):
             if part == want or (not exact and part.startswith(prefix)):
                 found.append(pid)
@@ -919,10 +922,12 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
 
 def parse_names(raw):
     """The tests a suite named in one of ak's report files (`AK_RAN` and its kin), one a line,
-    each once and as written, keeping exact UTF-8 and surrogateescaped invalid bytes so an
-    undecodable line never collides with a literal U+FFFD name or vanishes from a report."""
+    ended by LF or CRLF alone: any other break is part of its name, so one name never counts as
+    two tests run.  Each once and as written, keeping exact UTF-8 and surrogateescaped invalid
+    bytes so an undecodable line never collides with a literal U+FFFD name or vanishes from a
+    report."""
     text = raw.decode("utf-8", "surrogateescape") if isinstance(raw, bytes) else raw
-    return list(dict.fromkeys(line for line in text.splitlines() if line.strip()))
+    return list(dict.fromkeys(line for line in re.split(r"\r?\n", text) if line.strip()))
 
 
 def names(path):
