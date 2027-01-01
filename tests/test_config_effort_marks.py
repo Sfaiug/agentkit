@@ -85,6 +85,17 @@ class SessionMarks(Lists):
         screen.leave()
         self.assertEqual(screen.effort("opus"), "xhigh")
 
+    def test_a_pool_stored_on_a_session_leaves_its_list_the_one_effort_it_runs_at(self):
+        screen = self.open(session="fix-api", child=KEPT.replace("usage.collect =", """
+config.update_session(session, role_choices={"orchestrator": {"opus": ["low", "high"]}})
+usage.collect =""", 1))
+        self.assertEqual(listed(screen.through(DOWN + RIGHT + SPACE)),
+                         "orchestrates ○ low ○ medium ● high ○ xhigh")
+        self.shows(screen, DOWN + SPACE, "orchestrates ○ low ○ medium ○ high ● xhigh")
+        screen.through(ESC)
+        screen.leave()
+        self.assertEqual(screen.effort("opus"), "xhigh")
+
     def test_by_mouse_at_40_columns(self):
         screen = self.open(session="fix-api", cols=40, rows=60)
         self.click_on(screen, "builds         ■ high", "builds □ low □ medium ■ high □ xhigh", 17)

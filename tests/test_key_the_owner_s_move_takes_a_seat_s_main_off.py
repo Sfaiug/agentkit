@@ -31,7 +31,7 @@ from test_key_a_job_keeps_a_run_changed_while_it_adopts_it import waited_on
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"
 ORCH_KEYS = "  ↑↓←→ move   esc back"
-MOVED_KEYS = "  ↑↓←→ move   ␣ main   esc back"     # on the model a moved seat runs
+MOVED_KEYS = "  ↑↓←→ move   ␣ main   ⏎ efforts   esc back"     # on the model a moved seat runs
 OFFLINE = {name: "http://127.0.0.1:9"
            for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")}
 
@@ -92,6 +92,8 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
     def test_a_step_of_effort_keeps_its_main(self):
         self.term.keys("Right")
         self.term.tick("max")
+        self.term.wait(lambda screen: "max" in next(
+            row for row in rows(screen) if row.startswith("› Acme Three")).split())
         self.term.keys("Escape")            # Acme Three's effort, taken as the page closes
         self.assertEqual(self.seat.wait_lines(1), ["/effort max"])
         self.assertEqual(self.state(), ("acme-three", "acme-one"))

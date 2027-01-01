@@ -4810,7 +4810,8 @@ def efforts_saved(cfg, name, selected, steps):
     a model it holds none for starts from its entry's.  What to say under the rows, or ""."""
     try:
         seat = config.resolve_session(name)     # a screen open across a rename has the old name
-        saved = config.change_session(seat, lambda record, _now: _stepped(cfg, record, steps))
+        saved = config.change_session(
+            seat, lambda record, _now: _stepped(cfg, _unpooled(record), steps))
     except (config.Error, OSError) as exc:
         return f"session: {exc}"
     if saved is None:
@@ -4850,7 +4851,7 @@ def roles_saved(cfg, name, selected, change):
 
     def judged(record, now):
         nonlocal note, same
-        changed, note = change(record, now)
+        changed, note = change(_unpooled(record), now)
         if note != "":
             raise config.Error(note)
         same = changed == record
@@ -4888,7 +4889,15 @@ def seat_read(cfg, name, selected):
         return
     if current is not None:
         selected.clear()
-        selected.update(current)
+        selected.update(_unpooled(current))
+
+
+def _unpooled(record):
+    """Seat `record` without an orchestrator pool stored on it: nothing draws from one there, as a
+    seat runs one model at one effort (role_choices.inherit), which its page shows and changes."""
+    table = record.get(role_choices.FIELD) or {}
+    return {**record, role_choices.FIELD: {role: table[role] for role in table if role != "orchestrator"}
+            } if "orchestrator" in table else record
 
 
 def named(row):
@@ -6035,8 +6044,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         steps = on_model and column >= 3 and (pool or column % 3) and len(  # one ticked alone
             ticked_efforts(cfg, as_drawn, here[1], column)) == 1
 
-        # Enter starts born's session, applies on a mark of Apply's; a mark of one effort opens none
-        enters = on_model and not born and (column >= 3 or not sheet and (pool or column)) and (
+        # Enter starts born's session, applies on a mark of Apply's; a seat's own mark opens none
+        enters = on_model and not born and (column >= 3 or not sheet and (
+            pool or column or not ticked_efforts(cfg, as_drawn, here[1], 0))) and (     # a `▒`
             column % 3 + 3 in columns and cell_acts(
                 cfg, as_drawn, selected, here[1], column % 3 + 3, pool=pool))
         ticks = here == SAFETY_PAUSE or listed and here[1] is not None and (dropped or (
@@ -8305,7 +8315,7 @@ def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None, mar
             for has in (drawn, selected))
     levels = effort_levels(cfg["models"][model], cfg) if levels is None else levels
     shown = cell_efforts(cfg, drawn, model, list(config.ROLE_EFFORTS)[column - 3], marks)
-    return len(shown) > 1 or levels != shown
+    return len({*levels, *shown}) > 1
 
 
 def _check_mark(cfg, drawn, model, column, *, after_wait=False):

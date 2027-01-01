@@ -158,6 +158,15 @@ class Picked(unittest.TestCase):
             haikus = (screen.record()["efforts"] if session else screen.saved()["models"])["haiku"]
             self.assertEqual((haikus["effort"], haikus["exec_effort"]), ("xhigh", "none"))
 
+    def test_enter_on_the_mark_of_what_a_seat_continues_with_opens_its_list(self):
+        screen = Screen(self)
+        screen.frame()
+        screen.press(b"w", lambda lines: "▒" in row(lines, "fable")[1])
+        lines = screen.through(ENTER)
+        self.assertIn(" ● xhigh", lines[lines.lit[0]])
+        screen.through(ESC)
+        screen.leave()
+
 
 if __name__ == "__main__":
     unittest.main()
