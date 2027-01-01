@@ -1,4 +1,4 @@
-"""The `Models` page offers `□` only the newest release of each line a harness lists, while a
+"""A harness's list on `c` offers `□` only the newest release of each line it lists, while a
 model the config runs stays listed `■` whatever its release.
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py), its
@@ -15,71 +15,19 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 from test_key_models_from_own_login import ticks
-from test_key_models_page_defaults import MAIN_KEYS, OPEN_KEYS, key_line, lines
+from test_key_models_page_defaults import MAIN_KEYS, key_line
 
-MODELS_KEYS = "  ↑↓←→ move   ⏎ open   esc back"
-LIST_KEYS = "  ↑↓←→ move   ␣ mark   ⏎ close   esc back"
-
-
-def marks(screen):
-    """The lines the highlight's mark starts, by number: one on a frame drawn whole."""
-    return [n for n, line in enumerate(lines(screen)) if line.startswith("› ")]
-
-
-def on_models(screen):
-    """Whether `Models` is drawn whole with no harness open: header, one highlight, key line."""
-    return (lines(screen)[0].startswith("agentkit · config · models")
-            and key_line(screen) == MODELS_KEYS and len(marks(screen)) == 1)
-
-
-def on_list(screen):
-    """Whether an open harness list is drawn whole: through its key line, with one highlight."""
-    return key_line(screen) == LIST_KEYS and len(marks(screen)) == 1
-
-
-def open_models(home, first_row):
-    """Open `c` -> `Models` in `home`, starting with `first_row` highlighted on `c`."""
-    term = Terminal(home, size=(100, 30), env={"NO_COLOR": "1"})
-    term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
-    term.keys("c")
-    # tmux can be captured mid-draw, so count Downs off one whole frame and wait for the whole
-    # `Models` frame (through its key line after `\033[J` clears `c`'s rows below it)
-    screen = term.wait(lambda screen: key_line(screen).endswith("a apply to current sessions   esc back")
-                       and f"› {first_row}" in screen and "  Models" in lines(screen)
-                       and len(marks(screen)) == 1)
-    shown = lines(screen)
-    passed = shown[marks(screen)[0] + 1:shown.index("  Models") + 1]
-    term.keys(*["Down" for line in passed if line[:2] == "  " and line[2:3] != " "
-                or line[:1].strip()])           # a harness's name too
-    term.wait(lambda screen: key_line(screen) == OPEN_KEYS
-              and "› Models" in lines(screen) and len(marks(screen)) == 1)
-    term.keys("Enter")
-    term.wait(on_models)
-    return term
-
-
-def harness_ticks(term, row, ready):
-    """Open `row` on `Models`, return its `■`/`□` lines once `ready` appears, and close it."""
-    screen = term.wait(lambda screen: on_models(screen)
-                       and any(line.startswith((f"› {row}", f"  {row}"))
-                               for line in lines(screen)))
-    shown = lines(screen)
-    now = marks(screen)[0]
-    there = next(n for n, line in enumerate(shown) if line.startswith((f"› {row}", f"  {row}")))
-    if there != now:
-        step = "Down" if there > now else "Up"
-        between = shown[min(now, there):max(now, there) + 1]
-        term.keys(*[step for line in between if line[:2] == "  " and line[2:3] != " "])
-        term.wait(lambda screen: on_models(screen)
-                  and any(line.startswith(f"› {row}") for line in lines(screen)))
-    term.keys("Enter")
-    # wait for the open list's key line at the bottom so every `■`/`□` row above it is drawn
-    listed = ticks(term.wait(lambda screen: on_list(screen) and ready in ticks(screen)))
+def shows(home, harness, listed, term=None):
+    """`c` in `home`, or `term`, once `harness`'s list dropped open shows `listed`, and closed."""
+    if term is None:
+        term = Terminal(home, size=(100, 30), env={"NO_COLOR": "1"})
+        term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
+        term.keys("c")
+    term.drop(harness)
+    term.wait(lambda screen: ticks(screen) == listed)
     term.keys("Escape")
-    term.wait(lambda screen: on_models(screen)
-              and any(line.startswith(f"› {row}") for line in lines(screen))
-              and "■" not in screen and "□" not in screen)
-    return listed
+    term.wait(lambda screen: "│" not in screen)
+    return term
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -98,9 +46,7 @@ class ModelsPageNewestRelease(unittest.TestCase):
         )
         akconfig.write(home, {"plain": {"harness": "claude", "model": "claude-plain",
                                         "label": "Plain"}})
-        term = open_models(home, "Plain")
-        self.assertEqual(harness_ticks(term, "Claude Code", "■ Plain"),
-                         ["□ Bolt 5.5 Fast", "□ Bolt 5.5", "■ Plain"])
+        shows(home, "Claude Code", ["□ Bolt 5.5 Fast", "□ Bolt 5.5", "■ Plain"])
 
     def test_release_numbers_compare_part_by_part_as_whole_numbers(self):
         home = Home()
@@ -116,9 +62,7 @@ class ModelsPageNewestRelease(unittest.TestCase):
         )
         akconfig.write(home, {"plain": {"harness": "claude", "model": "claude-plain",
                                         "label": "Plain"}})
-        term = open_models(home, "Plain")
-        self.assertEqual(harness_ticks(term, "Claude Code", "■ Plain"),
-                         ["□ Bolt 5.10", "□ Loom 5.1", "■ Plain"])
+        shows(home, "Claude Code", ["□ Bolt 5.10", "□ Loom 5.1", "■ Plain"])
 
     def test_an_older_release_the_config_runs_is_listed_beside_the_newest(self):
         home = Home()
@@ -135,13 +79,12 @@ class ModelsPageNewestRelease(unittest.TestCase):
                               "astra": "codex"},
                        extra='[defaults.role_choices.orchestrator]\n'
                              'bolt = ["high"]\nastra = ["high"]')
-        term = open_models(home, "Bolt 4.8")
-        term.keys("Enter")
-        listed = ticks(term.wait(lambda screen: on_list(screen) and "■ Bolt 4.8" in screen))
-        self.assertEqual(listed, ["■ Bolt 4.8 newer: Bolt 5.5", "□ Bolt 5.5"])
+        term = shows(home, "Claude Code", ["■ Bolt 4.8", "□ Bolt 5.5"])
         # Space takes the older configured release out, and it is no longer offered `□`
+        term.drop("Claude Code")
+        term.wait("│[■]Bolt 4.8")
         term.keys("Space")
-        term.wait(lambda screen: on_list(screen) and ticks(screen) == ["□ Bolt 5.5"])
+        term.wait(lambda screen: ticks(screen) == ["□ Bolt 5.5"])
         self.assertNotIn("bolt", akconfig.read(home)["models"])
 
     def test_two_harnesses_listing_one_line_each_offer_their_own_newest(self):
@@ -165,11 +108,8 @@ class ModelsPageNewestRelease(unittest.TestCase):
                               "other": {"harness": "codex", "model": "codex-plain",
                                         "label": "Plain"}},
                        workers=["plain", "other"])
-        term = open_models(home, "Plain")
-        self.assertEqual(harness_ticks(term, "Claude Code", "■ Plain"),
-                         ["□ Bolt 5.5", "■ Plain"])
-        self.assertEqual(harness_ticks(term, "Codex", "■ Plain"),
-                         ["□ Bolt 5", "■ Plain"])
+        term = shows(home, "Claude Code", ["□ Bolt 5.5", "■ Plain"])
+        shows(home, "Codex", ["□ Bolt 5", "■ Plain"], term)
 
 
 if __name__ == "__main__":

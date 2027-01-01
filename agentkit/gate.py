@@ -74,6 +74,7 @@ PASSED_ALONE = "an earlier go's failed tests passed run alone"
 WHOLE_AGAIN = 3       # whole goes of a red piece whose failed tests each passed alone once, before
                       # a line searches its members for the culprit with whole checks (`goes`)
 PASSED_WITH_UNRUN = "its failed and unrun tests passed without the rest"
+CHOSEN_RUNS = 20      # recent local samples of each chosen group cost
 QUIET_RUNS = 20       # a suite's pace: the longest any of its last runs went without output;
 QUIET_TIMES = 3       # three times that stops it, room for a slower host than those runs had,
 QUIET_FLOOR = 5 * 60  # and never under five minutes, however chatty the suite
@@ -3496,8 +3497,9 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
 
 @contextmanager
 def spare_turn(repo, log_path, command=None):
-    """`suite_env()` while this thread holds one heavy-suite turn on this host for a check of the
-    checkout `repo` that nothing waits for, or None where none is surely free now.
+    """`suite_env()` with `repo`'s own pytest options while this thread holds one heavy-suite turn
+    on this host for a check of that checkout that nothing waits for, or None where none is surely
+    free now.
 
     One turn, priced as `command` was measured, even for a suite in pieces.  It is admitted as
     any other (`_acquire_gate_turn`) but never waits, asks no helper, takes none inside a turn
@@ -3506,15 +3508,19 @@ def spare_turn(repo, log_path, command=None):
     a stop of the run this is part of is raised.
     """
     try:
+        project = config.repo_env(repo)
         hold = _spare_hold(repo, log_path, command)
-    except (config.Error, OSError):
+    except (config.Error, OSError, UnicodeError):
         hold = None
     if hold is None:
         yield None
         return
     _GATE_HELD.hold = hold
     try:
-        yield suite_env()
+        env = suite_env()
+        # One poll checks many projects, and may have started below the run of any of them.
+        gitcall.set_addopts(env, project)
+        yield env
     finally:
         release_turn()
 
@@ -3558,13 +3564,11 @@ def _finish_suite(away, parcels):
                              if ended and ran_to_end(ended.get("exit")) and shard in costs)
 
 
-def _finish_one(away, attempt):
+def _finish_one(away, completed):
     """Finish a single-piece tree and keep its 1/1 measurements on its one completed check."""
     costs = helper.finish(away)
-    if attempt and costs and "1/1" in costs:
-        ended, code = attempt
-        if ended.get("split_id") and ran_to_end(code) and ended.get("exit") == code:
-            history.helper_costs([(ended, costs["1/1"])])
+    if completed and completed.get("split_id") and costs and "1/1" in costs:
+        history.helper_costs([(completed, costs["1/1"])])
 
 
 def _first_turn(command):
@@ -3712,6 +3716,9 @@ def suite_env(git_env=None):
     a suite holds none of that suite's turn, nor its share, record or test lists.
     """
     env = gitcall.run_child_env()
+    if env.get(gitcall.PROJECT_ADDOPTS) != gitcall.addopts_digest(env):
+        env.pop("PYTEST_ADDOPTS", None)
+        env.pop(gitcall.PROJECT_ADDOPTS, None)
     for key in SUITE_CONTROLS:
         env.pop(key, None)
     if git_env:
@@ -3785,7 +3792,8 @@ def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
     finally:
         if away:
             # Each selected group has its own tree. Only its one completed check owns 1/1.
-            _finish_one(away, attempts[0] if len(attempts) == 1 else None)
+            ended, code = attempts[0] if len(attempts) == 1 else (None, None)
+            _finish_one(away, ended if ended and ran_to_end(code) and ended.get("exit") == code else None)
 
 
 def busy_turn(run_dir, log_path, log, command=None, cwd=None):
@@ -3821,8 +3829,12 @@ def flaky_key(line):
                   r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", "<varying>", line, flags=re.I)
 
 
+class Unsharded(str):
+    """Run locally with AK_SHARD unset. Even a single piece on the helper gets 1/1."""
+
+
 def names_shard(command):
-    return re.search(r"\bAK_SHARD\b", command) is not None
+    return not isinstance(command, Unsharded) and re.search(r"\bAK_SHARD\b", command) is not None
 
 
 EXPORTS = "export AK_ONLY="
@@ -3880,16 +3892,30 @@ def _a_cost(value):
     return run_record.finite_number(value) and value > 0
 
 
-def chosen_peaks(path):
-    """Peak MiB of the last 20 chosen groups run here, oldest first."""
-    peaks = read_suite_cost(path).get("chosen_mb")
-    return [p for p in peaks if _a_cost(p)] if isinstance(peaks, list) else []
+def _chosen_samples(cost, name):
+    samples = cost.get(name)
+    return [s for s in samples if _a_cost(s)] if isinstance(samples, list) else []
 
 
-def keep_chosen_peak(path, peak):
-    if _a_cost(peak):
+def chosen_cost(path, mem):
+    """Peak MiB and, once this command has passed whole, the 75th percentile setup seconds."""
+    cost = read_suite_cost(path)
+    peak = max(_chosen_samples(cost, "chosen_mb"), default=mem)
+    setup = cost.get("chosen_setup")
+    if (_a_cost(cost.get("green_seconds")) and isinstance(setup, list)
+            and len(setup) == CHOSEN_RUNS and all(map(_a_cost, setup))):
+        return peak, sorted(setup)[3 * CHOSEN_RUNS // 4 - 1]
+    return peak, None
+
+
+def keep_chosen_cost(path, peak, setup):
+    samples = {"chosen_mb": peak, "chosen_setup": setup}
+    if any(map(_a_cost, samples.values())):
         with suppress(OSError), watch.state_lock():
-            write_suite_cost(path, {"chosen_mb": (chosen_peaks(path) + [peak])[-20:]})
+            cost = read_suite_cost(path)
+            write_suite_cost(path, {
+                name: (_chosen_samples(cost, name) + [value])[-CHOSEN_RUNS:]
+                for name, value in samples.items() if _a_cost(value)})
 
 
 def _long_pairs(path, cpus):
@@ -4537,6 +4563,22 @@ def _needs_newline(output, start):
         return False
 
 
+def _failure_report(failed, stream, start, text=""):
+    """What AK_FAILED says even when the process exited zero, with named failures in the log."""
+    if failed is None:
+        return helper.LOST, text
+    if not failed:
+        return 0, text
+    note = f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(failed))}]\n"
+    if stream is not None:
+        prefix = "\n" if _needs_newline(stream, start) else ""
+        stream.write((prefix + note).encode("utf-8", "surrogateescape"))
+        stream.flush()
+    else:
+        text += ("\n" if text and not text.endswith("\n") else "") + note
+    return 1, text
+
+
 def _shown_run(only, ran, failed):
     """Of the `failed` tests, those `ran`, the tests named as run (`AK_RAN`), shows ran: each so
     named itself or by a part of it, or inside one so named among `only` or their parts.  A test
@@ -4721,18 +4763,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     def outcome(result, failed, stream, start=None):
         """Only raw retains a zero exit contradicted by the runner's failure list."""
         code, text, killed = result
-        if code != 0 or killed or failed == []:
+        if code != 0 or killed:
             return result
-        if failed is None:
-            return helper.LOST, text, False
-        note = f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(failed))}]\n"
-        if stream is not None:
-            prefix = "\n" if _needs_newline(stream, start) else ""
-            stream.write((prefix + note).encode("utf-8", "surrogateescape"))
-            stream.flush()
-        else:
-            text += ("\n" if text and not text.endswith("\n") else "") + note
-        return 1, text, False
+        code, text = _failure_report(failed, stream, start, text)
+        return code, text, False
 
     if commit:
         from . import prompts
@@ -4822,7 +4856,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         return code, text, killed
     if not split:
         if log is not None:
-            log("check runs here: command is not sent to the suite helper (does not name AK_SHARD)")
+            why = "requires AK_SHARD unset" if isinstance(command, Unsharded) else "does not name AK_SHARD"
+            log(f"check runs here: command is not sent to the suite helper ({why})")
         path, _, planned = suite_cost(command, cwd, run_dir) if measure else (None,) * 3
         measured = _SuiteMeasure(run_dir) if measure else None
         aborting = kwargs.pop("abort", None)
@@ -4946,10 +4981,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         if bool(away) != bool(hold) and (look := getattr(_GATE_HELD, "seen", None)):
             readings, memory, running, more = look
             rest = _at_rest(readings, memory, cpu, mem, rejoining=True)
+            pairs = _long_pairs(path, cpu)    # a long suite can cover turns that free as it runs
             if away:
-                joining = 2 * min(max(1, running + more(cpu, mem)), rest)
-            else:    # a long suite has pieces for the turns that free as it runs
-                count = max(count, 2 * min(rest, _long_pairs(path, cpu)))
+                joining = 2 * min(rest, max(1, running + more(cpu, mem), pairs - away.most))
+            else:
+                count = max(count, 2 * min(rest, pairs))
 
         checkout = gitcall.integration.get()
         with ThreadPoolExecutor(max_workers=2 * (count + joining) + 1,
@@ -6350,6 +6386,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     clean_start = ([] if chosen and first_attempt and only and shard == "1/1"
                                    and len(cmds) == 1 and checked is not None
                                    and checked[2] == "chosen" else None)
+                    if clean_start is not None:
+                        started = time.monotonic()    # the review can pause the limit clock
                     first_attempt = False
                     clashed = [] if deciding is not None else None
                     failures, reports = [], {}      # this go's alone
@@ -6377,10 +6415,13 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     ended["exit"] = None if killed else code
                     end = progress.tell()
                     if clean_start:
+                        elapsed = time.monotonic() - started
                         began = clock()     # the go's own seconds leave this read out
                         costs = suite_times.selected(log_path, only, clean_start[0])
                         if costs is not None:
                             ended["selected"] = costs
+                            if deciding is not None:
+                                deciding["setup"] = elapsed - math.fsum(costs.values())
                         waited(clock() - began)
                 go = left - (deadline - clock())
                 # The next command or retry can append its header to an unterminated PASS line.
@@ -6592,7 +6633,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
     `run_done_when` takes it: the list on the helper leaves one row."""
     say, there, asked = log or (lambda line: None), "", time.time()
     snapshot = check_activity.worker_state(run_dir)
-    if cmds and not any(map(names_shard, cmds)):
+    if cmds and not any(isinstance(cmd, Unsharded) or names_shard(cmd) for cmd in cmds):
         cost = suite_cost(gitcall.declared(cwd, "tests") or "", cwd, run_dir)[1:]
         from . import nightly
         # A night's check is its list's one command: beside it, another would read its names.
@@ -6610,7 +6651,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
         if away:
             who = machines.label(away.alias)
             say(f"done-when on the suite helper {who}, as one piece")
-            completed = None
+            completed, evidence = None, ""
             try:
                 with check_activity.prepare_worker(run_dir, snapshot) as publish:
                     piece = "1/1"
@@ -6632,9 +6673,19 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
                         finally:
                             if publish:
                                 publish.finished(piece)
+                        if not killed and ran_to_end(code):
+                            failed = helper.report_names(away, piece, ("failed",))["failed"]
+                            reported, _ = _failure_report(failed, progress, 0)
+                            if failed:
+                                history.test_reds(checked, {piece: failed}, [])
+                            # The box completed even if its report contradicts the raw exit.
+                            completed = ended
+                            if not code and reported:
+                                evidence = " [raw exit 0]"
+                                code = reported
+                            if failed is None:
+                                evidence += " [could not read AK_FAILED]"
                         ended["exit"] = None if killed else code
-                        if not killed:
-                            completed = ended, code
             except OSError as exc:
                 # It never started (a list longer than one ssh argument may be): the shell's 126.
                 log_path.write_text(f"{exc}\n")
@@ -6642,15 +6693,15 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
             finally:
                 _finish_one(away, completed)
             run_record.stop_check(run_dir)
-            if (requested := exported(cmds)) is not None:
-                suite_times.keep(cwd, log_path, requested)
             with log_path.open("rb") as progress:
                 out = turns.cut_file(progress, 0, run_dir or log_path.parent, log_path.stem)
             there = (f"On the suite helper {who}, as one piece: "
-                     f"[{'killed at the limit' if killed else f'exit {code}'}]\n{out}").rstrip()
+                     f"[{'killed at the limit' if killed else f'exit {code}'}]{evidence}\n{out}").rstrip()
             # A command that needs this host (its network, a file only it holds) is only
             # slower: red in the helper's offline VM, it runs here, which decides.
-            if not code:
+            if not killed and code == 0:
+                if (requested := exported(cmds)) is not None:
+                    suite_times.keep(cwd, log_path, requested)
                 text = "\n\n".join([there, *(f"$ {cmd}\n[exit 0]" for cmd in cmds)])
                 log_path.write_text(text)
                 return True, text

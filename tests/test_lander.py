@@ -296,14 +296,15 @@ class Lander(LanderFixture, unittest.TestCase):
         draft.write_text("owner draft")
         suite = ('git clean -fd -- build/ && git cat-file -e HEAD:work.txt && '
                  'git cat-file -e HEAD:tip.txt && git diff --quiet HEAD && '
+                 'test "$PYTEST_ADDOPTS" = --strict-markers && '
                  'test "$(git config --bool acme.ready)" = false')
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
         (config.ENV / "acme.env").write_text(
             f"ACME_LANDING=from-env\nGIT_WORK_TREE={other}\nGIT_INDEX_FILE={other}/.git/index\n"
-            f"GIT_CONFIG={other}/.git/config\n")
+            f"GIT_CONFIG={other}/.git/config\nPYTEST_ADDOPTS=--strict-markers\n")
         with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_COMMON_DIR=str(other / ".git"),
-                        GIT_CONFIG=str(other / ".git/config")):
-            keys = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG")
+                        GIT_CONFIG=str(other / ".git/config"), PYTEST_ADDOPTS="-k smoke"):
+            keys = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG", "PYTEST_ADDOPTS")
             before = [os.environ.get(key) for key in keys]
             land.check_line(self.turn)
             self.assertEqual([os.environ.get(key) for key in keys], before)
@@ -566,16 +567,18 @@ class Lander(LanderFixture, unittest.TestCase):
                 state = record.read_state(directory)
                 tree = state["waiting_on"]["land"]
                 run.git(self.repo, "checkout", state["branch"])
-                if method == "merge":
-                    run.git(self.repo, "merge", "--no-edit", "origin/main")
-                else:
-                    run.git(self.repo, "rebase", "origin/main")
-                self.assertEqual(run.git(self.repo, "rev-parse", "HEAD^{tree}"), tree)
                 lp = SimpleNamespace(state=state, wt=self.repo, run_dir=directory,
                                      base_sha=state["base_sha"], target=state["target"],
                                      log=lambda _: None,
                                      write=lambda: record.save_state(directory, state))
                 checks = len(self.checks)
+                # Git finished the integration before the run could save its new reviewed head.
+                with patch.object(deliver, "_finish_rewrite", side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    deliver.land_from_line(lp, "origin/main", self.fail)
+                self.assertEqual(run.git(self.repo, "rev-parse", "HEAD^{tree}"), tree)
+                state = lp.state = record.read_state(directory)
+                self.assertNotEqual(run.git(self.repo, "rev-parse", "HEAD"), state["review"]["head_sha"])
                 self.assertTrue(deliver.land_from_line(lp, "origin/main", lambda: True))
                 self.assertEqual(state["final_check"]["tree_sha"], tree)
                 self.assertEqual(state["final_check"]["suite"], SUITE)

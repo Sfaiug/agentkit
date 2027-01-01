@@ -3,7 +3,7 @@
 The owner (10 Nov 2026): "I always want it just to be the model name, number and effort. Even for
 sol, I want it to be 6.1 Sol max from now on, no more GPT. Just like Opus 5.5 xhigh."  A
 manifest's `[catalog]` labels a model only where its name off its id cannot say it
-(config.model_label), so a seat's row, and the models screen whether its harness lists the
+(config.model_label), so a seat's row, and a harness's list on `c` whether the harness lists the
 models itself or its table answers for it, read the name without the family word, and a model
 taken in there is filed under that name's words (`sol`).
 
@@ -24,9 +24,10 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akscreen import words
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
+from test_key_models_from_own_login import ticks
 
 OPENS = 60      # the first draw looks at every seat, which a loaded host makes slow
-LISTS = 60      # a harness's listing is asked while the models screen waits
+LISTS = 60      # a harness's listing is asked behind its open list
 # what Codex and Antigravity list, each under its maker's label, and Codex's own model by its id
 LISTED = {"codex": "default\tdefault\tlow medium high\n"
                    "gpt-6.1-sol\tGPT-6.1-Sol\tlow medium high xhigh max ultra\n"
@@ -42,11 +43,6 @@ def lines(screen):
 def row(screen, seat):
     """The menu row of `seat`, highlighted or not, or None."""
     return next((line for line in lines(screen) if re.match(rf"[› ] +\d+ +{seat} ", line)), None)
-
-
-def offered(screen):
-    """The models the open harness offers on the models screen, by the names they show."""
-    return [found[1] for line in lines(screen) if (found := re.match(r"[› ]   [■□] (.+)", line))]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -71,45 +67,39 @@ class NoFamilyWord(unittest.TestCase):
         self.assertRegex(words(row(screen, "acme-ask")), r"^›? \d+ acme-ask 4 Argon high ")
         self.assertRegex(words(row(screen, "acme-web")), r"^›? \d+ acme-web Opus 5\.5 xhigh ")
 
-    def models_screen(self):
-        """Codex's and Antigravity's models as the models screen offers them, after taking in
-        6.1 Sol; and the name the config files it under."""
+    def lists(self, codex, agy):
+        """The name the config files 6.1 Sol under, taken in off Codex's list on `c` once `codex`
+        holds of the names there, `agy` then of those in Antigravity's."""
+        names = lambda screen: [row[2:] for row in ticks(screen)]
         akconfig.write(self.home, ["opus", "astra", "gemini"])
         term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
         term.wait("esc leave", bound=OPENS)
         term.keys("c")
         term.wait("› Opus 5.5")
-        term.keys(*"jjjjj")                     # past each harness's name and model
-        term.wait("› Models")
-        term.keys("Enter")
-        term.wait("› Claude Code  Opus 5.5")
-        term.keys("j", "Enter")
-        codex = offered(term.wait(lambda screen: "›   ■ 6 Astra" in lines(screen), bound=LISTS))
-        term.keys("Up" if codex.index("6.1 Sol") < codex.index("6 Astra") else "Down")
-        term.wait("›   □ 6.1 Sol")
+        term.drop("Codex")
+        shown = names(term.wait(lambda screen: codex(names(screen)), bound=LISTS))
+        term.keys("Up" if shown.index("6.1 Sol") < shown.index("6 Astra") else "Down")
+        term.wait("│[□]6.1 Sol")
         term.keys("Space")
-        term.wait("›   ■ 6.1 Sol")
+        term.wait("│[■]6.1 Sol")
         term.keys("Escape")
-        term.wait("› Codex        6 Astra, 6.1 Sol")
-        term.keys("j", "Enter")
-        agy = offered(term.wait(lambda screen: "    □ GPT-OSS 120B" in lines(screen), bound=LISTS))
-        filed = [name for name, entry in akconfig.read(self.home)["models"].items()
-                 if entry["model"] == "gpt-6.1-sol"]
-        return codex, agy, filed
+        term.wait(lambda screen: "│" not in screen and "\n  6.1 Sol " in screen)
+        term.drop("Antigravity")
+        term.wait(lambda screen: agy(names(screen)), bound=LISTS)
+        return [name for name, entry in akconfig.read(self.home)["models"].items()
+                if entry["model"] == "gpt-6.1-sol"]
 
-    def test_the_models_screen_names_what_a_harness_lists_without_its_maker_s_word(self):
+    def test_a_list_names_what_a_harness_lists_without_its_maker_s_word(self):
         for harness, listing in LISTED.items():
             self.fakes[harness].answer("models", listing)
         # after Antigravity's listed ones the config's 4 Hydrogen, which it does not list
-        self.assertEqual(self.models_screen(),
-                         (["Codex's own model", "6.1 Sol", "6 Astra"],
-                          ["4 Argon", "GPT-OSS 120B", "4 Hydrogen"], ["sol"]))
+        self.assertEqual(self.lists(["Codex's own model", "6.1 Sol", "6 Astra"].__eq__,
+                                    ["4 Argon", "GPT-OSS 120B", "4 Hydrogen"].__eq__), ["sol"])
 
-    def test_the_models_screen_names_what_a_table_answers_without_its_maker_s_word(self):
-        codex, agy, filed = self.models_screen()      # the fakes list nothing: the tables answer
-        self.assertLessEqual({"6.1 Sol", "6 Astra", "Codex's own model"}, set(codex))
-        self.assertLessEqual({"4 Argon", "GPT-OSS 120B"}, set(agy))
-        self.assertEqual(filed, ["sol"])
+    def test_a_list_names_what_a_table_answers_without_its_maker_s_word(self):
+        # the fakes list nothing: the tables answer
+        self.assertEqual(self.lists({"6.1 Sol", "6 Astra", "Codex's own model"}.issubset,
+                                    {"4 Argon", "GPT-OSS 120B"}.issubset), ["sol"])
 
 
 if __name__ == "__main__":

@@ -804,24 +804,36 @@ class LocalObjects(Sandbox):
                           list(config.TMP.iterdir())), (False, ["other"], "old", []))
 
     def test_verification_worker_runs_flat_unittest_from_committed_revision(self):
+        self._verify_flat_suite("import unittest\nfrom fees import fee\nclass Charge(unittest.TestCase):\n"
+                                "    def test_fee(self): self.assertEqual(fee, 4)\n", suite_entry.UNITTEST)
+
+    def test_verification_worker_runs_plain_assertions_from_committed_revision(self):
+        if subprocess.run(["python3", "-B", "-E", "-P", "-c", "import pytest"], capture_output=True).returncode:
+            return
+        (self.root / "pytest.ini").write_text('[pytest]\naddopts = -k "not limit"\n')
+        self._verify_flat_suite("from fees import fee\ndef test_limit(): assert fee == 4\n"
+                                "def test_type(): assert isinstance(fee, int)\n", suite_entry.PYTEST)
+
+    def _verify_flat_suite(self, source, command):
         repo = self.source
         git(repo, "rm", "-r", "--", "dir", "[case]")
-        (repo / "AGENTS.md").write_text("---\nhealth: none\nusers: none\n---\n")
         (repo / "tests").mkdir()
         module = repo / "tests/test_fee.py"
-        module.write_text("import unittest\nfrom fees import fee\nclass Charge(unittest.TestCase):\n"
-                          "    def test_fee(self): self.assertEqual(fee, 4)\n")
+        module.write_text(source)
         heads = []
-        for fee in (4, 5):
-            (repo / "fees.py").write_text(f"fee = {fee}\n")
-            git(repo, "add", "."); git(repo, "commit", "-qm", "fee", env=gitcall.STAMP)
-            heads.append(git(repo, "rev-parse", "HEAD"))
+        for rules in (False, True):
+            if rules:
+                (repo / "AGENTS.md").write_text("---\nhealth: none\nusers: none\n---\n")
+            for fee in (4, 5):
+                (repo / "fees.py").write_text(f"fee = {fee}\n")
+                git(repo, "add", "."); git(repo, "commit", "-qm", "fee", env=gitcall.STAMP)
+                heads.append((git(repo, "rev-parse", "HEAD"), "pass" if fee == 4 else "fail"))
         (repo / "fees.py").write_text("fee = 4\n")
         module.write_text("exit(0)\n")
         slot = {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
-        for sha, want in zip(heads, ("pass", "fail")):
+        for sha, want in heads:
             answer = vw.check(repo, sha, "origin/main", slot)
-            self.assertEqual((answer["outcome"], answer["command_sha256"]), (want, vs._digest(suite_entry.UNITTEST)))
+            self.assertEqual((answer["outcome"], answer["command_sha256"]), (want, vs._digest(command)))
 
     def test_unittest_needs_complete_flat_trees_and_bounded_modules_by_path(self):
         repo = self.source
@@ -861,8 +873,7 @@ class LocalObjects(Sandbox):
         (repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
         self.assertIsNone(vh.subject(repo, both))
 
-    def test_verification_worker_runs_discovered_suite_from_committed_revision(self):
-        (self.source / "AGENTS.md").write_text("---\nhealth: none\nusers: none\n---\n")
+    def _script_commits(self):
         (self.source / "test.sh").write_text('#!/bin/sh\n[ "$(cat result)" = 100 ]\n')
         heads = []
         for price in (100, 99):
@@ -871,6 +882,33 @@ class LocalObjects(Sandbox):
             heads.append(git(self.source, "rev-parse", "HEAD"))
         (self.source / "result").write_text("100")
         (self.source / "test.sh").write_text("exit 0")
+        return heads
+
+    def test_verification_before_the_first_rules_file(self):
+        heads = self._script_commits()
+        (self.source / "AGENTS.md").write_text("---\ntests: none\n---\n")
+        slot = {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
+        for sha, want in zip(heads, ("pass", "fail")):
+            answer = vw.check(self.source, sha, "origin/main", slot)
+            tree = git(self.source, "rev-parse", f"{sha}^{{tree}}")
+            self.assertEqual((answer["outcome"], answer["command_sha256"], answer["rules"]),
+                             (want, vs._digest("sh test.sh"), f"tree:{tree}"))
+            obs, _ = vs.observe(self.source, None, sha, None, lambda *_: answer)
+            self.assertEqual(obs["outcome"], want)
+            for wrong in (None, tree, git(self.source, "rev-parse", f"{sha}:test.sh"), f"tree:{self.tree}"):
+                obs, _ = vs.observe(self.source, None, sha, None, lambda *_: dict(answer, rules=wrong))
+                self.assertEqual(obs["outcome"], "unknown")
+        self.assertIsNone(vw.selected(self.source, heads[0], "origin/main", slot, ["dir/test"]))
+        self.assertEqual((self.source / "test.sh").read_text(), "exit 0")
+        # The host can read the entire project, but the offline box hides /tmp.
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            hidden = Path(tmp) / "acme"
+            git(self.root, "clone", "-q", "--no-local", str(self.source), str(hidden))
+            self.assertEqual(vw.check(hidden, heads[0], "origin/main", slot)["outcome"], "unknown")
+
+    def test_verification_worker_runs_discovered_suite_from_committed_revision(self):
+        (self.source / "AGENTS.md").write_text("---\nhealth: none\nusers: none\n---\n")
+        heads = self._script_commits()
         slot = {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
         for sha, want in zip(heads, ("pass", "fail")):
             answer = vw.check(self.source, sha, "origin/main", slot)

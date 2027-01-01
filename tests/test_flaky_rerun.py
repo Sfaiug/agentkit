@@ -24,6 +24,10 @@ from agentkit import record as run_record
 
 ACME = "/home/fixture/code/acme"        # the main checkout as the record names it; never opened
 RUN_ID = "20260101-0900-flaky-fixture"
+# What a command prints that quotes a gate's flaky record, its own fixture's say.
+ECHOED = ("nested\n\nflaky: nested check failed, then passed on its re-run\n"
+          "failed output: /tmp/fixture\n\nmore\n")
+ECHO = f"printf {shlex.quote(ECHOED.replace(chr(10), chr(92) + 'n'))}"
 HERE = "check runs here: command is not sent to the suite helper (does not name AK_SHARD)"
 
 
@@ -95,6 +99,23 @@ class FlakyRerun(unittest.TestCase):
         self.assertEqual(logs, [HERE, HERE,
                                f"done-when: flaky: {cmd} failed, then passed on its re-run", HERE])
         self.assertFalse(self.followups.parent.exists())
+
+    def test_an_echoed_flaky_record_is_no_followup_beside_a_real_one(self):
+        cmd = f"{ECHO}; {self.check('true')}"
+        ok, text, _ = self.gate([ECHO, cmd])
+        self.assertTrue(ok)
+        self.assertEqual(self.count(), 2)
+        self.assertEqual(text.count("\n\n flaky: nested check failed"), 2)
+        saved, excerpt = self.evidence(text, cmd)
+        self.assertEqual(saved.read_text(), f"{ECHOED}starting\n\nFAIL: too slow under load\n")
+        self.assertEqual(excerpt, "starting\nFAIL: too slow under load")
+        self.assert_one_followup(text, cmd)
+
+    def assert_one_followup(self, text, cmd):
+        state = {}
+        prompts.record_flakes(state, text)
+        [record] = state["followups"]
+        self.assertTrue(record.startswith(f"flaky: {cmd} failed, then passed"))
 
     def test_a_failure_above_a_long_shared_tail_still_names_it(self):
         q = shlex.quote
@@ -223,18 +244,20 @@ class FlakyRerun(unittest.TestCase):
 
     def test_only_the_red_piece_runs_again_and_keeps_its_own_evidence(self):
         q = shlex.quote
-        cmd = (f'echo "$AK_SHARD" >> {q(str(self.runs))}; '
+        cmd = (f'echo "$AK_SHARD" >> {q(str(self.runs))}; {ECHO}; '
                f'if test "$AK_SHARD" = 2/2 && test ! -f {q(str(self.root / "seen"))}; '
                f'then touch {q(str(self.root / "seen"))}; echo "FAIL: under load"; exit 1; '
                'else echo passed; fi')
         with patch.object(host, "host_readings", return_value={
                 "cpus": 4, "load": 0, "free_mb": 820}):
             ok, text, logs = self.gate([cmd])
-        self.assertTrue(ok, text)
+        self.assertTrue(ok)
         self.assertCountEqual(self.runs.read_text().splitlines(), ["1/2", "2/2", "2/2"])
         saved, excerpt = self.evidence(text, f"{cmd} (AK_SHARD=2/2)")
-        self.assertEqual(saved.read_text(), "FAIL: under load\n")
+        self.assertEqual(saved.read_text(), f"{ECHOED}FAIL: under load\n")
         self.assertEqual(excerpt, "FAIL: under load")
+        self.assertEqual(text.count("\n\n flaky: nested check failed"), 2)
+        self.assert_one_followup(text, f"{cmd} (AK_SHARD=2/2)")
         self.assertEqual(prompts.done_when_counts(text, [cmd]), (1, 1))
 
     def test_a_piece_s_flaky_lines_stay_within_its_share_and_name_the_whole(self):

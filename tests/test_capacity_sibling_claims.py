@@ -41,7 +41,7 @@ class SiblingClaims(unittest.TestCase):
                 (host, "_check_cpu_limit", lambda *_: None),
                 (orch, "slice_cgroup", lambda: self.main),
                 (orch, "run_slice_cgroup", lambda: self.runs),
-                (gate, "suite_cost", lambda *_: (None, *COST))):
+                (gate, "suite_cost", lambda *_: (self.root / "suite.json", *COST))):
             self.enterContext(patch.object(target, name, value))
 
     def build(self, file="memory.max", shared=False, nested=False, usage="read"):

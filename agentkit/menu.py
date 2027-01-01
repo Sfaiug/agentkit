@@ -5678,7 +5678,7 @@ def release_notice(cfg):
         newer = marked_releases(cfg, harness)
         if newer:
             old, new = next(iter(newer.values()))
-            return f"{old}  newer: {new}  c then Models"
+            return f"{old}  newer: {new}  c then {config.harness_name(harness)}"
     return ""
 
 
@@ -5777,7 +5777,7 @@ def page_least(body, places):
     return min(len(body), 2 + max(*lines.values(), len(drop_list.hung(body)) + 1)) if listed else 0
 
 
-def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None):
+def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None, hold=True):
     """The page of a matrix screen's rows that fits between `over` and `under` (page_room): (top,
     room), the first line of `body` shown and how many are, a short page's counts (page_least)
     under them, which a line page_room leaves spare holds; one of a single line has them on the
@@ -5786,7 +5786,8 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     taller than the page its `keyed`th line (from 0), or with none any of its lines, clear of
     page_said where the page has room for both, as it has for a list's row, else moves the least
     that makes it so, never past the last page; where page_said covers the page, the pointer
-    lighting a row on it, or leaving rows, never turns it."""
+    lighting a row on it, or leaving rows, never turns it -- but without `hold`, for a page whose
+    `keys` no hover changes: only a press shrinks that, and the row lit must not take a count's line."""
     room = page_room(under, keys, over, lead)
     short = room < page_least(body, places)
     room = max(2, room - 1) if short and room > 1 else max(1, room)
@@ -5794,7 +5795,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
     drawn = [line for line in places if here in rows_on(places, line)] or [0]
-    if (terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
+    if (hold and terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
                  and 0 <= (at := ptr.row - 3 - len(over)) < room and top + at in drawn)
@@ -6481,7 +6482,7 @@ def _through_choices(cfg, harness, listed, screen, seen=None):
 
 
 def add_body(picked, choices, at, finding=None):
-    """`add a subscription`'s lines, and the choice each list row is: {line: index}.
+    """`add a subscription`'s lines and the row each is, {line: (("listed", index), [])}.
 
     Each step chosen so far on a line of its own -- `model  Rocket 1 · Relay` -- and under
     them the step being chosen, its name -- and `/` with what is being found in it, while
@@ -6504,10 +6505,11 @@ def add_body(picked, choices, at, finding=None):
     for number in range(len(columns) - (len(columns) > 1)):   # the label, then the id
         widths[number] = min(widths[number], max(0, left))
         left -= widths[number]
-    places = {}
+    # with none, the line typed in after `/` is kept in view as the lit one would be, on nothing
+    places = {} if choices else {len(lines) - 1: (("listed", 0), [(1, 0, None)])}
     for number, (_, texts) in enumerate(choices):
         line = terminal.table_row(texts, widths, indent="    ", kinds=(None, "dim", "dim"))
-        places[len(lines)] = number
+        places[len(lines)] = ("listed", number), []
         lines.append(terminal.highlight(line) if number == at else line)
     return lines, places
 
@@ -6581,37 +6583,34 @@ def config_add(cfg, keyboard, through):
                     else f"{through} lists no model or provider")
         adding = len(picked) == len(ADD_STEPS) - 1
         at = min(ats[-1], max(0, len(choices) - 1))
-        older = not picked and bool(choices and choices[at][0][1]
-                                    and choices[at][0][1].get("older"))
-        keys = terminal.keys("esc back", enter=None if not choices or older else "add" if adding
-                             else "log in" if choices[at][0][1] is None else "open")
-        terminal.rows_are({number: choice for number, (choice, _) in enumerate(choices)})
+        # what Enter does on each row: the longest sizes the page, so a hover never turns it
+        enters = ["add" if adding else "log in" if value[1] is None
+                  else None if value[1].get("older") else "open" for value, _ in choices] or [None]
+        enter, longest = enters[at], max(enters, key=lambda enter: len(enter or ""))
+        terminal.rows_are({("listed", number): choice for number, (choice, _) in enumerate(choices)})
         body, places = add_body(picked, choices, None if terminal.away() else at,
                                 finding=finding)
-        said = ["", *(terminal.styled("  " + part, "dim")
-                      for part in terminal.wrap(note, terminal.layout_width() - 2))] if note else []
-        room = max(1, terminal.height() - 5 - len(terminal.key_line(keys)) - len(said))
-        if finding is None and len(body) > room:      # a list past the screen: find in it
-            keys = keys.replace("   esc back", "   / find   esc back")
-            room = max(1, terminal.height() - 5 - len(terminal.key_line(keys)) - len(said))
-        drawn = next((line for line, number in places.items() if number == at), len(body) - 1)
-        top = max(0, min(max(top, drawn - room + 1), drawn, len(body) - room))
-        shown = body[top:top + room]
-        spots = terminal.frame(title, shown + said, keys, places={
-            line - top: (number, []) for line, number in places.items()
-            if top <= line < top + room}, drawn=lambda: clock.drawn((), None))
+        said, here, rest = note_lines(note), ("listed", at), ["esc back"]
+        if finding is None and len(body) > page_room(said, terminal.keys(*rest, enter=longest)):
+            rest.insert(0, "/ find")          # past the screen: find in it
+        keys = terminal.keys(*rest, enter=enter)
+        top, room = matrix_page(body, places, here, top, said, terminal.keys(*rest, enter=longest),
+                                hold=False)
+        shown, visible = page_shown(body, places, here, top, room)
+        spots = terminal.frame(title, shown + said, keys, said=page_rule(body, places, top, room),
+                               places=visible, drawn=lambda: clock.drawn((), None))
         key = terminal.read_key() if clock.wait() is None else moving(clock)
         if key is None:
             continue                  # a resize, or a while with no key: drawn again
         spot = terminal.under(key, spots)
         if key.name == "point":
-            ats[-1] = at if spot.what is None else spot.what     # the highlight on its choice
+            ats[-1] = spot.what[1] if spot.what else at     # the highlight on its choice
             continue
         clock.settle()                # a key ends its coming up on its last frame
-        act, note = key.name, ""
+        act, note, listed = key.name, "", listed or None     # what did not list is asked again
         if act == "click":
             if spot.what is not None:
-                at, act = spot.what, "enter"
+                at, act = spot.what[1], "enter"
             else:
                 act = {"⏎": "enter", "enter": "enter", "esc": "esc"}.get(spot.cell, act)
         if act == "eof":
@@ -6620,9 +6619,9 @@ def config_add(cfg, keyboard, through):
             # what is typed after `/` finds; Esc lets the whole list back
             finding = (None if act == "esc" else finding[:-1] if act == "backspace"
                        else finding + (key.char or " "))
-            ats[-1] = 0
+            ats[-1] = top = 0         # from its first line, which says what is typed
         elif act == "char" and key.char == "/" or spot.cell == "/":     # the key or `/ find`
-            finding, ats[-1] = "", 0
+            finding, ats[-1], top = "", 0, 0
         elif act == "esc":
             if not picked:
                 raise Back
@@ -6648,7 +6647,7 @@ def config_add(cfg, keyboard, through):
             if not adding:
                 picked.append(choices[at])
                 ats.append(0)
-                finding, clock = None, motion.Clock(page=True)     # the next list comes up
+                finding, top, clock = None, 0, motion.Clock(page=True)     # the next list comes up
                 continue
             (harness, provider), model = values
             effort, taken = choices[at][0], _runs(cfg, harness, model["id"], choices[at][0])

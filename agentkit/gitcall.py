@@ -77,6 +77,7 @@ FRONT = re.compile(r"^---\n(|.*?\n)---", re.S)  # `---\n---` is a fence holding 
 
 
 integration = ContextVar("integration", default=None)
+reflog_action = ContextVar("reflog_action", default=None)
 _RUN_CONTEXT = threading.local()  # job threads export their own depth and slot owner
 
 
@@ -106,6 +107,11 @@ def tool_env():
     """
     env = {k: v for k, v in config.child_env().items() if k != config.SESSION_ENV}
     env.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
+    if action := reflog_action.get():
+        env["GIT_REFLOG_ACTION"] = action
+        n = int(env.get("GIT_CONFIG_COUNT") or 0)
+        env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"] = "core.logAllRefUpdates", "true"
+        env["GIT_CONFIG_COUNT"] = str(n + 1)
     run_id = getattr(_RUN_CONTEXT, "state", {}).get("run_id")
     if run_id:
         # A git or gh the loop runs is the run's own: it carries the run's marker, so
@@ -479,6 +485,39 @@ def allowance_reset(cwd):
 
 WORKTREE_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE",
                 "GIT_INDEX_FILE", "GIT_PREFIX")
+CHECKOUT_ENV = (*WORKTREE_ENV, "GIT_CONFIG")
+PROJECT_ADDOPTS = "AK_PROJECT_PYTEST_ADDOPTS_SHA256"
+
+
+def addopts_digest(env):
+    # A check may itself start ak (pieces, cheaper). Mark just the value the project
+    # supplied, without copying a possibly private option into a second variable.
+    if "PYTEST_ADDOPTS" in env:
+        return hashlib.sha256(os.fsencode(env["PYTEST_ADDOPTS"])).hexdigest()
+
+
+def set_addopts(env, project):
+    """Replace the pytest options in `env` with those of the env file `project`, marked as its own."""
+    for key in ("PYTEST_ADDOPTS", PROJECT_ADDOPTS):
+        env.pop(key, None)
+    if digest := addopts_digest(project):
+        env.update({"PYTEST_ADDOPTS": project["PYTEST_ADDOPTS"], PROJECT_ADDOPTS: digest})
+
+
+@contextmanager
+def run_env(checkout=CHECKOUT_ENV):
+    # Each run or landing pass owns its process. Let git discover each checkout from
+    # its cwd and start with no pytest options, even below another project's run.
+    keys = (*checkout, "PYTEST_ADDOPTS", PROJECT_ADDOPTS)
+    saved = {key: os.environ.pop(key) for key in keys if key in os.environ}
+    try:
+        yield
+    finally:
+        for key in keys:
+            if key in saved:
+                os.environ[key] = saved[key]
+            else:
+                os.environ.pop(key, None)
 
 
 def _worktree_env(repo):
@@ -2488,13 +2527,16 @@ _Integration = namedtuple("_Integration", "wt identity writing branch expected s
 
 
 def _operation(own):
-    stops = [(how, own / name) for how, names in STOPS.items() for name in names
-             if os.path.lexists(own / name)]
+    stops = {name: how for how, names in STOPS.items() for name in names if os.path.lexists(own / name)}
+    # Git keeps CHERRY_PICK_HEAD while committing each pick of a rebase, including during hooks.
+    if "rebase-merge" in stops:
+        stops.pop("CHERRY_PICK_HEAD", None)
     if not stops:
         return ()
     if len(stops) != 1:
         raise ValueError("multiple Git operations in progress")
-    how, path = stops[0]
+    name, how = stops.popitem()
+    path = own / name
     if how == "merge":
         marker = _metadata_input(path)
         return how, marker[2].strip(), marker
@@ -2503,6 +2545,34 @@ def _operation(own):
     # head-name lasts through later conflicts, but a second rebase replaces it.
     branch, onto, original = (_metadata_input(path / name) for name in ("head-name", "onto", "orig-head"))
     return how, onto[2].strip(), branch, original
+
+
+def recorded_update(wt, branch, before, after, action):
+    """Whether the last update of this branch was this exact rewrite, even across a restart."""
+    latest = git(wt, "log", "-g", "-1", "--no-show-signature", "--format=%H%x00%gs", branch, "--")
+    return (latest.startswith(after + "\0" + action)
+            and git(wt, "rev-parse", "--verify", branch + "@{1}", check=False) == before)
+
+
+def abort_interrupted(wt, how, tip, branch, head, action):
+    """Abort only the recorded integration. A rebase abort resets the original branch."""
+    try:
+        stop = _operation(git_dir(wt))
+    except (OSError, ValueError) as exc:
+        raise config.Error(f"cannot verify Git operation at {wt}: {exc}") from exc
+    if not stop:
+        return
+    # Git updates the branch before running post-merge or post-rewrite and clearing the operation.
+    current = git(wt, "rev-parse", "--verify", branch)
+    attached = head_branch(wt)
+    if (stop[:2] != (how, os.fsencode(tip))
+            or (how == "merge" and attached != branch)
+            or (how == "rebase" and (attached not in ("", branch)
+                                     or stop[2][2].strip() != os.fsencode(branch)
+                                     or stop[3][2].strip() != os.fsencode(head)))
+            or (current != head and not recorded_update(wt, branch, head, current, action))):
+        raise config.Error(f"unexpected or changed Git operation at {wt}")
+    git(wt, how, "--abort")
 
 
 def _integration_identity(wt, writing):
@@ -2811,12 +2881,12 @@ def suite_at_tip(wt, oid, env, text):
     if line is not None:
         return line
     return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
-                                lambda: _unittest_suite(wt, oid, env),
+                                lambda: _flat_suite(wt, oid, env),
                                 exists=lambda path: git(wt, "ls-tree", "-z", "--full-tree", oid, "--", path,
                                                         env={**env, **EXACT_PATHS}))
 
 
-def _unittest_suite(wt, oid, env):
+def _flat_suite(wt, oid, env):
     entries = git(wt, "ls-tree", "-rz", "--full-tree", oid, env=env, decode=os.fsdecode)
     blobs = {}
     for entry in entries.split("\0")[:-1]:
@@ -2830,14 +2900,15 @@ def _unittest_suite(wt, oid, env):
         return None
     request = "".join(f"{blobs[path]}\n" for path in paths).encode()
     stream = io.BytesIO(git(wt, "cat-file", "--batch", env=env, data=request, decode=bytes))
+    sources = {}
     for path in paths:
         header = stream.readline().split()
         if len(header) != 3 or header[:2] != [blobs[path].encode(), b"blob"]:
             raise config.Error(f"cannot read {path} at {oid}")
-        source = stream.read(int(header[2]))
-        if stream.read(1) != b"\n" or not suite_entry.unittest_module(path, source):
+        sources[path] = stream.read(int(header[2]))
+        if stream.read(1) != b"\n":
             return None
-    return suite_entry.UNITTEST
+    return suite_entry.flat_suite(sources)
 
 
 def _suite_at(wt, ref, env, *, checkout=False):

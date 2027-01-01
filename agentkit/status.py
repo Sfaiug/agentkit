@@ -116,6 +116,21 @@ def handback_waiting(state):
     return f"hand-back waiting: {why}"
 
 
+def job_handback_waiting(job):
+    """The line under a job whose result still waits for its seat, else "".
+
+    Unlike a run's (`handback_waiting`), it shows without a reason too: a seat can be in a turn
+    for hours, and nothing else under the job says its result was not handed over.
+    """
+    return (handback_waiting(job) or "hand-back waiting") if job.get("handback_pending") else ""
+
+
+def job_row(directory, job):
+    """A job as `--json` prints it: its receipt, and where that and its log are."""
+    return {**job, "paths": {"record": str(jobs.receipt_path(directory)),
+                             "logs": str(directory / "log.txt")}}
+
+
 def run_scope_dir(scope):
     """This run's scope directory under the runs slice, or None where there is none.
 
@@ -1062,9 +1077,9 @@ def _continue_line(state, directory):
 
 def _recovery_line(state, run_id):
     """Why a run needs recovery, and the bare resume that gives it, except where its checkout is gone
-    and at its round budget: `cmd_resume` carries that on only with the `--rounds` its `continue_line` names."""
+    and for a FAIL: only its `continue_line` names that one's resume."""
     reason = transitions.recovery_reason(state)
-    if transitions.failed_at_budget(state) or not Path(state.get("worktree") or ".").is_dir():
+    if state.get("state") == "fail" or not Path(state.get("worktree") or ".").is_dir():
         return reason
     return f"{reason}; ak run resume {run_id} offers recovery"
 
@@ -1320,9 +1335,7 @@ def cmd_status(argv):
         for directory, job in receipts:
             if directory.name == wanted:
                 if machine:
-                    print(json.dumps({**job, "paths": {
-                        "record": str(jobs.receipt_path(directory)),
-                        "logs": str(directory / "log.txt")}}, indent=2))
+                    print(json.dumps(job_row(directory, job), indent=2))
                     return 0
                 index = superseding()
                 print(gate.host_status_line())
@@ -1336,6 +1349,8 @@ def cmd_status(argv):
                     if task.get("verdict_line"):
                         line += f"  {task['verdict_line']}"
                     print(line)
+                if waiting := job_handback_waiting(job):
+                    print(f"  {waiting}")
                 print(f"  record/log: {jobs.receipt_path(directory)} {directory}/log.txt")
                 return 0
     dirs = run_record.run_dirs()
@@ -1398,11 +1413,13 @@ def cmd_status(argv):
             hidden += 1
             continue
         found.append((directory, state))
+    receipts.sort(key=lambda pair: _date(pair[1].get("started_at")) or 0, reverse=True)
     if pending:
         found = [(d, s) for d, s in found if handback_waiting(s)]
+        receipts = [(d, job) for d, job in receipts if job_handback_waiting(job)]
     found.sort(key=lambda pair: status_key(pair, machine), reverse=True)
     if machine:
-        rows = []
+        rows = [job_row(d, job) for d, job in receipts] if pending and not wanted else []
         if found:
             with history.run_reader() as lookup:
                 for directory, state in found:
@@ -1420,13 +1437,10 @@ def cmd_status(argv):
     if not wanted:
         now = time.time()
         job_cfg = transitions.report_config() if receipts else None
-        for directory, job in sorted(receipts, key=lambda pair: _date(pair[1].get("started_at")) or 0,
-                                     reverse=True):
+        for directory, job in receipts:
             finished = _date(job.get("finished_at"))
             # finished jobs older than the run history window are history, like old runs
             if not (show_history or pending) and finished is not None and now - finished > gc.GC_AGE:
-                continue
-            if pending and not job.get("handback_pending"):
                 continue
             alive = jobs.reap_job(directory, job)
             shown = jobs.job_now(job, alive, job_cfg, index, reap=_reap)
@@ -1436,8 +1450,8 @@ def cmd_status(argv):
             for task in shown["tasks"]:
                 if task.get("verdict_line"):
                     print(f"  {task['verdict_line']}")
-            if pending:     # its seat can be in a turn for hours, which leaves no reason
-                print("  " + (handback_waiting(job) or "hand-back waiting"))
+            if waiting := job_handback_waiting(job):
+                print(f"  {waiting}")
             shown_jobs += 1
     if not found and not shown_jobs:
         print(f"no current runs in {config.RUNS}")

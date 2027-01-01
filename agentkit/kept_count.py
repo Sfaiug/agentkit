@@ -11,7 +11,7 @@ import fcntl, json, math, os, subprocess, sys, tempfile, time
 from . import config, ledger, owner, parsed, rates
 
 FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
-AGE, VERSION, NICE, _UNSET = 3600, 5, 19, object()
+AGE, VERSION, NICE, _UNSET = 3600, 6, 19, object()
 HOURS = ("build", "review")
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
 _stat = lambda info: (info.st_ino, info.st_mtime_ns, info.st_size)
@@ -94,9 +94,9 @@ def write(plans, own_teams, worked, at=None, before=None):
     return _put(path(), body)
 
 
-def write_same_work(teams):
+def write_same_work(teams, at_once):
     teams = [{**t, "at": [[*key, [[k, _num(v)] for k, v in sums.items()]] for key, sums in t["at"].items()]} for t in teams]
-    _put(config.STATE / SAME_WORK, {"version": VERSION, "teams": teams})
+    _put(config.STATE / SAME_WORK, {"version": VERSION, "teams": teams, "at_once": _num(at_once)})
 
 
 def _put(dest, body):
@@ -142,7 +142,7 @@ def build(cfg, *, until=None, quiet=True):
     with suppress(OSError) if quiet else suppress():
         stamp = write(*res, at=at, before=week_meters.before(cfg, at))
         if not quiet:
-            write_same_work(same_work.counted(got[5]))
+            write_same_work(*same_work.counted(got[5]))
         return res, stamp
     return res, None
 

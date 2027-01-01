@@ -157,6 +157,7 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
         logs = []
         with patch.object(helper, "start", return_value=(away, "")), \
                 patch.object(helper, "piece", return_value=["true"]), \
+                patch.object(helper, "reports", return_value=(b"",) * 4), \
                 patch.object(helper, "finish"), \
                 patch.object(gate.worker, "limited", return_value=(0, "", False)):
             ok, text = gate.run_round(

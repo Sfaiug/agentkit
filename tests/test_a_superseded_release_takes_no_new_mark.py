@@ -95,7 +95,8 @@ class ASupersededReleaseTakesNoNewMark(Sandbox):
         with patch.object(menu, "defaults_mark", return_value=""):
             refused = {name for name in offered if self.press(name, 1)[0]}
         self.assertEqual((named, refused), ({"fable"}, {"fable"}))
-        self.assertEqual(menu.release_notice(self.cfg), "Fable 5.1  newer: Fable 5.2  c then Models")
+        self.assertEqual(menu.release_notice(self.cfg),
+                         "Fable 5.1  newer: Fable 5.2  c then Claude Code")
 
 
 if __name__ == "__main__":

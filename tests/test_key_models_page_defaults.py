@@ -1,4 +1,4 @@
-"""The only marked orchestrator stays on Models, on `c` and in config.toml.
+"""The only marked orchestrator stays on in its harness's list, on `c` and in config.toml.
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py),
 its harnesses the fakes of tests/fixtures/fakeadapter.py, judged by what the terminal shows
@@ -16,7 +16,6 @@ from fixtures.akterm import Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 MARK_KEYS = "  ↑↓←→ move   ⏎ efforts   a apply to current sessions   esc back"
-OPEN_KEYS = "  ↑↓←→ move   ⏎ open   a apply to current sessions   esc back"
 FABLE_LISTED = "claude-fable-5-1\tFable 5.1\tlow medium high xhigh max"
 
 
@@ -50,20 +49,14 @@ class ModelsPageDefaults(unittest.TestCase):
         term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
         term.keys("c")
         screen = term.wait(lambda screen: key_line(screen) == MARK_KEYS and "› Fable 5.1" in screen)
-        term.keys("j", "j", "j")                # past Codex and 6 Astra
-        term.wait(lambda screen: "› Models" in lines(screen))
-        term.keys("Enter")
-        term.wait(lambda screen: "› Claude Code  Fable 5.1" in lines(screen))
-        term.keys("Enter")
-        term.wait(lambda screen: "›   ■ Fable 5.1" in lines(screen))
+        term.drop("Claude Code")
+        term.wait(lambda screen: "│[■]Fable 5.1" in screen and screen.count("│") == 2)  # listed
         term.keys("Space")
         screen = term.wait("Fable 5.1 is the only orchestrator marked for new sessions: "
                            "mark another first")
-        self.assertIn("›   ■ Fable 5.1", lines(screen))
+        self.assertIn("│[■]Fable 5.1", screen)
         term.keys("Escape")
-        term.wait(lambda screen: "› Claude Code" in screen and "■" not in screen)
-        term.keys("Escape")
-        screen = term.wait(lambda screen: key_line(screen) == OPEN_KEYS and "› Models" in screen)
+        screen = term.wait(lambda screen: "Claude Code ›" in lines(screen) and "│" not in screen)
         self.assertEqual(orch_mark(screen, "Fable 5.1"), "■")
         self.assertEqual(akconfig.read(home), before)
 
