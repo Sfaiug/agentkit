@@ -859,9 +859,13 @@ class Pending(unittest.TestCase):
         self.assertTrue(passes("import sys\nassert not sys.argv[1:]\nsys.argv[:] = ['x']\n" + CASE))
         self.assertTrue(passes("import unittest\ndef check(): assert 4 == 4\ndef load_tests(loader, tests, pattern):\n"
                                "    return unittest.TestSuite([unittest.FunctionTestCase(check)])\n"))
+        partial = "import functools, test_smoke, unittest\nclass Bulk(unittest.TestCase):\n" \
+                  "    def check(self, n): self.assertEqual(n, 4)\n    test_fee = functools.partialmethod(%s)\n"
+        self.assertTrue(passes(partial % "check, 4"))
         self.assertTrue(passes(CASE.replace("    def", "    @patch('os.sep', '/')\n    def")
                                .replace("class", "from unittest.mock import patch\nclass")))
-        for source in ("", skipped, failing, "import sys\nsys.argv[:] = ['x', '--help']\n" + failing,
+        for source in ("", skipped, failing, partial % "check, 5", partial % "test_smoke.Charge.test_fee",
+                       "import sys\nsys.argv[:] = ['x', '--help']\n" + failing,
                        "from test_smoke import Charge as Smoke\n" + skipped,
                        "import test_smoke, unittest\nclass Bulk(test_smoke.Charge):\n"
                        "    @unittest.skip('later')\n    def test_bulk(self): self.fail()\n",

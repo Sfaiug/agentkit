@@ -134,10 +134,11 @@ PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTES
 # A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
 # Only a test function defined in tests/ counts as its pass, not one imported or inherited from elsewhere.
 # Project code can create a link after the walk, so every later open in tests/ is checked too, imports included.
-# An argument, removed before project code can read it, says the pinned tests/ is no package, whatever __init__.py the checkout has gained.
+# An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
+# __init__.py the checkout has gained.
 UNITTEST = "python3 -B -E -c 'exec(" + json.dumps("""import sys
 del sys.path[0]
-import os, unittest
+import functools, os, unittest
 
 tests = os.path.join(os.getcwd(), "tests")
 
@@ -147,6 +148,8 @@ class Results(unittest.TextTestResult):
     def addSuccess(self, test):
         super().addSuccess(test)
         ran = getattr(test, "_testFunc", None) or getattr(test, getattr(test, "_testMethodName", ""), None)
+        while isinstance(ran, functools.partial):
+            ran = ran.func
         module = sys.modules.get(getattr(ran, "__module__", None))
         self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)
 
