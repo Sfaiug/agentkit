@@ -2635,8 +2635,9 @@ def _pick_index(wt, tmp, tree, base, refs, head, retry, locks, attached, seen):
 
 
 def _pick_tree(wt, pick, tip, head, action, attached):
-    # Git moves a pick to done before applying it, and records the rewrite only after committing.
-    series = git(wt, "rev-list", "--reverse", head, "--not", tip).splitlines()
+    # Rebase omits patches already upstream and moves a pick to done before applying it.
+    series = git(wt, "rev-list", "--reverse", "--topo-order", "--no-merges", "--cherry-pick",
+                 "--right-only", f"{tip}...{head}").splitlines()
     done, todo = (_metadata_input(pick / name)[2].splitlines(keepends=True)
                   for name in ("done", "git-rebase-todo"))
     if (not done or len(done) + len(todo) != len(series)
@@ -2645,8 +2646,8 @@ def _pick_tree(wt, pick, tip, head, action, attached):
         raise ValueError("unexpected rebase commands")
     *prior, current = series[:len(done)]
 
-    history = git(wt, "log", "-g", "--format=%H%x00%gs%x00%P %T", "--no-show-signature", "HEAD", "--")
-    entries = [line.split("\0") for line in history.split("\n")]
+    history = git(wt, "log", "-g", "--format=%H%x00%gs%x00%P%x00%T", "--no-show-signature", "HEAD", "--")
+    entries = [line.split("\0") for line in history.split("\n") if line]
     # A previous abort can have reattached HEAD before it cleared the operation.
     offset = 0
     if attached:
@@ -2655,28 +2656,36 @@ def _pick_tree(wt, pick, tip, head, action, attached):
             offset += 1
         if not offset:
             raise ValueError("missing rebase abort")
-    start = offset + len(prior)
-    if (len(entries) <= start + 1 or entries[start + 1][0] != head
-            or entries[start][:2] != [tip, f"{action} (start): checkout {tip}"]):
+    pos = offset
+    while pos < len(entries) and entries[pos][1].startswith(f"{action} (pick):"):
+        pos += 1
+    if (len(entries) <= pos + 1 or entries[pos + 1][0] != head
+            or entries[pos][:2] != [tip, f"{action} (start): checkout {tip}"]):
         raise ValueError("changed rebase start")
 
     def apply(base, oid):
         # A pick applies only the change from its original parent, even on a previously edited path.
         return git(wt, "merge-tree", "--write-tree", f"--merge-base={oid}^", base, oid)
 
-    base = tip
-    refs = [tip, *series]
-    rewritten = []
-    for oid, (new, message, commit) in zip(prior, reversed(entries[offset:start])):
-        if not message.startswith(f"{action} (pick):") or commit != f"{base} {apply(base, oid)}":
-            raise ValueError("changed rewritten commit")
-        refs.append(new)
-        rewritten.append(f"{oid} {new}\n")
-        base = new
     path = pick / "rewritten-list"
-    if (check_integration() != (head if attached else base).encode()
-            or (not rewritten and os.path.lexists(path))
-            or (rewritten and _metadata_input(path)[2] != "".join(rewritten).encode())):
+    if bool(prior) != os.path.lexists(path):
+        raise ValueError("unexpected rewritten commits")
+    rewritten = _metadata_input(path)[2].splitlines(keepends=True) if prior else []
+    base = tip
+    refs = {tip, head, *series}
+    for oid, pair in zip(prior, rewritten, strict=True):
+        tree = apply(base, oid)
+        # A pick made redundant by a larger upstream change records the same HEAD without moving it.
+        if pair == f"{oid} {base}\n".encode() and tree == entries[pos][3]:
+            continue
+        pos -= 1
+        if pos < offset or entries[pos][2:] != [base, tree]:
+            raise ValueError("changed rewritten commit")
+        base = entries[pos][0]
+        if pair != f"{oid} {base}\n".encode():
+            raise ValueError("unexpected rewritten commits")
+        refs.add(base)
+    if pos != offset or check_integration() != (head if attached else base).encode():
         raise ValueError("unexpected rewritten commits")
     return base, apply(base, current), refs
 

@@ -466,6 +466,28 @@ class Join(JoinBench):
         self.assertEqual((lp.wt / "work.txt").read_text(), "updated")
         self.assertEqual((lp.wt / "second.txt").read_text(), "second commit")
 
+    def test_a_pick_resumes_after_git_skips_one_patch_and_drops_another(self):
+        make_loop = step.make_loop
+
+        def more(root, wt):
+            for name in ("alone", "combined", "last"):
+                (wt / name).write_text(name)
+                run.git(wt, "add", name)
+                run.git(wt, "commit", "-m", name)
+            (self.owner / "alone").write_text("alone")
+            run.git(self.owner, "add", "alone")
+            run.git(self.owner, "commit", "-m", "alone")
+            (self.owner / "combined").write_text("combined")
+            return make_loop(root, wt)
+
+        with patch.object(step, "make_loop", more):
+            lp = self.interrupted_integration("rebase", "reference-transaction", pick=4)
+        pick = lp.wt / ".git/rebase-merge"
+        self.assertEqual(len((pick / "done").read_text().splitlines()), 4)
+        self.assertEqual((lp.wt / "last").read_text(), "last")
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+        self.assertEqual(run.git(lp.wt, "diff", "--name-only", "origin/main", "HEAD"), "last\nsecond.txt\nwork.txt")
+
     def test_an_ignored_file_in_the_way_of_an_earlier_pick_survives(self):
         make_loop = step.make_loop
 
