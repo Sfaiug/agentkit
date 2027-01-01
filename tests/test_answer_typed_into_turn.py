@@ -250,6 +250,18 @@ class AnswerTypedIntoTurn(Sandbox):
                 self.tick_at(1010.0)
             self.assertEqual(read.called, self.harness.names_answered)
 
+    def test_what_they_type_after_the_alert_of_a_stall_ends_it(self):
+        """It was said at 955, and their prompt's hook runs first.  One of a safety check, or of a login, asks on."""
+        for source, text, typed, left in (("stall:old-name:900", "stalled", 970.0, False), (f"stall:{SEAT}:900", "stalled", 940.0, True),
+                                          (f"stall:{SEAT}:900", SEAT + watch.SAFETY_OFF, 970.0, True), (f"auth:{SEAT}:claude:900", "logged out", 970.0, True)):
+            notify.record(SEAT, "needs", text, time=955.0, source=source, watcher=True)
+            for other in {"typed": 950.0}, {"typed": 970.0, "replies": []}:     # read before that alert took its place; on a card
+                notify.answered(SEAT, 980.0, **other)
+            with patch.object(self.harness, "said", said := []), patch.object(notify.time, "sleep", side_effect=lambda _: said.append(typed)):
+                notify.answer_written(SEAT, 980.0, wait=0.1)
+            self.assertEqual(bool(notify.last(SEAT)), left, source)
+        self.assertTrue(watch.standing(SEAT, {"kind": "auth", "since": 900.0}))
+
     def test_a_harness_that_reads_no_messages_answers_nothing(self):
         self.asks_at(1000.0)
         self.harness.user_messages = lambda *args, **kw: (_ for _ in ()).throw(OSError("gone"))

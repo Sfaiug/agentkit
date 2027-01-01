@@ -863,6 +863,22 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         self.assertEqual(self.typed, ["continue"])
         self.assertFalse(usage.collect(self.cfg)["anthropic"]["accounts"]["default"]["exhausted"])
 
+    def test_errors_its_owner_types_past_after_ak_gave_up_are_retried_and_told_anew(self):
+        config.card_path(NAME).unlink()
+        for errors, tries in (("500", "429 rate limit"), 2), (("429 rate limit", "500", "429 rate limit"), 5):
+            for self.pane in [f"API Error: {error}" for error in errors]:
+                for self.now in self.now + 1, self.now + 2 * watch.GIVE_UP:
+                    self.meters(30, 20)
+                    self.refusal_tick()
+                self.assertEqual(self.answer()["word"], "needs you")
+            self.assertEqual(self.typed, ["continue"] * tries)
+            with patch.object(notify, "owner_messages", return_value=[{"at": self.now + 1, "text": "continue"}]):
+                notify.answer_written(NAME)
+            self.assertEqual(self.answer()["word"], "working")
+        config.record_hook_fact(NAME, {"session": NAME, "event": "Stop", "at": self.now + 2})
+        watch.live_state(self.seat, "claude", pane=(REPO / "tests/fixtures/claude-prompt-pane.txt").read_text(), cfg=self.cfg)
+        self.assertEqual(self.answer()["reason"], "going back to its open work: Finish the endpoint")
+
     def test_a_passing_error_is_typed_past_though_its_turn_had_a_question_open(self):
         """No hook of Codex says a turn failed: its seat's last word stays that prompt's."""
         for error in ("API Error: 429 rate limit", "API Error: 500"):

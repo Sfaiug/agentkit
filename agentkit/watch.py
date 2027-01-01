@@ -600,6 +600,7 @@ def load_state():
         if not isinstance(data.get(key), dict):
             data[key] = {}
     data["seen_at"] = {name: generation(stamp) for name, stamp in data["seen_at"].items()}
+    data["stalls"] = {name: entry for name, entry in data["stalls"].items() if standing(name, entry)}
     return data
 
 
@@ -658,6 +659,13 @@ def state_lock():
     with state_lock_path().open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def standing(name, stall):
+    """That stall of a seat, or that `usage_refusal`; {} where it began before an alert of one that its owner typed
+    past (`stall_over`), though the save of an older read puts it back: what is there then is a new one."""
+    began = isinstance(stall, dict) and not stall.get("kind") and _stamp(stall.get("since", stall.get("at")))
+    return {} if began and began < (_stamp(seat_read(name).get("stall_over")) or 0) else stall or {}
 
 
 def sync_seen(data, current):
@@ -1687,6 +1695,11 @@ TERMINAL_FAILURE = re.compile(r"\b(?:cannot|can't|unable to) (?:proceed|continue
 def owner_question(notice):
     """Only orchestrator decisions block recovery; watcher alerts have their own latches."""
     return bool(notice and notice["kind"] == "needs" and notice.get("watcher") is not True)
+
+
+def typed_past(notice):
+    """Whether what its owner types ends that alert: of an error ak gave up on, not of a safety check, which asks on."""
+    return str(notice.get("source")).startswith("stall:") and not any(words in notice["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF))
 
 
 def holds_typing(name):
@@ -4382,7 +4395,7 @@ def goes_back(name, harness, found, session, stalls):
     said = marks.get("stop_said")
     if (not harness or not (side or said) or found.get("state") != "at_prompt" or not found.get("authority")
             or found.get("screen_busy")
-            or marks.get("unasked") or marks.get("usage_refusal") or stalls.get(name)
+            or marks.get("unasked") or standing(name, marks.get("usage_refusal")) or stalls.get(name)
             or session.get("legacy")):
         return False
     return not stop_answered(harness, marks, said, side)
@@ -4783,7 +4796,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             and not stall.get("nudged_at") else None)
         if (error and not gone and not session.get("legacy")
                 and not seat_closed_by_owner(name) and not stall.get("told")
-                and not (seat_read(name).get("usage_refusal") or {}).get("told")
+                and not standing(name, seat_read(name).get("usage_refusal")).get("told")
                 and not done()):
             return {"word": "working", "reason": f"retrying: {error}",
                     "since": found.get("began")}
@@ -7978,7 +7991,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             return True
         # Nothing to continue and no wait to suppress: the between-turns move
         # home below still applies, and starts no turn.
-    observed = live.get("usage_refusal") or {}
+    observed = standing(name, live.get("usage_refusal"))
     if observed.get("handled") and (
             observed["at"] < (moved[2] if moved else prompted_at(name)) < (
                 _stamp(live.get("hooked_at")) or 0) and not _turn_in_flight(harness, live)[0]
