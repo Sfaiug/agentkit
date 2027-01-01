@@ -115,6 +115,31 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
             log.write_bytes(reports.encode(errors="surrogateescape"))
             self.assertEqual(suite_times.measured(log), times)
 
+    def test_piece_target_counts_each_file_once_at_its_longest_time(self):
+        name = "tests/test_added.py"
+        times = {f"./{name}": 130, "tests/./test_added.py": 130, name: 2}
+        original = times.copy()
+        with patch.object(suite_times, "origins", return_value={name: None}):
+            def refusal(reports):
+                return suite_times.refusal(self.root, "base", "check", {"check": (reports, 2)})
+
+            reason = refusal(times)
+            self.assertEqual(times, original)
+            self.assertIn(f"FAIL  {name}: 130s exceeds the piece target 65s", reason)
+            self.assertEqual(reason.count("FAIL  "), 1)
+            self.assertFalse(refusal({**times, "other/test_added.py": 170}))
+            for label in (f"./{name}::case", f"{name}#one", f"link/../{name}", "test_added.py"):
+                self.assertFalse(refusal({label: 130}), label)
+
+    def test_piece_target_matches_fresh_relative_paths_on_both_sides_of_a_move(self):
+        old, new = "tests/test_old.py", "tests/test_new.py"
+        before = {f"././{old}": 10}
+        after = {"tests/./test_new.py": 130, new: 2}
+        with patch.object(suite_times, "origins", return_value={new: old}), \
+                patch.object(suite_times, "timed", return_value=(before, after)):
+            reason = suite_times.refusal(self.root, "base", "check", {"check": ({new: 130}, 2)})
+        self.assertIn(f"FAIL  {new}: 130s, up from 10s on base", reason)
+
     def check_attempts(self, commands, *attempts):
         reports = iter(attempts)
 
