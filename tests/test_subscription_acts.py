@@ -139,40 +139,43 @@ class SubscriptionActs(Sandbox):
         def login(days, plan="pro"):
             (config.STATE / "logins.json").write_text(json.dumps({"openai": {"default": {
                 "plan": plan, "checked_at": 10000, "ends": 10000 + days * 86400}}}))
-        # The line lit opens on what the runs say, however late they are read, unless an act was
-        # picked by hand first; then a request lights sign-in once, and only where nothing is lit.
+        # A request lights sign-in once, where nothing is lit; one that may have stood as the line
+        # opened, over what the page lit itself too, but over no pick by hand.  An act gone lights
+        # nothing in its place.
         for days, stands, steps, lit in (
                 (60, True, [None, "read"], ["200", "200", "sign in"]),
                 (60, True, [None, "right", "read"], ["200", "200", "remove", "remove"]),
-                (60, True, [None, "left", "read", "end", "ask"],
-                 ["200", "200", None, None, None, "sign in"]),
+                (60, True, [None, "left", "read", "end", "read", "ask", "read"],
+                 ["200", "200", None, None, None, None, None, "sign in"]),
                 (60, True, [None, "right", "left", "unplan", "read"],
                  ["200", "200", "remove", "200", None, None]),
-                (60, True, [None, "read", "left", "unplan", None],
+                (60, True, [None, "read", "left", "unplan", "read"],
                  ["200", "200", "sign in", "200", None, None]),
                 (2, True, [None, "renew", "read"], ["sign in", "sign in", None, "sign in"]),
-                (60, False, [None, "read", "ask"], ["200", "200", "200", "200"]),
-                # read for another line, as the request was made or ended
-                (60, False, [None, "up", "ask", "down", "read", None],
-                 ["200", "200", None, None, "200", "200", "sign in"]),
-                (60, True, [None, "read", "up", "end", "down"],
-                 ["200", "200", "sign in", None, None, "200"])):
-            read, runs, full = threading.Event(), [], [RuntimeError("can't start new thread")]
-            if stands:
-                runs.append((config.RUNS / "fix-api", wait))
+                (60, False, [None, "read", "ask", "read"], ["200", "200", "200", "200", "200"]),
+                # first read for the line before, as the request was made or ended
+                (60, False, [None, "up", "ask", "down", "read", None, "read"],
+                 ["200", "200", None, None, "200", "200", "200", "sign in"]),
+                (60, True, [None, "up", "down", "read", "end", "read"],
+                 ["200", "200", None, "200", "sign in", "sign in", None])):
+            runs = [(config.RUNS / "fix-api", wait)] * stands
+            flying, full = [], [RuntimeError("can't start new thread")]
 
-            class Starved(menu.Fetch):        # no thread to be had for the first draw
+            class Read(menu.Fetch):       # of the runs as it is asked, in once a step says `read`
                 def start(self):
-                    if full:
+                    if full:              # no thread to be had for the first draw
                         raise full.pop()
                     super().start()
-                    if read.is_set():
-                        self.join()
+                    super().join()
+                    flying.append(self)
+
+                def is_alive(self):
+                    return self in flying
 
             def run_records(**_kw):
-                said = list(runs)
-                self.assertTrue(read.wait(20), "the page waited for the runs")
-                return said
+                self.assertIsNot(threading.current_thread(), threading.main_thread(),
+                                 "the page waited for the runs")
+                return list(runs)
 
             def keys():
                 for step in steps:
@@ -183,16 +186,13 @@ class SubscriptionActs(Sandbox):
                     elif step == "end":
                         runs.clear()
                     elif step == "read":
-                        read.set()
-                        for thread in threading.enumerate():
-                            if isinstance(thread, menu.Fetch):
-                                thread.join()
+                        flying.clear()
                     yield (step if step in ("left", "right") else None,
                            {"up": ("sub", 1), "down": ("sub", 2)}.get(step))
                 yield "back", None
             login(days)
             with self.subTest(steps=steps), patch.object(menu, "run_records", run_records), \
-                    patch.object(menu, "Fetch", Starved), \
+                    patch.object(menu, "Fetch", Read), \
                     patch.object(terminal, "width", return_value=120):
                 frames = ["\n".join(frame) for frame in self.keyed(
                     lambda: menu.config_subscriptions(

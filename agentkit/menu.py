@@ -7075,15 +7075,15 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                     if priced or asked or act[0] != "price"}
             line = whose, here in visible     # the question and the usual acts each open once
             if not opened or line != opened[0]:
-                opened, since, picked = (line, "", -math.inf), drew, False
-            # it opens on what runs read since say, however late, unless a hand picked first
-            late = opened[2] < since
-            if late and not picked and key != opened[1]:
                 on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
+                since, picked = drew, False
+            # a new key request lights sign-in only once, where nothing is lit; or, till runs asked
+            # since the line opened are in, over what the page lit itself, as it may have stood then
             elif (on and on[0] == "login") or (
-                    on is None and key and key != opened[1] and not late):
-                on = ("login", key)     # a new key request lights sign-in only once
-            opened = line, key, as_of
+                    key and key != opened[1] and ("login", key) in acts
+                    and (not picked if late else on is None)):
+                on = ("login", key)
+            opened, late = (line, key), as_of < since
             on = on if on in acts else None
             if lit:
                 visible[at] = acts
@@ -7188,7 +7188,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 at, lit, acts = moved, moved[1], visible[moved]
                 visible = {at: acts}
                 choices = list(acts)
-                opened = (fresh, True), None, as_of
+                opened = (fresh, True), None
             on, picked = choices[clicked], True
         here, flash = moved, None
         if act is None:
