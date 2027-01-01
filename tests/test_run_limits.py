@@ -1233,8 +1233,14 @@ class Limits(unittest.TestCase):
         self.assertTrue(any("WARN could not abort the stopped rebase" in line for line in logged),
                         logged)
         self.assertFalse(any("back on its head" in line for line in logged), logged)
-        # once the lock is gone the same abort really puts the branch back
         (conflict / ".git" / "index.lock").unlink()
+        lock = conflict / ".git/refs/heads/side.lock"
+        lock.touch()
+        roundloop.abort_stopped_integration(lp, "rebase")
+        self.assertTrue(gitcall.in_progress(conflict, "rebase"))
+        self.assertIn("branch is locked", logged[-1])
+        lock.unlink()
+        # once the locks are gone the same abort really puts the branch back
         roundloop.abort_stopped_integration(lp, "rebase")
         self.assertFalse(gitcall.in_progress(conflict, "rebase"))
         self.assertTrue(any("back on its head" in line for line in logged), logged)

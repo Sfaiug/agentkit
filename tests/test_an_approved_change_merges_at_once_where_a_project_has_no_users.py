@@ -373,8 +373,16 @@ class Join(JoinBench):
 
     def resumes_integration(self, how, hook=None):
         lp = self.interrupted_integration(how, hook)
+        if how == "rebase":
+            lock = lp.wt / ".git/refs/heads/ak/test.lock"
+            lock.touch()
+            with self.assertRaisesRegex(config.Error, "branch is locked"):
+                deliver._finish_rewrite(lp, interrupted=True)
+            self.assertTrue(gitcall.in_progress(lp.wt, how))
+            lock.unlink()
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
         self.assertFalse(gitcall.in_progress(lp.wt, how, "cherry-pick"))
+        self.assertEqual(gitcall.head_branch(lp.wt), "refs/heads/ak/test")
         self.assertEqual(run.git(lp.wt, "diff", "--name-only", "origin/main", "HEAD"), "work.txt")
 
     def test_an_interrupted_rebase_restarts_from_the_reviewed_branch(self):

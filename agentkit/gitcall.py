@@ -2729,13 +2729,36 @@ def _recover_pick(wt, own, stop, tip, head, action, attached, stack):
         unchanged()
 
 
-def abort_interrupted(wt, how, tip, branch, head, action):
-    """Abort only the recorded integration. A rebase abort resets the original branch."""
+def _check_branch_lock(wt, common, ref):
+    # Git can report a successful abort and drop the rebase without reattaching HEAD.
+    if ref != b"detached HEAD":
+        with suppress(FileNotFoundError):
+            (common / (os.fsdecode(ref) + ".lock")).lstat()
+            raise config.Error(f"branch is locked at {wt}")
+
+
+def _operation_to_abort(wt):
     try:
         own = git_dir(wt)
         stop = _operation(own)
+        if stop and stop[0] == "rebase":
+            _check_branch_lock(wt, common_dir(wt), stop[2][2].strip())
+        return own, stop
     except (OSError, ValueError) as exc:
         raise config.Error(f"cannot verify Git operation at {wt}: {exc}") from exc
+
+
+def abort_in_progress(wt, how):
+    if not in_progress(wt, how):
+        return 0, ""
+    if how == "rebase":
+        _operation_to_abort(wt)
+    return git_out(wt, how, "--abort")
+
+
+def abort_interrupted(wt, how, tip, branch, head, action):
+    """Abort only the recorded integration. A rebase abort resets the original branch."""
+    own, stop = _operation_to_abort(wt)
     if not stop:
         return
     # Git updates the branch before running post-merge or post-rewrite and clearing the operation.
@@ -2842,11 +2865,8 @@ def _look(current, env):
             raise config.Error(changed)
         if ref != b"detached HEAD":
             branch = ref
-            # Abort can drop the rebase even when Git cannot lock the branch to restore it.
             if current.aborting:
-                with suppress(FileNotFoundError):
-                    (common / (os.fsdecode(ref) + ".lock")).lstat()
-                    raise config.Error(f"branch is locked at {wt}")
+                _check_branch_lock(wt, common, ref)
             # Abort would reset this branch even if it moved while HEAD was detached.
             args = ("rev-parse", os.fsdecode(ref), "--symbolic-full-name", os.fsdecode(ref))
             if _read_git(wt, args, env) != old + b"\n" + ref + b"\n":
