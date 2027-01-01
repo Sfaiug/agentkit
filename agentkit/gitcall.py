@@ -3145,12 +3145,16 @@ def _suite_oid(wt, ref, env):
         return oid if name == ref else None  # the pattern also matches descendants
     code, oid = git_out(wt, "rev-parse", "--verify", "--quiet", "--end-of-options", ref, env=env)
     if code == 1:
-        # A missing commit or tree on the way answers the same. Reading what the expression
-        # starts from raises on one; with all of it here, the expression names nothing.
-        start = re.match(r"(.+)([~^:]|@\{)", ref)
-        if start and (oid := _suite_oid(wt, start[1], env)):
-            git(wt, "rev-list", "--quiet", oid, "--", env=env)
-            git(wt, "ls-tree", "-rt", oid, env=env)
+        # A missing commit or tree on the way answers the same. Reading only what the last step
+        # (~2, ^2, ^{tree} or :path) needs raises on one; otherwise the expression names nothing.
+        step = re.fullmatch(r"(.+)(?:([~^])\d*|\^\{.*\}|:(.*))", ref)
+        if step and (oid := _suite_oid(wt, step[1], env)):
+            if step[2]:
+                git(wt, "rev-list", "--quiet", "--first-parent" if step[2] == "~" else "--no-walk",
+                    oid, "--", env=env)
+            else:
+                git(wt, "ls-tree", "--full-tree", oid, "--", *([step[3]] if step[3] else ()),
+                    env={**env, **EXACT_PATHS})
         return None
     if code:
         raise config.Error(f"git rev-parse failed in {wt}: {diagnostic(oid, env)}")
