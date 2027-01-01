@@ -88,6 +88,30 @@ class DeliveryIntentLink(Sandbox):
         self.done(60)
         self.assertEqual(self.receipts(), ([("claude:b", 60, None)], []))
 
+    def test_a_conversation_ak_moved_it_to_keeps_the_start_and_an_unreadable_one_does_not(self):
+        left = [self.said("a", 10), self.said("b", 20)]
+        moved = harness.load("claude").receipt(self.said("c"), "c", "continue")
+        config.seat_file("input", "fix-api").write_text(json.dumps(moved) + "\n")
+        self.said("c", 30)      # ak's line
+        config.update_session("fix-api", conversation="c", left=left)
+        self.ended("run", owner="fix-api", started_at=15, merged=True)
+        self.done(40)
+        self.assertEqual(self.receipts(), ([("claude:c", 40, 10)], [("claude:c", 40, "run")]))
+        path = claude.transcript_path(left[1], "b")
+        for at, damage in ((50, lambda: path.write_text("")), (60, lambda: path.write_text("{\n")),
+                           (70, path.unlink)):
+            damage()
+            self.said("c", at - 1)
+            self.ended(f"run-{at}", owner="fix-api", started_at=at, merged=True)
+            self.done(at)
+            self.assertEqual((self.receipts()[0][-1], self.receipts()[1]),
+                             (("claude:c", at, None), [("claude:c", 40, "run")]))
+
+    def test_a_first_word_at_time_zero_still_ends_in_a_finish(self):
+        self.said("a", 0)
+        self.done(30)
+        self.assertEqual(self.receipts(), ([("claude:a", 30, 0)], []))
+
     def done_during_change(self, at, **fields):
         read = notify.conversation_of
 
