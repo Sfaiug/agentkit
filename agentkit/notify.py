@@ -883,7 +883,8 @@ def clear(session, *, notice=None, prefix=None, wait=True):
     """Retire a conversation's notice and the question it kept back for its turn's end, or
     retract only the watcher's matching alert. With `prefix`, retire only those questions,
     standing or kept back; every other question keeps its words and dates. A hook's
-    `wait=False` leaves retirement for the next lock holder if this one is busy."""
+    `wait=False` leaves retirement for the next lock holder if this one is busy. A full
+    clear returns what was kept at the instant it cleared it."""
     if prefix is not None and not wait:
         outbox().mkdir(parents=True, exist_ok=True)
         config._write_json(outbox() / f"{secrets.token_hex(16)}.clear",
@@ -891,10 +892,11 @@ def clear(session, *, notice=None, prefix=None, wait=True):
     with session_lock(session, wait=wait) as session:
         if session is None:
             return
+        cleared = None
         if notice is None:
             from . import watch    # here, not at the top: watch imports this module
             if prefix is None:
-                watch.seat_write(session, unasked=None)
+                cleared = watch.seat_change(session, unasked=None)[0].get("unasked")
             else:
                 with watch.seat_lock(session):
                     data = watch.seat_read(session)
@@ -904,7 +906,7 @@ def clear(session, *, notice=None, prefix=None, wait=True):
                         watch._seat_put(session, data, {"unasked": watch._kept(remaining)})
         previous = dict(last(session, include_seen=True) or {})
         if not previous or previous.get("seen"):
-            return
+            return cleared
         if notice is not None and previous["text"] != notice:
             return
         if prefix is not None:
@@ -930,6 +932,7 @@ def clear(session, *, notice=None, prefix=None, wait=True):
         record(session, previous["kind"], previous["text"],
                **{k: v for k, v in previous.items() if k not in ("session", "kind", "text", "seen")},
                seen=True)
+        return cleared
 
 
 def settled():
@@ -945,12 +948,15 @@ def settled():
         raise config.Error("notify settled takes back the questions of the seat it runs in: "
                            "run it inside that seat")
     with session_lock(name) as name:
-        cards = len(_pending_question_ids(name, skipped=False))     # before the rest: one asked meanwhile is none of them
+        cards = None
+        with suppress(Exception):
+            cards = _pending_question_ids(name, skipped=False)
         taken = questions.pending(name)
         if taken:
-            clear(name)
+            cleared = clear(name)
             with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
-                watch.put_away(name, cards)
+                if cards and cards.record.get("unasked") == cleared:    # even one not drawn yet can have joined them
+                    watch.put_away(name, len(cards))
             plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")
@@ -1451,13 +1457,18 @@ def _carry_card(session, card):
     return carried
 
 
+def shut_count(evidence):
+    """Only a shut queue shows the count over the composer."""
+    if match := re.match(r"^\? (\d+) questions?(?:\b|$)", evidence):
+        return int(match.group(1))
+    return 0
+
+
 def _visible_queued(captured, evidence):
     """Exact queued Codex question count proven by the matched control, or None."""
     from . import watch
-    if match := re.match(r"^\? (\d+) questions?(?:\b|$)", evidence):
-        return int(match.group(1)) or None
     if not evidence.startswith("enter"):
-        return None
+        return shut_count(evidence) or None
     raws = [line.rstrip() for line in captured.splitlines() if watch.strip_sgr(line).strip()]
     # A single question leads back to the main prompt and at most forward to queued
     # messages. A shortcut alone with an ellipsis could lead to another question.

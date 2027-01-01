@@ -1008,7 +1008,8 @@ class CodexLiveQuestions(Sandbox):
         opens, skips = lambda: says("S-Left", "."), lambda: says("S-Left", "C-]", "C-]", ".")
         asks = lambda: watch.keep(SEAT, "Which c?", question_id=codex.question_id("call-a-0", 0))       # under an id of theirs
         comes = lambda: (drawing.write_text(drawing.read_text().replace('"b"]', '"b", "c"]')), says("r"))
-        unread, unsure = (lambda: row.enter_context(patch.object(watch, "pane_unread", return_value=each)) for each in (True, None))
+        unread, unsure = (lambda value=each: row.enter_context(patch.object(watch, "pane_unread", return_value=value))
+                          for each in (True, None))
         torn = lambda: config.seat_state_path(SEAT).write_text("{")
         shared = lambda: TMUX_OUT("set-option", "-w", "-t", pane, "synchronize-panes", "on")
         for drawn, kept, over, then, left in (
@@ -1016,11 +1017,13 @@ class CodexLiveQuestions(Sandbox):
                 ("a b", "a b c", [], comes, ""), ("a", "a B", quoted, None, ""),
                 # more than its record asks; an open one; no queue to be seen; none
                 ("a b", "a B", [], None, "a b"), ("> a b", "a b", [], None, "> a b"), (">_ a b", "a b", quoted, None, "> a b"),
+                (">_ a b", "a b", [], lambda: says("Escape", "."), "a b"),
                 ("a b", "a b", [], "hidden", "a b"),
                 ("", "a", quoted, None, ""), ("a b", "a b", quoted, opens, "> a b"), ("_ a b", "a b", quoted, opens, "> a b"),
                 ("! a b", "a b", quoted, opens, "> a b"),
                 ("a b", "a b", quoted, skips, ""),
-                ("a b", "a b", [], asks, "a b"), ("a b c", "a b", [], "asked before", "a b c"), ("a b", "a b", [], torn, "a b"),
+                ("a b", "a b", [], "asked before", "a b"), ("a b c", "a b", [], "asked before", "a b c"),
+                ("a b", "a b", [], asks, "a b"), ("a b", "a b", [], torn, "a b"),
                 ("a b", "a b", [], unread, "a b"), ("a b", "a b", [], unsure, "a b"), ("a b", "a b", aside, None, "a b"),
                 ("a b", "a b", [], shared, "a b"), ("a b", "a b", [], "refused", "a b"), ("a b", "a b", [], "unnamed", "a b")):
             happens, unnamed = [then] if callable(then) else [], then == "unnamed"
@@ -1060,6 +1063,8 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual([watch.pane_unread({"name": SEAT, "pane": each}) for each in (pane, "%99")], [False, None])
             with patch.object(os, "open", side_effect=OSError):
                 self.assertIsNone(watch.pane_unread({"name": SEAT, "pane": pane}))
+            TMUX_OUT("set-option", "-p", "-t", pane, orch.INPUT_TTY_OPTION, str(drawing))
+            self.assertIsNone(watch.pane_unread({"name": SEAT, "pane": pane}))
         # its card gone, the seat works on, and the next one gets an alert of its own
         self.status = "delivered"
         ask("size"), self.looked("counting"), self.looked("counting"), notify.settled()

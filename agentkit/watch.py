@@ -3235,13 +3235,19 @@ def announcing(name):
 
 def seat_write(name, **fields):
     """Merge fields into that seat's live-state record; a renamed seat is written under its name."""
+    return seat_change(name, **fields)[1]
+
+
+def seat_change(name, **fields):
+    """The record before and after the same locked write."""
     try:
         with seat_lock(name):
-            return _seat_put(name, seat_read(name), fields)
+            before = seat_read(name)
+            return before, _seat_put(name, before, fields)
     except (OSError, config.Error) as exc:
         if not terminal_mod.taken():
             print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
-        return {}
+        return {}, {}
 
 
 def _seat_put(name, data, fields):
@@ -5659,7 +5665,9 @@ def pane_unread(session):
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
             try:
-                if os.isatty(fd):
+                if not os.isatty(fd):
+                    unread = None
+                else:
                     count = fcntl.ioctl(fd, termios.FIONREAD, struct.pack("i", 0))
                     if struct.unpack("i", count)[0] > 0:
                         return True
@@ -8464,15 +8472,16 @@ def put_away(name, cards):
     hand the keys on to other panes."""
     harness = seat_model(config.load(), name)[0]
     block = screen(harness) if harness else {}
-    server = orch.socket_name()
-    pane = orch.running_pane(name, server) if block.get("queue_skip") and cards else None
+    server = os.environ.get(orch.SOCKET_ENV, orch.home_socket())   # empty names the owner's server
+    if not server or not block.get("queue_skip") or not block.get("queue_shut"):
+        return
+    pane = orch.running_pane(name, server)
     if not pane:
         return
     seat = {"name": name, "pane": pane}
     text = pane_text(seat)
     _, rule, evidence = screen_state(harness, text)
-    drawn = rule == notify.QUEUED_RULE and notify._visible_queued(text, evidence) or 0
-    if not 0 < drawn <= cards or side_chat(harness, text):
+    if rule != notify.QUEUED_RULE or not 0 < notify.shut_count(evidence) <= cards or side_chat(harness, text):
         return
     opens, skips = block["queue_skip"]
     with seat_lock(name):
