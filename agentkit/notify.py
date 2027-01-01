@@ -1421,9 +1421,6 @@ def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
     carried = {"completed": card["completed"]} if card.get("completed") else {}
     went = {} if _queue_settled(card) else _retire(card)
-    # An alert of ak's own asks on through its seat's turns, waits and dialogs, each an episode of its own.
-    if alert := went.get("alert") or card.get("delivered_alert"):
-        carried["delivered_alert"] = alert
     seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
             for q in ids if isinstance(q, str) and q]
     if seen:
@@ -1663,11 +1660,10 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     if asking and hold:
         return 0
     previous = last(session, include_seen=True)
-    text, alert = answer["reason"], None
+    text = answer["reason"]
     # the seat's word shows its notice on one line; the card carries the notice as written
     if previous and " ".join(str(previous["text"]).split()) == text:
         text = previous["text"]
-        alert = previous.get("watcher") and previous.get("time")
     elif asking and "question_source" not in answer:     # a dialog's own words may name no question
         text = ALSO.join([text, *(q["text"] for q in watch.questions_kept(watch.seat_read(session).get("unasked")))])
     payload = channels.card_payload(title(kind, session))
@@ -1685,6 +1681,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
             or asking and any(answer.get(current) and _covered(answer[current], card.get(field))
                               for current, field in DELIVERED.items())):
         return 0
+    repeated = asking and _alerted(session, answer)     # its event stands here too, as one sent again would
     with ExitStack() as after, outbox_lock():
         event = _read_event(key)
         fresh = event is None
@@ -1693,13 +1690,9 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                      "session": session, "kind": kind, "text": text, "files": [],
                      "payload": payload, "message": f"{TITLES[kind]} · {session}: {text}",
                      "created_at": time.time(), "sink": sink() is not None,
-                     "status": "pending", "attempts": 0, "next_attempt": 0}
+                     "status": "delivered" if repeated else "pending", "attempts": 0, "next_attempt": 0}
             if kind == "done" and completion:
                 event["completion"] = completion
-            if alert:       # one Discord took in an episode before this stands here as it went
-                event["alert"] = alert
-                if alert == card.get("delivered_alert"):
-                    event.update(status="delivered", next_attempt=None)
             if question_ids:
                 event["question_ids"] = question_ids
                 if "question_rule" in answer:       # confirmed on screen, not in the chat
@@ -1719,7 +1712,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         if kind == "done" and event.get("completion"):
             card["completed"] = event["completion"]
         _card_write(session, card)
-        if fresh and event["status"] == "pending":
+        if fresh and not repeated:
             prior = card.get("terminal_queue")
             already = terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
             enabled = True     # a broken destination blocks delivery, not the seat's own notice
@@ -1792,12 +1785,12 @@ def _went_at(name):
     return None
 
 
-def _done_events(session):
-    """Recorded completions of this seat, including its earlier names."""
+def _seat_events(session, kind):
+    """Recorded events of that kind of this seat, including its earlier names."""
     for path in outbox().glob("*.json"):
         try:
             event = json.loads(path.read_text())
-            if (event.get("kind") == "done" and event.get("session")
+            if (event.get("kind") == kind and event.get("session")
                     and config.resolve_session(event["session"]) == session):
                 yield event
         except (OSError, ValueError, AttributeError, TypeError, config.Error):
@@ -1809,8 +1802,21 @@ def _carded(session, completion):
 
     Recorded identities compare the checked work through later handbacks and renames.
     """
-    return next((event for event in _done_events(session)
+    return next((event for event in _seat_events(session, "done")
                  if event.get("completion") == completion), None)
+
+
+def _alerted(session, answer):
+    """Whether Discord took a card with the alert of ak's own that `answer` gives (`alert`, its
+    notice's date), which asks on through its seat's turns, waits and dialogs, each an episode
+    of its own.  A later stall's may say the same words, but only from its own date on.  What cannot
+    be read proves nothing: better told twice than never."""
+    from . import watch
+    alert = watch._stamp(answer.get("alert"))
+    return alert is not None and any(
+        event.get("status") == "delivered" and (watch._stamp(event.get("created_at")) or 0) >= alert
+        and question_key(str(event.get("text"))).startswith(answer["reason"])
+        for event in _seat_events(session, "needs"))
 
 
 def _update_displayed(card, answer, now, *, disjoint_only=False):
@@ -2077,7 +2083,7 @@ def _completion(session):
         return {tuple(outcome) for outcome in value["outcomes"]}
 
     covered = outcomes(_card_read(session).get("completed"))
-    for event in _done_events(session):
+    for event in _seat_events(session, "done"):
         covered.update(outcomes(event.get("completion")))
     work = set(plan.outcomes(session))
     if not work:

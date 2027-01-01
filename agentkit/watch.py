@@ -4756,6 +4756,11 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     if heard is not None and not refused and last and last.get("watcher"):
         last = None
 
+    def notified():
+        """what its notice says, and for a card which alert of ak's own that is (`notify._alerted`)"""
+        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()), "since": last.get("time"),
+                **({"alert": last.get("time")} if card and not owner_question(last) else {})}
+
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
         if not harness or gone or waiting or refused:
@@ -4800,8 +4805,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         return {"word": "paused", "reason": "nothing new starts until play", "since": None}
     # So is a turn a safety check refused, whatever its runs, its `ak wait` and its usage do.
     if refused and last and not gone:
-        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time")}
+        return notified()
     # What ak moves in the seat besides what it waits on, each read at its own rung below.
 
     def done():
@@ -4971,8 +4975,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # 5. at its prompt with nothing running: a watcher's alert, a question on its screen, or
     # nothing at all
     if last:
-        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time")}
+        return notified()
     asked = " ".join(str(found.get("evidence") or "").split()) if found.get(
         "state") == "asking" else ""
     if asked:

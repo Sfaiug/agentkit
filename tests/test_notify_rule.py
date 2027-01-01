@@ -319,8 +319,11 @@ class Rule(unittest.TestCase):
                 notify.transition("seat", seat=self.seat())
                 self.assertEqual(len(self.posts), sent, (found, self.log))
 
-        looks((turn, 9, 0), (asks, 9, 0), (asks, 99, 1), (turn, 9, 1), (quiet, 9, 1), (quiet, 99, 2))
-        with patch.object(notify, "last", return_value=None):       # its notice cannot be read as that episode ends
+        looks((turn, 9, 0), (asks, 9, 0), (asks, 99, 1), (turn, 9, 1), (quiet, 9, 1))
+        unread, send = patch.object(notify, "last", return_value=None), notify._send_card
+        with patch.object(notify, "_send_card", side_effect=lambda *args, **kw: unread(send)(*args, **kw)):
+            looks((quiet, 99, 2))       # its notice cannot be read as it goes out, nor as that episode ends
+        with unread:
             looks((turn, 9, 2))
         looks((quiet, 9, 2), (quiet, 99, 2), (spent, 9, 2), (quiet, 99, 2), (turn, 9, 2), (asks, 9, 2), (asks, 55, 2), (asks, 9, 3),
               (turn, 9, 3), (quiet, 9, 3), (quiet, 99, 3), (asks, 99, 3), (turn, 9, 3), (moved, 9, 3), (moved, 99, 4), (turn, 9, 4),
@@ -337,9 +340,8 @@ class Rule(unittest.TestCase):
         notify.shaped("needs", "Which schema should acme use?", session="seat")
         looks((quiet, 9, 6), (quiet, 99, 7))
         for stamp, sent in (None, 8), ("9", 9):     # a damaged date is no proof that Discord took it
-            config.card_path("seat").unlink()
             notify.record("seat", "needs", text, source="stall:seat:10", watcher=True, time=stamp)
-            looks((quiet, 99, sent), (turn, 9, sent))
+            looks((turn, 9, sent - 1), (quiet, 9, sent - 1), (quiet, 99, sent))
 
     def test_v5d_auth_expiry_asks_the_owner_even_on_an_idle_seat(self):
         state = self.stall_tick("at_prompt", pane="Please run /login",
