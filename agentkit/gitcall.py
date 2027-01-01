@@ -2811,7 +2811,9 @@ def suite_at_tip(wt, oid, env, text):
     if line is not None:
         return line
     return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
-                                lambda: _unittest_suite(wt, oid, env))
+                                lambda: _unittest_suite(wt, oid, env),
+                                exists=lambda path: git(wt, "ls-tree", "-z", "--full-tree", oid, "--", path,
+                                                        env={**env, **EXACT_PATHS}))
 
 
 def _unittest_suite(wt, oid, env):

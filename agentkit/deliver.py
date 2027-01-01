@@ -1384,8 +1384,8 @@ def _added_tests(lp, tip, tested):
         return gitcall.git_bytes(lp.wt, "diff-tree", "-r", "-z", "--no-renames", *how, since, "HEAD", "--",
                                  env={"GIT_NO_REPLACE_OBJECTS": "1"}).split("\0")[:-1]
 
-    # A move counts as an addition: its new path can break a test, or first make one of it.
-    fields = changes(tip, "--raw", "--diff-filter=A")
+    # A move can break a test or make it discoverable, as can replacing a link with a file.
+    fields = changes(tip, "--raw", "--diff-filter=AT")
     added = {path: entry.split()[1] for entry, path in zip(fields[::2], fields[1::2], strict=True)
              if prompts.test_named(path)}
     # Any name but a full object ID, such as HEAD, can mean another tree now than it did then.

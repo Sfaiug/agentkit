@@ -252,6 +252,36 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         self.live(third)
         self.assertEqual(git(versions.kept(), "rev-parse", "HEAD"), self.new)
 
+    def test_a_tick_starting_during_checkout_can_confirm_before_the_next_move(self):
+        self.go_live(final=False)
+        now = int(time.time())
+        when = self.age_keep(watch.TICK_HUNG, now)
+        kept, third = versions.kept(), self.push("third")
+        prepare, tick = versions.keep_times, []
+
+        def start(*args):
+            prepare(*args)
+            held = self.hold_tick(0, now)
+            self.addCleanup(held.close)
+            tick.append((held, os.stat(self.clone)))
+
+        with patch.object(versions, "keep_times", start), patch.object(time, "time", return_value=now):
+            self.assertEqual(self.go_live(final=False), [])
+        self.live(self.new)
+        self.assertEqual(self.installs(), 1)
+        self.assertFalse((config.STATE / update.PENDING).exists())
+        self.assertEqual(self.swapped_out(), [self.old])
+        self.assertEqual(versions.kept(), kept)
+        self.assertEqual(versions.keep_link().lstat().st_mtime_ns, when)
+        held, began = tick[0]
+        with patch.object(config, "BEGAN", began):
+            versions.final(now)
+        held.close()
+        self.assertIsNone(versions.kept())
+        self.assertEqual(self.go_live(), [f"agentkit is live at {third[:12]}"])
+        self.live(third)
+        self.assertEqual(self.installs(), 2)
+
     def test_a_tick_of_the_version_replaced_ending_mid_move_leaves_its_link(self):
         real, ending = versions.exchange, []
 

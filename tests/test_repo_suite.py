@@ -11,8 +11,11 @@ tests/test_merge_train.py and tests/test_gate_landers.py.
 """
 
 from contextlib import ExitStack
+import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -481,6 +484,115 @@ class Pending(unittest.TestCase):
             state = self.launch("broken", ["true"], from_branch="main", expected="waiting")
         self.assertEqual(self.finals(), [["true"], ["sh test.sh"]])
         self.assertEqual(state["final_check"]["outcome"], "failed")
+
+    def test_plain_node_test_and_configured_pytest_share_one_landing_command(self):
+        files = {"package.json": b'{"scripts":{"test":"node --test"}}', "pytest.ini": b"[pytest]\n"}
+        for path, raw in files.items():
+            (self.repo / path).write_bytes(raw)
+        self.git("add", *files)
+        self.commit("---\nusers: none\nhealth: none\n---\n")
+        head = self.git("rev-parse", "HEAD")
+        (self.repo / "pytest.ini").unlink()
+        command = f"{suite_entry.NODE_TEST} && {suite_entry.PYTEST}"
+        self.assertEqual(gitcall.declared_suite(self.repo, ref=head), command)
+        self.assertEqual(verification_history.subject(self.repo, head)[2], command)
+
+        files["pytest.ini"] = b"[tool:pytest]\n"
+        self.assertEqual(suite_entry.discover(lambda *p: files, self.fail), suite_entry.NODE_TEST)
+        files["pyproject.toml"] = b"[tool.pytest.ini_options]\n"
+        self.assertEqual(suite_entry.discover(lambda *p: files), command)
+        files["test.sh"] = b"#!/bin/sh\nsh t/main.sh\n"
+        self.assertIsNone(suite_entry.discover(lambda *p: files))
+
+    def test_only_plain_node_test_gets_the_reporter(self):
+        def discover(test, **package):
+            raw = json.dumps(dict(package, scripts={"pretest": "touch ran", "test": test, "posttest": "true"}))
+            return suite_entry.discover(lambda *paths: {"package.json": raw.encode()})
+
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("ran during discovery")):
+            line = discover("node --test")
+            self.assertEqual(line, discover("  node --test \t"))
+            self.assertNotIn("\n", line)
+            args = shlex.split(line)
+            self.assertEqual(args[:3], ["npm", "test", "--"])
+            self.assertEqual(len(args), 4)
+            self.assertTrue(args[3].startswith("--test-reporter=data:text/javascript,"))
+            for other in ("node test.js", "npm run core", "node --test && npm run integration", "node --test\n",
+                          "node --test test/focus.js", "node --test --test-reporter=spec", "node --test # comment"):
+                self.assertEqual(discover(other), "npm test", other)
+            self.assertEqual(discover("node --test", workspaces=["packages/*"]), "npm test")
+            self.assertEqual(discover("node --test", config={"runner": "custom"}), "npm test")
+            self.assertIsNone(discover("echo no && exit 1"))
+
+    def test_inferred_npm_test_with_helpers_and_failing_todos(self):
+        if not (shutil.which("node") and shutil.which("npm")):
+            return
+        (self.repo / "package.json").write_text(json.dumps({"scripts": {
+            "pretest": "touch before", "test": "node --test", "posttest": "touch after"}}))
+        tests = self.repo / "test"
+        tests.mkdir()
+        (tests / "helper.js").write_text("exports.fee = 1;")
+        fee = tests / "fee.js"
+        good = "test('one', () => {}); test('two', () => {});"
+        todo = "test('planned', {todo: 'later'}, () => { throw Error('pending') });"
+        failure = "test('broken', () => { throw Error('broken') });"
+        self.git("add", "package.json")
+        self.commit("---\nusers: none\nhealth: none\n---\n")
+        command = gitcall.declared_suite(self.repo)
+        for body, passes in ((good + todo, True), (todo, False), (good + failure, False)):
+            with self.subTest(body=body):
+                fee.write_text("const test = require('node:test'); require('./helper');" + body)
+                result = subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, timeout=60,
+                                        env={**os.environ, "npm_config_offline": "true"})
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+        self.assertTrue((self.repo / "before").exists())
+        self.assertTrue((self.repo / "after").exists())
+
+    def test_node_reporter_requires_a_completed_passing_test(self):
+        if not shutil.which("node"):
+            return
+        url = shlex.split(suite_entry.NODE_TEST)[-1].removeprefix("--test-reporter=")
+        subprocess.run(["node", "--input-type=module", "-", url], cwd=self.repo, check=True, text=True, input="""
+import assert from 'node:assert/strict';
+const {default: report} = await import(process.argv[2]);
+const data = {nesting: 0, name: 'fee', file: '/acme/fee.test.js', testNumber: 1, details: {duration_ms: 1}};
+const start = {type: 'test:start', data};
+const pass = {type: 'test:pass', data};
+const plan = {type: 'test:plan', data: {nesting: 0, count: 1}};
+const good = [start, pass, plan];
+async function run(events, status = 0) {
+    process.exitCode = status;
+    for await (const chunk of report(events)) {}
+    return process.exitCode;
+}
+assert.equal(await run(good), 0);
+assert.equal(await run(good, 7), 7);
+const child = {...data, name: 'child', nesting: 1};
+const childPlan = {type: 'test:plan', data: {nesting: 1, count: 1}};
+function nested(change) {
+    return [start, {...start, data: child}, {...pass, data: {...child, ...change}}, childPlan, pass, plan];
+}
+assert.equal(await run(nested({})), 0);
+assert.equal(await run(nested({todo: true})), 1);
+assert.equal(await run(nested({skip: true})), 1);
+for (const change of [{skip: ''}, {todo: true}, {details: {...data.details, type: 'suite'}},
+                      {name: data.file}, {file: process.cwd() + '/fee.test.js', name: 'fee.test.js'},
+                      {details: {}}, {file: undefined}]) {
+    const changed = {...data, ...change};
+    assert.equal(await run([{...start, data: changed}, {...pass, data: changed}, plan]), 1);
+}
+for (const events of [[], [start, pass], [pass, plan], [...good, {}],
+                      [...good, {type: 'test:fail', data}], [...good, {type: 'test:summary', data: {success: false}}]]) {
+    assert.equal(await run(events), 1);
+}
+async function* broken() {
+    yield* good;
+    throw Error('unreadable');
+}
+await assert.rejects(run(broken()), /unreadable/);
+assert.equal(process.exitCode, 1);
+process.exitCode = 0;
+""")
 
     def test_discovery_stays_on_the_target(self):
         rules = "---\nusers: none\nhealth: none\n---\n"
