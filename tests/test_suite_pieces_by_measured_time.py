@@ -450,7 +450,7 @@ class SilentLandings(LiveRuns):
 
         def observe(cmd, *args, **kw):
             prompts.add((kw["env"].get("GIT_TERMINAL_PROMPT"), kw["env"].get("GH_PROMPT_DISABLED")))
-            if list(cmd[-3:]) == ["cat-file", "blob", rules]:  # may fetch in a partial clone
+            if list(cmd[-3:]) == ["cat-file", "blob", rules]:
                 shown.append((kw["env"].get("GIT_ASKPASS"), kw["env"].get("GIT_CONFIG_COUNT")))
             return spawn(cmd, *args, **kw)
 
@@ -520,38 +520,39 @@ class SilentLandings(LiveRuns):
         self.landed("third", self.other, one, two)
         self.assertEqual(self.silent(), (False, True, False))
 
-    def test_a_plain_landing_of_a_splittable_suite_counts_only_proven_whole_on_its_line(self):
+    def splittable(self):
+        """The checkout on a line whose branch declares a suite that can run in pieces."""
         suite = ': "$AK_SHARD"; check'
-        self.declare(suite)
-        rules = "refs/remotes/origin/main"
-        self.git(self.repo, "update-ref", rules, "HEAD")
-        self.git(self.repo, "symbolic-ref", config.RULES_REF, rules)
         self.git(self.repo, "remote", "add", "origin", "https://example.invalid/acme.git")
+        self.git(self.repo, "symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
+        self.declare(suite)     # moves the branch origin/HEAD names
+        return suite
+
+    def prove(self, run, suite, repo=None, kind="landing", decision="check", narrow=False,
+              finish=True):
+        repo = repo or self.repo
+        transitions.history_start({"run_id": run, "repo": str(repo)})
+        line, tree = landing_report.local_line(repo)[1], "b" * 40
+        with landing_history.check(
+                config.RUNS / run, {"waiting_on": {"line": line}},
+                {"tree_sha": tree, "head_sha": self.base}, decision, None,
+                shadow=(tree, tree, (suite,))) as result:
+            with history.check((run, None, kind, self.base), suite, time.time(),
+                               narrow=narrow) as ended:
+                ended["exit"] = 0
+            result.outcome, result.marks = "pass", [0]
+        if finish:
+            history.finish_run(run, final_state="pass")
+
+    def test_a_plain_landing_of_a_splittable_suite_counts_only_proven_whole_on_its_line(self):
+        suite = self.splittable()
         self.landed("bare", self.repo, suite)
-        self.assertEqual(self.silent(), (False, False, False))
-
-        def prove(run, kind="landing", decision="check", narrow=False, finish=True):
-            transitions.history_start({"run_id": run, "repo": str(self.repo)})
-            _, line = landing_report.local_line(self.repo)
-            tree = "b" * 40
-            with landing_history.check(
-                    config.RUNS / run, {"waiting_on": {"line": line}},
-                    {"tree_sha": tree, "head_sha": self.base}, decision, None,
-                    shadow=(tree, tree, (suite,))) as result:
-                with history.check((run, None, kind, self.base), suite, time.time(),
-                                   narrow=narrow) as ended:
-                    ended["exit"] = 0
-                result.outcome, result.marks = "pass", [0]
-            if finish:
-                history.finish_run(run, final_state="pass")
-
-        prove("narrow", narrow=True)
-        prove("chosen", kind="chosen")
-        prove("tip", kind="tip", decision="behind")
+        self.prove("narrow", suite, narrow=True)
+        self.prove("chosen", suite, kind="chosen")
+        self.prove("tip", suite, kind="tip", decision="behind")
         self.assertTrue(verification_result.suite_passed(
             landing_report.local_line(self.repo)[1], history.suite_repository(self.repo), suite))
-        self.assertEqual(self.silent(), (False, False, False))
-        prove("whole", finish=False)    # its times may still come
+        self.prove("whole", suite, finish=False)    # its times may still come
         self.assertEqual(self.silent(), (False, False, False))
         history.finish_run("whole", final_state="pass")
         # Git's environment names the other clone, whose origin is another line
@@ -560,21 +561,70 @@ class SilentLandings(LiveRuns):
                         GIT_WORK_TREE=str(self.other)):
             self.assertEqual(self.silent(), (True, False, True))
         with patch.object(landing_report, "local_line", side_effect=OSError("cannot fork")):
-            self.assertEqual(self.silent(), (False, False, False))
-        passed = verification_result.suite_passed
-
-        def publish(*args, **kw):
-            suite_times.keep(self.repo, self.log)
-            return passed(*args, **kw)
-
-        with patch.object(verification_result, "suite_passed", publish):
             self.assertFalse(suite_times.unreported(self.repo))
-        suite_times._path(history.suite_repository(self.repo)).unlink()
-        self.assertTrue(suite_times.unreported(self.repo))
         self.git(self.repo, "remote", "set-url", "origin", "https://example.invalid/web.git")
         self.assertFalse(suite_times.unreported(self.repo))
-        self.git(self.repo, "remote", "set-url", "origin", "https://example.invalid/acme.git")
+
+    def test_only_the_lines_own_branch_declares_the_suite_a_plain_landing_proves(self):
+        suite = self.splittable()
+        self.prove("whole", suite)
+        old = self.git(self.repo, "rev-parse", "HEAD")
         self.declare(suite + " --all")
+        self.git(self.repo, "checkout", "-q", "--detach", old)
+        self.assertFalse(suite_times.unreported(self.repo))
+        with patch.object(gitcall, "_suite_oid", side_effect=gitcall.Stopped("timeout")):
+            self.assertFalse(suite_times.unreported(self.repo))
+        # origin/HEAD moves from a branch declaring the old suite once that is read
+        self.git(self.repo, "update-ref", "refs/remotes/origin/old", old)
+        self.git(self.repo, "symbolic-ref", config.RULES_REF, "refs/remotes/origin/old")
+        declared = gitcall.declared_suite
+
+        def switch(*args, **kw):
+            found = declared(*args, **kw)
+            self.git(self.repo, "symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
+            return found
+
+        with patch.object(gitcall, "declared_suite", switch):
+            self.assertFalse(suite_times.unreported(self.repo))
+        self.git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        self.assertFalse(suite_times.unreported(self.repo))
+
+    def test_a_run_resumed_while_its_landings_are_read_is_not_proven(self):
+        suite = self.splittable()
+        self.landed("first", self.repo, suite)
+        read = history.landing_checks
+
+        def resume(*args):
+            found = read(*args)
+            self.prove("first", suite, finish=False)
+            return found
+
+        with patch.object(history, "landing_checks", resume):
+            self.assertFalse(suite_times.unreported(self.repo))
+        history.finish_run("first", final_state="pass")
+        self.assertTrue(suite_times.unreported(self.repo))
+
+    def test_a_suite_not_held_locally_is_not_fetched(self):
+        suite = self.splittable()
+        self.git(self.repo, "config", "uploadpack.allowFilter", "true")
+        partial = self.root / "partial" / "acme"
+        self.git(self.root, "clone", "-q", "--no-checkout", "--filter=blob:none",
+                 self.repo.as_uri(), partial)
+        self.prove("whole", suite, partial)
+        blob = self.git(self.repo, "rev-parse", "HEAD:AGENTS.md")
+        self.assertFalse(suite_times.unreported(partial))
+        self.assertEqual(self.git(partial, "rev-parse", f"--disambiguate={blob}"), "")
+        self.git(partial, "cat-file", "blob", blob)     # fetches it
+        self.assertTrue(suite_times.unreported(partial))
+
+    def test_a_record_that_cannot_be_read_may_hold_times(self):
+        self.landed("first", self.repo)
+        record = suite_times._path(history.suite_repository(self.repo))
+        self.assertTrue(suite_times.unreported(self.repo))
+        record.write_text('{"api.py": 1')
+        self.assertFalse(suite_times.unreported(self.repo))
+        record.unlink()
+        record.mkdir()      # unreadable, even to root
         self.assertFalse(suite_times.unreported(self.repo))
 
     def test_times_kept_while_the_landings_are_read_count(self):

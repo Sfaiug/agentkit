@@ -91,6 +91,18 @@ def by_file(times):
     return {path: each.get("", math.fsum(each.values())) for path, each in found.items()}
 
 
+def _untimed(project):
+    """Whether the record holds no time: one never written does, one that cannot be read may not."""
+    try:
+        text = _path(project).read_text()
+        json.loads(text)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError, RecursionError):
+        return False
+    return not read(text)
+
+
 def unreported(repo):
     """Whether a landing check of the suite the checkout `repo` declares ran whole to its end --
     the command, or each of its pieces (`AK_SHARD=<share> <suite>`) under one run on one tree --
@@ -101,17 +113,18 @@ def unreported(repo):
     it, or on another branch, may declare an older one or none (17 Nov 2026: two projects whose
     suites landed whole and reported nothing read as declaring no suite).  Landings, suite and
     times are this checkout's alone, whatever others share its name or git's environment names;
-    one whose repository or suite git cannot read is not named."""
+    one whose repository, suite or times cannot be read here, without a fetch, is not named."""
     from . import gate
     # At every done seat's Stop, skip Git until a landing and the full history once a test
     # has a time. Check again below in case a landing just wrote its times.
     name = Path(repo).name
     project = history.suite_repository(repo) if history.has_landing_check(name) else None
-    if project is None or read(_kept(project)):
+    if project is None or not _untimed(project):
         return False
     checks = history.landing_checks(name, project)
     try:
-        env = checks and gitcall.base_env(repo)
+        env = checks and {**gitcall.base_env(repo), "GIT_NO_LAZY_FETCH": "1",
+                          "GIT_ALLOW_PROTOCOL": ""}
         suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF, env=env)
     except (config.Error, OSError):
         return False
@@ -130,15 +143,17 @@ def unreported(repo):
             shares.setdefault((run, tree, count), set()).add(index)
     whole = whole or any(len(found) == int(count) for (_, _, count), found in shares.items()
                          if count.isdigit())
-    plain = {run for run, _, command, _ in checks if command == suite}
-    if plain and not whole:
+    if not whole and any(command == suite for _, _, command, _ in checks):
         from . import landing_report, verification_result
         try:
-            found = landing_report.local_line(repo, env=env)
-        except OSError:
+            # The line's own branch must declare it: `suite` may be the checkout's, or another
+            # branch's if origin/HEAD has moved since.
+            target, line = landing_report.local_line(repo, env=env) or (None, None)
+            suite = target and gitcall.declared_at(repo, f"refs/remotes/{target}", "tests", env=env)
+        except (config.Error, OSError):
             return False
-        whole = found and verification_result.suite_passed(found[1], project, suite, landed=plain)
-    return bool(whole) and not read(_kept(project))
+        whole = bool(suite) and verification_result.suite_passed(line, project, suite, landed=True)
+    return whole and _untimed(project)
 
 
 def read(text):
