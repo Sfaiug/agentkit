@@ -106,6 +106,10 @@ def _whole_file(name):
             and not re.search(r"[\s:\\]", name))
 
 
+def _test_group(path):
+    return posixpath.dirname(path), posixpath.splitext(path)[1]
+
+
 def _new_tests(lp, head, timed, held, env):
     """Only infer a runner spelling from conventional tests alongside the addition on HEAD."""
     from . import prompts
@@ -124,18 +128,15 @@ def _new_tests(lp, head, timed, held, env):
     if not candidates:
         return set()
 
-    def group(path):
-        return posixpath.dirname(path), posixpath.splitext(path)[1]
-
     # With core.symlinks off, even a clean checkout can have regular files for links.
-    prefixes = {group(path): set() for path in candidates}
+    prefixes = {_test_group(path): set() for path in candidates}
     directories = {(directory or ".") + "/" for directory, _ in prefixes}
     listing = gitcall.git_bytes(lp.wt, "--literal-pathspecs", "ls-tree", "-z", head, "--",
                                 *directories, env=env)
     regular = {entry.partition("\t")[2] for entry in listing.split("\0")
                if entry.startswith(("100644 blob ", "100755 blob "))}
     for path in regular:
-        if (styles := prefixes.get(group(path))) is None:
+        if (styles := prefixes.get(_test_group(path))) is None:
             continue
         for prefix in ("", "./"):
             if (prefix not in styles and prefix + path in timed and _whole_file(path)
@@ -144,7 +145,7 @@ def _new_tests(lp, head, timed, held, env):
 
     new = set()
     for path in candidates & regular:
-        styles = prefixes[group(path)]
+        styles = prefixes[_test_group(path)]
         if len(styles) == 1 and _regular(lp.wt, path) and (Path(lp.wt) / path).lstat().st_nlink == 1:
             prefix, = styles
             new.add(prefix + path)
