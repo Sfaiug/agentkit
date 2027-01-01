@@ -733,7 +733,7 @@ class ProjectFetch(Sandbox):
         sha256 = self.root / "sha256-infer"
         self.git(self.root, "init", "-q", "--object-format=sha256", str(sha256))
         (sha256 / "AGENTS.md").write_text(rules); (sha256 / "scripts").mkdir()
-        (sha256 / "scripts/test.sh").write_text("#!/usr/bin/env bash\necho ok\n")
+        (sha256 / "scripts/test.sh").write_text("#!/usr/bin/env bash\ntest -f AGENTS.md\n")
         self.git(sha256, "add", "."); self.git(sha256, "commit", "-qm", "s256")
         expect(sha256, self.git(sha256, "rev-parse", "HEAD"), "bash scripts/test.sh")
         # Explicit declarations, duplicates, ambiguity and absent/invalid/malformed AGENTS.md are never overridden.
