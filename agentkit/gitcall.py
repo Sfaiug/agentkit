@@ -2810,7 +2810,32 @@ def suite_at_tip(wt, oid, env, text):
     line = front_value(text, "tests")
     if line is not None:
         return line
-    return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes))
+    return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
+                                lambda: _unittest_suite(wt, oid, env))
+
+
+def _unittest_suite(wt, oid, env):
+    entries = git(wt, "ls-tree", "-rz", "--full-tree", oid, env=env, decode=os.fsdecode)
+    blobs = {}
+    for entry in entries.split("\0")[:-1]:
+        meta, _, path = entry.partition("\t")
+        mode, kind, blob = meta.split()
+        if mode not in ("100644", "100755") or kind != "blob":
+            return None  # A link or submodule could hide another suite.
+        blobs[path] = blob
+    paths = suite_entry.unittest_paths(blobs)
+    if not paths:
+        return None
+    request = "".join(f"{blobs[path]}\n" for path in paths).encode()
+    stream = io.BytesIO(git(wt, "cat-file", "--batch", env=env, data=request, decode=bytes))
+    for path in paths:
+        header = stream.readline().split()
+        if len(header) != 3 or header[:2] != [blobs[path].encode(), b"blob"]:
+            raise config.Error(f"cannot read {path} at {oid}")
+        source = stream.read(int(header[2]))
+        if stream.read(1) != b"\n" or not suite_entry.unittest_module(path, source):
+            return None
+    return suite_entry.UNITTEST
 
 
 def _suite_at(wt, ref, env, *, checkout=False):
