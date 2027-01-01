@@ -6219,11 +6219,13 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         several = column >= 3 and len(words) > 1
         steps = acts and not several
 
+        def list_keys(space):
+            return terminal.keys("esc back", space=space, enter="close the list", move=("move",))
+
         def make_keys(shown, apply=None):
             if listed:
-                space = "log in" if here[0] == "login" else "on or off"
-                return terminal.keys("esc back", space=space if ticks else None,
-                                     enter="close the list", move=("move",))
+                return list_keys(None if not ticks else
+                                 "log in" if here[0] == "login" else "on or off")
             return terminal.keys(
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
                 *([APPLY_KEY] if under else []), "esc back",
@@ -6235,6 +6237,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 "efforts" if words and shown else apply)
 
         keys, drawn_room = make_keys(True), terminal.layout_width()
+        # an open list's page is sized by the longest key line a row of it has, so no row the
+        # pointer comes to wraps the keys and takes the line of the count of those below
+        sized = list_keys("on or off") if listed else keys
         in_use = {}
         boxes = {}
         body, places = config_body(cfg, None if terminal.away() else here, column,
@@ -6256,12 +6261,12 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
 
         # agentkit's build, read under every page with room for it, or what was said in its place
         going = build.is_alive if build and build.is_alive() else None
-        said = note or (standing if page_room(note_lines(standing), keys) > 1 else "")
-        version_line = ("" if not build or note or page_room(note_lines(f"Version\n{said}"), keys)
+        said = note or (standing if page_room(note_lines(standing), sized) > 1 else "")
+        version_line = ("" if not build or note or page_room(note_lines(f"Version\n{said}"), sized)
                         < page_least(body, places) else "Version" if going else
                         f"Version {build.answer() or '?'}")
         shown_note = (note.fit(terminal.layout_width() - 2,
-                               max(1, page_room([""], keys) - 2))
+                               max(1, page_room([""], sized) - 2))
                       if isinstance(note, orch.RoleRefusal) else said)
         told = "\n".join(filter(None, (version_line, shown_note)))
         if sheet:
@@ -6271,7 +6276,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             rows, told = rows if listed else [*rows, *sheet.targets], ""
         else:
             over, meters, body, places, moves = meters_led((over, meters), body, places,
-                                                           note_lines(told), keys, moves)
+                                                           note_lines(told), sized, moves)
             below, apply = (), None
         if listed:      # over the rows under its cell, which stay where they are
             before = body
@@ -6282,7 +6287,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             meters = dict.fromkeys(meters, (drop_list.BESIDE, []))
             # what moves on a line it covers would be drawn over it
             moves = [move for move in moves if move[0] < 0 or body[move[0]] == before[move[0]]]
-        keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
+        keyed, on_page, room_keys = _model_keyed(places, here, column), True, sized if listed else None
         first, hold, heard = top, (note or "") == heard, note or ""
         if on_model:
             first, room = matrix_page(body, places, here, top, [*below, *note_lines(told)], keys,
