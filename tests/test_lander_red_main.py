@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.akbin import rerun_on_tmpfs
 import test_lander as fixture
 from agentkit import (config, deliver, gate, gitcall, handback, history, land, record,
                       roundloop, run, transitions, watch)
@@ -544,4 +545,7 @@ class RedMain(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    # Its repositories and boxes write some 160 MB: on the checkout's disk every other writer's
+    # backlog can hold them up, toward the stop at ten times the recorded seconds.
+    fixture.REPO = rerun_on_tmpfs(fixture.REPO)
     unittest.main(verbosity=2)
