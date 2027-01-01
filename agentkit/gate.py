@@ -5992,25 +5992,25 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 go_again([index])
             started = {f"{index}/{count}": result
                        for index, result in enumerate(results, 1) if result}
-            # The shares rest on how many ended red, known only now, reruns included.
-            reds = sum(1 for code, *_ in started.values() if code)
-            red_share, share = shares(reds, len(started) - reds + len(flakes))
+            # An omitted replay keeps its red exit, but only its flaky record shows output.
+            shown = started.keys() - omitted.keys()
+            reds = sum(1 for shard in shown if started[shard][0])
+            red_share, share = shares(reds, len(shown) - reds + len(flakes))
             flakes = [flaky_text(record, share) for record in flakes]
-            # Diagnostics read the first failure line, or the last line, outside flaky records: an
-            # omitted piece's output stays in its record, and its note comes before any red.
+            # Leave a red piece last: diagnostics read the first failure line or the last
+            # line outside flaky records.
             for shard, (code, piece, killed, _, _) in sorted(
                     started.items(), key=lambda item: item[0] not in omitted):
-                with piece.open("rb") as whole:
-                    text = turns.cut_file(whole, 0, run_dir or activity.parent,
-                                          f"{activity.stem}-AK_SHARD-{shard.replace('/', '-of-')}",
-                                          red_share if code else share)
-                if shard in omitted:
-                    text = omitted[shard]
-                elif code and not killed and alones[shard]:
-                    text = f"{alones[shard]}\n{text}"
+                text = omitted.get(shard)
+                if text is None:
+                    with piece.open("rb") as whole:
+                        text = turns.cut_file(whole, 0, run_dir or activity.parent,
+                                              f"{activity.stem}-AK_SHARD-{shard.replace('/', '-of-')}",
+                                              red_share if code else share)
+                    if code and not killed and alones[shard]:
+                        text = f"{alones[shard]}\n{text}"
                 ended = ("killed at the limit" if killed else OUT_OF_MEMORY
                          if shard in starved else f"exit {code}")
-                # Existing failure diagnostics read the last output; leave a red piece last.
                 (red if code else chunks).append(f"--- AK_SHARD={shard} ---\n"
                     f"[{ended}]\n{text}".rstrip())
             if not any(where) and not unrun and not any(

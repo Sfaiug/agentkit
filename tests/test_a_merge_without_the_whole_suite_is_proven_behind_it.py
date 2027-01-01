@@ -495,12 +495,15 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
     def test_two_confirmed_pieces_spare_only_the_whole_replays_after_passes_alone(self):
         suite = NAMING.replace("2/*) tests=$(ls test_*.sh)",
                                '2/*) tests="tax.sh total.sh";; */4) tests=case${AK_SHARD%/*}.sh')
-        recovers = 'test -n "$AK_ONLY" || { echo "FAIL $0"; exit 1; }\n'
+        recovers = 'test -n "$AK_ONLY" || { echo "FAIL $0 port in use"; exit 1; }\n'
+        fails = 'echo "FAIL $0 wrong total"; printf "%16000s\\n" trace; exit 1\n'
         history.start_run("regress", started_at=1)
         directory = self.merge("regress", **{"AGENTS.md": f"---\ntests: {suite}\n---\n",
                                "case1.sh": recovers, "case3.sh": recovers,
-                               "tax.sh": "exit 1\n", "total.sh": "exit 1\n", "case4.sh": "exit 1\n"})
+                               "tax.sh": fails, "total.sh": "exit 1\n", "case4.sh": fails})
+        # Room for both failures and 32 bytes per flaky record.
         with (patch.object(gate, "derived_heavy_limit", return_value=4),
+              patch.object(turns, "PIECES_CAP", 2 * turns.OUT_CAP + 64),
               patch.object(land, "_repair_merge") as shortcut, patch.object(land, "_blame_tip")):
             land.check_line(self.turn)
         shortcut.assert_not_called()
@@ -522,7 +525,11 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             self.assertIn("whole replay was omitted", part)
             self.assertIn("AK_SHARD=2/4 already fails the check, tax.sh total.sh", part)
             self.assertIn("AK_SHARD=4/4 already fails the check, case4.sh", part)
-            self.assertIn(f"FAIL case{i}.sh", text)
+            self.assertIn(f"FAIL case{i}.sh port in use", text)
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        brief = land._red(self.turn, tree)[1]["probe"]["text"]
+        for name in ("tax.sh", "case4.sh"):
+            self.assertIn(f"FAIL {name} wrong total", brief)
 
     def test_a_repair_not_owed_on_this_line_does_not_trigger_a_probe(self):
         self.assert_repair_without_probe(owed=False)
