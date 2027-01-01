@@ -4,7 +4,7 @@ Screens use `terminal.py`'s drawing helpers. Code and tests define behaviour.
 
 ## Frame
 
-Every screen shares one frame, `note` too. Header: `agentkit`, screen name and job left,
+Every screen but `menu.box` shares one frame. Header: `agentkit`, screen name and job left,
 clock right. Under it: `border` rule, rows, blank line, key line. On main and `c`, usage sits
 under the header. The rule is ak's one progress indicator: a counted job fills it; the rainbow
 glides along it while a screen waits. Helpers:
@@ -73,8 +73,6 @@ Screens read single keys.
 - **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** open that seat.
-- **A seat's models:** open in a box over it, right above its bar, with no header, rule or key
-  line: its name and `esc close` stand on the first line.
 - **Pointer:** clicks do what keys do, and press a seat's bar buttons. The
   pointer lights what a click acts on, never a second highlight; a page whose body is the lit
   row's keeps one lit off its rows. A meter opens its subscription.
