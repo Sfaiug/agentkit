@@ -589,10 +589,13 @@ def generation(value):
     return 0
 
 
-def load_state():
+def load_state(strict=False):
+    """The watcher's state, empty where it has none or, unless `strict`, where it cannot be read."""
     try:
         data = json.loads(state_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if strict and not isinstance(exc, FileNotFoundError):
+            raise
         data = {}
     if not isinstance(data, dict):
         data = {}
@@ -1731,12 +1734,15 @@ def typed_past(name, alert):
     with suppress(config.Error, OSError, ValueError), state_lock():      # the next look tries again
         if notify.last(name) != alert or asks_on(name):
             return
-        state, began = load_state(), alert["source"].rpartition(":")[2]
+        # strict, and the alert last: a failed read or write must leave the alert to try again by
+        state, began = load_state(strict=True), alert["source"].rpartition(":")[2]
         over = lambda kept, at: kept and (str(kept.get(at)) == began or (_stamp(kept.get("told")) or math.inf) <= alert["time"])
         if over(state["stalls"].get(name), "since"):
             del state["stalls"][name]
-        if over(seat_read(name).get("usage_refusal"), "at"):
-            seat_write(name, usage_refusal=None)
+        with seat_lock(name):
+            seat = seat_read(name, strict=True)
+            if over(seat.get("usage_refusal"), "at"):
+                _seat_put(name, seat, {"usage_refusal": None})
         state["seen_at"][name] = max(time.time(), math.nextafter(state["seen_at"].get(name, 0), math.inf))
         _write_state(state)
         notify.clear(name, notice=alert["text"])
@@ -3178,15 +3184,19 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None, ma
             "interrupted": stopped or event in marked_events(harness, "interrupt")}
 
 
-def seat_read(name):
-    """The seat's persisted live state, or {} where it has none yet, read whole each time: never a
-    parse its stat vouches for (`parsed`), as a look writes it twice and two replaces in one tick
-    of the filesystem's clock can leave its stat as it was, whatever the clocks say after."""
+def seat_read(name, strict=False):
+    """The seat's persisted live state, or {} where it has none yet or, unless `strict`, where it
+    cannot be read.  Read whole each time: never a parse its stat vouches for (`parsed`), as a look
+    writes it twice and two replaces in one tick of the filesystem's clock can leave its stat as it
+    was, whatever the clocks say after."""
     try:
         path = config.seat_file_str("seat", name)
     except config.Error:
         return {}
-    got = config.read_regular_stat(path)
+    try:
+        got = (None, config.read_regular(path)) if strict else config.read_regular_stat(path)
+    except FileNotFoundError:
+        got = None
     if got is None:
         return {}
     try:

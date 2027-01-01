@@ -5,6 +5,7 @@ Offline: a sandbox HOME, a fake seat harness, Discord off.
 
 import os
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
@@ -268,6 +269,31 @@ class AnswerTypedIntoTurn(Sandbox):
             watch.save_state(tick)
             kept = {"alert": notify.last(SEAT), "stall": watch.load_state()["stalls"].get(SEAT), "limit": watch.seat_read(SEAT).get("usage_refusal")}
             self.assertEqual(" ".join(name for name, value in kept.items() if value), left, (source, typed, stall))
+
+    def test_a_failed_read_or_write_leaves_the_stall_s_alert_to_the_next_look(self):
+        """Each row: the call that fails once, and on which file."""
+        other, limit = {"signature": "API Error", "since": 810.0, "told": 940.0}, {"line": "429", "at": 900.0, "told": 950.0}
+        self.harness.said = [970.0]
+        for owner, call, path in ((Path, "read_text", watch.state_path()), (Path, "replace", watch.state_path()),
+                                  (os, "open", config.seat_state_path(SEAT)), (Path, "replace", config.seat_state_path(SEAT))):
+            with self.subTest(call=call, path=path.name):
+                self.stalled()
+                watch._write_state({**watch.load_state(), "stalls": {**watch.load_state()["stalls"], "acme": other}})
+                watch.seat_write(SEAT, usage_refusal=limit)
+                notify.record(SEAT, "needs", "stalled", time=955.0, source=f"stall:{SEAT}:900.0", watcher=True)
+                real = getattr(owner, call)
+
+                def fails(first, *args, **kw):
+                    if str(path) in (str(first), *map(str, args)):
+                        raise OSError("transient")
+                    return real(first, *args, **kw)
+                with patch.object(owner, call, fails):
+                    self.tick_at(980.0)
+                self.assertTrue(notify.last(SEAT))
+                self.tick_at(990.0)
+                self.assertIsNone(notify.last(SEAT))
+                self.assertEqual(watch.load_state()["stalls"], {"acme": other})
+                self.assertIsNone(watch.seat_read(SEAT).get("usage_refusal"))
 
     def test_a_harness_that_reads_no_messages_answers_nothing(self):
         self.asks_at(1000.0)
