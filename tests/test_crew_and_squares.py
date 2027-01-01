@@ -12,6 +12,7 @@ Offline: a temporary HOME, fake run records, no tmux.
 
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
+import errno
 import fcntl
 import io
 from itertools import product
@@ -532,16 +533,18 @@ class CrewAndSquares(Sandbox):
                 return move(fd, source, target)
             parent = directory if folder else next(directory.glob("tmp-activity-*"))
             public = parent / source
-            if before:
+            if when != "after":
                 public.rename(directory / "old")
                 incoming.rename(public)
             move(fd, source, target)
-            if not before:
+            if when == "stop":
+                raise record.StopRequested
+            if when == "after":
                 incoming.rename(public)
 
-        for publish, failed, folder, before in product((activity.scope, activity.progress),
-                                                       (False, True), (False, True), (False, True)):
-            case = f"{publish.__name__}-{failed}-{folder}-{before}"
+        for publish, failed, folder, when in product((activity.scope, activity.progress), (False, True),
+                                                     (False, True), ("before", "after", "stop")):
+            case = f"{publish.__name__}-{failed}-{folder}-{when}"
             with self.subTest(case=case):
                 directory = self.ended(case)
                 public, incoming = None, directory / "incoming"
@@ -551,9 +554,26 @@ class CrewAndSquares(Sandbox):
                     incoming.write_text("pending")
                 expected = incoming.stat()
                 lock = patch.object(activity, "_lock", side_effect=OSError) if failed else nullcontext()
-                with lock, patch.object(retention, "rename_noreplace", claim), publish(directory, "test"):
+                stop = self.assertRaises(record.StopRequested) if when == "stop" else nullcontext()
+                with (stop, lock, patch.object(retention, "rename_noreplace", claim),
+                      publish(directory, "test")):
                     pass
                 self.assertTrue(os.path.samestat(public.stat(), expected))
+
+    def test_cleanup_without_rename_noreplace(self):
+        for error in (AttributeError(), OSError(errno.EINVAL, "unsupported")):
+            with self.subTest(error=error), patch.object(retention, "rename_noreplace", side_effect=error):
+                directory = self.ended(type(error).__name__)
+                for publish in (activity.scope, activity.progress):
+                    with publish(directory, "test"):
+                        folder, = directory.glob("tmp-activity-*")
+                        folder.chmod(0o300)
+                    self.assertFalse(any(directory.glob("tmp-activity-*")))
+                with activity.scope(directory, "test"):
+                    report, = directory.glob("tmp-activity-*/*.json")
+                    saved = report.with_name("saved")
+                    saved.write_text("other")
+                self.assertEqual(list(saved.parent.iterdir()), [saved])
 
     def test_cleanup_removes_only_the_published_name_and_rechecks_before_rmdir(self):
         directory = self.ended("checks")

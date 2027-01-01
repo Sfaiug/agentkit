@@ -4,6 +4,7 @@ holds the lock or its live mapping, so even a killed process leaves no work show
 
 from contextlib import ExitStack, contextmanager, suppress
 import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -122,6 +123,28 @@ def _retired(folder, name):
     return f".{folder}.{name}"
 
 
+def _move(fd, source, target, *, restoring=False):
+    try:
+        return retention.rename_noreplace(fd, source, target)
+    except AttributeError:    # libc without renameat2
+        pass
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise
+
+    # Only the writer uses its private name. A public name can be restored at
+    # any moment, so even without RENAME_NOREPLACE never rename over it.
+    if restoring:
+        os.link(source, target, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+        os.unlink(source, dir_fd=fd)
+        return
+    try:
+        os.lstat(target, dir_fd=fd)
+    except FileNotFoundError:
+        return os.replace(source, target, src_dir_fd=fd, dst_dir_fd=fd)
+    raise FileExistsError(target)
+
+
 def _remove_entry(fd, name, private, expected, remove):
     try:
         current = os.lstat(name, dir_fd=fd)
@@ -132,10 +155,9 @@ def _remove_entry(fd, name, private, expected, remove):
 
     # A restore can take the public name even after lstat. Only remove the entry
     # we actually moved, leaving the public name free for the next restore.
-    moved = removed = False
+    removed = False
     try:
-        retention.rename_noreplace(fd, name, private)
-        moved = True
+        _move(fd, name, private)
         claimed = os.lstat(private, dir_fd=fd)
         if not os.path.samestat(claimed, expected):
             return False
@@ -145,9 +167,9 @@ def _remove_entry(fd, name, private, expected, remove):
         removed = True
         return True
     finally:
-        if moved and not removed:
+        if not removed:    # a stop can arrive as the claim returns
             with suppress(*_ERRORS):    # a second restore wins, and a stop must survive
-                retention.rename_noreplace(fd, private, name)
+                _move(fd, private, name, restoring=True)
         # A duplicate can keep the lock after unmap. Hide only our own leftover
         # report, without writing through hard links or needing another descriptor.
         if not removed and name in _PUBLISHED:
@@ -171,10 +193,15 @@ def _remove_own(folder, directory, names, payload):
         opened = os.fstat(fd)
         if not os.path.samestat(opened, directory):
             return
-        if opened.st_mode & 0o300 != 0o300:
+        if opened.st_mode & 0o700 != 0o700:
             os.chmod(f"/proc/self/fd/{fd}", 0o700)
         if names and not any(_remove_entry(fd, name, _retired(folder.name, name), payload, os.unlink)
                              for name in names):
+            return
+    # Don't move other files even briefly. Without RENAME_NOREPLACE a directory
+    # cannot be put back safely by linking it like a file.
+    with os.scandir(folder) as entries:
+        if next(entries, None) is not None:
             return
     # Reuse the last available descriptor. Keep the writer's mark across a SIGKILL.
     with _directory(folder.parent) as parent:
