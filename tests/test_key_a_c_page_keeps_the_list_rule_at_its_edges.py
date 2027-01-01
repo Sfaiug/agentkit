@@ -61,7 +61,7 @@ class ACPageKeepsTheListRuleAtItsEdges(unittest.TestCase):
         readings[FIRST]["said"]["cores"] = 12
         record.write_text(json.dumps(readings))
         first, past = self.arrives()
-        self.assertIn("12 cores", plain(first[machines.row_of(first, FIRST)]))
+        self.assertIn(" 20% ", plain(first[machines.row_of(first, FIRST)]))       # 2.41 on 12 cores
         self.assertEqual(first[machines.row_of(first, NEW_LABEL)], past,
                          "the machine added came up by itself beside a change")
         self.leave()

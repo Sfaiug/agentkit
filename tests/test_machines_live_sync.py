@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, menu, terminal  # noqa: E402
+from agentkit import config, machines, machines_page, menu, terminal  # noqa: E402
 
 
 def edit(change):
@@ -29,27 +29,31 @@ class MachinesLiveSync(Sandbox):
         self.cfg["machines"] = {"acme": {"work": ["tests"]}}
         config.save(self.cfg)
         self.stack.enter_context(patch.object(menu, "_held", (self.cfg, menu.NOT_READ)))
+        self.stack.enter_context(patch.object(terminal, "utf8", return_value=True))
         self.held = menu.holding(self.cfg)      # as `c` holds it
 
     def pages(self):
         """Each page Machines opens: its `page()` by title, drawn as the test asks."""
         pages = {}
+
+        def show(read, opens, add):
+            pages["machines"] = lambda: machines_page.rows(read())
+            for name in (machines.HERE, "acme"):
+                opens(("machine", name), name)(None)
         with patch.object(menu, "config_page", lambda name, page: pages.setdefault(name, page)), \
-                patch.object(terminal, "utf8", return_value=True):
+                patch.object(machines_page, "show", show):
             menu.config_machines(self.held)
-            for row in pages["machines"]()[0][:2]:      # this one, acme
-                row[2](None)
         return pages
 
     def test_each_draw_reads_the_file_again_and_saves_over_it(self):
         pages = self.pages()
         rows = lambda title: {label[1] if isinstance(label, tuple) else label: value
                               for label, value, *_ in pages[title]()[0]}
-        marks = lambda: "".join(text for text, _ in rows("machines")["acme"][0])
-        self.assertEqual(marks(), "○ runs  ● tests")
+        marks = lambda: terminal.plain(rows("machines")["acme"][4])
+        self.assertEqual(marks(), "□ builds ■ tests")
         edit(lambda cfg: cfg.update(work=["tests"], machines={"acme": {"work": ["turns"],
                                                                        "max_runs": 3}}))
-        self.assertEqual(marks(), "● runs  ○ tests")
+        self.assertEqual(marks(), "■ builds □ tests")
         self.assertEqual(rows("machines · this one")["builds and reviews"][1][0], "off")
         acme = rows("machines · acme")
         self.assertEqual(acme["builds and reviews"][1][0], "on")

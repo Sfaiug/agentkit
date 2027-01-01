@@ -48,7 +48,7 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
         self.term = Terminal(self.home, size=(width, 40), env={"NO_COLOR": "1", **(env or {})})
         self.term.open("Machines")
         return self.term.wait(lambda screen: "config · machines" in screen
-                              and "this one ● runs ● tests home" in " ".join(screen.split())
+                              and "this one ━━╸─────── 25%" in " ".join(screen.split())
                               and "+ add a machine" in screen and "esc back" in screen)
 
     def row_of(self, screen, label):
@@ -72,7 +72,7 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
         self.assertNotIn(tailscale, screen)
         self.assertNotIn(user_ipv4, screen)
         for label in ("acme-box", "10.0.0.5", "10.0.0.6", "acme-mac"):
-            self.assertIn("● runs ● tests new", " ".join(self.row_of(screen, label).split()))
+            self.assertIn("■ builds ■ tests", " ".join(self.row_of(screen, label).split()))
 
         # Enter opens the machine's page titled with its short name, and saves under its listed key.
         self.term.keys("Down")
@@ -96,7 +96,7 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
         self.write_machines(first, second, plain, other)
         screen = self.open_page()
         for label in (first, second, plain, other):
-            self.assertIn("● runs ● tests new", " ".join(self.row_of(screen, label).split()))
+            self.assertIn("■ builds ■ tests", " ".join(self.row_of(screen, label).split()))
 
         # Enter on a colliding row titles its page with its listed name.
         self.term.keys("Down")
@@ -131,7 +131,7 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
         copied = self.home.ak("standby", "--copied", "acme-box", *began.out.split(), "yes")
         self.assertEqual(copied.code, 0, copied.out + copied.err)
         screen = self.open_page(env={"AK_NOW": "1789000180 50180 acme-boot-1"})
-        self.assertIn("● runs ● tests new", " ".join(self.row_of(screen, address).split()))
+        self.assertIn("■ builds ■ tests", " ".join(self.row_of(screen, address).split()))
         self.assertIn("stand-in · copy 3m old", " ".join(self.row_of(screen, "acme-box").split()))
         self.term.keys("Down")
         self.term.wait(f"› {address}")

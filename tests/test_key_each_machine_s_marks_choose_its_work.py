@@ -66,14 +66,14 @@ class EachMachinesMarks(unittest.TestCase):
         self.assertEqual(bool(logs), away)
 
     def test_a_helper_unmarked_for_turns_still_takes_a_suite(self):
-        self.marks("acme-linux ○ runs ● tests new · never answered")
+        self.marks("acme-linux never answered □ builds ■ tests")
         cfg = akconfig.read(self.home)
         self.assertEqual(cfg["machines"]["acme-linux"]["work"], ["tests"])
         self.turns("here")
         self.suite(True)
 
     def test_a_helper_unmarked_for_tests_still_takes_turns(self):
-        self.marks("acme-linux ● runs ○ tests new · never answered", keys=("Down", "Space"))
+        self.marks("acme-linux never answered ■ builds □ tests", keys=("Down", "Space"))
         self.assertEqual(akconfig.read(self.home)["machines"]["acme-linux"]["work"], ["turns"])
         self.turns("docker")
         self.suite(False)
