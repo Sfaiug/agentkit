@@ -2210,7 +2210,7 @@ def _receipt_evidence(connection, since, until):
     return turns, reviews
 
 
-def _seat_tokens(connection, table, tokens):
+def _seat_tokens(connection, table, tokens, role="NULL"):
     """The SQL summing `tokens` of the rows in `table` that name a done's seat, from its `began`
     to its `at`: NULL for an intent begun before the first done naming a seat, as part of its
     rows may name none, and where the history lacks what it reads."""
@@ -2219,9 +2219,9 @@ def _seat_tokens(connection, table, tokens):
         return "NULL"
     # a seat's final checks are its reviewing, not its own turns (`seat_tokens.checked`)
     columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
-    own = " AND part.role IS NULL" if "role" in columns else ""
+    column = "part.role" if "role" in columns else "NULL"
     return (f"(SELECT SUM({tokens}) FROM {table} AS part "
-            f"WHERE part.seat = dones.seat AND part.at BETWEEN began AND dones.at{own} "
+            f"WHERE part.seat = dones.seat AND part.at BETWEEN began AND dones.at AND {column} IS {role} "
             "AND began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))")
 
 
@@ -2233,7 +2233,9 @@ def delivery_receipts(since, until):
     Usage sums each role's reported run totals once, including failures. A reporting
     run can still lack turn reports. Each review's usage_matched compares its recorded
     path against that run's reviewer turns, or is None where comparison is unavailable.
-    The orchestrator's and the checker's usage are the seat's own (`_seat_tokens`).
+    The orchestrator's and the checker's usage are the seat's own (`_seat_tokens`).  The checker's is
+    the larger of its checks' own sums and of their turns': a check that came to nothing left turns
+    alone, and one from before 28 December 2026 its sum alone.
     None if the database cannot answer.
     """
     by_done = {}
@@ -2241,10 +2243,11 @@ def delivery_receipts(since, until):
         with contextlib.closing(_connect(readonly=True)) as connection:
             connection.execute("BEGIN")
             orchestrator = _seat_tokens(connection, "seat_usage", "tokens")
-            checker = _seat_tokens(connection, "done_checks",
-                                   "input + cache_write + cache_read + output")
+            sums = _seat_tokens(connection, "done_checks", "input + cache_write + cache_read + output")
+            # as reals: one absurd count would overflow SQLite's integers and fail every done in the range
+            turned = _seat_tokens(connection, "seat_usage", "tokens + 0.0", "'reviewer'")
             rows = connection.execute(
-                f"SELECT conversation, began, at, {orchestrator}, {checker} FROM dones "
+                f"SELECT conversation, began, at, {orchestrator}, {sums}, {turned} FROM dones "
                 "WHERE at BETWEEN ? AND ? ORDER BY at",
                 (since, until)).fetchall()
             if rows and connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'done_runs'").fetchone():
@@ -2264,7 +2267,7 @@ def delivery_receipts(since, until):
         return None
 
     receipts = []
-    for conversation, began, at, orchestrator, checker in rows:
+    for conversation, began, at, orchestrator, *checks in rows:
         runs = by_done.get((conversation, at), {})
         live = None
         if (conversation or "").strip() and began is not None and all(
@@ -2273,7 +2276,7 @@ def delivery_receipts(since, until):
             if passed and None not in passed:
                 live = max(passed)
         usage = {"orchestrator": {"reported_tokens": orchestrator},
-                 "checker": {"reported_tokens": checker}}
+                 "checker": {"reported_tokens": max((int(n) for n in checks if n is not None), default=None)}}
         for role in ("executor", "reviewer"):
             values = [value for run in runs.values() if isinstance(value := run[f"{role}_tokens"], int)]
             usage[role] = {"reported_tokens": sum(values) if values else None,
