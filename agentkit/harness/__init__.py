@@ -1489,9 +1489,14 @@ class Harness:
             return None
         return hook(record) if conversation is None else hook(record, conversation)
 
+    def seat_token_stamp(self, source):
+        """A reader-versioned string identifying a quiet whole source, else None."""
+        hook = self._hook("seat_token_stamp")
+        return hook(source) if hook else None
+
     def seat_token_entries(self, source):
         """Each entry of that usage source for `seat_token_usage` and `seat_turn`, the source
-        read whole each time, where it is no log of lines, as a database is; None where it is
+        read whole, where it is no log of lines, as a database is; None where it is
         one, as by default.  OSError where it cannot be read."""
         hook = self._hook("seat_token_entries")
         return hook(source) if hook else None

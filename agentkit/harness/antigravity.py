@@ -25,9 +25,11 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
+import time
 import uuid
 
-from .. import config, look
+from .. import config, look, parsed
 from . import LAUNCHER, issued
 
 # `steps.step_type`, and where each keeps its words in its payload: a user input's item, as agy
@@ -213,6 +215,25 @@ def seat_token_sources(record, conversation=None):
     (`seat_token_entries`)."""
     found = store(owned(record) if conversation is None else conversation)
     return [found] if found else []
+
+
+def seat_token_stamp(path):
+    """A commit can live entirely in the WAL. Check the main file last in case a
+    checkpoint emptied the WAL and changed the database while we looked."""
+    try:
+        for suffix in ("-wal", "-journal"):
+            try:
+                side = os.lstat(f"{path}{suffix}")
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(side.st_mode) or side.st_size:
+                return None
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISREG(info.st_mode) and time.time_ns() - info.st_ctime_ns >= parsed.FRESH:
+        # Bump when the entries, usage or turns read from the same bytes change.
+        return f"agy-1:{parsed._stamp(info)}"
 
 
 def seat_token_entries(path):
