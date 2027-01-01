@@ -3781,6 +3781,13 @@ class _RunRecords:
     def __init__(self, root, *, cache=True):
         self.root, self.saved, self.db, self.reader = root, {}, None, open_runs.Reader()
         if not cache:
+            # A run read before the first census may already be gone. Let save forget it.
+            runs = os.fspath(config.RUNS)
+            for path, (stamp, _) in parsed.confirmed(self.parse).items():
+                directory, filename = os.path.split(path)
+                parent, name = os.path.split(directory)
+                if parent == runs and filename == "run.json" and name not in ("", ".", ".."):
+                    self.saved[name] = stamp
             return
         # The cache before RUN_RECORDS: nothing reads it, and a run still on that install that
         # writes it again loses it to the next process here.

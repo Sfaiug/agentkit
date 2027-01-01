@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox, parses
-from agentkit import config, menu, open_runs, parsed, record
+from agentkit import config, menu, open_runs, parsed, record, watch
 
 
 def write(directory, **extra):
@@ -227,6 +227,49 @@ class RunRecords(Sandbox):
                 shutil.rmtree(config.RUNS)
                 self.assertEqual(menu.run_records(cache=cache), [])
                 self.assertEqual([path for path in gone if parsed.kept(path, record._state)], [])
+
+    def test_seat_health_uses_the_ticks_reads_without_loading_the_menu_archive(self):
+        def cold_menu():
+            with patch.object(menu, "_RUN_RECORDS", None), patch.dict(parsed._KEPT, clear=True):
+                with parses() as opened:
+                    found = menu.run_records()
+                menu._RUN_RECORDS.close()
+                self.assertEqual(found, full())
+                return opened
+
+        def health(*names, dry_run=False):
+            with patch.object(sqlite3, "connect") as connect, parses() as opened:
+                found = watch._health_records(dry_run)
+            connect.assert_not_called()
+            self.assertEqual(found, full())
+            self.assertCountEqual(opened, names)
+
+        live = self.runs(12)
+        gone, added = config.RUNS / "finished-0000", config.RUNS / "new"
+        cold_menu()
+        with patch.object(menu, "_RUN_RECORDS", None), patch.dict(parsed._KEPT, clear=True):
+            record.runs_now()     # merge checks read every run before seat health
+            self.assertIsNotNone(parsed.kept(gone / "run.json", record._state))
+            others = [self.root / "runs-old" / gone.name, live / "nested"]
+            for directory in others:
+                write(directory)
+                record.read_state(directory, shared=True)
+            shutil.rmtree(gone)
+            write(live, state="running", round=2)
+            write(added)
+            health("live", "new")
+            self.assertIsNone(parsed.kept(gone / "run.json", record._state))
+            for directory in others:
+                self.assertIsNotNone(parsed.kept(directory / "run.json", record._state))
+
+            (live / "run.json").write_text("{")
+            health("live")
+            self.assertIsNone(parsed.kept(live / "run.json", record._state))
+            write(live, round=3)
+            health("live", dry_run=True)
+
+        self.assertCountEqual(cold_menu(), ["live", "new"])
+        self.assertEqual(cold_menu(), [])
 
     def test_letting_runs_at_rest_lag_looks_at_the_open_ones_until_a_full_read_is_due(self):
         live, rest, fresh = self.runs(2), *(config.RUNS / f"finished-000{n}" for n in range(2))
