@@ -5172,7 +5172,6 @@ def effort_levels(entry, cfg):
 
 
 def _effort_moves(levels, effort, kind, bright, word):
-    """Only a change onto the model's highest effort lights its word."""
     def start(clock, row, since, before):
         if effort == levels[-1]:
             clock.start([(row, word)], *motion.shimmering(effort, since, kind, bright))
@@ -5235,7 +5234,6 @@ def pick_effort(cfg, name, to, role, record, held=None, save=None, hold=()):
 
 
 def effort_hold(columns, column):
-    """The other visible efforts a pick in `column` leaves where they stand."""
     keys = list(config.ROLE_EFFORTS.values())
     return [keys[number - 3] for number in columns if number >= 3 and number != column]
 
@@ -5853,15 +5851,9 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     changing till Enter on `a` gives them to the seats ticked under the models (apply_defaults).
     ↑/↓, k/j and the wheel move between rows, the keys line by line where each role has one
     (_role_lined), and ←/→ between each mark and the effort beside a marked one, on that line
-    alone there (config_columns). An effort changed onto the model's highest is lit up. Nothing
-    replays after another screen.
-    Enter on a model's mark or effort drops that role's efforts open there, over the rows
-    under it (effort_row.listed, drop_list.laid), as do Space and a click on the effort's words;
-    not Enter on a seat's orchestrator's mark, nor on `born`'s
-    screen.  ↑/↓ move in it, and Space or a click ticks or unticks one effort, saved at once,
-    the last one taking the model out of the role (tick_effort), or picks the one a seat's
-    orchestrator, or a model its role continues with, runs at (pick_effort): a seat's page holds
-    that till it closes or a model is picked on it, which apply it first (apply_held).
+    alone there (config_columns). Nothing replays after another screen.
+    Space or a click on an effort opens its list, as does Enter where the key line says so.
+    Space or a click in it ticks an effort (tick_effort) or picks one (pick_effort).
     Enter, Esc, a click beside it, which does nothing else, or its model unmarked closes it.
     A harness on `c` drops its models open the same way (model_lists).
     A model's label takes no click: only its marks and efforts do.  Enter or a
@@ -5898,7 +5890,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     from . import watch   # here, not at the top: the menu draws without the tick
     standing = watch.token_standing() or ""     # a file's date, read once a visit
     title, under = ("new session", ()) if born else ("config", ()) if sheet else config_face(session)
-    seat = (session, selected) if session or born else None     # whose efforts a pick holds
+    seat = (session, selected) if session or born else None
     pool = not seat                                             # new seats' page: any number of orchs
     build = None if seat or sheet else Fetch(update.agentkit_version)     # `c`'s own last line
     note, held = "", {}     # what the last key said; what it holds till it closes (held_over)
@@ -8265,6 +8257,9 @@ def tick_effort(cfg, session, selected, held, model, column, word, providers, as
         if (word in ticked_efforts(now, drawn, model, column)) != on:
             return record, ""       # another window ticked or unticked it since the draw
         changed = role_draft.toggle(now, drawn, role, model, word, levels)
+        if not on:    # a draft can carry a blank legacy scalar, a saved choice cannot
+            choices = changed[role_choices.FIELD][role]
+            choices[model] = [level for level in choices[model] if level.strip()]
         return record if changed is drawn else changed, ""
     if session:
         note = roles_saved(cfg, session, selected, change)

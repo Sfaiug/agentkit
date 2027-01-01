@@ -12,6 +12,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, menu, terminal
+import test_config_editor
 
 DEEPSEEK, WONDER = "opencode/deepseek-v4.1-flash-free", "muse-wonder-1.0"
 CONFIG = f"""[defaults]
@@ -69,12 +70,14 @@ class OneList(unittest.TestCase):
         return line.split()[-1]
 
     def step(self, name, step=1):
-        """The effort next to its own in the list `c` opens, picked: its own again at an end."""
-        entry = self.cfg["models"][name]
-        levels = menu.effort_levels(entry, self.cfg)
-        to = levels[min(levels.index(entry["effort"]) + step, len(levels) - 1)]
-        menu.pick_effort(self.cfg, name, to, "orchestrator", {"orchestrator": name})
-        return entry["effort"]
+        other = "wonder" if name == "deepseek" else "deepseek"
+        config.save(self.cfg, {"orchestrator": other, "workers": [other],
+                               "continue_with": {"orchestrator": [name]}})
+        to = ("down", "down") if name == "wonder" else ()
+        with patch.object(menu.update, "agentkit_version", return_value="test"):
+            test_config_editor.Editor.drive(*to, "right", "space", "down" if step > 0 else "up", "space", "esc")
+        self.cfg = config.load()
+        return self.cfg["models"][name]["effort"]
 
     def test_deepseek_counts_and_walks_its_catalog_row(self):
         self.assertEqual(self.shown("deepseek"), "low")

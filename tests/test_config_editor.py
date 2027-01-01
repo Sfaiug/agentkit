@@ -32,7 +32,7 @@ B = ["solo"]
 [models.solo]
 harness = "claude"
 model = "m"
-effort = "xhigh"
+effort = ""
 provider = "anthropic"
 
 [providers.anthropic]
@@ -74,7 +74,8 @@ class Editor(unittest.TestCase):
         config.ensure_dirs()
         config.save_session(config.load(), "fix-api", "opus", ["opus", "astra"])
 
-    def drive(self, *keys, session=None):
+    @staticmethod
+    def drive(*keys, session=None):
         """The `c` screen, on `session` when one is named, against `keys`, then Esc; (the config
         it left, everything it printed)."""
         keys = [terminal.Key(*key) if isinstance(key, tuple) else terminal.Key(key)
@@ -109,15 +110,14 @@ class Editor(unittest.TestCase):
         self.path.write_text(OWN)
         self.drive("down")
         self.assertEqual(self.path.read_text(), OWN)      # nothing changed: nothing to save
-        self.drive("right", "space", "down", "space", "esc")
+        self.drive("right", "space", "up", "space", "esc")
         saved = tomllib.loads(self.path.read_text())
         self.assertNotIn("tiers", saved)
         self.assertEqual(saved["defaults"], {"orchestrator": "solo", "workers": ["solo"],
-                                             "role_choices": {"orchestrator": {"solo": ["xhigh", "max"]}}})
+                                             "role_choices": {"orchestrator": {"solo": ["max"]}}})
+        self.assertEqual(saved["models"]["solo"]["effort"], "")
 
     def test_ticking_efforts_writes_new_seats_choice_and_leaves_the_model_s_own(self):
-        # opus, new seats' orchestrator, is a claude, xhigh today; its own words run low to
-        # max, its list open on the first ticked
         levels = [{"id": "claude-opus-5-5", "label": "Opus 5.5",
                    "efforts": ["low", "medium", "high", "xhigh", "max"]}]
         with patch.object(config, "catalog", return_value=levels):
@@ -126,8 +126,7 @@ class Editor(unittest.TestCase):
                 with self.subTest(want=want):
                     self.drive("down", "right", "space", *keys, "esc")
                     saved = tomllib.loads(self.path.read_text())
-                    ticked, = saved["defaults"]["role_choices"].values()
-                    self.assertEqual(set(ticked["opus"]), want)
+                    self.assertCountEqual(saved["defaults"]["role_choices"]["orchestrator"]["opus"], want)
                     self.assertEqual(saved["models"]["opus"]["effort"], "xhigh")
 
     def test_add_model_writes_complete_entry(self):

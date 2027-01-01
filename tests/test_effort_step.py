@@ -1,12 +1,4 @@
-"""A list of efforts opens at once, and MiMo's two efforts reach OpenCode.
-
-The list: `menu.show_config` runs in a child process on a pty of its own, through
-tests/test_config_matrix.py's Screen, in a temporary HOME whose config.toml is the shipped
-default.  Claude's adapter is a fake in a directory of its own ($AGENTKIT_ADAPTER_DIR) whose
-`models` sleeps five seconds before it lists Opus at `low high` alone: a list opened meanwhile,
-and what is ticked in it, must be drawn before it answers, off the catalog in hand, and then
-offer its listing.  No clock is read, as host load at landing would break that (AGENTS.md).
-
+"""The effort list opens and takes ticks while the catalog loads.
 The run: adapters/opencode.sh with a stub `opencode` first on PATH that records its argv and the
 config document it was launched with, so a MiMo model at `none` and at `high` is seen asking
 for thinking off and on.  Nothing here contacts a provider or reads the owner's ~/.agentkit or

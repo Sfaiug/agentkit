@@ -457,15 +457,12 @@ class Matrix(unittest.TestCase):
         screen = Screen(self, workers=["opus", "haiku"])
         screen.frame()
         given, record = screen.path.read_bytes(), screen.session.read_bytes()
-        # opus takes low to max: a seat's orchestrator runs at the one last picked
         screen.through(DOWN + RIGHT + SPACE)
         screen.press(DOWN + SPACE, lambda lines: effort(lines, "opus") == "max")
         screen.press(UP * 4 + SPACE, lambda lines: effort(lines, "opus") == "low")
         screen.press(DOWN + b" ", lambda lines: effort(lines, "opus") == "medium")
         self.assertEqual(screen.session.read_bytes(), record)     # held till the page closes
         screen.through(ESC)
-        # haiku takes only none, its word alone: none on and xhigh off in its builds' list, and
-        # none is all there is
         built = lambda lines: row(lines, "haiku")[1].split()[-4:-2] == ["■", "none"]
         screen.press(DOWN + RIGHT * 2 + SPACE + UP + SPACE,
                      lambda lines: "none" in row(lines, "haiku")[1])
@@ -486,7 +483,6 @@ class Matrix(unittest.TestCase):
         screen = Screen(self, session=None, text=ticked("max", "high", "high"))
         number, line = row(screen.frame(), "opus")
         # A save can discard a probe queued behind Space. Wait for the new effort itself.
-        # Fable, which builds go on with, picks max; an effort ticked goes for the one it was at.
         for keys in (DOWN + RIGHT + SPACE + UP * 3, DOWN * 3, ESC + RIGHT * 2 + SPACE + DOWN, UP,
                      ESC + UP + SPACE + DOWN, ESC + DOWN + RIGHT * 2 + SPACE + DOWN, UP):
             mark = screen.through(keys).lit[1]
@@ -506,8 +502,6 @@ class Matrix(unittest.TestCase):
         screen.frame()
         screen.press(DOWN * 2 + RIGHT + b"w", lambda lines: "▒" in row(lines, "haiku")[1])
         screen.through(RIGHT + SPACE + UP + SPACE + ESC)        # Haiku's build effort, held
-        # Wait for the redraw after Space: apply_held runs a non-leavable wait that drops keys
-        # queued while it runs, so Esc sent on Down's frame is lost.
         screen.press(DOWN + SPACE, lambda lines: not any("┌" in line for line in lines)
                      and "■" in row(lines, "astra")[1])     # the list, while open, covers Astra
         screen.leave()
@@ -768,10 +762,8 @@ with closing(""", 1)
         self.assertTrue(any(line.strip().startswith("orch") and "■ none" in line for line in after))
         self.assertEqual(after.lit[1], "none")
         folded.leave()
-        child = CHILD.replace("update.version =", (
-            'config.catalog_now = lambda harness, cfg=None: setattr(config, "catalog_held", lambda'
-            ' *_: [{"id": "claude-haiku-4-5", "label": "Haiku 4.5", "efforts": ["low", "high"]}])'
-            '\nupdate.version ='))
+        child = CHILD.replace('["none"]', '["low", "high"]').replace("update.version =",
+            'config.catalog_now = lambda *_: setattr(config, "catalog_held", config.catalog)\nupdate.version =')
         screen = Screen(self, text=base + haiku_none, session=None, child=child)
         self.assertEqual(screen.through(DOWN * 2 + RIGHT * 2).lit[1], "none")
         box = [line.split("│")[1].split() for line in screen.through(SPACE) if line.count("│") == 2]
