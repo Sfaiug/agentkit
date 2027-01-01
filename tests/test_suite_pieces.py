@@ -1435,6 +1435,41 @@ class SuitePieces(unittest.TestCase):
                 self.assertEqual((code, killed, confirmed), (1, False, {"1/6": ["a"]}))
                 self.assertIn("4/6", calls)
 
+    def test_only_a_memory_kill_on_the_last_whole_command_leaves_the_check_short(self):
+        history.start_run(self.run_dir.name, repo=self.root)
+        for last, kills, short in ((-9, 2, True), (137, 2, True), (137, 1, False),
+                                   (1, 2, False), (0, 2, False), (None, 2, False)):
+            cmd = gate.Unsharded(SUITE) if last == 137 else "sh suite.sh"
+            with self.subTest(last=last, kills=kills):
+                exits, marks, pieces, confirmed = [], [], {}, {}
+                attempts = []
+
+                def oom(event="oom"):
+                    return len(attempts) if event == "oom" else min(kills, len(attempts))
+
+                def boxed(argv, limit, *, env, failed, **_kw):
+                    self.assertNotIn("AK_SHARD", env)
+                    code = last if attempts else -9
+                    attempts.append(code)
+                    if code == 137:
+                        failed.append("test_price.py")
+                    return (-9 if code is None else code), "", code is None
+
+                tree = f"{last}-{kills}"
+                with patch.object(gate._SuiteMeasure, "oom", side_effect=oom), \
+                        patch.object(worker, "boxed", side_effect=boxed):
+                    ok, text = self.check([cmd], heavy=True, exits=exits, marks=marks,
+                                          pieces=pieces, confirmed=confirmed, blamed=True,
+                                          checked=(self.run_dir, None, "landing", tree))
+                self.assertEqual((ok, exits, marks), (last == 0, [[-9, last]], [last]), text)
+                self.assertEqual(pieces[cmd], {"1/1": gate.OUT_OF_MEMORY} if short else {})
+                red = land.red_part([cmd], marks, pieces, confirmed, cmd, ok, over=["test_price.py"])
+                self.assertEqual(bool(red.get("short")), short, red)
+                with closing(history._connect(readonly=True)) as db:
+                    rows = db.execute("SELECT command, exit, split_id FROM checks WHERE tree=? "
+                                      "ORDER BY rowid", (tree,)).fetchall()
+                self.assertEqual(rows, [(cmd, -9, None), (cmd, last, None)])
+
     def test_whole_local_command_naming_failure_fails_even_on_zero_exit(self):
         for name in ("test_price.py", "test_ok.py"):
             (self.root / name).touch()
