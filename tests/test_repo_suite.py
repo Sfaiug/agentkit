@@ -622,6 +622,56 @@ class Pending(unittest.TestCase):
         files["test.sh"] = b"#!/bin/sh\nsh t/main.sh\n"
         self.assertIsNone(suite_entry.discover(lambda *p: files))
 
+    def test_a_small_makefile_is_the_last_fallback_on_the_pinned_tree(self):
+        makefile = self.repo / "Makefile"
+        makefile.write_text("test:\n\t@echo tested >proof\n\t@test ! -e broken\n")
+        (self.repo / "test").mkdir()
+        (self.repo / "test/example").touch()
+        self.git("add", ".")
+        for line, expected in (("", suite_entry.MAKE_TEST), ("tests: none\n", None), ("tests: custom\n", "custom")):
+            self.commit(f"---\nusers: none\nhealth: none\n{line}---\n")
+            head = self.git("rev-parse", "HEAD")
+            makefile.write_text("nothing:\n\tfalse\n")
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=head), expected)
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(subject and subject[2], expected)
+            self.git("checkout", "-q", "Makefile")
+        self.assertFalse((self.repo / "proof").exists())
+        (self.repo / "GNUmakefile").write_text("test:\n\ttrue\n")
+        flags = {"MAKEFLAGS": "-ni", "GNUMAKEFLAGS": "-n", "MAKEFILES": "GNUmakefile"}
+        for broken in (False, True):
+            if broken:
+                (self.repo / "broken").touch()
+            ended = subprocess.run(["bash", "-c", suite_entry.MAKE_TEST], cwd=self.repo, capture_output=True,
+                                   env={**os.environ, **flags})
+            self.assertEqual(ended.returncode != 0, broken, ended.stderr)
+            (self.repo / "proof").unlink()
+
+        def discover(text, **other):
+            files = {"Makefile": text.encode(), **{name.replace("_", "."): raw for name, raw in other.items()}}
+            return suite_entry.discover(lambda *paths: {path: files[path] for path in paths if path in files})
+
+        plain = "test:\n\tpytest\n"
+        for other, expected in (({"pytest_ini": b"[pytest]\n"}, suite_entry.CONFIGURED_PYTEST),
+                                ({"test_sh": b"#!/bin/sh\nfalse\n"}, "sh test.sh"),
+                                ({"test_sh": b"#!/bin/sh\nfalse\n", "package_json": b'{"scripts":{"test":"node t"}}'}, None),
+                                ({"pyproject_toml": b"[tool.poe.tasks]\ntest = 'x'\n"}, None),
+                                ({"GNUmakefile": b""}, None), ({"tox_ini": b"[testenv]\n"}, None)):
+            self.assertEqual(discover(plain, **other), expected, other)
+        for recipe in ("python3 -B -m unittest discover -s tests", "python -m pytest", "go test ./...", "@pytest -q",
+                       "sh check.sh", "./run-tests", "test ! -e broken", "echo start\n\tcargo test\n\t@echo done"):
+            self.assertEqual(discover(f"# It's $(fine)\n\n.PHONY: test\ntest:\n\t{recipe}"), suite_entry.MAKE_TEST, recipe)
+        for recipe in ("echo tested", "echo pytest >proof", "true", "# pytest", "-pytest", "@-pytest", "pytest || true",
+                       "pytest; true", "pytest &", "pytest $(ARGS)", "pytest 'tests'", "pytest tests\\", "A=1 pytest",
+                       "pytest --help", "pytest --collect-only", "go test -c", "sh -n check.sh", "./build", "test word",
+                       "pip install acme\n\tpytest", "if true\n\tpytest", "pytest `x`", "pytest | cat", "pytest\r"):
+            self.assertIsNone(discover(f"test:\n\t{recipe}\n"), recipe)
+        for text in ("# note \\\n" + plain, "A = 1\n" + plain, "include x\n" + plain, ".IGNORE:\n" + plain,
+                     plain + "other:\n\ttrue\n", plain + plain, "test: build\n\tpytest\n", "test: ; pytest\n",
+                     "test:\n    pytest\n", "test:\n", "ifeq (a,b)\n" + plain + "endif\n",
+                     "define x\n" + plain + "endef\n", "x:\n\t" + plain, "test::\n\tpytest\n"):
+            self.assertIsNone(discover(text), text)
+
     def test_only_plain_node_test_gets_the_reporter(self):
         def discover(test, **package):
             raw = json.dumps(dict(package, scripts={"pretest": "touch ran", "test": test, "posttest": "true"}))
