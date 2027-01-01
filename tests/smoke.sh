@@ -3161,6 +3161,8 @@ git -C "$TR" checkout -q main    # main moves on after the branch is cut, so it 
 printf 'moved\n' >"$TR/main.txt"; git -C "$TR" add -A; git -C "$TR" commit -qm "main moved on"
 git -C "$TR" push -q origin main
 git -C "$TR" fetch -q origin
+# A fetch that prunes stale branches drops newrepo's placeholder for the default.
+git -C "$TR" remote set-head origin --auto >/dev/null
 cat >"$WORK/task-target.md" <<MD
 ---
 repo: $TR
@@ -4181,6 +4183,7 @@ SH
 chmod +x "$FBIN/gh"
 FR=$(newrepo repo-fork)
 git -C "$FR" remote add origin "$FUP"; git -C "$FR" push -q -u origin main
+git -C "$FR" remote set-head origin --auto >/dev/null
 sed "s|__REPO__|$FR|" "$WORK/retry-task.md" >"$WORK/task-fork.md"
 HOME="$FH" AGENTKIT_ADAPTER_DIR="$FAD" AGENTKIT_DISCORD_WEBHOOK=off PATH="$FBIN:$PATH" \
   ak run "$WORK/task-fork.md" --rounds 1 --exec opus --review astra >"$WORK/fork.log" 2>&1

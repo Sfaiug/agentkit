@@ -419,7 +419,7 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
     with delivery_lock(run_dir):
         if _stale_interruption(run_dir, state):
             return
-        gone = _worktree_gone(state)
+        gone = transitions.worktree_gone(state)
         way = _way_on(state, run_dir, gone)
         if gone and relaunch:
             parts += [f"relaunch: {relaunch}", ""]
@@ -2470,26 +2470,10 @@ def _relaunch(state, run_dir):
     return f"ak run {local}{_shell_path(run_dir / 'task.md')}"
 
 
-def _worktree_gone(state):
-    """Whether the worktree the run recorded is gone, as `ak run resume` finds it: one that cannot
-    be looked at is no proof, and may yet come back."""
-    try:
-        return bool(state.get("worktree")) and not Path(state["worktree"]).is_dir()
-    except OSError:
-        return False
-
-
 def _way_on(state, run_dir, gone=None):
-    """The resume a report offers: `transitions.continue_line` while the worktree stands, else ""
-    -- nothing left to resume, as a FAIL at its budget already holds -- and None where the budget
-    it turns on cannot be read, a record from before saved limits on a host whose settings do not
-    load (`record.policy_of`).  `gone` is a look already taken (`_worktree_gone`), else one is taken now."""
-    if gone is None:
-        gone = _worktree_gone(state)
-    if gone:
-        return ""
+    """The resume a report offers, or None when its budget cannot be read."""
     try:
-        return transitions.continue_line(state, run_dir)
+        return transitions.continue_line(state, run_dir, gone=gone)
     except config.Error:
         return None
 

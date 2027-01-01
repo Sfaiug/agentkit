@@ -1079,8 +1079,10 @@ def _recovery_line(state, run_id):
     """Why a run needs recovery, and the bare resume that gives it, except where its checkout is gone
     and for a FAIL: only its `continue_line` names that one's resume."""
     reason = transitions.recovery_reason(state)
-    if state.get("state") == "fail" or not Path(state.get("worktree") or ".").is_dir():
+    if state.get("state") == "fail":
         return reason
+    if transitions.worktree_gone(state):
+        return reason.removesuffix(f"; parked: ak run resume {run_id}")
     return f"{reason}; ak run resume {run_id} offers recovery"
 
 
