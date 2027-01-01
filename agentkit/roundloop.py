@@ -549,18 +549,10 @@ def replay_checkout(lp, head=None, paths=(), *, base=None):
             worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
 
 
-# A line only a test's own code starts with: a framework brought in, a case declared, or an assertion
-# the file makes as it loads. The word alone, as in "tested by hand", says nothing.
-TEST_CODE = (r"^(assert[ (.]|(describe|it|test)(\.[a-z]+)?\(|@test |"
-             r"(import|from|use|using|require|const|#include)[ (].*"
-             r"(unittest|pytest|TestCase|junit|minitest|rspec|gtest|vitest|jest|node:test))")
-
-
 def regression_tests(lp):
     """The changed checks laid over base for regression.sh, each with its modes and blobs, and with
-    them every file the change adds elsewhere that holds `TEST_CODE`: base lacking it ends
-    `python3 -m unittest` with 1, yet shows no defect. Any other new file may be the fix itself,
-    whose absence is the defect, and stays off base.
+    them the tests the change adds elsewhere: base lacking one ends `python3 -m unittest` with 1,
+    yet shows no defect.
 
     A branch that changes only checks fixes a defect in a check itself; overlaying them
     would make base the branch, so its regression runs on base as it is.
@@ -568,9 +560,40 @@ def regression_tests(lp):
     raw = gitcall.git_bytes(lp.wt, "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
                             f"{lp.base_sha}...HEAD").split("\0")
     changed = dict(zip(raw[1::2], raw[::2]))        # each path's modes and blobs, listed before it
-    tests = {*prompts.changed_test_paths(lp, changed=changed),
-             *prompts.changed_paths(lp, "HEAD", "--diff-filter=A", f"-G{TEST_CODE}")}
+    tests = {*prompts.changed_test_paths(lp, changed=changed), *added_tests(lp)}
     return [(path, was) for path, was in changed.items() if path in tests] if len(tests) < len(changed) else []
+
+
+def added_tests(lp):
+    """The new files regression.sh names that say test, or assert and are not imported there, as
+    code under test is. One that other code imports is the fix, whose absence is the defect."""
+    said = turns.regression_script(lp.run_dir).read_text(errors="replace")
+
+    def named(path, unless=""):
+        # alone or after its own folder, as `tests.check` names no check.py beside tests/
+        name, folder = re.escape(Path(path).stem), re.escape(Path(path).parent.name)
+        alone = r'(?<![\w./-])(?:\./|\$\{?\w+\}?"?/)?'
+        before = rf"(?:{alone}|(?<!\w){folder}[./])" if folder else alone
+        return re.search(rf"{unless}{before}{name}(?![\w-])", said)
+
+    def adds(pattern):
+        return prompts.changed_paths(lp, "HEAD", "--diff-filter=A", f"-G{pattern}")
+
+    found = {*(path for path in adds(r"(^|[^A-Za-z]|unit|py|vi|mini)[Tt]ests?([^a-z]|$)|TestCase")
+               if named(path)),
+             *(path for path in adds("assert") if named(path, r"(?<!from )(?<!import )"))}
+
+    def imported(path):
+        name = re.sub(r"([][\\.^$*+?(){}|])", r"\\\1", Path(path).stem)     # in git's own syntax
+        code, out = gitcall.git_out(
+            lp.wt, "grep", "-lzE", r"(^[[:space:]]*(import|from|export|use|mod|source|\.|#?include|require)"
+            r"|\}[[:space:]]*from|(require|import)[a-z_]*[[:space:]]*\()"
+            rf"([^[:alnum:]_]|[^[:alnum:]_].*[^[:alnum:]_]){name}([^[:alnum:]_]|$)", "HEAD", "--",
+            *(f":(exclude,top,literal){own}" for own in found))
+        users = [user.removeprefix("HEAD:") for user in out.split("\0") if user] if code == 0 else []
+        return len(prompts.changed_test_paths(lp, named=False, changed=users)) < len(users)
+
+    return [path for path in found if not imported(path)]
 
 
 def regression_reads(lp):

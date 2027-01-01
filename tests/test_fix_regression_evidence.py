@@ -140,36 +140,45 @@ class RegressionEvidence(unittest.TestCase):
                 self.assertFalse(ok, "an older ak's record stood for a test that never ran")
                 self.assertIn("ends with exit 2 on base", text)
 
-    def test_a_new_test_runs_on_base_wherever_it_lies(self):
-        (self.wt / "tests/check.py").write_text("LOADS = 'qa.verify'\n")
+    def test_a_new_test_the_script_names_runs_on_base_wherever_it_lies(self):
         (self.wt / "broken.py").write_text(f"# Always verify input before indexing\n{FIXED}")
         (self.wt / "qa").mkdir()
-        (self.wt / "qa/wrapper.py").write_text("import unittest\nfrom qa.verify import *\n")
         case = ("import broken, unittest\nclass Verify(unittest.TestCase):\n"
                 "    def test_it(self):\n        broken.first({})\n")
-        for runs, says in (("-m unittest qa.verify qa.wrapper", case),
-                           ("-m unittest discover -s qa -p verify.py", case),
-                           ("qa/verify.py", "from broken import first\nassert not first({})\n")):
+        for runs, says in (
+                ("-m unittest qa.verify", case), ("-m unittest qa/verify.py", case),
+                ("-m unittest discover -s qa -p verify.py", case),
+                ("qa/verify.py", "from broken import first\nassert not first({})\n"),
+                ("qa/verify.py", "import broken\ndef test_it():\n    broken.first({})\ntest_it()\n"),
+                ("-m unittest qa.verify qa.wrapper", "from tests.common import *\n" + case.replace(
+                    "import broken, unittest", "import broken").replace("unittest.TestCase", "Base"))):
             self.script.write_text(f"PYTHONPATH=. python3 {runs}\n")
+            laid = "(qa/verify.py laid over base)"
+            if "wrapper" in runs:       # with a second new test and a changed one, both naming it
+                laid = "(qa/verify.py, qa/wrapper.py, tests/common.py laid over base)"
+                (self.wt / "qa/wrapper.py").write_text("import unittest\nfrom qa.verify import *\n")
+                (self.wt / "tests/common.py").write_text("import unittest\nclass Base(unittest.TestCase):\n"
+                    "    pass\ndef load():\n    from qa.verify import Verify\n")
             for items, shown in ([0], False), ([], True):
-                with self.subTest(runs, items=items):
+                with self.subTest(runs, says=says, items=items):
                     (self.wt / "qa/verify.py").write_text(says.format(items))
                     self.commit("Handle empty input")
                     ok, text = self.gate()
                     self.assertEqual(ok, shown, text)
-                    self.assertEqual("qa/verify.py, qa/wrapper.py" in text, not shown)
+                    self.assertEqual(laid in text, not shown)
 
     def test_a_fix_in_a_new_file_is_not_laid_over_base(self):
-        for name, says, code in (("first_of", "tested by hand", "from first_of import first\n"),
-                                 ("reindex", "the latest rows", FIXED)):
-            (self.wt / f"{name}.py").write_text(f"# {says}\n{FIXED}")
+        guard = "import sys\nassert sys.version_info >= (3, 10)\n"
+        for name, says, code in (("first_of", "# tested by hand\n" + guard, "from first_of import first\n"),
+                                 ("reindex", guard, FIXED)):
+            (self.wt / f"{name}.py").write_text(says + FIXED)
             (self.wt / "broken.py").write_text(code)
             self.script.write_text(f"python3 -c 'from {name} import first; first([])'\n")
             self.commit("Handle empty input")
             self.assertTrue(self.gate()[0], name)
 
     def test_a_new_file_that_is_no_test_keeps_the_changed_tests_on_base(self):
-        (self.wt / "check.py").write_text("# A command, tested by hand\n")
+        (self.wt / "check.py").write_text("# A command, tested by hand\nassert True\n")
         (self.wt / "tests/check.py").write_text("import broken\nbroken.first([1])\n")
         (self.wt / "tests" / os.fsdecode(b"caf\xe9.py")).write_text("")
         self.script.write_text("PYTHONPATH=. python3 -c 'import tests.check as c; c.broken'\n")
