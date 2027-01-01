@@ -3,7 +3,7 @@ start there runs its commands here (`gate.run_round`).  In-process, the helper a
 faked, in a temporary directory."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 import errno
 import io
 import json
@@ -546,6 +546,21 @@ class RoundOnHelper(unittest.TestCase):
             with self.subTest(rows=rows):
                 keep(f"other-{index}", rows)
                 self.assertEqual(offered(f"other-{index}"), both)
+        there = "place='acme-mac'"
+        for index, (change, where) in enumerate((
+                ("finished_at=NULL", there), ("finished_at=finished_at+9", there),    # overlaps
+                ("tree=NULL", "1"), ("narrow=1", there), ("split_id='acme:1/2'", there),
+                ("split_id=NULL", f"{there} AND exit=0"))):   # a newer go, its record incomplete
+            with self.subTest(change=change):
+                run = f"incomplete-{index}"
+                keep(run, [red, *green])
+                self.assertEqual(offered(run), ["acme-mini"])
+                if "exit=0" in where:
+                    keep(run, [(red[0], 0, "acme-mac")])
+                with closing(history._connect()) as db, db:
+                    self.assertTrue(db.execute(
+                        f"UPDATE checks SET {change} WHERE run_id=? AND {where}", (run,)).rowcount)
+                self.assertEqual(offered(run), both)
         with patch.object(history, "_connect", side_effect=history.sqlite3.OperationalError):
             self.assertEqual(offered("fix-api"), both)
 

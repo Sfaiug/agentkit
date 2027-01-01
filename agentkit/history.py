@@ -1209,26 +1209,30 @@ def check_passed(run_id, kind, tree, command=None):
 def red_only_there(checked, cmds, place):
     """The exit of the last go of the whole list `cmds` on the helper `place` in this run, round
     and kind, where it was red and the next rows are the list green here on its tree, each command
-    once and in order; None for anything else, a command that took a re-run here included."""
+    once and in order, each check begun once the one before it ended; None for anything else, a
+    command that took a re-run here and a record lacking any of this included."""
     run_dir, round_no, kind, *_ = checked
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
-            # Only a helper's go of a list has a split_id: a list of one command reads as its
-            # local row does.
+            # The last go by place alone: an incomplete record of a newer one hides the older.
             rows = db.execute(
-                "SELECT command, tree, place, exit, finished_at IS NOT NULL, split_id IS NOT NULL, narrow "
+                "SELECT started_at, finished_at, split_id, exit, command, place, tree, narrow "
                 "FROM checks INDEXED BY checks_run_id WHERE run_id=?1 AND round=?2 AND kind=?3 "
                 "AND rowid>=(SELECT MAX(rowid) FROM checks INDEXED BY checks_run_id WHERE run_id=?1 "
-                "AND round=?2 AND kind=?3 AND command=?4 AND place=?5 AND split_id IS NOT NULL) "
-                "ORDER BY rowid LIMIT ?6",
+                "AND round=?2 AND kind=?3 AND command=?4 AND place=?5) ORDER BY rowid LIMIT ?6",
                 (Path(run_dir).name, round_no, kind, "\n".join(cmds), place, len(cmds) + 1)).fetchall()
+        if not rows:
+            return None
+        times = [at for row in rows for at in row[:2]]
+        _, _, split, code, _, _, tree, narrow = rows[0]
+        if (code and tree and narrow == 0 and re.fullmatch(r"[^:\s/]+:1/1", split or "")
+                and all(map(math.isfinite, times)) and times == sorted(times)
+                and [row[2:] for row in rows[1:]] == [
+                    (None, 0, cmd, socket.gethostname(), tree, 0) for cmd in cmds]):
+            return code
     except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
-        return None
-    if not rows:
-        return None
-    (_, tree, _, code, *_), *here = rows
-    return code if code and here == [
-        (cmd, tree, socket.gethostname(), 0, 1, 0, 0) for cmd in cmds] else None
+        pass
+    return None
 
 
 def test_reds(checked, confirmed, flaky, known=()):
