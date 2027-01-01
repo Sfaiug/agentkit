@@ -1439,6 +1439,10 @@ def go_build_cache(wt, path):
 EXACT_PATHS = dict.fromkeys(("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
                             "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"))
 
+# A read of local objects only: a partial clone would fetch a missing one from origin. Older Git
+# ignores the first setting, and with no transport allowed its fetch fails too.
+LOCAL_OBJECTS = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+
 # An inherited index is not the checkout's; the caller's other settings stay.
 OWN_INDEX = {"GIT_INDEX_FILE": None}
 
@@ -2866,7 +2870,7 @@ def _integration_identity(wt, writing):
 
 def check_target_objects(wt, tip):
     """A shallow server can return success with only part of the target history."""
-    env = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    env = LOCAL_OBJECTS
     if (git(wt, "rev-parse", "--verify", f"{tip}^{{commit}}", env=env) != tip
             or git(wt, "cat-file", "-t", f"{tip}^{{tree}}", env=env) != "tree"):
         raise config.Error(f"cannot confirm target commit and tree at {tip}")
@@ -3186,7 +3190,7 @@ def _flat_suite(wt, oid, env):
 def _suite_at(wt, ref, env, *, checkout=False):
     """Only an explicit checkout line can stand in for a target without a suite."""
     if (env or {}).get("GIT_DIR") or os.path.lexists(Path(wt) / ".git"):
-        env = {**_worktree_env(wt), **(env or {}), "GIT_NO_REPLACE_OBJECTS": "1"}
+        env = {**_worktree_env(wt), **(env or {}), **LOCAL_OBJECTS, "GIT_NO_REPLACE_OBJECTS": "1"}
         try:
             oid = _suite_oid(wt, ref, env)
         except (Stopped, OSError):
