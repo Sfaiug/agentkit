@@ -115,22 +115,22 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
 
 def offered(lead, words, width, on=None):
     """(lines, `matrix_key`'s places from 0) of row OPEN: `lead`, then `words`, (text, identity)
-    each, number `on` lit, wrapped in `width` between two of them, under the first; one wider
-    than a line of its own folds at its words."""
+    each and that a row of its own, number `on` lit, wrapped in `width` between two of them,
+    under the first; one wider than a line of its own is cut, as a name in a table is."""
     line = f"  {lead}" if on is None else terminal.highlight(f"  {lead}", band=False)
     lines, begins, spots, gap = [], terminal.cells(lead) + 4, {}, 2
     for n, (word, identity) in enumerate(words):
-        for piece in terminal.wrap(word, width - begins - 2):
-            size, start = terminal.cells(piece) + 2, terminal.cells(line) + gap
-            if start + size > width:
-                lines.append(line.rstrip())
-                line, start = "", begins
-            # a cell either side, which its light covers, so none moves as it is lit
-            face = (f"[{piece}]" if n == on and not terminal.colour_depth() else
-                    f" {terminal.styled(piece, 'muted')} ")
-            line += " " * (start - terminal.cells(line)) + (
-                terminal.selected(face, 1, size) if n == on else face)
-            spots.setdefault(len(lines), []).append((start + 1, start + size, n, OPEN, identity))
-            gap = 1
+        word = terminal.cut(word, width - begins - 2)
+        size, start = terminal.cells(word) + 2, terminal.cells(line) + gap
+        if start + size > width:
+            lines.append(line.rstrip())
+            line, start = "", begins
+        # a cell either side, which its light covers, so none moves as it is lit
+        face = (f"[{word}]" if n == on and not terminal.colour_depth() else
+                f" {terminal.styled(word, 'muted')} ")
+        line += " " * (start - terminal.cells(line)) + (
+            terminal.selected(face, 1, size) if n == on else face)
+        spots.setdefault(len(lines), []).append((start + 1, start + size, n, identity))
+        gap = 1
     lines.append(line.rstrip())
     return lines, {n: (OPEN, [*spots.get(n, ()), (1, width, None)]) for n in range(len(lines))}
