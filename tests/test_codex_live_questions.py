@@ -979,8 +979,8 @@ class CodexLiveQuestions(Sandbox):
 
     def test_questions_taken_back_are_put_away_with_their_owners_own_keys(self):
         """Each row: the cards drawn (`>` the first is open, `_` at its text field or opens there, `!` with no room for its
-        hints, `^` its owner left the queue at that one), the questions on record (`B` is skipped), the rows drawn above, what
-        happens, mostly once the pane is read, and the cards left."""
+        hints, `^` its owner left the queue at that one), the questions on record (`B` skipped, `x` has no card), the one taken back or all,
+        the rows drawn above, what happens, mostly once the pane is read, and the cards left."""
         drawing, played, told, pending = self.root / "drawing.json", self.root / "queue.py", [0], watch.questions.pending
         played.write_text(QUEUE)
 
@@ -997,7 +997,8 @@ class CodexLiveQuestions(Sandbox):
 
         def ask(*titles):
             for at, title in enumerate(titles):
-                watch.keep(SEAT, f"Which {title}?", question_id=codex.question_id(f"call-{title}-{at}", 0))
+                qid = codex.question_id(f"call-{title}-{at}", 0) if title != "x" else None
+                watch.keep(SEAT, f"Which {title}?", question_id=qid)
         self.addCleanup(TMUX_OUT, "kill-server")
         rc, pane = TMUX_OUT("-f", "/dev/null", "new-session", "-dP", "-F", "#{pane_id}", "-s", SEAT, "-x", "100", "-y", "40",
                             shlex.join([sys.executable, str(played), str(drawing)]))
@@ -1012,25 +1013,30 @@ class CodexLiveQuestions(Sandbox):
                           for each in (True, None))
         torn = lambda: config.seat_state_path(SEAT).write_text("{")
         shared = lambda: TMUX_OUT("set-option", "-w", "-t", pane, "synchronize-panes", "on")
-        for drawn, kept, over, then, left in (
-                ("a b", "a b", [], None, ""), ("a ^b", "a b", [], None, ""), ("a b", "a b c", [], None, ""),
-                ("a b", "a b c", [], comes, ""), ("a", "a B", quoted, None, ""),
-                # more than its record asks; an open one; no queue to be seen; none
-                ("a b", "a B", [], None, "a b"), ("> a b", "a b", [], None, "> a b"), (">_ a b", "a b", quoted, None, "> a b"),
-                (">_ a b", "a b", [], lambda: says("Escape", "."), "a b"),
-                ("a b", "a b", [], "hidden", "a b"),
-                ("", "a", quoted, None, ""), ("a b", "a b", quoted, opens, "> a b"), ("_ a b", "a b", quoted, opens, "> a b"),
-                ("! a b", "a b", quoted, opens, "> a b"),
-                ("a b", "a b", quoted, skips, ""),
-                ("a b", "a b", [], "asked before", "a b"), ("a b c", "a b", [], "asked before", "a b c"),
-                ("a b", "a b", [], asks, "a b"), ("a b", "a b", [], torn, "a b"),
-                ("a b", "a b", [], unread, "a b"), ("a b", "a b", [], unsure, "a b"), ("a b", "a b", aside, None, "a b"),
-                ("a b", "a b", [], shared, "a b"), ("a b", "a b", [], "refused", "a b"), ("a b", "a b", [], "unnamed", "a b")):
+        for drawn, kept, taken, over, then, left in (
+                ("a b", "a b", "", [], None, ""), ("a ^b", "a b", "", [], None, ""), ("a b", "a b c", "", [], None, ""),
+                ("a b", "a b c", "", [], comes, ""), ("a", "a B", "", quoted, None, ""),
+                ("a b c", "a b c", "a", [], None, "b c"), ("a b c", "a b c", "b", [], None, "a c"), ("a b c", "a b c", "c", [], None, "a b"),
+                ("a ^b c", "a b c", "a", [], None, "b c"), ("a b ^c", "a b c", "b", [], None, "a c"), ("^a b c", "a b c", "c", [], None, "a b"),
+                ("a b a", "a b a", "a", [], None, "b"), ("a c", "a B c", "a", [], None, "c"),
+                ("a", "a a x", "a", [], None, "a"), ("a a", "a a x", "a", [], None, ""),
+                # more than its record asks; fewer, and one stays; an open one; no queue to be seen; none
+                ("a b", "a B", "", [], None, "a b"), ("a b", "a b c", "b", [], None, "a b"), ("> a b", "a b", "", [], None, "> a b"),
+                (">_ a b", "a b", "", quoted, None, "> a b"), ("> a b", "a b", "a", [], None, "> a b"),
+                (">_ a b", "a b", "", [], lambda: says("Escape", "."), "a b"), ("a b", "a b", "", [], "hidden", "a b"),
+                ("", "a", "", quoted, None, ""), ("a b", "a b", "", quoted, opens, "> a b"), ("_ a b", "a b", "", quoted, opens, "> a b"),
+                ("! a b", "a b", "", quoted, opens, "> a b"), ("a b", "a b", "b", quoted, opens, "> a b"), ("a b", "a b", "", quoted, skips, ""),
+                ("a b", "a b", "", [], "asked c", "a b"), ("a b c", "a b", "", [], "asked c", "a b c"),
+                ("a b", "a b", "a", [], "asked c", "a b"), ("a b", "a b", "a", [], "asked a", "b"),
+                ("a b", "a b", "", [], asks, "a b"), ("a b", "a b", "b", [], asks, "a b"),
+                ("a b", "a b", "", [], torn, "a b"), ("a b", "a b", "a", [], torn, "a b"),
+                ("a b", "a b", "", [], unread, "a b"), ("a b", "a b", "", [], unsure, "a b"), ("a b", "a b", "", aside, None, "a b"),
+                ("a b", "a b", "", [], shared, "a b"), ("a b", "a b", "", [], "refused", "a b"), ("a b", "a b", "", [], "unnamed", "a b")):
             happens, unnamed = [then] if callable(then) else [], then == "unnamed"
 
             def asked(*args):       # one more, just as it reads what to take back
-                if then == "asked before":
-                    ask("c")
+                if str(then).startswith("asked"):
+                    watch.keep(SEAT, f"Which {then[-1]}?", question_id=codex.question_id("call-d-0", 0))
                 return pending(*args)
 
             def server(*args, **how):
@@ -1052,12 +1058,14 @@ class CodexLiveQuestions(Sandbox):
             drawing.write_text(json.dumps([[*over, WORKING], PANES[shut][1:], SECOND["last"][1:] * ("!" not in drawn),
                                            re.findall("[a-z]", drawn), drawn.count(">"), drawn.count("_"),
                                            len(re.findall("[a-z]", drawn.partition("^")[0])) + 1 if "^" in drawn else 0]))
-            with self.subTest(drawn=drawn, kept=kept, over=over, left=left), ExitStack() as row, \
+            with self.subTest(drawn=drawn, kept=kept, taken=taken, over=over, left=left), ExitStack() as row, \
                     patch.object(orch, "tmux_out", server), patch.object(watch.questions, "pending", asked), \
                     patch.object(watch.questions, "dismissed", lambda _name, kept: {q["id"] for q in kept if "Which B?" in q["text"]}):
-                says("r"), ask(*kept.split()), notify.settled()
+                says("r"), ask(*kept.split()), notify.main(["settled", *["Which", f"{taken}?"] * bool(taken)])
                 self.assertEqual((says("."), happens), ((left.count(">"), left.strip("> ")), []))
-                self.assertEqual(pending(SEAT), ["Which c?"] * (then is asks))
+                stays = [each for each in kept.split() if taken and each not in (taken, "B")] * (then is not torn)
+                stays += ["c"] * (then is asks or bool(taken) and then == "asked c")
+                self.assertEqual(pending(SEAT), [f"Which {each}?" for each in stays])
             notify.clear(SEAT)
         with patch.object(orch, "tmux_out", TMUX_OUT):      # a terminal that cannot be asked is not one without keys
             self.assertEqual([watch.pane_unread({"name": SEAT, "pane": each}) for each in (pane, "%99")], [False, None])

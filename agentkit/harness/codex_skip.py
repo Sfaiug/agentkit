@@ -193,9 +193,9 @@ def observer(seat, capture, receipt=None):
             # the most rows, as the title of one can begin with the whole of another
             same = [q for q, fit in zip(kept, fits) if fit and fit == max(fits)]
             found = [q for q in same if q in drawn]
-            # One the seat keeps no more, as it took it back, is drawn still, ahead of those asked since.  So where
-            # as many cards are drawn, or more, the place of this one, counted from the last, has to fit too: it
-            # alone tells apart those that read alike.
+            # One the seat keeps no more, as it took it back, can be drawn still, ahead of those asked since.  So
+            # where as many cards are drawn, or more, the place of this one, counted from the last, has to fit too:
+            # it alone tells apart those that read alike.  Ahead of one taken back by name it fits none: asked again.
             place = lambda cards: cards[::-1][of - at:][:1]
             one = found if of < len(drawn) else [q for q in place(drawn) if q in found]
             # More drawn than are left may be those before the last skip, and this the one skipped.

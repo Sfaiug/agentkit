@@ -393,7 +393,7 @@ def _left(asked, replies):
     return Counter(map(tuple, asked)) - Counter(map(tuple, replies))
 
 
-def _kept_answers(kept, replies, at, renewed, renewed_at, left):
+def _kept_answers(kept, replies, at, renewed, renewed_at, left, *, withdrawn=False):
     """Those `kept` which a native card's `replies` answer, each exact wording by its latest card even
     when a trailing plain copy follows it, and those whose place one took (`again`); then, for
     their waits, the first that took one, whose wait each is, and whether a reply answers one."""
@@ -401,6 +401,8 @@ def _kept_answers(kept, replies, at, renewed, renewed_at, left):
     latest.update(renewed)
 
     def answers(reply, q):
+        if withdrawn:
+            return q["text"] == reply
         key = question_key(q["text"])
         cards = [q.get("id"), *([latest[key]] if renewed_at.get(key, -math.inf) < at else ())]
         return not unanswered(left, q["text"]) and q.get("at", at) < at and any(
@@ -422,20 +424,23 @@ def dialog_takes(kept, notice, at, replies, asked):
     return took, card_answered(notice, replies, at, renewed, again(took), renewed_at, left)
 
 
-def _answered_kept(name, replies, at, renewed, renewed_at, left=(), *, after=None):
+def _answered_kept(name, replies, at, renewed, renewed_at, left=(), *, after=None, withdrawn=False):
     """Answer kept questions matching `replies` (`_kept_answers`), and record waits not covered by
-    the notice."""
+    the notice; or those in their words, which their seat took back (`withdrawn`), and no wait."""
     from . import watch
     with watch.seat_lock(name):
         data = watch.seat_read(name)
         kept = watch.questions_kept(data.get("unasked"))
-        found, first, lead, answers = _kept_answers(kept, replies, at, renewed, renewed_at, left)
+        found, first, lead, answers = _kept_answers(kept, replies, at, renewed, renewed_at, left,
+                                                   withdrawn=withdrawn)
         if not found:
             return []
         watch._seat_put(name, data, {"unasked": watch._kept([q for q in kept if q not in found])})
     removed = {qid for q in found if isinstance(qid := q.get("id"), str) and qid}
     if _prune_delivered(name, removed) and after is not None:
         after.callback(_prune_delivered, name, removed)
+    if withdrawn:
+        return found
     notice = last(name)
     noticed = [reply for reply in replies if notice and card_answered(
         notice, [reply], at, renewed, again(found) if first and answers(reply, first) else -math.inf,
@@ -483,7 +488,7 @@ def _prune_delivered(session, removed):
     return False
 
 
-def answered(session, at, typed=None, replies=None, asked=()):
+def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
     """The owner submitted a prompt; only the seat's question already standing is answered.
 
     The hook owns this fact. Keep it on the notice so a later line of ak's own or a rename
@@ -498,14 +503,16 @@ def answered(session, at, typed=None, replies=None, asked=()):
     it answers each question said before it (`said`), judged here, where the seat cannot
     ask another meanwhile.  `replies` name what a native card's answer answered (`replied`):
     only those, and those one takes the place of (`again`), but none that card `asked` too and
-    got no answer to, however alike the two read.  True once one was answered.
+    got no answer to, however alike the two read.  `withdrawn`, they are questions their seat took
+    back (`settled`), and no answer of the owner's is on record.  True once one was answered.
     """
     from . import watch    # here, not at the top: watch imports this module
     with session_lock(session) as session, ExitStack() as after:
         renewed, renewed_at = _renewed(watch.questions_kept(watch.seat_read(session).get("unasked")))
         reply_at = typed or at
         left = _left(asked, replies or ())
-        took = _answered_kept(session, replies, reply_at, renewed, renewed_at, left, after=after) if replies is not None else []
+        took = _answered_kept(session, replies, reply_at, renewed, renewed_at, left, after=after,
+                              withdrawn=withdrawn) if replies is not None else []
         partial = bool(took)
         ask_kept(session, ended=True)
         previous = dict(last(session) or {})      # its own: what is answered goes in below
@@ -527,15 +534,17 @@ def answered(session, at, typed=None, replies=None, asked=()):
 
         if (replies is not None or typed is not None) and previous:
             matched = ([q for q in questions(previous) if said(previous, q) < typed] if replies is None
-                       else card_answered(previous, replies, reply_at, renewed, again(took), renewed_at, left))
+                       else card_answered(previous, replies, reply_at, renewed, again(took), renewed_at, left,
+                                          withdrawn=withdrawn))
             if not matched:
                 return partial
             notice_ids = set(notice_question_ids(previous))
             remaining = [q for q in questions(previous) if q not in matched]
             if remaining:
                 matched_keys = {question_key(q) for q in matched}
-                waited(session, {"asked_at": {k: v for k, v in (previous.get("asked_at") or {}).items()
-                                             if k in matched_keys}}, at)
+                if not withdrawn:
+                    waited(session, {"asked_at": {k: v for k, v in (previous.get("asked_at") or {}).items()
+                                                 if k in matched_keys}}, at)
                 previous.update(text=ALSO.join(remaining), questions=remaining)
                 for field in ("asked_at", "question_times", "question_ids", "card_times"):
                     if field in previous:
@@ -565,9 +574,11 @@ def answered(session, at, typed=None, replies=None, asked=()):
             return
         if at > card.get("since", math.inf) and not _queue_card_open(session, card):
             _retire(card)
-        waited(session, previous, at)
+        if not withdrawn:
+            waited(session, previous, at)
         record_answer()
-    watch.forget(session, acknowledge=False)    # after the notice lock: forget takes the state lock
+    if not withdrawn:
+        watch.forget(session, acknowledge=False)    # after the notice lock: forget takes the state lock
     return True
 
 
@@ -596,10 +607,11 @@ def unanswered(left, question):
                for card in left)
 
 
-def card_answered(notice, replies, at, renewed, before=-math.inf, renewed_at=None, left=()):
+def card_answered(notice, replies, at, renewed, before=-math.inf, renewed_at=None, left=(), *, withdrawn=False):
     """The questions that notice asks which a native card's `replies` answer, each said before
     `at`: by its own card, or the newer card of its words kept back since (`renewed`); and each
-    said `before`, whose place a kept question they answer took (`again`); none `left` `unanswered`."""
+    said `before`, whose place a kept question they answer took (`again`); none `left` `unanswered`.
+    A withdrawal names the question by its words alone and replaces the same earlier questions."""
     notice_ids = notice.get("question_ids") or {}
     said = notice.get("question_times") or notice.get("asked_at") or {}
     cards = {**said, **(notice.get("card_times") or {})}
@@ -609,9 +621,15 @@ def card_answered(notice, replies, at, renewed, before=-math.inf, renewed_at=Non
             ids[k] = qid
             if renewed_at and k in renewed_at:
                 cards[k] = renewed_at[k]
+
+    def answers(q):
+        if withdrawn:
+            return q in replies
+        key = question_key(q)
+        return replied(replies, q, ids.get(key)) and cards.get(key, notice.get("time", math.inf)) < at
+
     return [q for q in questions(notice) if not unanswered(left, q) and (
-        replied(replies, q, ids.get(question_key(q))) and cards.get(question_key(q), notice.get("time", math.inf)) < at
-        or said.get(question_key(q), notice.get("time", math.inf)) < before)]
+        answers(q) or said.get(question_key(q), notice.get("time", math.inf)) < before)]
 
 
 def again(kept):
@@ -879,6 +897,11 @@ def progress(session, capture, seat_harness):
             return True
 
 
+def _uncleared(session):
+    previous = last(session, include_seen=True)
+    return previous if previous and not previous.get("seen") else None
+
+
 def clear(session, *, notice=None, prefix=None, wait=True):
     """Retire a conversation's notice and the question it kept back for its turn's end, or
     retract only the watcher's matching alert. With `prefix`, retire only those questions,
@@ -904,8 +927,8 @@ def clear(session, *, notice=None, prefix=None, wait=True):
                     remaining = [q for q in kept if not q["text"].startswith(prefix)]
                     if remaining != kept:
                         watch._seat_put(session, data, {"unasked": watch._kept(remaining)})
-        previous = dict(last(session, include_seen=True) or {})
-        if not previous or previous.get("seen"):
+        previous = dict(_uncleared(session) or {})
+        if not previous:
             return cleared
         if notice is not None and previous["text"] != notice:
             return
@@ -935,11 +958,12 @@ def clear(session, *, notice=None, prefix=None, wait=True):
         return cleared
 
 
-def settled():
+def settled(words=""):
     """`ak notify settled`: the seat it runs in takes back every question it asks, standing or
-    kept back for its turn's end, as the owner's stop ends them (`clear`); a watcher's alert
-    is no question of the seat's, and with none asked it stays.  Only the seat's own word: a
-    question over without the owner is the asker's to know."""
+    kept back for its turn's end, as the owner's stop ends them (`clear`), or the one those
+    `words` are or begin, which leaves the others as an answer to it does (`answered`); a
+    watcher's alert is no question of the seat's, and with none asked it stays.  Only the seat's
+    own word: a question over without the owner is the asker's to know."""
     from . import plan, questions, watch
     if worker_blocked("settled"):
         return 0
@@ -948,20 +972,38 @@ def settled():
         raise config.Error("notify settled takes back the questions of the seat it runs in: "
                            "run it inside that seat")
     with session_lock(name) as name:
-        cards = None
-        with suppress(Exception):
-            cards = _pending_question_ids(name, skipped=False)
-        taken = questions.pending(name)
-        if taken:
-            cleared = clear(name)
-            with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
-                if cards and cards.record.get("unasked") == cleared:    # even one not drawn yet can have joined them
-                    watch.put_away(name, len(cards))
-            plan._redress(name)     # its word and its bar with it, as asking showed them
+        unasked = watch.seat_read(name).get("unasked")      # before the rest: one asked meanwhile is none of them
+        asked = questions.pending(name)
+        if not asked:
+            message = f"{name}: asks no question"
+            if words:
+                raise config.Error(message)
+            print(message)
+            return 0
+        taken = asked
+        if words:
+            key = question_key(words)
+            taken = [q for q in asked if question_key(q) == key] or [q for q in asked if question_key(q).startswith(key)]
+            if len({question_key(q) for q in taken}) != 1:
+                raise config.Error(f"name one question of this seat's: {ALSO.join(asked)}")
+        one = taken if taken != asked else None
+        # Both paths remove kept questions before reading the alert. Leave them in place if it cannot be read.
+        if unasked and (one or _uncleared(name)):
+            try:
+                card = _card_read(name)
+                if card.get("word") == "needs you":
+                    _read_event(_card_key(card["episode"]))
+            except (OSError, ValueError, RecursionError, KeyError) as exc:
+                raise config.Error(f"cannot read the alert for {name}: {exc}") from exc
+        if one:
+            answered(name, time.time(), replies=one, withdrawn=True)
+        elif clear(name) != unasked:      # one not drawn yet has joined them
+            unasked = None
+        with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
+            watch.put_away(name, unasked, one)
+        plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")
-    if not taken:
-        print(f"{name}: asks no question")
     return 0
 
 
@@ -2462,8 +2504,8 @@ def main(argv):
         return 0
     if argv == ["--check"]:
         return channels.check()
-    if argv == ["settled"]:
-        return settled()
+    if argv[:1] == ["settled"] and all(arg.strip() for arg in argv):
+        return settled(" ".join(argv[1:]))
     kind = argv[0] if argv[:1] == ["needs"] else None
     rest, session, dry_run, i = [], None, False, 1 if kind else 0
     while i < len(argv):
