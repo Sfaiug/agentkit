@@ -127,7 +127,7 @@ class ReviewWithNoCheckout(unittest.TestCase):
         rig = host(self, "widgets", review_rounds=2)
         gh = GitHub(self.home)
         away = self.home.path / "elsewhere"
-        Seat(self.home, "acme", model="opus", cwd=away, alive=False, planned=True)
+        Seat(self.home, "acme", model="opus", cwd=away, asleep=True, planned=True)
         rig.branch("first", {"first.txt": "first\n"})
         rig.branch("second", {"second.txt": "second\n"})
         rig.path.rename(away)

@@ -52,7 +52,7 @@ def reviewed(cls, claude, codex):
     cls.gh = GitHub(cls.home)
     akconfig.write(cls.home, ["opus", "astra"])
     cls.fakes = fakeadapter.install(cls.home, claude=claude, codex=codex)
-    Seat(cls.home, "acme", cwd=cls.rig.path, alive=False,
+    Seat(cls.home, "acme", cwd=cls.rig.path, asleep=True,
          record={"workers": ["opus", "astra"]}, planned=True)
     cls.head = cls.rig.branch("contrib", {"contrib.txt": "c\n"})
     url = cls.gh.open_pr(cls.rig, "contrib", title="Add contrib")

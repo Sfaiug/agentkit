@@ -27,7 +27,7 @@ class ExecutorsOff(unittest.TestCase):
         self.rig = Rig(self.home, "widgets", files={"AGENTS.md": rules + "---\nA project.\n"})
         self.rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
         self.fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
-        Seat(self.home, "acme", model="opus", cwd=self.rig.path, alive=False, planned=True)
+        Seat(self.home, "acme", model="opus", cwd=self.rig.path, asleep=True, planned=True)
 
     def run_from_seat(self, *args):
         return self.home.ak("run", *args, cwd=self.rig.path,
