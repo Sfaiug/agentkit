@@ -81,7 +81,11 @@ class LimitsKeepsALimitLit(unittest.TestCase):
         self.term.keys("z")            # an ignored key leaves the rows alone too
         back = self.off_to_header(shown)
         self.term.keys("Down")          # at once: to the setting under it, not back to this one
-        self.calm(lambda s: "  ● 6 findings" in lines(s))
+        shown = self.calm(lambda s: "  ● 6 findings" in lines(s))
+        self.term.type(point(*self.row(shown, "waits for me")))     # ↓ off it goes onto its rows
+        self.term.keys("Down")
+        self.calm(lambda s: "› ● waits for me" in lines(s))
+        self.term.keys("Escape")
 
         # clicking `esc back` returns to `c`, where the header still puts the highlight out
         self.term.type(point(*back))

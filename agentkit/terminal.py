@@ -614,8 +614,8 @@ MOVING = {*(text.split()[0] for text in MOVE_KEYS), *ARROWS[0], *ARROWS[1]}
 
 def keys(*rest, space=None, enter, move=True):
     """A screen's key line: MOVE_KEYS, left out where `move` is False
-    as nothing moves there (a field typed in), or for a pair of words what ↑↓ and ←→ each move
-    there, `↑↓ limit   ←→ value`, then what Space does there (`space`) and what Enter
+    as nothing moves there (a field typed in), or for words what ↑↓, then ←→, do there,
+    `↑↓ move`, then what Space does there (`space`) and what Enter
     does (`enter`), each left out where None, as it does nothing there, then that screen's own keys, `rest`.  Enter has no word of its own: each screen names what it does there.  Space only
     changes the highlighted thing in place -- marks it, moves the ● to it, steps its effort --
     and a click on a mark does the same; Enter goes forward -- opens, starts, answers -- and

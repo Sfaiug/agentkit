@@ -1,4 +1,5 @@
-"""`c` lists `Continue after safety pause`, off until the owner turns it on, flipped in place.
+"""Settings' last sentence says what a session does after a safety pause: it waits for the owner
+until they choose that it goes on by itself, each choice written at once.
 
 The owner, 21 Dec 2026: "I actually wanted to be off for now".  Black-box: `AK_BIN`'s `c` in a
 tmux terminal (tests/fixtures/akterm.py), judged by what it shows and config.toml.
@@ -14,71 +15,67 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 
-ROW = "Continue after safety pause"
-NOTE = "On, ak declines a safety pause's model switch and the seat continues; off, it waits for"
-REFUSED = r"~/\.agentkit/config\.toml: continue_safety_pause must be true or false"
+SAID = "  After a safety pause a session"
+KEY = "continue_safety_pause"
 
 
 def lines(screen):
     return [line.rstrip() for line in screen.split("\n")]
 
 
-def shows(*patterns):
-    """A screen with a line matching each of `patterns`, its key line naming Space's mark."""
-    return lambda screen: all(any(re.fullmatch(pattern, line) for line in lines(screen))
-                              for pattern in patterns) and "␣ mark" in screen
+def shows(*said):
+    """A screen with each line of `said`."""
+    return lambda screen: set(said) <= set(lines(screen))
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ContinueSafetyPauseSetting(unittest.TestCase):
-    def c(self, size, settings=None):
-        """`c` in a terminal of `size` over a config.toml of top-level `settings`, on the row."""
+    def settings(self, size, settings=None):
+        """`config · settings` in a terminal of `size` over a config.toml of top-level `settings`,
+        its last sentence's cell lit."""
         self.home = Home()
         self.addCleanup(self.home.close)
         self.path = akconfig.write(self.home, {"alpha": "claude"}, settings=settings)
         fakeadapter.install(self.home, claude="pass")
         term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
-        term.wait("esc leave")
-        term.keys("c")
-        # git's answer landed, where a page is tall enough to say it: only a key changes the screen
-        screen = term.wait(lambda now: "› Alpha" in now and ("Version " in now or size[1] < 40))
-        # a key at a time, as a row taller than the page turns its pages before ↓ leaves it
-        for _ in range(16):
-            if any(line.startswith(f"› {ROW} ") for line in lines(screen)):
+        term.open("Settings")
+        screen = term.wait("[300]")
+        for _ in range(8):          # a key at a time: a narrow page wraps its sentences
+            if re.search(r"\[(waits for me|goes on by itself)\]", screen):
                 return term
             term.keys("Down")
             screen = term.wait(lambda now, was=lines(screen)[1:]: lines(now)[1:] != was)
-        self.fail(f"↓ never reached {ROW}:\n{screen}")
+        self.fail(f"↓ never reached the last sentence:\n{screen}")
 
-    def test_the_row_is_off_until_flipped_and_each_flip_is_written_at_once(self):
-        term = self.c((100, 40))
-        term.wait(shows(rf"› {ROW} +○ off", rf"    {re.escape(NOTE)} you\."))
-        self.assertNotIn("continue_safety_pause", self.path.read_text())
+    def test_a_session_waits_until_the_owner_chooses_and_each_choice_is_written_at_once(self):
+        term = self.settings((100, 40))
+        term.wait(shows(f"{SAID} [waits for me]", "  ○ goes on by itself", "  ● waits for me"))
+        self.assertNotIn(KEY, self.path.read_text())
+        term.keys("Space", "Up", "Space")
+        term.wait(shows(f"{SAID}  goes on by itself", "› ● goes on by itself", "  ○ waits for me"))
+        self.assertRegex(self.path.read_text(), rf"(?m)^{KEY} = true$")
+        term.keys("Down", "Enter")
+        term.wait(shows(f"{SAID}  waits for me", "  ○ goes on by itself", "› ● waits for me"))
+        self.assertIs(akconfig.read(self.home)[KEY], False)
+
+    def test_a_screen_too_short_for_the_page_shows_the_choice_the_keys_are_on_and_takes_it(self):
+        term = self.settings((40, 11))
         term.keys("Space")
-        term.wait(shows(rf"› {ROW} +● on"))
-        self.assertRegex(self.path.read_text(), r"(?m)^continue_safety_pause = true$")
-        term.keys("Enter")
-        term.wait(shows(rf"› {ROW} +○ off"))
-        self.assertIs(akconfig.read(self.home)["continue_safety_pause"], False)
+        term.wait(shows("› ● waits for me"))
+        term.keys("Up", "Space")
+        term.wait(shows("› ● goes on by itself"))
+        self.assertIs(akconfig.read(self.home)[KEY], True)
 
-    def test_the_label_stays_over_the_lines_under_the_row_and_says_a_flip_there(self):
-        term = self.c((40, 11))     # too short for the row whole: ↓ turns to the lines under it
-        term.wait(shows(rf"› {ROW} +○ off"))
-        term.keys("Down", "Down")
-        term.wait(lambda screen: "waits for you." in screen and "○ off" in screen)
-        term.keys("Space")
-        term.wait(shows(rf"› {ROW} +● on"))
-        self.assertIs(akconfig.read(self.home)["continue_safety_pause"], True)
-
-    def test_any_other_value_is_refused_by_its_key_and_space_writes_nothing(self):
+    def test_any_other_value_reads_as_waiting_which_is_what_ak_does_and_opening_writes_nothing(self):
         for value in ("true", "yes", 1, [True]):
             with self.subTest(value=value):
-                term = self.c((100, 40), {"continue_safety_pause": value})
-                term.wait(shows(rf"› {ROW} +{REFUSED}"))
+                term = self.settings((100, 40), {KEY: value})
                 before = self.path.read_bytes()
-                term.keys("Space")      # said under the rows, as the row says it
-                term.wait(shows(rf"› {ROW} +{REFUSED}", rf"  {REFUSED}"))
+                term.wait(shows(f"{SAID} [waits for me]", "  ○ goes on by itself", "  ● waits for me"))
                 self.assertEqual(self.path.read_bytes(), before)
+                term.keys("Space", "Up", "Space")
+                term.wait(shows("› ● goes on by itself"))
+                self.assertIs(akconfig.read(self.home)[KEY], True)
 
 
 if __name__ == "__main__":
