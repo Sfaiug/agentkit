@@ -660,6 +660,76 @@ class OwnerWords(unittest.TestCase):
         self.append(prompt(105, "Respawn notice"))
         self.assertEqual(self.messages(), owner)
 
+    def check_history(self, old, expected):
+        # Strict reads (including check_lines=False) and whole history reads still read earlier ones.
+        for check_lines in (True, False):
+            with self.subTest(strict=check_lines), self.opening(old, refuse=True) as old_opened:
+                with harness.strictly(check_lines=check_lines), self.assertRaises(PermissionError):
+                    notify.reply_at("lagoon", 100)
+                self.assertEqual(len(old_opened), 1)
+        with self.opening(old) as old_opened:
+            self.assertEqual(self.messages(), expected)
+        self.assertEqual(len(old_opened), 1)
+
+    def test_current_typing_receipts_leave_earlier_conversations_unopened(self):
+        question, line = "Ship the parser today?", "Continue."
+        old = claude.transcript_path(self.record(), "old")
+        config.update_session("lagoon", left=[{"harness": "claude", "conversation": "old"}])
+        self.append(prompt(90, line))
+        self.assertTrue(self.type(line))
+        self.append(prompt(101, line))
+        self.assertTrue(self.type("Run finished."))
+        self.append(prompt(102, "Run finished."))
+        self.append(prompt(101, line), prompt(102, "Run finished."), path=old)
+        inputs = config.seat_file("input", "lagoon")
+        self.append({"harness": "codex", "conversation": "old", "text": line},
+                    {"harness": "claude", "conversation": "old", "text": line + " "}, path=inputs)
+        with inputs.open("a") as fh:
+            fh.write('{"harness":"claude","text":"Continue."')
+
+        def tick():
+            with self.opening(old, refuse=True) as earlier, self.opening(inputs) as receipts, \
+                    self.opening(self.path) as current:
+                notify.answer_typed(log=lambda _: None)
+            self.assertEqual((earlier, len(current), len(receipts)), ([], 1, 1))
+
+        notify.record("lagoon", "needs", question, time=100)
+        tick()
+        self.assertEqual(notify.last("lagoon")["text"], question)
+        self.check_history(old, [{"at": 90, "text": line}])
+
+        self.append(prompt(103, line))
+        tick()
+        self.assertIsNone(notify.last("lagoon"))
+        self.assertEqual(notify.owner_messages("lagoon", after=100), [{"at": 103, "text": line}])
+
+        self.append(prompt(104, "Ship it."))
+        with self.opening(old) as earlier:
+            self.assertEqual(notify.reply_at("lagoon", 100), 104)
+        self.assertEqual(len(earlier), 1)
+
+    def test_a_receipt_before_the_question_can_take_a_later_copy(self):
+        line = "Continue."
+        old = claude.transcript_path(self.record(), "old")
+        config.update_session("lagoon", left=[{"harness": "claude", "conversation": "old"}])
+        self.append(prompt(101, line), path=old)
+        self.append(prompt(101, line))
+        self.assertTrue(self.type(line))
+        self.append(prompt(102, line))
+        inputs = config.seat_file("input", "lagoon")
+        current = inputs.read_text()
+        self.assertEqual(notify.reply_at("lagoon", 100), 101)
+        for name, answer in (({"conversation": "old"}, None),
+                             ({"conversation": None, "launch": {"conversation": "old"}}, None),
+                             ({"conversation": None, "launch": {}}, 101)):
+            with self.subTest(name=name):
+                inputs.write_text(current)
+                self.append({"harness": "claude", "at": 90, "after": 0, "source": "ak",
+                             "text": line, **name}, path=inputs)
+                with self.opening(old) as earlier:
+                    self.assertEqual(notify.reply_at("lagoon", 100), answer)
+                self.assertEqual(len(earlier), 1)
+
     def test_no_later_message_leaves_earlier_conversations_unopened(self):
         line = "run fix-api finished PASS merged. Decide the next step."
         question, later_q = "Which schema should acme use?", "Ship the parser today?"
@@ -680,15 +750,7 @@ class OwnerWords(unittest.TestCase):
             self.assertEqual((old_opened, len(cur_opened)), ([], 1))
             self.assertEqual(notify.last("lagoon")["text"], question)
 
-            # Strict reads (including check_lines=False) and whole history reads still read earlier ones.
-            for check_lines in (True, False):
-                with self.subTest(strict=check_lines), self.opening(old, refuse=True) as old_opened:
-                    with harness.strictly(check_lines=check_lines), self.assertRaises(PermissionError):
-                        notify.reply_at("lagoon", 100)
-                    self.assertEqual(len(old_opened), 1)
-            with self.opening(old) as old_opened:
-                self.assertEqual(self.messages(), [{"at": 100, "text": "Keep the routes."}])
-            self.assertEqual(len(old_opened), 1)
+            self.check_history(old, [{"at": 100, "text": "Keep the routes."}])
 
             # Native dialog answer with no later typed message still answers, leaving earlier unopened.
             self.append(

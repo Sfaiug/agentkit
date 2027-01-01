@@ -66,10 +66,34 @@ class FinalCheckFromTarget(RepoSuiteFixture, unittest.TestCase):
         self.git("commit", "--allow-empty", "-qm", "no file")
         self.commit("---\nusers: none\n---\n")
         (self.repo / "AGENTS.md").write_text("---\ntests: echo local\n---\n")
-        for ref in ("missing", "HEAD^", "HEAD"):
+        for ref in ("missing", "missing^{tree}", "HEAD^", "HEAD~9", "HEAD:missing", "HEAD"):
             with self.subTest(ref=ref):
                 self.assertIsNone(gitcall.declared_at(self.repo, ref, "tests"))
                 self.assertEqual(gitcall.declared_suite(self.repo, ref=ref), "echo local")
+
+    def test_only_a_missing_object_on_the_way_hides_a_missing_revision(self):
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/guide.md").write_text("guide\n")
+        self.git("add", "docs")
+        for suite in ("true", "false", "echo local"):
+            self.commit(f"---\ntests: {suite}\n---\n")
+        parent = self.git("rev-parse", "HEAD^")
+        for name, unreadable, absent in (
+                ("HEAD:docs", ["HEAD:docs/missing"], ["HEAD~9", "HEAD^2", "HEAD:missing"]),
+                ("HEAD^{tree}", ["HEAD^{tree}", "HEAD:", "HEAD:missing"], ["HEAD~9", "HEAD^2", "HEAD^{/no: match}"]),
+                ("HEAD^^{tree}", ["HEAD^^{tree}"], ["HEAD~9", "HEAD^2", "HEAD:missing"]),
+                ("HEAD^", ["HEAD~2", "HEAD~9", "HEAD^^{tree}", "HEAD^{/no: match}", f"{parent}^{{commit}}"],
+                 ["HEAD^2", "HEAD:missing", "HEAD:docs/missing"])):
+            oid = self.git("rev-parse", name)
+            path = self.repo / ".git/objects" / oid[:2] / oid[2:]
+            held = path.rename(self.root / "held")
+            for ref in unreadable:
+                with self.subTest(missing=name, ref=ref), self.assertRaises(config.Error):
+                    gitcall.declared_suite(self.repo, ref=ref)
+            for ref in absent:
+                with self.subTest(missing=name, ref=ref):
+                    self.assertEqual(gitcall.declared_suite(self.repo, ref=ref), "echo local")
+            held.rename(path)
 
     def test_a_fetch_during_the_read_only_changes_the_next_suite(self):
         self.commit("---\ntests: none\n---\n")

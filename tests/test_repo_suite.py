@@ -10,7 +10,8 @@ time." Held here with tests/test_suite_in_round.py, tests/test_landing_suite_off
 tests/test_merge_train.py and tests/test_gate_landers.py.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -796,6 +797,51 @@ process.exitCode = 0;
             gitcall.declared_suite(self.repo, "main")
         with self.assertRaises(config.Error):
             run.require_project_contract(self.repo)
+
+    def test_a_partial_clone_is_read_without_fetching(self):
+        self.git("config", "uploadpack.allowFilter", "true")
+        rules = "---\nhealth: none\n---\n"
+        env = {"GIT_ALLOW_PROTOCOL": "file", "GIT_NO_LAZY_FETCH": "0"}
+        for number, (files, suite) in enumerate((
+                ({"AGENTS.md": rules, "test.sh": "#!/bin/sh\ntest -s order.txt\n"}, "sh test.sh"),
+                ({"test.sh": "#!/bin/sh\ntest -s order.txt\n"}, "sh test.sh"),
+                ({"AGENTS.md": rules, "pytest.ini": "[pytest]\n"}, suite_entry.CONFIGURED_PYTEST),
+                ({"tests/test_fee.py": "def test_fee(): assert 22 + 11 == 33\n"}, suite_entry.PYTEST),
+                ({"AGENTS.md": "---\ntests: sh check.sh\nhealth: none\n---\n"}, "sh check.sh"),
+                ({"AGENTS.md": rules, "package.json": "{}"}, None))):
+            self.git("rm", "-rfq", "--ignore-unmatch", ".")
+            for name, text in files.items():
+                (self.repo / name).parent.mkdir(exist_ok=True)
+                (self.repo / name).write_text(text)
+            self.git("add", ".")
+            self.git("commit", "-qm", "suite")
+            for kind in ("blob:none", "tree:0"):
+                clone = self.root / f"{number}-{kind[:4]}"
+                self.git("clone", "-qn", f"--filter={kind}", self.repo.as_uri(), str(clone))
+                (clone / "AGENTS.md").write_text("---\ntests: sh other.sh\n---\n")
+                reads = [partial(gitcall.declared_suite, clone, ref=ref, env=env)
+                         for ref in ("HEAD", "HEAD^{tree}", "HEAD:")] + [partial(run.require_project_contract, clone)]
+                if "AGENTS.md" not in files:
+                    reads.append(partial(gitcall.suite_at_tip, clone, self.git("rev-parse", "HEAD"), env, ""))
+
+                def missing():
+                    listed = self.git("-C", str(clone), "rev-list", "--objects", "--no-walk", "--missing=print", "HEAD")
+                    return [line[1:] for line in listed.splitlines() if line.startswith("?")]
+
+                self.assertTrue(missing())
+                while absent := missing():
+                    with self.subTest(files=list(files), kind=kind, absent=len(absent)):
+                        for read in reads:
+                            with self.assertRaises(config.Error) as failed:
+                                read()
+                            self.assertNotIsInstance(failed.exception, run.Refused)
+                            self.assertEqual(missing(), absent)
+                    self.git("-C", str(clone), "cat-file", "-p", absent[0])     # an ordinary read still fetches
+                self.git("-C", str(clone), "remote", "set-head", "origin", "--delete")
+                self.assertEqual(gitcall.declared_at(clone, "HEAD", "tests", env), suite)
+                with nullcontext() if suite else self.assertRaisesRegex(run.Refused, "missing tests:"):
+                    run.require_project_contract(clone)     # asks origin for its default branch
+        self.assertEqual(env, {"GIT_ALLOW_PROTOCOL": "file", "GIT_NO_LAZY_FETCH": "0"})
 
     def test_unrelated_or_placeholder_files_do_not_declare_a_suite(self):
         other = self.repo / "other"
