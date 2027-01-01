@@ -105,6 +105,25 @@ class RegressionEvidence(unittest.TestCase):
                 self.assertIn("did not finish on base", text)
                 self.assertFalse(record.read_state(self.directory).get("regression_checked"))
 
+    def test_a_script_whose_test_is_not_on_base_shows_nothing(self):
+        (self.wt / "qa").mkdir()
+        (self.wt / "qa/verify.py").write_text("print('ran')\n")
+        self.commit("A check outside the test folders")
+        self.script.write_text("python3 qa/verify.py\n")
+        ok, text = self.gate()
+        self.assertFalse(ok, "no test ran on base")
+        self.assertIn("ends with exit 2 on base", text)
+        self.assertFalse(record.read_state(self.directory).get("regression_checked"))
+        # the record of an ak that took any failure there, on a run resumed by this one
+        lp = self.loop(state=record.read_state(self.directory))
+        lp.state["regression_checked"] = {key: value for key, value in
+                                          roundloop.regression_reads(lp).items() if key != "exit"}
+        lp.step("reviewer")
+        self.assertIsNone(roundloop.settled_gate(lp))
+        ok, text = self.gate()
+        self.assertFalse(ok, "an older ak's record stood for a test that never ran")
+        self.assertIn("ends with exit 2 on base", text)
+
     def test_a_script_that_is_gone_passes_no_gate(self):
         self.fix()
         self.script.unlink()
