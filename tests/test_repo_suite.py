@@ -788,9 +788,28 @@ class Pending(unittest.TestCase):
                                "    test_fee = functools.partialmethod(check, 4)\n"))
         self.assertTrue(passes("from unittest.mock import patch\n"
                                f"with patch('os.getcwd', side_effect=FileNotFoundError): exec({CASE!r})\n"))
+        self.assertTrue(passes("import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
+                               "    async def test_ok(self): self.assertEqual(4, 4)\n"))
         for bad in ("", "x = 0\n", "def test_silent(): assert False\n", skipped,
                     "import sys\nsys.exit(0)\n",
                     "import sys, unittest\nclass C(unittest.TestCase):\n    def test_x(self): sys.exit(0)\n",
+                    "import os, unittest\nclass C(unittest.TestCase):\n"
+                    "    def test_a(self): os._exit(0)\n    def test_b(self): self.assertEqual(99, 100)\n",
+                    "import atexit, os, unittest\natexit.register(os._exit, 0)\n"
+                    "class C(unittest.TestCase):\n    def test_b(self): self.assertEqual(99, 100)\n",
+                    "import unittest\nclass C(unittest.TestCase):\n"
+                    "    async def test_fee(self): self.assertEqual(99, 100)\n",
+                    "import unittest\nclass C(unittest.TestCase):\n"
+                    "    def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+                    "import unittest\nclass C(unittest.TestCase):\n"
+                    "    async def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+                    "import unittest\nfrom unittest.mock import patch\nclass C(unittest.TestCase):\n"
+                    "    def test_ok(self): self.assertEqual(4, 4)\n"
+                    "    @patch('os.sep', '/')\n    def test_gen(self, _):\n        yield 4\n        self.fail()\n",
+                    "import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
+                    "    def test_gen(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+                    "import unittest\nasync def check(): assert False\n"
+                    "def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(check)])\n",
                     "from prices import Charge\n",
                     "import prices\nclass Sub(prices.Charge): pass\n",
                     "import functools, prices, unittest\nclass C(unittest.TestCase):\n"

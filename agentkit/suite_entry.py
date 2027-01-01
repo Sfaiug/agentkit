@@ -134,29 +134,69 @@ PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTES
 # A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
 # Only a test function defined in the discovered test root counts as its pass, not one imported or inherited
 # from elsewhere (for root discovery, a root test_*.py module, not an imported root helper like prices.py).
+# Root discovery also rejects unexecuted coroutines/generators and requires a completion token from the child
+# so os._exit(0) or exec cannot certify an unfinished run.
 # Project code can create a link after the walk. A cached import only stats its source,
 # so check that path as well as every file opened under the discovered root.
 # An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
 # __init__.py the checkout has gained.
 def _unittest(start):
     root = start == "."
+    imports = "functools, inspect, os, unittest" if root else "functools, os, unittest"
     target = "os.getcwd()" if root else f'os.path.join(os.getcwd(), "{start}")'
+    guard = """
+r, w = os.pipe()
+token = os.urandom(16)
+pid = os.fork()
+if pid:
+    os.close(w)
+    _, status = os.waitpid(pid, 0)
+    os.set_blocking(r, False)
+    try:
+        done = os.read(r, 32)
+    except BlockingIOError:
+        done = b""
+    os.close(r)
+    if not os.WIFEXITED(status) or os.WEXITSTATUS(status):
+        sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
+    if done != token:
+        sys.exit("unittest stopped before it finished")
+    sys.exit(0)
+os.close(r)
+
+def reject_unrun(value):
+    if inspect.isawaitable(value) or inspect.isgenerator(value) or inspect.isasyncgen(value):
+        if inspect.iscoroutine(value):
+            value.close()
+        raise TypeError("unittest test method returned unexecuted " + type(value).__name__)
+
+unittest.TestCase._callTestMethod = lambda self, method: reject_unrun(method())
+unittest.IsolatedAsyncioTestCase._callTestMethod = lambda self, method: reject_unrun(self._callMaybeAsync(method))
+unittest.FunctionTestCase.runTest = lambda self: self._testFunc()
+""" if root else ""
     passed = (
         'file = os.path.normpath(getattr(module, "__file__", None) or "")\n'
-        '        self.passed |= (os.path.dirname(file) == tests'
-        ' and os.path.basename(file).startswith("test_") and file.endswith(".py"))'
+        '        unrun = (inspect.isgeneratorfunction(ran) or inspect.isasyncgenfunction(ran)\n'
+        '                 or inspect.iscoroutinefunction(ran) and not isinstance(test, unittest.IsolatedAsyncioTestCase))\n'
+        '        self.passed |= (not unrun and os.path.dirname(file) == tests\n'
+        '                        and os.path.basename(file).startswith("test_") and file.endswith(".py"))'
         if root else
         'self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)'
     )
     skip_git = '\n    if path == tests and ".git" in dirs:\n        dirs.remove(".git")' if root else ""
     top = "None" if root else '"." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None'
+    finish = (
+        'if not result.wasSuccessful():\n    sys.exit(1)\nos.write(w, token)\nos.close(w)\nsys.exit(0)'
+        if root else
+        'sys.exit(not result.wasSuccessful())'
+    )
     return "python3 -B -E -c 'exec(" + json.dumps(f"""import sys
 del sys.path[0]
-import functools, os, unittest
+import {imports}
 from importlib.machinery import SourceFileLoader
 
 tests = {target}
-
+{guard}
 class Results(unittest.TextTestResult):
     passed = False
 
@@ -200,7 +240,7 @@ except SystemExit:
     sys.exit(1)
 if not result.passed:
     sys.exit("unittest reported no passing test calls")
-sys.exit(not result.wasSuccessful())
+{finish}
 """) + ")'"
 
 
