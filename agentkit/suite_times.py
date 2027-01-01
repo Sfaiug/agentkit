@@ -145,14 +145,20 @@ def unreported(repo):
                          if count.isdigit())
     if not whole and any(command == suite for _, _, command, _ in checks):
         from . import landing_report, verification_result
+
+        def declared():
+            return (landing_report.local_line(repo, env=env),
+                    gitcall.declared_at(repo, config.RULES_REF, "tests", env=env))
+
         try:
-            # The line's own branch must declare it: `suite` may be the checkout's, or another
-            # branch's if origin/HEAD has moved since.
-            target, line = landing_report.local_line(repo, env=env) or (None, None)
-            suite = target and gitcall.declared_at(repo, f"refs/remotes/{target}", "tests", env=env)
+            # `suite` may be the checkout's: the default branch itself must declare it, and still
+            # be that line once the proof is read, as a fetch may move either meanwhile.
+            found = line, command = declared()
+            whole = (line is not None and command == suite
+                     and verification_result.suite_passed(line[1], project, suite, landed=True)
+                     and declared() == found)
         except (config.Error, OSError):
             return False
-        whole = bool(suite) and verification_result.suite_passed(line, project, suite, landed=True)
     return whole and _untimed(project)
 
 

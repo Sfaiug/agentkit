@@ -421,9 +421,9 @@ def _passed(db, row, line, repository, command, digest, last, now, landed):
         if not evidence or evidence["flaky"] or evidence["attempts"] != [1] * len(rows):
             return False
     # Unsplit commands carry the project on their run. Split pieces also name it directly.
-    owner = db.execute("SELECT suite_repository_id, finished_at FROM runs WHERE run_id=? COLLATE BINARY",
-                       (run,)).fetchone()
-    if not owner or owner[0] not in (None, repository) or landed and owner[1] is None:
+    owner = db.execute("SELECT suite_repository_id FROM runs WHERE run_id=? COLLATE BINARY"
+                       + (" AND finished_at IS NOT NULL" if landed else ""), (run,)).fetchone()
+    if not owner or owner[0] not in (None, repository):
         return False
     pieces = [row[:-1] for row in rows]
     if len(pieces) == 1:

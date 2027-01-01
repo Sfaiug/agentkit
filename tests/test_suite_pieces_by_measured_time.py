@@ -544,9 +544,21 @@ class SilentLandings(LiveRuns):
         if finish:
             history.finish_run(run, final_state="pass")
 
+    def during_proof(self, act):
+        passed = verification_result.suite_passed
+
+        def proof(*args, **kw):
+            found = passed(*args, **kw)
+            self.assertTrue(found)
+            act()
+            return found
+
+        return patch.object(verification_result, "suite_passed", proof)
+
     def test_a_plain_landing_of_a_splittable_suite_counts_only_proven_whole_on_its_line(self):
         suite = self.splittable()
         self.landed("bare", self.repo, suite)
+        self.assertEqual(self.silent(), (False, False, False))      # no decision kept at all
         self.prove("narrow", suite, narrow=True)
         self.prove("chosen", suite, kind="chosen")
         self.prove("tip", suite, kind="tip", decision="behind")
@@ -562,6 +574,10 @@ class SilentLandings(LiveRuns):
             self.assertEqual(self.silent(), (True, False, True))
         with patch.object(landing_report, "local_line", side_effect=OSError("cannot fork")):
             self.assertFalse(suite_times.unreported(self.repo))
+        with self.during_proof(lambda: suite_times.keep(self.repo, self.log)):
+            self.assertFalse(suite_times.unreported(self.repo))
+        suite_times._path(history.suite_repository(self.repo)).unlink()
+        self.assertTrue(suite_times.unreported(self.repo))
         self.git(self.repo, "remote", "set-url", "origin", "https://example.invalid/web.git")
         self.assertFalse(suite_times.unreported(self.repo))
 
@@ -588,6 +604,29 @@ class SilentLandings(LiveRuns):
             self.assertFalse(suite_times.unreported(self.repo))
         self.git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
         self.assertFalse(suite_times.unreported(self.repo))
+
+    def test_a_default_branch_that_moves_while_its_proof_is_read_is_not_named(self):
+        suite = self.splittable()
+        self.prove("whole", suite)
+        old = self.git(self.repo, "rev-parse", "HEAD")
+        self.git(self.repo, "update-ref", "refs/remotes/origin/stable", old)
+        for name, act in (
+                ("another line", lambda: self.git(self.repo, "symbolic-ref", config.RULES_REF,
+                                                  "refs/remotes/origin/stable")),
+                ("another suite", lambda: self.declare(suite + " --all"))):
+            with self.subTest(name), self.during_proof(act):
+                self.assertFalse(suite_times.unreported(self.repo))
+            self.git(self.repo, "symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
+            self.git(self.repo, "update-ref", config.RULES_REF, old)
+            self.assertTrue(suite_times.unreported(self.repo))
+
+    def test_a_default_branch_whose_name_is_not_utf8_is_read(self):
+        suite = self.splittable()
+        ref = os.fsdecode(b"refs/remotes/origin/d\xe9faut")
+        self.git(self.repo, "update-ref", ref, "HEAD")
+        self.git(self.repo, "symbolic-ref", config.RULES_REF, ref)
+        self.prove("whole", suite)
+        self.assertTrue(suite_times.unreported(self.repo))
 
     def test_a_run_resumed_while_its_landings_are_read_is_not_proven(self):
         suite = self.splittable()
