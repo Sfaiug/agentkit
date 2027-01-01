@@ -7399,8 +7399,8 @@ def _config_page(name, page, hub):
                     max(0, min(number, len(now) - 1)))
 
     def seen(rows):                   # each row as drawn, minus its act: a changed survivor lands
-        return [(identity, shown(label), value, *rest)
-                for identity, (label, value, _, *rest) in zip(who(rows), rows)]
+        return [(identity, shown(label), value)
+                for identity, (label, value, _) in zip(who(rows), rows)]
 
     while True:
         prev, was_seen = who(rows), seen(rows)

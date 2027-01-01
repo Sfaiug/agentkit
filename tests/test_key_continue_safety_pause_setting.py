@@ -73,7 +73,9 @@ class ContinueSafetyPauseSetting(unittest.TestCase):
                 before = self.path.read_bytes()
                 term.wait(shows(f"{SAID} [waits for me]", "  ○ goes on by itself", "  ● waits for me"))
                 self.assertEqual(self.path.read_bytes(), before)
-                term.keys("Space", "Up", "Space")
+                term.keys("Space", "Space")     # the choice it reads as is written over it too
+                term.wait(lambda _: akconfig.read(self.home)[KEY] is False)
+                term.keys("Up", "Space")
                 term.wait(shows("› ● goes on by itself"))
                 self.assertIs(akconfig.read(self.home)[KEY], True)
 

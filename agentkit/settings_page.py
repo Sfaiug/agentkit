@@ -129,7 +129,8 @@ def show(cfg):
         elif press and len(here) == 2 or not press and len(here) > len(was):    # ↓ onto the rows
             key = (here if press else was)[1]       # those of the setting lit, by the pointer too
             here = ("row", key, held[key])
-        elif press and here[2] != held[key]:
+        elif press and (here[2] != held[key]        # or a mistyped one, read as the row it is on
+                        or type(here[2]) is not type(cfg.get(key, here[2]))):
             before = copy.deepcopy(cfg)
             cfg[key] = here[2]
             note = menu._saved(cfg, cfg, before)

@@ -957,8 +957,8 @@ def unseen():
 
 
 def keep_lit(on=True):
-    """Whether the screen up keeps a row lit when the pointer moves off every row: a page whose
-    rows carry lines of their own under them (`menu.config_page`) has a body only while a row is
+    """Whether the screen up keeps a row lit when the pointer moves off every row: a page that
+    draws what is the lit row's own (`settings_page.show`) has that only while a row is
     lit, so leaving its rows neither hides the highlight (`away`, `off_rows`) nor makes the next
     key spend a press bringing it back (`unseen`)."""
     global _KEEP, _AWAY, _POINTER

@@ -4040,8 +4040,8 @@ def remote_control(cfg):
 def continue_safety_pause(cfg):
     """`continue_safety_pause`, false unless written true (_switch): whether ak answers a seat a
     provider's safety check paused by declining its offer to switch models and telling the seat
-    to continue, or leaves it waiting for its owner.  `c` flips it.  The owner, 21 Dec 2026: "I
-    actually wanted to be off for now"."""
+    to continue, or leaves it waiting for its owner.  `settings_page` sets it.  The owner, 21 Dec
+    2026: "I actually wanted to be off for now"."""
     return _switch(cfg, "continue_safety_pause", False)
 
 
