@@ -369,27 +369,45 @@ class SeatErrorRecord(unittest.TestCase):
         """Each row: what its owner was told, its stall, how its next turn ended, whether that ends the stall, and whether
         the notice stands at the tick after that, by when one more turn has failed."""
         outage = CASES[3][1:4]
-        for source, text, stall, reason, over, stands in (
-                ("stall", "stalled", {}, None, True, False),
-                ("stuck", "stalled", {"kind": "quiet", "pane": "❯"}, None, True, False),
-                ("", "Which port?", {}, None, True, True),                  # a question asked since stays
-                ("stall", "stalled", {}, "ERROR", False, True),
-                ("stall", "stalled", {}, "", False, True),                  # its record ends on the error still
-                ("auth", "logged out", {"kind": "auth"}, None, False, True),
+        capped = dict(prompt("Usage limit reached. Finish the current piece."), isMeta=True, usageLimitNote="wrap_up")
+        for source, text, stall, turn, over, stands in (
+                ("stall", "stalled", {}, {}, True, False),
+                ("stuck", "stalled", {"kind": "quiet", "pane": "❯"}, {}, True, False),
+                ("", "Which port?", {}, {}, True, True),                    # a question asked since stays
+                ("stall", "stalled", {}, {"reason": "ERROR"}, False, True),
+                ("stall", "stalled", {}, {"since": []}, False, True),       # its record ends on the error still
+                ("stall", "stalled", {}, {"said": "Shall I go on?"}, False, True),      # sent back, it can still fail
+                # neither says anything of a parked login, and each was answered
+                ("stall", "stalled", {}, {"since": [prompt("Next."), capped, answer("Done.")]}, True, False),
+                ("stall", "stalled", {}, {"latch": {}}, True, False),       # a goal's own next turn
+                ("stall", "stalled", {}, {"renamed": True}, True, False),   # as its end is written down
+                ("auth", "logged out", {"kind": "auth"}, {}, False, True),
                 # a safety check's is for the record to end, which names another error by then
-                ("stall", SAFETY_REFUSAL, {"signature": SAFETY_REFUSAL, "heard": 0}, None, False, False)):
-            with self.subTest(source=source, text=text, reason=reason), patch.object(watch, "sync_title"):
-                name = self.record("claude", failed("claude", *outage) + [prompt("Next.")] * (reason != ""), "❯")
+                ("stall", SAFETY_REFUSAL, {"signature": SAFETY_REFUSAL, "heard": 0}, {}, False, False)):
+            with self.subTest(source=source, text=text, turn=turn), patch.object(watch, "sync_title"), ExitStack() as stack:
+                name = launched = self.record("claude", failed("claude", *outage) + turn.get("since", [prompt("Next.")]), "❯")
                 told = {"since": self.now - watch.GIVE_UP, "told": self.now, **stall}
                 watch.notify.record(name, "needs", text, watcher=bool(source), source=f"{source}:{name}:{told['since']}")
-                watch.save_state(state := {**watch.load_state(), "stalls": {name: told}})
-                config.write_latch(config.stop_path(name), {"turn": self.now})
-                turn_end.judge(name, json.dumps({"last_assistant_message": "Done.", "terminationReason": reason}), records=[])
+                watch.save_state({**watch.load_state(), "stalls": {name: told}})
+                self.now += 1       # the turn begins after that alert
+                config.write_latch(config.stop_path(name), turn.get("latch", {"turn": self.now}))
+                if turn.get("renamed"):
+                    name, lock = f"{launched}-v2", watch.seat_lock
+
+                    def renamed_first(seat, *wait):
+                        if seat == launched == self.seat["name"]:
+                            orch.rename(launched, name)
+                            self.seat["name"] = name
+                        return lock(seat, *wait)
+                    stack.enter_context(patch.object(watch, "seat_lock", renamed_first))
+                said = turn.get("said", f"{text} Done.")
+                back = turn_end.judge(launched, json.dumps({"last_assistant_message": said, "terminationReason": turn.get("reason")}), records=[])
+                self.assertEqual((bool(back), self.seat["name"]), ("said" in turn, name))
                 self.assertEqual((watch.standing(name, told), watch.told_over(name, watch.notify.last(name))),
                                  ({}, not stands) if over else (told, False))
                 with max((self.root / ".claude").rglob("*.jsonl")).open("a") as log:
                     log.write(json.dumps(api_error(*outage)) + "\n")
-                watch.health({}, state, False, self.lines.append)
+                watch.health({}, state := watch.load_state(), False, self.lines.append)
                 self.assertEqual((bool(watch.notify.last(name)), "told" in state["stalls"].get(name, {})), (stands, stands > over))
 
     def test_an_answer_quoting_a_quota_is_no_stall_and_parks_nothing(self):

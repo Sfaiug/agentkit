@@ -3700,6 +3700,20 @@ def turn_ended(name):
         pass
 
 
+def stall_ended(launched, at):
+    """A turn of the seat launched under that name was answered, its Stop heard `at`: what stalled there before is over
+    (`standing`).  Written with the seat's record locked, which a rename moves its files under (`config.rename_session`):
+    never left under a name it had.  Never earlier than it stands: a Stop can be written down after a later word."""
+    with suppress(OSError, config.Error):
+        while True:
+            name = config.resolve_session(launched)
+            with seat_lock(name), config._record_lock(config.session_path(name)):
+                if config.resolve_session(launched) == name:
+                    data = seat_read(name)
+                    _seat_put(name, data, {"stall_over": max(at, _stamp(data.get("stall_over")) or 0)})
+                    return
+
+
 def kept_asked(name, kept):
     """Those kept questions, the first the record keeps, are a notice now: drop them, and keep
     any kept since.  Only this drops one while its notice lock is held, so they are still the
