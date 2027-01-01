@@ -155,10 +155,8 @@ class OpenConfigEfforts(Lists):
     def test_one_effort_opens_nothing(self):
         for offered in ("high",), ("high", "high"):         # one a harness lists twice too
             for session, key in ((None, ENTER), ("fix-api", ENTER), ("fix-api", SPACE)):
-                screen = self.open(offered=offered, session=session)
-                lines = screen.through(DOWN + RIGHT + key)
+                lines = self.open(offered=offered, session=session).through(DOWN + RIGHT + key)
                 self.assertEqual((listed(lines), "⏎" in lines[-1]), ("", False))
-                screen.leave()
 
 
 if __name__ == "__main__":

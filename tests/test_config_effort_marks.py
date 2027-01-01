@@ -73,24 +73,16 @@ class SessionMarks(Lists):
         self.assertEqual(screen.record(), ticked)       # the step went with the tick
 
     def test_the_orchestrators_mark_opens_no_list_and_its_effort_picks_one(self):
-        screen = self.open(session="fix-api")
+        # a pool stored on the session too: it runs at one effort all the same
+        screen = self.open(session="fix-api", child=KEPT.replace("usage.collect =", """
+config.update_session(session, role_choices={"orchestrator": {"opus": ["low", "high"]}})
+usage.collect =""", 1))
         lines = screen.through(DOWN + ENTER)            # its mark
         self.assertEqual((listed(lines), "⏎" in lines[-1]), ("", False))
         picks = "orchestrates ○ low ○ medium ● high ○ xhigh"
         self.assertEqual(listed(screen.through(RIGHT + ENTER)), picks)      # its effort
         self.click_on(screen, "high", "")               # folded, and open again
         self.click_on(screen, "high", picks)
-        self.shows(screen, DOWN + SPACE, "orchestrates ○ low ○ medium ○ high ● xhigh")
-        screen.through(ESC)
-        screen.leave()
-        self.assertEqual(screen.effort("opus"), "xhigh")
-
-    def test_a_pool_stored_on_a_session_leaves_its_list_the_one_effort_it_runs_at(self):
-        screen = self.open(session="fix-api", child=KEPT.replace("usage.collect =", """
-config.update_session(session, role_choices={"orchestrator": {"opus": ["low", "high"]}})
-usage.collect =""", 1))
-        self.assertEqual(listed(screen.through(DOWN + RIGHT + SPACE)),
-                         "orchestrates ○ low ○ medium ● high ○ xhigh")
         self.shows(screen, DOWN + SPACE, "orchestrates ○ low ○ medium ○ high ● xhigh")
         screen.through(ESC)
         screen.leave()
