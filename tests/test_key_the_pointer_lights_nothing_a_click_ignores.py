@@ -4,13 +4,12 @@ The owner, 10 Nov 2026: "when hoverign here, it looks and feels like you can pre
 cant."  docs/cli-design.md, Keys: "The pointer lights what a click acts on, never a second
 highlight."
 
-On a machine's page (`short of first`,
-`sessions at once`, `last 24 hours` and `last 7 days`), and on Features (a switch drawn `—`,
+Under and over the machines (their heads, a chart and its words), and on Features (a switch drawn `—`,
 `you_switchable` false), the pointer lights nothing and moves no highlight -- the screen is the
 one with the pointer on a line of the page that holds nothing, colours and all -- and a click
 changes nothing on the screen or in config.toml.  With the keys on a switch that cannot be
 switched, the key line names no `␣`.  Black-box on `AK_BIN` over the homes of
-tests/test_key_a_machine_s_page_shows_its_last_24_hours.py and
+tests/test_key_the_home_s_builds_and_reviews_can_be_switched_off.py and
 tests/test_key_features_screen.py, the pointer typed as the SGR reports a terminal sends
 (tests/test_key_one_highlight.py's).  This test fails against `/bin/false`.
 """
@@ -24,10 +23,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.aklooks import plain
 from fixtures.akterm import SERVER, Terminal
-import test_key_a_machine_s_page_shows_its_last_24_hours as machine_key
 import test_key_features_screen as features_key
 import test_key_one_highlight as one_highlight
-from test_key_one_highlight import click, lit_rows, point, starts
+from test_key_one_highlight import click, point, starts
+import test_key_the_home_s_builds_and_reviews_can_be_switched_off as machine_key
 
 COLOUR = {"COLORTERM": "truecolor"}
 CLOCK = re.compile(r"\d\d:\d\d")        # the header's clock, telling the minute
@@ -38,6 +37,12 @@ def unclocked(lines):
     told = {at for found in CLOCK.finditer(plain(lines[0])) for at in range(*found.span())}
     return [[(" " if at in told else char, look) for at, (char, look) in enumerate(lines[0])],
             *lines[1:]]
+
+
+def lit_rows(shown):
+    """one_highlight's, but the range the charts are of, which no pointer lights."""
+    return {row: cells for row, cells in one_highlight.lit_rows(shown).items()
+            if "30 days" not in plain(shown[row - 1])}
 
 
 class _PointerChecks:
@@ -79,22 +84,19 @@ class _PointerChecks:
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class MachinePointer(_PointerChecks, unittest.TestCase):
-    setUp = machine_key.AMachinesPageShowsItsLast24Hours.setUp
+    setUp = machine_key.TheHomesBuildsAndReviewsCanBeSwitchedOff.setUp
 
     def test_machine_non_acting_rows_ignore_pointer_and_click(self):
-        self.term = Terminal(self.home, size=(120, 40), env=COLOUR)
+        self.term = Terminal(self.home, size=(120, 25), env=COLOUR)     # all but the last line,
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.open("Machines")
-        self.term.wait("config · machines")
-        self.term.keys("Enter")
-        shown = self.calm(lambda s: any("config · machines · this one" in plain(line) for line in s)
-                          and starts(s, "› builds and reviews")
-                          and any("last 7 days" in plain(line) for line in s))
+        self.term.wait("config · machines")                     # whose clock moves on
+        shown = self.calm(lambda s: starts(s, "› this one") and starts(s, "  storage "))
         saved = self.config.read_bytes()
-        active = self.row(shown, "builds and reviews")
+        active = self.row(shown, "this one")
         targets = []
-        for label in ("short of first", "sessions at once", "last 24 hours", "last 7 days"):
+        for label in ("storage free", "full", "no readings yet"):
             col, row = self.row(shown, label)
             targets.append((label, col + 2, row))
         self.check_ignored(

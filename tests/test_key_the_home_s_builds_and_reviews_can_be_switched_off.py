@@ -31,7 +31,7 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
 
     def listed(self, marks):
         return self.term.wait(lambda screen: "config · machines" in screen
-                              and f"› this one never answered {marks}" in " ".join(screen.split())
+                              and f"› this one never answered – {marks}" in " ".join(screen.split())
                               and "esc back" in screen)
 
     def drawn_alike(self, _screen):

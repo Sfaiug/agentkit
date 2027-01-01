@@ -34,11 +34,11 @@ ASCII = {"LANG": "C", "LC_ALL": "C", "NO_COLOR": "1"}
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 GLYPH_SGR = re.compile(r"((?:\x1b\[[0-9;]*m)+) ?([●○■□])")
 TABLE = """\
-            processor         memory           storage free
-this one    ━━━━━━━━━━  124%  ━━━━━─────  48%        111 GB  ■ builds  ■ tests
-acme-linux  ━─────────   12%  ━━━━━━━━━╸  94%          9 GB  ■ builds  □ tests
-acme-mac    not answering since 10 Sep 00:25          50 GB  □ builds  ■ tests
-acme-idle   never answered                                   □ builds  □ tests
+            processor         memory           storage free  a test takes
+this one    ━━━━━━━━━━  124%  ━━━━━─────  48%        111 GB        11 min  ■ builds  ■ tests
+acme-linux  ━─────────   12%  ━━━━━━━━━╸  94%          9 GB         6 min  ■ builds  □ tests
+acme-mac    not answering since 10 Sep 00:25          50 GB             –  □ builds  ■ tests
+acme-idle   never answered                                              –  □ builds  □ tests
 acme-vm     stand-in · copy 3m old · takes over when this one stops
 """
 
@@ -73,6 +73,8 @@ class OneTable(unittest.TestCase):
             "this one": reading("Linux", 18, 40, 20.8, 22.32, 150, host_free_mb=111 * 1024),
             "acme-linux": reading("Linux", 8, 16, 1, 0.96, 9),
             "acme-mac": reading("macOS", 4, 8, 6, 1.0, 50, False, lid_closed=1)})
+        home.write(".agentkit/state/your-runs.json", {
+            "tests": {socket.gethostname(): 660, "acme-linux": 360.4}})
         home.env["AK_NOW"] = TOLD
         began = home.ak("standby", "--began")
         self.assertEqual(began.code, 0, began.out + began.err)
@@ -132,7 +134,8 @@ class OneTable(unittest.TestCase):
             self.term.screen(colours=True), "acme-linux"))) == {"■", "□"})
         list_styles = mark_styles(self.row_of(self.term.screen(colours=True), "acme-linux"))
         self.assertNotEqual(list_styles["■"], list_styles["□"])
-        inks = [ink(look(looks(self.term.screen(colours=True)), text)) for text in (
+        shown = settled(self.term, "› this one")        # all of one picture, faded in
+        inks = [ink(look(shown, text)) for text in (
             "124%", "━" * 10, "94%", " 9 GB", "48%", "12%", "50 GB", "111 GB")]
         self.assertEqual([one == inks[0] for one in inks], [True] * 4 + [False] * 4)
         self.term.keys("Down", "Enter")
@@ -152,7 +155,7 @@ class OneTable(unittest.TestCase):
 
         # Without UTF-8, the marks are `#` and `-`.
         self.assertEqual(self.table(self.open_page(env=ASCII)),
-                         TABLE.translate(str.maketrans("━╸─■□", "=--#-")))
+                         TABLE.translate(str.maketrans("━╸─■□–", "=--#--")))
         self.leave()
 
     def test_narrow_screen_with_long_name_keeps_both_marks_in_two_aligned_columns(self):
