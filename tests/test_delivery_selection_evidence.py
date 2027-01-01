@@ -2233,6 +2233,11 @@ class SelectionEvidence(Selection):
             with self.subTest(source=source, one=one, other=other):
                 self.times = costs | {"test_total.py": source, key: one, peer: other}
                 check(*extra)
+        # With no importer on the panel there is nothing to compare.
+        self.times = {name: cost for name, cost in costs.items() if name not in (key, peer)} | {"linked.py": 3}
+        with patch.object(v, "method_references") as read:
+            check()
+            read.assert_not_called()
         self.times = costs
         # An earlier kind of match keeps the slot.
         with (patch.object(round_tests, "_path_matches", return_value=[dict(name=peer, estimated_seconds=4)]),
@@ -2274,6 +2279,13 @@ class SelectionEvidence(Selection):
             "class_gone": (old, "pass\n", use, True),
             "setter": (old, old.replace("self.n = n", "self.n = 0"), use.replace("discount", "rate"), True),
             "unnamed": (old, new, "def run():\n    import test_total\n    test_total.Basket.discount('\\d')\n", True),
+            "imported_twice": (old, new, f"def one():\n    import test_total as shop\n{use}", True),
+            # These name only the unchanged rate of test_total, and another shop's discount.
+            **{f"rebound_{i}": (old, new, "def one():\n    import test_total as shop\n    shop.Basket.rate\n"
+                                f"{other}\n    shop.Basket.discount\n", False)
+               for i, other in enumerate((
+                   "def two():\n    import test_local as shop", "def two():\n    from stock import shop",
+                   "def two():\n    shop = stock()", "def two(shop):", "class shop: pass\ndef two():"))},
             "layout": (old, old.replace("return 2", "return (2)  # why", 1), use, False),
             "test_case": (old, old.replace("test_sum(self):\n        return 2", "test_sum(self): pass"),
                           use.replace("discount", "test_sum"), False),
@@ -2309,6 +2321,7 @@ class SelectionEvidence(Selection):
         both = ["body/test_total.py", "body/test_sum.py"]
         self.assertEqual(find(both, "body/reader.py"), ("body/test_total.py", {"body/reader.py"}))
         self.assertIsNone(find(both, "body/both.py"))
+        self.assertEqual(find([both[0], "bad_after/test_total.py"], "body/reader.py"), (both[0], {"body/reader.py"}))
         self.assertIsNone(find(["body/test_total.py", "removed/test_total.py"], "body/reader.py", "removed/reader.py"))
         self.assertIsNone(find(["../bad.py"], "body/reader.py"))
         with patch.object(v, "MAX_CHANGE_BYTES", 1):

@@ -1283,11 +1283,11 @@ def chosen(lp):
                 return
             sources = timed_edits(path for path in reviewed.content if path.endswith(".py"))
             importers = {name for name in unused() if name.endswith(".py")}
-            if not sources or not importers:
+            # Avoid the panel on retries with no possible match, then any file it does not name.
+            if (not sources or not importers
+                    or not (importers := importers.intersection(patterns()["reference_matches"] or ()))):
                 return
-            found = verification_patterns.method_references(
-                lp.wt, *trees(), sources, list(importers.intersection(patterns()["reference_matches"] or ())))
-            if found:
+            if found := verification_patterns.method_references(lp.wt, *trees(), sources, list(importers)):
                 source, users = found
                 path = min(users, key=lambda name: (times[name], name))
                 if times[path] <= times[source]:

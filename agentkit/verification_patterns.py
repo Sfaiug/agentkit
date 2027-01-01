@@ -452,35 +452,49 @@ def _methods(body):
     return found
 
 
+def _module_methods(body):
+    """Each `(module, class, method)` a file names as `alias.Class.method`. An alias it binds in
+    any other way too, in whatever scope, could be something else, so none is read through that."""
+    modules, rebound, nodes = defaultdict(set), set(), list(ast.walk(_syntax(body)))
+    for node in nodes:
+        match node:
+            case ast.Import(names):
+                for name in names:
+                    modules[name.asname or name.name.partition(".")[0]].add(name.name)
+            case ast.ImportFrom(names=names):
+                rebound.update(name.asname or name.name for name in names)
+            case ast.alias():
+                pass
+            case ast.Name(name, ast.Store()) | ast.arg(name) | ast.AST(name=str(name)):
+                rebound.add(name)
+    found = set()
+    for node in nodes:
+        match node:
+            case ast.Attribute(ast.Attribute(ast.Name(alias), owner), method):
+                if alias not in rebound and len(modules[alias]) == 1:
+                    found.add((*modules[alias], owner, method))
+    return found
+
+
 def method_references(checkout, before, after, edited, readers):
     """The only edited Python file with a changed or removed class method that unchanged readers
-    name as `module.Class.method`, and those readers. None without exactly one such file.
+    name as `alias.Class.method`, and those readers. None without exactly one such file.
     Raise where a file compared does not parse."""
     if ((paths := _reference_paths(edited, readers)) is None
             or (files := _reference_blobs(checkout, before, after, *map(sorted, paths))) is None):
         return None
     edits, same = files
-    lost = set()
-    for path, pair in edits.items():
-        old, new = map(_methods, pair)
-        lost.update((path, *key) for key, bodies in old.items() if new.get(key) != bodies)
-    if not lost:
-        return None
-    found = defaultdict(set)
+    named = defaultdict(lambda: defaultdict(set))
     for path, blob in same.items():
-        modules, nodes = defaultdict(set), list(ast.walk(_syntax(blob)))
-        for node in nodes:
-            if isinstance(node, ast.Import):
-                for name in node.names:
-                    # Python looks in a script's own directory first. Elsewhere the same name can be another file.
-                    source = posixpath.join(posixpath.dirname(path), f"{name.name}.py")
-                    modules[name.asname or name.name].add(source)
-        for node in nodes:
-            match node:
-                case ast.Attribute(ast.Attribute(ast.Name(module), owner), method):
-                    for source in modules.get(module, ()):
-                        if (source, owner, method) in lost:
-                            found[source].add(path)
+        for module, *key in _module_methods(blob):
+            # Python looks in a script's own directory first. Elsewhere the same name can be another file.
+            if (source := posixpath.join(posixpath.dirname(path), f"{module}.py")) in edits:
+                named[source][tuple(key)].add(path)
+    found = {}
+    for source, keys in named.items():
+        old, new = map(_methods, edits[source])
+        if users := set().union(*(keys[key] for key in keys.keys() & old.keys() if old[key] != new.get(key))):
+            found[source] = users
     return found.popitem() if len(found) == 1 else None
 
 
