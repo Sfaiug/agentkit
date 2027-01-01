@@ -660,13 +660,13 @@ def verify_work(lp, cmds=None):
 CHOSEN_STOP_POLL = 0.5   # seconds between stop checks while chosen groups run
 
 
-def _deal_chosen(tests, times, room):
+def _deal_chosen(tests, times, room, setup=None):
     """Deal `tests` longest recorded time first to the least-loaded group, up to
-    `ceil(total / longest)` and `room` places, at least one.
+    `room` places, starting with `ceil(total / longest)`, at least one.
 
     The longest may take far less this time, leaving the others crowded for nothing: they get one
     more group where they overfill theirs at the second longest time each, or at the median
-    change's target if that is more."""
+    change's target if that is more. With measured setup, price up to twice that many groups."""
     tests = list(tests)
     if len(tests) <= 1:
         return [tests]
@@ -680,9 +680,16 @@ def _deal_chosen(tests, times, room):
     count = max(1, min(most, room)) if most > 1 else 1
     if count == 1:
         return [tests]
-    # Only ever true with the longest past that target and more tests than groups.
-    if count < room and total - longest > (count - 1) * max(min(delivery_latency.TARGETS), second):
+    others, median = total - longest, min(delivery_latency.TARGETS)
+    if count < room and others > (count - 1) * max(median, second):
         count += 1
+    if setup is not None:
+        # Leave half the median target for landing and health.
+        floor = max(second, Fraction(median, 2))
+        startup = Fraction(str(setup))
+        def price(groups):
+            return max(floor, others / (groups - 1)) + (groups - count) * startup
+        count = min(range(count, min(2 * count, len(tests), room) + 1), key=price)
     # suite_times.passed rounds to tenths. A shorter estimate from another runner
     # could leave every zero in a group just a tenth lighter.
     zero_cost = max(Fraction(1, 10), min(s for _, s in durations if s > 0))
@@ -922,11 +929,11 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
     timing = suite_times.snapshot(lp.wt)
     times = timing[1]
     cost_path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
-    mem = max(gate.chosen_peaks(cost_path), default=mem)
+    mem, setup = gate.chosen_cost(cost_path, mem)
     cost = cpus, mem
     initial = helper.places(*cost, lp.wt)
     deadline = clock() + budget
-    groups = _deal_chosen(tests, suite_times.read(times), host.cpu_count())
+    groups = _deal_chosen(tests, suite_times.read(times), host.cpu_count(), setup)
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True, fill=fill,
                   blamed=True, snapshot=snapshot)
     confirmed_dicts, decidings = [{} for _ in groups], [{} for _ in groups]
@@ -1028,7 +1035,9 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                     [command], lp.wt, logs[index], None, max(0.0, deadlines[index] - clock()), log_fn,
                     only=groups[index], confirmed=confirmed_dicts[index], deciding=decidings[index],
                     checked=group_checked, **common)
-            gate.keep_chosen_peak(cost_path, decidings[index].get("peak_mb"))
+            decision = decidings[index]
+            first = measure[index] and index not in ran_there and result[0]
+            gate.keep_chosen_cost(cost_path, decision.get("peak_mb"), decision.get("setup") if first else None)
             if quick and result[0] is False and not quick.cancelled:
                 quick.reds[index] = result[1]
             return result
