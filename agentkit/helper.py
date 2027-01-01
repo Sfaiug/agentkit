@@ -438,6 +438,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     for alias in sorted(filter(lambda alias: rooms[alias][0], aliases),
                         key=lambda alias: rooms[alias][0][0] * (1 if turn else -1)):
         if useful and not useful(alias):
+            rooms[alias] = None, "was left out"
             continue
         fit = rooms[alias][0]
         # A machine whose role went is sent nothing more, nor granted what it answers after.

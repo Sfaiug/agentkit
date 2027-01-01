@@ -6635,7 +6635,9 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
     -- no helper, no recipe, no room, a red, the helper failing -- runs the list here at once
     (`run_done_when`), and that decides, below what the piece printed there.  A list naming
     AK_SHARD runs here, as a suite has its own way there (`run_suite`).  `checked` is as
-    `run_done_when` takes it: the list on the helper leaves one row."""
+    `run_done_when` takes it: the list on the helper leaves one row.  A helper where the list
+    last ended red and then passed here on that tree is left out for the rest of the round: it
+    would likely only be red there again, and the run here decides anyway."""
     say, there, asked = log or (lambda line: None), "", time.time()
     snapshot = check_activity.worker_state(run_dir)
     if cmds and not any(isinstance(cmd, Unsharded) or names_shard(cmd) for cmd in cmds):
@@ -6652,7 +6654,17 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
             f"bash -c {shlex.quote(line)} || exit"
             for i, (cmd, line) in enumerate(zip(cmds, lines)))
         there_command, files = pinned(script, suite_times.handed(cwd), only=only)
-        away, why = helper.start(*cost, cwd, lambda line: None, there_command, files=files)
+
+        def useful(alias):
+            code = history.red_only_there(checked, cmds, alias)
+            if code is None or not ran_to_end(code):    # a helper that lost the piece judged nothing
+                return True
+            say(f"done-when leaves out helper {machines.label(alias)}: this round the same commands "
+                f"failed there (exit {code}), then passed here on the same tree")
+            return False
+
+        away, why = helper.start(*cost, cwd, lambda line: None, there_command, files=files,
+                                 useful=useful if checked else None)
         if away:
             who = machines.label(away.alias)
             say(f"done-when on the suite helper {who}, as one piece")
