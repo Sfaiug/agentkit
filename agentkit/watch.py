@@ -9242,6 +9242,9 @@ def health(cfg, state, dry_run, log, names=None):
             if session.get("legacy") or session.get("exited"):
                 continue        # auth is read-only on these seats; no catch-all or capacity recovery
             notice = notify.last(name)
+            gave_up = notice["text"] if notice and typed_past(notice) else None
+            if (gave_up or entry.get("told")) and recorded_error(harness, name) == "":      # a later turn is on record there
+                clear_stall(name, {"told": True, "notice": gave_up})
             if holds_typing(name) and continued is None:
                 stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
                 continue        # an unanswered owner decision is never a reason to type a resume

@@ -365,6 +365,23 @@ class SeatErrorRecord(unittest.TestCase):
                 self.assertEqual(self.typed, [])
                 self.auth.assert_not_called()
 
+    def test_a_later_turn_on_record_ends_what_ak_gave_up_on(self):
+        """Whoever began it and however it goes.  A question in its alert's place stays, and a login's alert does."""
+        self.stack.enter_context(patch.object(watch, "sync_title"))
+        for harness, error, begun in (("claude", CASES[3], prompt("Your run ended.")), ("codex", CASES[7], started("turn-2"))):
+            for later, source, told, left in (
+                    ([], "stall", True, (True, True)), ([begun], "stall", True, (False, False)),
+                    ([begun], "stall", False, (False, False)),      # a bare rate limit's: the tick keeps no stall of it
+                    ([begun], "", True, (True, False)), ([begun], "auth", False, (True, False))):
+                with self.subTest(harness=harness, later=bool(later), source=source, told=told):
+                    name = self.record(harness, failed(harness, *error[1:4]) + later, "❯")
+                    watch.notify.record(name, "needs", "Which port?", watcher=bool(source), source=f"{source}:{name}:1")
+                    state = watch.load_state()
+                    state["stalls"].update({name: {"since": 1, "told": 2}} if told else {})
+                    watch.save_state(state)
+                    self.health(name)
+                    self.assertEqual((bool(watch.notify.last(name)), name in watch.load_state()["stalls"]), left)
+
     def test_an_answer_quoting_a_quota_is_no_stall_and_parks_nothing(self):
         for harness, pane in ANSWERS:
             with self.subTest(harness=harness, pane=pane):
