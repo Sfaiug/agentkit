@@ -4183,6 +4183,7 @@ SH
 chmod +x "$FBIN/gh"
 FR=$(newrepo repo-fork)
 git -C "$FR" remote add origin "$FUP"; git -C "$FR" push -q -u origin main
+git -C "$FR" remote set-head origin --auto >/dev/null
 sed "s|__REPO__|$FR|" "$WORK/retry-task.md" >"$WORK/task-fork.md"
 HOME="$FH" AGENTKIT_ADAPTER_DIR="$FAD" AGENTKIT_DISCORD_WEBHOOK=off PATH="$FBIN:$PATH" \
   ak run "$WORK/task-fork.md" --rounds 1 --exec opus --review astra >"$WORK/fork.log" 2>&1
