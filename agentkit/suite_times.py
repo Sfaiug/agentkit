@@ -95,9 +95,10 @@ def unreported(repo):
     """Whether a landing check of the suite the checkout `repo` declares ran whole to its end --
     the command, or each of its pieces (`AK_SHARD=<share> <suite>`) under one run on one tree --
     and the record holds no time of any test: its runner prints no `passed` line, so ak knows
-    none of its tests.  A plain row of a suite run in pieces ran one piece or some tests.  The
-    suite is its default branch's as last fetched, which landings ran: a checkout left behind it,
-    or on another branch, may declare an older one or none (17 Nov 2026: two projects whose
+    none of its tests.  A plain row of a suite that can run in pieces may be one piece or some
+    tests, so it counts only where its landing proved it whole (`verification_result.suite_passed`).
+    The suite is its default branch's as last fetched, which landings ran: a checkout left behind
+    it, or on another branch, may declare an older one or none (17 Nov 2026: two projects whose
     suites landed whole and reported nothing read as declaring no suite).  Landings, suite and
     times are this checkout's alone, whatever others share its name or git's environment names;
     one whose repository or suite git cannot read is not named."""
@@ -110,8 +111,8 @@ def unreported(repo):
         return False
     checks = history.landing_checks(name, project)
     try:
-        suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF,
-                                                  env=gitcall.base_env(repo))
+        env = checks and gitcall.base_env(repo)
+        suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF, env=env)
     except (config.Error, OSError):
         return False
     if not suite:
@@ -129,7 +130,15 @@ def unreported(repo):
             shares.setdefault((run, tree, count), set()).add(index)
     whole = whole or any(len(found) == int(count) for (_, _, count), found in shares.items()
                          if count.isdigit())
-    return whole and not read(_kept(project))
+    plain = {run for run, _, command, _ in checks if command == suite}
+    if plain and not whole:
+        from . import landing_report, verification_result
+        try:
+            found = landing_report.local_line(repo, env=env)
+        except OSError:
+            return False
+        whole = found and verification_result.suite_passed(found[1], project, suite, landed=plain)
+    return bool(whole) and not read(_kept(project))
 
 
 def read(text):

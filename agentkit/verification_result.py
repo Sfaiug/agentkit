@@ -370,8 +370,9 @@ def _recent(db, line):
         (line, None if indexed else "check", batch_replay.LIMIT))
 
 
-def suite_passed(line, repository, command):
-    """Has one recent landing or tip check passed this project's whole suite on this line?"""
+def suite_passed(line, repository, command, *, landed=None):
+    """Has one recent landing or tip check passed this project's whole suite on this line?  With
+    `landed`, run ids, only a landing check recorded under one of them counts."""
     if not (type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
             and all(type(s) is str and len(s) <= TEXT and s.strip() and "\0" not in s
                     for s in (line, command))):
@@ -392,7 +393,8 @@ def suite_passed(line, repository, command):
                 # An oversized decision or piece disqualifies only its own attempt.
                 with suppress(sqlite3.DataError):
                     row = db.execute(query, (rowid, line)).fetchone()
-                    if row and _passed(db, row, line, repository, command, digest, last, now):
+                    if (row and (landed is None or row[0] == "check" and row[1] in landed)
+                            and _passed(db, row, line, repository, command, digest, last, now)):
                         return True
     except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeError):
         pass

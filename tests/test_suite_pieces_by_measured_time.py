@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -20,8 +21,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 import every_file
 import suite_shares
-from agentkit import (config, gate, gitcall, helper, history, land, nightly, suite_times,
-                      task as taskfile, transitions, turns, worker)
+from agentkit import (config, gate, gitcall, helper, history, land, landing_history,
+                      landing_report, nightly, suite_times, task as taskfile, transitions, turns,
+                      verification_result, worker)
 from fixtures.live_runs import LiveRuns
 
 # name: (bytes, seconds it takes); by size test_big.py would fill a piece alone
@@ -517,6 +519,63 @@ class SilentLandings(LiveRuns):
         self.assertEqual(self.silent(), (False, False, False))
         self.landed("third", self.other, one, two)
         self.assertEqual(self.silent(), (False, True, False))
+
+    def test_a_plain_landing_of_a_splittable_suite_counts_only_proven_whole_on_its_line(self):
+        suite = ': "$AK_SHARD"; check'
+        self.declare(suite)
+        rules = "refs/remotes/origin/main"
+        self.git(self.repo, "update-ref", rules, "HEAD")
+        self.git(self.repo, "symbolic-ref", config.RULES_REF, rules)
+        self.git(self.repo, "remote", "add", "origin", "https://example.invalid/acme.git")
+        self.landed("bare", self.repo, suite)
+        self.assertEqual(self.silent(), (False, False, False))
+
+        def prove(run, kind="landing", decision="check", narrow=False, finish=True):
+            transitions.history_start({"run_id": run, "repo": str(self.repo)})
+            _, line = landing_report.local_line(self.repo)
+            tree = "b" * 40
+            with landing_history.check(
+                    config.RUNS / run, {"waiting_on": {"line": line}},
+                    {"tree_sha": tree, "head_sha": self.base}, decision, None,
+                    shadow=(tree, tree, (suite,))) as result:
+                with history.check((run, None, kind, self.base), suite, time.time(),
+                                   narrow=narrow) as ended:
+                    ended["exit"] = 0
+                result.outcome, result.marks = "pass", [0]
+            if finish:
+                history.finish_run(run, final_state="pass")
+
+        prove("narrow", narrow=True)
+        prove("chosen", kind="chosen")
+        prove("tip", kind="tip", decision="behind")
+        self.assertTrue(verification_result.suite_passed(
+            landing_report.local_line(self.repo)[1], history.suite_repository(self.repo), suite))
+        self.assertEqual(self.silent(), (False, False, False))
+        prove("whole", finish=False)    # its times may still come
+        self.assertEqual(self.silent(), (False, False, False))
+        history.finish_run("whole", final_state="pass")
+        # Git's environment names the other clone, whose origin is another line
+        store = str(self.other / ".git")
+        with patch.dict(os.environ, GIT_DIR=store, GIT_COMMON_DIR=store,
+                        GIT_WORK_TREE=str(self.other)):
+            self.assertEqual(self.silent(), (True, False, True))
+        with patch.object(landing_report, "local_line", side_effect=OSError("cannot fork")):
+            self.assertEqual(self.silent(), (False, False, False))
+        passed = verification_result.suite_passed
+
+        def publish(*args, **kw):
+            suite_times.keep(self.repo, self.log)
+            return passed(*args, **kw)
+
+        with patch.object(verification_result, "suite_passed", publish):
+            self.assertFalse(suite_times.unreported(self.repo))
+        suite_times._path(history.suite_repository(self.repo)).unlink()
+        self.assertTrue(suite_times.unreported(self.repo))
+        self.git(self.repo, "remote", "set-url", "origin", "https://example.invalid/web.git")
+        self.assertFalse(suite_times.unreported(self.repo))
+        self.git(self.repo, "remote", "set-url", "origin", "https://example.invalid/acme.git")
+        self.declare(suite + " --all")
+        self.assertFalse(suite_times.unreported(self.repo))
 
     def test_times_kept_while_the_landings_are_read_count(self):
         self.landed("first", self.repo)
