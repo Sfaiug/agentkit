@@ -2180,9 +2180,12 @@ def start_submission(name, expected, line, message_id, allow, *args, **kwargs):
                 and ("thread/queue/start", {"threadId": expected, "queuedSubmissionId": entry["id"]}))
 
     def still():
-        # Codex starts by id whatever was queued or edited since, so the queue is read on both sides of `allow`:
-        # before, for what `allow` reads to be newer than that answer; and last, as its owner's input is there.
-        return allow() is True and bool(standing(server))
+        # Codex starts by id whatever was queued or edited since, so the queue is read again after `allow`; the
+        # seat's records `allow` reads (pause, wait and question, hook) must stand as they were through that answer.
+        paths = config.session_path(name), config.seat_state_path(name), config.hook_facts_path(name)
+        records = lambda: [(read := config.read_regular_stat(path)) and read[1] for path in paths]
+        before = records()
+        return allow() is True and bool(standing(server)) and records() == before
     return queue_submission(name, expected, line, message_id, still, *args, goal=standing, **kwargs)
 
 

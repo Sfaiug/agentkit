@@ -173,12 +173,19 @@ class SideChat(MainResult):
         with meanwhile(lambda: self.standing[0].update(input=[{"type": "text", "text": "edited by its owner"}])):
             stands()
         self.standing[0]["input"] = sent
-        kept, reads = watch.seat_read("acme")["wait"], []
-        self.after_list = lambda: reads.append(1) or len(reads) == 2 and watch.seat_write(
-            "acme", wait=WAIT | {"at": 10000, "over": None})     # another wait, before the permission check
-        stands()
-        self.assertEqual(len(reads), 2)
-        watch.seat_write("acme", wait=kept)
+        kept = watch.seat_read("acme")["wait"]
+        newer = lambda: watch.seat_write("acme", wait=WAIT | {"at": 10000, "over": None})
+        for last, change, undo in (
+                (2, newer, lambda: watch.seat_write("acme", wait=kept)),    # before the permission check
+                (3, newer, lambda: watch.seat_write("acme", wait=kept)),    # after it, as the last read is answered
+                (3, lambda: looker.record("acme", "PermissionRequest", "Bash", ""), config.hook_facts_path("acme").unlink),
+                (3, lambda: config.set_seat_paused("acme", True), lambda: config.set_seat_paused("acme", False))):
+            reads = []
+            self.after_list = lambda: reads.append(1) or len(reads) == last and change()
+            stands()
+            self.assertEqual(len(reads), last)
+            self.after_list = QUIET
+            undo()
         send(), send()
         self.assertEqual((told(), self.standing, self.queued), (True, [], ["main"]))
 
