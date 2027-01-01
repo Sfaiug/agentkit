@@ -662,10 +662,10 @@ def state_lock():
 
 
 def standing(name, stall):
-    """That stall of a seat, or that `usage_refusal`; {} where it began before an alert of one that its owner typed
-    past (`stall_over`), though the save of an older read puts it back: what is there then is a new one.  A refusal
-    already acted on is none ak gave up on: it stays consumed when its transcript is redrawn."""
-    began = (isinstance(stall, dict) and not (stall.get("kind") or stall.get("handled"))
+    """That stall of a seat, or that `usage_refusal`; {} where it began before its owner typed past an alert of
+    one (`stall_over`), though the save of an older read puts it back: what is there then is a new one.  A login
+    or a safety check asks on, and a refusal already acted on stays consumed when its transcript is redrawn."""
+    began = (isinstance(stall, dict) and stall.get("kind") not in ("auth", "safety") and not stall.get("handled")
              and _stamp(stall.get("since", stall.get("at"))))
     return {} if began and began < (_stamp(seat_read(name).get("stall_over")) or 0) else stall or {}
 
@@ -9122,16 +9122,6 @@ def health(cfg, state, dry_run, log, names=None):
                 log(f"{name}: {entry.get('harness') or harness} can authenticate again; "
                     "cleared needs login")
                 entry = {}
-            # Before account recovery, which ends this pass on a rate limit drawn since.
-            if not blank and entry.get("kind") == "quiet" and (entry.get("pane") != pane or
-                    session.get("legacy") or session.get("exited")
-                    or not stuck_on(harness, tail, name)):
-                if entry.get("told") and not dry_run:
-                    forget(name, acknowledge=False, notice=entry.get("notice", stuck_notice(name, harness)))
-                    sync_seen(state, load_state())  # a stale save must not restore the quiet latch
-                else:
-                    stalls.pop(name, None)
-                entry = {}
             # Account recovery, like other capacity recovery, leaves closed seats alone.
             account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
             if account == "paused":
@@ -9140,6 +9130,15 @@ def health(cfg, state, dry_run, log, names=None):
                 continue
             if blank:
                 continue        # no screen: nothing below this can be decided on one
+            if entry.get("kind") == "quiet" and (entry.get("pane") != pane or
+                    session.get("legacy") or session.get("exited")
+                    or not stuck_on(harness, tail, name)):
+                if entry.get("told") and not dry_run:
+                    forget(name, acknowledge=False, notice=entry.get("notice", stuck_notice(name, harness)))
+                    sync_seen(state, load_state())  # a stale save must not restore the quiet latch
+                else:
+                    stalls.pop(name, None)
+                entry = {}
             if session.get("legacy") or session.get("exited"):
                 continue        # auth is read-only on these seats; no catch-all or capacity recovery
             notice = notify.last(name)
@@ -9241,12 +9240,12 @@ def health(cfg, state, dry_run, log, names=None):
             # Re-read the lifecycle generation and pane after potentially slow meter I/O.
             # The same lock keeps a resolved stall from being recreated by a stale tick.
             with nullcontext() if dry_run else state_lock():
-                current = pane_text(session)    # first: its owner may type while it is read
-                if (name in sync_seen(state, load_state()) or not _same_pane(session)
-                        or stalls.get(name, {}).get("told")):
-                    continue
-                if holds_typing(name) and continued is None:
+                if not _same_pane(session) or holds_typing(name) and continued is None:
                     continue    # a question may have arrived during slow meter I/O
+                current = pane_text(session)
+                # last: its owner may have typed past the alert of another error meanwhile
+                if name in sync_seen(state, load_state()) or stalls.get(name, {}).get("told"):
+                    continue
                 if observe(entry, current, harness, time.time(), name):
                     continue
                 now = time.time()

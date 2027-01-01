@@ -513,7 +513,7 @@ def answered(session, at, typed=None, replies=None, asked=()):
             return
         if previous and previous.get("watcher") is True:
             if (replies is None and typed and watch.typed_past(previous) and typed > previous["time"]
-                    and watch.seat_write(session, stall_over=previous["time"])):    # what ak gave up on (`watch.standing`)
+                    and watch.seat_write(session, stall_over=typed)):    # what ak gave up on (`watch.standing`)
                 clear(session, notice=previous["text"])
             return
         notice_ids = set()
