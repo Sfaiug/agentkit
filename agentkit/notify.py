@@ -1650,6 +1650,14 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     return bool(ids) and delivered.isdisjoint(ids)
 
 
+def _on_terminal(session, kind):
+    """Whether that seat's own terminal took the notice: none goes there while that kind is off."""
+    with suppress(config.Error):    # a broken destination blocks delivery, not the seat's own notice
+        if not channels.settings()[kind]:
+            return False
+    return terminal_notice(session, title(kind, session)) is True
+
+
 def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
     covers `completion`.  With `recheck`, a first needs waits while its queue cannot be confirmed."""
@@ -1714,11 +1722,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         if fresh:
             prior = card.get("terminal_queue")
             already = terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
-            enabled = True     # a broken destination blocks delivery, not the seat's own notice
-            with suppress(config.Error):
-                enabled = channels.settings()[kind]
-            if enabled and not already:
-                if terminal_notice(session, title(kind, session)) is True and terminal_queue:
+            if not already:
+                if _on_terminal(session, kind) and terminal_queue:
                     card["terminal_queue"] = [*terminal_queue, *(q for q in aside if isinstance(prior, list) and q in prior)]
                     with suppress(OSError):
                         _card_write(session, card)
@@ -1727,7 +1732,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         return _attempt(event, session=session, after=after.callback)
 
 
-def page(key, about, text, line=None, owed=False, mention=True, happened=False, plain=None):
+def page(key, about, text, line=None, owed=False, mention=True, happened=False, plain=None, seat=False):
     """Page the owner about no seat, once per `key` however often it is asked: the outbox
     keeps the event, so no later tick or restart queues it again. One the webhook did not
     take is tried again on a card's schedule and rules only when asked again, so a caller
@@ -1737,12 +1742,14 @@ def page(key, about, text, line=None, owed=False, mention=True, happened=False, 
     caller asks for again, is retried as a card is (`retry_pending`).
     It reads as a seat's question does, `about` standing where the seat's name would, or as
     `line` where given, pinging the owner if `mention`; `plain` is the line sent to channels
-    without Discord markup when it differs from `line`."""
+    without Discord markup when it differs from `line`.  A stalled `seat`'s terminal hears it too."""
     payload = channels.card_payload(line or title("needs", about), mention, plain=plain)
     key = _page_id(key)
     with ExitStack() as after, outbox_lock():
         event = _read_event(key)
         if event is None:
+            if seat:
+                _on_terminal(about, "needs")
             event = {"id": key, "session": None, "kind": "needs", "text": text,
                      "payload": payload, "message": text, "created_at": time.time(),
                      "sink": sink() is not None, "status": "pending", "attempts": 0,
@@ -1752,7 +1759,7 @@ def page(key, about, text, line=None, owed=False, mention=True, happened=False, 
             if not owed and _dropped(event, None):
                 return 0
             event.update(text=text, payload=payload, message=text)     # what is true now, until out
-        _attempt(event, after=after.callback)
+        _attempt(event, session=about if seat else None, after=after.callback)
         return 0 if event["status"] in ("delivered", "disabled") else 1
 
 
@@ -1863,14 +1870,14 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     # A card that is out stays as it went: input there is him looking, at a dialog as at a
     # question the seat asked, and his answer or the word changing (`transition`) ends its
     # episode.
-    previous = card
-    if answered_here or _replaced(session, card, answer, pending_sole=poll and wait > 0):
+    previous, alert = card, answer.get("alert")
+    if answered_here or card.get("alert") and not alert or _replaced(session, card, answer, pending_sole=poll and wait > 0):
         # A question left standing gets its minute from the answer, a new one from when
         # it was asked. A replacement only the screen says starts at this look.
         since = max(answered_at, declared.get("time", 0)) if answered_here and chat else now
         card = {"word": "needs you", "since": since,
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
-    elif card.get("sent"):
+    elif card.get("sent") and not (alert and alert == card.get("alert")):
         return 0
     card = _update_displayed(card, answer, now)
     if card is not previous:
@@ -1891,10 +1898,16 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     if bool(card.get("present")) != present:
         card.update(present=present, left=now)
         _card_write(session, card)
-    if present or now - card.get("left", 0) < CARD_WAIT or quiet < wait:
+    if (present or now - card.get("left", 0) < CARD_WAIT or quiet < wait) and not (alert and _read_event(_page_id(alert))):
         return 0
     from . import watch
     if watch.seat_closed_by_owner(session):
+        return 0
+    if alert:
+        # One page through its seat's turns, waits and dialogs, each an episode of its own; its card covers no other need.
+        if not card.get("sent"):
+            _card_write(session, {**card, "sent": True, "alert": alert})
+        page(alert, session, f"{TITLES['needs']} · {session}: {answer['reason']}", owed=True, seat=True)
         return 0
     displayed = card.get("displayed") or {}
     hold = wait > 0 and (answer.get("unconfirmed")

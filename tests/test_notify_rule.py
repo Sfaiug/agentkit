@@ -275,6 +275,27 @@ class Rule(unittest.TestCase):
         self.stall_tick("at_prompt")
         self.assertEqual(len(self.posts), 1, self.posts)
 
+    def test_a_stall_s_alert_goes_out_once_whatever_its_seat_does_meanwhile(self):
+        """Each row: what a look finds, how long after the last one, and the alerts and terminal notices so far."""
+        quiet, turn = ({"state": word, "hooked": word, "usage_wait": None} for word in ("at_prompt", "working"))
+        asks = {**quiet, "state": "asking", "authority": "hook", "evidence": "Make a.txt?"}
+        spent, moved = ({**quiet, "usage_wait": {"reason": "out of usage", "since": 9, **end}} for end in ({"until": 9e9}, {}))
+        clock, shown, *_ = [self.stack.enter_context(patch.object(where, name, return_value=what)) for where, name, what in (
+            (time, "time", time.time()), (notify, "terminal_notice", True), (notify, "installed_at", time.time() + 1),
+            (watch, "seat_model", ("claude", "anthropic")))]
+        with patch("urllib.request.urlopen", side_effect=OSError):      # Discord takes none yet, and then comes an update
+            self.stall_tick("at_prompt")
+        for found, after, sent, told in (
+                (turn, 9, 0, 1), (asks, 9, 0, 1), (quiet, 9, 0, 1), (quiet, 99, 1, 1), (turn, 9, 1, 1), (quiet, 9, 1, 1), (quiet, 99, 1, 1), (spent, 9, 1, 1),
+                (quiet, 99, 1, 1), (asks, 9, 1, 1), (asks, 55, 1, 1), (quiet, 9, 1, 1), (asks, 50, 1, 1), (asks, 99, 2, 2), (quiet, 99, 2, 2),
+                (asks, 99, 2, 2), (turn, 9, 2, 2), (quiet, 9, 2, 2), (moved, 9, 2, 2), (moved, 99, 3, 3), (turn, 9, 3, 3), (quiet, 99, 3, 3)):
+            clock.return_value += after
+            watch.seat_write("seat", **found)
+            notify.transition("seat", seat=self.seat())
+            self.assertEqual((len(self.posts), shown.call_count), (sent, told), (found, self.log))
+        notify.shaped("needs", "It is refused again.", session="seat", event_id="stall:seat:9")     # while that one stands
+        self.assertEqual(len(self.posts), 3)
+
     def test_v5d_an_hour_of_stall_on_a_working_seat_asks_once(self):
         state = self.stall_tick("working")
         # the seat is mid-turn, so the word is working: the question is asked and

@@ -4755,6 +4755,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     refused = heard is not None and (_stamp(found.get("hooked_at")) or 0) <= heard
     if heard is not None and not refused and last and last.get("watcher"):
         last = None
+    # the one alert of a stall, for the card pass (`notify.needs_transition`)
+    alert = {"alert": last["source"]} if card and last and str(last.get("source")).startswith(("stall:", "stuck:")) else {}
 
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
@@ -4801,7 +4803,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # So is a turn a safety check refused, whatever its runs, its `ak wait` and its usage do.
     if refused and last and not gone:
         return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time")}
+                "since": last.get("time"), **alert}
     # What ak moves in the seat besides what it waits on, each read at its own rung below.
 
     def done():
@@ -4972,7 +4974,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # nothing at all
     if last:
         return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time")}
+                "since": last.get("time"), **alert}
     asked = " ".join(str(found.get("evidence") or "").split()) if found.get(
         "state") == "asking" else ""
     if asked:
