@@ -2522,8 +2522,8 @@ def _registration(repo):
     return layout, backlink, settings
 
 
-_Integration = namedtuple("_Integration", "wt identity writing branch expected stop starting",
-                          defaults=(b"", (), (), ()))
+_Integration = namedtuple("_Integration", "wt identity writing branch expected stop starting aborting",
+                          defaults=(b"", (), (), (), False))
 
 
 def _operation(own):
@@ -2554,50 +2554,61 @@ def recorded_update(wt, branch, before, after, action):
             and git(wt, "rev-parse", "--verify", branch + "@{1}", check=False) == before)
 
 
-def _pick_files(wt, listing):
-    # Compare bytes, including files Git would ignore or pass through a clean filter.
-    files, directories = {}, {wt: {".git"}}
+def _pick_files(wt, listing, head, tip, env):
+    # Check raw bytes even where a clean filter or core.filemode could hide a change.
+    seen = {wt: retention.fingerprint(wt)}
     for line in filter(None, listing.split("\0")):
         entry, name = line.split("\t", 1)
         _, mode, oid, _ = entry.split()
         if any(part in ("", ".", "..", ".git") for part in name.split("/")):
             raise ValueError("invalid pick path")
         path = wt / name
-        files[path] = int(mode, 8), bytes.fromhex(oid)
-        while path != wt:
-            directories.setdefault(path.parent, set()).add(path.name)
-            path = path.parent
-    seen = {}
-    for directory, expected in directories.items():
-        seen[directory] = retention.fingerprint(directory)
-        with retention.reading(directory, directory=True) as fd:
-            if set(os.listdir(fd)) != expected:
-                raise ValueError(f"unexpected files in {directory}")
-    for path, (mode, oid) in files.items():
+        for parent in path.parents:
+            if parent in seen:
+                break
+            if not retention.safe(parent) or not parent.is_dir():
+                raise ValueError(f"unsafe pick directory at {parent}")
+            seen[parent] = retention.fingerprint(parent)
+        if mode == "160000" and not _populated(wt, name):
+            if path.exists():
+                seen[path] = retention.fingerprint(path)
+            continue
         info = path.lstat()
         seen[path] = retention._stat_fingerprint(info)
-        if not retention.matches_blob(path, info, mode, oid):
-            raise ValueError(f"changed file at {path}")
+        if mode == "120000":
+            if os.readlink(os.fsencode(path)) == _git_stdout(wt, "cat-file", "blob", oid):
+                continue
+        elif retention.matches_blob(path, info, int(mode, 8), bytes.fromhex(oid)):
+            continue
+        raise ValueError(f"changed file at {path}")
+    if _listing(wt, "ls-files", "--others", "--exclude-standard", "-z", env=env, check=True):
+        raise ValueError("unexpected files in checkout")
+    # Ignored output must be out of the way of abort and the next checkout.
+    extra = _listing(wt, "ls-files", "--others", "-z", env=env, check=True)
+    if extra:
+        paths = {Path(name) for name in extra.split("\0") if name}
+        parents = {parent for path in paths for parent in path.parents}
+        for ref in (head, tip):
+            restored = _listing(wt, "ls-tree", "-r", "--name-only", "-z", ref, check=True)
+            for path in map(Path, filter(None, restored.split("\0"))):
+                if path in parents or path in paths or not paths.isdisjoint(path.parents):
+                    raise ValueError(f"extra file in the way of rebase at {path}")
     return seen
 
 
 def _idle_pick(wt):
     # Git can close a lock before waiting for a hook. A lease alone misses that Git.
-    seen = False
-    for proc in retention.process_dirs():
-        if not proc.name.isdigit():
-            continue
-        seen |= int(proc.name) == os.getpid()
+    processes = {p.name: p for p in retention.process_dirs() if p.name.isdigit()}
+    if str(os.getpid()) not in processes:
+        raise ValueError("cannot verify running Git processes")
+    for proc in processes.values():
         with suppress(FileNotFoundError, ProcessLookupError):
             if (proc.stat().st_uid == os.getuid() and (proc / "comm").read_bytes().startswith(b"git")
                     and os.path.samefile(proc / "cwd", wt)):
                 raise ValueError(f"a git may still hold the index at {wt}")
-    if not seen:
-        raise ValueError("cannot verify running Git processes")
 
 
-def _pick_index(wt, tmp, tree, tip, retry, both_locks):
-    # Compare every entry, including stage and flags, without refreshing the real index.
+def _pick_index(wt, tmp, tree, tip, head, retry, locks, attached, seen):
     def entries(oid):
         return _listing(wt, "ls-tree", "-r", "-z", "--format=H %(objectmode) %(objectname) 0\t%(path)",
                         oid, check=True)
@@ -2605,20 +2616,27 @@ def _pick_index(wt, tmp, tree, tip, retry, both_locks):
     def staged(env=None):
         return _listing(wt, "ls-files", "-v", "--stage", "-z", check=True, env=env)
 
+    # Abort restores the reviewed index before reattaching HEAD.
     candidate, actual = entries(tree), staged()
-    if retry and actual == candidate:
-        return None, candidate
-    if not both_locks or actual != entries(tip):
-        raise ValueError("changed Git index")
-    fresh = tmp / "index"
-    env = {"GIT_INDEX_FILE": str(fresh)}
-    git(wt, "-c", "core.splitIndex=false", "read-tree", tree, env=env)
-    if staged(env) != candidate:
-        raise ValueError("cannot build the pick index")
-    return fresh, candidate
+    env = fresh = None
+    if retry and not locks and actual == entries(head):
+        candidate = actual
+    elif attached:
+        raise ValueError("abort did not restore the reviewed index")
+    elif not retry or actual != candidate:
+        if len(locks) != 2 or actual != entries(tip):
+            raise ValueError("changed Git index")
+        fresh = tmp / "index"
+        env = {"GIT_INDEX_FILE": str(fresh)}
+        git(wt, "-c", "core.splitIndex=false", "read-tree", tree, env=env)
+        if not retention.safe(fresh) or not fresh.is_file() or staged(env) != candidate:
+            raise ValueError("cannot build the pick index")
+        seen[fresh] = retention.fingerprint(fresh)
+    seen.update(_pick_files(wt, candidate, head, tip, env))
+    return fresh
 
 
-def _recover_pick(wt, own, stop, tip, head, action, stack):
+def _recover_pick(wt, own, stop, tip, head, action, attached, stack):
     """Finish only the index write of the recorded pick, never edit the worktree."""
     pick = own / "rebase-merge"
     index, lock, auto = (own / name for name in ("index", "index.lock", "AUTO_MERGE.lock"))
@@ -2632,8 +2650,7 @@ def _recover_pick(wt, own, stop, tip, head, action, stack):
             or not re.fullmatch("ak-[0-9a-f]{32}", action)
             or not retention.safe(pick) or not pick.is_dir()):
         raise ValueError("cannot identify the interrupted pick")
-    # Abort deletes rebase-merge wholesale. Only Git's single pick and our own
-    # interrupted preparations belong there.
+    # Abort deletes rebase-merge wholesale, including interrupted preparations.
     known = {"done", "git-rebase-todo", "git-rebase-todo.backup", "head-name", "onto", "orig-head",
              "author-script", "msgnum", "end", "interactive", "no-reschedule-failed-exec",
              "drop_redundant_commits", receipt.name}
@@ -2646,12 +2663,15 @@ def _recover_pick(wt, own, stop, tip, head, action, stack):
         raise ValueError("unsafe rebase input")
     seen = {path: retention.fingerprint(path) for path in inputs}
     stack.enter_context(integration_checkout(wt, writing=True, stop=stop))
-    if (integration.get().identity[1] != own or check_integration() != tip.encode()
-            or not recorded_update(wt, "HEAD", head, tip, f"{action} (start): checkout {tip}")):
+    history = git(wt, "log", "-g", "-3", "--format=%H %gs", "--no-show-signature", "HEAD", "--")
+    back = f"{head} rebase (abort): returning to {attached}\n" if attached else ""
+    if (integration.get().identity[1] != own or check_integration() != (head if attached else tip).encode()
+            or not history.startswith(f"{back}{tip} {action} (start): checkout {tip}\n{head} ")):
         raise ValueError("changed rebase start")
-    done = _metadata_input(pick / "done")[2]
-    if (not re.fullmatch(rb"pick " + head.encode() + rb"( [^\n]*)?\n", done)
-            or _metadata_input(pick / "git-rebase-todo")[2]
+    first, *rest = git(wt, "rev-list", "--reverse", head, "--not", tip).splitlines()
+    done, todo = (_metadata_input(pick / name)[2] for name in ("done", "git-rebase-todo"))
+    if (not re.fullmatch(rb"pick " + first.encode() + rb"( [^\n]*)?\n", done)
+            or [line.split(b" ", 2)[:2] for line in todo.splitlines()] != [[b"pick", oid.encode()] for oid in rest]
             or _metadata_input(own / "ORIG_HEAD")[2] != head.encode() + b"\n"
             or {"CHERRY_PICK_HEAD", "AUTO_MERGE"} & names
             or any(name.endswith(".lock") for name in names - {auto.name, lock.name})):
@@ -2667,14 +2687,13 @@ def _recover_pick(wt, own, stop, tip, head, action, stack):
                 locks[path] = fd
                 if retention._stat_fingerprint(os.fstat(fd)) != seen[path]:
                     raise ValueError(f"changed lock at {path}")
-        tree = git(wt, "merge-tree", "--write-tree", tip, head)
+        tree = git(wt, "merge-tree", "--write-tree", tip, first)
         if (not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", tree)
                 or (lock in locks and os.read(locks[lock], 1))
                 or (auto in locks and os.read(locks[auto], 66) != tree.encode() + b"\n")):
             raise ValueError("unexpected unfinished tree")
 
-        # Keep the identities of both locks through a second interruption. Git removes
-        # this receipt with rebase-merge on abort. Never claim a new lock on a retry.
+        # Remember both identities so a retry never claims a new lock.
         if retry:
             saved = _metadata_input(receipt)[2].splitlines()
             if (len(saved) != 4 or saved[:2] != [action.encode(), tree.encode()]
@@ -2685,12 +2704,7 @@ def _recover_pick(wt, own, stop, tip, head, action, stack):
             raise ValueError("missing or changed Git locks")
 
         tmp = Path(held.enter_context(tempfile.TemporaryDirectory(dir=pick, prefix=action + ".")))
-        fresh, candidate = _pick_index(wt, tmp, tree, tip, retry, len(locks) == 2)
-        if fresh:
-            if not retention.safe(fresh) or not fresh.is_file():
-                raise ValueError("unsafe temporary index")
-            seen[fresh] = retention.fingerprint(fresh)
-        seen.update(_pick_files(wt, candidate))
+        fresh = _pick_index(wt, tmp, tree, tip, head, retry, locks, attached, seen)
         _idle_pick(wt)
 
         def unchanged():
@@ -2745,7 +2759,7 @@ def abort_interrupted(wt, how, tip, branch, head, action):
     with ExitStack() as stack:
         if how == "rebase":
             try:
-                _recover_pick(wt, own, stop, tip, head, action, stack)
+                _recover_pick(wt, own, stop, tip, head, action, attached, stack)
             except (OSError, ValueError) as exc:
                 raise config.Error(f"cannot recover the interrupted rebase at {wt}: {exc}") from exc
         git(wt, how, "--abort")
@@ -2828,10 +2842,10 @@ def _look(current, env):
     if stop != current.stop and (current.expected or stop[:2] != current.starting[:2]):
         raise config.Error(f"unexpected or changed Git operation at {wt}")
     if stop and stop[0] == "rebase":
-        if branch != b"HEAD":
-            raise config.Error(changed)
         _, _, name, original = stop
         ref, old = name[2].strip(), original[2].strip()
+        if branch != b"HEAD" and not (current.aborting and branch == ref and oid == old):
+            raise config.Error(changed)
         if current.starting and old != current.starting[2]:
             raise config.Error(changed)
         if ref != b"detached HEAD":
@@ -2872,7 +2886,7 @@ def integration_checkout(wt, *, writing=False, failed=None, stop=()):
     """Require Git discovery to keep finding this registration, including in child commands."""
     wt = Path(wt).absolute()
     identity = _integration_identity(wt, writing)[0]
-    token = integration.set(_Integration(wt, identity, writing, stop=stop))
+    token = integration.set(_Integration(wt, identity, writing, stop=stop, aborting=bool(stop)))
     try:
         check_integration(hold_head=True)
         _refuse_enclosing(wt, identity[1], {})
