@@ -88,7 +88,8 @@ def push(lp):
     if not _origin_ready(lp):
         return False
     branch = lp.state["branch"]
-    head = gitcall.git(lp.wt, "rev-parse", "HEAD", check=False)
+    # The checkout can move between review and any push attempt.
+    head = lp.state["review"]["head_sha"]
     if lp.state.get("merge_method") == "rebase":
         # Rebase merges preserve the branch's messages, ignoring a merge commit body.
         # Change only the message: staged or untracked files cannot become checked code.
@@ -125,10 +126,10 @@ def push(lp):
         lp.state["delivery_origin"] = _origin(lp)
     ours.append(head)
     lp.write()
-    # Pin the lease so a sibling fetch cannot move it. A tag can share the branch's name.
+    # Pin the lease so a sibling fetch cannot move it. A tag can share the branch's name or a bare ID.
     try:
-        rc, out = git_push(lp, f"--force-with-lease={branch}:{seen}", "-u", "origin",
-                           f"refs/heads/{branch}")
+        rc, out = git_push(lp, f"--force-with-lease={branch}:{seen}", "origin",
+                           f"{head}^{{commit}}:refs/heads/{branch}")
     except _OriginChanged as exc:
         return roundloop.note(lp, str(exc), failed=True)
     if rc != 0:
@@ -141,6 +142,13 @@ def push(lp):
     lp.log(f"--- merge: pushed {branch} to origin")
     lp.state["delivery_sha"] = head
     lp.write()
+    # Push -u sets the upstream only for a named branch. A narrow clone can lack the
+    # tracking ref that git branch --set-upstream-to would need.
+    upstream = {"remote": "origin", "merge": f"refs/heads/{branch}"}
+    if gitcall.git(lp.wt, "config", "branch.autoSetupRebase", check=False).lower() in ("remote", "always"):
+        upstream["rebase"] = "true"
+    for key, value in upstream.items():
+        gitcall.git(lp.wt, "config", "--replace-all", f"branch.{branch}.{key}", value, check=False)
     return True
 
 
