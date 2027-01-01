@@ -4455,7 +4455,7 @@ class _SuiteMeasure:
             pass
 
 
-def flaky_record(command, failed, reruns, log_path, run_dir, log, how="failed"):
+def flaky_record(command, failed, reruns, log_path, run_dir, log, how="failed", *, narrow=False):
     """Keep the whole failure, even when its distinguishing lines precede the output cap: the
     record's head, and those lines at most OUT_CAP bytes, for `flaky_text`."""
     with tempfile.NamedTemporaryFile(dir=run_dir or log_path.parent,
@@ -4472,6 +4472,8 @@ def flaky_record(command, failed, reruns, log_path, run_dir, log, how="failed"):
         reran = keys if reran is None else reran & keys
     diff = "\n".join([line for line in lines if flaky_key(line) not in reran][:20])
     note = f"flaky: {command} {how}, then passed on its re-run"
+    if narrow:
+        note += " (named tests only)"
     if log is not None:
         log(f"done-when: {note}")
     return (f"{note}\nfailed output: {Path(saved.name).resolve()}",
@@ -5002,6 +5004,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             starts, helper_starts, first_shards = 0, 0, set()
             executed = set()
             doubtful = False    # a go ended no plain way or named a flake, or a piece went whole again
+            can_account = whole_tip or full_landing
 
             def over():
                 return run_record.stop_check(run_dir) or cancel.is_set() or (
@@ -5051,7 +5054,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 `why` where its place gave one; a `first` go stopped for silence goes again, and
                 any go silence stops names as its failed tests what it had not ended
                 (`unfinished`)."""
-                nonlocal starts, helper_starts, doubtful
+                nonlocal starts, helper_starts, doubtful, can_account
                 run_record.stop_check(run_dir)
                 with writing:
                     starts += 1
@@ -5230,7 +5233,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     elif split_attempts is not None and not there and (
                             killed or code != SUITE_BUSY or ran or tests or reported):
                         note_attempt(shard, only, tests, unclear)
-                    if bad_failed or whole_tip and raw_code != code:    # AK_FAILED contradicted a zero exit
+                    if raw_code != code:    # AK_FAILED contradicted a zero exit
+                        can_account = False
+                    if bad_failed:
                         doubtful = True
                     # A test its own runner saw fail, then pass, may be any piece's: no plain end.
                     if track_flakes and reported:
@@ -5778,7 +5783,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             reruns = dict.fromkeys(ran_alone.values())
                             flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
                                                        (path.read_bytes() for path in reruns),
-                                                       activity, run_dir, log, how))
+                                                       activity, run_dir, log, how, narrow=True))
                             passed = ran_alone
                         # one it did not run alone may fail there too: no go after the next
                         only, left = None, left - 1 if len(ran_alone) == len(only) else 0
@@ -5826,7 +5831,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 tests."""
                 nonlocal replay, doubtful
                 going, asked = {index: goes(index) for index in which}, {}
-                if whole_tip and spare_replay:
+                if can_account and spare_replay:
                     # A confirmation replaces the original result, even if its runner stopped
                     # at the first failure and never reached the other names.
                     first_failed = [test for index in which
@@ -5841,7 +5846,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     merged meanwhile (`land._one_confirmed_piece`), which needs the replays."""
                     if known or doubtful or None in results:
                         return []
-                    if whole_tip:
+                    if blamed and len(confirmed) == 1:
+                        tests, = confirmed.values()
+                    elif can_account:
                         if (len(confirmed) < (1 if split_attempts is None else 2)
                                 or not all(confirmed.values()) or pending
                                 or pieces_left.lost or last):
@@ -5854,8 +5861,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         labels = sorted(map(_norm_test_label, first_failed), key=len)
                         if any(_in_tests(test, labels[:i]) for i, test in enumerate(labels)):
                             return []
-                    elif blamed and len(confirmed) == 1:
-                        tests, = confirmed.values()
                     else:
                         return []
                     passed = {test for index in going

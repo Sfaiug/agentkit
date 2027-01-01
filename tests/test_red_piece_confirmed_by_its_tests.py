@@ -257,18 +257,67 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                     self.assertEqual(raw, {"1/2": [1, 0], "2/2": [1, 1, 1]})
                     self.assertLess(text.index("AK_SHARD=1/2 ---"), text.index("AK_SHARD=2/2 ---"))
 
+    def test_two_confirmed_landing_pieces_spare_the_whole_replay_but_keep_the_failure(self):
+        (self.root / "suite.sh").write_text("""
+            if [ -f "$AK_ONLY" ]; then
+                cat "$AK_ONLY" > "$AK_RAN"
+                grep -Fqx changed.py "$AK_ONLY" && exit 0
+                cat "$AK_ONLY" > "$AK_FAILED"
+                exit 1
+            fi
+            case "$1" in
+                1/3) echo "FAIL changed under load"; name=changed.py ;;
+                2/3) name=price.py ;;
+                3/3) name=tax.py ;;
+            esac
+            echo "$name" > "$AK_FAILED"
+            exit 1
+        """)
+        asked, kept = [], []
+        raw, pieces, confirmed, flaky = {}, {}, {}, []
+
+        def spare(tests):
+            asked.append(tests)
+            return lambda: kept.append(True)
+
+        with patch.object(gate, "derived_heavy_limit", return_value=3):
+            code, text, killed = gate.run_suite(
+                'bash suite.sh "$AK_SHARD"', 30, cwd=self.root, activity=self.run_dir / "live.log",
+                output=BytesIO(), run_dir=self.run_dir, blamed=True,
+                checked=(self.run_dir, None, "landing", "a" * 40),
+                spare_replay=spare, raw=raw, pieces=pieces, confirmed=confirmed, flaky=flaky)
+        self.assertEqual((code, killed), (1, False))
+        tests, = asked
+        self.assertCountEqual(tests, ["price.py", "tax.py"])
+        self.assertEqual(kept, [True])
+        self.assertEqual(confirmed, {"2/3": ["price.py"], "3/3": ["tax.py"]})
+        self.assertEqual(raw, {"1/3": [1, 0], "2/3": [1, 1, 1], "3/3": [1, 1, 1]})
+        self.assertEqual(pieces, {"1/3": 1, "2/3": 1, "3/3": 1})
+        self.assertEqual(flaky, ["changed.py"])
+        self.assertIn("--- AK_SHARD=1/3 ---\n[exit 1]\nits failed tests passed run alone; "
+                      "its whole replay was omitted", text)
+        self.assertIn("(named tests only)\nfailed output: ", text)
+        self.assertIn("\nFAIL changed under load", text)
+
     def test_only_plainly_confirmed_tip_pieces_can_offer_all_their_tests_for_pricing(self):
-        checked = self.run_dir, None, "tip", "a" * 40
+        self.check_pricing("tip")
+
+    def test_only_plainly_confirmed_landing_pieces_can_offer_all_their_tests_for_pricing(self):
+        self.check_pricing("landing")
+
+    def check_pricing(self, kind):
+        checked = self.run_dir, None, kind, "a" * 40
         for label, second, third, how in (
                 ("too dear", NAMED, ["other.py"], {}),
                 ("one piece", NAMED, [], {}),
                 ("one piece a repair may excuse", NAMED, [], {"split_attempts": []}),
                 ("shared", NAMED, NAMED[:1], {}),
                 ("file and case", NAMED, ["tests/test_acme.py"], {}),
+                ("contradictory original", NAMED, ["other.py"], {}),
                 ("contradictory exit", NAMED, ["other.py"], {}),
                 ("unanswered", NAMED, ["other.py"], {}),
                 ("known", NAMED, ["other.py"], {"known": ["old.py"]}),
-                ("landing", NAMED, ["other.py"], {"blamed": True, "checked": None})):
+                ("unchecked", NAMED, ["other.py"], {"blamed": True, "checked": None})):
             with self.subTest(label), patch.object(gate.host, "cpu_room", return_value=0):
                 asked, ran = [], []
 
@@ -279,15 +328,18 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                             failed.extend(ran)
                     else:
                         failed.extend({"1/3": ["flake.py"], "2/3": second, "3/3": third}[shard])
+                    if label == "contradictory original" and shard == "2/3":
+                        return 0
                     return int(bool(failed) and not (label == "contradictory exit" and only))
 
                 code, text, killed, retries = self.suite(
                     piece, count=3, ran_on_only=ran, spare_replay=asked.append,
-                    **{"checked": checked, **how})
+                    **{"checked": checked, "blamed": kind == "landing", **how})
                 self.assertEqual((code, killed), (1, False))
                 self.assertIn(("1/3", None), retries)
                 self.assertNotIn("whole replay was omitted", text)
-                if label in ("too dear", "one piece"):
+                if label in ("too dear", "one piece") or (
+                        kind == "landing" and label == "one piece a repair may excuse"):
                     tests, = asked
                     self.assertCountEqual(tests, second + third)
                 else:
