@@ -19,6 +19,7 @@ REASON = "GitHub is logged out: run `gh`"
 TWO = "■□□  ■■□"        # one task building, one in review
 TASKS = [(0, "moving"), (1, "moving")]
 BUTTONS = " ║ pause  models  □ first  stop   ↑  ↓  menu "
+GAP = "  "              # what an explanation leaves free before them
 RUNS = [BUTTONS[BUTTONS.index(first):] for first in (
     " ║", " models", " □", " stop", " ↑", " ↓", " menu")]
 
@@ -124,7 +125,7 @@ class SquaresAndButtons(Sandbox):
             self.dress(tasks, word)
             self.assertEqual(self.line(30), narrow)
             explained = left + "   reviewing 1m"
-            width = len(explained + BUTTONS)
+            width = len(explained + GAP + BUTTONS)
             self.assertEqual(self.line(width), (explained, BUTTONS))
             self.assertEqual(self.line(width - 1), (left, BUTTONS))
         self.assertEqual(self.line(90, "3.3a"),
@@ -137,7 +138,7 @@ class SquaresAndButtons(Sandbox):
         left = "  ■□□  ■□□  ■□□  ■■□"
         for extra in ("", "   4 stalled", "   1-2 building 2m   4 stalled",
                       "   1-2 building 2m   3 building 1m   4 stalled"):
-            self.assertEqual(self.line(len(left + extra + BUTTONS)), (left + extra, BUTTONS))
+            self.assertEqual(self.line(len(left + extra + GAP + BUTTONS)), (left + extra, BUTTONS))
 
     def test_room_beside_a_wait_explains_the_shared_check_before_one_build(self):
         tasks = [menu.Task(0, "moving", "acme", "building", 910, 1000),
@@ -149,7 +150,7 @@ class SquaresAndButtons(Sandbox):
         both = "3-6 running tests on helper 2m   " + wait
         for label in (wait, both, "1 building 1m   2 reviewing 2m   " + both):
             left = "  ■□□  ■■□" + "  ■■■" * 5 + "   " + label
-            self.assertEqual(self.line(len(left + BUTTONS)), (left, BUTTONS))
+            self.assertEqual(self.line(len(left + GAP + BUTTONS)), (left, BUTTONS))
 
     def test_a_shorter_wait_fits_before_falling_back_to_a_build(self):
         self.dress([menu.Task(0, "moving", "acme", "building", 1910, 2000),
@@ -159,7 +160,7 @@ class SquaresAndButtons(Sandbox):
         for label in ("1 building 1m", "3 model retry 21m", "2 waiting for a slot 2m",
                       "2 waiting for a slot 2m   3 model retry 21m"):
             left = f"{squares}   {label}"
-            self.assertEqual(self.line(len(left + BUTTONS)), (left, BUTTONS))
+            self.assertEqual(self.line(len(left + GAP + BUTTONS)), (left, BUTTONS))
 
     def test_the_first_redraw_can_read_an_older_sessions_squares_and_question(self):
         # The new layout can arrive before any of its text on a long write.

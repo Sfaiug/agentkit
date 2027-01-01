@@ -54,7 +54,7 @@ class IdleWord(unittest.TestCase):
             self.assertEqual(
                 statusbar.others(found[:3], "acme-b"),
                 dict.fromkeys((*statusbar.LIT, *statusbar.LIT.values(), statusbar.HIT), ""))
-        self.assertIn("1 other seat needs you", said)
+        self.assertIn("1 other needs you", said)
         self.assertNotIn("idle", said + folded)
 
 if __name__ == "__main__":
