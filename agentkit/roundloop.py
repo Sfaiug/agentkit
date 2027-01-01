@@ -1515,8 +1515,7 @@ def abort_integration(lp, how):
     so recovery must keep that pending review at the current round. The invalidated
     verdict stays invalidated.
     """
-    if gitcall.in_progress(lp.wt, how):
-        gitcall.git_out(lp.wt, how, "--abort")
+    gitcall.abort_in_progress(lp.wt, how)
     if (lp.state.get("review_pending") or {}).get("record") is not False:
         lp.state.pop("review_pending", None)
     lp.write()
@@ -1536,8 +1535,8 @@ def abort_stopped_integration(lp, how):
     A no-op abort (nothing in progress is already the clean tree) still reports back on head.
     """
     try:
-        rc, out = gitcall.git_out(lp.wt, how, "--abort") if gitcall.in_progress(lp.wt, how) else (0, "")
-    except gitcall.Stopped as exc:
+        rc, out = gitcall.abort_in_progress(lp.wt, how)
+    except config.Error as exc:
         lp.log(f"WARN could not abort the stopped {how} of {lp.state['branch']}: {exc}")
         return
     try:

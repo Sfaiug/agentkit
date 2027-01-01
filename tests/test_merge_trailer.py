@@ -46,10 +46,12 @@ class MergeTrailer(unittest.TestCase):
         self.git("config", "user.name", "Merge test")
         self.git("config", "user.email", "merge@localhost")
         (self.repo / "base.txt").write_text("base\n")
+        (self.repo / "AGENTS.md").write_text("---\nhealth: none\n---\n")
         self.commit("base")
         self.base = self.git("rev-parse", "HEAD")
         self.git("remote", "add", "origin", str(self.repo))
         self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
         self.git("checkout", "-q", "-b", "ak/fix-api")
         self.directory = config.RUNS / "merge-test"
         self.directory.mkdir()

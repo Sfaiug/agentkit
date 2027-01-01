@@ -243,6 +243,83 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         self.assertEqual(self.swapped_out(), [self.old])
         self.assertEqual(git(versions.kept(), "rev-parse", "HEAD"), self.old)
 
+    def interrupt_after_swap(self):
+        real = versions.exchange
+
+        def exchange(one, other):
+            real(one, other)
+            raise KeyboardInterrupt
+        with patch.object(versions, "exchange", exchange), self.assertRaises(KeyboardInterrupt):
+            self.go_live()
+
+    def check_records(self, keep):
+        replaced, = set(keep.parent.iterdir()) - {keep}
+        for path in (self.clone, replaced, keep):
+            self.assertEqual((versions.owned(path) / "gitdir").read_text().strip(),
+                             str(path / ".git"))
+        return replaced
+
+    def test_back_repairs_an_intermediate_move_cut_off_after_the_swap(self):
+        self.go_live()
+        self.push("third")
+        self.go_live(final=False)
+        keep = versions.kept()
+        fourth = self.push("fourth")
+        self.interrupt_after_swap()
+        self.live(fourth)
+        with patch.dict(os.environ, {"AK_NOTIFY_SINK": "dry-run"}), redirect_stdout(io.StringIO()):
+            self.assertEqual(back.main([]), 0)
+        self.live(self.new)
+        self.check_records(keep)     # even when Git happened to leave live/.git pointing at the right record
+
+    def test_intermediate_moves_repair_before_install_and_scan_after_it(self):
+        self.go_live()
+        third = self.push("third")
+        self.interrupt_after_swap()     # the kept version's record still names the live checkout
+        keep, scans = versions.kept(), []
+        pending = config.STATE / update.PENDING
+
+        def progress(done, total):
+            if done == total - 1:     # install.sh is about to read the checkout
+                self.live(fourth)
+                replaced = self.check_records(keep)
+                self.held.add(str(replaced))
+
+        def processes():
+            with update.moving() as lock:
+                self.assertIsNone(lock)
+            scans.append((self.installs(), pending.exists(), versions.kept()))
+            return self.held, {}
+
+        with patch.object(gc, "tmp_processes", processes), redirect_stdout(io.StringIO()):
+            fourth = self.push("fourth")
+            self.assertEqual(update.update_agentkit(progress), 0)
+            self.live(fourth)
+            self.assertEqual(self.swapped_out(), sorted([self.new, third]))
+            self.held.clear()
+            (self.clone / "mine").touch()
+            (self.root / "broken").touch()
+            fifth = self.push("fifth")
+            self.assertEqual(update.update_agentkit(), 3)
+        self.live(fifth)
+        self.assertEqual(scans, [(2, False, keep), (3, True, keep)])
+        self.assertTrue(pending.exists())
+        self.assertEqual(self.swapped_out(), sorted([self.new, fourth]))
+
+    def test_a_failed_client_start_keeps_the_failed_checkout_after_restoring(self):
+        self.go_live(final=False)
+        (config.STATE / "server").write_text("acme\n")
+        third = self.push("third")     # no bin/ak to start
+        with patch.dict(os.environ, {"AK_NOTIFY_SINK": "dry-run"}), \
+                patch.object(gc, "tmp_processes", return_value=(set(), {})), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(update.update_agentkit(), 1)
+        self.live(self.old)
+        self.assertEqual(self.installs(), 3)
+        self.assertFalse((config.STATE / update.PENDING).exists())
+        self.assertIsNone(versions.kept())
+        self.assertEqual(self.swapped_out(), [third])
+
     def test_a_tick_completing_during_checkout_sets_the_new_way_back(self):
         self.go_live(final=False)
         third = self.push("third")
@@ -355,13 +432,8 @@ class InstallSwitchesInOneStep(unittest.TestCase):
 
     def test_the_version_the_code_before_the_lock_put_live_is_locked_at_its_next_tick(self):
         self.go_live()
-        third, real = self.push("third"), versions.exchange
-
-        def exchange(one, other):
-            real(one, other)
-            raise KeyboardInterrupt     # the tick, killed the moment after its swap
-        with patch.object(versions, "exchange", exchange), self.assertRaises(KeyboardInterrupt):
-            self.go_live()
+        third = self.push("third")
+        self.interrupt_after_swap()
         self.assertEqual(versions.kept(), next(     # made before the swap: the version replaced
             path for path in (config.HOME / versions.VERSIONS).iterdir()
             if git(path, "rev-parse", "HEAD") == self.new))

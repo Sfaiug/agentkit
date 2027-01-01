@@ -2078,7 +2078,8 @@ fi
 # then done.  Every model of a harness opens the same program, so any of them proves its seat:
 # on 28 Nov 2026 Fable's spent week left Claude Code's seat unproven while Opus had room.  A
 # harness whose screen changed under ak leaves ak's lines unsent, and ak keeps a harness upgrade
-# only where this suite fails nothing new: each harness is a label of its own, as check 3's are.
+# only where this suite fails nothing new: each harness is a label of its own, as check 3's are,
+# and so is a first line that got no Enter or stayed after one, so neither excuses the other.
 # A model's name may hold any character, so each comes NUL-ended, with its seat's as `ak orch`
 # spells it.  Each window is the seat's login's, as skip_spent reads it below.  This seat makes a
 # model request.
@@ -2099,7 +2100,7 @@ while IFS= read -r -d '' -u 3 HARNESS && IFS= read -r -d '' -u 3 MODEL &&
   # A line ak puts off waits for its next pass; here one more seat, a new one, is asked instead.
   for _ in 1 2; do
     newseat "$MODEL" "$SEAT" >"$WORK/seat-6h-$HARNESS.log" 2>&1
-    python3 "$REPO/tests/probe_seat.py" "$SEAT" >"$WORK/probe-$HARNESS.log" 2>&1
+    python3 "$REPO/tests/probe_seat.py" "$SEAT" --send-status >"$WORK/probe-$HARNESS.log" 2>&1
     PROBERC=$? WHY=""
     ak orch stop "$SEAT" >>"$WORK/seat-6h-$HARNESS.log" 2>&1
     ak orch stop "$SEAT" >>"$WORK/seat-6h-$HARNESS.log" 2>&1
@@ -2114,7 +2115,8 @@ while IFS= read -r -d '' -u 3 HARNESS && IFS= read -r -d '' -u 3 MODEL &&
   if [ -z "$WHY" ]; then
     ok_call "6h $HARNESS: $MODEL's seat took ak's longest line, read working on it, and came back to its prompt"
   else
-    no "6h $HARNESS: $WHY"
+    case $PROBERC in 80) CHECK=6h.before-enter ;; 81) CHECK=6h.after-enter ;; *) CHECK=6h ;; esac
+    no "$CHECK $HARNESS: $WHY"
     tail -n +2 "$WORK/probe-$HARNESS.log" | sed 's/^/      /'
   fi
 done 3<"$WORK/6h-seats"

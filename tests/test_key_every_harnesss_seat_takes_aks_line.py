@@ -64,17 +64,18 @@ def show(screen, name):
 class SeatCheck:
     """Block 6h run on fake adapters, for each test case that inherits it."""
 
-    def adapters(self, home, seats=SEATS):
-        """The fake adapters: a seat on akpane.py for each of `seats`, and for every other
-        harness of SEATS and ABSENT a manifest whose program is a path nothing is at."""
+    def adapters(self, home, seats=SEATS, pane=()):
+        """The fake adapters: a seat on akpane.py for each of `seats`, given `pane` as its last
+        words, and for every other harness of SEATS and ABSENT a manifest whose program is a
+        path nothing is at."""
         adapters, panes = home.root / "adapters", home.root / "panes"
         adapters.mkdir()
         panes.mkdir()
         for name, screen in seats.items():
-            command = shlex.join(["sh", "-c", 'cp "$1" "$3" && exec "$0" "$2" "$3" "$4"',
+            command = shlex.join(["sh", "-c", 'cp "$1" "$3" && shift && exec "$0" "$@"',
                                   sys.executable, str(FIXTURES / screen),
                                   str(FIXTURES / "akpane.py"), str(panes / f"{name}.txt"),
-                                  str(panes / f"{name}.typed")])
+                                  str(panes / f"{name}.typed"), *pane])
             adapter = adapters / f"{name}.sh"
             adapter.write_text("#!/bin/sh\ncase $1 in\n  auth) echo 'a fake login'; exit 0 ;;\n"
                                f"  interactive) echo {shlex.quote(command)}; exit 0 ;;\n"
@@ -171,6 +172,24 @@ class EveryHarnesssSeatTakesAksLine(SeatCheck, unittest.TestCase):
                 self.assertIn(verdict, done.out, done.err)
                 lines = (home.root / "panes/claude.typed.lines").read_text().splitlines()
                 self.assertEqual(len(lines), entered, lines)
+
+    def test_a_first_line_left_unsent_says_whether_its_enter_went(self):
+        with Home() as home:
+            # A composer mark absent from the screen: the line never shows there, so no Enter.
+            adapters = str(self.adapters(home, {"claude": PROMPT}, ["never-drawn"]))
+            done = self.check(home, (), AGENTKIT_ADAPTER_DIR=adapters)
+            self.assertIn("FAIL  6h.before-enter claude: step 2: ", done.out, done.err)
+            self.assertEqual((home.root / "failed").read_text(), "6h.before-enter claude\n")
+            self.assertFalse((home.root / "panes/claude.typed.lines").exists())
+            line = (home.root / "panes/claude.typed").read_text()
+        with Home() as home:
+            # The Enter is taken, and the screen it brings still holds the line.
+            held = (FIXTURES / PROMPT).read_text().replace("❯", f"❯ {line}", 1)
+            asks = home.write("asks.json", {line: held})
+            adapters = str(self.adapters(home, {"claude": PROMPT}, ["❯", str(asks)]))
+            done = self.check(home, (), AGENTKIT_ADAPTER_DIR=adapters)
+            self.assertIn("FAIL  6h.after-enter claude: step 2: ", done.out, done.err)
+            self.assertEqual((home.root / "failed").read_text(), "6h.after-enter claude\n")
 
     def reading(self, home, week):
         """The suite's usage reading: login acme's week of Anthropic `week`% used, Fable's own cap

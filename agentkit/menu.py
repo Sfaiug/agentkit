@@ -6453,7 +6453,8 @@ def _through_choices(cfg, harness, listed, screen, seen=None):
                if (entry := cfg["models"][name])["harness"] == harness
                and isinstance(model := entry.get("model"), str)}
     choices = []
-    for model in _offered(harness, *screen, cfg=cfg, keep=running, seen=seen):
+    # with no provider ready no model could show, and a failed ask would hold off the next one
+    for model in _offered(harness, *screen, cfg=cfg, keep=running, seen=seen) if ready else ():
         provider = model["id"].partition("/")[0]
         if provider in ready:
             choices.append((((harness, provider), model),
@@ -6562,8 +6563,7 @@ def config_add(cfg, keyboard, through):
         if not choices and not note:
             note = (f"nothing here holds {finding}" if finding
                     else f"the {through} catalog names no model" if picked
-                    else f"{through} has no model to offer" if seen or listed
-                    else f"{through} lists no model or provider")
+                    else f"{through} has no model to offer")
         adding = len(picked) == len(ADD_STEPS) - 1
         at = min(ats[-1], max(0, len(choices) - 1))
         # what Enter does on each row: the longest sizes the page, so a hover never turns it

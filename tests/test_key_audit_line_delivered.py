@@ -57,6 +57,10 @@ class Ticks:
         cls.ticks = []
         for _ in range(2):
             done = home.tick()
+            if not cls.seat.pane and not done.code:
+                # The tick can return before the resumed harness logs its conversation.
+                cls.seat.pane = home.tmux("display-message", "-p", "-t", "=audit:", "#{pane_id}").out.strip()
+                cls.seat._settle()
             cls.ticks.append(SimpleNamespace(
                 done=done, state=cls.audit(), typed=cls.seat.typed(),
                 resumed=[argv[argv.index("--resume") + 1] for argv in home.calls("claude")
