@@ -790,6 +790,10 @@ class Pending(unittest.TestCase):
                                f"with patch('os.getcwd', side_effect=FileNotFoundError): exec({CASE!r})\n"))
         self.assertTrue(passes("import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
                                "    async def test_ok(self): self.assertEqual(4, 4)\n"))
+        (self.repo / "base64.py").write_text("def b64encode(data): return b'YQ'\n")
+        self.assertFalse(passes("import unittest\nfrom base64 import b64encode\nclass C(unittest.TestCase):\n"
+                                "    def test_pad(self): self.assertEqual(b64encode(b'a'), b'YQ==')\n"))
+        (self.repo / "base64.py").unlink()
         for bad in ("", "x = 0\n", "def test_silent(): assert False\n", skipped,
                     "import sys\nsys.exit(0)\n",
                     "import sys, unittest\nclass C(unittest.TestCase):\n    def test_x(self): sys.exit(0)\n",
@@ -797,6 +801,10 @@ class Pending(unittest.TestCase):
                     "    def test_a(self): os._exit(0)\n    def test_b(self): self.assertEqual(99, 100)\n",
                     "import atexit, os, unittest\natexit.register(os._exit, 0)\n"
                     "class C(unittest.TestCase):\n    def test_b(self): self.assertEqual(99, 100)\n",
+                    "import signal, unittest\nclass C(unittest.TestCase):\n"
+                    "    def test_a(self):\n        unittest.installHandler()\n"
+                    "        signal.raise_signal(signal.SIGINT)\n        self.assertEqual(4, 4)\n"
+                    "    def test_b(self): self.assertEqual(99, 100)\n",
                     "import unittest\nclass C(unittest.TestCase):\n"
                     "    async def test_fee(self): self.assertEqual(99, 100)\n",
                     "import unittest\nclass C(unittest.TestCase):\n"

@@ -170,14 +170,31 @@ def reject_unrun(value):
             value.close()
         raise TypeError("unittest test method returned unexecuted " + type(value).__name__)
 
+def checked_async_call(self, method):
+    reject_unrun(self._callMaybeAsync(method))
+
 unittest.TestCase._callTestMethod = lambda self, method: reject_unrun(method())
-unittest.IsolatedAsyncioTestCase._callTestMethod = lambda self, method: reject_unrun(self._callMaybeAsync(method))
 unittest.FunctionTestCase.runTest = lambda self: self._testFunc()
+""" if root else ""
+    result_hooks = """
+    stopped = False
+
+    def stop(self):
+        self.stopped = True
+        super().stop()
+
+    def startTest(self, test):
+        super().startTest(test)
+        async_case = sys.modules.get("unittest.async_case")
+        if async_case and async_case.IsolatedAsyncioTestCase._callTestMethod is not checked_async_call:
+            async_case.IsolatedAsyncioTestCase._callTestMethod = checked_async_call
 """ if root else ""
     passed = (
         'file = os.path.normpath(getattr(module, "__file__", None) or "")\n'
+        '        async_case = sys.modules.get("unittest.async_case")\n'
+        '        is_async = bool(async_case and isinstance(test, async_case.IsolatedAsyncioTestCase))\n'
         '        unrun = (inspect.isgeneratorfunction(ran) or inspect.isasyncgenfunction(ran)\n'
-        '                 or inspect.iscoroutinefunction(ran) and not isinstance(test, unittest.IsolatedAsyncioTestCase))\n'
+        '                 or inspect.iscoroutinefunction(ran) and not is_async)\n'
         '        self.passed |= (not unrun and os.path.dirname(file) == tests\n'
         '                        and os.path.basename(file).startswith("test_") and file.endswith(".py"))'
         if root else
@@ -186,6 +203,7 @@ unittest.FunctionTestCase.runTest = lambda self: self._testFunc()
     skip_git = '\n    if path == tests and ".git" in dirs:\n        dirs.remove(".git")' if root else ""
     top = "None" if root else '"." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None'
     finish = (
+        'if result.stopped or result.shouldStop:\n    sys.exit("unittest stopped before it finished")\n'
         'if not result.wasSuccessful():\n    sys.exit(1)\nos.write(w, token)\nos.close(w)\nsys.exit(0)'
         if root else
         'sys.exit(not result.wasSuccessful())'
@@ -199,7 +217,7 @@ tests = {target}
 {guard}
 class Results(unittest.TextTestResult):
     passed = False
-
+{result_hooks}
     def addSuccess(self, test):
         super().addSuccess(test)
         ran = getattr(test, "_testFunc", None) or getattr(test, getattr(test, "_testMethodName", ""), None)
