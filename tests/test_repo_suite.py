@@ -385,11 +385,11 @@ class Pending(unittest.TestCase):
     def test_unittest_abstains_on_competing_collections_and_links(self):
         (self.repo / "tests").mkdir()
         (self.repo / "tests/test_fee.py").write_text(CASE)
-        for path in ("tests/latest.py", ".keep", "uv.lock", "poetry.lock", "src/acme/py.typed",
-                     "data/.gitkeep", "billing/templates/invoice.html"):
-            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
-            (self.repo / path).touch()
+        extras = ["tests/latest.py", ".keep", "uv.lock", "poetry.lock", "src/acme/py.typed",
+                  "data/.gitkeep", "billing/templates/invoice.html"]
+        self.assertEqual(suite_entry.unittest_paths(["tests/test_fee.py", *extras]), ["tests/test_fee.py"])
         (self.repo / "pyproject.toml").write_text('[project]\nname = "acme"\n[project.scripts]\nacme = "acme:main"\n')
+        (self.repo / "setup.cfg").write_text("[options.entry_points]\nconsole_scripts =\n    app = acme.scripts:main\n")
         self.git("add", ".")
         self.commit("---\nusers: none\nhealth: none\n---\n")
         self.assertEqual(gitcall.declared_suite(self.repo), suite_entry.UNITTEST)
@@ -400,31 +400,27 @@ class Pending(unittest.TestCase):
                      "dodo.py", "tasks.py"):
             with self.subTest(path=path):
                 self.assertIsNone(suite_entry.unittest_paths(["tests/test_fee.py", path]))
-        for table in ("poe.tasks", "taskipy.tasks", "pixi.tasks", "hatch.envs.default.scripts"):
+        for table in ("tool.poe.tasks", "tool.taskipy.tasks", "tool.pixi.tasks", "tool.hatch.envs.default.scripts",
+                      "tool.tox.env_run_base", "project.scripts"):
             with self.subTest(table=table):
-                raw = f'[tool.{table}]\ntest = "python audit.py"\n'.encode()
+                raw = f'[{table}]\ntest = "acme.dev:test"\n'.encode()
                 self.assertIsNone(suite_entry.discover(lambda *p: {"pyproject.toml": raw}, self.fail))
-        for path in ("test.sh", "tests/test_link.py", "tests/__init__.py"):
-            with self.subTest(path=path):
-                target = self.repo / path
-                if path in ("test.sh", "tests/test_link.py"):
-                    target.symlink_to("missing")
-                else:
-                    target.write_text("def load_tests(*args): return None\n")
-                self.git("add", path)
-                self.git("commit", "-qm", "competing suite")
-                self.assertIsNone(gitcall.declared_suite(self.repo))
-                self.git("rm", path)
-        (self.repo / "pyproject.toml").write_text('[tool.tox.env_run_base]\ncommands = [["python", "audit.py"]]\n')
-        self.git("commit", "-qam", "competing tox suite")
-        self.git("update-ref", config.RULES_REF, "HEAD")
-        with self.assertRaisesRegex(run.Refused, "missing tests:"):
-            run.require_project_contract(self.repo)
+        cfg = b"[options.entry_points]\nconsole_scripts =\n    test = acme.dev:test\n"
+        self.assertIsNone(suite_entry.discover(lambda *p: {"setup.cfg": cfg}, self.fail))
+        for path in ("test.sh", "tests/test_link.py"):
+            (self.repo / path).symlink_to("missing")
+            self.git("add", path)
+            self.git("commit", "-qm", "competing suite")
+            self.git("update-ref", config.RULES_REF, "HEAD")
+            with self.assertRaisesRegex(run.Refused, "missing tests:"):
+                run.require_project_contract(self.repo)
+            self.git("rm", path)
 
     def test_unittest_requires_plain_cases_without_hidden_or_replaced_tests(self):
         def accepts(source):
             return suite_entry.unittest_module("tests/test_fee.py", source.encode())
 
+        self.assertFalse(suite_entry.unittest_module("tests/__init__.py", b"def load_tests(*args): return None\n"))
         self.assertTrue(accepts(CASE + 'if __name__ == "__main__": unittest.main()\n'))
         direct = CASE.replace("import unittest", "from unittest import TestCase").replace("unittest.TestCase", "TestCase")
         self.assertTrue(accepts(direct))

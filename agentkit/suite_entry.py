@@ -79,23 +79,31 @@ def discover(read, fallback=None):
     if b"\0" in raw:
         return None
     try:
-        tool = tomllib.loads(raw.decode()).get("tool", {})
+        data = tomllib.loads(raw.decode())
+        tool = data.get("tool", {})
         if not isinstance(tool, dict):
             return None
         pytest = tool.get("pytest")
         if isinstance(pytest, dict) and isinstance(pytest.get("ini_options", {}), dict):
             return PYTEST
-        if not fallback or _task_settings(tool):
+        project = data.get("project", {})
+        if not fallback or not isinstance(project, dict) or _task_settings(tool):
             return None
     except (ValueError, RecursionError):
         return None
-    if _TASK_SETTING.search(files.get("setup.cfg", b"").decode(errors="replace")):
-        return None
+    for group in ("scripts", "gui-scripts"):
+        entries = project.get(group, {})
+        if not isinstance(entries, dict) or any(map(_OTHER_SUITE.search, entries)):
+            return None
+    for line in _commands(files.get("setup.cfg", b"").decode(errors="replace")):
+        parts = line.split("=")
+        if _TASK_SETTING.search(parts[0]) or any(_OTHER_SUITE.search(name.strip()) for name in parts[:-1]):
+            return None
     return fallback()
 
 
 def _task_settings(node):
-    # Tool environments can nest tasks or scripts. [project.scripts] installs console entry points.
+    # Tool environments can nest tasks or scripts.
     if isinstance(node, dict):
         return any(_TASK_SETTING.fullmatch(key) or _task_settings(value) for key, value in node.items())
     return isinstance(node, list) and any(map(_task_settings, node))
