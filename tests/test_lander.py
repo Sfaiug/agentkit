@@ -296,14 +296,15 @@ class Lander(LanderFixture, unittest.TestCase):
         draft.write_text("owner draft")
         suite = ('git clean -fd -- build/ && git cat-file -e HEAD:work.txt && '
                  'git cat-file -e HEAD:tip.txt && git diff --quiet HEAD && '
+                 'test "$PYTEST_ADDOPTS" = --strict-markers && '
                  'test "$(git config --bool acme.ready)" = false')
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
         (config.ENV / "acme.env").write_text(
             f"ACME_LANDING=from-env\nGIT_WORK_TREE={other}\nGIT_INDEX_FILE={other}/.git/index\n"
-            f"GIT_CONFIG={other}/.git/config\n")
+            f"GIT_CONFIG={other}/.git/config\nPYTEST_ADDOPTS=--strict-markers\n")
         with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_COMMON_DIR=str(other / ".git"),
-                        GIT_CONFIG=str(other / ".git/config")):
-            keys = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG")
+                        GIT_CONFIG=str(other / ".git/config"), PYTEST_ADDOPTS="-k smoke"):
+            keys = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG", "PYTEST_ADDOPTS")
             before = [os.environ.get(key) for key in keys]
             land.check_line(self.turn)
             self.assertEqual([os.environ.get(key) for key in keys], before)

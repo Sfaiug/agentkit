@@ -250,6 +250,45 @@ class AnswerTypedIntoTurn(Sandbox):
                 self.tick_at(1010.0)
             self.assertEqual(read.called, self.harness.names_answered)
 
+    def test_what_they_type_after_the_alert_of_a_stall_ends_it(self):
+        """It was said at 955, and their prompt's hook runs first.  One of a safety check, or of a login, asks on."""
+        for source, text, typed, left in (
+                ("stall:old-name:900", "stalled", 970.0, False),
+                (f"stall:{SEAT}:900", "stalled", 940.0, True),
+                (f"stall:{SEAT}:900", watch.SAFETY_REFUSAL, 970.0, True),
+                (f"stall:{SEAT}:900", SEAT + watch.SAFETY_OFF, 970.0, True),
+                (f"auth:{SEAT}:claude:900", "logged out", 970.0, True),
+                (f"stuck:{SEAT}:900", "stalled", 970.0, True)):
+            notify.record(SEAT, "needs", text, time=955.0, source=source, watcher=True)
+            notify.answered(SEAT, 980.0, typed=950.0)    # read for the alert before it
+            notify.answered(SEAT, 980.0, typed=970.0, replies=[])
+            self.assertTrue(notify.last(SEAT))
+            self.harness.said = [typed] if left else []
+            with patch.object(notify.time, "sleep", side_effect=lambda _: self.harness.said.append(typed)):
+                notify.answer_written(SEAT, 980.0, wait=0 if left else 60)
+            self.assertEqual(bool(notify.last(SEAT)), left, source)
+        self.assertEqual(watch.seat_read(SEAT)["stall_over"], 970.0)
+
+    def test_a_failed_write_leaves_the_first_message_to_end_the_stall_on_the_next_look(self):
+        self.harness.names_answered = True
+        watch.seat_write(SEAT, unasked={"questions": [{"text": QUESTION, "at": 910.0, "id": "card"}]})
+        notify.record(SEAT, "needs", "stalled", time=955.0, source=f"stall:{SEAT}:900", watcher=True)
+        self.harness.said = [940.0]     # answers the card only
+        self.tick_at(960.0)
+        self.assertFalse(watch.seat_read(SEAT).get("unasked"))
+        self.assertTrue(notify.last(SEAT))
+        self.harness.said.append(970.0)
+        with patch.object(watch, "seat_write", return_value={}):
+            self.tick_at(980.0)
+        self.assertTrue(notify.last(SEAT))
+        self.harness.said.append(990.0)
+        self.tick_at(1000.0)
+        self.assertIsNone(notify.last(SEAT))
+        self.assertEqual(watch.seat_read(SEAT)["stall_over"], 970.0)
+        for stall, stands in (({"since": 900.0}, False), ({"since": 975.0}, True),
+                              ({"kind": "auth", "since": 900.0}, True)):
+            self.assertEqual(bool(watch.standing(SEAT, stall)), stands)
+
     def test_a_harness_that_reads_no_messages_answers_nothing(self):
         self.asks_at(1000.0)
         self.harness.user_messages = lambda *args, **kw: (_ for _ in ()).throw(OSError("gone"))

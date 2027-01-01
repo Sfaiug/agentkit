@@ -130,6 +130,12 @@ class RepoSuiteFixture:
 
 
 class RepoSuite(RepoSuiteFixture, unittest.TestCase):
+    def test_suites_running_pytest_indirectly_get_no_host_filter(self):
+        with patch.dict(os.environ, PYTEST_ADDOPTS="-k smoke"):
+            self.assertIsNone(check_gate.suite_env().get("PYTEST_ADDOPTS"))
+            with gitcall.run_env():
+                self.assertIsNone(check_gate.suite_env().get("PYTEST_ADDOPTS"))
+
     def test_one_tracked_shell_suite_runs_at_landing(self):
         self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
         for name, shell, expected in (("scripts/test.sh", "/usr/bin/env bash", "bash"),

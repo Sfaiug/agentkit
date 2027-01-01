@@ -83,13 +83,16 @@ class ReviewLaunchReadsRunsOnce(Sandbox):
             **fields})
         return directory
 
+    def warm_compact_fields(self):
+        with patch.object(parsed, "FRESH", 0):
+            list(record.matching(lambda state: False))
+
     def test_review_budget_skips_known_other_changes(self):
         other = self.run_record(3, pr=URL.format(2))
         self.run_record(2, pr=URL.format(1), state="pass")
         self.run_record(1, review_pr=URL.format(1), base_sha=self.base,
                         head_sha="a" * 40, finished_at=time.time())
-        with patch.object(parsed, "FRESH", 0):
-            list(record.matching(lambda state: False))
+        self.warm_compact_fields()
 
         with patch.object(record, "read_state", wraps=record.read_state) as read:
             self.assertEqual(transitions.budget_failed_reviews(self.repo, 3),
@@ -98,6 +101,36 @@ class ReviewLaunchReadsRunsOnce(Sandbox):
         record.save_state(other, {**record.read_state(other), "merged": True, "pr": URL.format(1)})
         self.assertEqual(transitions.budget_failed_reviews(self.repo, 3), [])
 
+    def test_unrelated_failures_in_another_checkout_stay_compact(self):
+        link = self.root / "linked"
+        link.symlink_to(self.repo)
+        other = str(self.root / "other")
+        variant = "https://github.com/ACME/Widget/pull/1/"
+        unrelated = self.run_record(3, repo=other, review_pr=URL.format(2))
+        review = self.run_record(1, repo=other, review_pr=variant)
+        via_pr = self.run_record(1, repo=other, review_pr=URL.format(3), pr=variant)
+        local = self.run_record(1, repo=str(link), review_pr=URL.format(1), base_sha=self.base,
+                                head_sha="a" * 40, finished_at=time.time())
+        expected = [(URL.format(1), self.base, "a" * 40, 3)]
+        with patch.object(record, "read_state", wraps=record.read_state) as read:
+            self.assertEqual(transitions.budget_failed_reviews(self.repo, 3), expected)
+            self.assertEqual(read.call_count, 4)
+
+        self.warm_compact_fields()
+        with patch.object(record, "read_state", wraps=record.read_state) as read:
+            self.assertEqual(transitions.budget_failed_reviews(self.repo, 3), expected)
+            self.assertCountEqual([c.args[0] for c in read.call_args_list], [local, review, via_pr])
+        record.save_state(unrelated, {**record.read_state(unrelated), "merged": True, "pr": variant})
+        self.assertEqual(transitions.budget_failed_reviews(self.repo, 3), [])
+
+    def test_merged_reviews_with_uncertain_paths_get_a_full_read(self):
+        for repo in ("bad\0path", ["bad"], None):
+            self.run_record(repo=repo, review_pr=URL.format(1), merged=True)
+        self.warm_compact_fields()
+        with patch.object(record, "read_state", wraps=record.read_state) as read:
+            self.assertEqual(transitions.budget_failed_reviews(self.repo, 3), [])
+            self.assertEqual(read.call_count, 3)
+
     def test_a_review_budget_builds_paths_only_for_full_reads(self):
         from test_capacity_select_paths import count_paths
         unrelated = self.run_record(3, pr=URL.format(2))
@@ -105,8 +138,7 @@ class ReviewLaunchReadsRunsOnce(Sandbox):
                                head_sha="b" * 40, finished_at=time.time())
         failed = self.run_record(3, review_pr=URL.format(1), base_sha=self.base,
                                  head_sha="a" * 40, finished_at=time.time())
-        with patch.object(parsed, "FRESH", 0):
-            list(record.matching(lambda state: False))
+        self.warm_compact_fields()
 
         with count_paths() as made:
             self.assertEqual(transitions.budget_failed_reviews(self.repo, 3, exclude=str(skip) + "/"),
