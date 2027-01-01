@@ -40,7 +40,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
         counted(self.term, "Marked together: 0 of 30", "●30 ○0 ■30 □0 □44 ■30", "Up", "Space")
         # mark gale's 0-task row in place, then unmark bolt so only the 0-task pair is marked
         counted(self.term, "Marked together: 0 of 30", "●30 ○0 ■30 ■0 □64 ■30", "Up", "Space")
-        counted(self.term, "Marked together has no", "●0 ○0 □30 ■0 □20 ■0", "Up", "Space")
+        counted(self.term, "Marked together: 0", "●0 ○0 □30 ■0 □20 ■0", "Up", "Space")
 
 
 if __name__ == "__main__":

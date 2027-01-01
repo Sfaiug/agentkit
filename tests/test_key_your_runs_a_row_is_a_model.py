@@ -54,14 +54,13 @@ class YourRunsARowIsAModel(unittest.TestCase):
                         server=SERVER)
         term.open("Your runs")
         shown = lines(term.wait(your_runs_drawn))
-        self.assertTrue(shown[2].startswith("Your team now: 35 of 35 tasks merged"), shown[2])
+        self.assertTrue(shown[3].startswith("  Your team   35 tasks    100% merged"), shown[3])
         self.assertEqual(builders(shown), [["■", "Nova", "3", "max", "35"],
                                            ["□", "Nova", "2", "max", "20"]])
         # Space on Nova 2 max, the second row under the orchestrator's, counts its tasks too
         term.keys("Down", "Down", "Space")
         shown = lines(term.wait(lambda s: "■ Nova 2 max" in s and "Marked together" in s))
-        self.assertTrue(shown[2].startswith("Marked together: 55 of 55 tasks merged"),
-                        shown[2])
+        self.assertIn("  Marked together   55 tasks    100% merged", shown[3])
         done = home.ak("models", "--json", env=ENV)
         self.assertEqual(done.code, 0, done.err)
         self.assertEqual([{key: row[key] for key in ("harness", "model", "tasks")}

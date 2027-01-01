@@ -23,7 +23,8 @@ from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
 KEYS = "  ↑↓ move   ␣ in the team or not   esc back"
 ORCH_KEYS = "  ↑↓ move   esc back"    # on the orchestrator drawn in use
-HEAD = "agentkit · config · your runs"
+HEAD = "agentkit · config · your runs, last 30 days"
+HEAD_40 = HEAD.replace("config · ", "")     # what gives way to the rest of it
 # tests/test_key_models_own_tables.py's history but nova's orchestrating recorded at low and
 # gale building 20 tasks, 10 live: each enough for a row here
 TEAMS = [OWN_TEAMS[0], ("low", 20, 5, {"orchestrator_effort": "low"}),
@@ -34,23 +35,27 @@ AT_100 = [*OWN[:4],
           *OWN[4:7],
           f"□ gale high{' ' * 17}20  50% 30–70                35%      2.1  2.0 h  -",
           *OWN[7:]]
-AT_40 = [*FOLDED[:7], f"○ {NOVA} low", "  tasks 20  merged 25% 11–47", "  missed asks –  time -  -",
+AT_40 = [*FOLDED[:2], "", *FOLDED[2:7], f"○ {NOVA} low", "  tasks 20  merged 25% 11–47", "  missed asks –  time -  -",
          *FOLDED[7:13], "□ gale high", "  tasks 20  merged 50% 30–70",
          "  passed 1st review 35%  reviews 2.1", "  time 2.0 h  -", *FOLDED[13:]]
-NOVA_40, BOLT_40, CRUX_40, ECHO_40 = AT_40[4:7], AT_40[12:16], AT_40[22:26], AT_40[26:30]
+NOVA_40, BOLT_40, CRUX_40, ECHO_40 = AT_40[5:8], AT_40[13:17], AT_40[23:27], AT_40[27:31]
 KEYS_40 = "  esc back"      # the last of the two lines KEYS takes there
-FULL_40 = (40, len(AT_40) + 6)
+FULL_40 = (40, len(AT_40) + 7)
 
 
 def body_lines(shown):
-    """The lines between the rule and the blank line before the key line, one line or two."""
-    return shown[2:max((i for i in range(2, len(shown)) if not shown[i] and any(shown[i:])), default=2)]
+    """The lines from the team's to the last before the key line's, one line or two."""
+    end = max((i for i in range(2, len(shown)) if not shown[i] and any(shown[i:])), default=2)
+    return shown[2 + (shown[2:3] == [""]):end]
 
 
 def counted(term, team, rows, *keys):
-    """Press `keys`, then wait for a first line starting `team` and rows' marks and tasks `rows`."""
+    """Press `keys`, then wait for `team`, as "Your team: 33 of 64" merged, and the rows `rows`."""
+    lead, live, tasks = re.fullmatch(r"(.*): (?:(\d+) of )?(\d+)", team).groups()
+    first = f"  {lead}   {tasks} tasks    {round(100 * int(live) / int(tasks))}% merged" if live \
+        else f"  {lead}   no tasks yet"
     term.keys(*keys)
-    term.wait(lambda screen: "".join(lines(screen)[2:3]).startswith(team) and rows == " ".join(
+    term.wait(lambda screen: "".join(lines(screen)[3:4]).startswith(first) and rows == " ".join(
         map("".join, re.findall(r"(?m)^([●○■□]) .*?  +(\d+)(?:  .*)?$", screen))))
 
 
@@ -85,8 +90,8 @@ class YourRunsScreen(unittest.TestCase):
         state = self.home.path / ".agentkit/state"
         self.assertEqual([n for n in ("boards.json", "matrix.json") if (state / n).exists()], [])
         # from its top, and on a page of one line the first orchestrator's, the highlighted row
-        for rows, want, body in ((12, lambda s: "Your team now:" in s and "esc back" in s and "REVIEWER" not in s, AT_100[:6]),
-                                 (6, lambda s: s.startswith(HEAD) and "esc back" in s and "Your team now:" not in s, AT_100[3:4])):
+        for rows, want, body in ((12, lambda s: "Your team" in s and "esc back" in s and "REVIEWER" not in s, AT_100[:5]),
+                                 (6, lambda s: s.startswith(HEAD) and "esc back" in s and "Your team" not in s, AT_100[3:4])):
             term.resize(100, rows)
             part = lines(term.wait(want))
             self.assertTrue(part[0].startswith(HEAD), part[0])
@@ -96,8 +101,27 @@ class YourRunsScreen(unittest.TestCase):
         row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)
         term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
         folded = lines(term.wait(your_runs_drawn))
-        self.assertTrue(folded[0].startswith(HEAD), folded[0])
+        self.assertTrue(folded[0].startswith(HEAD_40), folded[0])
         self.assertEqual(body_lines(folded), AT_40)
+
+
+class TeamFirst(unittest.TestCase):
+    setUp, open_c = YourRunsScreen.setUp, YourRunsScreen.open_c
+
+    def test_a_mark_moves_no_row_whatever_the_lines_say_then(self):
+        term, _ = self.open_c((70, 60))     # where `Marked together` takes one line more
+        term.keys("Escape")
+        term.open("Your runs")
+
+        def rows(shown):        # the three tables'
+            return [at for at, line in enumerate(lines(shown)) if set(line[:4]) & set("●○■□")][:6]
+        opened = rows(term.wait(your_runs_drawn))
+        self.assertEqual(len(opened), 6)
+        for said, *keys in (("64 tasks ", "Down", "Down", "Down", "Space"),
+                            ("20 tasks ", "Up", "Space")):      # gale's alone
+            term.keys(*keys)
+            marked = term.wait(lambda shown: f"  Marked together   {said}" in shown)
+            self.assertEqual(rows(marked), opened, said)
 
 
 class EndsWithItsTables(owned.WeekMeters):
@@ -109,7 +133,7 @@ class EndsWithItsTables(owned.WeekMeters):
         tasks = [run(f"fix-{n}", 2, executor_effort="high", reviewer="anvil") for n in range(20)]
         history(self.home, [*tasks, *(owned.own(f"pr-{n}", 10) for n in range(10))], [])
         self.answer(owned.TABLES)
-        self.assertIn("  orchestrating  1.0%", self.home.ak("models", env=ENV).out.splitlines())
+        self.assertIn("\n  orchestrating 1.0%   building ", self.home.ak("models", env=ENV).out)
 
 
 class OwnTimeAndPrice(unittest.TestCase):
@@ -120,12 +144,12 @@ class OwnTimeAndPrice(unittest.TestCase):
             with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
                 db.executescript(sql)
             shown = tables.ModelsOwnTables().priced(home=home)
-        self.assertEqual(shown[0], f"Your team now: 17 of 20 tasks merged, {team}")
+        self.assertEqual(shown[0], f"  Your team   20 tasks    85% merged    {team}")
         self.assertEqual([line.split("  ", 1)[1].split("  ")[-2:] for line in shown
                           if line.startswith(("●", "■"))], cells)
 
     def test_the_roles_week_shares_add_up_to_the_team(self):
-        self.check("2.3 h and 1.3% per merged task",
+        self.check("2.3 h of work and 1.3% a merged task",
                    [["0.5 h", "0.4%"], ["1.2 h", "0.7%"], ["0.6 h", "0.2%"]],
                    "UPDATE meter_readings SET plan = 'team'")
 

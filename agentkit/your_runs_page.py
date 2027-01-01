@@ -1,8 +1,55 @@
-"""`config · your runs`: what `ak models` prints (`own.lines`), each row lit and pressed whole."""
+"""`config · your runs`, each row lit and pressed whole, and what `ak models` prints: the team's
+lines over a table a role (`own.lines`)."""
 
 import copy
 
-from . import kept_count, menu, money, own, terminal
+from . import kept_count, ledger, menu, money, own, terminal
+
+TITLE = f"config · your runs, last {ledger.WINDOW // 86400} days"
+
+
+def _team(team, amounts, width, together):
+    """The team's lines, blank first: its tasks, the share merged, the hours and price of a merged
+    task (`own.said`), and what each role took of that price, its bar the share."""
+    bold, muted = (lambda text, kind=kind: terminal.styled(text, kind)
+                   for kind in ("bold", "muted"))
+    first, *rest = (" ".join(f"{bold(number)} {muted(word)}" for number, word in clause)
+                    for clause in own.said(team, amounts))
+    word = bold("Marked together" if together else "Your team")
+    lines = menu.packed([f"{word}   {first}", *rest], "    ", width - 2)
+    if rest:
+        shares = amounts.shares(team)
+        took = [(own.DOING[role], amounts.took(team, (role,)), shares.get(role))
+                for role in own.ROLES]
+        amount_w = max(9, *(terminal.cells(amount) + 2 for _, amount, _ in took))
+        if shares and (bar := width // 3 - 17 - amount_w) >= 4:
+            lines.append("".join(
+                f"{muted(terminal.pad(doing, 15))}{_bar(share, bar)}"
+                f"{terminal.pad(amount, amount_w, right=True)}  "
+                for doing, amount, share in took).rstrip())
+        elif any(amount != "-" for _, amount, _ in took):
+            lines += menu.packed([f"{muted(doing)} {amount}" for doing, amount, _ in took], "   ",
+                                 width - 2)
+    return ["", *(f"  {line}" for line in lines)]
+
+
+def _bar(share, size):
+    full, rest = terminal.share_parts(share, size)
+    return terminal.styled(full, "accent") + terminal.styled(rest, "border")
+
+
+def laid(mine, cfg, paid, width, lit=None, together=False, tall=0):
+    """(lines, `matrix_key`'s places) of `mine` (`own.by_role`) in `width`, row `lit`, ("row", role,
+    model), lit: the team's lines, `tall` at least, `Marked together` where `together`, and the
+    tables."""
+    amounts = own.UsageAmounts(paid)
+    team = _team(mine["team"], amounts, width, together) + amounts.note(width)
+    team += [""] * (tall - len(team))
+    at = lit and (lit[1], [own.mark_of(row) for row in mine[lit[1]]].index(lit[2]))
+    lines, places = own.lines(mine, cfg, width, paid, None if terminal.away() else at)
+    return team + lines, {
+        len(team) + line: (("row", role, own.mark_of(mine[role][n])), [(1, width, None)])
+        for line, (role, n) in places.items()}
 
 
 @terminal.clicks_its_own
@@ -26,7 +73,7 @@ def show(cfg):
 
 
 def _show(cfg, hub):
-    title, turned, mine = "config · your runs", {}, None
+    title, turned, mine = TITLE, {}, None
     here, top, size, step, clock = None, 0, None, 0, menu.motion.Clock(page=True)
     bare, full = (terminal.keys("esc back", move=("move",), enter=None, space=space)
                   for space in (None, "in the team or not"))
@@ -47,19 +94,22 @@ def _show(cfg, hub):
                 if role == "orchestrator" or (tuple(one) in marked[role]) != on:
                     marked = own.flip(marked, role, tuple(one))
             mine, paid = own.by_role(got[1], marked, got[2], cfg, now), money.month(cfg, got[0])
+            every = own.summed(got[1])
         width = terminal.layout_width()
-        spots = {(role, n): ("row", role, own.mark_of(row))
-                 for role in own.ROLES for n, row in enumerate(mine[role])}
-        rows = list(spots.values())
+        # as many lines for any team as everyone's tasks take: no mark moves a row
+        tall = len(_team(every, own.UsageAmounts(paid), width, True))
+        inert = {("row", role, own.mark_of(row)): own.same_orchestrator(role, row)
+                 for role in own.ROLES for row in mine[role]}
+        rows = list(inert)
         here = here if here in rows else rows[0] if rows else None
-        lit = None if terminal.away() else next((at for at in spots if spots[at] == here), None)
-        lines, drawn = own.lines(mine, cfg, width, paid, lit, marked != opened)
+        # these lines count whoever planned, so another orchestrator changes no word either
+        lines, places = laid(mine, cfg, paid, width, here,
+                             any(marked[role] != opened[role] for role in own.PAIR), tall)
         # the owner, 10 Nov 2026, of the orchestrator in use: "when hoverign here, it looks and
         # feels like you can press it, but you cant"
-        inert = [spots[role, n] for role, n in spots if own.same_orchestrator(role, mine[role][n])]
-        places = {line: (spots[at], [(1, 0 if spots[at] in inert else width, None)])
-                  for line, at in drawn.items()}
-        # ↑ to the first row, or on it, brings the team's line with it, ↓ to the last what is said
+        places = {line: (row, [(1, 0, None)] if inert[row] else cells)
+                  for line, (row, cells) in places.items()}
+        # ↑ to the first row, or on it, brings the team's lines with it, ↓ to the last what is said
         # under it, a resize either's again; the pointer turns no page from under itself
         if step or size != (size := (width, terminal.height())):
             top = (0 if step <= 0 and here in rows[:1] else
@@ -68,7 +118,7 @@ def _show(cfg, hub):
         # takes the line menu.page_room leaves spare, and where it takes more, has it everywhere
         sized = bare if len(terminal.key_line(full)) <= len(terminal.key_line(bare)) + 1 else full
         act, here, _, top = menu.matrix_key(
-            title, lines, places, rows, here, top, "", full if here and here not in inert else bare,
+            title, lines, places, rows, here, top, "", full if here and not inert[here] else bare,
             room_keys=sized, timeout=menu.STIR if hub.fd is None else None, wake=hub.fd,
             clock=clock, keyed=0)
         if act == "back":

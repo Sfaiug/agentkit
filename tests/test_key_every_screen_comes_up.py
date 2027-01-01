@@ -169,7 +169,7 @@ class EveryScreenComesUp(Screens):
         self.term.wait("Your runs")
         self.term.keys(*["Down"] * 20)
         self.term.wait("› Your runs")
-        self.comes_up(["Enter"], "Your team now")
+        self.comes_up(["Enter"], "Your team")
 
     def test_the_list_a_harness_adds_a_model_from_comes_up(self):
         self.term.open("Subscriptions")
