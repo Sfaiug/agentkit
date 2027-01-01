@@ -100,6 +100,13 @@ class ReloadOnWake(Sandbox):
                 self.assertTrue(shown(text, rows), text)
                 self.assertTrue(kept(config.load()))             # `c`'s save kept the edit
 
+    def test_an_invalid_limit_closes_settings_on_the_next_press(self):
+        path = config.HOME / config.CONFIG_NAME
+        drawn = self.keyed(key("enter", menu.SETTINGS),
+                           key(None, first=lambda: path.write_text("review_rounds = -1\n")),
+                           key("space"), key("back"))
+        self.assertIn(menu.CHANGED, drawn[-1][1])
+
     def test_settings_saves_nothing_over_a_file_changed_since_its_draw(self):
         row = ("row", "review_rounds", 1)
         drawn = self.keyed(

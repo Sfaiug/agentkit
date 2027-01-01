@@ -77,8 +77,9 @@ class LimitsKeepsALimitLit(unittest.TestCase):
     def test_pointer_leaving_another_setting_keeps_it_lit_and_esc_click_leaves(self):
         column, row = self.row(self.settings(), "gets  3 ")
         self.term.type(point(column + 6, row))      # lights it, and a press would bring its table
-        back = self.off_to_header(self.calm(lambda s: row in lit_rows(s) and any(
-            line.startswith("  ● tasks of ") for line in lines(s))))
+        shown = self.calm(lambda s: row in lit_rows(s) and "  ● tasks of 300 lines" in lines(s))
+        self.term.keys("z")            # an ignored key leaves the rows alone too
+        back = self.off_to_header(shown)
         self.term.keys("Down")          # at once: to the setting under it, not back to this one
         self.calm(lambda s: "  ● 6 findings" in lines(s))
 

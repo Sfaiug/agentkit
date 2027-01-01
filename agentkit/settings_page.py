@@ -113,6 +113,8 @@ def show(cfg):
             here = was if len(was) > len(here) else here    # no table, and leaves a lit row lit
             continue
         note, press = "", act in ("space", "enter")
+        if press and menu._stale(cfg):
+            raise menu.Changed
         if act == "back" and len(was) == 2:
             return
         if act == "back" or not press and len(was) > len(here):       # ↑ off the first row
@@ -125,4 +127,5 @@ def show(cfg):
             cfg[key] = here[2]
             note = menu._saved(cfg, cfg, before)
             flash = None if note else (here,)
-        key = here[1]
+        elif here != was:
+            key = here[1]
