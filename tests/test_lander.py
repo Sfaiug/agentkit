@@ -247,6 +247,29 @@ class Lander(LanderFixture, unittest.TestCase):
         self.wake.assert_called_once()
         self.assert_cleaned()
 
+    def test_a_memory_kill_in_once_leaves_the_suites_failure_to_the_fixer(self):
+        directory = self.member()
+        self.advance()
+        kills = []
+
+        def boxed(argv, limit, *, cwd, output, **_kw):
+            if argv[-1] == ONCE:
+                kills.append(True)
+                return -9, "", False
+            if (Path(cwd) / "work.txt").exists():
+                output.write(b"FAIL price\n")
+                return 1, "", False
+            return 0, "", False
+
+        with patch.object(gate._SuiteMeasure, "oom", side_effect=lambda *args: len(kills)), \
+                patch.object(worker, "boxed", side_effect=boxed):
+            land.check_line(self.turn)
+        self.assertEqual(len(kills), 2)
+        fix = self.wait(directory)["fix"]
+        self.assertEqual(fix["command"], SUITE)
+        self.assertEqual(fix["line"], f"`{SUITE}` — FAIL price")
+        self.assertEqual([cmds for cmds, *_ in self.checks], [[ONCE, SUITE], [SUITE]])
+
     def test_a_narrow_checkout_refreshes_the_target_and_reads_its_own_tree(self):
         run.git(self.repo, "push", "origin", "main:refs/heads/dev")
         mapping = "+refs/heads/dev:refs/remotes/origin/dev"
