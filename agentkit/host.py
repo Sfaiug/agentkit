@@ -386,17 +386,20 @@ def _slice_or_unit_memory(readings):
     return _unit_memory(readings)
 
 
-def _read_number(path, *, bytes_to_mb=False):
+def _read_number(path, *, bytes_to_mb=False, unread=None):
+    """The number in `path`, None for `max` or no such file, `unread` where it cannot be read."""
     try:
         value = path.read_text().strip()
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError:
+        return unread
     if value == "max":
         return None
     try:
         value = float(value)
     except ValueError:
-        return None
+        return unread
     return value / (1024 * 1024) if bytes_to_mb else value
 
 
@@ -521,6 +524,12 @@ def _start(relative, cgroup_root, runs, run_units):
     return (own := cgroup_path(relative, root)), _chain(root, own)
 
 
+def _memory_limits(group):
+    """The group's memory.high and memory.max in MB, None for one not set, `math.nan` for one
+    unread: no usable limit to a reader of room, yet not surely none."""
+    return [_read_number(group / f"memory.{n}", bytes_to_mb=True, unread=math.nan) for n in ("high", "max")]
+
+
 def _memory_groups(cgroup_file=None, cgroup_root=None, *, runs=None, run_units=(), planned=None,
                    slice_dir=None):
     """Each memory.high and memory.max around this process, or around the runs slice `runs` for one
@@ -529,7 +538,7 @@ def _memory_groups(cgroup_file=None, cgroup_root=None, *, runs=None, run_units=(
     memory.max, group, `unit_limits` entry), sorted; the start, slice pressure and runs' swap.
 
     Free is None where use is unread, including under a ceiling that changed during a planned
-    read. A group gone or made again loses its whole sample. File cache counts as used where
+    read, and so is an unread ceiling. A group gone or made again loses its whole sample. File cache counts as used where
     memory.stat cannot say how much reclaim frees, as under a cap (`_unit_memory_limits`).
     """
     relative = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
@@ -540,15 +549,13 @@ def _memory_groups(cgroup_file=None, cgroup_root=None, *, runs=None, run_units=(
     groups, units = [], []
     pressure = runs_swap = None
 
-    def limits(group):
-        return [_read_number(group / f"memory.{n}", bytes_to_mb=True) for n in ("high", "max")]
-
     for group in (start, *start.parents):
         if not group.is_relative_to(root):
             break
         for fd in _direct_group(group, root) if planned else (None,):
             here = Path("/proc/self/fd", str(fd)) if planned else group
-            high, cap = limits(here)
+            high, cap = _memory_limits(here)
+            groups += [(str(group), None, None) for limit in (high, cap) if limit is math.nan]
             limited = _usable_mb(high) or _usable_mb(cap)
             if not limited and not (planned and group in (runs, slice_dir)):
                 continue    # even uncapped, the runs' swap and slice pressure can hold a launch
@@ -556,7 +563,7 @@ def _memory_groups(cgroup_file=None, cgroup_root=None, *, runs=None, run_units=(
             cache = _reclaimable_mb(here / "memory.stat") if limited else None
             stalls = _slice_pressure(here, "memory") if planned and group == slice_dir else None
             swap = _swap_mb(here) if limited or group == runs else None
-            again = limits(here) if planned and limited else (high, cap)
+            again = _memory_limits(here) if planned and limited else (high, cap)
             if planned and _cpu_identity(group) != _cpu_identity(None, fd):
                 raw = swap = stalls = None
             if group == runs:
@@ -1002,6 +1009,12 @@ def _file_present(name, dir_fd=None):    # OSError where the lookup itself fails
     return True
 
 
+def says_memory_pressure(cgroup):
+    """Whether the cgroup has a memory pressure file: a reading of None from one is unread, not
+    none kept.  OSError where the lookup itself fails."""
+    return _file_present(cgroup / "memory.pressure")
+
+
 def _cpu_ceiling_files(fd):
     """Both ceilings for comparison and the finite cap, failing on any unreadable file."""
     def read(name):
@@ -1049,7 +1062,7 @@ def ceiling_files(slice_dir, cpu_dir):
                     if (name.startswith("memory.") and text.strip() != "max"
                             and cgroup_path(own).is_relative_to(group)):
                         said["memory"].append((str(group), int(text) / (1024 * 1024)))
-        said["pressure"] = _file_present(sl / "memory.pressure")
+        said["pressure"] = says_memory_pressure(sl)
     except OSError:
         return None
     said["cpu"] = _cpu_limits(sl, cd, rates={}, identities={})
@@ -1753,21 +1766,24 @@ def _ready(cgroup, identity=None):
             os.close(stack.pop()[0])
 
 
-def _slice_memory(cgroup):
+def _slice_memory(cgroup, *, strict=False):
     """(used, high, swap) of the cgroup in MB, used without reclaimable cache or swap.
 
     `memory.high` first, `memory.max` where high sets none;
-    None where neither answers.
+    None where neither answers. `strict` takes the lower of the two, as the kernel kills at max
+    below any high, and answers three Nones where one is there but cannot be read.
     """
     if cgroup is None:
         return None
     base = cgroup
     try:
-        high = _read_number(base / "memory.high", bytes_to_mb=True)
-        if high is None:
-            high = _read_number(base / "memory.max", bytes_to_mb=True)
-        if high is None:
+        limits = _memory_limits(base)
+        if strict and math.nan in limits:
+            return None, None, None
+        limits = [limit for limit in limits if limit is not None and limit is not math.nan]
+        if not limits:
             return None
+        high = min(limits) if strict else limits[0]
         return held_mb(base), high, _swap_mb(base)
     except OSError:
         return None
