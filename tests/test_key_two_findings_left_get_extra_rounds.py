@@ -16,11 +16,13 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import fakeadapter
 from test_key_one_finding_left_gets_extra_rounds import finding, rounds, run
 
 TWO = {"final": "Found two.", "hand_in": [finding("retry.txt"), finding("other.txt"), ["done"]]}
-THREE = {"final": "Found three.", "hand_in": [finding("retry.txt"), finding("other.txt"),
-                                             finding("third.txt"), ["done"]]}
+OTHER = ["uphold", "other.txt:1", "Required"]
+UPHOLD = fakeadapter.uphold("retry.txt", OTHER)
+THREE = fakeadapter.uphold("retry.txt", OTHER, finding("third.txt"))
 WORK = {"write": {"retry.txt": "wrong\n", "other.txt": "wrong\n"}, "commit": "add two files",
         "final": "## Summary\nwrote retry.txt and other.txt", "hand_in": [["done"]]}
 # a fixer that fixes nothing: its done waits on the findings' proofs, so it disputes both
@@ -36,7 +38,7 @@ FIX = {"write": {"retry.txt": "ready\n", "other.txt": "ready\n"}, "commit": "fix
 class TwoLeftAfterThree(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        run(cls, [WORK, DISPUTE, DISPUTE, FIX], [TWO, TWO, TWO, "pass"])
+        run(cls, [WORK, DISPUTE, DISPUTE, FIX], [TWO, UPHOLD, UPHOLD, "pass"])
 
     def test_a_fourth_round_fixes_them_and_the_change_merges(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
@@ -55,7 +57,7 @@ class NoneLeftAfterThree(unittest.TestCase):
             ["dispute", "other.txt:1", "not a defect", "--run", "true"], ["done"]]}
         # the fix of the finding takes away the file the task's check asks for
         breaks = {**FIX, "sh": "printf 'ready\\n' > other.txt; rm retry.txt", "write": {}}
-        run(cls, [WORK, dispute, breaks, "pass", FIX], [other, other, "pass", "pass"])
+        run(cls, [WORK, dispute, breaks, "pass", FIX], [other, fakeadapter.uphold("other.txt"), "pass", "pass"])
 
     def test_a_fourth_round_mends_the_check_and_the_change_merges(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
@@ -67,7 +69,7 @@ class NoneLeftAfterThree(unittest.TestCase):
 class ThreeLeftAfterThree(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        run(cls, [WORK, DISPUTE, DISPUTE_ADDING], [TWO, TWO, THREE, "pass"], None, "--no-merge")
+        run(cls, [WORK, DISPUTE, DISPUTE_ADDING], [TWO, UPHOLD, THREE, "pass"], None, "--no-merge")
 
     def test_the_run_ends_fail_after_three(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)
@@ -78,7 +80,7 @@ class ThreeLeftAfterThree(unittest.TestCase):
 class TwoLeftEveryTime(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        run(cls, [WORK, DISPUTE], TWO, None, "--no-merge")
+        run(cls, [WORK, DISPUTE], [TWO, UPHOLD], None, "--no-merge")
 
     def test_the_run_ends_fail_after_five(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)

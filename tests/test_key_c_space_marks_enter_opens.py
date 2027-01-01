@@ -1,5 +1,5 @@
-"""On `c` and on a project's Features screen, Space changes the highlighted mark or effort in
-place and Enter opens: Enter on an unticked mark, and Space on `Models`, do nothing.
+"""On `c` and on a project's Features screen, Space changes the highlighted mark in place, or opens
+its effort's list, and Enter opens: Enter on an unticked mark, and Space on `Models`, do nothing.
 
 The owner's rule (27 Oct 2026, `terminal.keys`): "everywhere enter is for like opening, new page
 and stuff like that, and space should be select / unselect".  Each key line names Space and
@@ -25,7 +25,7 @@ from fixtures.akterm import Terminal
 TAIL = "a apply to current sessions   esc back"
 ORCH_KEYS = f"  ↑↓←→ move   ⏎ efforts   {TAIL}"
 MARK_KEYS = f"  ↑↓←→ move   ␣ main   ⏎ efforts   w ▒ continue with   {TAIL}"
-STEP_KEYS = f"  ↑↓←→ move   ␣ step   ⏎ efforts   w ▒ continue with   {TAIL}"
+EFFORT_KEYS = f"  ↑↓←→ move   ⏎ efforts   w ▒ continue with   {TAIL}"
 OPEN_KEYS = f"  ↑↓←→ move   ⏎ open   {TAIL}"
 FEATURE_KEYS = "  ↑↓←→ move   ␣ mark   esc back"
 FAKE = """#!{python}
@@ -91,14 +91,14 @@ class ConfigKeys(unittest.TestCase):
         self.term.keys("Enter", "Space")
         self.term.wait("› Fable 5.1            ■ xhigh                  [■]xhigh")
 
-    def test_space_steps_an_effort_once_and_enter_opens_its_list(self):
+    def test_space_and_enter_each_open_an_effort_s_list_and_space_ticks_there_once(self):
         self.term.keys("Right", "Right", "Right")
-        self.term.wait(lambda screen: key_line(screen) == STEP_KEYS)
-        self.term.keys("Space")
-        self.term.wait("■ max")         # saved: a key typed at a save on a busy host is let go
+        self.term.wait(lambda screen: key_line(screen) == EFFORT_KEYS)
+        self.term.tick("max")           # in the list Space opens
         self.term.keys("Enter")
-        self.term.wait(lambda screen: "│[■]max" in screen)      # its list dropped open
-        until(lambda: akconfig.read(self.home)["models"]["fable"].get("exec_effort") == "max")
+        self.term.wait(lambda screen: "│[■]xhigh" in screen)    # its list dropped open
+        until(lambda: akconfig.read(self.home)["defaults"].get("role_choices") == {
+            "executor": {"fable": ["xhigh", "max"]}})
 
     def test_space_on_models_does_nothing_and_enter_opens_it(self):
         self.term.keys("j", "j", "j")      # past Codex

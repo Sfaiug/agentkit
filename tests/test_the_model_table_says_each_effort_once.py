@@ -1,4 +1,4 @@
-"""Each role shows its efforts beside its mark. Space steps one effort for that role alone.
+"""Each role shows its efforts beside its mark. Its list ticks them for that role alone.
 Black-box against AK_BIN on a seat's models page, with fake harnesses.
 """
 
@@ -36,12 +36,13 @@ class EffortBesideMark(unittest.TestCase):
         self.term = models_page(self, self.home, "acme-fix", env={"NO_COLOR": "1"})
         return self.term.wait(lambda screen: "esc back" in screen and "› Opus" in screen)
 
-    def stepped_to(self, **efforts):
-        """Waits for the seat's record to hold EFFORTS with `efforts` changed."""
+    def ticked(self, **choices):
+        """Waits for the seat's record to hold `choices`, and EFFORTS as they were."""
         path = self.home.path / ".agentkit/state/session-acme-fix.json"
         deadline = time.monotonic() + 30
-        while json.loads(path.read_text())["efforts"]["opus"] != {**EFFORTS, **efforts}:
-            self.assertLess(time.monotonic(), deadline, path.read_text())
+        while [(now := json.loads(path.read_text())).get(key) for key in (
+                "role_choices", "efforts")] != [choices, {"opus": EFFORTS}]:
+            self.assertLess(time.monotonic(), deadline, now)
             time.sleep(0.05)
 
     def test_each_mark_has_its_role_s_effort_after_it_and_no_effort_column(self):
@@ -59,14 +60,16 @@ class EffortBesideMark(unittest.TestCase):
         self.term.resize(52, 30)
         self.term.wait(lambda screen: "■ 3 efforts" in opus(screen) and "■ 4 efforts" in opus(screen))
 
-    def test_space_steps_the_build_and_review_efforts(self):
+    def test_space_ticks_the_build_and_review_efforts(self):
         self.open()
-        self.term.keys("Right", "Right", "Right", "Space")    # past orch's effort, build's mark
-        self.term.wait(lambda screen: "xhigh" in opus(screen))
-        self.term.keys("Right", "Right", "Space", "Space", "Space")
-        self.term.wait(lambda screen: opus(screen).split()[-1] == "max")
-        self.term.keys("Escape")        # the page applies both as it closes
-        self.stepped_to(exec_effort="xhigh", review_effort="max")
+        # past orch's effort, build's mark: xhigh on in its list, high off
+        self.term.keys(*["Right"] * 3)
+        self.term.tick("xhigh", "high")
+        self.ticked(executor={"opus": ["xhigh"]})
+        self.term.keys("Right", "Right")
+        self.term.tick("max", "medium")
+        self.term.wait(lambda screen: opus(screen).split()[-3:] == ["xhigh", "■", "max"])
+        self.ticked(executor={"opus": ["xhigh"]}, reviewer={"opus": ["max"]})
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ LEASE = (" ! [rejected]        ak/acme-row -> ak/acme-row (stale info)\n"
 class Fake:
     def __init__(self, root):
         self.run_dir, self.wt = root, root
-        self.state = {"branch": "ak/acme-row", "verdict": "PASS", "review": {"verdict": "PASS"}}
+        self.state = {"branch": "ak/acme-row", "verdict": "PASS", "review": {"verdict": "PASS", "head_sha": "a" * 40}}
         self.lines = []
 
     def log(self, line):
@@ -71,7 +71,7 @@ class PushRetries(unittest.TestCase):
     def fix(self, *answers):
         remote = {"ref": "ak/acme-row", "repo": {"clone_url": "https://github.com/acme/acme.git"}}
         with self.answering(*answers):
-            deliver.push_pr_branch(self.lp, remote, "abc123")
+            deliver.push_pr_branch(self.lp, remote, "b" * 40, "abc123")
 
     def test_a_delivery_push_github_refused_goes_through_on_the_next_try(self):
         self.assertTrue(self.deliver((1, GITHUB), (0, "")), self.lp.state.get("merge_note"))
@@ -86,6 +86,7 @@ class PushRetries(unittest.TestCase):
         self.assertEqual(len(self.pushes), 2)
         self.assertEqual(self.pushes[0], self.pushes[1], "the same push over the same lease")
         self.assertIn("--force-with-lease=refs/heads/ak/acme-row:abc123", self.pushes[1])
+        self.assertEqual(self.pushes[1][-1], f"{'b' * 40}^{{commit}}:refs/heads/ak/acme-row")
         self.assertEqual(self.slept, [turns.transient_delay(1)])
         self.assertEqual(len(self.retries()), 1)
 

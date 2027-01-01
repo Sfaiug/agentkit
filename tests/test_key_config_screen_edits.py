@@ -1,7 +1,7 @@
-"""The `c` screen steps an effort, moves a seat once asked, and ticks models in and out of config.
+"""The `c` screen ticks an effort, moves a seat once asked, and ticks models in and out of config.
 
 `c` is where the owner changes the models without opening a file: Space on a model's build
-effort steps it one up, saved to the seat's record at once, config.toml as it was; Space on another
+effort opens its list, each tick there saved to the seat's record at once, config.toml as it was; Space on another
 model's orchestrator mark asks under the
 matrix first, as the owner said on 24 Oct ("when pressing a different orch, it should ask me
 to confirm. As this restarts the session."): Esc keeps the record and the pane as they were,
@@ -70,17 +70,17 @@ class ConfigScreenEdits(unittest.TestCase):
                                 f"›  1   {SEAT}" in screen and "esc leave" in screen)
         self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and "› Fable 5.1" in screen)
 
-    def test_space_on_a_build_effort_steps_it_up_in_the_seat_s_record(self):
+    def test_a_build_effort_ticked_in_its_list_is_the_seat_s_record_s(self):
         self.term.keys("j", "Right", "Right")
         self.term.wait(lambda screen: "› 6 Astra              ○                         ■ high                    ■ high"
                        in rows(screen))
-        self.term.keys("Space")
+        self.term.tick("xhigh", "high")         # one on, then the other off
         self.term.wait(lambda screen: "› 6 Astra              ○                         ■ xhigh                   ■ high"
                        in rows(screen))
-        self.term.keys("Escape")            # the page applies it as it closes
+        self.assertEqual(json.loads(self.record.read_text())["role_choices"],
+                         {"executor": {"astra": ["xhigh"]}})
+        self.term.keys("Escape")
         self.term.wait(lambda screen: f"›  1   {SEAT}" in screen and "esc leave" in screen)
-        self.assertEqual(json.loads(self.record.read_text())["efforts"]["astra"],
-                         {"effort": "high", "exec_effort": "xhigh"})
         self.assertEqual(tomllib.loads(self.config.read_text()), self.given)
 
     def pane(self):

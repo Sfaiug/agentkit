@@ -11,7 +11,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 import test_blocking_gate as gate
-from agentkit import hand_in, prompts
+from agentkit import hand_in
 
 
 CONCEDE = ["concede", "api.py:2", "The flag is correct."]
@@ -30,14 +30,6 @@ def cli(workspace, channel, *args):
 
 
 class DisputeIdentity(unittest.TestCase):
-    def test_only_a_unique_proof_can_be_inferred_from_a_site(self):
-        site = {"path": "api.py", "line": 2}
-        a, b = [{**site, "evidence": {"run": command}} for command in ("check a", "check b")]
-        self.assertEqual(prompts.disputed_proofs([a], [site]), {hand_in.site_proof(a)})
-        self.assertEqual(prompts.disputed_proofs([a, b], [site]), set())
-        dispute = {**site, "finding": {**b, "what": "earlier wording"}}
-        self.assertEqual(prompts.disputed_proofs([a, b], [dispute]), {hand_in.site_proof(b)})
-
     def test_a_symlink_changes_the_dispute_path_but_not_the_handed_proof(self):
         findings = [dict(path="api.py", line=2, what=name, evidence={"run": f"check {name}"})
                     for name in ("flag", "mode")]
@@ -48,7 +40,7 @@ class DisputeIdentity(unittest.TestCase):
             dispute = hand_in.checked(["dispute", "api.py:2@1", "Intentional", "--quote", 'flag = "branch"'],
                                       root, role="fixer", findings=findings)
         self.assertEqual(dispute["path"], "settings.py")
-        self.assertEqual(prompts.disputed_proofs(findings, [dispute]), {hand_in.site_proof(findings[0])})
+        self.assertEqual(dispute["finding"], findings[0])
 
     def test_select_dispute(self):
         findings = [
@@ -95,47 +87,23 @@ class DisputeIdentity(unittest.TestCase):
             disputes = hand_in.read(channel).disputes
             self.assertEqual([(row["path"], row["line"], row["what"]) for row in disputes],
                              [("api.py", 2, "mode is wrong")])
-            self.assertEqual(prompts.disputed_proofs(findings, disputes),
-                             {hand_in.site_proof(findings[1])})
+            self.assertEqual(disputes[0]["finding"], findings[1])
 
             # Additional evidence for the same selected finding still works.
             more = cli(wt, channel, "dispute", "api.py:2@2", "Also quoted", "--quote", 'flag = "branch"')
             self.assertEqual(more.returncode, 0, more.stderr)
             self.assertEqual(len(hand_in.read(channel).disputes), 2)
-            self.assertEqual(prompts.disputed_proofs(findings, hand_in.read(channel).disputes),
-                             {hand_in.site_proof(findings[1])})
-
-            # Disputing the other finding at the same site in one channel is refused before running.
-            before = channel.read_bytes()
-            other = cli(wt, channel, "dispute", "api.py:2@1", "Flag is right", "--run", "touch other-ran")
-            self.assertEqual(other.returncode, 2, other.stderr)
-            self.assertFalse((wt / "other-ran").exists())
-            self.assertEqual(channel.read_bytes(), before)
-            self.assertEqual(prompts.disputed_proofs(findings, hand_in.read(channel).disputes),
-                             {hand_in.site_proof(findings[1])})
 
             # Ordinary PATH:LINE works for unique sites, including paths containing "@".
             for site in ("api.py:1", "src/@scope/api.py:1"):
                 res = cli(wt, channel, "dispute", site, "Intentional", "--run", "true")
                 self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(prompts.disputed_proofs(findings, hand_in.read(channel).disputes),
-                             {hand_in.site_proof(findings[i]) for i in (1, 2, 3)})
+            self.assertEqual([row["finding"] for row in hand_in.read(channel).disputes],
+                             [findings[i] for i in (1, 1, 2, 3)])
 
             helped = cli(wt, channel, "dispute", "-h")
             self.assertEqual(helped.returncode, 0, helped.stderr)
             self.assertIn("PATH:LINE@N", helped.stdout)
-
-    def test_explicit_concession_beats_overlapping_finding_in_either_order(self):
-        dispute = {"path": "api.py", "line": 2, "lines": [2, 3]}
-        other = {"path": "api.py", "line": 5, "lines": [5]}
-        concede = {"kind": "concede", "path": "api.py", "line": 2, "why": "flag is correct"}
-        replaced = {"kind": "finding", "path": "api.py", "line": 3, "evidence": {"run": "check_mode"}}
-        same_line = {"kind": "finding", "path": "api.py", "line": 2, "evidence": {"run": "check_flag"}}
-        for records in ([concede, replaced], [replaced, concede], [same_line, concede]):
-            self.assertEqual(hand_in.dispute_answers([dispute], records)[("api.py", 2)], concede)
-        self.assertEqual(hand_in.dispute_answers([dispute], [replaced])[("api.py", 2)], replaced)
-        self.assertEqual(hand_in.dispute_answers([dispute, other], [concede, replaced]),
-                         {("api.py", 2): concede, ("api.py", 5): None})
 
 
 class DisputedProof(unittest.TestCase):
@@ -162,8 +130,9 @@ class DisputedProof(unittest.TestCase):
     def test_the_other_proof_passes_where_the_fix_moved_the_line(self):
         self.disputed(gate.finding("api.py:2", "flag needs fixed mode", self.mode_fixed))
         self.write('# settings\nmode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
-        self.assertEqual(self.review(CONCEDE), "PASS")
+        self.assertEqual(self.review(["concede", "api.py:3", CONCEDE[2]]), "PASS")
         self.assertIn("api.py:3 - flag needs fixed mode - fixed", self.prompt())
+        self.assertIn("## Disputes\n- api.py:3 - flag is wrong", self.prompt())
 
     def test_a_single_disputed_proof_is_left_to_the_reviewer(self):
         self.disputed()
@@ -171,7 +140,7 @@ class DisputedProof(unittest.TestCase):
         self.assertIn("api.py:2 - flag is wrong - disputed by the fixer", self.prompt())
         self.assertFalse((self.lp.round_dir / "replay-1.log").exists())
 
-    def test_selecting_the_second_finding_keeps_the_first_replayed(self):
+    def dispute_at_shared_line(self, *sites):
         self.assertEqual(self.review(
             gate.finding("api.py:2", "flag is wrong", self.flag_fixed),
             gate.finding("api.py:2", "flag needs fixed mode", self.mode_fixed)), "FAIL")
@@ -179,9 +148,29 @@ class DisputedProof(unittest.TestCase):
         fixer.mkdir(parents=True)
         channel = hand_in.start(fixer, self.wt, role="fixer",
                                 findings=self.lp.round_dir / "reviewer" / hand_in.FINDINGS_FILE)
-        chosen = cli(self.wt, channel, "dispute", "api.py:2@2", "Mode is intentional", "--run", "true")
-        self.assertEqual(chosen.returncode, 0, chosen.stderr)
+        for site in sites:
+            chosen = cli(self.wt, channel, "dispute", site, "Intentional", "--run", "true")
+            self.assertEqual(chosen.returncode, 0, chosen.stderr)
         self.lp.state.setdefault("dispute_files", []).append(channel)
+
+    def test_scratch_replays_only_the_finding_still_upheld(self):
+        self.lp.scratch = True
+        self.lp.validation = {}
+        self.dispute_at_shared_line("api.py:2@1", "api.py:2@2")
+        self.assertEqual(self.review(["uphold", "api.py:2@1", "Required"],
+                                     ["concede", "api.py:2@2", "Agreed"],
+                                     ["concede", "api.py:2@1", "Intentional"],
+                                     ["uphold", "api.py:2@2", "Required"]), "FAIL")
+        [finding] = hand_in.Review(self.lp.state["review_records"]).findings
+        self.assertEqual(finding["evidence"]["commit"], "workspace")
+        self.assertEqual(finding["evidence"]["run"], self.mode_fixed)
+        proofs = self.prompt().split("## Disputes\n")[1]
+        self.assertIn("- api.py:2@1 - flag is wrong", proofs)
+        self.assertIn("- api.py:2@2 - flag needs fixed mode", proofs)
+        self.assertIn("Conceded: Intentional", self.lp.state["disputes"][0])
+
+    def test_selecting_the_second_finding_keeps_the_first_replayed(self):
+        self.dispute_at_shared_line("api.py:2@2")
         self.assertEqual(self.review(CONCEDE), "FAIL")
         [blocker] = [row for row in self.lp.state["review_records"] if row["kind"] == "finding"]
         self.assertEqual(blocker["evidence"]["run"], self.flag_fixed)
