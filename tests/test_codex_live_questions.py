@@ -942,6 +942,26 @@ class CodexLiveQuestions(Sandbox):
         notify.answered(SEAT, self.now + 1, replies=[latest])
         self.assertEqual(notify._pending_question_ids(SEAT), [first])
 
+    def test_one_taken_back_asks_no_more_though_codex_still_draws_it(self):
+        """Each row: the alerts so far, the word, and how many questions the look names after those steps.  A number draws as many cards, and a word that is no step asks."""
+        self.status, launch, ids, said, pane, blind, blank, fact = "delivered", codex.prepare(SEAT, self.root, None), [], [], [], [], [], self.fact.update
+        [self.stack.enter_context(patched) for patched in (patch.multiple(orch, launch_pane=lambda *_a: None if blind else "%7", find=lambda _name: {"name": SEAT}), patch.object(watch.time, "time", lambda: self.now), patch.object(
+            notify, "owner_messages", lambda *_a, **_k: said), patch.multiple(watch, hook_facts=lambda *_a, **_k: self.fact, pane_text=lambda *_a, **_k: blank.pop() if blank else "\n".join(pane)))]
+        skip = lambda qid: config._write_json(launch, {**(data := config._read_json(launch)), "skipped_questions": [*data.get("skipped_questions", []), qid]})
+        does = {"back": notify.settled, "look": lambda: self.looked("", pane), "minute": lambda: setattr(self, "now", self.now + notify.CARD_WAIT), "pass": notify.tick_cards, "skip": lambda: skip(ids[-1]),
+                "skip-first": lambda: skip(ids[-2]), "reply-first": lambda: said.append({"at": self.now, "text": "blue", "replies": ids[-2:-1]}), "blind": lambda: blind.append(1), "sees": blind.clear,
+                "blank": lambda: blank.append(""), "open": lambda: pane.__setitem__(slice(None), PANES["open"]), "hush": self.fact.clear, "side": lambda: pane.insert(0, " Aside ×                 +  ›"), "asks": lambda: fact(event="PermissionRequest", text="?"), "over": lambda: watch.turn_ended(SEAT),
+                "held": lambda: fact(event="Stop", kind="held"), "ends": lambda: fact(event="Stop", kind=""), "turn": lambda: (fact(event="UserPromptSubmit", at=self.now), config.write_latch(
+                    config.stop_path(SEAT), {"session": SEAT, "turn": self.now}), watch.seat_write(SEAT, unasked=None), pane.clear(), self.looked("worked-on")),
+                **{str(cards): lambda cards=cards: pane.__setitem__(slice(None), [row.replace("2 q", f"{cards} q") for row in PANES["queued"]]) for cards in (1, 2, 3)}}
+        for alerts, word, named, steps in (
+                (1, "needs you", 1, "turn size 1"), (1, "working", 0, "back"), (2, "needs you", 1, "color 2"), (2, "needs you", 1, "1"), (2, "needs you", 2, "shape 3"), (3, "needs you", 1, "skip-first 2"), (3, "working", 0, "back held"),
+                (3, "working", 0, "port skip"), (4, "needs you", 0, "3"), (4, "working", 0, "2 look 3 look 2 minute pass"), (4, "working", 0, "plan 3 look skip minute pass 2"), (5, "needs you", 0, "turn 1"), (5, "working", 0, "turn hush hue open look minute blank back 1"),
+                (6, "needs you", 1, "turn way 1 back fit pace 3 look reply-first 2 minute pass"), (7, "needs you", 1, "skip tone 2"), (7, "needs you", 0, "3"), (8, "needs you", 0, "turn font 1 back asks"), (9, "needs you", 0, "turn blind host 1"),
+                (10, "needs you", 1, "back sees team 2"), (10, "working", 0, "back"), (10, "idle", 0, "side ends"), (11, "needs you", 0, "over 1")):
+            [does.get(step, lambda: (ids.append(codex.question_id(f"call-{len(ids)}", 0)), watch.keep(SEAT, f"Which {step}?", question_id=ids[-1])))() for step in steps.split()]
+            self.assertEqual(([self.looked("", pane)[0] for _ in "ab"][-1], len(self.posts), len(watch.seat_read(SEAT)["queued_questions"])), (word, alerts, named), steps)
+
     def test_skip_retry(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))

@@ -872,7 +872,7 @@ def progress(session, capture, seat_harness):
             return True
 
 
-def clear(session, *, notice=None, prefix=None, wait=True):
+def clear(session, *, notice=None, prefix=None, taken=(), wait=True):
     """Retire a conversation's notice and the question it kept back for its turn's end, or
     retract only the watcher's matching alert. With `prefix`, retire only those questions,
     standing or kept back; every other question keeps its words and dates. A hook's
@@ -887,7 +887,9 @@ def clear(session, *, notice=None, prefix=None, wait=True):
         if notice is None:
             from . import watch    # here, not at the top: watch imports this module
             if prefix is None:
-                watch.seat_write(session, unasked=None)
+                seat = watch.seat_read(session) if taken else {}        # cards of those `taken` back stay (`watch.queue_waits`)
+                back = [*watch.questions_kept(seat.get("taken_back")), *(q for q in watch.questions_kept(seat.get("unasked")) if q["text"] in taken)]
+                watch.seat_write(session, unasked=None, **({"taken_back": watch._kept(back)} if back else {}))
             else:
                 with watch.seat_lock(session):
                     data = watch.seat_read(session)
@@ -940,8 +942,9 @@ def settled():
     with session_lock(name) as name:
         taken = questions.pending(name)
         if taken:
-            clear(name)
-            plan._redress(name)     # its word and its bar with it, as asking showed them
+            clear(name, taken=taken)
+            plan._redress(name, look=True, held=True)     # its word and its bar with it, as asking showed them
+            transition(name, wait=math.inf)     # and their alert is over, so that the next question gets its own
     for question in taken:
         print(f"{name}: took back {question}")
     if not taken:
@@ -1538,6 +1541,10 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
         return unconfirmed
     if (state, rule) != ("asking", QUEUED_RULE):
         return unconfirmed
+    visible = _visible_queued(captured, evidence)
+    waits, back = watch.queue_waits(session, before.record) if visible and before.record.get("taken_back") else ((), 0)
+    if back and (not waits and visible <= back or prior and prior.isdisjoint(waits)):
+        return unconfirmed      # the seat took back each of them, or what this alert is of is over
     if not pane or not before:
         return [], [], 0
     after = _pending_question_ids(session)
@@ -1545,11 +1552,12 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
         return None
     if after != before:
         return [], [], 0
-    visible = _visible_queued(captured, evidence)
+    if back:        # as if the cards of those were gone; more than all of these is one on no record
+        visible = min(visible, len(waits)) if visible <= len(waits) + back else 0
     if not visible or visible > len(before):
         return [], [], 0
-    ids = list(before)
-    if visible < len(before):
+    ids = waits or list(before)
+    if visible < len(ids):
         # A skip during capture could put the next question's receipt on the old draw.
         if not single or single != after.single_from(session):
             return None if recheck else ([], ids, visible)

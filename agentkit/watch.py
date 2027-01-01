@@ -2983,6 +2983,11 @@ def _turn_questions(name, data=None):
                                        for at, ids in answers)]
 
 
+def queue_waits(name, seat):
+    """The ids of that record's questions that wait in its harness's queue, and how many more cards it draws of those the seat took back."""
+    return [q["id"] for q in _turn_questions(name, seat)], len(_turn_questions(name, {"unasked": seat.get("taken_back")}))
+
+
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     """{id: whether its card still waits} of the questions looks saw in the queue or held hidden, for a
     side chat hides which left it: one is gone, as a skip no receipt names leaves it, once the seat's
@@ -3399,8 +3404,12 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
     main = _main_state(name, harness, record) if side or stopped else None
     if (side or stopped) and hook_state(harness, seat_fact(name, harness, record))[:2] != hook_state(harness, fact)[:2]:
         return observed(name, harness, pane, previous, at, saw=saw, record=record)      # its hooks say another by now
-    if side or stopped and main == "at_prompt":
-        found = {**classify(harness, "", *facts, main), "screen_working": drawn["screen_working"]}
+    # A queue that draws none but cards of questions the seat took back asks nothing: its turn runs.
+    seat = seat_read(name) if drawn["rule"] == notify.QUEUED_RULE and not side else {}
+    waits, back = queue_waits(name, seat) if seat.get("taken_back") else ((), 0)
+    over = not waits and 0 < (notify._visible_queued(pane, drawn["evidence"]) or 0) <= back
+    if side or over or stopped and main == "at_prompt":
+        found = {**classify(harness, "", *facts, "working" if over else main), "screen_working": drawn["screen_working"]}
     found["side"], found["screen_busy"] = side, busy and not side and found["state"] == "at_prompt"
     found["side_draft"] = drawn["evidence"] if side and drawn["state"] == "draft" else None
     # read off this same capture, so a turn since answers it as soon as the screen does; a
@@ -3644,15 +3653,14 @@ def turn_ended(name):
     """Write down that the turn that seat asked in has ended, on each question it kept back in
     that turn: by its stop hook as the stop stands, or by a look that finds it over.  The
     record's own lock is all it takes, so it is on record whoever holds the notice then."""
-    if not isinstance(seat_read(name).get("unasked"), dict):
+    if not any(isinstance(seat_read(name).get(key), dict) for key in ("unasked", "taken_back")):
         return      # nothing kept: a stop writes nothing
     try:
         with seat_lock(name):
             data = seat_read(name)
             now = time.time()
             kept = [{"ended": now, **q} for q in questions_kept(data.get("unasked"))]
-            if kept:
-                _seat_put(name, data, {"unasked": _kept(kept)})
+            _seat_put(name, data, {"unasked": _kept(kept), "taken_back": None})
     except (OSError, config.Error):
         pass
 
