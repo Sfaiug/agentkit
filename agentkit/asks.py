@@ -73,17 +73,29 @@ def _digest(owner):
     return hashlib.sha256(json.dumps([[a, w, t] for a, w, t, *_ in owner]).encode()).hexdigest()
 
 
+def _split(line, said):
+    """`(their words, what has to hold)` of `line` at its rightmost ` | ` boundary whose words are
+    in `said` and whose description is nonblank, or None."""
+    if not (m := LINE.fullmatch(line)) or m[1] not in said:
+        return None
+    body, text, end = m[2], said[m[1]], len(m[2])
+    while (i := body.rfind(" | ", 0, end)) != -1:
+        words, holds = body[:i], body[i + 3:]
+        if words.strip() and holds.strip() and (words == NOTHING or words in text):
+            return words, holds
+        end = i + 2     # overlapping ` | | ` has another boundary one ` |` earlier
+    return None
+
+
 def quote(line, said):
     """The owner's words on `line` (`owner/M.md | their words | what has to hold`), or None where
     no ` | ` boundary yields a verbatim quote from `said` and a nonblank description."""
-    if not (m := LINE.fullmatch(line)) or m[1] not in said:
-        return None
-    parts = m[2].split(" | ")
-    for i in range(len(parts) - 1, 0, -1):
-        words, holds = " | ".join(parts[:i]), " | ".join(parts[i:])
-        if words.strip() and holds.strip() and (words == NOTHING or words in said[m[1]]):
-            return words
-    return None
+    return pair[0] if (pair := _split(line, said)) else None
+
+
+def _mended(line, said):
+    """Whether `line` is one `answered` made for a gap that stood on none."""
+    return bool((pair := _split(line, said)) and f" | {pair[1]}".startswith(MENDED))
 
 
 def _problems(lines, said):
@@ -228,7 +240,9 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
     """What a check leaves the next of `lines` (`again`): {"held": {line: what was run or seen},
     "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, is
     one on each line its turn said goes with it too (`also`), gets a line of its own where it stood on
-    none, and a line nobody came to an answer on stays as `before`, the check before, left it."""
+    none, and a line nobody came to an answer on stays as `before`, the check before, left it.
+    Each of `found` is told the `first` of its lines, whichever its turn named it on, and whether
+    `before` left its own line open, or one made for a gap that stood on none (`again`)."""
     lines, on, was = [*lines], {}, before or {"held": {}, "gaps": {}}
     for row in found:
         n = row["line"]
@@ -242,7 +256,11 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
             if line not in lines:
                 lines.append(line)
             n = lines.index(line) + 1
-        for m in dict.fromkeys((n, *row.get("also", ()))):
+        numbers = dict.fromkeys((n, *row.get("also", ())))
+        row["first"] = min(numbers)
+        # An empty list in `gaps` is an unchecked or dropped line, not a gap the check before named.
+        row["again"] = any(was["gaps"].get(lines[m - 1]) for m in numbers if m == n or _mended(lines[m - 1], owner))
+        for m in numbers:
             on.setdefault(m, []).append([row["what"], row["why"], commits])
     held, gaps = {}, {}
     where = ", ".join(f"{Path(project).name} {commit.split()[0]}" for project, commit in dict(fetched).items())
@@ -279,7 +297,7 @@ def again(name, lines, owner):
         before = {"code": code,
                   "held": {line: saw for line, saw in kept["held"].items() if saw.strip()},
                   "gaps": {line: [gap(*row) for row in rows] for line, rows in kept["gaps"].items()}}
-        made = [line for line in (*before["held"], *before["gaps"]) if MENDED in line and quote(line, owner)]
+        made = [line for line in (*before["held"], *before["gaps"]) if _mended(line, owner)]
     lines = [*dict.fromkeys([*lines, *made])]
     left = before and [n for n, line in enumerate(lines, 1) if line not in before["held"]]
     return before, lines, left

@@ -161,6 +161,46 @@ class DoneCheckSeat(Seats):
         self.assertTrue(self.checked.exists())
         self.assertFalse(moved.exists())
 
+    def test_merged_entry_keeps_again_from_later_line_and_orders_by_first(self):
+        quotes = ("Print it.", "Email it.", "Archive it.")
+        lines = [f"owner/1.md | {q} | {w}" for q, w in zip(quotes, ("print", "email", "archive"))]
+        before = {"code": {}, "held": {lines[0]: "ran it", lines[1]: "ran it"},
+                  "gaps": {lines[2]: [["no archive", "asked for", {}]]}}
+        owner = SimpleNamespace(name="fake", said=lambda *_a: [], answers=lambda *_a: [],
+                                read_by=lambda *_a: None,
+                                user_messages=lambda *_a, **_kw: [{"at": 20.0, "text": " ".join(quotes)}])
+        gap = lambda line, what: {"kind": "finding", "path": "asks.md", "line": line, "what": what,
+                                  "why": "asked", "evidence": {"quote": quotes[line - 1]}}
+        by_model = {}
+
+        def turn(_cfg, model, ask, _workspace, out, env, **_kw):
+            if ask.startswith("# Which of these"):
+                raise RuntimeError("stand")
+            rows, holds = by_model[model]
+            out.mkdir()
+            given = json.loads(Path(json.loads(env[hand_in.CHECKS_ENV])["asks"]).read_text())
+            Path(given["holds"]).write_text(holds)
+            hand_in.write(out / hand_in.FILE, [{"kind": "turn", "role": "reviewer-scratch"}, *rows, {"kind": "done"}])
+
+        with patch.object(done_check, "checkers", return_value=[["opus"], ["astra"]]), \
+                patch.object(notify, "conversation_of", lambda *_a, **_kw: (owner, {}, None, "conv")), \
+                patch.object(done_check.asks, "listed", return_value=lines), \
+                patch.object(done_check.asks, "again", return_value=(before, lines, [3])), \
+                patch.object(worker, "turn", turn):
+            # Opus files on held line 1 (+3), Astra on open line 3 (+1): merged entry keeps again=True.
+            by_model.update(opus=([gap(2, "no email"), gap(1, "no print")], "3 | gap at line 1\n"),
+                            astra=([gap(3, "still no archive")], "1 | gap at line 3\n2 | ran it\n"))
+            self.assertEqual(done_check.check(*config.followed_session(SEAT)), (
+                1, f"{SEAT}: 2 things its owner asked not in its work\n"
+                   f'- no print\n  still no archive\n  the owner: "{quotes[0]}", open since an earlier check\n'
+                   f'- no email\n  the owner: "{quotes[1]}"'))
+            # Line 2 alone and line 3 linking back to line 1: entry for first=1 still comes first.
+            by_model["opus"] = ([gap(2, "no email")], "1 | ran it\n3 | ran it\n")
+            self.assertEqual(done_check.check(*config.followed_session(SEAT)), (
+                1, f"{SEAT}: 2 things its owner asked not in its work\n"
+                   f'- still no archive\n  the owner: "{quotes[2]}", open since an earlier check\n'
+                   f'- no email\n  the owner: "{quotes[1]}"'))
+
 
 class ManualSeat(Seats):
     def setUp(self):
@@ -246,6 +286,38 @@ class ManualSeat(Seats):
                                        [gap(1, "a broke", path=asks.FILE, also=[2])], owner, left, new),
                          {"held": {}, "gaps": {**left["gaps"], "a": [["a broke", "asked for", new]],
                                                "b": [["a broke", "asked for", new]]}})
+        # A normal ask whose quote holds ` | mended: ` is not a generated line and lends no age,
+        # while a genuinely generated mended line does; an empty [] from a failed turn is not a prior gap.
+        mended_owner = {"owner/1.md": "Print counts. Show broken: N | mended: M on screen."}
+        mended_lines = ["owner/1.md | Print counts. | print",
+                        "owner/1.md | Show broken: N | mended: M on screen. | show counts"]
+        first = asks.answered(mended_lines, [(1, "printed")],
+                              [gap(2, "missing counts", path=asks.FILE),
+                               gap(1, "page blank", "Print counts.")], mended_owner, None, old)
+        mended_line = next(line for line in first["gaps"] if line not in mended_lines)
+        linked_normal = gap(1, "broken print", path=asks.FILE, also=[2])
+        linked_mended = gap(1, "still blank", path=asks.FILE, also=[3])
+        asks.answered([*mended_lines, mended_line], [(2, "gap at line 1"), (3, "gap at line 1")],
+                      [linked_normal, linked_mended], mended_owner, first, new)
+        self.assertEqual((linked_normal["again"], linked_mended["again"]), (False, True))
+        # A failed turn leaves [] in gaps; finding it missing on the next check is not "again".
+        unchecked = asks.answered(mended_lines, [], [gap(2, "missing counts", path=asks.FILE)],
+                                  mended_owner, None, old)
+        first_seen = gap(1, "no print", path=asks.FILE)
+        asks.answered(mended_lines, [(2, "shown")], [first_seen], mended_owner, unchecked, new)
+        self.assertFalse(first_seen["again"])
+        # A gap on no list line whose quote ends in ` |` (e.g. a Markdown table row) stays in again().
+        row = "| Plan | Price |"
+        table_owner = {"owner/1.md": f"Print it.\n{row}"}
+        table_lines = ["owner/1.md | Print it. | print"]
+        saved = asks.answered(table_lines, [(1, "printed")],
+                              [gap(2, "no price column", row)], table_owner, None, old)
+        config.seat_file("answers", SEAT).write_text(json.dumps({**saved, "code": old}))
+        _, next_lines, left_open = asks.again(SEAT, table_lines, table_owner)
+        self.assertEqual((len(next_lines), left_open, asks.quote(next_lines[-1], table_owner)), (2, [2], row))
+        linked_table = gap(1, "broken table", path=asks.FILE, also=[2])
+        asks.answered(next_lines, [(2, "gap at line 1")], [linked_table], table_owner, saved, new)
+        self.assertTrue(linked_table["again"])
 
     def test_whatever_stops_one_model_the_next_takes_its_turn(self):
         def turn(model):

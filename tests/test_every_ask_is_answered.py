@@ -69,9 +69,8 @@ class EveryAskIsAnswered(unittest.TestCase):
             printf '2 | gap at line 2\\n3 | gap at line 2\\n' >> "$holds"
             {HAND_IN} done; echo $? >> {self.dir}/codes""")
         self.assertEqual(done.code, 1, done.out + done.err)
-        self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
-                         + "".join(f'- {gap}\n  the owner: "{receipt}"\n'
-                                   for gap in ("no email", "no total")))
+        self.assertEqual(done.out, "acme: 1 thing its owner asked not in its work\n"
+                         f'- no email\n  no total\n  the owner: "{receipt}"\n')
         refused = (self.dir / "refused").read_text()
         self.assertIn("asks.md:1", refused)
         self.assertIn("asks.md:3", refused)
@@ -118,7 +117,8 @@ class EveryAskIsAnswered(unittest.TestCase):
                 {HAND_IN} finding asks.md:2 'no sender' 'asked for'
                 {HAND_IN} finding owner/1.md:1 'the page | is slow' 'I timed it' --quote 'Add a retry'
                 {HAND_IN} done""", weighs=True, events=USED)
-            self.assertEqual((done.code, [line[2:] for line in done.out.splitlines() if line[:2] == "- "]),
+            self.assertEqual((done.code, [line[2:] for line in done.out.splitlines()[1:]
+                                             if "the owner:" not in line]),
                              (1, gaps), done.out + done.err)
             self.assertEqual("could not check acme" in done.err, weigh == "exit", done.err)
         self.assertRegex((self.dir / "refused").read_text(), r"no answer for 3, 4, 5\nAdd a line for each to \S+, ")
@@ -172,7 +172,7 @@ class EveryAskIsAnswered(unittest.TestCase):
             {HAND_IN} finding asks.md:4 'still blank' 'its script is gone'""")
         self.assertIn("no answer for asks.md:1, asks.md:4\n", (self.dir / "why").read_text())
         self.assertEqual((done.code, done.out), (1, "acme: 1 thing its owner asked not in its work\n"
-                         '- still blank\n  the owner: "Print it"\n'), done.err)
+                         '- still blank\n  the owner: "Print it", open since an earlier check\n'), done.err)
         self.assertIn("line by line, 2 to 4,", told)
         for gap in ("asks.md:2: no email asked for", "asks.md:3: no email asked for",
                     "asks.md:4: the page | is blank I opened it"):
@@ -304,6 +304,31 @@ class EveryAskIsAnswered(unittest.TestCase):
             self.assertEqual(db.execute("SELECT gaps, checker FROM done_checks").fetchall(),
                              [(2, "astra, opus, sol"), (1, "astra, opus, sol"), (0, "astra, opus"), (0, "opus")])
 
+    def test_an_ask_two_models_find_missing_counts_and_reads_as_one(self):
+        akconfig.write(self.home, {"opus": "claude", "astra": "codex"}, orchestrator="opus", workers=["opus"])
+        self.seat = Seat(self.home, "acme", alive=False, record={"reviewers": ["opus", "astra"]})
+        opus, self.fake = self.fake, fakeadapter.install(self.home, codex="pass")["codex"]
+        first = lambda sh: self.check("Print it. Email it.", [("Print it.", "a print"), ("Email it.", "an email")], sh)
+        again = lambda sh: self.again(sh)[0]
+
+        def finds(what, line, other):
+            return f"{HAND_IN} finding asks.md:{line} '{what}' 'asked for'; echo '{other}' >> \"$holds\"; {HAND_IN} done"
+        for look, one, two, whats, words in (
+                # one cause of two lines, each model naming it on the other line
+                (first, finds("no receipt", 1, "2 | gap at line 1"), finds("nothing comes", 2, "1 | gap at line 2"),
+                 {"no receipt", "nothing comes"}, '"Print it."'),
+                (again, finds("no email", 2, "1 | printed"), finds("the email is lost", 2, "1 | printed"),
+                 {"no email", "the email is lost"}, '"Email it.", open since an earlier check'),
+                # the email alone was open: a print that broke since is no older for going with it
+                (again, *[finds("no paper", 1, "2 | gap at line 1")] * 2, {"no paper"}, '"Print it."')):
+            with self.subTest(whats=whats):
+                opus.behave({"sh": TOLD + one})
+                done = look(two)
+                self.assertEqual(done.code, 1, done.out + done.err)
+                counted, *missing, said = done.out.splitlines()
+                self.assertEqual((counted, {line[2:] for line in missing}, said),
+                                 ("acme: 1 thing its owner asked not in its work", whats, f"  the owner: {words}"))
+
     def test_a_turn_sees_no_others_answers_and_points_to_its_own_gap_alone(self):
         # outside /tmp, which a turn's box shows empty in any case
         self.home = Home(outside_tmp=True)
@@ -360,18 +385,21 @@ class EveryAskIsAnswered(unittest.TestCase):
         # With each line open again the first turn fails, the second finds a gap on a later commit.
         later = rig.commit({"app.txt": "changed\n"})
         kept = self.home.path / ".agentkit/state/answers-acme.json"
-        kept.write_text(json.dumps({**json.loads(kept.read_text()), "held": {}}))
+        kept.write_text(json.dumps({**json.loads(kept.read_text()), "held": {},
+                                    "gaps": {"owner/1.md | Ask 1. | thing 1": [["no thing 1", "asked for", {}]]}}))
         done, _ = self.again(f"""
             [ "$2" = 1 ] && exit
             for n in $(seq "$2" 40); do echo "$n | changed" >> "$holds"; done
             {HAND_IN} finding asks.md:41 'no thing 41' 'asked for'""")
         self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertEqual((self.tokens()[-1][0], "no thing 1" in done.out), (1, False))     # nobody saw it again
         rig.commit({"app.txt": "fixed\n"})
         done, told = self.again('for n in $(seq 20) 41; do echo "$n | ran it" >> "$holds"; done')
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertIn("line by line, 1 to 20, 41,", told)
         self.assertIn(f"{rig.path} at {sha[:12]}", told)
         self.assertIn(f"{rig.path} at {later[:12]}", told)
+        self.assertIn("asks.md:1: no thing 1 asked for", told)
         self.assertIn("Held in that check: 21 to 40. One of these", told)
         self.assertIn(rf'"changed\nSeen in {rig.path.name} {later[:12]}"', kept.read_text())
         # all held, yet no clean check where no turn came to anything
