@@ -29,7 +29,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
 from agentkit import config, gate as check_gate, gc, gitcall, handback, host, roundloop, run, worker
-from agentkit import suite_entry, verification, verification_history, verification_service
+from agentkit import suite_entry, verification, verification_history, verification_service, verification_worker
 
 SUITE = 'test -f AGENTS.md && printf "piece %s\\n" "${AK_SHARD:-all}"'
 CASE = """import unittest
@@ -597,11 +597,11 @@ class Pending(unittest.TestCase):
 
         for path in ("test_fee.py", "fee_test.py", "tests/fee_test.py"):
             with self.subTest(path=path):
-                self.assertEqual(found({path: plain, "tests/test_tax.py": plain}), suite_entry.PYTEST)
+                for files in ({"tests/test_tax.py": plain}, {"prices/__init__.py": ""}, {"docs/usage.md": "Usage\n"}):
+                    self.assertEqual(found({path: plain, **files}), suite_entry.PYTEST)
                 for files in ({path: CASE}, {path: "print('x')\n"}, {path: plain, "tests/test_tax.py": CASE},
                               {path: CASE, "tests/test_tax.py": CASE}, {path: plain, "tests/conftest.py": ""},
-                              # The background check reads none of these, so launch must not either.
-                              {path: plain, "prices/__init__.py": ""}, {path: plain, "docs/usage.md": "Usage\n"},
+                              # The background check reads neither of these, so launch must not either.
                               {path: plain + "#" * verification_history.RULE_BYTES},
                               {path: plain, "AGENTS.md": "Run the tests before merging.\n"}):
                     self.assertIsNone(found(files))
@@ -638,6 +638,83 @@ class Pending(unittest.TestCase):
         self.assertIsNone(verification_history.subject(self.repo, self.git("rev-parse", "HEAD")))
         with self.assertRaises(config.Error):
             gitcall.declared_suite(work, ref="HEAD", env=env)
+
+    def test_production_folders_beside_ordinary_tests_are_checked_in_the_background(self):
+        unit = ("import unittest\nfrom src.billing import price\nclass Charge(unittest.TestCase):\n"
+                "    def test_floor(self): self.assertGreaterEqual(price(100), 100)\n")
+        plain = "from src.billing import price\ndef test_floor(): assert price(100) >= 100\n"
+        has_pytest = not subprocess.run(["python3", "-B", "-E", "-P", "-c", "import pytest"],
+                                        capture_output=True).returncode
+        module, package = self.repo / "tests/test_charge.py", self.repo / "src/billing/__init__.py"
+        for path in (module, package, self.repo / "docs/guide/usage.md"):
+            path.parent.mkdir(parents=True)
+            path.write_text("Usage\n")
+
+        def found(head):
+            subject = verification_history.subject(self.repo, head)
+            return gitcall.declared_suite(self.repo, ref=head), subject and subject[2]
+
+        for source, command in ((plain, suite_entry.PYTEST), (unit, suite_entry.UNITTEST)):
+            for price, outcome in ((100, "pass"), (99, "fail")):
+                with self.subTest(command=command[:20], price=price):
+                    module.write_text(source)
+                    package.write_text(f"def price(n): return {price}\n")
+                    self.git("add", ".")
+                    self.git("commit", "-qm", "project")
+                    head = self.git("rev-parse", "HEAD")
+                    module.write_text("raise SystemExit(0)\n")
+                    self.assertEqual(found(head), (command, command))
+                    if command == suite_entry.UNITTEST or has_pytest:
+                        answer = verification_worker.check(self.repo, head, "origin/main",
+                                                           {**check_gate.suite_env(), "AK_HEAVY_TURN": "1"})
+                        self.assertEqual((answer["outcome"], answer["command_sha256"]),
+                                         (outcome, verification_service._digest(command)))
+        self.git("reset", "-q", "--hard")
+
+        blob = self.git("rev-parse", "HEAD:tests/test_charge.py")
+        competing = ("src/billing/tests/test_tax.py", "src/billing/tax_test.py", "tests/unit/test_tax.py",
+                     "src/billing/Makefile", "web/package.json")
+        for mode, oid, path in (*(("100644", blob, path) for path in competing),
+                                ("120000", blob, "src/link.py"), ("160000", head, "src/lib")):
+            with self.subTest(path=path):
+                self.git("update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+                self.git("commit", "-qm", "competing")
+                self.assertEqual(found(self.git("rev-parse", "HEAD")), (None, None))
+                self.git("reset", "-q", "--hard", head)
+        # A competing file at the root spares a large project the reading of every folder.
+        self.git("mv", "docs/guide/usage.md", "Dockerfile")
+        self.git("commit", "-qm", "competing")
+        with patch.object(verification_history, "_listing", wraps=verification_history._listing) as listing:
+            self.assertIsNone(verification_history.subject(self.repo, self.git("rev-parse", "HEAD")))
+        self.assertNotIn(self.git("rev-parse", "HEAD:src"), [call.args[1] for call in listing.call_args_list])
+        self.git("reset", "-q", "--hard", head)
+
+        # The folders beside tests/ share one tree's room, each path taking its length and an object ID's.
+        room = sum(len(path) + 40 for path in ("src/billing", "src/billing/__init__.py", "docs/guide",
+                                               "docs/guide/usage.md"))
+        for limit, expected in ((room, suite_entry.UNITTEST), (room - 1, None)):
+            with patch.object(verification_history, "TREE_BYTES", limit):
+                self.assertEqual(found(head), (suite_entry.UNITTEST, expected))
+
+        def mktree(**trees):
+            listing = "".join(f"040000 tree {oid}\t{name}\n" for name, oid in trees.items())
+            return subprocess.run(["git", "-C", str(self.repo), "mktree"], input=listing, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        # Each level holds the one below twice, so a few small trees spell 2**64 paths.
+        deep = self.git("rev-parse", "HEAD:src")
+        for _ in range(64):
+            deep = mktree(a=deep, b=deep)
+        root = mktree(src=deep, tests=self.git("rev-parse", "HEAD:tests"))
+        self.assertIsNone(verification_history.subject(self.repo, self.git("commit-tree", "-m", "deep", root)))
+
+        for path in ("src/billing/__init__.py", "src/billing"):
+            oid = self.git("rev-parse", f"HEAD:{path}")
+            stored = self.repo / ".git/objects" / oid[:2] / oid[2:]
+            stored.rename(self.root / "lost")
+            self.assertIsNone(verification_history.subject(self.repo, head))
+            (self.root / "lost").rename(stored)
+        self.assertEqual(found(head), (suite_entry.UNITTEST, suite_entry.UNITTEST))
 
     def test_only_plain_asserting_functions_imply_pytest(self):
         plain = b"def test_fee() -> None:\n    fee = 4\n    assert fee > 0\n"
@@ -782,6 +859,12 @@ class Pending(unittest.TestCase):
         size = sum(len(text) for path, text in module.items() if path.endswith((".go", ".mod")))
         with patch.object(verification_history, "RULE_BYTES", size - 1):
             self.assertIsNone(verification_history.subject(self.repo, head))
+        # Each of a module's folders keeps a whole tree's room of its own.
+        write({f"docs/{page}.md": "" for page in range(8)})
+        self.git("commit", "-qm", "pages")
+        head = self.git("rev-parse", "HEAD")
+        with patch.object(verification_history, "TREE_BYTES", int(self.git("cat-file", "-s", "HEAD^{tree}"))):
+            self.assertEqual(verification_history.subject(self.repo, head)[2], suite_entry.GO_TEST)
         for path, text, expected in (
                 ("test.sh", "#!/bin/sh\ngo test ./...\n", "sh test.sh"),
                 ("pytest.ini", "[pytest]\n", suite_entry.CONFIGURED_PYTEST),
@@ -1114,7 +1197,8 @@ process.exitCode = 0;
                 ({"test.sh": "#!/bin/sh\ntest -s order.txt\n"}, "sh test.sh"),
                 ({"AGENTS.md": rules, "pytest.ini": "[pytest]\n"}, suite_entry.CONFIGURED_PYTEST),
                 ({"tests/test_fee.py": "def test_fee(): assert 22 + 11 == 33\n"}, suite_entry.PYTEST),
-                ({"fee_test.py": "def test_fee(): assert 22 + 11 == 33\n", "README.md": "Fees\n"}, suite_entry.PYTEST),
+                ({"fee_test.py": "def test_fee(): assert 22 + 11 == 33\n", "prices/fee.py": "fee = 33\n"},
+                 suite_entry.PYTEST),
                 ({"go.mod": "module acme.test/demo\n", "calc/fee.go": "package calc\n",
                   "calc/fee_test.go": "package calc\nfunc TestFee(t *testing.T) {}\n"}, suite_entry.GO_TEST),
                 ({"AGENTS.md": "---\ntests: sh check.sh\nhealth: none\n---\n"}, "sh check.sh"),

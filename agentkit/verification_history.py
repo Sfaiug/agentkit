@@ -18,7 +18,9 @@ from . import change_rules, config, gitcall, local_objects, retention, suite_ent
 
 CEILING = 10_000    # revisions one window reads at most, whatever limit its caller asks for
 RULE_BYTES = 1 << 20    # per rule or candidate blob, and for all test modules together
-TREE_BYTES = 1 << 20    # one tree read at most when scanning rules and candidates (ls-tree output stays ~2x)
+# One tree read at most when scanning rules and candidates (ls-tree output stays ~2x), and all paths
+# in a Python project's folders beside tests/ together.
+TREE_BYTES = 1 << 20
 _BATCH_SIZE = 32    # Resolving ^{tree} can keep commit messages until Git exits.
 _REGULAR = ("100644 blob", "100755 blob")
 
@@ -244,15 +246,31 @@ def _candidates(git, listing, tree, paths):
     return {path: data[oid] for path, oid in blobs.items()}
 
 
-def _flat_blobs(listing, tree, prefix=""):
-    blobs, entries = {}, listing(tree)
-    for name, (entry, oid) in entries.items():
-        if entry in _REGULAR:
-            blobs[prefix + name] = oid
-        elif not prefix and entry == "040000 tree" and (name == "tests" or "go.mod" in entries):
-            blobs.update(_flat_blobs(listing, oid, name + "/"))
-        else:
-            raise ValueError("unsupported project layout")
+def _flat_blobs(listing, tree):
+    """Each file's blob by path. A Go module has one level of folders, as its suite allows."""
+    go = "go.mod" in listing(tree)
+    blobs, folders, room = {}, [("", tree)], TREE_BYTES
+    while folders:
+        prefix, folder = folders.pop()
+        files = {}
+        for name, (entry, oid) in listing(folder).items():
+            path = prefix + name
+            # One small tree can stand at any number of paths, so all folders beside tests/ share
+            # one tree's room, each path taking its own length and its object ID's.
+            if not go and prefix not in ("", "tests/"):
+                room -= len(path) + len(oid)
+            if entry in _REGULAR:
+                files[path] = oid
+            elif entry == "040000 tree" and not (go and prefix):
+                folders.append((path + "/", oid))
+            else:
+                raise ValueError("unsupported project layout")
+            if room < 0:
+                raise ValueError("too many paths")
+        # Each folder costs two Git processes: a large project with a competing file stops here.
+        if not go and suite_entry.unittest_paths(files) is None:
+            raise ValueError("competing suite")
+        blobs.update(files)
     return blobs
 
 
