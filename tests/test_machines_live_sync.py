@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, machines_page, menu, terminal  # noqa: E402
+from agentkit import config, machines, menu, standby, terminal  # noqa: E402
 
 
 def edit(change):
@@ -50,12 +50,14 @@ class MachinesLiveSync(Sandbox):
         # a mark flipped on the draw over the new read saves, unknown keys kept
         self.assertEqual(config.load()["machines"]["acme"], {"work": ["turns", "tests"],
                                                              "max_runs": 3})
-        # its record changed since the draw: its word writes nothing
-        takes = iter(["yes", "yes", "no", "no"])
-        with patch.object(machines_page, "stand_ins", lambda _: ([
-                ("acme", "acme-vm", "", next(takes))], "")):
-            self.drawn(None, "enter")
-        self.assertNotIn("home", config.load())
+        # Either record can go between the draw and Enter.
+        machines._write(lambda record: record.update(acme={"said": {"name": "acme-vm"}}))
+        copies = []
+        with patch.object(standby, "copies", return_value=copies):
+            for remove in (copies.clear, lambda: machines._write(dict.clear)):
+                copies.append(("acme-vm", "", "yes"))
+                self.drawn(None, lambda: remove() or "enter")
+                self.assertNotIn("home", config.load())
         # removed elsewhere: its row goes, writing nothing back
         self.assertEqual(self.drawn(lambda: edit(lambda cfg: cfg.pop("machines")), "space")[1:],
                          [["□ builds ■ tests"]] * 2)

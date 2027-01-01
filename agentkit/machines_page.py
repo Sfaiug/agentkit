@@ -173,6 +173,10 @@ def show(read, add):
     # the machine whose history stands, its range, and what the lit row has lit, "" its first word
     shown, at, on = machines.HERE, 1, ""
 
+    def takers(found):
+        return {("machine", same) if same else ("stand-in", host): host
+                for same, host, _, takes in found if takes in standby.OVER}
+
     def lay(made, lit, words):  # the table of `made`, row `lit` lit, then `+ add a machine`
         lines, places = table.laid(
             COLUMNS, NARROWER, made, terminal.layout_width(), lit,
@@ -194,8 +198,7 @@ def show(read, add):
             clock.forget()      # any other change lands at once
             if came := menu.alone(was, seen):
                 clock.touch(("came", came[0]))
-        over = {("machine", same) if same else ("stand-in", host): host
-                for same, host, _, takes in found if takes in standby.OVER}
+        over = takers(found)
         words = dict.fromkeys(MARKS, "") if here[0] == "machine" else {}
         if here in over:
             words["home"] = "stay home" if cfg.get("home") == over[here] else "make home"
@@ -258,8 +261,7 @@ def show(read, add):
                 if here[1] != machines.HERE:
                     mine = cfg.setdefault("machines", {}).setdefault(here[1], {})
                 mine["work"] = [word for word in MARKS if (word in work) != (word == what)]
-            elif all(host != over[here] or takes not in standby.OVER
-                     for _, host, _, takes in stand_ins(known)[0]):
+            elif takers(stand_ins(machines.known(cfg))[0]).get(here) != over[here]:
                 said = f"{dict(made)[here][0]} no longer takes over"
             elif cfg.pop("home", None) != over[here]:   # it named another, or none: now this one
                 cfg["home"] = over[here]

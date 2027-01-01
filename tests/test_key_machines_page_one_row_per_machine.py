@@ -109,7 +109,6 @@ class OneTable(unittest.TestCase):
 
     def test_marks_are_accent_or_dim_with_an_ascii_fallback(self):
         self.open_page(env={"TERM": "xterm-256color"})
-        # `this one` stays lit, so `acme-linux` is drawn unlit with both ■ and □.
         shown = settled(self.term, "› this one")
         self.assertEqual([ink(look(shown, mark, on="acme-linux")) for mark in "■□"],
                          [ink(look(shown, "›")) - {"1"}, ink(look(shown, "a test takes"))])
@@ -128,10 +127,11 @@ class OneTable(unittest.TestCase):
         akconfig.write(self.home, ["fable"], extra=f'[machines."{host}"]\nwork = ["tests"]\n')
         self.term = Terminal(self.home, size=(40, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
         self.term.open("Machines")
-        for width, heads in ((40, ""), (75, "processor"), (90, "processor memory"),
+        for width, heads in ((40, ""), (60, ""), (75, "processor"), (90, "processor memory"),
                              (110, "processor memory storage free")):
             self.term.resize(width, 40)
-            screen = self.term.wait(lambda s: "config · machines" in s and host[:6] in s
+            name = host[:6] + "…" if width == 40 else host
+            screen = self.term.wait(lambda s: "config · machines" in s and name in s
                                     and " ".join(s.splitlines()[2].split()) == heads
                                     and "+ add a machine" in s and "esc back" in s)
             self.assertTrue(all(len(line) <= width for line in screen.splitlines()), screen)

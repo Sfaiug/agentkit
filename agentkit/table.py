@@ -42,18 +42,17 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
     ends in those that fit beside its name, over other cells, keeping what stood on `was` (the
     previous places) while word `selected` of row `lit` is among them.  With `own`, columns, the
     first words of the lit row are those cells themselves, the rest right of them alone.  One with
-    no identity only explains.  With `runs`, a second cell before an empty third is a text that runs
-    on over the empty cells after it, cut with `…`, and the names take a third at most, down to 7
-    once all of `going` is gone."""
+    no identity only explains.  With `runs`, the second cell runs over empty cells after it, cut
+    with `…`, and names shrink to 7 once all of `going` is gone."""
     texts = {row: cells[1] for row, cells in rows if runs and not cells[2]}
     kept, rows = list(range(len(columns))), [(None, columns), *(
         (row, (cells[0], "", *cells[2:]) if row in texts else cells) for row, cells in rows)]
     wide = [max(terminal.cells(cells[n]) for _, cells in rows) for n in kept]
-    wide[0] = min(wide[0], width // 3 if runs else width)
     for n in going:
         if sum(wide[each] + 2 for each in kept) > width:
             kept.remove(n)
-    wide[0] = max(min(7, wide[0]), wide[0] - runs * max(0, sum(wide[n] + 2 for n in kept) - width))
+    if runs:
+        wide[0] = min(wide[0], max(7, width - 2 - sum(wide[n] + 2 for n in kept[1:])))
     previous = {row: cells[0][4] for row, cells in (was or {}).values()
                 if cells and len(cells[0]) > 4}
     lines, places = [], {}
