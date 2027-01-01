@@ -643,7 +643,7 @@ def _missing_health(lp, tip):
     A PR review can itself repair that contract."""
     if lp.state.get("review_pr"):
         return None
-    env = {**gitcall.project_env(lp.wt), **_LOCAL_OBJECT_ENV, "GIT_NO_REPLACE_OBJECTS": "1"}
+    env = {**gitcall.project_env(lp.wt), **gitcall.LOCAL_OBJECTS, "GIT_NO_REPLACE_OBJECTS": "1"}
     rules = gitcall.ref_tip(lp.wt, config.RULES_REF, check=False, env=env)
 
     def declared(sha):
@@ -719,8 +719,6 @@ NOT_MERGEABLE = re.compile(r"Pull Request is not mergeable", re.I)
 _COMMIT_OID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
 # `git revert` writes "This reverts commit <full id>." (or ", reversing ..." on a merge commit).
 REVERT_COMMIT = re.compile(r"\bThis reverts commit ((?:[0-9a-f]{40}|[0-9a-f]{64}))(?![0-9a-fA-F])")
-# Never trigger a partial-clone promisor fetch when probing whether a commit is local.
-_LOCAL_OBJECT_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
 def landed(url, origin, sha, target, source, current, *, revert):
@@ -908,7 +906,7 @@ def _reverted_commits(git_dir, bases, out):
         if oid not in ancestor_cache:
             ancestor_cache[oid] = any(
                 gitcall.git_out(git_dir, "merge-base", "--is-ancestor", oid, base,
-                                timeout=10, env=_LOCAL_OBJECT_ENV)[0] == 0
+                                timeout=10, env=gitcall.LOCAL_OBJECTS)[0] == 0
                 for base in bases)
         return ancestor_cache[oid]
 
@@ -917,7 +915,7 @@ def _reverted_commits(git_dir, bases, out):
             return messages[oid]
         if oid not in body_cache:
             rc, text = gitcall.git_out(git_dir, "show", "-s", "--format=%B", f"{oid}^{{commit}}",
-                                       timeout=10, env=_LOCAL_OBJECT_ENV)
+                                       timeout=10, env=gitcall.LOCAL_OBJECTS)
             body_cache[oid] = text if rc == 0 else None
         return body_cache[oid]
 
@@ -983,7 +981,7 @@ def _mark_reverted(state, repo, sha, target, log=None):
         return warn(f"cannot read commits for {label}: {why}")
     try:
         rc, out = gitcall.git_out(git_dir, "log", "-z", "--topo-order", "--format=%H%n%B",
-                                  sha, "--not", *bases, "--", timeout=10, env=_LOCAL_OBJECT_ENV)
+                                  sha, "--not", *bases, "--", timeout=10, env=gitcall.LOCAL_OBJECTS)
         if rc != 0:
             return warn(f"cannot read commits for {label}: {out[-200:]}")
         reverted = _reverted_commits(git_dir, bases, out)
@@ -1417,12 +1415,18 @@ def _line_checks(lp, turn, verdict, tip):
     return {"line_checks": []} if not suite else None
 
 
-def _saved_line_pass(lp, tip, suite):
+def _saved_line_pass(lp, tip, suite, own):
     passed = lp.state.get("line_pass")
     checks = lp.state.get("line_checks")
-    return (bool(passed) and passed == _approval(lp.state)
-            and (not suite or isinstance(checks, list) and suite in checks
-                 and _added_tests(lp, tip, lp.state.get("line_tree")) is not None))
+    if not passed or passed != _approval(lp.state):
+        return False
+    tested = lp.state.get("line_tree")
+    if own != suite:
+        # A rebase can change what the replacement runs without changing its command.
+        return (tested == lp.state["review"]["tree_sha"] and isinstance(checks, list)
+                and all(cmd in checks for cmd in (suite, own) if cmd))
+    return not suite or (isinstance(checks, list) and suite in checks
+                         and _added_tests(lp, tip, tested) is not None)
 
 
 def _added_tests(lp, tip, tested):
@@ -1469,6 +1473,11 @@ def _merges_ahead(lp, tip, line, *, checked=False):
             raise config.Error("cannot read the target's release stamps")
         return code == 0
 
+    def tests(ref):
+        # declared_suite can borrow the checkout's tests line for a target without
+        # one, making a first suite look unchanged.
+        return gitcall.declared_at(lp.wt, ref, "tests") or None
+
     try:
         users = worker.users_declared(lp.wt, tip)
         if users not in ("real", "none") or _missing_health(lp, tip):
@@ -1476,10 +1485,18 @@ def _merges_ahead(lp, tip, line, *, checked=False):
         # A host running the old release kit would never take these merges.
         if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
             return False, ""
-        suite = gitcall.declared_suite(lp.wt, ref=tip)
-        if not checked and not _saved_line_pass(lp, tip, suite):
+        suite = tests(tip)
+        own = tests(lp.state["review"]["tree_sha"])
+        if checked:
+            # Before integration the tip alone may have changed its suite. If the
+            # branch changed it, rejoin_line keeps its place for the new tree.
+            if own != suite and own != tests(lp.base_sha):
+                return False, ""
+        elif not _saved_line_pass(lp, tip, suite, own):
             if users == "real" and (reason := _risk(lp)):
                 return False, "waiting for the whole suite: " + gitcall.shown(reason)
+            if own != suite:
+                return False, ""
             # The probe head can predate a conflict fix, and HEAD can be a later rebase.
             reviewed = lp.state["review"].get("reviewed_head_sha")
             if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
@@ -1686,7 +1703,7 @@ def _target_tip(lp, upstream, turn):
 
     def available():
         return gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet",
-                           f"{tip}^{{commit}}", check=False, env=_LOCAL_OBJECT_ENV) == tip
+                           f"{tip}^{{commit}}", check=False, env=gitcall.LOCAL_OBJECTS) == tip
 
     if available():
         return tip

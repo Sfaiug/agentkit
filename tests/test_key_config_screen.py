@@ -31,12 +31,10 @@ ROWS = ["Claude Code",
         "  6 Astra              ○                         ■ high                    ■ high",
         "",
         "  Models",
-        "  Subscriptions                2 logins",
-        "  Notifications                not connected",
-        "  Machines                     1 machine",
-        "  Settings                     300 lines a task, 3 reviews",
-        "  Continue after safety pause  ○ off",
-        "    On, ak declines a safety pause's model switch and the seat continues; off, it waits for you.",
+        "  Subscriptions  2 logins",
+        "  Notifications  not connected",
+        "  Machines       1 machine",
+        "  Settings       300 lines a task, 3 reviews",
         "  Your runs",
         ""]
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # a seat's, on a mark
@@ -110,7 +108,8 @@ class ConfigScreen(unittest.TestCase):
     def test_the_key_line_names_what_space_and_enter_do_under_the_highlight(self):
         self.term.keys("Right")
         on_effort = self.term.wait("› Fable 5.1            ● xhigh                   □                         □")
-        self.assertEqual(key_line(on_effort), KEYS.replace("␣ main   w ▒ continue with", "␣ step"))
+        self.assertEqual(key_line(on_effort),
+                         KEYS.replace("␣ main   w ▒ continue with", "⏎ efforts"))
         self.leave()
 
     def test_marking_a_model_for_builds_rewrites_the_seats_record_and_bar_at_once(self):

@@ -30,6 +30,7 @@ class ACheckSSecondSuiteTakesItsPlaces(unittest.TestCase):
         self.addCleanup(line.close)
         home, storage = line.home, line.rig.path / ".git"
         home.env["AK_MAX_RUNS"] = ""    # heavy suite turns
+        line.proven(f"{SUITE} own")
         line.member({"AGENTS.md": rules(f"{SUITE} own")})
 
         def started():

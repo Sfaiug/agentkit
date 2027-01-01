@@ -23,11 +23,15 @@ TESTS = {"t/t1.sh": "true\n", "t/t2.sh": "test ! -f bad.txt\n",
 
 
 class RedStackNarrowsByWhatFailed(unittest.TestCase):
-    def narrow(self, culprit, changes):
-        """Four members land, member n adding `changes[n]`: the line, once checked, the
-        `culprit` sent to its fixer and the others landing."""
+    def narrow(self, culprit, changes, rewritten=None):
+        """Four members land, member n adding `changes[n]`, member 2 rewriting the `tests:` line
+        to `rewritten`, a split that passed here before: the line, once checked, the `culprit`
+        sent to its fixer and the others landing."""
         line = Line(TESTS)
         self.addCleanup(line.close)
+        if rewritten:
+            line.proven(rewritten)
+            changes = {**changes, 2: {"AGENTS.md": rules(rewritten)}}
         for n in range(1, 5):
             line.member({f"member-{n}.txt": f"{n}\n", **changes.get(n, {})})
         done = line.land()
@@ -38,7 +42,7 @@ class RedStackNarrowsByWhatFailed(unittest.TestCase):
         return line
 
     def test_a_rewritten_tests_line_failing_one_test_narrows_by_that_test_alone(self):
-        line = self.narrow(2, {2: {"AGENTS.md": rules(f"{SUITE} strict")}})
+        line = self.narrow(2, {}, f"{SUITE} strict")
         self.assertLessEqual(line.whole(), 3, line.runs())
         self.assertEqual(line.verdict(2)["fix"]["tests"], ["t3.sh"])
 
@@ -49,11 +53,11 @@ class RedStackNarrowsByWhatFailed(unittest.TestCase):
 
     def test_a_rewritten_tests_line_failing_every_piece_narrows_by_whole_checks(self):
         # every piece of the rewritten line fails as it starts, naming no test as failed
-        self.narrow(2, {2: {"AGENTS.md": rules(f"{SUITE} unnamed; false")}})
+        self.narrow(2, {}, f"{SUITE} unnamed; false")
 
     def test_a_test_broken_for_both_lines_blames_the_member_breaking_it(self):
         # member 2's line fails no test of its own: only t2, which member 1 breaks for both
-        line = self.narrow(1, {1: {"bad.txt": "bad\n"}, 2: {"AGENTS.md": rules(f"{SUITE} again")}})
+        line = self.narrow(1, {1: {"bad.txt": "bad\n"}}, f"{SUITE} again")
         self.assertEqual(line.verdict(1)["fix"]["tests"], ["t2.sh"])
 
 

@@ -86,7 +86,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         on, off = marks
         no_press = f"  ↑↓←→ move   {opens}{tail}"
         mark_keys = f"  ↑↓←→ move   ␣ main   w ▒ continue with   {tail}"
-        orch_step_keys = f"  ↑↓←→ move   ␣ step   {opens}{tail}"
+        orch_step_keys = f"  ↑↓←→ move   {'␣ step   ' if opens else ''}⏎ efforts   {tail}"
         before = [path.read_bytes() for path in saved]
 
         # Opens on Fable 5.1's orchestrator mark (in use): key line offers neither Space nor `w`.
@@ -102,7 +102,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         self.assertNotIn("␣", plain(first[keys_row - 1]))
         self.assertNotIn("w ", plain(first[keys_row - 1]))
 
-        # Keys still stop on it and move on: Right onto its effort keeps Space (`step`), no `w`.
+        # Keys still stop on it and move on: Right onto its effort offers its list, no `w`.
         term.keys("Right")
         on_effort = self.calm(term, lambda s: starts(s, "› Fable 5.1")
                               and last_line(s) == orch_step_keys)

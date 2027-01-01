@@ -79,13 +79,13 @@ class ASeatsModelChangeWaitsWithTheRule(unittest.TestCase):
                        and "› ✓ Keep" in lines(screen) and "  × Restart" in lines(screen))
 
     def test_a_blank_effort_is_named_as_none(self):
-        # Opus offers a blank effort beside xhigh, its own: one step on it lands on the blank
+        # Opus offers a blank effort beside xhigh, its own: picked in its list
         manifest = self.home.root / "adapters" / "claude.toml"
         catalog = 'claude-opus-5-5 = { efforts = ["low", "medium", "high", "xhigh", "max"] }'
         self.assertIn(catalog, manifest.read_text())
         manifest.write_text(manifest.read_text().replace(
             catalog, 'claude-opus-5-5 = { efforts = ["", "xhigh"] }'))
-        self.term.keys("Right", "Space", "z")   # z, which the page ignores, ends the step's blink
+        self.term.keys("Right", "Space", "Up", "Space", "Enter")   # Enter closes the list
         self.term.wait(lambda screen: any(line.startswith("› Opus 5.5")    # orch's, not builds'
                                           and "xhigh" not in line.split("■")[0]
                                           for line in lines(screen)))
@@ -93,7 +93,7 @@ class ASeatsModelChangeWaitsWithTheRule(unittest.TestCase):
         self.home.tmux("respawn-pane", "-k", "-t", f"={SEAT}:", "true")
         self.term.wait(lambda _: self.home.tmux("display-message", "-p", "-t", f"={SEAT}:",
                                                 "#{pane_dead}").out.strip() == "1")
-        with self.login_held("claude", "Escape"):     # the page applies its step as it closes
+        with self.login_held("claude", "Escape"):     # the page applies its pick as it closes
             self.term.wait(lambda screen: any(re.fullmatch(rf"  \S switching {SEAT} to Opus 5\.5",
                                                            line) for line in lines(screen)))
         self.term.wait(lambda screen: f"  Restart {SEAT} on Opus 5.5?" in lines(screen))

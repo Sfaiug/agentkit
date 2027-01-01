@@ -13,9 +13,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
-from fixtures.akline import Line, RUNNER
+from fixtures.akline import Line, RUNNER, SUITE, started
 from test_key_history_db import read
-from test_key_landing_and_health_leave_rows import started
 
 SSH = f"""#!{sys.executable}
 import shlex, sys
@@ -56,6 +55,7 @@ class OneRedConfirmedSettlesTheSuite(unittest.TestCase):
         started(line.home, 'fix-1')
         if price is not None:
             line.rig.git('config', 'ak.repository', '0123456789ab')
+            line.proven(SUITE)
             line.home.write('.agentkit/state/test-times-0123456789ab.json', {'b.sh': price})
         line.member({'api.txt': 'x\n'})
         done = line.land()
@@ -68,7 +68,7 @@ class OneRedConfirmedSettlesTheSuite(unittest.TestCase):
     def parts(self, line):
         """How many confirmed tests the whole check kept to narrow by."""
         row, = read(line.home, "SELECT verification_alert FROM landing_decisions "
-                               "WHERE decision='check'")
+                               "WHERE decision='check' AND run_id='fix-1'")
         return len(json.loads(row['verification_alert'])['labels'])
 
     def outcomes(self, line):

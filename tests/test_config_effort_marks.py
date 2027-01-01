@@ -11,7 +11,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 import test_key_new_session_efforts as new_session
-from test_config_matrix import DOWN, ENTER, ESC, RIGHT, SPACE, UP, highlighted, row
+from test_config_matrix import DOWN, ENTER, ESC, LEFT, RIGHT, SPACE, UP, highlighted, row
 from test_open_config_efforts import KEPT, Lists, listed
 from agentkit import config
 
@@ -72,14 +72,25 @@ class SessionMarks(Lists):
         screen.leave()
         self.assertEqual(screen.record(), ticked)       # the step went with the tick
 
-    def test_the_orchestrators_effort_opens_no_list_and_steps(self):
-        screen = self.open(session="fix-api")
-        for keys in (DOWN + ENTER, RIGHT + ENTER):      # its mark, its effort
-            lines = screen.through(keys)
-            self.assertEqual((listed(lines), "⏎" in lines[-1]), ("", False))
-        self.click_on(screen, "high", "")
+    def test_the_orchestrators_mark_opens_no_list_and_its_effort_picks_one(self):
+        # a pool stored on the session too: it runs at one effort all the same
+        screen = self.open(session="fix-api", child=KEPT.replace("usage.collect =", """
+config.update_session(session, role_choices={"orchestrator": {"opus": ["low", "high"]}})
+usage.collect =""", 1))
+        lines = screen.through(DOWN + ENTER)            # its mark
+        self.assertEqual((listed(lines), "⏎" in lines[-1]), ("", False))
+        picks = "orchestrates ○ low ○ medium ● high ○ xhigh"
+        self.assertEqual(listed(screen.through(RIGHT + ENTER)), picks)      # its effort
+        self.click_on(screen, "high", "")               # folded, and open again
+        self.click_on(screen, "high", picks)
+        self.shows(screen, DOWN + SPACE, "orchestrates ○ low ○ medium ○ high ● xhigh")
+        screen.through(ESC + RIGHT * 2 + SPACE)         # its builds' effort steps too
+        screen.press(LEFT * 3 + UP + b"w", lambda lines: "▒" in row(lines, "fable")[1])
+        screen.press(ENTER, lambda lines: lines.lit and "│ ● xhigh" in lines[lines.lit[0]])    # lit, from a `▒`
+        screen.through(ESC)
         screen.leave()
-        self.assertEqual(screen.effort("opus"), "xhigh")
+        self.assertEqual((screen.effort("opus"), screen.record()["efforts"]["opus"]["exec_effort"],
+                          screen.record()["role_choices"]["orchestrator"]), ("xhigh", "xhigh", {"opus": ["low", "high"]}))
 
     def test_by_mouse_at_40_columns(self):
         screen = self.open(session="fix-api", cols=40, rows=60)

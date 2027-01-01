@@ -16,8 +16,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import Home
-from fixtures.akline import Line, RUNNER, rules
-from test_key_history_db import ORIGINAL
+from fixtures.akline import Line, RUNNER, rules, started
 
 RED = 'test ! -f "$(git rev-parse --git-common-dir)/red"\n'
 FLAKY = ('[ -f c.txt ] && exit 1\n'
@@ -56,9 +55,10 @@ class RedMainBlamedOnFirstRedCommit(unittest.TestCase):
                         {"orchestrator": "opus", "workers": ["opus"]})
         path = line.members[0] / "run.json"
         path.write_text(json.dumps({**json.loads(path.read_text()), "launched_session": "seat"}))
+        started(line.home)
         with closing(sqlite3.connect(line.home.path / ".agentkit/history.db")) as db, db:
-            db.execute("CREATE TABLE runs (%s, merge_sha TEXT, broke_after_merge TEXT)" %
-                       ", ".join(map(" ".join, ORIGINAL)))
+            for column in ("merge_sha", "broke_after_merge"):
+                db.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
             for name, sha in (("acme-a", a), ("acme-b", b), ("acme-c", c), ("fix-1", None)):
                 if outside and name == "acme-b":
                     continue

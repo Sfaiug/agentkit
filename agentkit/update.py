@@ -1094,8 +1094,7 @@ def _origin_tip(branch, *, timeout=FETCH_CAP, strict=False):
     # Keep tracking-ref probes local: in a partial clone show-ref otherwise lazy-fetches
     # a missing object from the promisor remote.
     code, oid = _git("show-ref", "--verify", "--hash", f"refs/remotes/origin/{branch}",
-                     timeout=timeout, strict=strict,
-                     env={"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""})
+                     timeout=timeout, strict=strict, env=gitcall.LOCAL_OBJECTS)
     return oid if not code and release_batch._id(oid) else ""
 
 

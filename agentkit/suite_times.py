@@ -91,45 +91,77 @@ def by_file(times):
     return {path: each.get("", math.fsum(each.values())) for path, each in found.items()}
 
 
+def _untimed(project):
+    """Whether the record holds no time: one never written does, one that cannot be read may not."""
+    try:
+        text = _path(project).read_text()
+        json.loads(text)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError, RecursionError):
+        return False
+    return not read(text)
+
+
 def unreported(repo):
     """Whether a landing check of the suite the checkout `repo` declares ran whole to its end --
     the command, or each of its pieces (`AK_SHARD=<share> <suite>`) under one run on one tree --
     and the record holds no time of any test: its runner prints no `passed` line, so ak knows
-    none of its tests.  A plain row of a suite run in pieces ran one piece or some tests.  The
-    suite is its default branch's as last fetched, which landings ran: a checkout left behind it,
-    or on another branch, may declare an older one or none (17 Nov 2026: two projects whose
+    none of its tests.  A plain row of a suite that can run in pieces may be one piece or some
+    tests, so it counts only where its landing proved it whole (`verification_result.suite_passed`).
+    The suite is its default branch's as last fetched, which landings ran: a checkout left behind
+    it, or on another branch, may declare an older one or none (17 Nov 2026: two projects whose
     suites landed whole and reported nothing read as declaring no suite).  Landings, suite and
     times are this checkout's alone, whatever others share its name or git's environment names;
-    one whose repository or suite git cannot read is not named."""
+    one whose repository, suite or times cannot be read here, without a fetch, is not named."""
     from . import gate
     # At every done seat's Stop, skip Git until a landing and the full history once a test
     # has a time. Check again below in case a landing just wrote its times.
     name = Path(repo).name
     project = history.suite_repository(repo) if history.has_landing_check(name) else None
-    if project is None or read(_kept(project)):
+    if project is None or not _untimed(project):
         return False
     checks = history.landing_checks(name, project)
     try:
-        suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF,
-                                                  env=gitcall.base_env(repo))
+        env = checks and {**gitcall.base_env(repo), "GIT_NO_LAZY_FETCH": "1",
+                          "GIT_ALLOW_PROTOCOL": ""}
+        suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF, env=env)
     except (config.Error, OSError):
         return False
     if not suite:
         return False
     shares, whole = {}, False
     for run, tree, command, code in checks:
-        if not gate.ran_to_end(code):
+        if not isinstance(command, str) or not gate.ran_to_end(code):
             continue
         share, _, rest = command.partition(" ")
         if command == suite and not gate.names_shard(suite):
             whole = True
             break
-        if rest == suite and share.startswith("AK_SHARD="):
-            index, _, count = share.removeprefix("AK_SHARD=").partition("/")
-            shares.setdefault((run, tree, count), set()).add(index)
-    whole = whole or any(len(found) == int(count) for (_, _, count), found in shares.items()
-                         if count.isdigit())
-    return whole and not read(_kept(project))
+        piece = rest == suite and re.fullmatch(r"AK_SHARD=([1-9][0-9]*)/([1-9][0-9]*)", share)
+        if piece:
+            index, count = piece.groups()
+            # Compare canonical decimals without parsing unbounded integers from history.
+            if (len(index), index) <= (len(count), count):
+                shares.setdefault((run, tree, count), set()).add(index)
+    whole = whole or any(str(len(found)) == count for (_, _, count), found in shares.items())
+    if not whole and any(command == suite for _, _, command, _ in checks):
+        from . import landing_report, verification_result
+
+        def declared():
+            return (landing_report.local_line(repo, env=env),
+                    gitcall.declared_at(repo, config.RULES_REF, "tests", env=env))
+
+        try:
+            # `suite` may be the checkout's: the default branch itself must declare it, and still
+            # be that line once the proof is read, as a fetch may move either meanwhile.
+            found = line, command = declared()
+            whole = (line is not None and command == suite
+                     and verification_result.suite_passed(line[1], project, suite, landed=True)
+                     and declared() == found)
+        except (config.Error, OSError):
+            return False
+    return whole and _untimed(project)
 
 
 def read(text):

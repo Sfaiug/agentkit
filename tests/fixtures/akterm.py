@@ -126,6 +126,22 @@ class Terminal:
         place = f"{rows[at].index(option) + 1};{at + 1}"
         self.type(f"\033[<0;{place}M\033[<0;{place}m")
 
+    def tick(self, *words):
+        """Opens the list of the effort the keys are on, turns each of `words` in it and closes it,
+        each key once the last is drawn: one typed at a long save is let go (menu._saving)."""
+        def listed(screen):         # [mark, word] a row, once the box is drawn to its end
+            return "└" in screen and [re.sub(r"[][]", " ", line.split("│")[1]).split()
+                                      for line in screen.split("\n") if line.count("│") == 2]
+        self.keys("Space")
+        rows = listed(self.wait(listed))
+        at = next(n for n, (mark, _) in enumerate(rows) if mark in "■●")     # the first on is lit
+        for word in words:
+            to = [name for _, name in rows].index(word)
+            self.keys(*["Down" if to > at else "Up"] * abs(to - at), "Space")
+            rows, at = listed(self.wait(lambda screen: listed(screen) not in (False, rows))), to
+        self.keys("Escape")
+        self.wait(lambda screen: "│" not in screen)
+
     def offers(self):
         """What `+` on `Subscriptions` offers, its first lit."""
         self.keys("+")

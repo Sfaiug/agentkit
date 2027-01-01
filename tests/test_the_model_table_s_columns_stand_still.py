@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from test_config_effort_words import ConfigBodyHelpers, EVERY, FIELD
-from test_config_matrix import CHILD, DOWN, FULL, RIGHT, SPACE, UP, Screen, on_effort, row
+from test_config_matrix import CHILD, DOWN, ESC, FULL, RIGHT, SPACE, UP, Screen, on_effort, row
 from agentkit import config, menu, motion, terminal
 
 PLACE = re.compile(r"\x1b\[(\d+);(\d+)H")      # where a frame writes a cell
@@ -68,7 +68,7 @@ class EffortCells(unittest.TestCase):
                                                           *("■", "xhigh") * 2])
         screen.press(DOWN * 2 + RIGHT * 2, lambda lines: on_effort(lines, "haiku"))
         cells = moved(screen, SPACE)                    # onto none, its only effort
-        lines = screen.frame()
+        lines = screen.through(b"")
         self.assertEqual(row(lines, "haiku")[1].split(),
                          ["›", *FULL["haiku"].split(), "○", "■", "none", "■", "xhigh"])
         self.assertEqual([cell for cell in cells if cell[0] == row(lines, "haiku")[0]], [])
@@ -80,7 +80,8 @@ class EffortCells(unittest.TestCase):
         lines = screen.press(DOWN + RIGHT, lambda lines: on_effort(lines, "opus"))
         number, line = row(lines, "opus")
         word = line.index("xhigh") + 1
-        cells = moved(screen, f"\x1b[<0;{word};{number}M\x1b[<0;{word};{number}m".encode())
+        screen.through(SPACE + DOWN)                    # onto max in its list
+        cells = moved(screen, SPACE)
         self.assertEqual({column for at, column, _, _ in cells if at == number}, {word})
         words = [cell for cell in cells if cell[1] == word]
         self.assertEqual({text for _, _, text, _ in words}, {"max"})
@@ -89,6 +90,7 @@ class EffortCells(unittest.TestCase):
         self.assertEqual([on[0] for on in lit], sorted(on[0] for on in lit), "left to right")
         self.assertEqual(shone(words[-1][3]), [])
         # and once: drawn again, moving off it and back, it is still
+        screen.through(ESC)
         for keys in (DOWN, UP):
             cells = moved(screen, keys)
             self.assertEqual([cell for cell in cells if cell[0] == number], [])
@@ -103,7 +105,7 @@ class EffortCells(unittest.TestCase):
         screen.press(DOWN + RIGHT * 5, lambda lines: row(lines, "opus")[1].startswith("›")
                      and "[" not in row(lines, "opus")[1])
         self.assertEqual(moved(screen, SPACE), [])
-        self.assertEqual(row(screen.frame(), "opus")[1].split()[-1], "max")
+        self.assertEqual(row(screen.through(b""), "opus")[1].split()[-1], "max")
         screen.leave()
 
     def test_the_light_takes_450_ms(self):

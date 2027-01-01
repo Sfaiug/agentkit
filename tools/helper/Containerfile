@@ -5,7 +5,7 @@
 FROM docker.io/library/python:3.11-slim-trixie
 RUN apt-get update && apt-get install -y --no-install-recommends \
       bash python3 python3-pytest git gh tmux bubblewrap jq curl rsync cron systemd libvncserver1 \
-      util-linux iproute2 procps psmisc file sqlite3 ca-certificates openssh-client nodejs golang-go \
+      util-linux iproute2 procps psmisc file sqlite3 ca-certificates openssh-client nodejs golang-go make \
     && rm /usr/local/bin/python /usr/local/bin/python3 \
     && rm -rf /var/lib/apt/lists/*
 ARG AK_UID=1000

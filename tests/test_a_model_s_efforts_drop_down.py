@@ -1,8 +1,8 @@
 """A model's efforts drop open a line under its cell, a line each, marks under the cell's, those
 off dim, the box as wide as the cell's column, over rows that stay; on a page 14 rows high its
 light and the column heads stay, the pointer off it too, and a click beside it closes it and does
-nothing else, on the header too; nothing under it moves over it.  In-process over a Sandbox's
-config, and on a pty (test_config_matrix's Screen).  Offline."""
+nothing else, on the header too; nothing under it moves over it.  A seat's orchestrator picks one
+there and runs at it once the page closes.  In-process over a Sandbox's config, and on a pty."""
 
 import json
 import re
@@ -124,6 +124,39 @@ class Keys(unittest.TestCase):
         self.assertEqual(set(re.findall(rf"\x1b\[{at};(\d+)H", screen.text()[mark:])), {"1"})
         screen.through(ESC)
         screen.leave()
+
+
+class Picked(unittest.TestCase):
+    def test_a_seats_orchestrator_picks_in_its_list_and_runs_at_it_once_the_page_closes(self):
+        screen = Screen(self)
+        screen.frame()
+        given, record = screen.path.read_bytes(), screen.session.read_bytes()
+        box = lambda lines: [ln.split("│")[1].split() for ln in lines if ln.count("│") == 2]
+        lines = screen.through(DOWN + RIGHT + SPACE)    # Space on its words: their list
+        self.assertEqual(sum(box(lines), []), "○ low ○ medium ○ high ● xhigh ○ max".split())
+        self.assertEqual(lines[-1], "  ↑↓ move   ⏎ close the list   esc back")  # on its own
+        self.assertIn("␣ pick", screen.through(DOWN)[-1])
+        lines = screen.through(SPACE)
+        self.assertEqual([mark for mark, _ in box(lines)], ["○", "○", "○", "○", "●"])
+        self.assertIn("● max", row(lines, "opus")[1])   # its row says it; the list stays open
+        self.assertEqual(screen.session.read_bytes(), record)     # held till the page closes
+        screen.through(ESC)
+        screen.leave()
+        self.assertEqual((screen.effort("opus"), screen.path.read_bytes()), ("max", given))
+
+    def test_what_a_role_continues_with_picks_the_one_it_runs_at_saved_where_it_stands(self):
+        for session in (None, "fix-api"):      # the model's own; its record's
+            screen = Screen(self, session=session)
+            haiku = lambda lines: row(lines, "haiku")[1].split("Haiku 4.5")[-1].split()
+            screen.press(DOWN * 2 + RIGHT + b"w", lambda lines: haiku(lines)[1:3] == ["▒", "xhigh"])
+            lines = screen.press(RIGHT + SPACE, lambda lines: "│ ○ none" in str(lines))
+            self.assertIn(" ● xhigh", lines[lines.lit[0]])
+            at, line = next(pair for pair in enumerate(lines, 1) if "○ none" in pair[1])
+            screen.click(line.index("none") + 1, at, lambda now: haiku(now)[1:3] == ["▒", "none"])
+            screen.through(ESC)
+            screen.leave()
+            haikus = (screen.record()["efforts"] if session else screen.saved()["models"])["haiku"]
+            self.assertEqual((haikus["effort"], haikus["exec_effort"]), ("xhigh", "none"))
 
 
 if __name__ == "__main__":
