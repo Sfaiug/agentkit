@@ -2125,13 +2125,14 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         head = at = gitcall.git(lp.wt, "rev-parse", head)
         diff = prompts.capped(lp, gitcall.git(lp.wt, "diff", f"{lp.base_sha}...{head}", check=False))
         work = whole = f"## Diff ({lp.base_sha}...HEAD in {lp.wt})\n```diff\n{diff}\n```"
-        # a later round judges what changed since the last review, where that review handed
-        # in findings for a fix to answer: after a FAIL on the checks alone, and in a landing
-        # re-review (`record` off: the repair that brought it here is nobody's fix round),
-        # the whole change is judged again
-        delta = prompts.reviewed_before(lp, delta_from, at) if record and earlier else None
+        # a later round judges what changed since the last review, nothing where its fixer
+        # disputed every finding, where that review handed in findings for a fix to answer: after
+        # a FAIL on the checks alone, and in a landing re-review (`record` off: the repair that
+        # brought it here is nobody's fix round), the whole change is judged again
+        delta = delta_from if record and earlier else None
         if delta:
-            changed = prompts.capped(lp, gitcall.git(lp.wt, "diff", delta, head, check=False))
+            changed = (prompts.capped(lp, gitcall.git(lp.wt, "diff", delta, head, "--", check=False))
+                       or "(nothing changed)")
             work = (f"## Fix delta ({delta[:12]}...HEAD in {lp.wt}; what changed since the "
                     f"last review)\n```diff\n{changed}\n```")
         paths = prompts.changed_test_paths(lp, head)

@@ -6,8 +6,8 @@ whatever the reviewer hands in, one fixed, failing otherwise or unable to run or
 note; disputed ones are left to the reviewer, and a
 quote, a note in every round, is no earlier finding at all. The reviewer is given the diff since the commit the last review judged, and a new finding that
 would block outside that delta is a follow-up, unless its proof passes on that commit or on
-base: the fix or the change broke it.  A review of the same commit again (a fixer turn that left no commit) judges the
-whole change.  A replayed proof still failing blocks where the fix left its line, even on one
+base: the fix or the change broke it.  So in a review of the same commit again, whose fixer disputed
+every finding.  A replayed proof still failing blocks where the fix left its line, even on one
 put back as base has it.  Offline: a real git repository, a reviewer scripted to hand in.
 """
 
@@ -300,14 +300,24 @@ class BlockingGate(unittest.TestCase):
         self.assertNotIn("## Fix delta", prompt)
         self.assertEqual(prompt.count("## Diff ("), 1)
 
-    def test_a_review_of_the_same_commit_again_still_replays_the_earlier_findings(self):
+    def test_a_fix_reaches_its_reviewer_though_a_folder_is_named_like_the_commit_before(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
-        self.assertEqual(self.review(), "FAIL")           # nothing fixed, nothing handed in: it blocks
+        (self.wt / self.head).mkdir()
+        (self.wt / self.head / "report").write_text("kept\n")
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
+        self.assertEqual(self.review(), "PASS")
+        self.assertIn('+mode = "fixed"', self.prompt().split("## Fix delta", 1)[1])
+
+    def test_a_review_of_the_same_commit_again_keeps_to_the_earlier_findings(self):
+        self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        # nothing fixed: what was open blocks unhanded, what nobody raised before gets a fix run of its own
+        self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
         prompt = self.prompt()
-        self.assertNotIn("## Fix delta", prompt)
+        self.assertIn("what changed since the last review)\n```diff\n(nothing changed)\n```", prompt)
         self.assertIn("## Earlier findings, re-proven by ak on this commit\n- api.py:1 - mode is wrong - still fails", prompt)
-        self.assertIn("A new finding blocks wherever it is in the change.", prompt)
+        self.assertIn("A new finding blocks only inside the fix delta since", prompt)
         self.assertEqual(self.records("finding"), [("api.py", 1, "still failing; it blocks until its proof passes")])
+        self.assertEqual([row[:2] for row in self.records("follow-up")], [("api.py", 2)])
 
     def disputed(self, *others):
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed), *others), "FAIL")

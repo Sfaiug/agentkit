@@ -651,13 +651,6 @@ def before_at_base(lp, row):
     return code == 0 and before in content
 
 
-def reviewed_before(lp, before, head):
-    """The commit the last review of this run judged (`before`), when `head` is a later one:
-    the delta from it is what a later round reviews.  None in round 1, in a scratch run, and
-    for a review of that same commit again."""
-    return before if before and not lp.scratch and before != head else None
-
-
 def earlier_findings(state):
     """The blocking findings the last review handed in, as weighed then: the copy this review
     took when it started (`review_pending`), which no dying attempt overwrites, else the records."""
