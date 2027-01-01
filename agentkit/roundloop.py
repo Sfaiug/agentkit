@@ -2125,17 +2125,19 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         head = at = gitcall.git(lp.wt, "rev-parse", head)
         diff = prompts.capped(lp, gitcall.git(lp.wt, "diff", f"{lp.base_sha}...{head}", check=False))
         work = whole = f"## Diff ({lp.base_sha}...HEAD in {lp.wt})\n```diff\n{diff}\n```"
-        # a later round judges what changed since the last review, where that review handed
-        # in findings for a fix to answer: after a FAIL on the checks alone, and in a landing
-        # re-review (`record` off: the repair that brought it here is nobody's fix round),
-        # the whole change is judged again
-        delta = prompts.reviewed_before(lp, delta_from, at) if record and earlier else None
+        # a later round judges what changed since the last review, nothing where its fixer
+        # disputed every finding, where that review handed in findings for a fix to answer: after
+        # a FAIL on the checks alone, and in a landing re-review (`record` off: the repair that
+        # brought it here is nobody's fix round), the whole change is judged again
+        delta = delta_from if record and earlier else None
         if delta:
-            changed = prompts.capped(lp, gitcall.git(lp.wt, "diff", delta, head, check=False))
+            # checked, and past what a repository's settings hide or convert: an empty diff is then
+            # no change, never one git could not show
+            changed = prompts.capped(lp, gitcall.git(
+                lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                delta, head, "--")) or "(nothing changed)"
             work = (f"## Fix delta ({delta[:12]}...HEAD in {lp.wt}; what changed since the "
                     f"last review)\n```diff\n{changed}\n```")
-        elif record and not earlier:
-            work += prompts.inherited_section(lp)
         paths = prompts.changed_test_paths(lp, head)
         if paths:
             # Leave room for full names, including git's quoted non-ASCII paths.
@@ -2161,13 +2163,22 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         lp.save()
     prior_set = set(prior)
     disputes = prompts.review_disputes(lp, at)
+    inherited, tried = [], []
+    if record and not lp.state.get("reviewed_sha"):
+        # this run's first review: ak tries what earlier attempts at the change were sent back for, and
+        # the reviewer says of each that still fails whether it holds or the task dropped it
+        inherited = prompts.inherited_findings(lp)
+        tried = prompts.replay_findings(lp, inherited, at)
+    # asked as each fails on this very commit: an answer a review gave before its change moved on is none to these
+    questions = disputes.disputes + [{**row, "evidence": now} for row, now, failing in tried if failing]
     disputed, handed_disputes = [], []
-    for row in disputes.disputes:
-        finding = row["finding"]
+    for row in questions:
+        finding = row.get("finding", row)
         if finding not in disputed:
             disputed.append(finding)
             handed_disputes.append({"kind": "dispute", "path": finding["path"], "what": finding["what"],
                                     "line": prompts.placed(lp, finding, delta, at)[0], "finding": finding})
+    work += prompts.inherited_section(inherited, tried, handed_disputes)
     if record and earlier and not lp.scratch:
         proven = [row for row in earlier if row not in disputed and "run" in (row.get("evidence") or {})]
         replayed = prompts.replay_findings(lp, proven, at)
@@ -2177,7 +2188,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         work += "\n\n" + prompts.replay_section(shown, delta)
     if handed_disputes:
         work += "\n\n" + prompts.dispute_section(disputes, handed_disputes)
-    if listed_rows or handed_disputes:
+    if listed_rows or handed_disputes or inherited:     # none left is said too: a resumed call keeps its own
         listed = lp.round_dir / "earlier.json"
         listed.parent.mkdir(parents=True, exist_ok=True)
         listed.write_text(json.dumps((listed_rows or earlier) + handed_disputes))
@@ -2488,7 +2499,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         if not checkout_changed:
             record_base_proof(lp, why, base=proof_commits[0], head=proof_commits[1])
     upheld = [row for row in disputed if hand_in.answer(row, submitted.records)["kind"] == "uphold"]
-    replayed += prompts.replay_findings(lp, upheld, at, start=len(replayed) + 1)
+    replayed += prompts.replay_findings(lp, upheld, at, start=len(replayed) + len(tried) + 1)
     submitted = prompts.weigh_review(lp, submitted, identity.get("head_sha"), since=delta, replayed=replayed)
     verdict = submitted.verdict
     overridden = None       # why the loop failed what the reviewer passed, for the hand-back
@@ -2617,8 +2628,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                           **({"overridden_log": overridden_log} if overridden_log else {}),
                           **({"target_red": target_red} if target_red else {})}
     # Until the verdict is saved, a resumed reviewer still needs the fixer's disputes.
-    for row in disputes.disputes:
-        answer = hand_in.answer(row["finding"], submitted.records)
+    for row in questions:
+        answer = hand_in.answer(row.get("finding", row), submitted.records)
         row["outcome"] = "conceded" if answer["kind"] == "concede" else "upheld"
         if row["outcome"] == "conceded":
             row["conceded"] = answer["why"]
@@ -2829,7 +2840,8 @@ def rounds(lp):
                 name = worker_name or "executor"
                 lp.log(f"--- round {lp.rnd}/{lp.rounds}: executor {lp.executor}")
                 if lp.rnd == 1:
-                    summary = execute(lp, "executor", lp.context, name)
+                    inherited = prompts.inherited_section(prompts.inherited_findings(lp))
+                    summary = execute(lp, "executor", lp.context + inherited, name)
                     # A change past the ceiling is refused now, before its checks and their fixer.
                     first_review_ceiling(lp, record=False)
                 else:

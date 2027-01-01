@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.rounds import ScriptedRuns
 from fixtures.clock import Clock
 from fixtures.landing import landing
+from fixtures.sandbox import SHM
 from agentkit import config, gate, history, notify, run, staffing, turns
 from agentkit import usage, worktrees
 from agentkit import record
@@ -21,7 +22,10 @@ from agentkit import record
 
 class ReviewContract(ScriptedRuns):
     def setUp(self):
-        super().setUp()
+        super().setUp(directory=SHM)
+        # Scripted workers run in process. Probing nested boxes on every launch and resume
+        # made the review matrix depend on host load. Proofs still run in a real box.
+        self.stack.enter_context(patch.object(run.box, "check", return_value=None))
         os.environ.pop("AK_MAX_RUNS", None)
         self.stack.enter_context(patch.object(history, "recent_peak_rss_mb", return_value=None))
         self.stack.enter_context(patch.object(notify, "shaped",
