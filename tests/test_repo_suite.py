@@ -485,6 +485,25 @@ class Pending(unittest.TestCase):
         self.assertEqual(self.finals(), [["true"], ["sh test.sh"]])
         self.assertEqual(state["final_check"]["outcome"], "failed")
 
+    def test_plain_node_test_and_configured_pytest_share_one_landing_command(self):
+        files = {"package.json": b'{"scripts":{"test":"node --test"}}', "pytest.ini": b"[pytest]\n"}
+        for path, raw in files.items():
+            (self.repo / path).write_bytes(raw)
+        self.git("add", *files)
+        self.commit("---\nusers: none\nhealth: none\n---\n")
+        head = self.git("rev-parse", "HEAD")
+        (self.repo / "pytest.ini").unlink()
+        command = f"{suite_entry.NODE_TEST} && {suite_entry.PYTEST}"
+        self.assertEqual(gitcall.declared_suite(self.repo, ref=head), command)
+        self.assertEqual(verification_history.subject(self.repo, head)[2], command)
+
+        files["pytest.ini"] = b"[tool:pytest]\n"
+        self.assertEqual(suite_entry.discover(lambda *p: files, self.fail), suite_entry.NODE_TEST)
+        files["pyproject.toml"] = b"[tool.pytest.ini_options]\n"
+        self.assertEqual(suite_entry.discover(lambda *p: files), command)
+        files["test.sh"] = b"#!/bin/sh\nsh t/main.sh\n"
+        self.assertIsNone(suite_entry.discover(lambda *p: files))
+
     def test_only_plain_node_test_gets_the_reporter(self):
         def discover(test, **package):
             raw = json.dumps(dict(package, scripts={"pretest": "touch ran", "test": test, "posttest": "true"}))

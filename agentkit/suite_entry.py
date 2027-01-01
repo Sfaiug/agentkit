@@ -159,8 +159,15 @@ def discover(read, fallback=None, *, exists=None):
         match = re.fullmatch(r"#!\s*(?:/(?:usr/)?bin/|/usr/bin/env\s+)(bash|sh)\s*", first)
         if match and "\0" not in body and any(_commands(body)):
             commands.append(f"{match[1]} {path}")
+    # The native Node runner cannot collect pytest tests. Other scripts may already run both.
+    if commands == [NODE_TEST] and _python_suite(files) == PYTEST:
+        return f"{NODE_TEST} && {PYTEST}"
     if commands:
         return commands[0] if len(commands) == 1 else None
+    return _python_suite(files, fallback)
+
+
+def _python_suite(files, fallback=None):
     if any(path in files and _ini_section(files[path], section) for path, section in _PYTEST_INI):
         return PYTEST
     raw = files.get("pyproject.toml", b"")
