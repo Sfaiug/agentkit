@@ -59,6 +59,19 @@ class RegressionEvidence(unittest.TestCase):
         self.commit("Weaken the test")
         self.assert_shown_again()
 
+    def test_a_restored_script_is_read_with_its_own_failure(self):
+        self.fix()
+        kept, shown = record.read_state(self.directory), self.script.read_text()
+        self.script.write_text("grep -q 'if items' broken.py || { echo 'missing guard'; exit 1; }\n")
+        ok, text = self.gate()
+        self.assertTrue(ok, text)
+        self.assertRegex(text, r"(?s)\nregression\.sh on base, .*  missing guard\n.*  \[exit 1\]$")
+        record.save_state(self.directory, kept)     # as stopped before that proof was saved
+        self.script.write_text(shown)
+        ok, text = self.gate()
+        self.assertTrue(ok, text)
+        self.assertRegex(text, r"(?s)\nregression\.sh on base, .*  IndexError: .*  \[exit 1\]$")
+
     def test_landing_never_takes_base_passing_for_a_red_target(self):
         self.fix()
         reviewed = run.git(self.wt, "rev-parse", "HEAD")
@@ -114,15 +127,17 @@ class RegressionEvidence(unittest.TestCase):
         self.assertFalse(ok, "no test ran on base")
         self.assertIn("ends with exit 2 on base", text)
         self.assertFalse(record.read_state(self.directory).get("regression_checked"))
-        # the record of an ak that took any failure there, on a run resumed by this one
-        lp = self.loop(state=record.read_state(self.directory))
-        lp.state["regression_checked"] = {key: value for key, value in
-                                          roundloop.regression_reads(lp).items() if key != "exit"}
-        lp.step("reviewer")
-        self.assertIsNone(roundloop.settled_gate(lp))
-        ok, text = self.gate()
-        self.assertFalse(ok, "an older ak's record stood for a test that never ran")
-        self.assertIn("ends with exit 2 on base", text)
+        # the records of older aks, which did not keep how it ended, on a run resumed by this one
+        reads = roundloop.regression_reads(self.loop(state=record.read_state(self.directory)))
+        for older in (True, {key: value for key, value in reads.items() if key != "ended"}):
+            with self.subTest(older):
+                lp = self.loop(state=record.read_state(self.directory))
+                lp.state["regression_checked"] = older
+                lp.step("reviewer")
+                self.assertIsNone(roundloop.settled_gate(lp))
+                ok, text = self.gate()
+                self.assertFalse(ok, "an older ak's record stood for a test that never ran")
+                self.assertIn("ends with exit 2 on base", text)
 
     def test_a_script_that_is_gone_passes_no_gate(self):
         self.fix()

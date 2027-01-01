@@ -181,6 +181,20 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertIn("flaky", (self.directory / "regression-base.log").read_text())
         self.assert_restored(head)
 
+    def test_the_reviewer_reads_how_the_script_ended_on_base(self):
+        (self.wt / "tests/check.py").write_text(
+            "import unittest\n\n\nclass New(unittest.TestCase):\n    def test_it(self):\n        pass\n")
+        self.commit("Add a case")
+        self.script.write_text("echo '$ true'; echo '[exit 1]'\n"
+                               "grep -q New tests/check.py || echo '[killed at the limit]'\n"
+                               "python3 -m unittest tests.check.New\n")
+        lp = self.loop()
+        ok, text = run.verify_work(lp)
+        self.assertTrue(ok, text)
+        self.assertRegex(text, r"(?s)\nregression\.sh on base, .*:\n  \$ bash .*  AttributeError: .*'New'\n.*  \[exit 1\]$")
+        lp.state["step"] = "reviewer"
+        self.assertEqual(roundloop.settled_gate(lp), (True, text))
+
     def test_other_runs_and_failing_done_when_do_not_probe(self):
         lp = self.loop(["true"])
         self.assertTrue(run.verify_work(lp)[0])
