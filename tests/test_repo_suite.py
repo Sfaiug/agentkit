@@ -567,6 +567,41 @@ class Pending(unittest.TestCase):
                 subject = verification_history.subject(self.repo, head)
                 self.assertEqual(subject and subject[2], expected)
 
+    def test_plain_modules_in_either_filename_form_imply_pytest(self):
+        plain = "def test_fee(): assert 1 + 2 == 3\n"
+        self.commit("---\nhealth: none\nusers: none\n---\n")
+        base = self.git("rev-parse", "HEAD")
+
+        def found(files):
+            self.git("reset", "-q", "--hard", base)
+            for path, source in files.items():
+                (self.repo / path).parent.mkdir(exist_ok=True)
+                (self.repo / path).write_text(source)
+            self.git("add", ".")
+            self.git("commit", "-qm", "project")
+            pinned = self.git("rev-parse", "HEAD")
+            for path in files:
+                (self.repo / path).write_text("raise SystemExit(1)\n")
+            subject = verification_history.subject(self.repo, pinned)
+            command = gitcall.declared_suite(self.repo, ref=pinned)
+            self.assertEqual(subject and subject[2], command)
+            return command
+
+        for path in ("test_fee.py", "fee_test.py", "tests/fee_test.py"):
+            with self.subTest(path=path):
+                self.assertEqual(found({path: plain, "tests/test_tax.py": plain}), suite_entry.PYTEST)
+                for files in ({path: CASE}, {path: "print('x')\n"}, {path: plain, "tests/test_tax.py": CASE},
+                              {path: CASE, "tests/test_tax.py": CASE}, {path: plain, "tests/conftest.py": ""}):
+                    self.assertIsNone(found(files))
+        for path in ("test-fee.py", "fee-test.py", "fee_test.pyi", "test.py", "_test.py", "test_.py",
+                     "tests/Fee_Test.py", "billing/fee_test.py", "tests/unit/fee_test.py"):
+            with self.subTest(path=path):
+                self.assertIsNone(suite_entry.unittest_paths(["test_tax.py", path]))
+        # Both import as test_fee unless tests/ is a package.
+        same = {"test_fee.py": plain, "tests/test_fee.py": plain}
+        self.assertIsNone(found(same))
+        self.assertEqual(found({**same, "tests/__init__.py": ""}), suite_entry.PYTEST)
+
     def test_only_plain_asserting_functions_imply_pytest(self):
         plain = b"def test_fee() -> None:\n    fee = 4\n    assert fee > 0\n"
 

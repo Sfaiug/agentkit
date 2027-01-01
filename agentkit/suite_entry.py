@@ -421,7 +421,7 @@ def unittest_paths(paths):
     for path in paths:
         if path.rpartition("/")[2] in (*_KEPT, "py.typed"):
             continue
-        if re.fullmatch(r"tests/test_\w+\.py", path, re.ASCII):
+        if re.fullmatch(r"(?:tests/)?(?:test_\w+|\w+_test)\.py", path, re.ASCII):
             modules.append(path)
             continue
         if path.startswith("tests/"):
@@ -435,6 +435,8 @@ def unittest_paths(paths):
             return None
     if modules and "tests/__init__.py" in paths:
         modules.append("tests/__init__.py")
+    elif len(set(map(posixpath.basename, modules))) < len(modules):
+        return None  # Outside a package, pytest cannot import two modules with one name.
     return modules
 
 
@@ -474,6 +476,8 @@ def flat_suite(sources):
                 if not all(map(_inert, body)):
                     return None
             elif _test_cases(body):
+                if not path.startswith("tests/test_"):
+                    return None  # UNITTEST discovers only test*.py under tests/.
                 commands.add(UNITTEST)
             elif _test_functions(body):
                 commands.add(PYTEST)
