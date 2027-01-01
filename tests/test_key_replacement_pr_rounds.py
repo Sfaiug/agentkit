@@ -57,12 +57,12 @@ class ReplacementRounds(unittest.TestCase):
         assert (done.code, state["state"], len(state["round_summaries"])) == (1, "fail", 3), (
             done.out + done.err)
         # the seat works on it by hand and asks again
-        cls.spent, cls.posted = cls.fakes["claude"].n + cls.fakes["codex"].n, cls.gh.pr(1)["reviews"]
+        cls.spent, cls.posted = cls.fakes["claude"].n + cls.fakes["codex"].n, cls.gh.pr(1)
         cls.rig.git("checkout", "-q", "fix-api")
-        cls.rig.commit({}, "by hand")
+        cls.rig.commit({"api.py": "def fetch(): return 1\n"}, "by hand")
         cls.rig.git("checkout", "-q", "main")
         cls.asked, _, _ = cls.review(failed)
-        cls.after = cls.fakes["claude"].n + cls.fakes["codex"].n, cls.gh.pr(1)["reviews"]
+        cls.after = cls.fakes["claude"].n + cls.fakes["codex"].n, cls.gh.pr(1)
         cls.gh.edit(1, state="CLOSED")
         cls.again = cls.open_pr("fix-api-again", "api.py", FAILED[:30] + OWN[:5])   # #2
         cls.over = cls.open_pr("fetch-part", "part.py", FAILED[:21])                # #3

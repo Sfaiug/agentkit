@@ -155,7 +155,7 @@ class AnothersPrSuiteAfterReview(unittest.TestCase):
                                                           "review_posted")},
                          {"state": "fail", "verdict": "FAIL", "own_pr": False,
                           "review_posted": True})
-        self.assertEqual(self.notes["failed"], ["review"])
+        self.assertEqual((self.notes["failed"], state["rounds"]), (["review"], 1))
         self.assertIsNone(state["review"]["done_when"])
         self.assertIsNone(state["round_summaries"][0]["done_when"])
         self.assertFalse((run_dir / "round-1/donewhen.log").exists())
@@ -163,6 +163,7 @@ class AnothersPrSuiteAfterReview(unittest.TestCase):
         self.assertIn("## Round 1 (FAIL, done-when not run)", result)
         self.assertIsNone(state.get("error"))
         self.assertNotIn("## Why this run stopped", result)
+        self.assertNotIn("rescope_findings", result)
         self.assertEqual((state["executor"], state["head_sha"]), (None, self.prs["failed"][2]))
         self.assert_posted("failed", "CHANGES_REQUESTED", "VERDICT: FAIL", "## Findings", FOUND)
         self.assert_offered_to_no_seat("failed")

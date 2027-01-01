@@ -4,10 +4,10 @@ As for a task's run (tests/test_key_many_findings_end_a_run_for_rescoping.py), w
 seat's own pull request whose first review leaves six ends FAIL after that round with no fixer
 turn, its review posted on GitHub as any FAIL is, its budget cut to the one round it recorded,
 its result naming six, the number and rescoping with no resume offered, and its resume refused
-in that sentence.  One left six gets its fixer turn and passes under `rescope_findings = 0`;
-under two, one left goes on to an extra round, and two left there end it with no further one
-(tests/test_key_an_own_pull_request_gets_extra_rounds.py).  Somebody else's pull request is
-never sent back so (tests/test_key_anothers_pull_request_runs_the_suite_after_its_review.py).  Black-box: the program `AK_BIN`
+in that sentence.  Under two, one left one gets its fixer turn, and so does one left six under
+`rescope_findings = 0`; under two, two left at the second round end it there with no extra round
+(tests/test_key_an_own_pull_request_gets_extra_rounds.py).  Somebody else's pull request
+ends as ever (tests/test_key_anothers_pull_request_runs_the_suite_after_its_review.py).  Black-box: the program `AK_BIN`
 names runs from outside through tests/fixtures/akbin.py, from the seat of akseat.py, against the
 bare origin of gitrig.py and the GitHub of fakegh.py, with scripted harnesses from
 fakeadapter.py.
@@ -40,7 +40,7 @@ def review(count):
            f"sed -n {n}p contrib.txt | grep -qx ready"] for n in range(1, count + 1)), ["done"]]}
 
 
-def reviewed(cls, claude, codex, *, settings=None, rules=extra.RULES, fail_first_post=False, flags=()):
+def reviewed(cls, claude, codex, *, settings=None, rules=extra.RULES, fail_first_post=False):
     """Review the acme seat's own PR adding contrib.txt, astra reviewing and opus fixing."""
     cls.home = Home()
     cls.addClassCleanup(cls.home.close)
@@ -56,8 +56,8 @@ def reviewed(cls, claude, codex, *, settings=None, rules=extra.RULES, fail_first
     if fail_first_post:
         cls.gh.reply(f"api repos/{cls.rig.slug}/pulls/1/reviews --method POST",
                      err="HTTP 502", code=1, times=1)
-    cls.done = cls.home.ak("run", "--review-pr", url, *flags, env={"AGENTKIT_SESSION": "acme"},
-                           cwd=cls.rig.path, timeout=600)
+    env = {"AGENTKIT_SESSION": "acme"}
+    cls.done = cls.home.ak("run", "--review-pr", url, env=env, cwd=cls.rig.path, timeout=600)
     cls.run_dir = taskfile.only_run(cls.home)
     cls.state = json.loads((cls.run_dir / "run.json").read_text())
     cls.result = (cls.run_dir / "result.md").read_text()
@@ -112,26 +112,25 @@ class SixLeft(unittest.TestCase):
 class SixLeftWithRescopeOff(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        reviewed(cls, [FIX], [review(6), "pass"], settings={"rescope_findings": 0},
-                 flags=("--no-merge",))
+        reviewed(cls, [FIX], [review(6), "pass"], settings={"rescope_findings": 0})
 
-    def test_it_gets_its_fixer_turn_and_passes(self):
+    def test_it_gets_its_fixer_turn_and_lands(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
         self.assertEqual(extra.rounds(self.state), [(1, "FAIL", 6), (2, "PASS", 0)])
-        self.assertEqual((self.state["state"], self.state["verdict"]), ("pass", "PASS"))
+        self.assertEqual((self.state["state"], self.state["merged"]), ("pass", True))
         self.assertEqual([turn["role"] for turn in self.fakes["claude"].runs()], ["fixer"])
         self.assertEqual((self.fakes["claude"].n, self.fakes["codex"].n), (1, 2))
 
 
-class TwoLeftAtAnExtraRoundUnderTwo(unittest.TestCase):
+class TwoLeftAtTheSecondRoundUnderTwo(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         two = {"final": "Found two.", "hand_in": [extra.finding("contrib.txt"),
                                                   extra.finding("other.txt"), ["done"]]}
         reviewed(cls, extra.DISPUTE_ADDING, [extra.ONE, two, "pass"],
-                 settings={"rescope_findings": 2, "review_rounds": 1})
+                 settings={"rescope_findings": 2, "review_rounds": 2})
 
-    def test_the_run_ends_failed_there_with_no_further_round(self):
+    def test_the_run_ends_failed_after_two_with_no_extra_round(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)
         self.assertEqual(extra.rounds(self.state), [(1, "FAIL", 1), (2, "FAIL", 2)])
         self.assertEqual((self.state["state"], self.fakes["claude"].n, self.fakes["codex"].n),
