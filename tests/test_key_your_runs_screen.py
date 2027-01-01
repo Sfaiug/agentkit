@@ -15,6 +15,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 import test_key_a_seats_own_changes_take_their_share_of_its_usage as owned
+from test_key_models_json_week_meters import DAY, HOUR, THEN
 from test_key_models_json_counts_tasks_by_team import history, run
 import test_key_models_own_tables as tables
 from test_key_models_own_tables import FOLDED, NOVA, OWN, home_of, used_home
@@ -29,11 +30,11 @@ TEAMS = [OWN_TEAMS[0], ("low", 20, 5, {"orchestrator_effort": "low"}),
          ("gale", 20, 10, OWN_TEAMS[2][3]), OWN_TEAMS[3]]
 # `ak models` on 100 cells and on 40 over TEAMS, as the screen draws it
 AT_100 = [*OWN[:4],
-          f"○ {NOVA} low      20  25% 11–47            -     -  -",
+          f"○ {NOVA} low      20  25% 11–47            –     -  -",
           *OWN[4:7],
           f"□ gale high{' ' * 17}20  50% 30–70                35%      2.1  2.0 h  -",
           *OWN[7:]]
-AT_40 = [*FOLDED[:7], f"○ {NOVA} low", "  tasks 20  merged 25% 11–47", "  missed asks -  time -  -",
+AT_40 = [*FOLDED[:7], f"○ {NOVA} low", "  tasks 20  merged 25% 11–47", "  missed asks –  time -  -",
          *FOLDED[7:13], "□ gale high", "  tasks 20  merged 50% 30–70",
          "  passed 1st review 35%  reviews 2.1", "  time 2.0 h  -", *FOLDED[13:]]
 NOVA_40, BOLT_40, CRUX_40, ECHO_40 = AT_40[4:7], AT_40[12:16], AT_40[22:26], AT_40[26:30]
@@ -127,6 +128,39 @@ class OwnTimeAndPrice(unittest.TestCase):
         self.check("2.3 h and 1.3% per merged task",
                    [["0.5 h", "0.4%"], ["1.2 h", "0.7%"], ["0.6 h", "0.2%"]],
                    "UPDATE meter_readings SET plan = 'team'")
+
+
+class FalseAlarmsAndMissedAsks(unittest.TestCase):
+    """Of the findings crux's reviews handed in, ak's replays none, the false are the notes whose
+    proof passed on the reviewed commit and each given up once disputed, however often; missed
+    asks are what each job's first done check found missing, a mean over the jobs."""
+    def test_each_counts_what_its_name_says(self):
+        found = [(f"fix-now-{n}", "a.py", n, "finding", 1, None, None) for n in range(20)]
+        found += [("fix-now-0", "b.py", 1, "note", 0, None, None),     # passed: false
+                  ("fix-now-0", "c.py", 1, "note", 1, None, None),     # failed: no finding
+                  ("fix-now-0", "d.py", 1, "note", 0, "fixed", None),  # ak's replay: none
+                  *(("fix-now-1", "a.py", 1, "dispute", None, None, outcome)
+                    for outcome in ("conceded", None, "dropped"))]     # given up: false once
+        # nine one-check jobs of 36 gaps, then a job begun before the window and ended by a clean
+        # check, and the one after it
+        checks = [(f"s{n}", THEN - HOUR, n) for n in range(9)] + [
+            ("acme", THEN - 40 * DAY, 3), ("acme", THEN - HOUR, 2), ("acme", THEN - 60, 0),
+            ("acme", THEN, 6)]
+        with home_of([("now", 20, 20, {})], findings=[]) as home:
+            with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
+                db.executemany("INSERT INTO findings (run_id, path, line, kind, commit_exit, "
+                               "replayed, outcome, handed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                               [(*row, "dispute" if row[3] == "dispute" else "finding")
+                                for row in found])
+                db.execute("CREATE TABLE done_checks (session, model, effort, at, gaps, "
+                           "orchestrator_harness, orchestrator_model)")
+                db.executemany("INSERT INTO done_checks VALUES (?, 'nova', 'high', ?, ?, "
+                               "'claude', 'nova')", checks)
+            shown = home.ak("models", env={**ENV, "COLUMNS": "120"}).out.splitlines()
+        nova, crux = (next(line.split() for line in shown if line.startswith(mark))
+                      for mark in ("● Acme", "■ Crux"))
+        # 42 gaps over 10 jobs, 2 false of 21 findings
+        self.assertEqual((nova[-3], crux[-5]), ("4.2", "10%"))
 
 
 if __name__ == "__main__":

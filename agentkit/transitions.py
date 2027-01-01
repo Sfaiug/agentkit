@@ -20,7 +20,7 @@ import time
 from itertools import accumulate
 from pathlib import Path
 
-from . import config, gitcall, hand_in, history, host, record as run_record, task as taskfile, turns
+from . import config, gitcall, hand_in, history, host, record as run_record, task as taskfile
 
 
 RESUME_VISIBLE = 3600           # ak run status shows a mid-turn resume notice for this long
@@ -702,6 +702,7 @@ def history_role_tokens(run_id, role, out, log=None, cfg=None, model=None):
     None of the turns reporting leaves the column unknown, never zero.  A model the config
     cannot place is read the default way, from its event log.
     """
+    from . import turns   # only where used: hand_in.oversize needs no model or seat machinery
     try:
         harness = config.model(cfg, model)["harness"] if cfg is not None and model else None
     except (config.Error, KeyError, TypeError, AttributeError):
@@ -711,6 +712,7 @@ def history_role_tokens(run_id, role, out, log=None, cfg=None, model=None):
 
 def park_exhausted(state, exc):
     """Only a quota stop waits on a window, whether in a round or during delivery."""
+    from . import turns
     state["state"] = "exhausted"
     if exc:
         state["error"] = str(exc)
@@ -1370,6 +1372,7 @@ def error_retry_delay(retries):
     that died under the run is worth another hour's patience every hour; giving
     up is the owner's decision, and he makes it with `ak run stop`.
     """
+    from . import turns
     if retries < len(turns.TRANSIENT_BACKOFF):
         return turns.TRANSIENT_BACKOFF[retries]
     return ERROR_RETRY_CAP
@@ -2500,6 +2503,7 @@ def round_allowed(lp):
         return False
     left, why = change_budget(lp.state, lp.run_dir, lp.rounds, own=lp.rnd)
     if left < 1:
+        from . import turns
         lp.log(f"BLOCKED {why}")
         raise turns.Blocked(why, f"## Blocked\n\n{why}")
     return True

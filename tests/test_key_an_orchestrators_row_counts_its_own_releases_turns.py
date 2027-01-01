@@ -37,8 +37,8 @@ class OrchestratorReleases(unittest.TestCase):
                                    (event, at, seconds))
                         db.execute("INSERT INTO seat_turn_models VALUES (?, ?, ?)",
                                    (event, harness, model))
-                        db.execute("INSERT INTO done_checks VALUES ('acme', 'nova', 'high', "
-                                   "?, ?, ?, ?)", (at, gaps, harness, model))
+                        db.execute("INSERT INTO done_checks VALUES (?, 'nova', 'high', ?, ?, ?, ?)",
+                                   (event, at, gaps, harness, model))       # each a job of its own
                 # A turn of no recorded release is time of all its seat wrote.
                 db.execute("INSERT INTO seat_turns VALUES "
                            "('claude:old', 'acme', ?, 144000, 'default', 'nova', 'high')", (THEN,))

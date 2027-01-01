@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import _FILES, REAL_TMUX, Home, boxable
 from fixtures.akseat import PANE, Seat
 
 PROXIES = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
@@ -39,7 +39,7 @@ def reading(now, used):
         {"name": "weekly_all", "used": 30, "window_secs": 604800, "resets_at": now + 3 * 86400}]}
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES), "no tmux, or no bwrap for a tick's own /tmp")
 class RefillResumesWaitingSeatsInTheSameTick(unittest.TestCase):
     def reopened(self, first_prompt):
         """After one tick: the first prompt of each restart of the waiting seat, and the lines

@@ -100,8 +100,10 @@ class InstallQuestion(unittest.TestCase):
             "ROLE=server\nSANDBOX=0\nOS=Linux\n"
             f"TTY={tty}\n"
             f"{helpers}"
+            f"{source[source.index('shell_quote() {'):source.index('# Keep how this')]}"
             "note() { echo \"note: $*\" >&2; }\n"
             f"{block}"
+            "\nprintf 'pending:\\n%s' \"${pending:-}\"\n"
         )
 
     def run_slice(self, start, end, tty, answer):
@@ -277,11 +279,29 @@ class InstallQuestion(unittest.TestCase):
         )
         self.assertEqual(self.calls(), ["claude install", "claude login",
                                         "grokbuild install", "grokbuild login"])
-        # With no terminal it only says how the installed ones are logged in.
-        self.log.unlink()
-        proc = self.run_harnesses(tty=0, answer="")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(self.calls(), ["claude login", "grokbuild login"])
+
+    def test_the_closing_list_looks_at_each_installed_login_once(self):
+        # With no terminal that one look is the install's only one and shows the adapter's own
+        # words; after a terminal's sign-in only the list is new.
+        self.all_adapters()
+        self.binary("claude")
+        self.binary("grok")
+        (self.adapters / "claude.sh").write_text(
+            '#!/bin/sh\necho "claude $1" >>"$FAKE_ADAPTER_LOG"\necho "claude: already logged in"\n')
+        for tty in (0, 1):
+            with self.subTest(tty=tty):
+                self.log.unlink(missing_ok=True)
+                if not tty:
+                    proc = self.run_harnesses(tty, "")
+                    self.assertEqual((proc.returncode, self.calls()), (0, []), proc.stderr)
+                proc = self.run_slice("# --- (i) what this run", "# Derive the closing mode", tty, "")
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(self.calls(), ["claude login", "grokbuild login"])
+                report, _, pending = proc.stdout.partition("pending:\n")
+                self.assertEqual(report, "" if tty else "claude: already logged in\n"
+                                 "grokbuild: not logged in; run `grokbuild login` in a terminal\n")
+                self.assertEqual([line.split(" -- ")[0] for line in pending.splitlines()
+                                  if " login -- run " in line], ["  grok login"])
 
     def test_an_install_with_one_program_in_asks_about_the_others(self):
         self.all_adapters()

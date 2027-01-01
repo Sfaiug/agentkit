@@ -1,5 +1,7 @@
 """A loop samples its whole process tree without reading the rest of the machine."""
 
+from contextlib import contextmanager
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -443,6 +445,58 @@ class RunStorageTreeBytes(unittest.TestCase):
         finally:
             close_fn(fd)
 
+    def _statx(self, answer):
+        """Stand in for libc's statx on any host: `answer(fd)` is (result, returned mask, mount ID)."""
+        def call(fd, path, flags, mask, out):
+            self.assertEqual((path, flags, mask), (b"", 0x1000, 0x1000))
+            result, out.mask, out.mnt_id = answer(fd)
+            return result
+        return patch.object(run_storage, "_statx", return_value=call)
+
+    @contextmanager
+    def _mounts(self, answer, direct):
+        """Answer mount IDs from statx, or from the fallback behind a statx without the field."""
+        with self._statx(lambda f: (0, 0x1000, answer(f)) if direct else (0, 0, 0)), \
+                patch.object(retention, "mount_id", side_effect=AssertionError("proc read") if direct else answer):
+            yield
+
+    def test_a_mount_report_on_the_open_entry_spares_a_proc_file_per_name(self):
+        tree = self._tmp() / "acme"
+        (tree / "sub").mkdir(parents=True)
+        files = [d / f"f{i}" for d in (tree, tree / "sub") for i in range(20)]
+        for p in files:
+            p.write_bytes(b"x" * 4096)
+        expected, real_mount = sum(p.lstat().st_blocks * 512 for p in files), retention.mount_id
+        fd = os.open(tree, retention.read_flags(directory=True))
+        self.addCleanup(os.close, fd)
+        mount = real_mount(fd)
+        with self._statx(lambda _f: (0, 0x1fff, mount)), \
+                patch("builtins.open", side_effect=AssertionError("proc read")):
+            self.assertEqual(self._measure(tree, mount=mount), expected)
+        # Root, each entry and the reopened directory fall back; no unusable answer is believed.
+        looked_up = len(files) + 3
+        for name, answer in (("failed", (-1, 0x1000)), ("no field", (0, 0x7ff)),
+                             ("unique", (0, 0x4000)), ("ambiguous", (0, 0x5000))):
+            with self.subTest(name), self._statx(lambda _f: (*answer, mount + 1)), \
+                    patch.object(retention, "mount_id", side_effect=real_mount) as proof:
+                self.assertEqual(self._measure(tree, mount=mount), expected)
+                self.assertEqual(proof.call_count, looked_up)
+            for kw in ({"return_value": None}, {"side_effect": OSError("unknown mount")}):
+                with self.subTest(name, **kw), self._statx(lambda _f: (*answer, mount)), \
+                        patch.object(retention, "mount_id", **kw):
+                    self.assertIsNone(self._measure(tree, mount=mount))
+        self.addCleanup(run_storage._statx.cache_clear)
+        for kw in ({"return_value": object()}, {"side_effect": OSError("no libc")}):
+            run_storage._statx.cache_clear()
+            with self.subTest("absent", **kw), patch.object(ctypes, "CDLL", **kw), \
+                    patch.object(retention, "mount_id", side_effect=real_mount) as proof:
+                self.assertEqual(self._measure(tree, mount=mount), expected)
+                self.assertEqual(proof.call_count, looked_up)
+        # The host's own statx, where it has one, names the same mount as the fallback.
+        run_storage._statx.cache_clear()
+        self.assertEqual((ctypes.sizeof(run_storage._Statx), run_storage._Statx.mnt_id.offset), (256, 0x90))
+        self.assertIn(run_storage._reported_mount(fd), (None, mount))
+
     def test_counts_single_link_regular_files_and_skips_others_without_atime_change(self):
         root = self._tmp()
         tree, nested = root / "acme", root / "acme" / "a" / "b"
@@ -495,21 +549,24 @@ class RunStorageTreeBytes(unittest.TestCase):
                 self.assertIsNone(run_storage.tree_bytes(fd, actual, lambda: False))
         finally:
             os.close(fd)
-        for kw in ({"return_value": None}, {"side_effect": OSError("unknown mount")},
-                   {"side_effect": FileNotFoundError("no proc")}):
-            with patch.object(retention, "mount_id", **kw):
-                self.assertIsNone(self._measure(tree, mount=1))
+        with self._statx(lambda _f: (0, 0, 0)), \
+                patch.object(retention, "mount_id", side_effect=FileNotFoundError("no proc")):
+            self.assertIsNone(self._measure(tree, mount=actual))
         real_mount = retention.mount_id
-        for target in (reg, child, sym, fifo):
-            st = target.lstat()
-            with patch.object(retention, "mount_id", side_effect=lambda f, s=st: (
-                    real_mount(f) + int(os.path.samestat(os.fstat(f), s)))):
-                self.assertIsNone(self._measure(tree))
-        child_stat, seen = child.lstat(), [0]
-        with patch.object(retention, "mount_id", side_effect=lambda f: (
-                real_mount(f) + (os.path.samestat(os.fstat(f), child_stat)
-                                 and (seen.__setitem__(0, seen[0] + 1) or seen[0] == 2)))):
-            self.assertIsNone(self._measure(tree))
+        for direct in (True, False):
+            with self._mounts(real_mount, direct):
+                self.assertEqual(self._measure(tree, mount=actual), expected)
+            # The second look at a directory is at its reopened descriptor.
+            for target, look in ((tree, 1), (reg, 1), (child, 1), (sym, 1), (fifo, 1), (child, 2)):
+                st, seen = target.lstat(), []
+                def foreign(f):
+                    if os.path.samestat(os.fstat(f), st):
+                        seen.append(f)
+                        return actual + (len(seen) == look)
+                    return actual
+                with self.subTest(target=target.name, look=look, direct=direct), self._mounts(foreign, direct):
+                    self.assertIsNone(self._measure(tree, mount=actual))
+                    self.assertEqual(len(seen), look)
         self.assertEqual(self._measure(tree), expected)
         for path, flags in ((reg, os.O_RDONLY | os.O_NOFOLLOW),
                             (tree, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)):

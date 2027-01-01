@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -12,8 +13,10 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, history, scoreboard, waiter
-from agentkit.harness import claude, muse
+from agentkit import config, history, parsed, scoreboard, seat_tokens, waiter
+from agentkit.harness import antigravity, claude, muse
+import test_key_an_agy_seats_usage_is_kept as agy
+from test_key_an_agy_seats_turn_is_kept import EXECUTORS, ended
 
 NOW, WEEK = 1_800_000_000, 7 * 86400
 
@@ -52,7 +55,7 @@ class SeatTokens(unittest.TestCase):
         self.stack.enter_context(patch.object(scoreboard, "_git", return_value=None))
         cfg = {"providers": {"p": {}}, "models": {name: {
             "harness": name, "model": "fixture", "effort": "high", "provider": "p"}
-            for name in ("claude", "codex", "muse", "echo")}}
+            for name in ("claude", "codex", "muse", "echo", "antigravity")}}
         self.stack.enter_context(patch.object(config, "load", return_value=cfg))
 
     def write(self, path, *events):
@@ -189,6 +192,126 @@ class SeatTokens(unittest.TestCase):
         for path in config.STATE.glob("session-*.json"):
             path.unlink()
         self.assertEqual(scoreboard.compute(NOW)["tokens"][0]["seat_tokens"], 457)
+
+    def store(self):
+        # Age only stores. A seat can join in the same clock tick as the last directory read.
+        self.stack.enter_context(patch.object(antigravity, "parsed", wraps=parsed, FRESH=0))
+        self.read_store = self.stack.enter_context(patch.object(
+            antigravity, "seat_token_entries", wraps=antigravity.seat_token_entries))
+        self.seat("pine", "antigravity", id_source=antigravity.SOURCE)
+        path = antigravity.store("pine")
+        agy.write(path, agy.call("first", 7, 10, 0, 0, 1, 2))
+        return path
+
+    def collect(self, *tokens):
+        rows, missing = seat_tokens.read(0, NOW)
+        self.assertEqual(missing, [])
+        self.assertEqual(sorted(row[2] for row in rows), sorted(tokens))
+
+    def test_an_unchanged_unregistered_store_does_not_repeat_the_whole_read(self):
+        path = self.store()
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(EXECUTORS)
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("SELECT * FROM steps").fetchall()  # keep the WAL open across writers
+            before = parsed._stamp(path.stat())
+            self.collect(10)
+            self.read_store.reset_mock()
+            config.session_path("pine").unlink()
+            self.collect(10)
+            self.read_store.assert_not_called()
+            agy.write(path, agy.call("first", 7, 99, 0, 0, 1),
+                      agy.call("late", 7, 20, 0, 0, 3, 5) + agy.nested(12, b"answer"))
+            with db:
+                db.execute("INSERT INTO executor_metadata VALUES (0, ?)", (ended("answer", 4),))
+            self.assertEqual(parsed._stamp(path.stat()), before)
+            self.assertGreater(Path(f"{path}-wal").stat().st_size, 0)
+            self.collect(10, 20)
+            self.read_store.assert_called_once_with(str(path))
+        self.collect(10, 20)
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(db.execute("SELECT event, seconds FROM seat_turns").fetchall(),
+                             [("antigravity:answer", 2)])
+        history._write(lambda db: db.execute("DELETE FROM seat_turns"))
+        self.collect(10, 20)
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(db.execute("SELECT event FROM seat_turns").fetchall(),
+                             [("antigravity:answer",)])
+
+    def test_a_stamp_requires_the_calls_in_this_history(self):
+        path = self.store()
+        agy.write(path, agy.call("second", 7, 20, 0, 0, 2))
+        self.collect(10, 20)
+        config.session_path("pine").unlink()
+        history._write(lambda db: db.execute("DELETE FROM seat_usage WHERE tokens = 10"))
+        self.collect(10, 20)
+        agy.write(path, agy.call("third", 7, 30, 0, 0, 3))
+        write = history._write
+
+        def rollback(collect):
+            def fail(db):
+                collect(db)
+                raise sqlite3.OperationalError("cannot commit")
+            return write(fail)
+
+        with patch.object(history, "_write", rollback):
+            self.assertEqual(seat_tokens.read(0, NOW), ([], ["seat usage unreadable"]))
+        self.collect(10, 20, 30)
+
+    def test_only_a_quiet_mature_store_with_a_valid_cursor_can_skip(self):
+        path = self.store()
+        self.collect(10)
+        config.session_path("pine").unlink()
+        self.read_store.reset_mock()
+        with (patch("time.time_ns", return_value=path.stat().st_ctime_ns),
+              patch.object(antigravity.parsed, "FRESH", 1)):
+            self.collect(10)
+        self.collect(10)
+        self.collect(10)
+        self.assertEqual(self.read_store.call_count, 2)
+        journal = Path(f"{path}-journal")
+        journal.write_bytes(b"unfinished")
+        self.collect(10)
+        journal.unlink(missing_ok=True)
+        self.assertEqual(self.read_store.call_count, 3)
+        self.collect(10)
+        history._write(lambda db: db.execute("UPDATE seat_sources SET cursor = 'bad'"))
+        self.collect(10)
+        self.assertEqual(self.read_store.call_count, 5)
+
+    def test_a_replacement_and_a_change_during_a_whole_read_are_collected(self):
+        path = self.store()
+        self.collect(10)
+        config.session_path("pine").unlink()
+        replacement = path.with_suffix(".new")
+        agy.write(replacement, agy.call("other", 7, 20, 0, 0, 2))
+        replacement.replace(path)
+        entries = antigravity.seat_token_entries
+
+        def growing(source):
+            batch = entries(source)
+            agy.write(path, agy.call("late", 7, 30, 0, 0, 3))
+            os.utime(path, (NOW, NOW))
+            return batch
+
+        with patch.object(antigravity, "seat_token_entries", growing):
+            self.collect(10, 20)
+        self.collect(10, 20, 30)
+
+    def test_a_registered_store_is_read_even_when_unchanged(self):
+        path = self.store()
+        self.collect(10)
+        config.session_path("pine").unlink()
+        self.collect(10)
+        self.read_store.reset_mock()
+        self.seat("elm", "antigravity", conversation="pine", id_source=antigravity.SOURCE)
+        self.collect(10)
+        self.read_store.assert_called_once_with(str(path))
+        self.read_store.reset_mock()
+        self.seat("elm", "claude", conversation=None,
+                  left=[{"harness": "antigravity", "conversation": "pine"}])
+        self.collect(10)
+        self.read_store.assert_called_once_with(str(path))
 
     def test_harness_without_a_reader_and_missing_records_are_named(self):
         self.seat("ash", "echo")

@@ -29,9 +29,9 @@ from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from fractions import Fraction
 from pathlib import Path
 
-from . import (beside_review, change_rules, check_activity, config, gitcall, hand_in, handback, harness,
-               history, notify, piece_activity, prompts, record as run_record, round_tests, staffing,
-               suite_times, task as taskfile, transitions, turns, worker)
+from . import (beside_review, change_rules, check_activity, config, delivery_latency, gitcall, hand_in,
+               handback, harness, history, notify, piece_activity, prompts, record as run_record,
+               round_tests, staffing, suite_times, task as taskfile, transitions, turns, worker)
 
 
 BLOCKED_SAME = ("the same checks fail the same way after a fix round: "
@@ -541,7 +541,8 @@ def replay_checkout(lp, head=None, paths=(), *, base=None):
 def regression_reads(lp):
     """What the run's regression.sh reads on base: base, the script with the files beside it, and
     the changed checks overlaid; None without a script. Kept as `regression_checked` once it failed
-    there, it stands for no other base, script or checks.
+    there, it stands for no other base, script or checks, nor for another `exit`: a run resumed from
+    an ak that took any failure there has a record without one, and is probed again.
 
     A branch that changes only checks fixes a defect in a check itself; overlaying them
     would make base the branch, so its regression runs on base as it is.
@@ -557,7 +558,7 @@ def regression_reads(lp):
     beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
     files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
              if path.is_file() and "__pycache__" not in path.parts]
-    return {"base_sha": lp.base_sha,
+    return {"base_sha": lp.base_sha, "exit": 1,
             "script_sha256": hashlib.sha256(repr(files).encode()).hexdigest(),
             "tests_sha256": hashlib.sha256(repr(overlaid).encode()).hexdigest() if overlaid else None}
 
@@ -565,8 +566,9 @@ def regression_reads(lp):
 def regression_fails_before(lp):
     """Require the run's regression to fail on base with only its changed checks overlaid.
 
-    Only a script that ran to its own end there and failed earns the record. The probe's edits
-    belong to neither commit.
+    Only exit 1 there earns the record: a runner that finds no test on base ends otherwise
+    (`python3` on a missing file with 2, pytest with 4 or 5). The probe's edits belong to neither
+    commit.
     """
     from . import gate  # here, not at the top: it reaches run
     script, base = turns.regression_script(lp.run_dir), lp.base_sha
@@ -584,6 +586,8 @@ def regression_fails_before(lp):
                 f"({'killed' if code is None else f'exit {code}'}): it does not show the defect")
     if code == 0:
         return f"regression.sh passes on base {base}: it does not show the defect"
+    if code != 1:
+        return f"regression.sh ends with exit {code} on base {base}: only exit 1 there shows the defect"
     lp.state["regression_checked"] = reads
     lp.save()
     return ""
@@ -647,7 +651,11 @@ CHOSEN_STOP_POLL = 0.5   # seconds between stop checks while chosen groups run
 
 def _deal_chosen(tests, times, room):
     """Deal `tests` longest recorded time first to the least-loaded group, up to
-    `ceil(total / longest)` and `room` places, at least one."""
+    `ceil(total / longest)` and `room` places, at least one.
+
+    The longest may take far less this time, leaving the others crowded for nothing: they get one
+    more group where they overfill theirs at the second longest time each, or at the median
+    change's target if that is more."""
     tests = list(tests)
     if len(tests) <= 1:
         return [tests]
@@ -655,17 +663,21 @@ def _deal_chosen(tests, times, room):
                   sum((Fraction(str(s)) for k, s in times.items()
                        if k.startswith(f"{t}::") and math.isfinite(s)), Fraction(0)))
                  for t in tests]
-    longest = max(s for _, s in durations)
-    most = min(len(tests), math.ceil(sum(s for _, s in durations) / longest)) if longest > 0 else 1
+    durations.sort(key=lambda item: -item[1])
+    total, longest, second = sum(s for _, s in durations), durations[0][1], durations[1][1]
+    most = min(len(tests), math.ceil(total / longest)) if longest > 0 else 1
     count = max(1, min(most, room)) if most > 1 else 1
     if count == 1:
         return [tests]
+    # Only ever true with the longest past that target and more tests than groups.
+    if count < room and total - longest > (count - 1) * max(min(delivery_latency.TARGETS), second):
+        count += 1
     # suite_times.passed rounds to tenths. A shorter estimate from another runner
     # could leave every zero in a group just a tenth lighter.
     zero_cost = max(Fraction(1, 10), min(s for _, s in durations if s > 0))
     loads, groups = [Fraction(0)] * count, [[] for _ in range(count)]
     zeros = [0] * count
-    for test, seconds in sorted(durations, key=lambda item: -item[1]):
+    for test, seconds in durations:
         slot = min(range(count), key=lambda i: (loads[i], zeros[i], len(groups[i]), i))
         groups[slot].append(test)
         loads[slot] += seconds or zero_cost
@@ -1055,8 +1067,10 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                         elif quick:
                             # As for held pieces, a poll can pass before a start shows in live use.
                             starting = sum(at > now - gate.GATE_POLL for at in here.values())
-                            fits = (not promotion or gate.places(*cost) > starting) and gate._piece_fits(
-                                cpus, mem * (1 + starting), None, waited=not promotion, group=quick.group)
+                            placed = not promotion or gate.places(*cost) > starting
+                            fits = (placed or gate.idle_piece_fits(*cost, starting, quick.group)) and gate._piece_fits(
+                                cpus, mem * (1 + starting), None, waited=not promotion, group=quick.group,
+                                strict=not placed)
                         else:
                             fits = gate._piece_fits(*cost, None)
                         if not fits:
@@ -1136,10 +1150,10 @@ def chosen_tests(lp, named, head):
     "using only processors nothing else needs": "During the review (Recommended)",
     replacing "Once, after review passes" (20 Nov 2026).
 
-    Dealt longest recorded time first (`suite_times`) into up to `ceil(total / longest)` and
-    one per processor for a review. Only a clear pass on a suite helper saves a
-    local `gate.run_done_when` (`shard="1/1"`, keeping no times). Red lets siblings end; `None`
-    only when every group answers `None`; logs follow dealt order; a stop reaches every group.
+    Dealt by recorded time (`_deal_chosen`) into at most one group per processor for a review.
+    Only a clear pass on a suite helper saves a local `gate.run_done_when` (`shard="1/1"`,
+    keeping no times). Red lets siblings end; `None` only when every group answers `None`; logs
+    follow dealt order; a stop reaches every group.
     After a red of a round's `chosen` set, tests its deciding go named failed run once on
     `lp.base_sha` inside the same limit; any named run and failed by a run that ended by itself
     there are the target's, and any unreached tests behind them run on `head` without them before
@@ -1842,6 +1856,14 @@ def execute(lp, role, text, name):
         base = None if lp.scratch else ((getattr(lp, "integration_tip", None) or lp.base_sha)
                                         if integrating else lp.base_sha)
         upstream = "" if integrating and not lp.scratch else getattr(lp, "upstream", None)
+        landing = integrating or (lp.state.get("review_pending") or {}).get("record") is False
+        # until the first review every turn is told the ceiling and what the branch already adds
+        lines, adds = (run_record.policy_of(lp.state)["executor_lines"]
+                       if first_review_due(lp) and not landing else "no limit"), None
+        if lines != "no limit" and base and (branch := lp.state.get("branch")):
+            with suppress(config.Error, OSError):    # by name, as HEAD is on no branch amid a rebase
+                adds, _ = transitions.seat_lines(lp.wt, gitcall.integrated_base(lp.wt, base, upstream),
+                                                 f"refs/heads/{branch}", lines)
         try:
             code, summary, lp.exec_sid, dead = turns.call_retrying(lp.cfg, lp.executor, body, lp.wt,
                                                              out, lp.role(role), lp.exec_sid,
@@ -1854,10 +1876,7 @@ def execute(lp, role, text, name):
                                                                      "files": getattr(lp, "files", ()),
                                                                      "scratch": lp.scratch,
                                                                      "artifacts": sorted(getattr(lp, "artifacts", ())),
-                                                                     # done counts a first build as the gate after it will
-                                                                     "lines": (run_record.policy_of(lp.state)["executor_lines"]
-                                                                               if role == "executor" and first_review_due(lp)
-                                                                               else "no limit"),
+                                                                     "lines": lines, "adds": adds,
                                                                      "limit": lp.done_when_limit,
                                                                      "silence": lp.turn_limit},
                                                              handover=handover,
@@ -2037,7 +2056,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     # the commit the last review judged (`delta_from`, written by every review) and its findings,
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
     delta_from = lp.state.get("delta_from")
-    earlier = prompts.earlier_findings(lp)
+    earlier = prompts.earlier_findings(lp.state)
     findings_by = lp.state.pop("findings_by", None)
     # who could not finish this round's review, and whether another reviewer took it over
     # (`staffing.replace_reviewer`), kept across parks as `since` is: none is asked again in
@@ -2102,6 +2121,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                         f"last review)\n```diff\n{changed}\n```\n\n{prompts.replay_section(shown, told, delta)}")
             else:
                 work = f"{whole}\n\n{prompts.replay_section(shown, told, None)}"
+        elif record:
+            work += prompts.inherited_section(lp)
         paths = prompts.changed_test_paths(lp, head)
         if paths:
             # Leave room for full names, including git's quoted non-ASCII paths.

@@ -5,8 +5,8 @@
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
-import fnmatch, hashlib, math, posixpath, re, subprocess
-from itertools import islice
+import ast, fnmatch, hashlib, math, posixpath, re, subprocess, warnings
+from itertools import chain, islice
 from operator import itemgetter
 from pathlib import PurePosixPath
 
@@ -432,6 +432,150 @@ def call_references(checkout, before, after, edited, timed, readers):
     union = set().union(*calls.values())
     covering = [path for path, pairs in calls.items() if pairs == union]
     return covering if len(covering) == 1 else []
+
+
+def _syntax(body):
+    # Python prints a warning for an odd escape in code ak only reads.
+    with warnings.catch_warnings(action="ignore"):
+        return ast.parse(body)
+
+
+def _methods(body):
+    """The syntax of each top-level class's methods other than its tests."""
+    found = defaultdict(list)
+    for owner in _syntax(body).body:
+        if isinstance(owner, ast.ClassDef):
+            for node in owner.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("test"):
+                    # A property and its setter share a name.
+                    found[owner.name, node.name].append(ast.dump(node))
+    return found
+
+
+def _bound(node):
+    """Each `(name, module)` a node itself binds: None for what is no plain import, "*" for any name."""
+    match node:
+        case ast.Import(names):
+            return [(name.asname or name.name.partition(".")[0], name.name) for name in names]
+        case ast.ImportFrom(names=names):
+            return [(name.asname or name.name, None) for name in names]
+        case ast.alias():
+            return []
+        case (ast.Name(name, ast.Store() | ast.Del()) | ast.arg(name)
+              | ast.AST(name=str(name)) | ast.AST(rest=str(name))):
+            return [(name, None)]
+    return []
+
+
+def _outside(node):
+    """The parts of a node with a scope of its own that run where it stands. None for any other node."""
+    match node:
+        case ast.ClassDef():
+            return [*node.decorator_list, *node.bases, *node.keywords]
+        case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda():
+            # Each child of `args` is a default or an `arg`, whose own child is its annotation.
+            parts = [[part] if isinstance(part, ast.expr) else ast.iter_child_nodes(part)
+                     for part in ast.iter_child_nodes(node.args)]
+            return [*getattr(node, "decorator_list", ()), *chain(*parts), *filter(None, [getattr(node, "returns", None)])]
+        case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+            return [node.generators[0].iter]
+
+
+def _alias_methods(tree, alias):
+    """Each `alias.Class.method` read in `tree` as `(modules, class, method)`, where `modules` holds every
+    module the alias can be there, and None if it can be anything else. This goes in the order code runs.
+
+    A scope is `(bindings, since, is_class)`. Of its `(module, sure)` bindings, a sure one always runs and
+    so ends those before it. Code inside can run at any time after index `since`, so it sees all from there."""
+    found, later, done = [], [], set()
+    anytime = None, None    # bound from elsewhere, now or later, so no binding after it is sure
+
+    def possible(scopes):
+        modules = set()
+        for bindings, since, is_class in reversed(scopes):
+            start = max((i for i, (_, sure) in enumerate(bindings[:since]) if sure), default=None)
+            modules.update(module for module, _ in bindings[start:])
+            # A function's own name is never an outer one. A class's is until bound, and can then be the module's.
+            if (start is not None) if is_class else (modules and not scopes[-1][2]):
+                break
+        return frozenset(modules)
+
+    def read_inside(node, scopes, sure):
+        # A value runs before the target it is for, and a comprehension's loops before what it makes.
+        value = getattr(node, "iter", None) or getattr(node, "value", None)
+        for child in sorted(ast.iter_child_nodes(node),
+                            key=lambda child: (not isinstance(child, ast.comprehension), child is not value)):
+            if child not in done:
+                read(child, scopes, sure)
+
+    def read(node, scopes, sure):
+        bindings = scopes[-1][0]
+        if (outside := _outside(node)) is not None:
+            for part in outside:
+                read(part, scopes, False)
+            done.update(outside)
+            for part in ast.walk(node):
+                match part:
+                    case ast.Global(names) if alias in names:
+                        scopes[0][0].append(anytime)
+                    case ast.Nonlocal(names) if alias in names:
+                        for around, _, _ in scopes[1:]:
+                            around.append(anytime)
+                    case ast.NamedExpr(ast.Name(name)) if name == alias and hasattr(node, "generators"):
+                        bindings.append(anytime)
+            # Nothing in here sees the names of a class around it.
+            inside = [(around, len(around) if since is None else since, False)
+                      for around, since, is_class in scopes if not is_class]
+            inside.append(([], None, isinstance(node, ast.ClassDef)))
+            if isinstance(node, (ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp)):
+                read_inside(node, inside, True)
+            else:
+                later.append((node, inside))
+        match node:
+            case ast.Attribute(ast.Attribute(ast.Name(name), owner), method, ast.Load()) if name == alias:
+                found.append((possible(scopes), owner, method))
+            case ast.Global(names) | ast.Nonlocal(names) if alias in names:
+                bindings.append(anytime)
+        for name, module in _bound(node):
+            if name in (alias, "*"):
+                bindings.append((module, sure and name == alias and anytime not in bindings))
+        if outside is None:
+            # Anything in another kind of statement or expression can be skipped.
+            read_inside(node, scopes, sure and isinstance(node, (ast.Assign, ast.Tuple, ast.List, ast.Starred)))
+
+    read_inside(tree, [([], None, False)], True)
+    # A function runs once what surrounds it has been read.
+    for node, scopes in later:
+        read_inside(node, scopes, True)
+    return found
+
+
+def method_references(checkout, before, after, edited, readers):
+    """The only edited Python file with a changed or removed class method that unchanged readers
+    can name as `alias.Class.method`, and the readers that can name no other file's there.
+    None without exactly one such file and a reader. Raise where a file compared does not parse."""
+    if ((paths := _reference_paths(edited, readers)) is None
+            or (files := _reference_blobs(checkout, before, after, *map(sorted, paths))) is None):
+        return None
+    edits, same = files
+    named = defaultdict(lambda: defaultdict(set))
+    for path, blob in same.items():
+        # Python looks in a script's own directory first. Elsewhere the same name can be another file.
+        sources = {posixpath.splitext(posixpath.basename(source))[0]: source for source in edits
+                   if posixpath.dirname(source) == posixpath.dirname(path)}
+        tree = _syntax(blob)
+        aliases = {name.asname or name.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+                   for name in node.names if name.name in sources}
+        for alias in aliases:
+            for modules, *key in _alias_methods(tree, alias):
+                for module in modules & sources.keys():
+                    named[sources[module]][tuple(key)].update([path] if len(modules) == 1 else [])
+    found = {}
+    for source, keys in named.items():
+        old, new = map(_methods, edits[source])
+        if changed := [key for key in keys if key in old and old[key] != new.get(key)]:
+            found[source] = set().union(*map(keys.get, changed))
+    return found.popitem() if len(found) == 1 and all(found.values()) else None
 
 
 def _spellings(changed):

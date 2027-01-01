@@ -83,10 +83,24 @@ _BOX = (*_FILES, "--unshare-net", "--unshare-pid", "--proc", "/proc")
 
 
 @functools.cache
-def boxable():
-    """Whether bubblewrap can build `home.tick()`'s box here."""
-    return bool(shutil.which("bwrap")) and subprocess.run(
-        [*_BOX, "--", "true"], capture_output=True, timeout=60).returncode == 0
+def boxable(box=_BOX):
+    """Whether bubblewrap can build `box` here, `home.tick()`'s unless named.  A test that only
+    ever boxes with `boxed=True` names `_FILES`: a loaded host can take over a minute to make the
+    network namespace it never enters."""
+    # The piece's shared marker speaks for the tick's box alone: a host may build only `_FILES`.
+    mark = os.environ.get("AKBIN_BOXABLE_FILE") if box == _BOX else None
+    if mark and Path(mark).is_file():
+        return True
+    # No short wall-clock cap: on a CPU-starved host `bwrap` can wait past a minute while the
+    # test runner's own bound still allows the file to finish.
+    ok = bool(shutil.which("bwrap")) and subprocess.run(
+        [*box, "--", "true"], capture_output=True).returncode == 0
+    if ok and mark:
+        try:
+            Path(mark).touch()
+        except OSError:
+            pass
+    return ok
 
 
 def _binds(*paths):
@@ -104,11 +118,20 @@ def rerun_boxed(box=_BOX):
     """Run this test file again in one box, of `home.tick()`'s kind unless `box` names bwrap's
     words, every Home and ak of it inside, and exit with its status; inside one, or where bwrap
     cannot build one, return."""
-    if BOXED or not boxable():
+    if BOXED or not shutil.which("bwrap"):
         return
-    sys.exit(subprocess.call([*box, *_binds(REPO, Path(AK).resolve().parent), "--setenv",
-                              "AKBIN_BOXED", "1", "--", sys.executable,
-                              os.path.abspath(sys.argv[0]), *sys.argv[1:]]))
+    # The launch is its own probe: a box built only to ask waits a second time for the host's
+    # network lock, which a busy host holds for over a minute.
+    with tempfile.TemporaryFile() as status:
+        code = subprocess.call(
+            [*box, *_binds(REPO, Path(AK).resolve().parent), "--json-status-fd",
+             str(status.fileno()), "--setenv", "AKBIN_BOXED", "1", "--", sys.executable,
+             os.path.abspath(sys.argv[0]), *sys.argv[1:]], pass_fds=[status.fileno()])
+        status.seek(0)
+        # bwrap exits 1 for a box it cannot build, and names an exit code only for what it ran
+        if code == 1 and b'"exit-code"' not in status.read():
+            return
+    sys.exit(code)
 
 
 def rerun_on_tmpfs(at=None):
@@ -397,7 +420,7 @@ class Home:
     def box(self, box=_FILES):
         """bwrap's words putting a command in `box`, by default one whose /tmp holds only this
         Home and the program, on the host's network and processes so pages reach the test's
-        sink and what it starts can outlive it; `boxable()` says whether bwrap can here."""
+        sink and what it starts can outlive it; `boxable(_FILES)` says whether bwrap can here."""
         return [*box, *_binds(*{self.root, self.tmux_dir, REPO, Path(AK).resolve().parent}), "--"]
 
     def spawn(self, *args, env=None, cwd=None, boxed=False):

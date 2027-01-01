@@ -4,21 +4,89 @@ Only this module knows the candidate paths and what qualifies. The reader suppli
 their bytes. Discovery runs no project code and returns only fixed commands.
 """
 
+import ast
 import configparser
 import json
 import re
 import tomllib
 
 # Load the installed runner before exposing the checkout and PYTHONPATH to test imports.
-PYTEST = ("python3 -B -E -P -c 'import os, sys, pytest; del sys.argv[0]; "
-          'sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]; '
-          "sys.exit(pytest.main())' pytest -p no:cacheprovider")
+# A project can rewrite what pytest.main returns, so the plugin keeps what pytest itself saw:
+# reports count as in pytest's own Session, and pytest_sessionfinish gets the original status.
+# A project hook can exit before a hook of ours runs; the plugin manager's monitor still hears it.
+# The shell sees only a status's low byte, so 256, a raw os.system() failure, would read as 0.
+PYTEST = """python3 -B -E -P -c $'import os, sys
+
+class Results:
+    passed = failed = stopped = False
+    status = 0
+
+    def pytest_runtest_logreport(self, report):
+        if not hasattr(report, "wasxfail"):
+            self.passed |= report.when == "call" and report.passed
+            self.failed |= report.failed
+
+    pytest_collectreport = pytest_runtest_logreport
+
+    def pytest_keyboard_interrupt(self, excinfo):
+        self.stopped = True
+
+    def pytest_configure(self, config):
+        config.pluginmanager.add_hookcall_monitoring(lambda *_: None, self.watch)
+
+    def watch(self, outcome, hook, impls, kwargs):
+        if hook == "pytest_internalerror":
+            self.stopped = True
+        elif hook == "pytest_sessionfinish":
+            self.status = kwargs["exitstatus"]
+            self.stopped |= outcome.excinfo is not None
+
+results = Results()
+try:
+    import pytest
+    del sys.argv[0]
+    sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
+    status = pytest.main(plugins=[results])
+except SystemExit as exc:
+    status = exc.code
+    results.stopped = True
+status = (status or results.status
+          or results.stopped and "pytest stopped before it finished"
+          or results.failed and "pytest reported a failure"
+          or not results.passed and "pytest reported no passing test calls")
+if isinstance(status, int):
+    status = status & 255 or bool(status)
+sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
+
+UNITTEST = "python3 -B -E -P -c 'exec(" + json.dumps("""import os, sys, unittest
+
+class Results(unittest.TextTestResult):
+    passed = False
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.passed = True
+
+if not os.path.isdir("tests") or os.path.islink("tests"):
+    sys.exit("missing tests directory")
+sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
+top = "." if os.path.isfile("tests/__init__.py") else None
+try:
+    suite = unittest.defaultTestLoader.discover("tests", top_level_dir=top)
+    result = unittest.TextTestRunner(verbosity=2, resultclass=Results).run(suite)
+except SystemExit:
+    sys.exit(1)
+if not result.passed:
+    sys.exit("unittest reported no passing test calls")
+sys.exit(not result.wasSuccessful())
+""") + ")'"
 
 _PYTEST_INI = (("pytest.ini", "pytest"), (".pytest.ini", "pytest"),
                ("tox.ini", "pytest"), ("setup.cfg", "tool:pytest"))
+_TASK_SETTING = re.compile(r"\b(tox|nox|testenv|scripts|tasks)\b", re.I)
 
 
-def discover(read):
+def discover(read, fallback=None):
     shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh")
     files = read("package.json", *shell, *(path for path, _ in _PYTEST_INI), "pyproject.toml")
     commands = []
@@ -29,15 +97,140 @@ def discover(read):
         match = re.fullmatch(r"#!\s*(?:/(?:usr/)?bin/|/usr/bin/env\s+)(bash|sh)\s*", first)
         if match and "\0" not in body and any(_commands(body)):
             commands.append(f"{match[1]} {path}")
-    if not commands and _has_pytest(files):
-        return PYTEST
-    return commands[0] if len(commands) == 1 else None
-
-
-def _has_pytest(files):
+    if commands:
+        return commands[0] if len(commands) == 1 else None
     if any(path in files and _ini_section(files[path], section) for path, section in _PYTEST_INI):
-        return True
-    return "pyproject.toml" in files and _pyproject_pytest(files["pyproject.toml"])
+        return PYTEST
+    raw = files.get("pyproject.toml", b"")
+    if b"\0" in raw:
+        return None
+    try:
+        data = tomllib.loads(raw.decode())
+        tool = data.get("tool", {})
+        if not isinstance(tool, dict):
+            return None
+        pytest = tool.get("pytest")
+        if isinstance(pytest, dict) and isinstance(pytest.get("ini_options", {}), dict):
+            return PYTEST
+        project = data.get("project", {})
+        if not fallback or not isinstance(project, dict) or _task_settings(tool):
+            return None
+    except (ValueError, RecursionError):
+        return None
+    for group in ("scripts", "gui-scripts"):
+        entries = project.get(group, {})
+        if not isinstance(entries, dict) or any(map(_OTHER_SUITE.search, entries)):
+            return None
+    for line in _commands(files.get("setup.cfg", b"").decode(errors="replace")):
+        parts = line.split("=")
+        if _TASK_SETTING.search(parts[0]) or any(_OTHER_SUITE.search(name.strip()) for name in parts[:-1]):
+            return None
+    return fallback()
+
+
+def _task_settings(node):
+    # Tool environments can nest tasks or scripts.
+    if isinstance(node, dict):
+        return any(_TASK_SETTING.fullmatch(key) or _task_settings(value) for key, value in node.items())
+    return isinstance(node, list) and any(map(_task_settings, node))
+
+
+_OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|e2e|noxfile|runner|suite|dodo|tasks"
+                          r"|(?:check|verify|run)(?:\b|_))|(?:Tests?|Specs?)\.")
+_PROJECT_FILES = {".python-version", "LICENSE", "pyproject.toml", "setup.cfg"}
+_PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".jinja", ".jinja2", ".css",
+                     ".svg", ".png", ".jpg", ".jpeg", ".ico", ".csv")
+
+
+def unittest_paths(paths):
+    modules = []
+    for path in paths:
+        if path.rpartition("/")[2] in (".gitignore", ".gitattributes", ".keep", ".gitkeep", "py.typed"):
+            continue
+        if re.fullmatch(r"tests/test_\w+\.py", path, re.ASCII):
+            modules.append(path)
+            continue
+        if path.startswith("tests/"):
+            path = path.removeprefix("tests/")
+            if path == "__main__.py" or not re.fullmatch(r"\w+\.py", path, re.ASCII):
+                return None
+        # A build file or another language can define tests without any test-shaped paths.
+        elif path not in _PROJECT_FILES and not path.endswith(_PROJECT_SUFFIXES):
+            return None
+        if _OTHER_SUITE.search(path):
+            return None
+    if modules and "tests/__init__.py" in paths:
+        modules.append("tests/__init__.py")
+    return modules
+
+
+def _inert(node):
+    return isinstance(node, ast.Pass) or (
+        isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
+
+
+def unittest_module(path, source):
+    try:
+        body = ast.parse(source).body
+        if path == "tests/__init__.py":
+            return all(map(_inert, body))
+        return _test_cases(body)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+
+
+def _test_cases(body):
+    # Accept only bindings we can account for. A later assignment or even a
+    # second definition can silently remove tests before the loader sees them.
+    imports, classes = {}, set()
+    for node in body:
+        if _inert(node):
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            prefix = ""
+            if isinstance(node, ast.ImportFrom):
+                prefix = "." * node.level + (node.module or "") + "."
+            for item in node.names:
+                name = item.asname or item.name.split(".")[0]
+                origin = prefix + (item.name if item.asname else name)
+                if (name in classes or name in ("*", "load_tests") or name.startswith(("__", "test"))
+                        or name.startswith("Test") and origin != "unittest.TestCase"
+                        or origin.startswith("pytest")
+                        or name in imports and imports[name] != origin):
+                    return False
+                imports[name] = origin
+        elif isinstance(node, ast.ClassDef):
+            if (node.name in imports or node.name in classes or node.name == "load_tests"
+                    or node.name.startswith("__") or not _test_case(node, imports)):
+                return False
+            classes.add(node.name)
+        elif not (isinstance(node, ast.If) and not node.orelse
+                  and ast.unparse(node.test) == "__name__ == '__main__'"):
+            return False
+    return bool(classes)
+
+
+def _test_case(cls, imports):
+    if cls.keywords or cls.decorator_list or len(cls.bases) != 1:
+        return False
+    base = ast.unparse(cls.bases[0])
+    if not (base == "unittest.TestCase" and imports.get("unittest") == "unittest"
+            or base == "TestCase" and imports.get("TestCase") == "unittest.TestCase"):
+        return False
+    names = set()
+    for node in cls.body:
+        if _inert(node):
+            continue
+        if (not isinstance(node, ast.FunctionDef) or node.name in names or node.name.startswith("__")
+                or node.name in ("run", "_callTestMethod")):
+            return False
+        if node.name.startswith("test") and any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node)):
+            return False  # Calling a generator does not run its assertions.
+        if node.decorator_list and not (node.name in ("setUpClass", "tearDownClass")
+                                        and list(map(ast.unparse, node.decorator_list)) == ["classmethod"]):
+            return False
+        names.add(node.name)
+    return any(name.startswith("test") for name in names)
 
 
 class _Ini(configparser.RawConfigParser):
@@ -57,22 +250,6 @@ def _ini_section(raw, section):
     except (ValueError, configparser.Error):
         return False
     return ini.has_section(section)
-
-
-def _pyproject_pytest(raw):
-    if b"\0" in raw:
-        return False
-    try:
-        data = tomllib.loads(raw.decode())
-    except (ValueError, RecursionError):
-        return False
-    tool = data.get("tool")
-    pytest = tool.get("pytest") if isinstance(tool, dict) else None
-    if not isinstance(pytest, dict):
-        return False
-    if "ini_options" in pytest:
-        return isinstance(pytest["ini_options"], dict)
-    return True
 
 
 def _commands(text):

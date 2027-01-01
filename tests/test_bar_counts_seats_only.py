@@ -65,7 +65,8 @@ class NoAgentNoSeat(Sandbox):
                 "#{session_id}": sid, "#{session_name}": name, f"#{{{orch.MARK}}}": mark,
                 orch.SESSION_PATH: str(self.root), "#{session_created}": "100",
                 "#{session_attached}": "0", "#{HOME}": str(self.root),
-                f"#{{{statusbar.TOLD}}}": "", f"#{{{statusbar.TOLD_END}}}": ""}[field[0]], args[2])
+                f"#{{{statusbar.TOLD}}}": "", f"#{{{statusbar.TOLD_END}}}": ""}[field[0]],
+                args[2].replace("#{W:#{P:#{pane_dead}}}", "0" * len(self.panes.get(name, []))))
                 for name, (sid, mark) in self.sessions.items())
         if args[:3] == ("list-panes", "-a", "-F"):
             if args[3] == PANES:

@@ -1,12 +1,12 @@
 """A Mac whose last check said its lid is closed takes no work until a check finds it open, and
-its row on `c`, Machines ends `lid closed · no work until open`.
+its row on `c`, Machines says `lid closed` where its bars stand.
 Black-box, on the fake Mac of tests/fixtures/akmac.py (`lid` closes the lid).
 """
-import json, os, socket, sys, unittest
+import json, os, shutil, socket, sys, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, akmac, fakeadapter, taskfile
-from fixtures.akbin import Home, REAL_TMUX, boxable
+from fixtures.akbin import Home, REAL_TMUX
 from fixtures.akterm import Terminal
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
@@ -16,7 +16,7 @@ SUITE = ('import os, socket\n'
          'else: socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM).sendto(b"here", {here!r})\n')
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux or bwrap here")
+@unittest.skipUnless(REAL_TMUX and shutil.which("bwrap"), "no tmux or bwrap here")
 class AMacWhoseLidIsClosedTakesNoWork(unittest.TestCase):
     def setUp(self):
         self.home = home = self.enterContext(Home())
@@ -58,7 +58,7 @@ class AMacWhoseLidIsClosedTakesNoWork(unittest.TestCase):
 
     def test_lid_closed_runs_suite_here_and_lid_open_runs_it_on_the_mac(self):
         (self.mac / "lid").touch(); self.check()
-        self.assertTrue((row := self.row()).endswith(" · lid closed · no work until open"), row)
+        self.assertTrue((row := self.row()).startswith("acme-mac lid closed "), row)
         self.assertEqual(self.land("Edit while lid closed"), {"here"})
         self.assertFalse((self.mac / "container/runs.jsonl").exists())
 
@@ -77,7 +77,7 @@ class AMacWhoseLidIsClosedTakesNoWork(unittest.TestCase):
         (self.mac / "bin/pmset").write_text(
             "#!/bin/sh\nprintf \"%s\\n\" \"Now drawing from 'Battery Power'\" InternalBattery\n")
         self.check()
-        self.assertTrue((row := self.row()).endswith(" · on battery · no work until on power"), row)
+        self.assertTrue((row := self.row()).startswith("acme-mac on battery "), row)
 
 
 if __name__ == "__main__":

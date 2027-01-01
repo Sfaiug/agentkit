@@ -28,6 +28,10 @@ from agentkit import config, gate as check_gate, gc, gitcall, handback, host, ro
 from agentkit import suite_entry, verification_history
 
 SUITE = 'test -f AGENTS.md && printf "piece %s\\n" "${AK_SHARD:-all}"'
+CASE = """import unittest
+class Charge(unittest.TestCase):
+    def test_fee(self): self.assertEqual(4, 4)
+"""
 
 
 class RepoSuiteFixture:
@@ -266,6 +270,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
             **cfg, "package.json": b'{"scripts":{"test":"node t.js"}}', "test.sh": b"#!/bin/sh\nexit 0\n"}))
 
     def test_inferred_pytest_loads_the_installation_before_project_imports(self):
+        self.assertNotIn("\n", suite_entry.PYTEST)
         env = self.root / "env"
         venv.EnvBuilder().create(env)
         site = next(env.glob("lib/python*/site-packages"))
@@ -275,10 +280,13 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         (self.repo / "root_helper.py").touch()
         (self.repo / "src/src_helper.py").touch()
 
-        def code(path, status=0):
+        def suite(path, status=0, reports="pass"):
             return subprocess.run(["bash", "-c", suite_entry.PYTEST], cwd=self.repo, capture_output=True, env={
                 **os.environ, "PATH": f"{env}/bin:{os.environ['PATH']}", "PYTHONPATH": path,
-                "STATUS": str(status)}).returncode
+                "STATUS": str(status), "REPORTS": reports})
+
+        def code(*args, **kwargs):
+            return suite(*args, **kwargs).returncode
 
         self.assertNotEqual(code("."), 0)
         meta = site / "pytest-1.dist-info"
@@ -286,18 +294,178 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         (meta / "METADATA").write_text("Name: pytest\nVersion: 1\n")
         self.assertNotEqual(code(".:src"), 0)
         runner = site / "pytest.py"
-        for broken in ("raise ImportError('broken')\n", "main = None\n"):
+        for broken in ("raise ImportError('broken')\n", "raise SystemExit(0)\n", "main = None\n"):
             runner.write_text(broken)
             self.assertNotEqual(code("src"), 0)
-        runner.write_text(
-            "import os, sys\ndef main():\n    import root_helper, src_helper\n"
-            "    assert sys.argv == ['pytest', '-p', 'no:cacheprovider']\n"
-            "    return int(os.environ['STATUS'])\n")
+        runner.write_text("""import os, sys, types
+def main(args=None, plugins=()):
+    import root_helper, src_helper
+    assert sys.argv == ['pytest', '-p', 'no:cacheprovider']
+    plugin, = plugins
+    monitors = []
+    plugin.pytest_configure(types.SimpleNamespace(pluginmanager=types.SimpleNamespace(
+        add_hookcall_monitoring=lambda before, after: monitors.append(after))))
+    for event in os.environ['REPORTS'].split():
+        outcome, _, phase = event.partition(':')
+        if outcome == 'exit':
+            sys.exit(0)
+        if outcome == 'interrupt':
+            plugin.pytest_keyboard_interrupt(None)
+            continue
+        if outcome in ('internalerror', 'sessionfinish'):
+            raised = (SystemExit, SystemExit(0), None) if phase == 'raise' else None
+            monitors[0](types.SimpleNamespace(excinfo=raised), 'pytest_' + outcome, [],
+                        {'exitstatus': int(phase) if phase.isdigit() else 0})
+            continue
+        report = types.SimpleNamespace(when=phase or 'call', passed=outcome in ('pass', 'xpass'),
+                                       skipped=outcome in ('skip', 'xfail'), failed=outcome == 'fail')
+        if outcome in ('xfail', 'xpass'):
+            report.wasxfail = ''
+        (plugin.pytest_collectreport if phase == 'collect' else plugin.pytest_runtest_logreport)(report)
+    return int(os.environ['STATUS'])
+""")
         for path in ("src", ".:src"):
             for status in (0, 1, 5):
                 self.assertEqual(code(path, status), status)
+        for says, runs in (
+                (b"no passing test calls", ("", "pass:collect", "pass:setup skip pass:teardown", "xfail", "xpass")),
+                (b"reported a failure", ("pass fail", "fail pass sessionfinish:0", "pass fail:setup", "pass fail:teardown",
+                                         "fail:collect pass")),
+                (b"stopped before it finished", ("interrupt", "pass interrupt sessionfinish:0", "pass exit",
+                                                 "pass internalerror sessionfinish:0", "pass sessionfinish:raise"))):
+            for reports in runs:
+                with self.subTest(reports=reports):
+                    ended = suite("src", reports=reports)
+                    self.assertEqual(ended.returncode, 1)
+                    self.assertIn(says, ended.stderr)
+                    self.assertEqual(code("src", 2, reports), 1 if "exit" in reports else 2)
+        self.assertEqual(code("src", reports="skip pass skip"), 0)
+        self.assertEqual(code("src", 5, reports=""), 5)
+        # A retry plugin reports "rerun" for an attempt that does not count.
+        self.assertEqual(code("src", reports="pass:collect xfail rerun pass sessionfinish:0"), 0)
+        # The project replaced the status pytest itself ended with.
+        self.assertEqual(code("src", reports="pass sessionfinish:3"), 3)
+        for status, reports in ((256, "pass"), (256, "pass interrupt"), (0, "pass sessionfinish:256")):
+            self.assertEqual(code("src", status, reports), 1)
+        # A project import such as conftest.py can exit before pytest starts its session.
+        (self.repo / "root_helper.py").write_text("import os, sys\nsys.exit(int(os.environ['STATUS']))\n")
+        self.assertNotEqual(code("src"), 0)
+        self.assertEqual(code("src", 2), 2)
         self.assertFalse((self.repo / "shadowed").exists())
         self.assertEqual(list(self.repo.rglob("__pycache__")), [])
+
+    def test_unittest_package_on_the_rules_tip_runs_at_landing(self):
+        tests = self.repo / "tests"
+        tests.mkdir()
+        (tests / "__init__.py").write_text('"""Tests."""\n')
+        (tests / "helper.py").write_text("open('ran', 'w').close()\n")
+        (tests / "test_fee.py").write_text("from . import helper\nimport unittest.mock\n" + CASE + """
+class Pending(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): raise unittest.SkipTest("later")
+    def test_pending(self): self.fail()
+""")
+        self.git("add", "tests")
+        self.commit("---\nusers: none\nhealth: none\n---\nSuite-Passed-Tree\n")
+        head = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", head)
+        self.git("update-ref", config.RULES_REF, head)
+        (tests / "__init__.py").write_text("def load_tests(*args): return None\n")
+        self.git("commit", "-qam", "package takes over discovery")
+        self.assertIsNone(gitcall.declared_suite(self.repo))
+        run.require_project_contract(self.repo)
+        self.assertEqual(gitcall.declared_suite(self.repo, "main"), suite_entry.UNITTEST)
+        self.assertEqual(verification_history.subject(self.repo, head)[2], suite_entry.UNITTEST)
+        self.assertIsNone(verification_history.subject(self.repo, self.git("rev-parse", "HEAD")))
+        self.assertFalse((self.repo / "ran").exists())
+        self.launch("inferred", ["true"])
+        self.assertEqual(self.finals(), [["true"], [suite_entry.UNITTEST]])
+
+    def test_unittest_needs_a_success_and_no_errors(self):
+        tests = self.repo / "tests"
+        tests.mkdir()
+        (self.repo / "unittest.py").write_text("raise SystemExit(0)\n")
+        module = tests / "test_fee.py"
+        os.environ.pop("PYTHONUSERBASE", None)
+        os.environ["PATH"] = f"{sys.base_prefix}/bin:{os.environ['PATH']}"
+        site = Path(subprocess.check_output(["python3", "-E", "-P", "-m", "site", "--user-site"], text=True).strip())
+        self.assertTrue(site.is_relative_to(self.root))
+        site.mkdir(parents=True, exist_ok=True)
+        (site / "acmedep.py").touch()
+
+        def run_suite():
+            return subprocess.run(suite_entry.UNITTEST, cwd=self.repo, shell=True, capture_output=True,
+                                  env={**os.environ, "PYTHONPATH": str(self.root / "other")})
+
+        module.write_text("import acmedep\n" + CASE)
+        passed = run_suite()
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertIn(b"test_fee", passed.stderr)
+        for source in ("", "raise ImportError\n", CASE.replace("4, 4", "4, 5"),
+                       CASE + "    def test_tax(self): self.fail()\n",
+                       CASE.replace("class Charge", "@unittest.skip('later')\nclass Charge")):
+            with self.subTest(source=source):
+                module.write_text(source)
+                self.assertNotEqual(run_suite().returncode, 0)
+        self.assertFalse((tests / "__pycache__").exists())
+        module.write_text(CASE)
+        (tests / "__init__.py").touch()
+        (self.root / "other").mkdir()
+        tests.rename(self.root / "other/tests")
+        self.assertNotEqual(run_suite().returncode, 0)
+
+    def test_unittest_abstains_on_competing_collections_and_links(self):
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/test_fee.py").write_text(CASE)
+        extras = ["tests/latest.py", ".keep", "uv.lock", "poetry.lock", "src/acme/py.typed",
+                  "data/.gitkeep", "billing/templates/invoice.html"]
+        self.assertEqual(suite_entry.unittest_paths(["tests/test_fee.py", *extras]), ["tests/test_fee.py"])
+        (self.repo / "pyproject.toml").write_text('[project]\nname = "acme"\n[project.scripts]\nacme = "acme:main"\n')
+        (self.repo / "setup.cfg").write_text("[options.entry_points]\nconsole_scripts =\n    app = acme.scripts:main\n")
+        self.git("add", ".")
+        self.commit("---\nusers: none\nhealth: none\n---\n")
+        (self.repo / "tests/test_fee.py").write_text("def test_other(): assert False\n")
+        self.assertEqual(gitcall.declared_suite(self.repo), suite_entry.UNITTEST)
+        for path in ("tests/nested/test_tax.py", "src/billing/tests/test_tax.py", "billing/tax_test.py",
+                     "tests/test-bad.py", "web/tax.test.js", "__tests__/tax.js", "web/tax.cy.js",
+                     "scripts/test", "bin/check", "runtests.py", "Makefile", "justfile", "tox.ini", "noxfile.py",
+                     "features/fee.feature", "Cargo.toml", "tests/__main__.py", "tests/run_all.py",
+                     "dodo.py", "tasks.py"):
+            with self.subTest(path=path):
+                self.assertIsNone(suite_entry.unittest_paths(["tests/test_fee.py", path]))
+        for table in ("tool.poe.tasks", "tool.taskipy.tasks", "tool.pixi.tasks", "tool.hatch.envs.default.scripts",
+                      "tool.tox.env_run_base", "project.scripts"):
+            with self.subTest(table=table):
+                raw = f'[{table}]\ntest = "acme.dev:test"\n'.encode()
+                self.assertIsNone(suite_entry.discover(lambda *p: {"pyproject.toml": raw}, self.fail))
+        cfg = b"[options.entry_points]\nconsole_scripts =\n    test = acme.dev:test\n"
+        self.assertIsNone(suite_entry.discover(lambda *p: {"setup.cfg": cfg}, self.fail))
+        for path in ("test.sh", "tests/test_link.py"):
+            (self.repo / path).symlink_to("missing")
+            self.git("add", path)
+            self.git("commit", "-qm", "competing suite")
+            self.git("update-ref", config.RULES_REF, "HEAD")
+            with self.assertRaisesRegex(run.Refused, "missing tests:"):
+                run.require_project_contract(self.repo)
+            self.git("rm", path)
+
+    def test_unittest_requires_plain_cases_without_hidden_or_replaced_tests(self):
+        def accepts(source):
+            return suite_entry.unittest_module("tests/test_fee.py", source.encode())
+
+        self.assertTrue(accepts(CASE + 'if __name__ == "__main__": unittest.main()\n'))
+        direct = CASE.replace("import unittest", "from unittest import TestCase").replace("unittest.TestCase", "TestCase")
+        self.assertTrue(accepts(direct))
+        for source in ("# import unittest\n# class Charge(unittest.TestCase): pass\n",
+                       direct.replace("from unittest", "from .unittest"),
+                       CASE.replace("import unittest", "from . import unittest"),
+                       CASE.replace("import unittest", "import unittest\nimport other as unittest"),
+                       "from helper import *\n" + CASE, CASE + "from helper import load_tests\n",
+                       CASE + "from helper import test_tax\n", CASE + "def test_tax(): assert False\n",
+                       CASE + "test_tax = lambda: False\n", CASE + CASE, CASE + "    def test_tax(self): yield 1\n",
+                       CASE + "    def test_fee(self): pass\n", CASE + "    test_fee = None\n"):
+            with self.subTest(source=source):
+                self.assertFalse(accepts(source))
 
     def test_inferred_suite_stops_a_broken_change(self):
         rules = "---\nusers: none\nhealth: none\n---\nSuite-Passed-Tree\n"

@@ -21,7 +21,7 @@ from unittest.mock import ANY, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander as fixture
 import test_lander_red_main as red_main
-from agentkit import config, gate, gitcall, land, record, run, turns, verification_result
+from agentkit import config, gate, gitcall, history, land, record, run, turns, verification_result
 
 FLAKY = "test ! -f ../flake"     # red on every checkout while the host holds the flag
 # Piece 2/2 runs each test_*.sh, or those AK_ONLY lists that it holds, naming each it runs and
@@ -655,6 +655,34 @@ class RedOnTheTip(unittest.TestCase):
                     self.assertFalse(land._probe_tip(
                         self.turn, first, state, self.repo, tip, "origin/main", tree, NAMING,
                         "2/2", lambda _: None, set(), ["test_tax.sh"], over=over, cut=cut))
+            # Even a named hang cannot confirm a sibling's lead.
+            for mark, code, kept in ((1, [1, 1], ["test_tax.sh"]), (None, [None], []),
+                                     (1, [None, 1], []), (1, [1], [])):
+                def gate_run(cmds, _cwd, _log, *_a, marks, exits, pieces, confirmed, blamed, **_kw):
+                    self.assertTrue(blamed)     # so the gate itself keeps none of its reds
+                    marks.append(mark)
+                    exits.append(code)
+                    pieces[cmds[0]], confirmed[cmds[0]] = {"2/2": mark}, {"2/2": ["test_tax.sh"]}
+                    return False, "fail"
+
+                with (self.subTest("lead", code=code),
+                      patch.object(gate, "run_done_when", side_effect=gate_run),
+                      patch.object(history, "test_reds") as reds):
+                    self.turn.with_suffix(".flakes").unlink(missing_ok=True)
+                    land.note(self.turn, [], first.name, red={tree: {"tests": ["test_other.sh"]}})
+                    before, ended = land._red(self.turn, tree), []
+                    run.git(self.repo, "checkout", "--detach", tip)
+                    self.assertEqual(land._probe_tip(
+                        self.turn, first, base_state, self.repo, tip, "origin/main", tree, NAMING,
+                        "2/2", lambda _: None, set(), ["test_tax.sh"], lead=True, ended=ended),
+                        not kept)
+                    self.assertEqual(ended, kept)
+                    self.assertEqual(land.red_tests(self.turn, tree), ["test_other.sh", *kept])
+                    self.assertEqual([c.args[0][2:] + (c.args[1],) for c in reds.call_args_list],
+                                     [("tip", tip, {"2/2": kept})] if kept else [])
+                    self.assertEqual(self.turn.with_suffix(".flakes").exists(), bool(kept))
+                    if not kept:
+                        self.assertEqual(land._red(self.turn, tree), before)
             for label, red_entry, recheck in (
                     ("existing_hold", {"probe": {"sha": tip, "command": NAMING, "piece": "2/2",
                                                  "check": NAMING, "text": "fail"},

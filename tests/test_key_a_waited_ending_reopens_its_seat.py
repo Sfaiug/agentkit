@@ -13,14 +13,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import _FILES, REAL_TMUX, Home, boxable
 from fixtures.akseat import PANE, Seat
 from test_key_revive_seat import PROXIES
 
 RUN = "20261110-0900-fix-api"
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES), "no tmux, or no bwrap for a tick's own /tmp")
 class AWaitedEndingReopensItsSeat(unittest.TestCase):
     def test_the_seat_comes_back_told_once_and_the_owner_is_not_asked(self):
         with Home() as home, socket.socket() as probe:

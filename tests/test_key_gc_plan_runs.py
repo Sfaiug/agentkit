@@ -17,7 +17,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import boxable, Home, owner
+from fixtures.akbin import _FILES, boxable, Home, owner
 from fixtures.garbage import checkout, git, planted, run
 
 NONE = "gc: no eligible artifacts\n"
@@ -29,7 +29,7 @@ def dry_run(home):
     return done.out
 
 
-@unittest.skipUnless(boxable(), "no bwrap able to give the dry run a /tmp of its own")
+@unittest.skipUnless(boxable(_FILES), "no bwrap able to give the dry run a /tmp of its own")
 class Taken(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -47,7 +47,7 @@ class Taken(unittest.TestCase):
         self.assertEqual(self.out, list(self.lines.values()))
 
 
-@unittest.skipUnless(boxable(), "no bwrap able to give the dry run a /tmp of its own")
+@unittest.skipUnless(boxable(_FILES), "no bwrap able to give the dry run a /tmp of its own")
 class Kept(unittest.TestCase):
     def setUp(self):
         self.home = Home()
@@ -77,7 +77,7 @@ class Kept(unittest.TestCase):
         self.assertEqual(dry_run(self.home), NONE)
 
 
-@unittest.skipUnless(boxable(), "no bwrap able to give the dry run a /tmp of its own")
+@unittest.skipUnless(boxable(_FILES), "no bwrap able to give the dry run a /tmp of its own")
 class Still(unittest.TestCase):
     def test_a_dry_run_leaves_every_file_and_branch_it_saw(self):
         with Home() as home:

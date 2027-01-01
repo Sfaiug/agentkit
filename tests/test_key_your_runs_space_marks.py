@@ -125,9 +125,9 @@ class ModelsHeldAtNoEffort(Opened):
         # each row all live, its range by its tasks, passing its one review, in an hour of
         # building and half of one of reviewing: 5 cells each
         live = {20: "100% 84–100", 40: "100% 91–100"}
-        said = {"ORCHESTRATOR": "            -     -  -",
+        said = {"ORCHESTRATOR": "            –     -  -",
                 "BUILDER": "               100%      1.0  1.0 h  -",
-                "REVIEWER": "     0.0           -           0%  0.5 h  -"}
+                "REVIEWER": "     0.0             –           0%  0.5 h  -"}
         heads = {heading: head.replace("tasks  ", "tasks       ")
                  .replace("  time", "  time" if heading == "ORCHESTRATOR" else "   time")
                  for heading, head in HEADS.items()}

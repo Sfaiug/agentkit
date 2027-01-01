@@ -2539,13 +2539,30 @@ def check_target_objects(wt, tip):
 
 
 def check_integration(env=None, *, hold_head=None):
-    """Check the checkout and any stopped operation before Git or a worker starts."""
+    """Check the checkout and any stopped operation before Git or a worker starts, again while its
+    settings are being written, TOOL_CAP seconds at most: every session's branches stand in the
+    config of the one store, and a new one ended a merge that had passed (31 Dec 2026)."""
     if not (current := integration.get()):
         return
+    until = time.monotonic() + TOOL_CAP
+    while True:
+        # Held to what the last look found: `git switch -c` writes its branch's settings, then HEAD.
+        oid, current, settled = _look(current, env)
+        if settled:
+            break
+        if time.monotonic() >= until:
+            raise config.Error(f"Git settings kept changing during integration at {current.wt}")
+    if hold_head is not None:
+        integration.set(current if hold_head else current._replace(expected=()))
+    return oid
+
+
+def _look(current, env):
+    """The commit the checkout is at, `current` held to all this look found, and whether the
+    settings Git found it by stood still meanwhile. Whatever else moved is an error."""
     wt, identity, writing = current.wt, current.identity, current.writing
     root, own, common, *_ = identity
-    before = _integration_identity(wt, writing)
-    layout, head, _, stop = before
+    layout, head, settings, stop = _integration_identity(wt, writing)
     changed = f"Git checkout changed during integration at {wt}"
     if layout != identity:
         raise config.Error(changed)
@@ -2577,14 +2594,13 @@ def check_integration(env=None, *, hold_head=None):
             args = ("rev-parse", os.fsdecode(ref), "--symbolic-full-name", os.fsdecode(ref))
             if _read_git(wt, args, env) != old + b"\n" + ref + b"\n":
                 raise config.Error(changed)
-    if (before != _integration_identity(wt, writing)
+    after = _integration_identity(wt, writing)
+    if (after != (layout, head, after[2], stop)
             or (current.branch and branch != current.branch)
             or (current.expected and (head, found) != current.expected)):
         raise config.Error(changed)
-    if hold_head is not None:
-        integration.set(current._replace(branch=branch if writing else b"", stop=stop, starting=(),
-                                         expected=(head, found) if hold_head else ()))
-    return oid
+    return oid, current._replace(branch=branch if writing else b"", stop=stop, starting=(),
+                                 expected=(head, found)), after[2] == settings
 
 
 @contextmanager
@@ -2794,7 +2810,32 @@ def suite_at_tip(wt, oid, env, text):
     line = front_value(text, "tests")
     if line is not None:
         return line
-    return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes))
+    return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
+                                lambda: _unittest_suite(wt, oid, env))
+
+
+def _unittest_suite(wt, oid, env):
+    entries = git(wt, "ls-tree", "-rz", "--full-tree", oid, env=env, decode=os.fsdecode)
+    blobs = {}
+    for entry in entries.split("\0")[:-1]:
+        meta, _, path = entry.partition("\t")
+        mode, kind, blob = meta.split()
+        if mode not in ("100644", "100755") or kind != "blob":
+            return None  # A link or submodule could hide another suite.
+        blobs[path] = blob
+    paths = suite_entry.unittest_paths(blobs)
+    if not paths:
+        return None
+    request = "".join(f"{blobs[path]}\n" for path in paths).encode()
+    stream = io.BytesIO(git(wt, "cat-file", "--batch", env=env, data=request, decode=bytes))
+    for path in paths:
+        header = stream.readline().split()
+        if len(header) != 3 or header[:2] != [blobs[path].encode(), b"blob"]:
+            raise config.Error(f"cannot read {path} at {oid}")
+        source = stream.read(int(header[2]))
+        if stream.read(1) != b"\n" or not suite_entry.unittest_module(path, source):
+            return None
+    return suite_entry.UNITTEST
 
 
 def _suite_at(wt, ref, env, *, checkout=False):

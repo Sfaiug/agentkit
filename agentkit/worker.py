@@ -368,6 +368,9 @@ def run_pids(run_id, exact=False):
                 env = fh.read()
         except OSError:
             continue
+        # Most processes belong to other runs. Only a possible match needs its entries split.
+        if want not in env:
+            continue
         for part in env.split(b"\0"):
             if part == want or (not exact and part.startswith(prefix)):
                 found.append(pid)
@@ -816,8 +819,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
 
 
 def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times=None, only=None,
-          failed=None, ran=None, flaky=None, absent=None, offline=False, worktree_view=False,
-          first=None, reporting=nullcontext, **kwargs):
+          failed=None, ran=None, started=None, flaky=None, absent=None, offline=False,
+          worktree_view=False, first=None, reporting=nullcontext, **kwargs):
     """The check watchdog and status, with worker walls and throwaway HOME writes.
 
     `first`, a shell line, goes before the command, and both see a throwaway copy of the checkout
@@ -828,7 +831,8 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
     the seconds the box ran, a pair; `used`, a dict, what the command used (`box.reaped`),
     where the box says.
     `failed`, a list, gets the tests the command named as failed, one per line in the file
-    `AK_FAILED` names, `ran` those it named as run, in `AK_RAN`'s, `flaky` those it named as
+    `AK_FAILED` names, `ran` those it named as run, in `AK_RAN`'s, `started` those it named in
+    `AK_STARTED` where it writes `AK_RAN` only on completion, `flaky` those it named as
     failing, then passing on a re-run, in `AK_FLAKY`'s, and `absent` those it named as not
     there, in `AK_NOT_THERE`'s, as it went: a killed one's too, as what it had begun and not
     ended is what hung (`gate.unfinished`); `only`, test names, go one per line into the file
@@ -843,7 +847,7 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
     with record.scratch(Path(kwargs["activity"]).parent) as out_dir:
         named = {key: (Path(out_dir) / key, into)
                  for key, into in (("AK_FAILED", failed), ("AK_RAN", ran), ("AK_FLAKY", flaky),
-                                   ("AK_NOT_THERE", absent))
+                                   ("AK_NOT_THERE", absent), ("AK_STARTED", started))
                  if into is not None}
         env = {**env, **{key: str(path) for key, (path, _) in named.items()}}
         listed = Path(out_dir) / "only-tests"
@@ -919,10 +923,12 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
 
 def parse_names(raw):
     """The tests a suite named in one of ak's report files (`AK_RAN` and its kin), one a line,
-    each once and as written, keeping exact UTF-8 and surrogateescaped invalid bytes so an
-    undecodable line never collides with a literal U+FFFD name or vanishes from a report."""
+    ended by LF or CRLF alone: any other break is part of its name, so one name never counts as
+    two tests run.  Each once and as written, keeping exact UTF-8 and surrogateescaped invalid
+    bytes so an undecodable line never collides with a literal U+FFFD name or vanishes from a
+    report."""
     text = raw.decode("utf-8", "surrogateescape") if isinstance(raw, bytes) else raw
-    return list(dict.fromkeys(line for line in text.splitlines() if line.strip()))
+    return list(dict.fromkeys(line for line in re.split(r"\r?\n", text) if line.strip()))
 
 
 def names(path):

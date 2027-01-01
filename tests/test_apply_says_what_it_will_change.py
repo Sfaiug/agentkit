@@ -103,6 +103,17 @@ class ApplySaysWhatItWillChange(Sessions):
         self.asked()
         self.says("2 of 2 sessions will change")
 
+    def test_a_session_s_own_marks_are_said_not_called_up_to_date(self):
+        same = {"workers": ["fable"], "reviewers": ["astra"]}       # as the settings have them
+        self.up({"acme-a": seat(**same, role_choices={"executor": {"fable": ["high", "xhigh"]}}), "acme-c": seat(**same),
+                 "acme-b": seat(**same, continue_with={"reviewers": ["opus"]}), "acme-d": seat(workers="fable")})
+        self.asked()
+        for said, name in (("2 sessions' own builds and reviews and unreadable records", "acme-d"),
+                           ("2 sessions' own builds and reviews", "acme-a"), ("acme-b's own reviews", "acme-b")):
+            self.says(f"Up to date except {said}")
+            self.click(f"■ {name}", name)
+        self.says("Already up to date")
+
     def test_a_starts_on_the_role_last_worked_in(self):
         self.up({"acme-a": {"model": "fable", "record": CALM}})
         self.term.keys("Right", "Right", "a")       # only the highlight moved: orchestrators

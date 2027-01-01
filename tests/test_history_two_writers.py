@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -55,6 +56,14 @@ class TwoWriters(unittest.TestCase):
         self.addCleanup(holder.kill)
         self.assertEqual(holder.stdout.readline(), "held\n")
 
+        # Keep a reader open so the holder's exit can't race our zero-timeout write
+        # with SQLite's last-close WAL checkpoint outside the writers' lock.
+        db = self.enterContext(closing(sqlite3.connect(history.path())))
+
+        def rows():
+            return sorted(row[0] for row in db.execute("SELECT run_id FROM runs"))
+
+        self.assertEqual(rows(), [])
         writer = threading.Thread(target=history.start_run, args=("mine",), kwargs={"repo": "acme"})
         writer.start()
         writer.join(1)      # without the lock it meets the held database here and drops its row
@@ -62,9 +71,7 @@ class TwoWriters(unittest.TestCase):
         self.assertEqual(holder.wait(), 0)
         writer.join()
 
-        with sqlite3.connect(history.path()) as db:
-            rows = sorted(row[0] for row in db.execute("SELECT run_id FROM runs"))
-        self.assertEqual(rows, ["mine", "other"])
+        self.assertEqual(rows(), ["mine", "other"])
         self.assertFalse((config.HOME / "history.log").exists())
 
     def merge(self, run_id, sha, repo="acme", started=10, observed=20, live=25, finished=23):
@@ -74,7 +81,7 @@ class TwoWriters(unittest.TestCase):
         history.observed_merge(run_id, observed)
 
     def rollbacks(self):
-        with sqlite3.connect(history.path()) as db:
+        with closing(sqlite3.connect(history.path())) as db:
             return db.execute("SELECT run_id, rolled_back_at, restored_sha, live_at, broke_after_merge "
                               "FROM runs WHERE rolled_back_at IS NOT NULL OR restored_sha IS NOT NULL "
                               "ORDER BY run_id").fetchall()

@@ -13,7 +13,7 @@ fake systemctl on PATH or a patched stop, and every sleeper gets a SIGKILL
 safety net so a failing test never leaves one behind.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import io
 import json
 import os
@@ -165,6 +165,28 @@ class RunTree(unittest.TestCase):
         self.assertEqual(worker.marked_pids(self.marker), [])
         for pid in found:
             self.assertTrue(wait_gone(pid), f"{pid} outlived the run")
+
+    def test_unrelated_process_records_need_no_split(self):
+        class Unrelated(bytes):
+            def split(self, *args, **kwargs):
+                raise AssertionError("split an unrelated process record")
+
+        marker = f"{worker.RUN_MARKER}={self.marker}".encode()
+        records = {
+            "11": Unrelated(f"A=1\0{worker.RUN_MARKER}=another\0B=2\0".encode()),
+            "12": b"A=" + marker + b"\0" + marker + b"\0B=2\0",
+            "13": marker + b"/suite\0",
+            "14": marker + b"-other\0",
+            "15": b"A=" + marker + b"\0",
+        }
+
+        def opened(path, mode):
+            return nullcontext(SimpleNamespace(read=lambda: records[Path(path).parent.name]))
+
+        with patch.object(os, "listdir", return_value=list(records)), \
+                patch.object(worker, "open", opened, create=True):
+            self.assertEqual(worker.run_pids(self.marker), [12, 13])
+            self.assertEqual(worker.run_pids(self.marker, exact=True), [12])
 
     def test_marker_scan_finds_a_detached_child_without_systemd(self):
         # No manager on this host: the run still ends what it started, by marker,

@@ -82,7 +82,7 @@ class MachinesOnC(unittest.TestCase):
         return self.term.wait(lambda screen: "config · machines" in screen
                               and "+ add a machine" in screen and "esc back" in screen
                               and all(row in " ".join(screen.split()) for row in (
-                                  "this one ● runs ● tests home", "acme-mac", *rows)))
+                                  "■ builds ■ tests", "acme-mac", *rows)))
 
     def leave(self):
         self.term.keys("Escape", "Escape", "Escape")
@@ -94,9 +94,9 @@ class MachinesOnC(unittest.TestCase):
     def test_each_machine_says_what_it_is_and_what_work_it_takes(self):
         before = [path.read_bytes() for path in (self.config, self.readings, self.route)]
         shown = " ".join(self.page(
-            "this one ● runs ● tests home · 8 cores · 16 GB · 55% busy · 7 of 16 GB used",
-            "acme-mac ○ runs ● tests sometimes on · 4 cores · 8 GB · 25% busy · 2 of 8 GB used",
-            "acme-linux ● runs ● tests new · 16 cores · 32 GB · 50% busy · 10 of 32 GB used").split())
+            "this one ━━━━━╸──── 55% ━━━━╸───── 44% 100 GB ■ builds ■ tests",
+            "acme-mac ━━╸─────── 25% ━━╸─────── 25% 100 GB □ builds ■ tests",
+            "acme-linux ━━━━━───── 50% ━━━─────── 31% 100 GB ■ builds ■ tests").split())
         self.assertIn("Machines 3 machines Settings", " ".join(self.config_screen.split()))
         self.assertLess(shown.index("this one"), shown.index("acme-mac"))
         self.assertLess(shown.index("acme-mac"), shown.index("acme-linux"))
@@ -117,22 +117,25 @@ class MachinesOnC(unittest.TestCase):
 
     def test_the_keys_turn_the_pages_of_a_row_taller_than_the_page_before_leaving_it(self):
         self.page()
-        self.term.resize(25, 9)
-        # Cropping the 120-column frame to 25 still shows `› this one` and 25 rule dashes;
+        self.term.keys("Enter")     # a machine's own page folds its rows
+        self.term.wait("last 7 days")
+        self.term.resize(25, 8)
+        # Cropping the 120-column frame to 25 still shows `› builds and` and 25 rule dashes;
         # wait until the narrow redraw clears the other rows and finishes its key line.
-        self.term.wait(lambda screen: "› this one" in screen and "● tests" in screen
-                       and "─" * 25 in screen and "acme-" not in screen
+        self.term.wait(lambda screen: "› builds and reviews" in screen and "● on" not in screen
+                       and "─" * 25 in screen and "tests" not in screen
                        and "esc back" in screen)
         self.term.keys("Down")
         # the row's next page: its later words, and the highlight has not moved onto the next row
-        self.term.wait(lambda screen: "busy" in screen and "this one" not in screen
-                       and "› acme-" not in screen)
+        self.term.wait(lambda screen: "● on" in screen and "builds" not in screen
+                       and "› tests" not in screen)
         self.term.keys("Up")
-        self.term.wait("› this one")
+        self.term.wait("› builds and reviews")
+        self.term.keys("Escape")
         self.leave()
 
     def test_the_tall_row_test_waits_for_the_narrow_redraw_before_pressing_down(self):
-        # Before the program answers SIGWINCH, tmux shows the 120-column frame cropped to 25x9;
+        # Before the program answers SIGWINCH, tmux shows the 120-column frame cropped to 25x8;
         # Down must wait until the narrow frame has cleared the other rows and finished drawing.
         cropped, held, stale, pressed = [], [0], [False], []
         real_resize, real_screen, real_keys = Terminal.resize, Terminal.screen, Terminal.keys
@@ -163,8 +166,7 @@ class MachinesOnC(unittest.TestCase):
         self.assertEqual(pressed, [])
 
     def test_a_save_before_the_first_probe_leaves_defaults_to_the_probe(self):
-        for system, head in (("macOS", "○ runs ● tests sometimes on"),
-                             ("Linux", "● runs ● tests new")):
+        for system, head in (("macOS", "□ builds ■ tests"), ("Linux", "■ builds ■ tests")):
             with self.subTest(system=system):
                 self.write_config()
                 self.readings.unlink(missing_ok=True)
@@ -183,7 +185,7 @@ class MachinesOnC(unittest.TestCase):
                 self.leave()
                 self.home.write(".agentkit/state/machines.json", {
                     "acme-mac": self.machine(system, 4, 8, 6, 1)})
-                self.page(f"acme-mac {head} · 4 cores · 8 GB · 25% busy · 2 of 8 GB used")
+                self.page(f"acme-mac ━━╸─────── 25% ━━╸─────── 25% 100 GB {head}")
                 self.leave()
 
     def test_a_mac_s_builds_mark_turns_on_and_off(self):
@@ -215,13 +217,11 @@ class MachinesOnC(unittest.TestCase):
     def test_a_silent_machine_and_a_phone_keep_the_recorded_facts(self):
         silent = self.machine("macOS", 4, 8, 6, 1, answering=False)
         silent["checks"].append([self.at + MINUTE, False])
-        self.home.write(".agentkit/state/machines.json", {
-            "this one": self.machine("Linux", 8, 16, 9, 4.4),
-            "acme-mac": silent})
+        self.home.write(".agentkit/state/machines.json", {"acme-mac": silent})     # no row has bars
         screen = self.page(
-            f"acme-mac ○ runs ● tests sometimes on · 4 cores · 8 GB · not answering since {minute(self.at)}",
-            "acme-linux ○ runs ● tests new · never answered", width=40)
-        self.assertTrue(all(len(line) <= 40 for line in screen.splitlines()))
+            f"acme-mac not answering since {minute(self.at)} 100 GB □ builds ■ tests",
+            "acme-linux never answered □ builds ■ tests", width=80)
+        self.assertTrue(all(len(line) <= 80 for line in screen.splitlines()))
         self.leave()
 
 

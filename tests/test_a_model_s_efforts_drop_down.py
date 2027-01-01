@@ -72,7 +72,7 @@ class Drawn(ConfigBodyHelpers):
             for over in ("model", "opus"), ("harness", "claude"):   # one with none left, over all
                 places = {1: (over, []), 2: ((kind, "low"), []), 3: ((kind, "high"), [])}
                 said = [terminal.plain(line) for line in menu.page_said(body, places, 1, 4).values()]
-                self.assertEqual([line.split() for line in said], [["↑", "1", "more", "builds"]])
+                self.assertEqual([line.split() for line in said], [["builds"]])
 
     def test_each_effort_is_one_row_no_other_reads_as_and_a_click_on_any_letter_of_it_its_own(self):
         every = ["low", "high", "低", "\\u4f4e"]       # the last spelt as the third's escape

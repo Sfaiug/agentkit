@@ -34,7 +34,7 @@ TAKE_IT_OUT = (
     "target and replace your fix with `git revert --no-edit -m 1` of it, unless it changed a "
     "database schema. Do so only when you have seen the failure above on the target as it stands, "
     "and seen it gone with that one revert and every check kept; until then keep mending. Run "
-    "whatever shows you that, the whole suite too, though you are told to leave it to landing.")
+    "whatever shows you that, the whole suite too, though you are told to leave it to ak.")
 # One behaviour a reviewer holds in one read; past it, split the task.
 MAX_CHECKS = 3
 # A command or comment may hold ```, so only a line of backticks closes the block, at any

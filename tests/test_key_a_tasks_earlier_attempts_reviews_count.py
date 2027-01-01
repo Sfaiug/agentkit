@@ -16,12 +16,13 @@ class ATasksEarlierAttemptsReviewsCount(unittest.TestCase):
         done = by_team.counted(
             [run("fix-api", 2, **STOPPED), run("fix-api-again", 1, change="fix-api")],
             [("fix-api", 1, "high", "FAIL", 2), ("fix-api-again", 1, "medium", "PASS", 1)],
-            [("fix-api", "conceded"), ("fix-api-again", "upheld")])
+            [(run_id, outcome) for run_id in ("fix-api", "fix-api-again")
+             for outcome in (None, "conceded" if run_id == "fix-api" else "upheld")])
         self.assertEqual(done.code, 0, done.err)
         found = json.loads(done.out)["runs"]
         team, = found["teams"]
         self.assertEqual((team["reviews"], team["issues"]), (2, 3))
-        self.assertEqual((team["disputed"], team["taken_back"]), (2, 1))
+        self.assertEqual((team["findings"], team["false_alarms"]), (2, 1))
         self.assertEqual(team["reviewer"]["effort"], "high")
         self.assertEqual(team["first_pass"], 0)
 

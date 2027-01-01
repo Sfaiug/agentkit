@@ -8,8 +8,11 @@ is what the next round reviews; one pushed while the fix was made ends the run. 
 the `fixtures.own_pr` stage.
 """
 
+from contextlib import contextmanager
 import json
 from pathlib import Path
+import re
+import shlex
 import sys
 import time
 import unittest
@@ -19,14 +22,81 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
 from fixtures.own_pr import OwnPr
-from agentkit import config, gitcall, hand_in, machine_turn, roundloop, run, staffing, turns, worker
+from agentkit import config, deliver, gitcall, hand_in, machine_turn, roundloop, run, staffing, turns, worker
 from agentkit import record
+
+_PROOF_DIFF = re.compile(r"^if git diff --quiet ([0-9a-f]{40}) HEAD -- (.+); then exit 1; fi$")
+_PROOF_CHECKOUT = re.compile(r"checkout --quiet --force --detach ([0-9a-f]{40}) --")
+
+
+@contextmanager
+def _review_inplace(ws, _out_dir, _log, prepare=lambda _checkout: None, **_kw):
+    """The fake reviewer never edits the checkout or reads AGENTS.md; avoid cloning per round."""
+    resolved = Path(ws).resolve()
+    prepare(resolved)
+    yield resolved
 
 
 class OwnPrFixer(OwnPr):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Static for the git binary: probe once instead of every gitcall.project_env call.
+        cls._local_vars = gitcall.tool_run(["git", "rev-parse", "--local-env-vars"])
+        cls._tool_run = staticmethod(gitcall.tool_run)
+        cls._boxed = staticmethod(worker.boxed)
+        cls._repository_ids = staticmethod(gitcall.repository_ids)
+
     def setUp(self):
         self.call = worker.call     # before the fixture's mock stands in for it
         super().setUp()
+        self.stack.enter_context(patch.object(
+            gitcall, "tool_run",
+            side_effect=lambda cmd, *args, **kw: self._local_vars
+            if cmd == ["git", "rev-parse", "--local-env-vars"] and not args and not kw
+            else self._tool_run(cmd, *args, **kw)))
+
+        repo_ids = {}
+
+        def cached_repository_ids(repo, *, strict=False, env=None):
+            if env is not None:
+                return self._repository_ids(repo, strict=strict, env=env)
+            key = (Path(repo).resolve(), bool(strict))
+            if key not in repo_ids:
+                repo_ids[key] = self._repository_ids(repo, strict=strict)
+            return repo_ids[key]
+
+        self.stack.enter_context(patch.object(
+            gitcall, "repository_ids", side_effect=cached_repository_ids))
+
+        def fixture_proof(cmd, limit, *, cwd=None, first=None, **kw):
+            # Evaluate fixtures.hand_in.proof directly instead of spawning a bwrap overlay per
+            # proof: bwrap stalls nonlinearly under heavy parallel shard load, while git diff
+            # against the requested revision gives the exact same exit status.
+            if (len(cmd) == 3 and tuple(cmd[:2]) == ("bash", "-c")
+                    and (matched := _PROOF_DIFF.match(cmd[2]))):
+                proven, raw_path = matched.groups()
+                parts = shlex.split(raw_path)
+                rev = "HEAD"
+                if first:
+                    checkout = _PROOF_CHECKOUT.search(first)
+                    if not checkout:
+                        return self._boxed(cmd, limit, cwd=cwd, first=first, **kw)
+                    rev = checkout.group(1)
+                if len(parts) == 1:
+                    rc, _, _ = self._tool_run(
+                        ["git", "-C", str(cwd), "diff", "--quiet", proven, rev, "--", parts[0]])
+                    if rc in (0, 1):
+                        return (1 if rc == 0 else 0), "", False
+            return self._boxed(cmd, limit, cwd=cwd, first=first, **kw)
+
+        self.stack.enter_context(patch.object(worker, "boxed", side_effect=fixture_proof))
+        # OwnPrFixer tests fixing and re-review, not the landing line; run merge_own_pr's
+        # deliver callback directly instead of cloning and checking through land.check_line.
+        self.stack.enter_context(patch.object(
+            deliver, "join_line", side_effect=lambda _lp, _upstream, deliver: deliver()))
+        self.stack.enter_context(patch.object(gitcall, "reviewer_checkout", _review_inplace))
+        self.stack.enter_context(patch.object(gitcall, "base_rules", return_value=[]))
 
     def test_a_fail_is_fixed_on_the_prs_branch_and_reviewed_again(self):
         def harness(cfg, name, body, workspace, out_dir, role, session, **kw):

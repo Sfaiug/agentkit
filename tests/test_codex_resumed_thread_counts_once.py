@@ -1,6 +1,7 @@
 """Offline: Codex's running thread totals buy each token once, including old history."""
 
 from contextlib import closing, contextmanager
+import itertools
 import json
 import os
 from pathlib import Path
@@ -241,6 +242,109 @@ class CodexTokens(unittest.TestCase):
                 self.assertEqual(attempts, 6)
                 self.assertEqual(lookup("fix-api")["reviewer_tokens"], 150)
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+
+    def test_range_reads_return_no_unchecked_count_however_often_a_backup_is_restored(self):
+        self.turn(1, (100, 0))
+        self.turn(2, (150, 0))
+        with closing(sqlite3.connect(history.path())) as db, closing(sqlite3.connect(":memory:")) as old, \
+                closing(sqlite3.connect(":memory:")) as damaged, closing(sqlite3.connect(":memory:")) as current:
+            db.execute(history.SCHEMA)
+            db.execute("PRAGMA user_version=1")
+            db.execute("INSERT INTO runs (run_id, reviewer_tokens, final_state, finished_at) "
+                       "VALUES ('fix-api', 250, 'pass', 2)")
+            db.commit()
+            for copy in (old, damaged, current):
+                db.backup(copy)
+            damaged.execute("INSERT INTO runs (run_id, finished_at, verdict) VALUES ('bad', 1, CAST(x'80' AS TEXT))")
+            damaged.commit()
+            current.execute("UPDATE runs SET reviewer_tokens=150")
+            current.execute("PRAGMA user_version=2")
+            current.commit()
+            writing, sandbox = history.waiter.writing, history.sandbox
+
+            @contextmanager
+            def restored(database):
+                nonlocal restores
+                with writing(database):
+                    yield
+                    if restores < limit:
+                        restores += 1
+                        backup.backup(db)
+
+            def once_busy(repo):
+                nonlocal busy
+                if busy:
+                    busy = False
+                    raise OSError("busy")
+                return sandbox(repo)
+
+            with patch.object(history.waiter, "writing", restored), patch.object(history, "sandbox", once_busy):
+                for read, failing in itertools.product(
+                        (lambda: history.ended_runs(0, 3), lambda: history.changes_since(0)), (False, True)):
+                    for case, (live, backup, limit, counts, expected) in enumerate((
+                            (damaged, current, 3, [150], 1), (damaged, damaged, 3, [], 2),
+                            (old, old, 0, [150], 0), (old, old, 1, [150], 1), (old, old, 3, [], 2))):
+                        with self.subTest(case=case, failing=failing):
+                            live.backup(db)
+                            restores = 0
+                            busy = failing
+                            self.assertEqual([row["reviewer_tokens"] for row in read()], counts)
+                            self.assertEqual(restores, expected)
+                    limit = 0
+                    self.assertEqual([row["reviewer_tokens"] for row in read()], [150])
+
+    def test_an_unreadable_row_keeps_no_healthy_one_from_its_recount(self):
+        self.turn(1, (100, 0))
+        self.turn(2, (150, 0))
+        with closing(sqlite3.connect(history.path())) as db:
+            db.execute(history.SCHEMA)
+            db.execute("INSERT INTO runs (run_id, finished_at, verdict) "
+                       "VALUES ('fix-api', 2, 'PASS'), ('bad', 1, CAST(x'80' AS TEXT))")
+            connect = history._connect
+
+            def interrupted(**kw):
+                if next(opens) == failing:
+                    raise OSError("history changed during open")
+                return connect(**kw)
+
+            for read, failing in itertools.product(
+                    (lambda: history.ended_runs(0, 3), lambda: history.changes_since(0)), (None, 1, 2)):
+                db.execute("PRAGMA user_version=1")
+                db.execute("UPDATE runs SET reviewer_tokens=250 WHERE run_id='fix-api'")
+                db.commit()
+                opens = itertools.count(1)
+                with patch.object(history, "_connect", interrupted):
+                    self.assertEqual(read(), [])
+                self.assertEqual(db.execute("SELECT reviewer_tokens FROM runs WHERE run_id='fix-api'")
+                                 .fetchone(), (150,))
+                # Corrected now, the same damage waits for no writer.
+                with patch.object(history.waiter, "writing", side_effect=AssertionError("queued")):
+                    self.assertEqual(read(), [])
+
+    def test_range_reads_recount_healthy_rows_despite_a_corrupt_overflow_page(self):
+        self.turn(1, (100, 0))
+        self.turn(2, (150, 0))
+        database = history.path()
+        with closing(sqlite3.connect(database)) as db, db:
+            size = db.execute("PRAGMA page_size").fetchone()[0]
+            db.execute(history.SCHEMA)
+            db.execute('ALTER TABLE runs ADD COLUMN "change" TEXT')
+            db.execute("INSERT INTO runs (run_id, finished_at, verdict) "
+                       "VALUES ('fix-api', 2, 'PASS'), ('bad', 1, ?)", ("z" * (5 * size),))
+        # A full overflow page holds the next page number followed by verdict bytes.
+        data = bytearray(database.read_bytes())
+        page = next(i for i in range(0, len(data), size) if data[i + 4:i + size] == b"z" * (size - 4))
+        data[page:page + size] = bytes(size)
+        database.write_bytes(data)
+
+        with closing(sqlite3.connect(database)) as db:
+            for read in (lambda: history.ended_runs(0, 3), lambda: history.changes_since(0)):
+                with db:
+                    db.execute("PRAGMA user_version=1")
+                    db.execute("UPDATE runs SET reviewer_tokens=250 WHERE run_id='fix-api'")
+                self.assertEqual(read(), [])
+                self.assertEqual(db.execute("SELECT reviewer_tokens FROM runs WHERE run_id='fix-api'")
+                                 .fetchone(), (150,))
 
     def test_recount_on_read_preserves_an_old_databases_schema(self):
         for number, counts in enumerate(TOTALS, 1):

@@ -9,7 +9,8 @@ Finally, an edited test accepting a replacement argument can bring in one unchan
 a runner-up too expensive on its current price can follow when 19 matching merges fit that pair's share,
 an edited test replacing an assignment value can bring in the sole unchanged pattern reader quoting it,
 and a moved quoted template can bring in the one unchanged reader quoting its kept test message.
-In that last slot, a sole path and coedit match can run if the full receipt still fits.
+In that last slot, a sole path and coedit match can run if the full receipt still fits. Failing both,
+so can the cheapest unchanged importer of an edited Python test naming a class method it changed or removed.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -23,7 +24,7 @@ time goes to no other.
 Left out are other untimed tests, one whose file is gone, and one the
 target is red on now by its landing line's record (`land.red_tests`), a file by a test of it,
 which no round can fix, an edited one too (a renamed one by its old name): the change's own edits
-to it are checked by the whole suite at landing; one it was red on and repaired runs again.  A
+to it are checked by the whole suite; one it was red on and repaired runs again.  A
 project with no record runs none: only a runner that reports to ak keeps one, and nothing is
 declared. Landing still runs the suite even when every timed test fit in the round.
 
@@ -111,8 +112,10 @@ def _new_tests(lp, head, timed, held, env):
 
     # A replacement can make a rename look like an addition. Keep this optional read
     # independent of the runner's existing choices, and detect renames across directories.
+    # A held test moved onto a symlink reports T instead of R, so only include T on a green target.
     env = {**env, **gitcall.EXACT_PATHS, "GIT_NO_REPLACE_OBJECTS": "1"}
-    added = gitcall.git_bytes(lp.wt, "diff", "--find-renames", "--diff-filter=A", "--name-only",
+    added = gitcall.git_bytes(lp.wt, "diff", "--find-renames",
+                              "--diff-filter=A" if held else "--diff-filter=AT", "--name-only",
                               "-z", f"{lp.base_sha}...{head}", "--", env=env)
     if not added:
         return set()
@@ -637,7 +640,7 @@ def chosen(lp):
     held = red_files.union(red)
     # Owner, 6 Dec 2026, asked whether the quick set should still run an edited test file the
     # target is red on now: "Leave it out".  No round can fix what the target already fails; the
-    # change's own edits to it are checked by the whole suite at landing.
+    # change's own edits to it are checked by the whole suite.
     # Names are compared as the two records spell them: a red the line names otherwise than the
     # time record does (a `#` block of the file, `tests/a.sh` for `./tests/a.sh`) holds nothing
     # here and counts toward no stopper below.  Two builds that matched other spellings failed
@@ -1240,19 +1243,31 @@ def chosen(lp):
                         and distinct(path, st, other_paths) and head_matches()):
                     return path, reason
 
+        @cache
+        def unused():
+            if not isinstance(excused(), (list, tuple)) or isinstance(red, (str, bytes)):
+                return frozenset()
+            skip, cap = excluded | files | set(map(os.path.normpath, covered())), min(delivery_latency.TARGETS)
+            return frozenset(name for name, cost in times.items()
+                             if name not in skip and 0 < cost <= cap and _whole_file(name))
+
+        def reviewed_choice(path, reason):
+            # Replacements can change any panel's inputs, including deletions absent from origins.
+            reviewed = reviewed_edits()
+            if not reviewed or files != reviewed.in_place | reviewed.unavailable or not inputs_match():
+                return
+            if entry := verification_patterns.text_file(lp.wt, trees()[1], path):
+                blob, executable = entry
+                proposed = [*proposals, (path, reason, times[path])]
+                if fits_receipt(context, repository_id, line, proposed, observe()):
+                    return final_choice(path, blob, reason, executable=executable, other_paths=files)
+
         def last_choice():
             if offer := message_offer():
                 return final_choice(*offer, "message_reader")
-            if not isinstance(excused(), (list, tuple)) or isinstance(red, (str, bytes)):
-                return
             # Avoid both panels on retries with no possible unused match.
-            skip = excluded | files | set(map(os.path.normpath, covered()))
-            query, cap = _path_query(origins), min(delivery_latency.TARGETS)
-
-            def eligible(name):
-                return name not in skip and 0 < times[name] <= cap and _whole_file(name)
-
-            if not query or not any(eligible(name) and not query.isdisjoint(_terms_of(name)) for name in times):
+            query = _path_query(origins)
+            if not query or all(query.isdisjoint(_terms_of(name)) for name in unused()):
                 return
             if not (paths := path_matches()):
                 return
@@ -1260,20 +1275,25 @@ def chosen(lp):
             if len(common) != 1:
                 return
             path, = common
-            if not eligible(path):
-                return
-            # Replacements can change either panel's inputs, including deletions absent from origins.
-            reviewed = reviewed_edits()
-            if not reviewed or files != reviewed.in_place | reviewed.unavailable or not inputs_match():
-                return
-            if entry := verification_patterns.text_file(lp.wt, trees()[1], path):
-                blob, executable = entry
-                reason = "path_coedit"
-                proposed = [*proposals, (path, reason, times[path])]
-                if fits_receipt(context, repository_id, line, proposed, observe()):
-                    return final_choice(path, blob, reason, executable=executable, other_paths=files)
+            if path in unused():
+                return reviewed_choice(path, "path_coedit")
 
-        if select_reader and (choice := _observed(last_choice)):
+        def method_choice():
+            if not (reviewed := reviewed_edits()):
+                return
+            sources = timed_edits(path for path in reviewed.content if path.endswith(".py"))
+            importers = {name for name in unused() if name.endswith(".py")}
+            # Avoid the panel on retries with no possible match, then any file it does not name.
+            if (not sources or not importers
+                    or not (importers := importers.intersection(patterns()["reference_matches"] or ()))):
+                return
+            if found := verification_patterns.method_references(lp.wt, *trees(), sources, list(importers)):
+                source, users = found
+                path = min(users, key=lambda name: (times[name], name))
+                if times[path] <= times[source]:
+                    return reviewed_choice(path, "method_reader")
+
+        if select_reader and (choice := _observed(last_choice) or _observed(method_choice)):
             add(*choice)
 
         if publish:

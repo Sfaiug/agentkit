@@ -47,12 +47,14 @@ elif words[0] == "run":
     with open(state / "runs.jsonl", "a") as log:
         log.write(json.dumps({"flags": flags, "links": links, "image": image}) + "\n")
     root = state / "roots" / flags["--name"]; shutil.rmtree(root, ignore_errors=True)
-    for d in ("home/ak", "tmp"): (root / d).mkdir(parents=True)
+    for d in ("home/ak", "tmp", "sys/fs/cgroup"): (root / d).mkdir(parents=True)
+    # A kill elsewhere on the host must not send this VM's piece back home.
+    (root / "sys/fs/cgroup/memory.events").write_text("oom_kill 0\n")
     binds = []
     for inn, out in sorted(links.items()):
         if inn[1:] in ("in", "out", "mirror", "harness"): (root / inn[1:]).symlink_to(out)
         else: binds += ["--bind", out, inn]
-    text = re.sub(r"(?<![\w.-])/(in|out|mirror|harness|home/ak)\b", f"{root}/\\1",
+    text = re.sub(r"(?<![\w.-])/(in|out|mirror|harness|home/ak|sys/fs/cgroup)\b", f"{root}/\\1",
                   (root / script[1:]).read_text())
     mem = root / "mem"; mem.write_text(flags["--memory"][:-1]); mem.replace(vms / flags["--name"])
     try:
