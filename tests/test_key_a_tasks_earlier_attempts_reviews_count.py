@@ -25,8 +25,6 @@ class ATasksEarlierAttemptsReviewsCount(unittest.TestCase):
         self.assertEqual((team["findings"], team["false_alarms"]), (2, 1))
         self.assertEqual(team["reviewer"]["effort"], "high")
         self.assertEqual(team["first_pass"], 0)
-        self.assertEqual([row["issues"] for row in found["first_issues"]], [2])
-        self.assertEqual([row["rounds"] for row in found["rounds"]], [2])
 
 
 if __name__ == "__main__":

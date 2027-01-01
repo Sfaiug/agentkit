@@ -55,7 +55,7 @@ class TextHasThreeWeights(unittest.TestCase):
         home.write(".agentkit/state/plan-acme.md",
                    "- [x] One\n- [x] Two\n- [ ] Three\n- [ ] Four\n- [ ] Five\n")
         Seat(home, "acme", screen="claude-working-pane.txt")
-        # and one closed, its plan 3 of 4 done, for `p`
+        # and one closed, its plan done, for `p`
         home.write(".agentkit/state/session-fix-api.json", {
             "orchestrator": "opus", "workers": ["opus"], "cwd": str(home.path / "code/acme"),
             "created": int(now) - 7200, "conversation": "conv-fix-api", "id_source": "launcher",
@@ -63,7 +63,7 @@ class TextHasThreeWeights(unittest.TestCase):
         home.write(".agentkit/state/seat-fix-api.json",
                    {"stopped_at": now - 3600, "closed_by_owner": True})
         home.write(".agentkit/state/plan-fix-api.md",
-                   "- [x] One\n- [x] Two\n- [x] Three\n- [ ] Four\n")
+                   "- [x] One\n- [x] Two\n- [x] Three\n- [x] Four\n")
         # The terminals' tmux keeps the background a test sets only while it is up, and a
         # terminal left open keeps it up.
         Terminal(home, "--help").exit_code()
@@ -194,14 +194,14 @@ class TextHasThreeWeights(unittest.TestCase):
                 self.assert_in(theme, "dim", shown, "a ` · ` beside a login ending soon")
         self.rest(menu, "login owner@acme.test", OPENED + 45, ending)
 
-        # and a closed seat's count on `p`, in as little room
+        menu.resize(60, 50)     # and a closed seat's count on `p`, beside its row's words
         menu.keys("Escape")
         menu.wait(lambda text: "subscriptions" not in text.split("\n")[0], 30)
         menu.keys("Escape")
         menu.wait(lambda text: "config" not in text.split("\n")[0], 30)
         menu.keys("p")
         self.rest(menu, " of 4", OPENED + 50, lambda rows: self.assert_in(
-            theme, "muted", look(rows, "3 of 4"), "a closed seat's count"))
+            theme, "muted", look(rows, "4 of 4"), "a closed seat's count"))
 
     def test_on_a_terminal_that_sets_no_background_each_is_its_role_of_black(self):
         self.assert_weights(None, BLACK)

@@ -90,7 +90,7 @@ click opens a seat, and a click on the key line does what its key does (`loop`,
 `terminal.Keyboard`).  The row the owner points at shows its options (`seat_options`), which
 ← and → go along and Space, Enter or a click presses, the seat left closed.  Its `stop` closes
 a done seat at once, and any other is asked about under its row, `Keep` or `Stop`.  A stopped
-seat leaves its project for the past screen, `p` (`show_past`), listed by the day it closed;
+seat leaves its project for the past screen, `p` (`show_past`), a line under its project;
 Enter reopens it where it stopped and `x` asks before it takes it off.  `c` holds
 the orchestrator, executors and reviewers of new seats, and a row's `models` its seat's: the
 orchestrator moves the seat at once, the roles flip with the same keys
@@ -116,7 +116,6 @@ key uses.
 """
 
 import copy
-import datetime
 import decimal
 import errno
 import hashlib
@@ -139,12 +138,13 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import channels, command_help, config, gitcall, handback, history, ledger, matrix, motion, notifications_page, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
+from . import channels, command_help, config, gitcall, handback, history, matrix, motion, notifications_page, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import (apply_panel, behind, carried, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, parsed)
-from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
+from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, standby, takers, warm
 from . import machines_page, table as tables, week_meters
 from .harness import load as harness_plugin
+from .past_page import show_past
 
 KEYS = "n new   c config   esc leave"
 STOP_ASK = "Stop {} and everything it runs?"   # what stopping a seat that is not done asks first
@@ -2009,7 +2009,6 @@ def grow_line(clock, row, line, span, moving, counted=None):
     plain = "".join(terminal.ANSI.sub("", text)[0] for text in written)     # a letter a cell
     animations, until = moving(written[span])
     clock.span(row, terminal.cells("".join(written[:span.start])) + 1, animations, until)
-    # the last that reads so: a past session's project may be named `lesson 3 of 8`
     if count := re.search(r".*(?<!\S)(\d+ of \d+)(?!\S)", plain):
         cells = written[count.start(1):count.end(1)]
         clock.span(row, terminal.cells(plain[:count.start(1)]) + 1, *(
@@ -2020,12 +2019,11 @@ def grow_line(clock, row, line, span, moving, counted=None):
 
 def line_at(line):
     """Slice of `terminal.cell_texts` holding the rendered progress line, before highlighting:
-    a row ends in it, or on the past screen in its count and more.
+    a row ends in it.
 
     Its coloured spans distinguish it from completion prose holding the same glyphs.
     """
-    count = r" (?:\033\[[\d;]+m)?\d+ of \d+"
-    match = re.search(rf"(?:\033\[[\d;]+m[━╸=─-]+\033\[0m)+(?=$|{count})", line)
+    match = re.search(r"(?:\033\[[\d;]+m[━╸=─-]+\033\[0m)+$", line)
     if match:
         start = len(terminal.cell_texts(line[:match.start()]))
         return slice(start, start + len(terminal.cell_texts(match.group())))
@@ -2622,10 +2620,9 @@ def by_project(infos, stands, unfiled=UNFILED):
     return groups
 
 
-def project_pages(projects, room, apart=True, opens={}):
+def project_pages(projects, room, opens={}):
     """`projects`, (heading, blocks) each in order, a block one seat's lines, each line with its
-    seat's name, in pages of `room` lines, the main screen's and the past screen's alike: a
-    blank line between two projects on a page where `apart`, as on the screen that holds them
+    seat's name, in pages of `room` lines, a blank line between two as on the screen that holds them
     all.  A page keeps free the most lines a seat on it can show, `opens` by name,
     so one seat asking at length takes lines from its own page only."""
     # Seat blocks packed whole under their project header, so a seat's lines never split
@@ -2636,7 +2633,7 @@ def project_pages(projects, room, apart=True, opens={}):
     for header, own in projects:
         for block in own or [[]]:     # a heading with no seat under it still has its place
             need = (block if cur and cur_header == header else
-                    [("", None)] * (bool(cur) and apart) + [header] + block)
+                    [("", None)] * bool(cur) + [header] + block)
             own_opens = opens.get(block[0][1], 0) if block else 0
             if cur and len(cur) + len(need) + max(kept, own_opens) > room:
                 pages.append(cur)
@@ -4736,30 +4733,27 @@ def show_notices(messages):
 # The rows under the models, each running its own step.  Owner, 10 Nov 2026: "Remove the weekly
 # audit feature for now. Dont delete it, but remove it."  `Weekly audit` (AUDIT), its value
 # audit_value's, stood between `Notifications` and `Machines`.
-CONFIG_ROWS = ("Models", "Subscriptions", "Notifications", "Machines", "Limits",
+CONFIG_ROWS = ("Models", "Subscriptions", "Notifications", "Machines", "Settings",
                "Continue after safety pause", "Your runs")
 AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (config.audit)
 MACHINES = ("row", "Machines")
-LIMITS = ("row", "Limits")       # config.POLICY's numbers (config_limits)
+SETTINGS = ("row", "Settings")   # config.POLICY's numbers (config_settings)
 SAFETY_PAUSE = ("row", "Continue after safety pause")  # flipped in place: one value, no page
 SAFETY_PAUSE_NOTE = ("On, ak declines a safety pause's model switch and the seat continues; off, "
                      "it waits for you.")     # its line under it
 YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_screen)
 GRID = "usage", "model", "effort"    # what a row over Apply's panel is: a meter, a model, its efforts
-# The config.POLICY numbers on `Limits`: each one's name there, how `Limits`' value on `c` says
-# it, before the number and its unit after, None where `c` leaves it out, and the steps ← and →
-# move it through (limit_step), None where they count by one from 0 with no top, as config.toml
-# has none.  `c`'s line holds the first four at the widest layout, a fifth passing it.
+# The config.POLICY numbers on `Settings`: each one's name there and the steps ← and → move it
+# through (limit_step), None where they count by one from 0 with no top, as config.toml has none.
 # Owner, 3 Nov 2026: the keys' own names were unclear to users; 5 Nov 2026: "The executor cap
 # moves in steps of 100, the orchestrator's in steps of 25."; 22 Nov 2026: "Let the page count on."
-LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6)),
-               "executor_lines": ("Max lines per executor task", "executor", "lines",
+LIMIT_NAMES = {"review_rounds": ("Review rounds", range(0, 6)),
+               "executor_lines": ("Max lines per executor task",
                                   (*range(0, 1001, 100), "no limit")),
-               "orchestrator_lines": ("Max lines per orchestrator task", "orchestrator", "lines",
+               "orchestrator_lines": ("Max lines per orchestrator task",
                                       (*range(0, 201, 25), "no limit")),
-               "extra_rounds": ("Extra rounds with two or fewer findings left", "extra", "rounds",
-                                None),
-               "rescope_findings": ("Rescoping threshold", None, None, None)}
+               "extra_rounds": ("Extra rounds with two or fewer findings left", None),
+               "rescope_findings": ("Rescoping threshold", None)}
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
 # Its line opens lit on `sign in` or `keep`, else on a price offered, and on nothing else: `reset`
@@ -4932,7 +4926,7 @@ def packed(parts, gap, room):
 def your_runs_screen(cfg):
     """`Your runs` on `c`, `config · your runs`: the lines
     `ak models` prints (own.lines) for the team the page's own marks make, as it opens those
-    `c` draws, read as `config · limits` reads history
+    `c` draws, read from the history
     (matrix.counted) without touching the network.
     ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and the
     pointer onto a row's mark that a click acts on (not the orchestrator drawn in use,
@@ -4966,7 +4960,7 @@ def your_runs_screen(cfg):
 
 def team_over(cfg, selected):
     """The team of the marks `selected` over `cfg`, as matrix.team_now has it, what `your runs`
-    and `config · limits` open on for new seats' [defaults]; and the marks `your runs` opens
+    opens on for new seats' [defaults]; and the marks `your runs` opens
     with, its models drawn in use: a role with none marked constrains nothing (own.ours), so
     what is marked on screen always matches what is counted."""
     now = matrix.team_now(cfg, selected)
@@ -5204,7 +5198,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     (config_columns): words, ranges or their count (effort_row.cell).  With
     no `selected` the marks are new seats'; `moves` gets marks' and efforts' clock moves.
     A model `providers` read as spent is dim.  Then `Models`,
-    `Subscriptions`, `Notifications`, `Machines`, `Limits`, `Continue after safety
+    `Subscriptions`, `Notifications`, `Machines`, `Settings`, `Continue after safety
     pause`, what it does under it, and `Your runs`, with their values, as a page's rows
     (page_body), unless `rows` is empty (a session's screen).  A row is `("model", name)`
     or `("row", one of CONFIG_ROWS)`, so a model that
@@ -5324,7 +5318,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     except config.Error as exc:
         pause = str(exc)
     values = ("", subscriptions_value(cfg, usage_rows(cfg)), notifications_page.value(),
-              machines_value(), limits_value(cfg), pause, "")
+              machines_value(), settings_value(cfg), pause, "")
     drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
              for row, value in zip(CONFIG_ROWS, values)]
     # what it does, a line of the row's own under it
@@ -6090,7 +6084,7 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     A harness on `c` drops its models open the same way (model_lists).
     A model's label takes no click: only its marks and efforts do.  Enter or a
     click on `Models` opens its page (models_page), on `Subscriptions` its page
-    (config_subscriptions), on `Limits` its page (config_limits), and on `Your runs` the
+    (config_subscriptions), on `Settings` its page (config_settings), and on `Your runs` the
     tables of your own runs (your_runs_screen).
     ↑ past the first model, and the pointer, reach, and ←/→ go along,
     the meters over the page: one is lit as the main screen lights it, and Enter or a click
@@ -6373,8 +6367,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                         config_audit(cfg)
                     elif here == MACHINES:
                         config_machines(cfg)
-                    elif here == LIMITS:
-                        config_limits(cfg)
+                    elif here == SETTINGS:
+                        config_settings(cfg)
                     elif here == YOUR_RUNS:
                         your_runs_screen(cfg)
                     else:
@@ -8362,7 +8356,7 @@ def config_machines(cfg):
             return home_page(carried.value(now), *args) if name == machines.HERE else work_page(name, *args)
 
         def open_page(draw):
-            # the history and readings read once as the page opens, as `Limits` reads it
+            # the history and readings read once as the page opens
             try:
                 page = waited(read, f"config · machines · {label}",
                               doing=f"reading {label}'s history")
@@ -8381,64 +8375,40 @@ def config_machines(cfg):
 
 
 def limit_shown(value):
-    """One of config.POLICY's numbers as `Limits` says it, as config.toml writes a number
+    """One of config.POLICY's numbers as `Settings` says it, as config.toml writes a number
     (config.whole): 0, the limit off, as `off`."""
     return config.whole(value) if value else "off"
 
 
-def limits_value(cfg):
-    """`Limits`' value on `c`: each of config.POLICY's numbers in force (config.host_policy) with
-    a short name (LIMIT_NAMES) under it, `review 3 rounds · executor 300 lines · orchestrator
-    off`."""
-    numbers = config.host_policy(cfg)
-    return terminal.separator().join(f"{short} {limit_shown(numbers[key])}" + (
-        f" {unit[:-1] if numbers[key] == 1 else unit}" if type(numbers[key]) is int and numbers[key] else "")
-        for key, (_, short, unit, _) in LIMIT_NAMES.items() if short)
+def settings_value(cfg):
+    """`Settings`' value on `c`, the two limits a task meets first: `300 lines a task, 3 reviews`."""
+    held = config.host_policy(cfg)
+    lines, reviews = held["executor_lines"], held["review_rounds"]
+    return (f"{'no line limit' if lines == 'no limit' else config.whole(lines) + ' lines a task'}"
+            f", {config.whole(reviews)} review{'s' * (reviews != 1)}")
 
 
 def limit_step(key, held, step):
     """`key`'s step (LIMIT_NAMES) next from `held` up, `step` 1, or down, -1, `no limit` over
     every number: one between steps, as typed by hand, moves onto the next; None past an end.
     A number with no steps moves onto the whole number beside `held`, none under 0."""
-    if LIMIT_NAMES[key][3] is None:
+    if LIMIT_NAMES[key][1] is None:
         return held + step if held + step >= 0 else None
     rank = lambda value: (value == "no limit", value)
-    return next((value for value in LIMIT_NAMES[key][3][::step]
+    return next((value for value in LIMIT_NAMES[key][1][::step]
                  if (rank(held) < rank(value) if step > 0 else rank(value) < rank(held))), None)
 
 
-def config_limits(cfg):
-    """`Limits`: each of LIMIT_NAMES' numbers a row (config_page) under its name there,
+def config_settings(cfg):
+    """`Settings`: each of LIMIT_NAMES' numbers a row (config_page) under its name there,
     its value and `default N` where that is not ak's default, then under each what it means,
-    at 0 what off does (config.POLICY), and how its runs did (size_table):
-    the tasks `your runs`' first line counts as it opens, and every own change,
-    which has no builder and no reviewer. Read as the
-    page opens and drawn again as the value moves, each explanation before its evidence.  ← and
-    → move the pointed one a step (limit_step), saved to config.toml at once where
-    config.host_policy takes it.  The owner's design of 5 Nov 2026."""
-    from . import own     # here, not at the top: own imports menu
-    # That design also said, after each table, what your runs would have done at its value,
-    # counting finished runs where the tables count tasks (matrix.counted): one page showed two
-    # counts that did not agree, the table already holding the evidence at every value.  Asked
-    # on 1 Dec 2026 whether those sentences stay, the owner: "Remove them".
-    # what the tables count is read off config.toml as it stands, as `your runs` reads it
-    # (holding): one saved since `c` drew is in
-    fresh = configured(cfg, NOT_READ)[0]
-    # Counted over every task, a table mixed reviewers whose tasks went live 84% and 50% of the
-    # time.  Asked on 8 Dec 2026 whether the tables count the tasks `your runs` counts, the
-    # owner: "Build it".
-    now, marked = team_over(fresh, fresh["defaults"])
-    # back=False: a read left running would go on reading cfg while c changes it
-    runs, _, paid, teams, *_ = waited(lambda: matrix.counted(fresh, with_own=True),
-                                     "config · limits", doing=RUNS_DID, back=False)
-    tasks = ledger.summed(own.teamed(teams, marked, fresh, now))
-    whose = own.task_note(fresh, marked)
-
-    def under(key, held, table, width, note):
+    at 0 what off does (config.POLICY).  ← and → move the pointed one a step (limit_step), saved
+    to config.toml at once where config.host_policy takes it.  The owner's design of 5 Nov 2026."""
+    def under(key, held):
         _, _, meaning, off = config.POLICY[key]
         said = [f"{meaning[0].upper()}{meaning[1:]}.", *[off] * (held == 0)]
-        return ["", *("  " + part for text in said for part in terminal.wrap(text, width - 2)),
-                *table, *([] if key == "orchestrator_lines" else note)]
+        return ["", *("  " + part for text in said
+                      for part in terminal.wrap(text, terminal.layout_width() - 2))]
 
     def take(key, value):
         try:
@@ -8453,26 +8423,14 @@ def config_limits(cfg):
         nonlocal cfg
         cfg = _reread(cfg)
         numbers = config.host_policy(cfg)
-        width = terminal.layout_width()
-        note = ["", *(terminal.styled(line, "muted") for line in own.indented(whose, width))]
-        tables = {"review_rounds": size_table.rounds(
-                      tasks["rounds"], numbers["review_rounds"], width, paid),
-                  "executor_lines": size_table.lines(
-                      tasks["sizes"], numbers["executor_lines"], width, paid),
-                  "orchestrator_lines": size_table.own_lines(
-                      runs["own_sizes"], numbers["orchestrator_lines"], width, paid),
-                  "extra_rounds": size_table.extra_rounds(
-                      tasks["extra_rounds"], numbers["extra_rounds"], width, paid),
-                  "rescope_findings": size_table.issues(
-                      tasks["first_issues"], numbers["rescope_findings"], width, paid)}
         return [(LIMIT_NAMES[key][0],
                  [(limit_shown(numbers[key]), None),
                   *([] if numbers[key] == default else [(f"default {default}", "dim")])],
                  ("step", lambda step, key=key: limit_step(key, numbers[key], step),
                   lambda value, key=key: take(key, value)),
-                 "", under(key, numbers[key], tables[key], width, note))
+                 "", under(key, numbers[key]))
                 for key, (default, *_) in config.POLICY.items()], ""
-    config_page("limits", page, move=("limit", "value"))
+    config_page("settings", page, move=("limit", "value"))
 
 
 def show_config(dry_run=False, keyboard=None, session=None):
@@ -9422,196 +9380,6 @@ def past_offered(found):
     """Whether the past screen has a row, so `p` is a key and the key line offers it: a seat
     the owner stopped is among `found` (`closed`, `orch.ghost`)."""
     return any(session.get("closed") for session in found)
-
-
-def closed_when(closed, now=None):
-    """`closed`'s day and time: `today` `10:24`, `this week` `Sat 12:31`, `earlier` `20 Oct`."""
-    at = time.localtime(closed)
-    days = max(0, (datetime.date.fromtimestamp(time.time() if now is None else now)
-                   - datetime.date.fromtimestamp(closed)).days)
-    if days > 6:
-        return "earlier", f"{at.tm_mday} {time.strftime('%b', at)}"
-    return ("today", "yesterday", "this week")[min(days, 2)], time.strftime(
-        "%a %H:%M" if days > 1 else "%H:%M", at)
-
-
-def past_said(session):
-    """What a past row opens: its first done line's first sentence, and its restart note."""
-    done = (plan.first_done(session["name"]) or "").strip()
-    return re.match(r".*?[.!?](?=\s|$)|.*", done)[0], session.get("restart") or ""
-
-
-def past_body(past, at=None, room=None, said=None, now=None):
-    """The past screen's (lines, places, moves, page, turns): `past` under the day each closed,
-    `at` lit and opening its `said`, on its page of `room` lines; every row's `said` from a pipe."""
-    width, stands = terminal.content_width(), orch.listed()
-    rows = [(str(number), session["name"], orch.project_name(orch.checkout_of(
-        session.get("repo"), stands=stands), ""), *closed_when(session["closed"], now),
-        seat_progress(session["name"])) for number, session in past]
-    num, name, project, clock = (max(terminal.cells(row[n]) for row in rows) for n in (0, 1, 2, 4))
-    name, project = min(name, 24, width - (2 + num + 2)), min(project, width - 4)
-    free = width - (2 + num + 2 + name + 2 + project + 6 + clock)
-    # no room for a row on one line: what follows its name goes under it
-    fold = free < max(len(f"{done} of {total}") if total else 7 for *_, (done, total) in rows)
-    indent, under = " " * (2 + num + 2), width - (2 + num + 2)
-    opened = {seat: terminal.wrap(sentence, under) + [
-        terminal.styled(line, "dim") for line in terminal.wrap(restart, under)]
-        for seat, (sentence, restart) in (said or {}).items()}
-    lit, days, spans = not terminal.away(), {}, {}
-    for number, seat, home, day, closed, (done, total) in rows:
-        bar = (terminal.plan_bar(done, total, 0 if fold else free, 0, "done" if done == total
-                                 else "idle") if total else terminal.styled("no plan", "dim"))
-        head = "  " + _styled_cell(number, num, "dim", right=True) + "  " + _styled_cell(seat, name)
-        tail = [_styled_cell(home, project, "dim"), bar + " " * max(0, free - terminal.cells(bar)),
-                closed.rjust(clock)]
-        block = ([head + "  " + "  ".join(tail)] if not fold else [head, *(
-            "    " + line for line in packed([part.strip() for part in tail if part.strip()],
-                                             "  ", width - 4))])
-        block += [indent + line for line in opened.get(seat, [])] if at is None else []
-        spans[seat] = line_at(block[0])
-        days.setdefault(day, []).append([(terminal.highlight(line, mark=n == 0)
-                                          if lit and seat == at else line, seat)
-                                         for n, line in enumerate(block)])
-    pages = project_pages([((terminal.styled(day, "bold"), None), blocks)
-                           for day, blocks in days.items()],
-                          # a page holds a heading and its row whatever the row opens
-                          max(1 + max(len(block) for blocks in days.values() for block in blocks),
-                              (room or sys.maxsize) - max(map(len, opened.values()), default=0)),
-                          apart=False)
-    page = next((n for n, lines in enumerate(pages) if any(seat == at for _, seat in lines)), 0)
-    shown = pages[page]
-    where = max((n for n, (_, seat) in enumerate(shown, 1) if seat == at), default=0)
-    # under a card the row stays open, unlit: the card and its answers where they were
-    told = opened.get(at, []) if where and not terminal.off_rows() else []
-    shown = shown[:where] + [(terminal.highlight(indent + line, mark=False) if lit
-                              else indent + line, at) for line in told] + shown[where:]
-    moves = [(n, ("page",), page, motion.fading(line))
-             for n, (line, _) in enumerate(shown)]
-    moves += [(n, ("opened",), at, motion.fading(shown[n][0]))
-              for n in range(where, where + len(told))]
-    rowed = [n for n, (_, seat) in enumerate(shown) if seat and spans[seat]
-             and (n == 0 or shown[n - 1][1] != seat)]
-    moves += [(n, ("bar", shown[n][1]), None, lambda clock, row, since, _, line=shown[n][0],
-               span=spans[shown[n][1]], began=after * motion.STAGGER: grow_line(
-                   clock, row, line, span, lambda cells: motion.growing(cells, since + began),
-                   (0, since + began, motion.GROW))) for after, n in enumerate(rowed)]
-    return ([line for line, _ in shown],
-            {n: (("row", seat), []) for n, (_, seat) in enumerate(shown) if seat},
-            moves, page, [next((seat for _, seat in lines if seat), None) for lines in pages])
-
-
-@terminal.clicks_its_own
-def show_past(cfg, found, dry_run=False, keyboard=None):
-    """`past sessions`, `p` (`past_body`): a digit, Enter or a click reopens one (`open_session`),
-    `x` asks (`terminal.confirm`) before `remove_seat`.  A dry run draws it once."""
-    with _HubWake() if terminal.taken() else nullcontext(_HubWake()) as hub:
-        _past(cfg, found, dry_run, keyboard, hub)
-
-
-def _past(cfg, found, dry_run, keyboard, hub):
-    """show_past's screen, its seats read again on `hub`'s word, or no server each STIR no key is
-    read: the server's read begun after the one drawn ended (`fresh_at`), else `orch.listing`."""
-    here, clock, said, top, of = None, motion.Clock(page=True), {}, 0, {}
-    fresh_at = time.monotonic()   # as with a removal or a listing here: no read begun before it
-    for session in found:
-        clock.touch(("bar", session["name"]))     # news once, as the screen opens
-    while True:
-        past = list(enumerate(sorted((session for session in found if session.get("closed")),
-                                     key=lambda session: -session["closed"]), 1))
-        if not past:
-            return
-        names = [session["name"] for _, session in past]
-        if not terminal.taken():
-            keys = "x remove   esc back"
-            terminal.frame("past sessions", past_body(past, said={
-                session["name"]: past_said(session) for _, session in past})[0], keys)
-            if dry_run:
-                return
-            line = read("> ", "")
-            if not line or terminal.is_esc(line):
-                return
-            if line.isdecimal() and line.isascii() and 1 <= int(line) <= len(past):
-                open_session(cfg, past[int(line) - 1][1], dry_run)
-                return
-            elif line.lower() == "x":
-                choice = terminal.ask("Remove", names[0], names, read=read,
-                                      numbers=[number for number, _ in past])
-                if choice:
-                    remove_seat(choice, dry_run)
-                    found = [session for session in found if session["name"] != choice]
-            else:
-                pause(f"not a key: {line!r}", keys)
-            continue
-        keys = terminal.keys("x remove", "esc back", enter="reopen")
-        here = here if here in names else names[0]
-        was, of = of, {session["name"]: session for _, session in past}
-
-        @look.one_look()                # the names each row's plan is read under, listed once
-        def laid():
-            """The rows at the terminal's size now, `here` lit on its page."""
-            room = matrix_page([], {}, None, 0, [], keys, lead=page_mark(98, 99))[1]
-            return past_body(past, here, room, said)
-        with look.one_look():
-            said = {name: said[name] if was.get(name) == seat else past_said(seat)  # made again
-                    for name, seat in of.items()}   # once its seat reads changed; one gone, gone
-            body, places, moves, page, turns = laid()
-        first = page_mark(page, len(turns)) if len(turns) > 1 else None
-        act, row, _column, top = matrix_key("past sessions", body, places,
-                                            [("row", name) for name in names], ("row", here),
-                                            top, "", keys, clock=clock, moves=moves, lead=first,
-                                            timeout=None if hub.fd is not None else STIR,
-                                            wake=hub.fd, ticks=True)
-        top = top if row[1] == here else 0      # another row is another body, from its start
-        here = row[1]
-        if act in (None, "tick"):   # a resize, the pointer, news or a tick: drawn again
-            if hub.drain() or act:    # news, or with no server a STIR no key was read: read again
-                got = warm.latest_stamped(CODE, wait=_hub_wait())
-                if got is not None and got[1] > fresh_at:
-                    (found, _), fresh_at = got
-                else:
-                    with suppress(config.Error, OSError):    # one that fails: as it was
-                        found, fresh_at = orch.listing(), time.monotonic()
-            continue
-        if act == "back":
-            return
-        if act in ("left", "right"):
-            here = turned(turns, page, here, 1 if act == "right" else -1)
-            continue
-        if act.isdecimal() and act.isascii() and 0 < int(act) * 10 <= len(past):
-            more = terminal.read_key(0.5)      # 1 then 2 within half a second is row 12
-            act += more.char if more and more.name == "char" and more.char.isdecimal() else ""
-        if act == "enter" or act.isdecimal() and act.isascii() and 1 <= int(act) <= len(past):
-            open_session(cfg, past[names.index(here) if act == "enter" else int(act) - 1][1],
-                         dry_run, keyboard=keyboard,
-                         starting=lambda: terminal.doing("past sessions · starting"))
-            return
-        if act == "x" and not terminal.unseen():     # unseen, it only brings the highlight back
-            leaving = []
-
-            def around(card, keys):
-                # the rows laid out anew, a resize's; in what a frame holds unscrolled at this
-                # height (`terminal.written` ends in a newline), the card to its answers, its top
-                # giving way where that is too little, then the rows round it in what is left;
-                # none where the answers are not
-                holds = terminal.height() - 4 - len(terminal.key_line(keys))
-                if holds < 2:
-                    return None
-                body, places = laid()[:2]
-                mine = [line for line, (row, _) in places.items() if row == ("row", here)]
-                at = max(mine) + 1
-                lines, skip = body[:at] + card + body[at:], max(0, at + len(card) - 1 - holds)
-                leaving[:] = range(3 + max(0, min(mine) - skip),
-                                   3 + min(holds, at + len(card) - skip))
-                return framed(clock, "past sessions", lines[skip:skip + holds], at - skip, card,
-                              keys, page_places(places, skip, at - skip))
-            if asking(clock, around)(f"Remove {here} from past sessions?",
-                                     "It can no longer be reopened.", "Remove"):
-                fade_out(clock, leaving)
-                clock.forget()        # another screen: the page back from it is drawn as it is
-                waited(lambda: remove_seat(here, dry_run), "past sessions",
-                       doing=f"removing {here}", back=False)
-                found = [session for session in found if session["name"] != here]
-                fresh_at = time.monotonic()
 
 
 def remove_seat(name, dry_run):

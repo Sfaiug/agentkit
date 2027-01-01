@@ -1,11 +1,9 @@
-"""`c` shows `review_rounds`, `executor_lines`, `orchestrator_lines` and `extra_rounds` on one
-`Limits` row, at a glance, and Enter there opens `config · limits`: a row each under a plain
+"""`c` shows `executor_lines` and `review_rounds` on one `Settings` row, at a glance, and Enter
+there opens `config · settings`: a row for each limit under a plain
 name, its value and `default N` where that is not ak's default, and under the rows the pointed
-one's meaning, at 0 what off does, then its table and whose tasks it counts
-(tests/test_key_limits_evidence_is_its_table.py).  ← and →
-move the pointed one a step (tests/test_key_limits_arrow_steps.py), saved to config.toml at
-once, every other key kept; both line limits end with `no limit`, and a save that fails changes
-nothing and says why.
+one's meaning, at 0 what off does, and nothing counted.  ← and → move the pointed one a step
+(tests/test_key_limits_arrow_steps.py), saved to config.toml at once, every other key kept; both
+line limits end with `no limit`, and a save that fails changes nothing and says why.
 
 The owner's ask of 3 Nov 2026: the keys' names were unclear to users.  Black-box: the program
 `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py), its harnesses the fakes of
@@ -21,29 +19,58 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
-from test_key_limits_evidence_is_its_table import LIMITS, MODELS, ROWS, TASK_NOTE, stands
 
+MODELS = {"bolt": {"harness": "claude", "effort": "max"},
+          "crux": {"harness": "codex", "effort": "medium"}}
+# Each limit in the page's order: its row, ak's default, what it means and what off does
+LIMITS = {
+    "review_rounds": (
+        "Review rounds", 3,
+        "The review rounds a change has before it goes back to its orchestrator to split or "
+        "re-scope.", "Off: no reviewer, so a change lands when its checks pass."),
+    "executor_lines": (
+        "Max lines per executor task", 300, "The most added lines a first review reads.",
+        "Off: executors build nothing."),
+    "orchestrator_lines": (
+        "Max lines per orchestrator task", 50, "The most added lines an orchestrator builds.",
+        "Off: orchestrators build nothing themselves."),
+    "extra_rounds": (
+        "Extra rounds with two or fewer findings left", 2,
+        "The further review rounds a change has while its last review left two or fewer blocking "
+        "findings.", "Off: a change has no further round, however few findings are left."),
+    "rescope_findings": (
+        "Rescoping threshold", 6,
+        "The blocking findings in one review that send a change back to be split or re-scoped.",
+        "Off: no stop for rescoping.")}
+ROWS = tuple(row[0] for row in LIMITS.values())
 NAMES = ROWS[:4]
-EXTRA, EXTRA_HEADING = LIMITS["extra_rounds"][2:4]
 WIDE = max(map(len, NAMES))
+
+
+def stands(key, held):
+    """A test of the screen: `key`'s row pointed at `held`, and all under the rows, word for word,
+    its meaning and at 0 what off does."""
+    name, _, meaning, off = LIMITS[key]
+    lit = f"› {name:<{WIDE}}  {'off' if held == 0 else f'◂ {held} ▸'}"
+
+    def test(screen):
+        shown = lines(screen)
+        names = [at for at, line in enumerate(shown) if line[2:].startswith(ROWS)]
+        keys = [at for at, line in enumerate(shown) if "←→ value" in line]
+        return (bool(names and keys) and any(line.startswith(lit) for line in shown)
+                and "\n".join(shown[names[-1] + 1:keys[0]]).strip("\n")
+                == "\n".join(f"  {line}" for line in [meaning, *[off] * (held == 0)]))
+    return test
 
 
 def lines(screen):
     return [line.rstrip() for line in screen.split("\n")]
 
 
-def flat(screen):
-    """The screen's words, each run of spaces and line ends one space: wrapped words read on."""
-    return " ".join(screen.split())
-
-
 def row(name, value, on=False):
     return f"{'›' if on else ' '} {name:<{WIDE}}  {value}"
 
 
-# Settings on the settings screen are each shown with ak's default and the board
-# numbers it moves [30 Oct 2026]; since 5 Nov 2026, the numbers a limit moves show as its
-# chart under it.
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class LimitsPage(unittest.TestCase):
     @classmethod
@@ -73,11 +100,9 @@ class LimitsPage(unittest.TestCase):
         return term
 
     def limits(self, term):
-        """`config · limits` opened from `c`."""
+        """`config · settings` opened from `c`."""
         term.keys("Escape")
-        term.open("Limits")
-        # the page's own key line, drawn after its rows: the header can read `config · limits`
-        # over `c`'s rows while the page reads what it shows
+        term.open("Settings")
         return term.wait("←→ value")
 
     def point(self, term, name):
@@ -95,26 +120,26 @@ class LimitsPage(unittest.TestCase):
             target = row(name, value, on=True)
             term.wait(lambda screen, target=target: target in lines(screen))
 
-    def test_extra_rounds_says_what_it_means_then_none_yet_with_no_tasks(self):
-        term = self.c({"extra_rounds": 1})
-        self.limits(term)
-        self.point(term, NAMES[3])
-        # the rescoping row under it (tests/test_key_limits_sets_rescope_findings.py)
-        want = (f"› {NAMES[3]} ◂ 1 ▸ default 2 {ROWS[4]} 6 "
-                f"{EXTRA} {EXTRA_HEADING} · none yet {TASK_NOTE} ↑↓ limit")
-        term.wait(lambda screen: want in flat(screen))
+    def test_each_limit_says_what_it_means_and_at_0_what_off_does_and_counts_nothing(self):
+        for key, (_, default, *_) in LIMITS.items():
+            for held in (default, 0):
+                with self.subTest(key=key, held=held):
+                    term = self.c({key: held})
+                    self.limits(term)
+                    term.keys(*["j"] * list(LIMITS).index(key))
+                    term.wait(stands(key, held))
 
-    def test_c_shows_one_limits_row_with_the_four_values(self):
-        want = ("  Limits                       review 3 rounds · executor 300 lines · "
-                "orchestrator 50 lines · extra")
-        shown = lines(self.c().wait(lambda screen: want in lines(screen)))
-        self.assertEqual(shown[shown.index(want) + 1].strip(), "2 rounds")
-        for gone in ("review_rounds", "executor_lines", "orchestrator_lines", "extra_rounds"):
-            self.assertFalse([line for line in shown if line.split()[:1] == [gone]], shown)
+    def test_c_shows_one_settings_row_with_the_lines_a_task_and_its_reviews(self):
+        for settings, said in (({}, "300 lines a task, 3 reviews"),
+                               ({"executor_lines": "no limit", "review_rounds": 1},
+                                "no line limit, 1 review")):
+            with self.subTest(said):
+                want = f"  Settings                     {said}"
+                self.c(settings).wait(lambda screen, want=want: want in lines(screen))
 
-    def test_enter_on_limits_opens_the_page_with_the_four_plain_names(self):
+    def test_enter_on_settings_opens_the_page_with_the_four_plain_names(self):
         shown = lines(self.limits(self.c({"orchestrator_lines": 0})))
-        self.assertIn("agentkit · config · limits", shown[0])
+        self.assertIn("agentkit · config · settings", shown[0])
         self.assertEqual([line for line in shown if any(name in line for name in NAMES)],
                          [row(NAMES[0], "◂ 3 ▸", on=True), row(NAMES[1], "300"),
                           row(NAMES[2], "off default 50"), row(NAMES[3], "2")])
@@ -142,14 +167,14 @@ class LimitsPage(unittest.TestCase):
         self.assertEqual((saved["executor_lines"], saved["max_runs"], saved["custom_flag"]),
                          (1000, 7, True))
         term.keys("Escape")
-        term.wait("executor 1000 lines")
+        term.wait("1000 lines a task, 3 reviews")
 
     def test_moving_off_lines_per_orchestrator_task_saves_zero(self):
         term = self.c()
         self.limits(term)
         self.moved(term, NAMES[2], "Left", ("◂ 25 ▸ default 50", "off ▸ default 50"))
         self.assertEqual(akconfig.read(self.home)["orchestrator_lines"], 0)
-        term.wait(stands("orchestrator_lines", 0, runs=False))
+        term.wait(stands("orchestrator_lines", 0))
 
     def test_moving_executors_off_saves_zero_and_explains_who_builds(self):
         term = self.c()
@@ -157,9 +182,9 @@ class LimitsPage(unittest.TestCase):
         self.moved(term, NAMES[1], "Left",
                    ("◂ 200 ▸ default 300", "◂ 100 ▸ default 300", "off ▸ default 300"))
         self.assertEqual(akconfig.read(self.home)["executor_lines"], 0)
-        term.wait(stands("executor_lines", 0, runs=False))
+        term.wait(stands("executor_lines", 0))
         term.keys("Escape")
-        term.wait("executor off")
+        term.wait("0 lines a task, 3 reviews")
 
     def test_the_second_builder_cannot_be_switched_off(self):
         # the other on its lowest step over 0, so the one ← that would take it to 0 is refused
@@ -182,9 +207,9 @@ class LimitsPage(unittest.TestCase):
         self.limits(term)
         self.moved(term, NAMES[0], "Left", ("◂ 2 ▸ default 3", "◂ 1 ▸ default 3", "off ▸ default 3"))
         self.assertEqual(akconfig.read(self.home)["review_rounds"], 0)
-        term.wait(stands("review_rounds", 0, runs=False))
+        term.wait(stands("review_rounds", 0))
         term.keys("Escape")
-        term.wait("review off")
+        term.wait("300 lines a task, 0 reviews")
 
     def test_both_line_limits_end_with_no_limit_and_save_it(self):
         for key, name, steps, default in (
@@ -198,7 +223,7 @@ class LimitsPage(unittest.TestCase):
                             f"◂ no limit default {default}"))
                 self.assertEqual(akconfig.read(self.home)[key], "no limit")
                 term.keys("Right", "Escape")   # → at the top moves nothing before Esc leaves
-                term.wait(("executor" if key == "executor_lines" else "orchestrator") + " no limit")
+                term.wait("no line limit, 3 reviews" if key == "executor_lines" else "› Settings")
                 self.assertEqual(akconfig.read(self.home)[key], "no limit")
 
     def test_a_pick_that_cannot_be_saved_changes_nothing_and_says_why(self):

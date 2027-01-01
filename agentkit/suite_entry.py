@@ -168,6 +168,19 @@ _SHELL_NOOP = (r"(?:true|:|exit[ \t]+0|set[ \t]+-(?:eu?|ue?)"
 _SHELL_PLACEHOLDER = re.compile(
     rf"(?:[ \t]*{_SHELL_NOOP}(?:[ \t]*(?:;|&&)[ \t]*{_SHELL_NOOP})*(?:[ \t]*;)?)?[ \t]*(?:(?<![^; \t])#.*)?")
 
+# Only a whole Makefile this small is understood; anything else, even a stray backslash, is not.
+# Runner options are listed because one like --help or --collect-only passes without testing.
+_MAKE_WORD = r"[\w./:,][\w./:,-]*"
+_MAKE_ARGS = rf"(?: +(?:-[vqxsfbtp]+|-race|-count=1|{_MAKE_WORD}))*"
+_MAKE_RUNNER = r"(?:pytest|python(?:3(?:\.\d+)?)? +(?:-B +)?-m +(?:pytest|unittest)|(?:go|cargo) +test)"
+_MAKE_CHECK = rf"\t@?(?:{_MAKE_RUNNER}{_MAKE_ARGS}|test +(?:! +)?-[defrsx] +{_MAKE_WORD}) *\n"
+_MAKE_ECHO = rf"\t@?echo(?: +{_MAKE_WORD})*(?: +> *{_MAKE_WORD})? *\n"
+_MAKE_OTHER = r"(?: *(?:#[^\\\r\0\n]*)?\n|\.PHONY: *test *\n)*"
+_MAKEFILE = re.compile(rf"{_MAKE_OTHER}test: *\n(?:{_MAKE_ECHO})*{_MAKE_CHECK}"
+                       rf"(?:{_MAKE_ECHO}|{_MAKE_CHECK})*{_MAKE_OTHER}", re.ASCII)
+# The host's make settings can skip recipes or ignore failures. -B runs them despite a file named test.
+MAKE_TEST = "env -u MAKEFLAGS -u GNUMAKEFLAGS -u MFLAGS -u MAKEFILES make -f Makefile -B test"
+
 
 def discover(read, fallback=None, *, exists=None):
     shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh")
@@ -187,7 +200,15 @@ def discover(read, fallback=None, *, exists=None):
         return f"{NODE_TEST} && {CONFIGURED_PYTEST}"
     if commands:
         return commands[0] if len(commands) == 1 else None
-    return _python_suite(files, fallback)
+    return _python_suite(files, lambda: _make_test(read, exists) or (fallback and fallback()))
+
+
+def _make_test(read, exists):
+    text = read("Makefile").get("Makefile", b"").decode(errors="replace")
+    # Plain make prefers the first two over Makefile; the others hold test commands of their own.
+    if _MAKEFILE.fullmatch(text + "\n") and not any(map(exists, ("GNUmakefile", "makefile", "tox.ini", "noxfile.py"))):
+        return MAKE_TEST
+    return None
 
 
 def _python_suite(files, fallback=None):

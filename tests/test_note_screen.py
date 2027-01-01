@@ -134,7 +134,7 @@ class NoteScreen(unittest.TestCase):
         screen.screen("config", where=lambda lines: any(
             line.startswith("  Version ") for line in lines))
         mark = len(screen.text())
-        # Notifications, above Machines, Limits, the switch, Your runs; then opened
+        # Notifications, above Machines, Settings, the switch, Your runs; then opened
         screen.send(DOWN * 30 + b"\x1b[A" * 4 + ENTER)
         screen.screen("config · notifications", after=mark)
         screen.send(ENTER)

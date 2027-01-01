@@ -13,7 +13,7 @@ from fixtures.sandbox import Sandbox
 from test_key_a_bar_draws_its_tasks_first import OPENS, WIDE, Attached, line_two
 from agentkit import config, statusbar
 
-TOP = re.compile(r"^ +● working +fix-api   [━╸─]+ 1 of 2 +! 1 other seat needs you$")
+TOP = re.compile(r"^ +● working +fix-api   [━╸─]+ 1 of 2 +! 1 other needs you$")
 
 
 class ItsLines(Attached):

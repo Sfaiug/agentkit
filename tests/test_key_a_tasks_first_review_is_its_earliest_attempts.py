@@ -52,8 +52,6 @@ class ATasksFirstReviewIsItsEarliestAttempts(WeekMeters):
                           relaunched["hours"]["build"]), (1, 1, 1, 0, 2, 2, 2))
         self.assertEqual(relaunched["usage"]["executor"],
                          {"points": {"acme": {"Max": 3}}, "unrated": 0})
-        self.assertEqual(([r["issues"] for r in relaunched["first_issues"]],
-                          [r["rounds"] for r in relaunched["rounds"]]), ([2], [2]))
         # Single-run task stays unchanged.
         single = by_reviewer["crux"]
         self.assertEqual(single["reviewer"], {"name": "crux", "effort": "medium",
@@ -63,10 +61,8 @@ class ATasksFirstReviewIsItsEarliestAttempts(WeekMeters):
                           single["hours"]["build"]), (1, 1, 1, 1, 1, 0, 1))
         self.assertEqual(single["usage"]["executor"],
                          {"points": {"acme": {"Max": 1}}, "unrated": 0})
-        self.assertEqual(([r["issues"] for r in single["first_issues"]],
-                          [r["rounds"] for r in single["rounds"]]), ([0], [1]))
 
-    def test_extra_rounds_and_legacy_review_from_stopped_attempt(self):
+    def test_a_legacy_review_from_a_stopped_attempt(self):
         raw_history(
             self.home,
             [run("fix-cache", 2, reviewer="anvil", reviewer_harness="echo",
@@ -80,9 +76,6 @@ class ATasksFirstReviewIsItsEarliestAttempts(WeekMeters):
         team, = found["teams"]
         self.assertEqual(team["reviewer"], {"name": "anvil", "effort": "high",
                                             "harness": "echo", "model": "anvil-1"})
-        self.assertEqual(([r["rounds"] for r in found["rounds"]],
-                          [r["rounds"] for r in found["extra_rounds"]],
-                          [r["issues"] for r in found["first_issues"]]), ([3], [1], [3]))
 
 
 if __name__ == "__main__":

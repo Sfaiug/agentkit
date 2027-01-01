@@ -1,6 +1,6 @@
 """Every seat's bar says how many of the owner's other seats need them, and a click goes there.
 
-Line one's right end, the owner's design (14 Oct 2026): `! 2 other seats need you` in
+Line one's right end, the owner's design (14 Oct 2026): `! 2 others need you` in
 needs-you's colour, bold, while any other seat needs you, and nothing otherwise; a seat never
 counts itself, and where line one is short of room it folds to `! 2 need you` before anything
 is cut.  A changed word, or a seat stopped, rewrites every other seat's bar at once,
@@ -80,13 +80,13 @@ class OtherSeats(Sandbox):
     def test_a_line_one_counts_who_else_needs_you_never_itself(self):
         statusbar.dress("fix-api")
         needing = self.options["fix-api"][statusbar.NEED]
-        self.assertEqual(drawn(needing), "! 1 other seat needs you ")
-        self.assertIn(f"#[range=right]#[fg=#{NEEDS},bold]! 1 other seat needs you"
+        self.assertEqual(drawn(needing), "! 1 other needs you ")
+        self.assertIn(f"#[range=right]#[fg=#{NEEDS},bold]! 1 other needs you"
                       "#[default]#[norange]", needing)          # a click away, in its colour
-        # its 24 cells and the space after them, counted from the client's edge
+        # its 19 cells and the space after them, counted from the client's edge
         at = statusbar.AT
         self.assertEqual(self.options["fix-api"][statusbar.HIT],
-                         f"#{{?#{{&&:#{{e|>:{at},1}},#{{e|<=:{at},25}}}},$1,}}")
+                         f"#{{?#{{&&:#{{e|>:{at},1}},#{{e|<=:{at},20}}}},$1,}}")
         # each seat's count and its lookup side by side in one tmux command list, which no
         # click can land inside
         (sent,) = [args for args, _ in self.calls if statusbar.HIT in args]
@@ -104,15 +104,15 @@ class OtherSeats(Sandbox):
         found = [("$4", "a#1", "needs you"), ("$5", "b%", "needs you"), ("$6", "me", "done")]
         end = statusbar.others(found, "me")
         needing, folded, hit = (end[name] for name in (statusbar.NEED, statusbar.FOLD, statusbar.HIT))
-        self.assertEqual(drawn(needing), "! 2 other seats need you ")
+        self.assertEqual(drawn(needing), "! 2 others need you ")
         self.assertEqual(drawn(folded), "! 2 need you ")
         self.assertTrue(hit.endswith(",$4,}"), hit)
-        self.assertIn("#[fg=#dcbd78,bold]! 2 other seats need you", end[statusbar.LIT[statusbar.NEED]])
+        self.assertIn("#[fg=#dcbd78,bold]! 2 others need you", end[statusbar.LIT[statusbar.NEED]])
         self.assertIn("#[fg=#dcbd78,bold]! 2 need you", end[statusbar.LIT[statusbar.FOLD]])
         config.STATE.mkdir(parents=True, exist_ok=True)
         (config.STATE / terminal.KEPT).write_text("light\n")
         light = statusbar.others(found, "me")
-        self.assertIn("#[fg=#533d11,bold]! 2 other seats need you", light[statusbar.LIT[statusbar.NEED]])
+        self.assertIn("#[fg=#533d11,bold]! 2 others need you", light[statusbar.LIT[statusbar.NEED]])
 
     def test_c_a_changed_word_reaches_every_other_bar_as_it_is_announced(self):
         answers = {name: {"word": word, "reason": "", "since": None}
@@ -190,7 +190,7 @@ class OtherSeats(Sandbox):
         go.set()
         older.join(10)
         newer.join(10)
-        self.assertEqual(drawn(self.options["fix-api"][statusbar.NEED]), "! 2 other seats need you ")
+        self.assertEqual(drawn(self.options["fix-api"][statusbar.NEED]), "! 2 others need you ")
 
     def test_i_a_tmux_refusing_the_light_leaves_every_bar_told_and_unlit(self):
         self.stack.enter_context(patch.object(watch, "session_state", return_value={
@@ -203,7 +203,7 @@ class OtherSeats(Sandbox):
         self.assertIn(statusbar.NEWS, refused)  # the light is set in that call alone
         self.assertEqual(self.server, {})
         self.assertEqual(drawn(self.options["fix-api"][statusbar.NEED]),
-                         "! 2 other seats need you ")     # each bar told all the same
+                         "! 2 others need you ")     # each bar told all the same
         older.reset_mock()
         with patch.object(update, "publishes", return_value=False):
             statusbar.retell(self.seat("web"), news=True)
@@ -396,13 +396,13 @@ class OnTmux(Sandbox):
                    "the client never attached")
         whole = "  ● working    fix-api "
         line = "  " + "─" * 24 + " no plan yet "      # its line: it is working with no plan
-        self.assertEqual(self.width(93), whole.replace("g ", "g      ") + line
-                         + "! 1 other seat needs you ")
+        self.assertEqual(self.width(88), whole.replace("g ", "g      ") + line
+                         + "! 1 other needs you ")
         # narrower, the count folds beside the whole left part, and only then is that cut: one
         # `…`, the whole line the client's width
         self.assertEqual(self.width(40), whole + " … ! 1 needs you ")
         self.assertEqual(self.width(32), "  ● working    f… ! 1 needs you ")
-        # the count is columns 82 to 105 of line one, row 19: the wheel moves no window
+        # the count is columns 87 to 105 of line one, row 19: the wheel moves no window
         self.width(106)
         for button, window in ((64, "1"), (65, "0")):        # up from the second, down from the first
             for name in ("fix-api", "orbit-proxies"):
@@ -414,10 +414,10 @@ class OnTmux(Sandbox):
         # a click beside the count leaves the client where it is; one on it moves it.  Each
         # after a middle click, which nothing binds there, as tmux reads a left press straight
         # after another within 300 ms, wherever it lands, as a second click, bound to nothing.
-        # At 140 the count is columns 116 to 139
+        # At 140 the count is columns 121 to 139
         for columns, column, session in ((106, 3, "fix-api"), (106, 49, "fix-api"),
                                          (106, 70, "fix-api"), (106, 91, "orbit-proxies"),
-                                         (140, 115, "fix-api"), (140, 116, "orbit-proxies")):
+                                         (140, 120, "fix-api"), (140, 121, "orbit-proxies")):
             self.tmux("switch-client", "-t", "=fix-api:")
             self.width(columns)
             os.write(self.pty, f"\x1b[<1;{column};19M\x1b[<1;{column};19m"
@@ -454,16 +454,16 @@ class OnTmux(Sandbox):
             self.assertEqual(watch.announce_state(seat("web"), cfg=self.cfg, records=[])["word"],
                              "needs you")
             statusbar._write("fix-api", "working")
-            self.assertIn("! 1 other seat needs you", named())
+            self.assertIn("! 1 other needs you", named())
             # renamed, its word the same: fix-api counts it still as rename returns
             self.assertEqual(orch.rename("web", "renamed-web"), "renamed-web")
-            self.assertIn("! 1 other seat needs you", named())
+            self.assertIn("! 1 other needs you", named())
             # gone by hand, then opened again under its name: counted again as it opens
             self.assertEqual(self.tmux("kill-session", "-t", "=renamed-web:")[0], 0)
             statusbar._write("fix-api", "working")
             self.assertEqual(named(), "")
             orch.start("renamed-web", self.root, ["sleep", "600"])
-            self.assertIn("! 1 other seat needs you", named())
+            self.assertIn("! 1 other needs you", named())
 
     def test_j_the_light_holds_the_turning_seats_name_whatever_it_holds(self):
         """At every change of a pulse, its queued ones among them, which run-shell expands as a

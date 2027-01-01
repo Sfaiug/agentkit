@@ -74,6 +74,7 @@ PASSED_ALONE = "an earlier go's failed tests passed run alone"
 WHOLE_AGAIN = 3       # whole goes of a red piece whose failed tests each passed alone once, before
                       # a line searches its members for the culprit with whole checks (`goes`)
 PASSED_WITH_UNRUN = "its failed and unrun tests passed without the rest"
+CHOSEN_RUNS = 20      # recent local samples of each chosen group cost
 QUIET_RUNS = 20       # a suite's pace: the longest any of its last runs went without output;
 QUIET_TIMES = 3       # three times that stops it, room for a slower host than those runs had,
 QUIET_FLOOR = 5 * 60  # and never under five minutes, however chatty the suite
@@ -3891,16 +3892,30 @@ def _a_cost(value):
     return run_record.finite_number(value) and value > 0
 
 
-def chosen_peaks(path):
-    """Peak MiB of the last 20 chosen groups run here, oldest first."""
-    peaks = read_suite_cost(path).get("chosen_mb")
-    return [p for p in peaks if _a_cost(p)] if isinstance(peaks, list) else []
+def _chosen_samples(cost, name):
+    samples = cost.get(name)
+    return [s for s in samples if _a_cost(s)] if isinstance(samples, list) else []
 
 
-def keep_chosen_peak(path, peak):
-    if _a_cost(peak):
+def chosen_cost(path, mem):
+    """Peak MiB and, once this command has passed whole, the 75th percentile setup seconds."""
+    cost = read_suite_cost(path)
+    peak = max(_chosen_samples(cost, "chosen_mb"), default=mem)
+    setup = cost.get("chosen_setup")
+    if (_a_cost(cost.get("green_seconds")) and isinstance(setup, list)
+            and len(setup) == CHOSEN_RUNS and all(map(_a_cost, setup))):
+        return peak, sorted(setup)[3 * CHOSEN_RUNS // 4 - 1]
+    return peak, None
+
+
+def keep_chosen_cost(path, peak, setup):
+    samples = {"chosen_mb": peak, "chosen_setup": setup}
+    if any(map(_a_cost, samples.values())):
         with suppress(OSError), watch.state_lock():
-            write_suite_cost(path, {"chosen_mb": (chosen_peaks(path) + [peak])[-20:]})
+            cost = read_suite_cost(path)
+            write_suite_cost(path, {
+                name: (_chosen_samples(cost, name) + [value])[-CHOSEN_RUNS:]
+                for name, value in samples.items() if _a_cost(value)})
 
 
 def _long_pairs(path, cpus):
@@ -6371,6 +6386,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     clean_start = ([] if chosen and first_attempt and only and shard == "1/1"
                                    and len(cmds) == 1 and checked is not None
                                    and checked[2] == "chosen" else None)
+                    if clean_start is not None:
+                        started = time.monotonic()    # the review can pause the limit clock
                     first_attempt = False
                     clashed = [] if deciding is not None else None
                     failures, reports = [], {}      # this go's alone
@@ -6398,10 +6415,13 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     ended["exit"] = None if killed else code
                     end = progress.tell()
                     if clean_start:
+                        elapsed = time.monotonic() - started
                         began = clock()     # the go's own seconds leave this read out
                         costs = suite_times.selected(log_path, only, clean_start[0])
                         if costs is not None:
                             ended["selected"] = costs
+                            if deciding is not None:
+                                deciding["setup"] = elapsed - math.fsum(costs.values())
                         waited(clock() - began)
                 go = left - (deadline - clock())
                 # The next command or retry can append its header to an unterminated PASS line.

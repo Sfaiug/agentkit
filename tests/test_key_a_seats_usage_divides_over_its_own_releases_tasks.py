@@ -42,16 +42,14 @@ class ASeatsUsageDividesOverItsOwnReleasesTasks(WeekMeters):
     def test_twenty_more_tasks_of_unknown_release_share_in_both(self):
         self.assertEqual(self.shares(20), {"nova-6": 3.33333, "nova-7": 10, None: 26.6667})
 
-    def test_a_crew_and_its_rows_sum_their_tasks_shares_beside_an_own_change(self):
+    def test_a_crew_sums_its_tasks_shares_beside_an_own_change(self):
         found = self.runs([run("fix-api", 2, orchestrator_model="nova-6", first_review_lines=10),
                            run("fix-cache", 2, orchestrator_model="nova-7", first_review_lines=150,
                                **FAILED),
                            {**own("pr-docs", 10), "orchestrator_model": "nova-7"}])
         crew, = found["crews"]
         self.assertEqual(crew["usage_live"]["orchestrator"], points(10))
-        self.assertEqual([row["usage"]["orchestrator"] for row in
-                          (crew, *crew["sizes"], *found["own_sizes"])],
-                         [points(25), points(10), points(15), points(15)])
+        self.assertEqual(crew["usage"]["orchestrator"], points(25))
 
     def test_a_release_on_only_a_relaunch_shares_over_all_first_runs(self):
         self.seat(12, 3, model="nova-8", orchestrator="nova", effort="high")

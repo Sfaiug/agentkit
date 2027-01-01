@@ -244,7 +244,7 @@ def settled_gate(lp):
         text = path.read_text(errors="replace")
     except OSError:
         return None
-    if "[killed at the limit]" in text or "[not run:" in text:
+    if re.search(r"^\[(killed at the limit\]|not run:)", text, re.M):    # the gate's own start a line
         return None
     cmds = lp.every
     passed, total = prompts.done_when_counts(text, cmds)
@@ -552,8 +552,9 @@ def replay_checkout(lp, head=None, paths=(), *, base=None):
 def regression_reads(lp):
     """What the run's regression.sh reads on base: base, the script with the files beside it, and
     the changed checks overlaid; None without a script. Kept as `regression_checked` once it failed
-    there, it stands for no other base, script or checks, nor for another `exit`: a run resumed from
-    an ak that took any failure there has a record without one, and is probed again.
+    there, it stands for no other base, script or checks. How it `ended` there is saved with it, so
+    no later probe's output stands for it, and is repeated here from the record: a run resumed from
+    an ak that kept none has a record without one, and is probed again.
 
     A branch that changes only checks fixes a defect in a check itself; overlaying them
     would make base the branch, so its regression runs on base as it is.
@@ -569,7 +570,8 @@ def regression_reads(lp):
     beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
     files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
              if path.is_file() and "__pycache__" not in path.parts]
-    return {"base_sha": lp.base_sha, "exit": 1,
+    saved = lp.state.get("regression_checked")      # True from the oldest ak
+    return {"base_sha": lp.base_sha, "ended": saved.get("ended") if isinstance(saved, dict) else None,
             "script_sha256": hashlib.sha256(repr(files).encode()).hexdigest(),
             "tests_sha256": hashlib.sha256(repr(overlaid).encode()).hexdigest() if overlaid else None}
 
@@ -589,8 +591,8 @@ def regression_fails_before(lp):
     if lp.state.get("regression_checked") == reads:
         return ""
     head = gitcall.git(lp.wt, "rev-parse", "HEAD") if reads and reads["tests_sha256"] else None
-    proof = prompts.proof_on(lp, f"bash {shlex.quote(str(script))}", lp.run_dir / "regression-base.log",
-                     base, tests_from=head)
+    log = lp.run_dir / "regression-base.log"
+    proof = prompts.proof_on(lp, f"bash {shlex.quote(str(script))}", log, base, tests_from=head)
     code = None if proof["killed"] else proof["returncode"]
     if not gate.ran_to_end(code):
         return (f"regression.sh did not finish on base {base} "
@@ -599,7 +601,7 @@ def regression_fails_before(lp):
         return f"regression.sh passes on base {base}: it does not show the defect"
     if code != 1:
         return f"regression.sh ends with exit {code} on base {base}: only exit 1 there shows the defect"
-    lp.state["regression_checked"] = reads
+    lp.state["regression_checked"] = {**reads, "ended": turns.tail(log, 4000).strip()}
     lp.save()
     return ""
 
@@ -650,6 +652,11 @@ def verify_work(lp, cmds=None):
         if failure:
             ok = False
             text += f"\n\n$ {turns.FAILS_BEFORE}\n[exit 1]\n{failure}"
+        elif lp.state.get("regression_checked"):
+            # a test base lacks can end with 1 too: its reviewer reads there whether it ran, each
+            # line indented, as no record of this gate
+            ended = lp.state["regression_checked"]["ended"].splitlines()
+            text += "\n  ".join(["\n\nregression.sh on base, where its test has to run and fail, ended so:", *ended])
     if lp.validation:
         text = (f"Commit: {lp.validation['head_sha']}\nTree: {lp.validation['tree_sha']}\n\n"
                 + text)
@@ -660,13 +667,13 @@ def verify_work(lp, cmds=None):
 CHOSEN_STOP_POLL = 0.5   # seconds between stop checks while chosen groups run
 
 
-def _deal_chosen(tests, times, room):
+def _deal_chosen(tests, times, room, setup=None):
     """Deal `tests` longest recorded time first to the least-loaded group, up to
-    `ceil(total / longest)` and `room` places, at least one.
+    `room` places, starting with `ceil(total / longest)`, at least one.
 
     The longest may take far less this time, leaving the others crowded for nothing: they get one
     more group where they overfill theirs at the second longest time each, or at the median
-    change's target if that is more."""
+    change's target if that is more. With measured setup, price up to twice that many groups."""
     tests = list(tests)
     if len(tests) <= 1:
         return [tests]
@@ -680,9 +687,16 @@ def _deal_chosen(tests, times, room):
     count = max(1, min(most, room)) if most > 1 else 1
     if count == 1:
         return [tests]
-    # Only ever true with the longest past that target and more tests than groups.
-    if count < room and total - longest > (count - 1) * max(min(delivery_latency.TARGETS), second):
+    others, median = total - longest, min(delivery_latency.TARGETS)
+    if count < room and others > (count - 1) * max(median, second):
         count += 1
+    if setup is not None:
+        # Leave half the median target for landing and health.
+        floor = max(second, Fraction(median, 2))
+        startup = Fraction(str(setup))
+        def price(groups):
+            return max(floor, others / (groups - 1)) + (groups - count) * startup
+        count = min(range(count, min(2 * count, len(tests), room) + 1), key=price)
     # suite_times.passed rounds to tenths. A shorter estimate from another runner
     # could leave every zero in a group just a tenth lighter.
     zero_cost = max(Fraction(1, 10), min(s for _, s in durations if s > 0))
@@ -922,11 +936,11 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
     timing = suite_times.snapshot(lp.wt)
     times = timing[1]
     cost_path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
-    mem = max(gate.chosen_peaks(cost_path), default=mem)
+    mem, setup = gate.chosen_cost(cost_path, mem)
     cost = cpus, mem
     initial = helper.places(*cost, lp.wt)
     deadline = clock() + budget
-    groups = _deal_chosen(tests, suite_times.read(times), host.cpu_count())
+    groups = _deal_chosen(tests, suite_times.read(times), host.cpu_count(), setup)
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True, fill=fill,
                   blamed=True, snapshot=snapshot)
     confirmed_dicts, decidings = [{} for _ in groups], [{} for _ in groups]
@@ -1028,7 +1042,9 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                     [command], lp.wt, logs[index], None, max(0.0, deadlines[index] - clock()), log_fn,
                     only=groups[index], confirmed=confirmed_dicts[index], deciding=decidings[index],
                     checked=group_checked, **common)
-            gate.keep_chosen_peak(cost_path, decidings[index].get("peak_mb"))
+            decision = decidings[index]
+            first = measure[index] and index not in ran_there and result[0]
+            gate.keep_chosen_cost(cost_path, decision.get("peak_mb"), decision.get("setup") if first else None)
             if quick and result[0] is False and not quick.cancelled:
                 quick.reds[index] = result[1]
             return result

@@ -886,7 +886,7 @@ def check(name, launch):
         return FAILED, f"could not check {name}: {exc}"
     history.done_check(name, time.time(), len(missing), checker=identity,
                        seconds=time.monotonic() - started, fingerprint=digest,
-                       seat=history.seat_key(launch))
+                       seat=history.seat_key(launch), asks_once=True)
     if not missing:
         return 0, f"{name}: its work holds everything its owner asked"
     lines = [f"{name}: {len(missing)} thing{'s' if len(missing) > 1 else ''} its owner asked "

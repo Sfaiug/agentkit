@@ -3345,18 +3345,23 @@ class Kept(config.Error):
     """A harness `_start_harness`'s last look kept: nothing failed, unless a put-back raises."""
 
 
+def running_harness(name, session=None):
+    """The harness that seat runs now: the one in its pane, else its record's model's, both read afresh."""
+    from . import watch   # here, not at the top: watch imports this module
+    pid = session and not any(session.get(key) for key in CLOSED) and watch.pinned(session).get("pid")
+    if harness := pid and pane_harness(pid):
+        return harness
+    with look.aside():
+        return seat_harness(config.session_records().get(name) or {})
+
+
 def side_chat_kept(name, pane="", session=None):
     """Why no restart ends that seat's program now, or "": a side chat is open in it, which nothing keeps.
     A server that does not say, of a chat or at all, holds none back unless `pane` draws one: silent for
     good, it would keep the seat."""
     from . import watch   # here, not at the top: watch imports this module
-    record = config.session_records().get(name) or {}
-    pid = session and not any(session.get(key) for key in CLOSED) and watch.pinned(session).get("pid")
-    harness = pid and pane_harness(pid)
-    if not harness:
-        with look.aside():
-            harness = seat_harness(record)
-    if harness_plugin(harness).side_chat_open(record):
+    harness = running_harness(name, session)
+    if harness_plugin(harness).side_chat_open(config.session_records().get(name) or {}):
         return "close its side chat first, then wait a minute"
     return "close its side chat first" if harness and pane and watch.side_chat(harness, pane) else ""
 
@@ -6131,6 +6136,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     with notify.session_lock(name) as current:
         if current != name:     # its record was read under the name it had
             return f"{name} stays on {old_model}: it was renamed {current} meanwhile"
+        # on the model it has now: another move can have been made while its owner was asked
+        with look.aside():
+            stays = f"{name} stays on {(config.session_records().get(name) or record)['orchestrator']}"
         # Its screen and hooks as they are now: a recorded reading can be a prompt or a draft
         # behind. Read, kept and respawned at one pane, its harness's, whichever window the owner
         # selects.
@@ -6138,11 +6146,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         if session:
             session = dict(session, pane=harness_pane(name, seat_socket(session)))
             if not session["pane"]:
-                return f"{name} stays on {old_model}: tmux named no pane of it"
+                return f"{stays}: tmux named no pane of it"
         pane = (watch.pane_capture(session)
                 if session and not any(session.get(key) for key in CLOSED) else "")
         if still is None and (why := side_chat_kept(name, pane, session)):     # ak's own move judges it itself
-            return f"{name} stays on {old_model}: {why}"
+            return f"{stays}: {why}"
         # asking what the seat kept back for its turn's end, as a typer does, before the harness
         # it restarts can open another turn
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
@@ -6239,12 +6247,17 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             unhanded(handed, before)
             return _one_line(exc)
         # A tick's move leaves the field untouched for its frozen look (`still`).
-        if not still and pane != "" and not watch.carry_draft(
-                session, old_harness, pane, new_harness, cfg):
-            unhanded(handed, before)
-            why = ("answer its question first" if live.get("state") == "asking"   # it hides the field
+        if not still and pane != "":
+            # its screen read again, once for both: a side chat, a paste or a picker can have come since
+            runs = running_harness(name, session)
+            pane = watch.pane_text(session)
+            why = ("close its side chat first" if runs and watch.side_chat(runs, pane)
+                   else "" if watch.carry_draft(session, runs, pane, new_harness, cfg)
+                   else "answer its question first" if live.get("state") == "asking"   # it hides the field
                    else "the text in its input field could not be kept")
-            return f"{name} stays on {old_model}: {why}"
+            if why:
+                unhanded(handed, before)
+                return f"{stays}: {why}"
         # Under what every redress and look reads the record under, till the new harness is up: a
         # look before it would follow the old model's last answer back (watch.follow_model).
         with watch.announcing(name):

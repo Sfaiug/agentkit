@@ -381,23 +381,14 @@ class OneHighlight(unittest.TestCase):
         return backs
 
     def test_the_row_a_card_is_asked_under_fades_whatever_the_pointer_does(self):
-        # (the owner, 20 Nov 2026: "Build the fade") as the row Down left does, under the stop
-        # card and under past sessions' own, over a seat the owner stopped
-        self.home.write(".agentkit/state/session-crew.json", {
-            "orchestrator": "fable", "workers": ["fable"], "cwd": str(self.home.path),
-            "created": int(time.time()) - 90000})
-        self.home.write(".agentkit/state/seat-crew.json", {
-            "stopped_at": time.time() - 9000, "closed_by_owner": True})
+        # (the owner, 20 Nov 2026: "Build the fade") as the row Down left does, under the stop card
         self.term = measured_menu(self, self.home, size=(WIDTH, 40), ready=None,
                                   env={"COLORTERM": "truecolor", "AK_MOTION_CLOCK": self.tick("1000")})
         self.tick("1010")
-        stop = self.asked_under("acme", "× Stop", 1010)
-        self.term.keys("Escape", "p")               # kept: past sessions, opening as it stands
-        self.tick("1030")
-        for backs in (stop, self.asked_under("crew", "× Remove", 1030)):
-            self.assertEqual((backs[0], backs[1], backs[3]), ({SELECTION}, backs[2], {BLACK}))
-            sums = [sum(map(int, back.split(";")[2:])) for (back,) in backs[:2]]
-            self.assertTrue(sums[0] > sums[1] > 0, sums)
+        backs = self.asked_under("acme", "× Stop", 1010)
+        self.assertEqual((backs[0], backs[1], backs[3]), ({SELECTION}, backs[2], {BLACK}))
+        sums = [sum(map(int, back.split(";")[2:])) for (back,) in backs[:2]]
+        self.assertTrue(sums[0] > sums[1] > 0, sums)
 
     def test_a_meter_under_a_card_is_nothing_the_pointer_lands_on(self):
         # Space on 6 Astra's orchestrator mark on acme's own `c` asks before acme restarts on

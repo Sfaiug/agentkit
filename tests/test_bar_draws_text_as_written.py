@@ -120,7 +120,7 @@ class AsWritten(Sandbox):
             self.assertEqual(orch.tmux_out("set-option", "-t", sid, orch.MARK, "1")[0], 0)
             watch.seat_write(name, word="needs you", reason="", word_since=None)
         statusbar._write("fix-api", "working")
-        said = "! 1 other seat needs you"
+        said = "! 1 other needs you"
         line = self.screen(said)[0].rstrip()
         self.assertTrue(line.endswith(said), line)
         self.assertNotIn("##", line)

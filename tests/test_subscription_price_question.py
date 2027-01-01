@@ -176,9 +176,10 @@ class SubscriptionPriceQuestion(Sandbox):
                 ("180", None, "", 180), ("180", "", changed, None), ("180.0", "180", "", 180),
                 ("180", "180.0", "", 180), ("true", "1", changed, 1),
                 (hex(10 ** 640), None, "", None), (hex(10 ** 640), "19.50", changed, 19.5),
-                ("", "", "", None), ("", "0", changed, 0),
+                ("", "", "", None), ("", "0", changed, 0), ("", "10,92", changed, 10.92),
+                ("10.92", "10,92 €", "", 10.92),
                 *(("", bad, "a price is a number like 180 or 180.50", None)
-                  for bad in ("abc", " 180", "1.234", "1000001"))):
+                  for bad in ("abc", " 180", "1.234", "1,234", "1,2.3", "1000001"))):
             with self.subTest(kept=kept[:30], typed=typed):
                 path.write_text(base + (kept and "\n[money.paid.EUR.anthropic]\n"
                                                  f'"Max\\u007f 40x" = {kept}\n'))

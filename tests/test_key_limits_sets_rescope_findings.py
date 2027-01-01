@@ -1,8 +1,7 @@
-"""`config · limits` holds `rescope_findings`
+"""`config · settings` holds `rescope_findings`
 (tests/test_key_many_findings_end_a_run_for_rescoping.py) on a row after `Extra rounds with one or
 two findings left`, drawn as that row is: on a fresh home `Rescoping threshold` at 6,
-its meaning under it, then its table (tests/test_key_limits_first_issues_table.py), ← and
-→ stepping it by one from 0 with no top, saved to config.toml at once.
+its meaning under it, ← and → stepping it by one from 0 with no top, saved to config.toml at once.
 
 The owner's ask of 20 Nov 2026: "The user can choose how many findings should force a rescope.";
 22 Nov 2026: "Let the page count on."
@@ -11,7 +10,6 @@ harnesses the fakes of tests/fixtures/fakeadapter.py, judged by the screen and c
 terminal has no colour (NO_COLOR).  This test fails against `/bin/false`.
 """
 
-import re
 import sys
 from pathlib import Path
 import unittest
@@ -20,13 +18,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
-from test_key_limits_evidence_is_its_table import LIMITS
+from test_key_limits_page import LIMITS
 
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"},
           "astra": {"harness": "codex", "effort": "high"}}
 EXTRA = LIMITS["extra_rounds"][0]
 WIDE = len(EXTRA)          # the widest name on the page
-NAME, _, MEANING, HEADING, *_ = LIMITS["rescope_findings"]
+NAME, _, MEANING, _ = LIMITS["rescope_findings"]
 
 
 def lines(screen):
@@ -47,13 +45,13 @@ class RescopeFindings(unittest.TestCase):
         fakeadapter.install(cls.home, claude="pass", codex="pass")
 
     def pointed(self, settings=None):
-        """`config · limits` from `c` over a config.toml setting `settings`, the pointer on the
+        """`config · settings` from `c` over a config.toml setting `settings`, the pointer on the
         row, in a window of its own."""
         akconfig.write(self.home, MODELS, settings=settings)
         term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.open("Limits")
+        term.open("Settings")
         term.wait("←→ value")
         term.keys(*["j"] * 4)
         term.wait(f"› {NAME}")
@@ -68,10 +66,7 @@ class RescopeFindings(unittest.TestCase):
         shown = self.shows(term, "◂ 6 ▸")
         names = [line[2:].split("  ")[0] for line in shown if line[2:].startswith((EXTRA, NAME))]
         self.assertEqual(names, [EXTRA, NAME])
-        # under it, its table of no task yet (tests/test_key_limits_first_issues_table.py)
-        body = f"› {NAME} ◂ 6 ▸ {MEANING} {HEADING} · none yet"
-        self.assertRegex(flat("\n".join(shown)), re.escape(body) +
-                         r" tasks: built by ([^,]+), reviewed by \1, whoever planned ↑↓ limit")
+        self.assertIn(f"› {NAME} ◂ 6 ▸ {MEANING} ↑↓ limit", flat("\n".join(shown)))
         self.assertNotIn("rescope_findings", akconfig.read(self.home))
 
     def test_right_saves_7(self):

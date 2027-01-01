@@ -485,16 +485,21 @@ def cut(text, where, name):
 
 def cut_file(output, start, where, name, cap=OUT_CAP):
     """`cut` of a binary file's bytes from `start` to its end, at `cap`, never read whole: a check
-    can print more than the run's memory holds."""
+    can print more than the run's memory holds. A line a command began with `flaky: ` is indented:
+    only the gate's own records begin so, and each of those is taken for a repair to make."""
     size = output.seek(0, os.SEEK_END)
     output.seek(max(start, size - cap))
-    tail = output.read(cap).decode("utf-8", errors="replace").encode("utf-8")
+    tail = re.sub(r"(?:\A|(?<=[\r\n]))(?=flaky: )", " ",
+                  output.read(cap).decode("utf-8", errors="replace")).encode("utf-8")
     line = ""
     if size - start > cap or len(tail) > cap:
         output.seek(start)
         line = f"{kept(output, where, name)}\n"
-    # Replacement characters can grow the payload; ignore only the new cut's split character.
-    return line + tail[max(0, len(tail) - cap):].decode("utf-8", errors="ignore")
+    # Replacement characters and indents can grow the payload; ignore only the new cut's split
+    # character. A cut must not make a record of what it leaves first: not by taking just an
+    # indent, nor by a line break that reads as a blank line under `kept`'s.
+    text = tail[max(0, len(tail) - cap):].decode("utf-8", errors="ignore")
+    return line + re.sub(r"\A(?:[\r\n]+|f(?=laky: ))", "", text) if line else text
 
 
 def first_lines(text, where):

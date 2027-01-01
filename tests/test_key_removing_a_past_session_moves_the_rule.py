@@ -1,5 +1,5 @@
-"""Removing a past session (`p`, `x`, `Remove`) waits through `menu.waited` with the keyboard kept
-(`back=False`): past the card's fade, the page's title, `removing fix-api` beside the spinner, no
+"""Removing a past session (`p`, `x`, `yes`) waits through `menu.waited` with the keyboard kept
+(`back=False`): past the row's fade, the page's title, `removing fix-api` beside the spinner, no
 `esc back`, and the header rule's rainbow gliding past `motion.WAIT` with its characters
 unchanged; keys sent meanwhile are let go, and once the removal ends the list is the one it would
 have been with no key sent, without `fix-api` and with no line of the removal's own.
@@ -36,11 +36,7 @@ class RemovingAPastSessionMovesTheRule(unittest.TestCase):
                                              history.ReadingRunHistoryMovesTheRule.assert_waiting)
 
     def removing(self, term):
-        term.keys("x")
-        term.wait("› ✓ Keep")
-        term.keys("Down")
-        term.wait("› × Remove")
-        term.keys("Enter")
+        term.keys("x", "Left", "Enter")
 
     def test_removing_a_past_session_moves_the_rule_and_drops_keys(self):
         unheld, plain, _ = opened(self, COLORTERM="truecolor", **OFFLINE)
@@ -48,6 +44,7 @@ class RemovingAPastSessionMovesTheRule(unittest.TestCase):
                         server=SERVER)
         self.removing(plain)
         expected = settled(plain.wait(GONE))
+        self.assertTrue(expected[3].startswith("› 1  fix-web "))    # acme is now first
 
         home, term, _ = opened(self, held=1000.0, COLORTERM="truecolor", **OFFLINE)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
@@ -59,7 +56,7 @@ class RemovingAPastSessionMovesTheRule(unittest.TestCase):
         began = 1010.0
         self.at(clock, began)
         self.removing(term)
-        # past the card's fade (motion.LEAVES, 0.2 s) in small steps, so the wait begins near began
+        # past the row's fade (motion.LEAVES, 0.2 s) in small steps, so the wait begins near began
         deadline = time.monotonic() + 30
         while DOING not in (shown := term.screen()):
             self.assertLess(time.monotonic(), deadline, f"no wait for the removal:\n{shown}")

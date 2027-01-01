@@ -10,7 +10,9 @@ not answer moves nothing.  Each stay is no failure: `ak update` exits 0 with a l
 in the words `ak standby` uses.  A machine with a standby's job is a client like any other, though
 its pass copies the home's checks of tests/live.sh, one of the remote's main passed among them.
 The update opening `ak` starts asks the home, not the remote, so a remote out of reach holds
-nothing back.  Black-box, through tests/fixtures/twohomes.py: the machines' installs are clones
+nothing back.  A Mac bridge follows only the home still on record when ak would move.  A changed,
+empty or missing record leaves the checkout and install.sh alone.
+Black-box, through tests/fixtures/twohomes.py: the machines' installs are clones
 of one origin, both at one commit, and a key moves one with git itself.
 """
 
@@ -57,6 +59,13 @@ class AClientFollowsItsHome(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
         return done.out
 
+    def bridge_stays(self):
+        done = self.here.run(sys.executable, "-m", "agentkit.update", "--follow",
+                             cwd=str(self.here.install.at), timeout=300)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(self.seen(), (self.first, 0))
+        return done.out
+
     def seen(self):
         return self.here.install.head(), self.here.install.installs()
 
@@ -91,6 +100,7 @@ class AClientFollowsItsHome(unittest.TestCase):
         keep = home.path / KEEP
         keep.parent.mkdir(parents=True)
         keep.symlink_to(Path(home.env["HOME"], ".agentkit/versions/acme/bin/ak"))
+        self.assertIn("not final", self.bridge_stays())
         self.assertRegex(self.updated(), f"does not follow {home.name} yet: .*not final")
         self.assertEqual(self.seen(), (self.first, 0))
         keep.unlink()
@@ -118,8 +128,23 @@ class AClientFollowsItsHome(unittest.TestCase):
         self.pair()
         self.moved(self.home)
         self.home.silence()
+        self.assertIn("did not answer", self.bridge_stays())
         self.assertRegex(self.updated(), f"does not follow {self.home.name} yet: .*did not answer")
         self.assertEqual(self.seen(), (self.first, 0))
+
+    def test_a_bridges_own_update_goes_nowhere_once_its_record_names_another_home_or_none(self):
+        self.pair()
+        here = self.here
+        self.moved(self.home)
+        ssh = here.bin / "ssh"
+        ssh.rename(ssh.with_name("ssh-real"))
+        for then, next_look in (("echo acme-new >", "acme-new: it did not answer"),
+                                (": >", "no home recorded"), ("rm -f ", "no home recorded")):
+            here.fake("ssh", f'#!/bin/sh\n"$0-real" "$@"; code=$?\n'
+                             f'{then}"$HOME/.agentkit/state/server"\nexit $code\n')
+            here.client_of(self.home)
+            self.assertIn("recorded home changed or disappeared", self.bridge_stays())
+            self.assertIn(next_look, self.bridge_stays())
 
     def test_the_update_opening_ak_starts_goes_there_too_though_the_remote_is_out_of_reach(self):
         self.pair()

@@ -14,7 +14,7 @@ from unittest.mock import patch
 from fixtures.sandbox import Sandbox
 from agentkit import menu, orch, statusbar, terminal, watch
 
-NEEDING = "! 1 other seat needs you"     # orbit-proxies, the other seat, needs you
+NEEDING = "! 1 other needs you"     # orbit-proxies, the other seat, needs you
 
 
 def drawn(value):
