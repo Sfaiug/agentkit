@@ -92,10 +92,12 @@ class BusyVersionsTidy(unittest.TestCase):
         # failed status: corrupt index forces real git status to exit non-zero
         gitdir = Path(run_git(entries["v-failed"], "rev-parse", "--absolute-git-dir"))
         (gitdir / "index").write_bytes(b"cut")
-        # kept rollback target linked at versions.keep_link()
+        # kept rollback target linked at versions.keep_link(), by a move whose HOME was a link
+        home = self.root / "home-link"
+        home.symlink_to(self.root)
         keep = versions.keep_link()
         keep.parent.mkdir(parents=True, exist_ok=True)
-        keep.symlink_to(entries["v-kept"] / "bin" / "ak")
+        keep.symlink_to(home / entries["v-kept"].relative_to(self.root) / "bin" / "ak")
         # symlink initially targeting an unheld checkout, swung to a held one during status
         targets = {
             "free": self.add_worktree(self.root / "target-free"),
