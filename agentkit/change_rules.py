@@ -37,18 +37,12 @@ def schema(path):
             or "/db/migrate/" in f"/{path}" or path.name == "schema.prisma")
 
 
-def _diff_refs(wt, base_sha, head):
-    # A workspace tree starts at HEAD's fork point; the run's base still supplies its rules.
-    return ((f"{base_sha}...HEAD",) if head == "HEAD"
-            else (gitcall.git(wt, "merge-base", base_sha, "HEAD"), head))
-
-
 def files_scope(wt, base_sha, specs=(), scratch=False, *, head="HEAD"):
     """A gate failure for paths outside the task's Git pathspecs, else an empty string."""
     if not specs or scratch:
         return ""
     cmd = ["git", "-C", str(wt), "diff", "--name-only", "--no-renames", "-z",
-           *_diff_refs(wt, base_sha, head)]
+           f"{base_sha}...{head}"]
     paths = []
     for suffix in ([], ["--", *specs]):
         # gitcall.git() strips whitespace, which can be part of the first path's name.
@@ -87,7 +81,7 @@ def rules_check(wt, base_sha, scratch=False, *, head="HEAD", env=None, at_ceilin
     if failure:
         # a name `git_bytes` keeps whole can hold bytes no log or prompt written as UTF-8 takes
         return failure.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
-    if not gitcall.git(wt, "diff", "--name-only", "--no-renames", *_diff_refs(wt, base_sha, head), "--", "AGENTS.md"):
+    if not gitcall.git(wt, "diff", "--name-only", "--no-renames", f"{base_sha}...{head}", "--", "AGENTS.md"):
         return ""
     entry = gitcall.git(wt, "ls-tree", head, "--", "AGENTS.md")
     if not entry:
@@ -134,7 +128,7 @@ def prose_grown(wt, base_sha, head="HEAD"):
     content = (gitcall.declared_at(wt, base_sha, "content") or "").split()
     # a link turned file (T) grows too, and names keep every byte, leading spaces included
     changed = gitcall.git_bytes(wt, "diff", "--name-only", "--no-renames", "--diff-filter=AMT", "-z",
-                                *_diff_refs(wt, base_sha, head))
+                                f"{base_sha}...{head}")
     for path in filter(None, changed.split("\0")):
         if (not path.lower().endswith(PROSE) or path == "AGENTS.md"
                 or any(path.startswith(prefix) for prefix in content)):
@@ -162,7 +156,7 @@ def tests_grown(wt, base_sha, head="HEAD", reverts=None):
         return set(filter(prompts.test_named, paths))
 
     held, here = listed(base_sha), listed(head)
-    fork = listed(gitcall.git(wt, "merge-base", base_sha, "HEAD"))
+    fork = listed(gitcall.git(wt, "merge-base", base_sha, head))
     # What merging leaves on the base, which may have gone on since the fork.
     added, removed = tests(here - fork - held), tests((fork & held) - here)
     if len(added) <= len(removed):
