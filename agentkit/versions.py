@@ -7,10 +7,11 @@ whole beside it, under `VERSIONS`, as a worktree of ak's repository at `REPOSITO
 rename(2) exchanges the two directories: a move cut off anywhere before that leaves ~/agentkit
 as it was, and nothing after it matters to what runs.  Every path stays what it was -- the cron
 line, hooks, links and the project all name ~/agentkit -- and the version swapped out waits
-under `VERSIONS` until no process uses it.  ~/agentkit is ak's own, never edited: what git
-finds changed or added in a version swapped out keeps it there all the same.  Each version's
-record in the repository is locked: a `git worktree prune` that could not see ~/agentkit would
-take it, and without it no git works there and nothing moves it again.
+under `VERSIONS` until no process uses it, or on a Mac, which cannot say, until the next move.
+~/agentkit is ak's own, never edited: what git finds changed or added in a version swapped out
+keeps it there all the same.  Each version's record in the repository is locked: a `git worktree
+prune` that could not see ~/agentkit would take it, and without it no git works there and nothing
+moves it again.
 
 A move is final only once a tick of the version it put live completes with its install.sh passed,
 or on a standby a pass of it ends well (`final`), on any other client, which runs neither, once
@@ -24,7 +25,7 @@ step is one rename or one write, and one cut off is done again by the next move.
 """
 
 import ctypes
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import errno
 import fcntl
 import json
@@ -443,9 +444,9 @@ def _busy(path, held):
 
 def tidy(live):
     """Each version under `VERSIONS` no process uses or move keeps (`kept`), and that holds
-    nothing git finds changed or added in it, gone.  Each worktree's record of where it is is put
-    right first: one swap cut off before it left the two crossed, and git would remove the wrong
-    one's."""
+    nothing git finds changed or added in it, gone.  Of use, a Mac knows this process's alone.  Each
+    worktree's record of where it is is put right first: one swap cut off before it left the two
+    crossed, and git would remove the wrong one's."""
     with holding():
         _tidy(live)
 
@@ -466,6 +467,13 @@ def _tidy(live):
     if found is None:
         return      # a record still crossed would have git remove the live one's
     held, keep = gc.tmp_processes()[0], kept()
+    if held is None and sys.platform == "darwin":
+        # No /proc says here what is in use.  But a Mac is only ever a client, which starts nothing
+        # from a version swapped out but `kept`: what stays is `live` and where this update works.
+        held = {str(live)}
+        with suppress(OSError):     # that folder is gone already
+            held.add(os.getcwd())
+        found = [path for path in found if not path.is_symlink()]   # a link is no version of ak's
     if held is None:
         return      # unknown process use keeps every version; skip every git status
     for path in found:

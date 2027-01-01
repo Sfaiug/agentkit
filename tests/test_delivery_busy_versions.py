@@ -205,6 +205,19 @@ class BusyVersionsTidy(unittest.TestCase):
         self.assertEqual(entries["v-raced"].resolve(), targets["held"].resolve())
         self.assertTrue(targets["held"].is_dir())
 
+    def test_a_mac_cannot_say_what_is_in_use_so_all_go_but_what_the_update_itself_needs(self):
+        entries, _, targets = self.populate()
+        self.live = entries["v-clean"]      # as a link at ~/agentkit may name one of them
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(entries["v-busy"] / "agentkit")
+        with patch.object(sys, "platform", "darwin"):
+            self.run_tidy(None)
+        changed = {"v-dirty", "v-failed", "v-tracked"}
+        self.assertEqual({p.name for p in self.versions_dir.iterdir()},
+                         {"v-clean", "v-busy", "v-kept", "v-raced", *changed})
+        self.assertTrue(targets["free"].is_dir())       # what the link there names
+
+    @patch.object(sys, "platform", "linux")
     def test_unknown_process_snapshot_repairs_all_and_skips_every_status(self):
         entries, _, _ = self.populate()
         repairs, listed, statuses, removes = self.run_tidy(None)
