@@ -173,8 +173,16 @@ def measured(log, offset=0):
     return resolve_labels(reported(log, offset))
 
 
+def add(times, later):
+    """Add the `later` times to `times`. One its own go contradicts is None and replaces none:
+    the label alone still tells `resolve_labels` what was reported."""
+    times.update((name, seconds) for name, seconds in later.items()
+                 if seconds is not None or name not in times)
+
+
 def resolve_labels(found):
-    """Use a replacement spelling in place only when it names a single reported label."""
+    """The times in `found`, with a replacement spelling in place only when it names a single
+    reported label."""
     fallback = {}
     for name in found:
         if not runner_path(name):
@@ -184,7 +192,7 @@ def resolve_labels(found):
         if label not in found and len(names) == 1:
             name, = names
             found[label] = found.pop(name)
-    return found
+    return {name: seconds for name, seconds in found.items() if seconds is not None}
 
 
 def _reports(path, offset=0, noise=False):

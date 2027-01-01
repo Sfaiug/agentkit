@@ -141,6 +141,36 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
         self.assertEqual(timings, {"check": ({real: 99}, 1)})
         self.assertEqual(suite_times.read(suite_times.handed(self.root)), {real: 2})
 
+    def test_a_failed_go_s_spelling_still_tells_another_file_s_from_it(self):
+        raw, real = "tests/test_\udcff.py", "tests/test_\ufffd.py"
+        for name in (raw, real):
+            (self.root / name).touch()
+
+        def piece(cmd, _limit, *, env, output, only=None, ran=None, failed, **_kw):
+            if env.get("AK_SHARD") == "2/2" or cmd[-1] == "lint":
+                output.write(f"PASS  {raw} (130s)\n".encode(errors="surrogateescape"))
+            elif only:
+                ran.extend(only)
+            elif not reds:
+                reds.append(real)
+                failed.append(real)
+                output.write(f"PASS  {real} (2s)\n".encode())
+                return 1, "", False
+            return 0, "", False
+
+        # Two pieces of one command, then two commands, each of whose timings stand alone.
+        for commands, timed in ((['check "$AK_SHARD"'], raw), (["lint", "check"], real)):
+            reds, timings = [], {}
+            with self.subTest(commands=commands), \
+                    patch.object(gate, "derived_heavy_limit", return_value=2), \
+                    patch.object(worker, "boxed", side_effect=piece), \
+                    patch.object(worker, "kill_marked"):
+                ok, text = gate.run_done_when(commands, self.root, self.sandbox / "gate.log",
+                                              None, 60, timings=timings)
+                self.assertTrue(ok, text)
+                self.assertEqual(timings[commands[0]][0], {timed: 130})
+                self.assertEqual(suite_times.read(suite_times.handed(self.root)), {raw: 130})
+
     def test_each_attempt_keeps_its_last_time_without_a_final_newline(self):
         slow, big = "tests/test_slow.py", "tests/test_big.py"
         timings = self.check_attempts(["check", "lint"],
