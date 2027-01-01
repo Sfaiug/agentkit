@@ -572,8 +572,14 @@ class Lander(LanderFixture, unittest.TestCase):
                                      log=lambda _: None,
                                      write=lambda: record.save_state(directory, state))
                 checks = len(self.checks)
-                self.assertTrue(deliver.land_from_line(lp, "origin/main", lambda: True))
+                # Git finished the integration before the run could save its new reviewed head.
+                with patch.object(deliver, "_finish_rewrite", side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    deliver.land_from_line(lp, "origin/main", self.fail)
                 self.assertEqual(run.git(self.repo, "rev-parse", "HEAD^{tree}"), tree)
+                state = lp.state = record.read_state(directory)
+                self.assertNotEqual(run.git(self.repo, "rev-parse", "HEAD"), state["review"]["head_sha"])
+                self.assertTrue(deliver.land_from_line(lp, "origin/main", lambda: True))
                 self.assertEqual(state["final_check"]["tree_sha"], tree)
                 self.assertEqual(state["final_check"]["suite"], SUITE)
                 self.assertEqual(len(self.checks), checks)

@@ -77,6 +77,7 @@ FRONT = re.compile(r"^---\n(|.*?\n)---", re.S)  # `---\n---` is a fence holding 
 
 
 integration = ContextVar("integration", default=None)
+reflog_action = ContextVar("reflog_action", default=None)
 _RUN_CONTEXT = threading.local()  # job threads export their own depth and slot owner
 
 
@@ -106,6 +107,11 @@ def tool_env():
     """
     env = {k: v for k, v in config.child_env().items() if k != config.SESSION_ENV}
     env.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
+    if action := reflog_action.get():
+        env["GIT_REFLOG_ACTION"] = action
+        n = int(env.get("GIT_CONFIG_COUNT") or 0)
+        env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"] = "core.logAllRefUpdates", "true"
+        env["GIT_CONFIG_COUNT"] = str(n + 1)
     run_id = getattr(_RUN_CONTEXT, "state", {}).get("run_id")
     if run_id:
         # A git or gh the loop runs is the run's own: it carries the run's marker, so
@@ -2528,6 +2534,23 @@ def _operation(own):
     # head-name lasts through later conflicts, but a second rebase replaces it.
     branch, onto, original = (_metadata_input(path / name) for name in ("head-name", "onto", "orig-head"))
     return how, onto[2].strip(), branch, original
+
+
+def abort_interrupted(wt, how, tip, branch, head):
+    """Abort only the recorded integration. A rebase abort resets the original branch."""
+    try:
+        stop = _operation(git_dir(wt))
+    except (OSError, ValueError) as exc:
+        raise config.Error(f"cannot verify Git operation at {wt}: {exc}") from exc
+    if not stop:
+        return
+    if (stop[:2] != (how, os.fsencode(tip))
+            or git(wt, "rev-parse", "--verify", branch) != head
+            or (how == "merge" and head_branch(wt) != branch)
+            or (how == "rebase" and (head_branch(wt) or stop[2][2].strip() != os.fsencode(branch)
+                                     or stop[3][2].strip() != os.fsencode(head)))):
+        raise config.Error(f"unexpected or changed Git operation at {wt}")
+    git(wt, how, "--abort")
 
 
 def _integration_identity(wt, writing):
