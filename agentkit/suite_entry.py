@@ -250,14 +250,53 @@ def _inert(node):
         isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
 
 
-def unittest_module(path, source):
+def flat_suite(sources):
+    commands = set()
     try:
-        body = ast.parse(source).body
-        if path == "tests/__init__.py":
-            return all(map(_inert, body))
-        return _test_cases(body)
+        for path, source in sources.items():
+            body = ast.parse(source).body
+            if path == "tests/__init__.py":
+                if not all(map(_inert, body)):
+                    return None
+            elif _test_cases(body):
+                commands.add(UNITTEST)
+            elif _test_functions(body):
+                commands.add(PYTEST)
+            else:
+                return None
     except (SyntaxError, ValueError, RecursionError):
-        return False
+        return None
+    return commands.pop() if len(commands) == 1 else None
+
+
+_COLLECTION_NAMES = {"*", "load_tests", "pytestmark", "pytest_plugins", "setup_module", "teardown_module",
+                     "setup_function", "teardown_function"}
+
+
+def _test_functions(body):
+    names = set()
+    for node in body:
+        if _inert(node):
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for item in node.names:
+                for name in (item.name.split(".")[-1], item.asname or item.name.split(".")[0]):
+                    if name.startswith(("test", "Test", "__")) or name in _COLLECTION_NAMES:
+                        return False
+            continue
+        if (not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_")
+                or node.name in names or node.decorator_list or any(ast.iter_child_nodes(node.args))):
+            return False
+        # An annotation can rebind a previous test while the module loads.
+        if node.returns and not (isinstance(node.returns, ast.Constant) and node.returns.value is None):
+            return False
+        # A nested assertion may belong to a helper or a branch that never runs.
+        if not any(isinstance(stmt, ast.Assert) for stmt in node.body):
+            return False
+        if any(isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom)) for n in ast.walk(node)):
+            return False
+        names.add(node.name)
+    return bool(names)
 
 
 def _test_cases(body):

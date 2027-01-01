@@ -491,7 +491,7 @@ class Pending(unittest.TestCase):
 
     def test_unittest_requires_plain_cases_without_hidden_or_replaced_tests(self):
         def accepts(source):
-            return suite_entry.unittest_module("tests/test_fee.py", source.encode())
+            return suite_entry.flat_suite({"tests/test_fee.py": source.encode()}) == suite_entry.UNITTEST
 
         self.assertTrue(accepts(CASE + 'if __name__ == "__main__": unittest.main()\n'))
         direct = CASE.replace("import unittest", "from unittest import TestCase").replace("unittest.TestCase", "TestCase")
@@ -506,6 +506,47 @@ class Pending(unittest.TestCase):
                        CASE + "    def test_fee(self): pass\n", CASE + "    test_fee = None\n"):
             with self.subTest(source=source):
                 self.assertFalse(accepts(source))
+
+    def test_plain_assertions_need_one_collection_on_the_pinned_tree(self):
+        tests = self.repo / "tests"
+        tests.mkdir()
+        (self.repo / "fees.py").write_text("fee = 4\n")
+        (tests / "test_fee.py").write_text("from fees import fee\ndef test_fee(): assert fee == 4\n")
+        (tests / "__init__.py").write_text('"""Tests."""\n')
+        other = tests / "test_tax.py"
+        plain = "def test_tax(): assert 1 + 2 == 3\n"
+        for source, line, expected in ((plain, "", suite_entry.PYTEST), (plain, "tests: none", None),
+                                       (plain, "tests: custom", "custom"), (CASE, "", None), ("", "", None)):
+            with self.subTest(source=source, line=line):
+                other.write_text(source)
+                self.git("add", ".")
+                self.commit(f"---\nhealth: none\nusers: none\n{line}\n---\n")
+                head = self.git("rev-parse", "HEAD")
+                other.write_text("raise SystemExit(1)\n")
+                self.assertEqual(gitcall.declared_suite(self.repo, ref=head), expected)
+                subject = verification_history.subject(self.repo, head)
+                self.assertEqual(subject and subject[2], expected)
+
+    def test_only_plain_asserting_functions_imply_pytest(self):
+        plain = b"def test_fee() -> None:\n    fee = 4\n    assert fee > 0\n"
+
+        def suite(source, init=b""):
+            return suite_entry.flat_suite({"tests/test_fee.py": source, "tests/__init__.py": init})
+
+        self.assertEqual(suite(b"import math\n" + plain + b"def test_tax(): assert math.ceil(1.5) == 2\n"),
+                         suite_entry.PYTEST)
+        self.assertIsNone(suite(plain, b"import fees"))
+        for extra in ("def test_fee(): assert False", "test_fee = None", "def helper(): assert False",
+                      "def test_tax(): pass", "def test_tax(): 'assert tax'", "def test_tax(): return; assert False",
+                      "def test_tax():\n    def inner(): assert False", "def test_tax(): yield 1; assert False",
+                      "def test_tax(): yield from (); assert False", "async def test_tax(): assert False",
+                      "@skip\ndef test_tax(): assert False", "def test_tax(fee): assert fee", "def test_bad(:",
+                      "def test_tax() -> (test_fee := None): assert False",
+                      "from fees import *", "from fees import test_tax as tax", "from fees import fee as test_fee",
+                      "from fees import TestTax", "from fees import flag as __test__", "__test__ = False",
+                      "pytestmark = skip", "from fees import pytestmark", "from fees import pytest_plugins", CASE):
+            with self.subTest(extra=extra):
+                self.assertIsNone(suite(plain + extra.encode()))
 
     def test_inferred_suite_stops_a_broken_change(self):
         rules = "---\nusers: none\nhealth: none\n---\nSuite-Passed-Tree\n"
