@@ -107,13 +107,17 @@ class DeliveryIntentUsage(SeatUsage):
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("ALTER TABLE later RENAME TO seat_usage")
         self.assertEqual(self.usage(), [(None, None), (300, 100)])
+        self.check("fix-api", 125, {"lead": (0, 0, 0, 3)}, code=2)
         self.check("fix-api", 160, {"lead": (0, 0, 0, 7)}, gap=True)
         with closing(sqlite3.connect(history.path())) as db, db:
             # one that kept a sum too, with a turn that could not be filed, and slept before it ended
             db.execute("UPDATE done_checks SET input = 0, cache_write = 0, cache_read = 0, output = 20 WHERE at = 160")
-            db.execute("UPDATE seat_usage SET at = 130 WHERE role = 'reviewer'")
+            db.execute("UPDATE seat_usage SET at = 130 WHERE at = 160")
+            # the list of asks, brought up to date beside it
+            db.execute("INSERT INTO seat_usage (event, at, tokens, seat, role) "
+                       "VALUES ('claude:/tmp/check-fix-api-list/turn-1:lead', 155, 11, 5, 'reviewer')")
         self.check("fix-api", 170, {"lead": (0, 0, 0, 5)})
-        self.assertEqual(self.usage(), [(None, None), (300, 125)])
+        self.assertEqual(self.usage(), [(None, None), (300, 139)])
 
     def test_a_total_past_sqlites_integers_hides_no_other(self):
         self.said("a", 10)
@@ -160,7 +164,8 @@ class FinalCheckInThePrices(SeatUsage):
         self.assertEqual(self.rows(), [
             ("claude", "helper", 160, 300, "second", 0, 0, 0, 300, "opus", "xhigh", 5, "reviewer"),
             ("claude", "lead", 160, 100, "second", 10, 20, 30, 40, "opus", "xhigh", 5, "reviewer")])
-        self.check("fix-api", 170, {"bad": (2 ** 63, 0, 0, 0), "lead": (1, 0, 0, 0)})
+        self.check("fix-api", 170, {"bad": (2 ** 63, 0, 0, 0), "lead": (1, 0, 0, 0),
+                                     "\ud800": (0, 0, 0, 2), "\ud801": (0, 0, 0, 3)})
         self.assertIn("WARN history", (config.HOME / "history.log").read_text())
         out = self.root / "turn"
         out.mkdir()
@@ -168,7 +173,7 @@ class FinalCheckInThePrices(SeatUsage):
             "lead": dict(zip(KINDS, (1, 0, 0, 0)))}}) + "\n")
         for _ in range(2):
             seat_tokens.checked(self.cfg, config.resolved_record("fix-api"), "opus", out)
-        self.assertEqual([row[1] for row in self.rows()], ["helper", "lead", "lead", "lead"])
+        self.assertEqual([row[1] for row in self.rows()], [None, None, "helper", "lead", "lead", "lead"])
 
 
 if __name__ == "__main__":

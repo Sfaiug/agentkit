@@ -2184,25 +2184,38 @@ def _seat_tokens(connection, since, until):
         read = ", ".join(field if field in have else f"NULL AS {field}" for field in fields)
         return f"(SELECT {read} FROM {name})" if have else f"(SELECT {read})"
 
-    usage = table("seat_usage", "seat", "at", "tokens", "role")
+    def folder(event):
+        """The folder of the check a turn was in, which its event names (`seat_tokens.checked`)."""
+        return re.sub(r"^[^:]*:|(/looks/\d+)?/turn-\d+[^/:]*:.*", "", event)
+
+    usage = table("seat_usage", "seat", "at", "tokens", "role", "event")
     checks = table("done_checks", "seat", "at", "input", "cache_write", "cache_read", "output")
+    spent = (f"(SELECT seat, at, tokens, role, event FROM {usage} UNION ALL SELECT seat, at, "
+             f"input + cache_write + cache_read + output, 'reviewer', NULL FROM {checks})")
+    # A check that kept its turns' sum itself counts that, as not each of them may be filed, and no turn in
+    # its folder: the last its seat looked in by its end, as a list of asks made beside it takes no look.
+    last, summed = {}, set()
+    for seat, tokens, event in connection.execute(
+            f"SELECT seat, tokens, event FROM {spent} WHERE role = 'reviewer' ORDER BY at, event IS NULL"):
+        if event is None:
+            ended = last.pop(seat, None)
+            if tokens is not None:
+                summed.add(ended)
+        elif "/looks/" in event or seat not in last:
+            last[seat] = folder(event)
     named = ("CASE WHEN began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL) THEN seat END" if connection.execute(
         "SELECT 1 FROM pragma_table_info('dones') WHERE name = 'seat'").fetchone() else "NULL")
     rows = []
     for conversation, began, at, seat in connection.execute(
             f"SELECT conversation, began, at, {named} FROM dones WHERE at BETWEEN ? AND ? ORDER BY at",
             (since, until)).fetchall():
-        ended = connection.execute(f"SELECT at, input + cache_write + cache_read + output FROM {checks} "
-                                   "WHERE seat = ? AND at >= ? ORDER BY at", (seat, began)).fetchall()
-        # A check that kept its turns' sum itself counts that, as not each of them may be filed; the turns
-        # up to it, since the check before, are its own.  Any other check counts its turns.
-        own, checker = [], [kept for end, kept in ended if end <= at and kept is not None]
-        for end, tokens, role in connection.execute(
-                f"SELECT at, tokens, role FROM {usage} WHERE seat = ? AND at BETWEEN ? AND ? "
+        own, checker = [], []
+        for tokens, role, event in connection.execute(
+                f"SELECT tokens, role, event FROM {spent} WHERE seat = ? AND at BETWEEN ? AND ? "
                 "AND tokens NOTNULL", (seat, began, at)):
             if role is None:
                 own.append(tokens)
-            elif next((kept for check, kept in ended if check >= end), None) is None:
+            elif event is None or folder(event) not in summed:
                 checker.append(tokens)
         # summed here, as a total past SQLite's integers would fail every done in the range
         rows.append((conversation, began, at, sum(own) if own else None, sum(checker) if checker else None))

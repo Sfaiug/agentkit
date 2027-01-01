@@ -84,8 +84,9 @@ def checked(cfg, record, name, out):
         at = history.turn_end(out)
         account = (out / "account").read_text() if (out / "account").is_file() else None
         repo = Path(raw).name if (raw := _utf8(record.get("repo"))) else ""
-        rows = [(f"{adapter}:{out.resolve()}:{model}", repo, at, sum(counts),
-                 _utf8(account) or config.DEFAULT_ACCOUNT, model, *counts,
+        # a model whose name SQLite cannot hold keeps its counts, as one its harness does not name
+        rows = [(f"{adapter}:{out.resolve()}:{model}".encode("utf-8", "backslashreplace").decode(), repo, at,
+                 sum(counts), _utf8(account) or config.DEFAULT_ACCOUNT, _utf8(model), *counts,
                  *orchestrating(cfg, record), history.seat_key(record))
                 for model, counts in harness.load(adapter).turn_usage(out)[2].items()]
         history._write(keep)
