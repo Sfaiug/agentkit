@@ -112,10 +112,6 @@ class Round:
              "method": "merge" if self.merge else "rebase"}])
 
 
-class SameFile(Round, unittest.TestCase):
-    pass
-
-
 class OtherFile(Round, unittest.TestCase):
     elsewhere = True
 

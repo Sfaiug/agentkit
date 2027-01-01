@@ -16,7 +16,7 @@ import threading
 import time
 import unicodedata
 from collections import namedtuple
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import lru_cache, wraps
 from itertools import groupby
 
@@ -62,6 +62,7 @@ _ANSWERED = False  # the terminal answered OSC 11 at `sense`: `follow` asks it a
 _ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.monotonic(); 0, never
 _NOTED = None      # the OSC 11 colour last read to its end (`_sequence`), for `follow`
 _LINES = False     # this process's screens are read a line at a time: no colour (`screens`)
+BOX = None         # the seat whose models are drawn alone, in the box over it (`menu.box`)
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
 _SETS = re.compile(r"([34]8);(?:5|2;\d+;\d+);\d+;")     # an ink or a background one sets, `;` last
 _OSC11 = b"\033]11;?\033\\"   # ask the terminal's background colour (OSC 11)
@@ -320,6 +321,7 @@ def screens():
     """
     global _LINES
     if sys.stdout.isatty():
+        _depth.cache_clear()        # a box is measured before its terminal is there (menu.box)
         sys.stdout, _LINES = _Screen(sys.stdout), not sys.stdin.isatty()
 
 
@@ -724,6 +726,11 @@ def is_sequence(answer):
     return isinstance(answer, str) and answer.startswith(ESC) and answer != ESC
 
 
+def top():
+    """The screen row a frame's body starts on: under its header and rule, or the first in a BOX."""
+    return 1 if BOX else 3
+
+
 def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, first=None, said="",
           waits=0):
     """One sub-screen in the shared frame: the landed docs/cli-design.md chrome,
@@ -740,6 +747,8 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     a clock's on the screen read with the keys (`show`).  `first` leads the key line (`key_line`).
     The last `waits` lines of the body say what is waited on, and are none of the page (`page_up`):
     under one that stands with no key line they are in that line's place, no blank under them.
+    In a BOX the body is all of it, from the first row (`top`), and what is past its last is cut,
+    as a line more would scroll the screen from under what a click is read on.
     """
     global _NAME, _BODY
     keys = key_line(keyline, first=first)
@@ -747,8 +756,9 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     _BODY = len(body) - waits
     lines = [header_line(name, time.strftime("%H:%M")), rule_line(filled=filled, said=said), *body,
              *[""] * bool(keys or not (waits and _BODY)), *keys]
-    spots = {3 + line: place for line, place in (places or {}).items()}
-    spots.update(key_spots(keys, 4 + len(body)))
+    lines = body[:height()] if BOX else lines
+    spots = {top() + line: place for line, place in (places or {}).items()}
+    spots.update({} if BOX else key_spots(keys, 4 + len(body)))
     if taken():
         show(lines, spots, drawn, name)
         return spots
@@ -1340,7 +1350,8 @@ def _byte(fd, wait=None):
     if not _KEYED:
         if wait is not None and not select.select([fd], [], [], wait)[0]:
             return b""
-        _KEYED = os.read(fd, 1)
+        with suppress(OSError):     # a terminal just gone, for the moment before it reads as ended
+            _KEYED = os.read(fd, 1)
     byte, _KEYED = _KEYED[:1], _KEYED[1:]
     if _WAIT_BYTES is not None:
         _WAIT_BYTES += len(byte)
@@ -1894,7 +1905,7 @@ def came(here, places):
     global _POINTED
     if _STALE or here is None or pointer_spot()[:2] != (here, None):
         return None
-    now = under(_POINTER, {3 + line: place for line, place in places.items()})
+    now = under(_POINTER, {top() + line: place for line, place in places.items()})
     if now.what != here or now.cell is None or isinstance(now.cell, tuple):
         return None
     _POINTED = now
@@ -2170,8 +2181,9 @@ def over(frame, rows=""):
     """`frame`, a clock's or the pointer's light, after any `rows`, as one synchronized update,
     which a terminal not knowing it ignores.  The next draw writes the rows `frame` wrote over."""
     if rows or frame:
-        sys.stdout.write(f"{HOLD}{rows}{frame}{RELEASE}")
-        sys.stdout.flush()
+        with suppress(OSError):     # a terminal gone shows no more: its next key is the end
+            sys.stdout.write(f"{HOLD}{rows}{frame}{RELEASE}")
+            sys.stdout.flush()
     lead, *cut = re.split(r"\x1b\[(\d+);(\d+)H", frame)      # then each row, column and text
     pen = _inked("", rows + lead)       # each write starts in the theme's ink (`_Screen`)
     for row, column, text in zip(map(int, cut[::3]), map(int, cut[1::3]), cut[2::3]):
@@ -2215,6 +2227,8 @@ def written(lines, frame="", rising=False, screen=None):
             or motion.moment() >= _WHOLE + TICK):
         _WHOLE, text = motion.moment(), "\033[H" + "".join(
             cleared(line) + "\n" for line in (() if rising else starts.values())) + "\033[J"
+        if BOX and len(lines) >= height():      # full: a line more would scroll the first away
+            text = text.removesuffix("\n\033[J")
     else:
         text = _differing(starts.items())
         text += f"\033[{len(lines) + 1};1H\033[J" if text or len(lines) < len(_UP) else ""
@@ -2430,7 +2444,8 @@ def confirm(question, meaning, answer, around, wait=None):
         room = layout_width() - 2
         return ["", *(f"  {line}" for line in wrap(question, room)),
                 *(styled(f"  {line}", "dim") for line in wrap(
-                    meaning() if callable(meaning) else meaning, room))]
+                    meaning() if callable(meaning) else meaning, room))
+                ][:height() - 1 if BOX else None]       # a BOX's last lines are the answers'
 
     def drawn(lines, lit):
         enter = (answer if lit == act else "Keep").lower()
