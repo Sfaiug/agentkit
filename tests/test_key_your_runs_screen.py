@@ -21,7 +21,7 @@ import test_key_models_own_tables as tables
 from test_key_models_own_tables import FOLDED, NOVA, OWN, home_of, used_home
 from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
-KEYS = "  ↑↓ move   ␣ mark   esc back"
+KEYS = "  ↑↓ move   ␣ in the team or not   esc back"
 ORCH_KEYS = "  ↑↓ move   esc back"    # on the orchestrator drawn in use
 HEAD = "agentkit · config · your runs"
 # tests/test_key_models_own_tables.py's history but nova's orchestrating recorded at low and
@@ -38,13 +38,13 @@ AT_40 = [*FOLDED[:7], f"○ {NOVA} low", "  tasks 20  merged 25% 11–47", "  mi
          *FOLDED[7:13], "□ gale high", "  tasks 20  merged 50% 30–70",
          "  passed 1st review 35%  reviews 2.1", "  time 2.0 h  -", *FOLDED[13:]]
 NOVA_40, BOLT_40, CRUX_40, ECHO_40 = AT_40[4:7], AT_40[12:16], AT_40[22:26], AT_40[26:30]
+KEYS_40 = "  esc back"      # the last of the two lines KEYS takes there
 FULL_40 = (40, len(AT_40) + 6)
 
 
 def body_lines(shown):
-    """The lines between the rule and the blank line before the key line."""
-    end = max((i for i, l in enumerate(shown) if l), default=2)
-    return shown[2:end - 1]
+    """The lines between the rule and the blank line before the key line, one line or two."""
+    return shown[2:max((i for i in range(2, len(shown)) if not shown[i] and any(shown[i:])), default=2)]
 
 
 def counted(term, team, rows, *keys):
@@ -85,12 +85,12 @@ class YourRunsScreen(unittest.TestCase):
         state = self.home.path / ".agentkit/state"
         self.assertEqual([n for n in ("boards.json", "matrix.json") if (state / n).exists()], [])
         # from its top, and on a page of one line the first orchestrator's, the highlighted row
-        for rows, want, at in ((12, lambda s: "Your team now:" in s and "esc back" in s and "REVIEWER" not in s, 0),
-                               (5, lambda s: s.startswith(HEAD) and "esc back" in s and "Your team now:" not in s, 3)):
+        for rows, want, body in ((12, lambda s: "Your team now:" in s and "esc back" in s and "REVIEWER" not in s, AT_100[:6]),
+                                 (6, lambda s: s.startswith(HEAD) and "esc back" in s and "Your team now:" not in s, AT_100[3:4])):
             term.resize(100, rows)
             part = lines(term.wait(want))
             self.assertTrue(part[0].startswith(HEAD), part[0])
-            self.assertEqual((body_lines(part), last_line(part)), (AT_100[at:at + len(body_lines(part))], ORCH_KEYS))
+            self.assertEqual((body_lines(part), last_line(part)), (body, ORCH_KEYS))
         # a click on `Your runs` opens it too, and it folds at 40 cells
         term, c_shown = self.open_c((40, 50))     # c shows its `Your runs` row on 50 lines
         row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)

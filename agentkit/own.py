@@ -217,6 +217,11 @@ def teamed(teams, now, cfg, opened=None):
     return [team for team in teams if all(ours(team, role, now, cfg) for role in PAIR)]
 
 
+def mark_of(row):
+    """A `by_role` row's model at its effort, as a team holds it marked."""
+    return row["harness"], row["model"], row["name"], row["effort"]
+
+
 def model_row(one):
     """A team mark as the model fields of a `by_role` row."""
     return {"harness": one[0], "model": one[1], "name": one[2], "effort": one[3]}
@@ -295,11 +300,11 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     return own
 
 
-def flip(now, role, row):
-    """The team `now` (by_role's) as a mark on `config · your runs` leaves it: `role`'s `row`
-    (by_role's) held at its own effort and drawn in use, the one orchestrator, or a builder or
-    reviewer drawn so already held no more."""
-    held, marks = (row["harness"], row["model"], row["name"], row["effort"]), now[role]
+def flip(now, role, held):
+    """The team `now` (by_role's) as a mark on `config · your runs` leaves it: `role`'s model
+    `held` (`mark_of`) drawn in use, the one orchestrator, or a builder or reviewer drawn so
+    already held no more."""
+    marks = now[role]
     return {**now, role: {held: True} if role == "orchestrator" else
             {one: drawn for one, drawn in marks.items() if one != held} if marks.get(held)
             else {**marks, held: True}}
@@ -307,7 +312,7 @@ def flip(now, role, row):
 
 def same_orchestrator(role, row):
     """Whether `role`'s `row` (by_role's) is the only orchestrator drawn in use, so no press
-    acts on it (`lines`, menu._your_runs)."""
+    acts on it (`your_runs_page.show`)."""
     return role == "orchestrator" and row.get("sole", False)
 
 
@@ -352,12 +357,9 @@ def lines(own, cfg, room, paid, at=None, together=False):
     `merged` where any row has a range and every table fits with it (dropped first when the
     width is short), each other column for its own; where a table passes
     the edge every row folds, no column headed: its model's line, then its numbers indented, each
-    after its column's name, wrapped between two of them.  The lines, and each row's as
-    menu.matrix_page reads them, {line: ((role, its number in `own[role]`), cells)}, its first
-    line's one cell its mark (`(1, 1, None)`) unless it is already the orchestrator drawn in use
-    (`same_orchestrator`, `(1, 0, None)`), and every other line none, so only a mark a click acts
-    on is a spot (terminal.under) and the pointer or a click on that mark, the name, numbers or any
-    folded line is as blank space; row `at` is highlighted, every line of it (`highlighted`)."""
+    after its column's name, wrapped between two of them.  The lines, and the row each line of a
+    row is of, {line: (role, its number in `own[role]`)}; row `at` is highlighted, every line of
+    it (`highlighted`)."""
     team, tasks = own["team"], own["team"]["tasks"]
     amounts = UsageAmounts(paid)
     lead = "Marked together" if together else "Your team now"
@@ -411,9 +413,7 @@ def lines(own, cfg, room, paid, at=None, together=False):
             entry = own[role][number]
             kind = "accent" if entry["in_use"] else "dim"
             row = [terminal.styled(first[0], kind) + first[1:], *rest]
-            mark = [(1, 0, None)] if same_orchestrator(role, entry) else [(1, 1, None)]
-            places.update((len(shown) + line, ((role, number), mark if line == 0 else []))
-                          for line in range(len(row)))
+            places.update((len(shown) + line, (role, number)) for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
         shown += notes[role]
     if missing := unpriced(own, paid):

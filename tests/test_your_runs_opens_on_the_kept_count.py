@@ -29,7 +29,7 @@ class KeptCountAndOpen(Sandbox):
             for ctx in (*patches, patch.object(warm, "subscribe", return_value=None), patch.object(terminal, "read_key", return_value=terminal.Key("esc"))):
                 stack.enter_context(ctx)
             frame = stack.enter_context(patch.object(terminal, "frame", return_value={}))
-            menu.your_runs_screen(self.cfg)
+            menu.your_runs_page.show(self.cfg)
             return frame.call_args.args[1]
 
     def test_kept_count_round_trip_schedule_lock_failure_priority_and_open(self):
@@ -53,7 +53,7 @@ class KeptCountAndOpen(Sandbox):
         self.cfg.setdefault("money", {}).setdefault("paid", {}).setdefault("USD", {})[prov] = {"pro": 130}
         self.cfg["models"]["opus"]["label"] = "Renamed"
         a = self.cfg["models"]["astra"]
-        flipped = own.flip(opened, "reviewer", own.model_row((a["harness"], a["model"], None, "xhigh")))
+        flipped = own.flip(opened, "reviewer", (a["harness"], a["model"], None, "xhigh"))
         for marks in (opened, flipped):
             kept = own.lines(own.by_role(r_teams, marks, r_worked, self.cfg, now), self.cfg, 120, money.month(self.cfg, r_plans))[0]
             self.assertEqual(kept, own.lines(own.by_role(teams, marks, worked, self.cfg, now), self.cfg, 120, money.month(self.cfg, plans))[0])

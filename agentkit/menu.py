@@ -138,7 +138,7 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import channels, command_help, config, gitcall, handback, history, matrix, motion, notifications_page, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
+from . import channels, command_help, config, gitcall, handback, history, matrix, motion, notifications_page, notify, orch, owner, staffing, terminal, transitions, update, usage, your_runs_page
 from . import (apply_panel, behind, carried, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, parsed)
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, standby, takers, warm
@@ -4742,7 +4742,7 @@ SETTINGS = ("row", "Settings")   # config.POLICY's numbers (settings_page)
 SAFETY_PAUSE = ("row", "Continue after safety pause")  # flipped in place: one value, no page
 SAFETY_PAUSE_NOTE = ("On, ak declines a safety pause's model switch and the seat continues; off, "
                      "it waits for you.")     # its line under it
-YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_screen)
+YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_page)
 GRID = "usage", "model", "effort"    # what a row over Apply's panel is: a meter, a model, its efforts
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
@@ -4912,42 +4912,6 @@ def packed(parts, gap, room):
     return lines
 
 
-@terminal.clicks_its_own
-def your_runs_screen(cfg):
-    """`Your runs` on `c`, `config · your runs`: the lines
-    `ak models` prints (own.lines) for the team the page's own marks make, as it opens those
-    `c` draws, read from the history
-    (matrix.counted) without touching the network.
-    ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and the
-    pointer onto a row's mark that a click acts on (not the orchestrator drawn in use,
-    own.same_orchestrator), the pointer off those marks (on that mark, a model's name, numbers,
-    folded line or off the rows) putting it out; the page follows it no
-    further than it must (matrix_page), but to the team line on the first row and the foot on
-    the last, at any size; where the first row and the team line, or the last row and the foot,
-    pass the page, ↑ on the first turns up to the first line and ↓ on the last on to the foot's
-    last line, the highlight out, the other key turning back before the highlight moves again,
-    and keys that change the row doing nothing while turned off it.  Space, or a click on its
-    mark, on a row whose first line the drawn body holds, not turned past it, and so the key
-    line naming `␣ mark` there alone, flips the page's own mark of it
-    (own.flip), any row, a model config.toml no longer holds too; the page then counts for the
-    team so marked, the history read once, its first line naming them `Marked together` while
-    they are not those it opened with, and the highlight stays on its row, kept though no task
-    or use holds it, as the team now's rows are.  Nothing is written: Esc forgets the page's
-    marks.  Enter, and a click off a row's mark, do nothing;
-    Esc goes back.
-    The warm server's word (_HubWake) draws it again over config.toml and its marks as they
-    then read, the marks pressed kept and the highlight on its model, reading any new kept count.
-    Its config is held as `c` holds its own (holding), and what was held before is held again
-    after."""
-    global _held
-    outer, _held = _held, (cfg, NOT_READ)
-    try:
-        with _HubWake() as hub:
-            _your_runs(holding(cfg), hub)
-    finally:
-        _held = outer
-
-
 def team_over(cfg, selected):
     """The team of the marks `selected` over `cfg`, as matrix.team_now has it, what `your runs`
     opens on for new seats' [defaults]; and the marks `your runs` opens
@@ -4956,150 +4920,6 @@ def team_over(cfg, selected):
     now = matrix.team_now(cfg, selected)
     return now, {role: {one: True for one, drawn in team.items() if drawn}
                  for role, team in now.items()}
-
-
-def _your_runs(cfg, hub):
-    """your_runs_screen's page over `cfg`, read until Esc, woken by `hub`."""
-    from . import own     # here, not at the top: own imports menu
-    title = "config · your runs"
-    clock = motion.Clock(page=True)
-    # The page's own marks, never written, so a look at how another model did changes no run.
-    # The owner, 8 Dec 2026: "I notice right now when I select models in the "your runs" page
-    # then the models in the config page change as well [...] dont let this be the case. The two
-    # should not be linked."
-    now, opened = team_over(cfg, cfg["defaults"])
-    marked = opened
-    pressed = {}     # each mark pressed here, (role, model at its effort): whether it is on
-    got, stamp = kept_count.read()
-    if got is None:
-        snapshot = copy.deepcopy(cfg)   # Esc can hand cfg back to c before the reader even starts
-        try:
-            got, stamp = waited(lambda: kept_count.build(snapshot), title, doing=RUNS_DID, handoff=True)
-        except Back:
-            return
-    (plans, own_teams, worked), paid = got, money.month(cfg, got[0])
-
-    def page(mine, at):
-        """`mine`'s lines with row `at` highlighted, and where each row is."""
-        return own.lines(mine, cfg, terminal.layout_width(), paid, at, marked != opened)
-
-    def team():
-        """The tables of the page's visible marks, the team now's rows first in its order."""
-        return own.by_role(own_teams, marked, worked, cfg, now)
-
-    def model(tables, at):
-        """Row `at`'s role and model at its effort in `tables`, as presses and the highlight
-        find it again."""
-        return at[0], *(tables[at[0]][at[1]][part] for part in ("harness", "model", "name",
-                                                                 "effort"))
-
-    def laid(at):
-        """The tables, their rows and the row of `at`'s model on the page drawn, else the first:
-        none where every model is held at no effort and none did enough tasks (own.by_role), the
-        highlight then on no row, which Space and the arrows leave there."""
-        tables, focused = team(), at and model(mine, at)
-        rows = list(dict.fromkeys(row for row, _ in page(tables, None)[1].values())) or [None]
-        return tables, rows, next((row for row in rows
-                                   if row and model(tables, row) == focused), rows[0])
-
-    mine, rows, here = laid(None)
-    # One page: no row opens a page of its own, as marking a model in another role shows every
-    # row under it.  The owner, 8 Dec 2026: "not a big fan of this view I have to say. and I also
-    # dont really like that the page is able to go multiple layers deep."
-    # 9 Dec 2026: Your runs is read-only; c -> Models is the single place turning models on/off, so p models was removed.
-    def offered(at):
-        """Whether row `at` is one a press may mark: any but the orchestrator drawn in use
-        (own.same_orchestrator)."""
-        return at is not None and not own.same_orchestrator(at[0], mine[at[0]][at[1]])
-
-    def marks(at, turned, placed):
-        """Whether Space marks row `at`, and so the key line names `␣ mark`: one offered, the page
-        not `turned` past it and its first line (mark and name) in the body `placed` drawn.  The
-        pointer putting the highlight out (terminal.away) changes neither: the next key only
-        brings it back (terminal.unseen), and a key line changing as the pointer moves would slide
-        `esc back` from under it."""
-        return offered(at) and not turned and any(row == at and line == 0
-                                                  for row, _, line in placed.values())
-
-    def keys(mark):
-        """The key line, naming `␣ mark` where `mark`."""
-        return terminal.keys("esc back", space="mark" if mark else None, enter=None,
-                             move=("move",))
-
-    top, past = 0, 0
-    while True:
-        terminal.rows_are({row: model(mine, row) for row in rows if row})
-        was = bool(past)
-        # laid out with `␣ mark`'s room on a row offered it, named or not: laid out without it,
-        # the row's mark could come onto the page and need the room back
-        room = keys(offered(here))
-        lines, places = page(mine, None if terminal.away() or was else here)
-        fits = max(0, page_room((), room))
-        # a row both first and last shows the team line, as the page opens
-        want = 0 if here == rows[0] else len(lines) if here == rows[-1] else top
-        base = matrix_page(lines, places, here, want, (), room)[0]
-        # the pages ↑ on the first row and ↓ on the last turn to: first line and last
-        start = 0 if here == rows[0] else base
-        end = max(base, len(lines) - fits) if here == rows[-1] else base
-        past = min(max(past, start - base), end - base)
-        top = base + past
-        if bool(past) != was and not terminal.away():
-            lines, places = page(mine, None if past else here)
-        placed = page_places(places, top, fits)
-        spots = terminal.frame(title, lines[top:top + fits], keys(marks(here, past, placed)),
-                               places=placed, drawn=lambda: clock.drawn((), None))
-        key = (terminal.read_key(None, hub.fd) if clock.wait() is None
-               else moving(clock, hub.fd, timeout=TICK))
-        if key is None:
-            fresh = hub.drain()
-            if fresh:     # config.toml as it now reads
-                cfg = _reread(cfg)
-                now, opened = team_over(cfg, cfg["defaults"])
-                marked = opened    # each mark pressed here put back as last pressed, in order
-                for (role, *one), on in pressed.items():
-                    # Selecting an orchestrator also clears its other opening marks.
-                    if role == "orchestrator" or bool(marked[role].get(tuple(one))) != on:
-                        marked = own.flip(marked, role, own.model_row(one))
-            updated, stamp = kept_count.read(since=stamp)
-            if updated is not None:
-                plans, own_teams, worked = updated
-            if fresh or updated is not None:
-                paid = money.month(cfg, plans)
-                mine, rows, here = laid(here)
-            continue
-        act, step = key.char if key.name == "char" else key.name, 0
-        if act in ("click", "point") and (spot := terminal.under(key, spots)).what is not None:
-            here, past = spot.what, 0
-            if act == "click":      # on its mark (own.lines): the rest is blank space
-                act = "space"
-        elif act == "click":
-            act = {"esc": "back", "␣": "space"}.get(spot.cell, spot.cell or "")
-        elif step := terminal.step(key):
-            if past or step < 0 and top > start or step > 0 and top < end:
-                lo, hi = (start - base, 0) if (past or step) < 0 else (0, end - base)
-                past = min(hi, max(lo, past + step * max(1, fits)))
-            else:
-                here = rows[min(max(rows.index(here) + step, 0), len(rows) - 1)]
-        if act == "point":
-            continue
-        if act in ("esc", "eof", "back"):
-            return
-        clock.settle()
-        # any other key, Enter too, leaves the page as it was, as does Space where the key line
-        # names no `␣ mark`
-        if act != "space" or not marks(here, past, placed):
-            continue
-        role, row = here[0], mine[here[0]][here[1]]
-        after = own.flip(marked, role, row)
-        if after != marked:
-            pressed.pop(pressing := model(mine, here), None)     # replayed after every other
-            pressed[pressing] = bool(after[role].get(pressing[1:]))
-            screen, width = terminal.on_screen(), terminal.width()
-            blink([(at, 1, terminal.layout_width(width)) for at, (what, *_) in spots.items()
-                   if what == here and at <= min(terminal.height(), len(screen))
-                   and terminal.cells(screen[at - 1]) <= width])
-            marked = after
-            mine, rows, here = laid(here)
 
 
 def _review_barred(cfg, name):
@@ -5770,7 +5590,8 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     taller than the page its `keyed`th line (from 0), or with none any of its lines, clear of
     page_said where the page has room for both, as it has for a list's row, else moves the least
     that makes it so, never past the last page; where page_said covers the page, the pointer
-    lighting a row on it, or leaving rows, never turns it -- but without `hold`, for a page whose
+    lighting a row on it, or leaving rows, never turns it, nor with `keyed` 0 one that holds the
+    row's first line -- but without `hold`, for a page whose
     `keys` no hover changes: only a press shrinks that, and the row lit must not take a count's line."""
     room = page_room(under, keys, over, lead)
     short = room < page_least(body, places)
@@ -5783,7 +5604,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
                  and 0 <= (at := ptr.row - 3 - len(over)) < room and top + at in drawn)
-            and page_said(body, places, top, room)):
+            and (page_said(body, places, top, room) or keyed == 0 and top <= drawn[0])):
         return top, room
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: keep line `keyed` shown
@@ -6359,7 +6180,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     elif here == SETTINGS:
                         settings_page.show(cfg)
                     elif here == YOUR_RUNS:
-                        your_runs_screen(cfg)
+                        your_runs_page.show(cfg)
                     else:
                         notifications_page.show()
             elif here[0] == "harness":
