@@ -1714,10 +1714,15 @@ def owner_question(notice):
     return bool(notice and notice["kind"] == "needs" and notice.get("watcher") is not True)
 
 
-def typed_past(notice):
-    """Only an error ak gave up on can be typed past. A safety check asks on."""
-    return str(notice.get("source")).startswith("stall:") and not any(
+def gave_up(notice, sources=("stall:", "stuck:")):
+    """Whether that is ak's alert of an error it gave up on (`tell_stall`). A safety check asks on."""
+    return str(notice.get("source")).startswith(sources) and not any(
         words in notice["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF))
+
+
+def typed_past(notice):
+    """Only an error ak typed past itself can be typed past."""
+    return gave_up(notice, "stall:")
 
 
 def holds_typing(name):
@@ -2270,14 +2275,17 @@ def recorded_error_at(harness, name):
         return None, None
 
 
-def turned_since(harness, name, *given_up):
-    """Whether that seat's record shows a turn later than the one ak told its owner of, in any of those stalls.
-    A safety check's asks on (`heard`), and a record that cannot be read shows none."""
-    told = max((each["told"] for each in given_up if each.get("told") and "heard" not in each), default=None)
-    if told is None:
+def turned_since(harness, name, notice, *given_up):
+    """Whether that seat's record shows a turn later than the one ak told its owner of, in any of those stalls or
+    in the notice that stands, which outlasts them where a pass read that turn first.  A safety check's asks on
+    (`heard`), and a record that cannot be read shows none."""
+    told = [each["told"] for each in given_up if each.get("told") and "heard" not in each]
+    if notice and gave_up(notice):
+        told.append(_stamp(notice.get("time")) or 0)
+    if not harness or not told:
         return False
     error, ended = recorded_error_at(harness, name)
-    return error == "" or ended is not None and ended > told
+    return error == "" or ended is not None and ended > max(told)
 
 
 def recorded_refusal_at(harness, name):
@@ -4776,9 +4784,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         last = None
     given_up = stall, standing(name, record.get("usage_refusal"))
     handed_over = any(each.get("told") for each in given_up)
-    if handed_over and turned_since(harness, name, *given_up):      # the next look takes it back (`health`)
+    if turned_since(harness, name, last, *given_up):    # the next look takes it back (`health`)
         handed_over = False
-        if last and typed_past(last):
+        if last and gave_up(last):
             last = None
 
     def turn():
@@ -9241,9 +9249,9 @@ def health(cfg, state, dry_run, log, names=None):
                     "cleared needs login")
                 entry = {}
             # What ak gave up on is over with a later turn: an error of that one is a stall of its own.
-            if not dry_run and turned_since(harness, name, entry, standing(name, seat_read(name).get("usage_refusal"))):
-                forget(name, acknowledge=False,
-                       notice=alert["text"] if alert and typed_past(alert) else entry.get("notice", ""))
+            if not dry_run and turned_since(harness, name, alert, entry,
+                                                standing(name, seat_read(name).get("usage_refusal"))):
+                forget(name, acknowledge=False, notice=alert["text"] if alert and gave_up(alert) else "")
                 sync_seen(state, load_state())
                 log(f"{name}: moving again")
                 entry = {}

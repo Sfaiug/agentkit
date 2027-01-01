@@ -1425,6 +1425,7 @@ console.log(JSON.stringify(refused));
                 self.assertEqual((opencode.last_request({}, None, sid), opencode.said({}, None, sid)[0]["text"]), (6.0, "prompt-new"))
             third.unlink(); write(third, 9000, "third", "mimo-v2.6-pro", 8000, "err-third")
             self.assertEqual((opencode.last_request({}, None, sid), "err-third" in opencode.error({}, None, sid)), (8.0, True))
+            self.assertEqual(opencode.error_at({}, None, sid)[1], 9.0)
             os.environ["OPENCODE_DB"] = ""; self.assertEqual(opencode.idle_conversations(10), [])
 
 

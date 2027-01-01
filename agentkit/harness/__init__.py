@@ -1241,8 +1241,7 @@ class Harness:
         epoch, or None where no error ends the record or the record names no moment.  OSError
         where a record exists and cannot be read."""
         hook = self._hook("error_at")
-        return hook(record, cwd, conversation) if hook else (
-            self.error(record, cwd, conversation), None)
+        return hook(record, cwd, conversation) if hook else (None, None)
 
     @property
     def safety_kinds(self):

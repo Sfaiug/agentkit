@@ -283,42 +283,62 @@ class SeatErrorRecord(unittest.TestCase):
         self.assertEqual(self.typed, [])
 
     def test_a_later_turn_on_record_ends_what_ak_gave_up_on(self, shaped=watch.notify.shaped):
-        """Whether a look or only a reader comes first, and whether that turn ends well or on the same error."""
-        def turn(number, ended):
+        """Whether a look or only a reader comes first, or it begins in a look, and however that turn ends."""
+        def write(*entries):
             at = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
             with path.open("a") as out:
-                for entry in (started(f"turn-{number}"), ended):
-                    out.write(json.dumps({**entry, "timestamp": at}) + "\n")
+                out.writelines(json.dumps({**entry, "timestamp": at}) + "\n" for entry in entries)
 
         def look(after):
             self.now += after
             watch.health(self.cfg, state, False, self.lines.append)
+            watch.save_state(state)
             return word()
 
         def word():
             return watch.session_state(name)["word"]
 
+        def hook(event):
+            config.record_hook_fact(name, {"session": name, "event": event, "at": self.now})
+
         self.enterContext(patch.object(watch.notify, "shaped", shaped))
         self.enterContext(patch.object(watch, "sync_title"))
-        self.enterContext(patch.object(usage, "collect", return_value={
-            "openai": {"provider": "openai", "meters": [], "resets": 0}}))
+        meters = {provider: {"provider": provider, "meters": [], "resets": 0} for _, provider in MODELS.values()}
+        meter = self.enterContext(patch.object(usage, "collect", return_value=meters))
         state = watch.load_state()
-        for kind, _, text, _ in (case[1:] for case in CASES if case[0] == "codex" and case[4] in ("limited", "outage")):
+        rest, quiet = "› Ask Codex\n  Astra high · /acme", "unexpected status 403 Forbidden"
+        for kind, text, pane in ((CASES[5][1], CASES[5][3], rest), (CASES[7][1], CASES[7][3], rest),
+                                 ("other", quiet, f"■ {quiet}\n› half a line")):      # alerted of as `stuck:`
             with self.subTest(text=text):
-                name = self.record("codex", failed("codex", kind, None, text), "› Ask Codex\n  Astra high · /acme")
+                name = self.record("codex", failed("codex", kind, None, text), pane)
                 path, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
-                config.record_hook_fact(name, {"event": "UserPromptSubmit", "at": self.now})
-                refused = completed("turn", error={"message": text, "codex_error_info": kind})
+                hook("UserPromptSubmit")
+                refused = completed("turn-2", error={"message": text, "codex_error_info": kind})
                 self.assertEqual([look(0), look(watch.GIVE_UP)], ["working", "needs you"])
                 self.now += 60
-                turn(2, refused)
+                write(started("turn-2"), refused)
                 self.assertEqual([word(), look(0)], ["working", "working"])
                 self.assertIsNone(watch.notify.last(name))
                 self.assertEqual([look(watch.GIVE_UP - 60), look(60)], ["working", "needs you"])
+                meter.side_effect = lambda *_a, **_kw: (write(started("turn-3")), meters)[1]
+                self.assertEqual(look(60), "working")
+                meter.side_effect = None
                 self.now += 60
-                turn(3, completed("turn-3", "Done."))
-                config.record_hook_fact(name, {"event": "Stop", "at": self.now})
+                write(completed("turn-3", "Done."))
+                hook("Stop")
+                self.pane = "• Done.\n" + rest
+                self.assertEqual(watch.announce_state(self.seat, look=True)["word"], "idle")
                 self.assertEqual([look(0), watch.notify.last(name)], ["idle", None])
+        name = self.record("claude", failed("claude", *CASES[3][1:4]), "❯")
+        path, = (self.root / ".claude").rglob("*.jsonl")
+        hook("StopFailure")
+        self.assertEqual([look(0), look(watch.GIVE_UP)], ["working", "needs you"])
+        self.now += 60
+        hook("StopFailure")     # a scheduled turn's, over between two looks
+        write(dict(prompt("Morning check"), isMeta=True, turnOrigin="scheduled"),
+              api_error("server_error", 500, "API Error: 500 upstream failed"))
+        self.assertEqual([look(0), watch.notify.last(name), self.typed], ["working", None, []])
+        self.assertEqual([look(watch.STALL_WAIT), self.typed], ["working", ["continue"]])
 
     def test_a_safety_checks_refusal_is_told_by_its_kind_whatever_it_says(self):
         for said in (*(text for *_, text, _ in CASES), "", None):
@@ -465,7 +485,7 @@ class SeatErrorRecord(unittest.TestCase):
         self.assertTrue(watch.auth_expired_on("grokbuild", pane, "fix-api-grok"))
         self.assertTrue(watch.stuck_on("grokbuild", pane, "fix-api-grok"))
 
-    def test_codex_error_at_reads_timestamp_only_on_a_failing_last_turn(self):
+    def test_error_at_reads_timestamp_only_on_a_failing_last_turn(self):
         err = {"message": "You've hit your usage limit.", "codex_error_info": "usage_limit_exceeded"}
         self.assertEqual(watch.recorded_error_at(
             "codex", self.record("codex", failed("codex", "usage_limit_exceeded", None, err["message"]), "›")),
@@ -478,7 +498,7 @@ class SeatErrorRecord(unittest.TestCase):
         for harness, entries, want in (
                 ("codex", failed("codex", "usage_limit_exceeded", None, err["message"]) + [started("turn-2")], ("", None)),
                 ("codex", answered("codex", "Done."), ("", None)),
-                ("claude", failed("claude", *CASES[3][1:4]), (CASES[3][3], None))):
+                ("claude", failed("claude", *CASES[3][1:4]), (CASES[3][3], datetime.fromisoformat(AT).timestamp()))):
             self.assertEqual(watch.recorded_error_at(harness, self.record(harness, entries, "❯")), want)
 
     def test_codex_failed_since_never_pairs_one_turns_time_with_anothers_text(self):
