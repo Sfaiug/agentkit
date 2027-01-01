@@ -655,7 +655,7 @@ class RedOnTheTip(unittest.TestCase):
                     self.assertFalse(land._probe_tip(
                         self.turn, first, state, self.repo, tip, "origin/main", tree, NAMING,
                         "2/2", lambda _: None, set(), ["test_tax.sh"], over=over, cut=cut))
-            # A run stopped for silence names tests it may never have started.
+            # Even a named hang cannot confirm a sibling's lead.
             for mark, code, kept in ((1, [1, 1], ["test_tax.sh"]), (None, [None], []),
                                      (1, [None, 1], []), (1, [1], [])):
                 def gate_run(cmds, _cwd, _log, *_a, marks, exits, pieces, confirmed, blamed, **_kw):

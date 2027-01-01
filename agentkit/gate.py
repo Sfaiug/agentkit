@@ -4564,11 +4564,12 @@ def unnamed(code, only, ran, output):
     return 1
 
 
-def unfinished(given, activity, failed, start=0):
-    """Of the tests `given`, those a run stopped for silence had begun and not ended: all but
-    those it named as `failed` and those it timed as passing (`suite_times.passed`) in what it
-    wrote to `activity` from byte `start`.  A hang is a red of what hung: these are its failed
-    tests."""
+def unfinished(given, activity, failed, start=0, *, only=None):
+    """Tests without a failure or a timed pass since `start`. To confirm a hang, give the
+    names in AK_RAN, restricted to `only` when selected. Setup can stall before any start."""
+    if only is not None:
+        started = set(given)
+        given = (test for test in only if test in started)
     timed = suite_times.reported(activity, start)
     return [test for test in given if test not in timed and test not in failed]
 
@@ -4651,8 +4652,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     one killed at the limit and `OUT_OF_MEMORY` for one the kernel killed for memory.
     A piece its first go's silence stopped goes again, alone, after its siblings, which run on:
     a hang costs its piece, never the pieces that pass.  A later go silence stops is red in
-    what it had begun and not ended (`unfinished`): a whole piece's, of those it named as run
-    (`AK_RAN`), which run alone as any red piece's named tests do; one naming none stops its
+    what it named as run (`AK_RAN`) and had not ended (`unfinished`). A whole piece's hung
+    tests run alone as any red piece's named tests do; one naming none stops its
     siblings, the suite red whole.  `later`, seconds, is set
     where the suite's pace stops its pieces sooner (`quiet_window`): the silence each piece's
     later goes have.  Without it each go has the whole silence: a suite has no pace where its
@@ -4784,9 +4785,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         if only is not None:
             if requested is not None:
                 requested.update(only)
-            confirmed[shard] = (unfinished(only, activity, failed, start) if stops == ["silence"]
-                                else [test for test in only if code and ran_to_end(code)
-                                      and not killed and test in ran and test in failed])
+            if stops == ["silence"]:
+                confirmed[shard] = unfinished(ran, activity, failed, start, only=only)
+            else:
+                confirmed[shard] = [test for test in only if code and ran_to_end(code)
+                                    and not killed and test in ran and test in failed]
         if absent is not None and only is not None:
             # the last go's, as a re-run decides
             absent[:] = ([test for test in only if test in gone] if not killed and not both
@@ -5162,7 +5165,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             note_attempt(shard, only, tests, True)
                         return None
                     if not speculative and stops == ["silence"]:
-                        tests[:] = unfinished(only or ran, piece, tests)
+                        tests[:] = unfinished(ran, piece, tests, only=only)
                         if not first and not tests:
                             # Naming no test it had not ended, the suite is red whole
                             # (`land.red_part`): what its siblings end in changes nothing.
