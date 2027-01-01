@@ -22,7 +22,6 @@ from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
 RULES = "---\ntests: test -f contrib.txt\nusers: none\n---\n# widgets\n"
-FILES = ["contrib.txt", "other.txt", "third.txt", "fourth.txt", "fifth.txt"]
 
 
 def finding(path):
@@ -34,14 +33,12 @@ def finding(path):
 ONE = {"final": "Found one.", "hand_in": [finding("contrib.txt"), ["done"]]}
 THREE = {"final": "Found three.", "hand_in": [finding("contrib.txt"), finding("other.txt"),
                                              finding("third.txt"), ["done"]]}
-FIVE = {"final": "Found five.", "hand_in": [*map(finding, FILES), ["done"]]}
 # a fixer that fixes nothing: its done waits on the finding's proof, so it disputes the finding
 DISPUTE = {"final": "Disputed.", "hand_in": [
     ["dispute", "contrib.txt:1", "not a defect", "--run", "true"], ["done"]]}
 # ... and one that adds lines of its own, which the next review's further findings are on
 DISPUTE_ADDING = {**DISPUTE, "write": {"other.txt": "wrong\n", "third.txt": "wrong\n"},
                   "commit": "add other.txt and third.txt"}
-DISPUTE_MENDING = {**DISPUTE, "write": dict.fromkeys(FILES[1:], "ready\n"), "commit": "mend the rest"}
 
 
 def reviewed(cls, claude, codex):
@@ -55,7 +52,7 @@ def reviewed(cls, claude, codex):
     cls.fakes = fakeadapter.install(cls.home, claude=claude, codex=codex)
     Seat(cls.home, "acme", cwd=cls.rig.path, asleep=True,
          record={"workers": ["opus", "astra"]}, planned=True)
-    cls.head = cls.rig.branch("contrib", dict.fromkeys(FILES, "c\n"))
+    cls.head = cls.rig.branch("contrib", {"contrib.txt": "c\n"})
     url = cls.gh.open_pr(cls.rig, "contrib", title="Add contrib")
     cls.done = cls.home.ak("run", "--review-pr", url, env={"AGENTKIT_SESSION": "acme"},
                            cwd=cls.rig.path, timeout=600)
@@ -70,19 +67,17 @@ def rounds(state):
 class OneLeftEveryTime(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # the first leaves five, one fewer than the six that end it (`rescope_findings`)
-        reviewed(cls, [DISPUTE_MENDING, DISPUTE, DISPUTE_ADDING], [FIVE, ONE])
+        reviewed(cls, DISPUTE, ONE)
 
     def test_the_run_ends_fail_after_four(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)
-        self.assertEqual(rounds(self.state), [(1, "FAIL", 5), *((n, "FAIL", 1) for n in (2, 3, 4))])
+        self.assertEqual(rounds(self.state), [(n, "FAIL", 1) for n in range(1, 5)])
         self.assertEqual((self.state["state"], self.state["merged"], self.state["rounds"]),
                          ("fail", False, 2))
         self.assertEqual((self.fakes["claude"].n, self.fakes["codex"].n), (3, 4))
-        # each review is posted, the third on the head the fixer before it left as it was
-        posted = [review["commit"]["oid"] for review in self.gh.pr(1)["reviews"]]
-        self.assertEqual(posted, [self.head, posted[1], posted[1], self.rig.head("contrib")])
-        self.assertEqual(len(set(posted)), 3)
+        # reviews are what a budget counts and GitHub is sent, though no fixer moved the head
+        self.assertEqual([review["commit"]["oid"] for review in self.gh.pr(1)["reviews"]],
+                         [self.head] * 4)
         self.assertEqual((self.gh.pr(1)["state"], self.gh.pr(1)["merge"]), ("OPEN", None))
 
 

@@ -58,13 +58,16 @@ class AnothersPrSuiteAfterReview(unittest.TestCase):
         cls.home.write(".agentkit/state/test-times-0123456789ab.json", TIMES)
         cls.gh = GitHub(cls.home)
         cls.gh.grant(cls.rig.slug, "WRITE")
-        # past this number of findings a seat's own PR is sent back to re-scope, another's never
-        akconfig.write(cls.home, ["opus"], settings={"rescope_findings": 1})
+        akconfig.write(cls.home, ["opus"])
+        # as many findings as send a seat's own PR back to re-scope (`rescope_findings`), another's never
+        one = review(said, "bad.txt")
+        six = {**one, "hand_in": [*(["finding", f"bad.txt:{n}", *one["hand_in"][0][2:]]
+                                    for n in range(1, 7)), ["done"]]}
         fakes = fakeadapter.install(cls.home, claude=[
             review(said),
-            review(said, "bad.txt"),
+            six,
             review(said),
-            review(said, "bad.txt"),
+            one,
             review(said),
         ])
         cls.done, cls.notes, cls.states, cls.prs = {}, {}, {}, {}
@@ -89,7 +92,7 @@ class AnothersPrSuiteAfterReview(unittest.TestCase):
 
         # Neither an unposted verdict nor a FAIL should start an inbox.
         review_pr("refused", {"refused.txt": "ok\n"}, refused=True)
-        review_pr("failed", {"bad.txt": "bad\n", "tests/often.sh": f"# failed\n{OFTEN}"})
+        review_pr("failed", {"bad.txt": "bad\n" * 6, "tests/often.sh": f"# failed\n{OFTEN}"})
         cls.inbox = Seat(cls.home, "inbox", cwd=cls.rig.path) if REAL_TMUX else None
         review_pr("passed", {"passed.txt": "ok\n", "tests/often.sh": f"# passed\n{OFTEN}"})
         cls.prompt = Path(fakes["claude"].runs()[-1]["argv"][3]).read_text()
@@ -158,6 +161,7 @@ class AnothersPrSuiteAfterReview(unittest.TestCase):
         self.assertEqual((self.notes["failed"], state["rounds"]), (["review"], 1))
         self.assertIsNone(state["review"]["done_when"])
         self.assertIsNone(state["round_summaries"][0]["done_when"])
+        self.assertEqual(state["round_summaries"][0]["finding_count"], 6)
         self.assertFalse((run_dir / "round-1/donewhen.log").exists())
         result = (run_dir / "result.md").read_text()
         self.assertIn("## Round 1 (FAIL, done-when not run)", result)

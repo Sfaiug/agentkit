@@ -4,7 +4,7 @@ As for a task's run (tests/test_key_many_findings_end_a_run_for_rescoping.py), w
 seat's own pull request whose first review leaves six ends FAIL after that round with no fixer
 turn, its review posted on GitHub as any FAIL is, its budget cut to the one round it recorded,
 its result naming six, the number and rescoping with no resume offered, and its resume refused
-in that sentence.  Under two, one left one gets its fixer turn, and so does one left six under
+in that sentence.  One left five gets its fixer turn and lands, and so does one left six under
 `rescope_findings = 0`; under two, two left at the second round end it there with no extra round
 (tests/test_key_an_own_pull_request_gets_extra_rounds.py).  Somebody else's pull request
 ends as ever (tests/test_key_anothers_pull_request_runs_the_suite_after_its_review.py).  Black-box: the program `AK_BIN`
@@ -109,17 +109,32 @@ class SixLeft(unittest.TestCase):
         self.assertEqual((self.fakes["claude"].n, self.fakes["codex"].n), (0, 1))
 
 
-class SixLeftWithRescopeOff(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        reviewed(cls, [FIX], [review(6), "pass"], settings={"rescope_findings": 0})
+class GoesOn:
+    """The first review hands findings to the fixer, and the second passes and lands the PR."""
+    count = 0
 
     def test_it_gets_its_fixer_turn_and_lands(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
-        self.assertEqual(extra.rounds(self.state), [(1, "FAIL", 6), (2, "PASS", 0)])
+        self.assertEqual(extra.rounds(self.state), [(1, "FAIL", self.count), (2, "PASS", 0)])
         self.assertEqual((self.state["state"], self.state["merged"]), ("pass", True))
         self.assertEqual([turn["role"] for turn in self.fakes["claude"].runs()], ["fixer"])
         self.assertEqual((self.fakes["claude"].n, self.fakes["codex"].n), (1, 2))
+
+
+class FiveLeft(GoesOn, unittest.TestCase):
+    count = 5
+
+    @classmethod
+    def setUpClass(cls):
+        reviewed(cls, [FIX], [review(5), "pass"])
+
+
+class SixLeftWithRescopeOff(GoesOn, unittest.TestCase):
+    count = 6
+
+    @classmethod
+    def setUpClass(cls):
+        reviewed(cls, [FIX], [review(6), "pass"], settings={"rescope_findings": 0})
 
 
 class TwoLeftAtTheSecondRoundUnderTwo(unittest.TestCase):

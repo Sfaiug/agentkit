@@ -54,8 +54,9 @@ class ReplacementRounds(unittest.TestCase):
              record={"workers": ["opus", "astra"]}, planned=True)
         failed = cls.open_pr("fix-api", "api.py", FAILED)
         done, _, state = cls.review(failed)
-        assert (done.code, state["state"], len(state["round_summaries"])) == (1, "fail", 3), (
-            done.out + done.err)
+        verdicts = [summary["verdict"] for summary in state["round_summaries"]]
+        assert (done.code, state["state"], verdicts, cls.gh.pr(1)["state"]) == (
+            1, "fail", ["FAIL"] * 3, "OPEN"), done.out + done.err
         # the seat works on it by hand and asks again
         cls.spent, cls.posted = cls.fakes["claude"].n + cls.fakes["codex"].n, cls.gh.pr(1)
         cls.rig.git("checkout", "-q", "fix-api")
