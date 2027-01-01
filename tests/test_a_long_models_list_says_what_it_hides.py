@@ -173,15 +173,18 @@ class AtManyHeights(Sandbox):
             self.assertEqual(said[0].split()[-3:], NAMES)
         for row in whole[:1] + whole[-1:]:      # the rows beside the counts, under the pointer
             self.assertEqual(page(row, top)[0], top)
-        # each row under a count, lit there as a pointer holds it: what is out of view stays said
+        # each row under a count, lit there as a pointer holds it: what is out of view before it
+        # and after it stays said
         counted = listed or rows
         for lit in {row for at in menu.page_said(body, places, top, room) if at < room
                     for row in menu.rows_on(places, top + at) if row in counted}:
             shown, spots = menu.page_shown(body, places, lit, top, room)
             said = [terminal.plain(line, True) for line in (
                 terminal.rule_line(said=menu.page_rule(body, places, lit, top, room)), *shown)]
-            self.assertEqual(sum(hidden(said)), sum(any(
-                line - top not in spots for line in lines) for lines in counted.values()), (lit, said))
+            out = [[line for line in lines if line - top not in spots] for lines in counted.values()]
+            at = next(line for line in counted[lit] if line - top in spots)
+            self.assertEqual(hidden(said), tuple(sum(lines != [] and (lines[0] > at) == after
+                                                     for lines in out) for after in (False, True)), (lit, said))
         return top
 
 

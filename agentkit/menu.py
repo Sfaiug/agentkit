@@ -5655,9 +5655,11 @@ def page_said(body, places, top, room, here=None):
     # and what the count itself covers: a list's last row too, as its box's side is under it
     if (below or hung) and not short:
         below |= counted & rows(last, end, lit)
-    above = rows(0, shows, lit)
+    # and what a list hangs from, drawn under the lit row, covers of the rows after that
+    above, past = rows(0, shows, lit), rows(min([shows, *lit]), shows, lit)
+    below |= counted & past
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
-                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (counted & above, below)))
+                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (counted & above - past, below)))
     nameless = above - {places[line][0] for line in hung}
     said = {line - top: "" for line in range(top, last + short)
             if places.get(line, (None,))[0] in nameless}
