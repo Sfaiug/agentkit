@@ -1477,7 +1477,7 @@ class Lander(LanderFixture, unittest.TestCase):
               patch.object(gate, "_home_tests", return_value=False),
               patch.object(helper, "start", return_value=(away, "")),
               patch.object(helper, "finish"), patch.object(helper, "piece", piece),
-              patch.object(helper, "failed", return_value=[]), ThreadPoolExecutor(1) as pool):
+              patch.object(helper, "reports", return_value=(b"",) * 4), ThreadPoolExecutor(1) as pool):
             display.time.return_value = 800
             job = pool.submit(land.check_line, self.turn)
             try:
@@ -1534,7 +1534,7 @@ class Lander(LanderFixture, unittest.TestCase):
               patch.object(worker, "limited", run),
               patch.object(helper, "start", return_value=(away, "")),
               patch.object(helper, "finish"), patch.object(helper, "piece", return_value=["remote"]),
-              patch.object(helper, "failed", return_value=[])):
+              patch.object(helper, "reports", return_value=(b"",) * 4)):
             display.time.return_value = 900    # another piece can wait before the first launch
             land.check_line(self.turn)
         self.assertEqual(places, [away.alias] * 2 + [gate.history.machine_name()] * 2)
