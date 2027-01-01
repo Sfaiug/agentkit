@@ -6,6 +6,7 @@ listed machine has no marks.  The light moves no row, and on a
 narrower screen columns go, never a name or its marks.  Under the table stands the lit machine's
 history, for a day, a week or a month.
 ←→ or a click light a lit row's mark, and Space or a click then turns it; Enter does nothing there.
+`rename` takes its name in its row, and `remove` asks there before it goes from config.toml.
 
 Black-box: AK_BIN under a terminal in a temporary HOME with invented machines and recorded
 readings, the home's clocks from AK_NOW (`wall seconds-since-boot boot`).  No machine is asked
@@ -63,7 +64,8 @@ class OneTable(unittest.TestCase):
                   '[machines.acme-idle]\nwork = []\n')
         home.write(".agentkit/state/machines.json", {
             "this one": reading("Linux", 18, 40, 20.8, 22.32, 150, host_free_mb=111 * 1024),
-            "acme-linux": reading("Linux", 8, 16, 1, 0.96, 9),
+            "acme-linux": reading("Linux", 8, 16, 1, 0.96, 9, name="acme-l1"),
+            "10.0.0.5": reading("Linux", 8, 16, 1, 0.96, 9, name="acme-l1"),
             "acme-mac": reading("macOS", 4, 8, 6, 1.0, 50, False, lid_closed=1)})
         home.write(".agentkit/state/your-runs.json", {
             "tests": {socket.gethostname(): 660, "acme-linux": 360.4}})
@@ -88,21 +90,28 @@ class OneTable(unittest.TestCase):
         self.assertEqual(self.term.exit_code(), 0)
         self.assertEqual(self.home.calls("ssh"), [])
 
-    def table(self, screen):
-        """The page's first six lines as TABLE has them, without the light."""
-        return "".join(f"{line[2:].rstrip()}\n" for line in screen.splitlines()[2:8])
+    def table(self, screen, words=""):
+        """The page's first six lines as TABLE has them, without the light, and without `words`,
+        which the lit one ends in."""
+        lines = [line.rstrip() for line in screen.splitlines()[2:8]]
+        lit = next((at for at, line in enumerate(lines) if line[:1] in ("›", ">")), None)
+        if words:
+            self.assertEqual(lines[lit][-len(words):], words)
+            lines[lit] = lines[lit][:-len(words)].rstrip()
+        return "".join(f"{line[2:]}\n" for line in lines)
 
     def test_each_machine_says_what_it_has_left_and_ends_in_its_two_marks_aligned(self):
         before = self.config.read_bytes()
         screen = self.open_page()
-        self.assertEqual(self.table(screen), TABLE)
-        # Nothing on it lit yet, Space and Enter do nothing and the key line names neither.
+        self.assertEqual(self.table(screen, "[rename]"), TABLE)
+        # Its `rename` lit, Space does nothing and the key line does not name it.
         self.term.keys("Down")
         on_linux = self.term.wait("› acme-linux")
-        self.assertEqual(self.table(on_linux), TABLE)       # the light moves no row
+        self.assertEqual(self.table(on_linux, "[rename] remove"), TABLE)    # the light moves no row
         keys = next(line for line in reversed(on_linux.splitlines()) if line.strip())
-        self.assertNotRegex(keys, "[⏎␣]")
-        self.term.keys("Space", "Enter", "Down")
+        self.assertIn("⏎ rename", keys)
+        self.assertNotIn("␣", keys)
+        self.term.keys("Space", "Down")
         self.term.wait("› acme-mac")
         self.assertEqual(self.config.read_bytes(), before)
         self.leave()
@@ -118,7 +127,7 @@ class OneTable(unittest.TestCase):
         self.leave()
 
         # Without UTF-8, the marks are `#` and `-`.
-        self.assertEqual(self.table(self.open_page(env=ASCII)),
+        self.assertEqual(self.table(self.open_page(env=ASCII), "[rename]"),
                          TABLE.translate(str.maketrans("━╸─■□–", "=--#--")))
         self.leave()
 
@@ -146,7 +155,8 @@ class OneTable(unittest.TestCase):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ChangedOnItsRow(unittest.TestCase):
-    setUp, open_page, leave = OneTable.setUp, OneTable.open_page, OneTable.leave
+    setUp, open_page = OneTable.setUp, OneTable.open_page
+    leave, table = OneTable.leave, OneTable.table
 
     def test_a_click_on_a_mark_lights_its_row_and_only_there_turns_it(self):
         lines = self.open_page().splitlines()
@@ -160,6 +170,92 @@ class ChangedOnItsRow(unittest.TestCase):
         self.term.wait("■ builds [■ tests]")
         self.assertEqual(akconfig.read(self.home)["machines"]["acme-linux"], {
             "work": ["turns", "tests"]})
+        self.leave()
+
+    def test_a_name_is_typed_in_its_row_and_no_row_moves(self):
+        names = lambda: akconfig.read(self.home).get("machine_names")
+        self.open_page()
+        self.term.keys("Down", "Enter")
+        self.term.wait("⏎ save")
+        for typed, begins in ("acme-机", "acme-机     ━─────────"), (
+                "4-upstairs", "acme-机4-upstairs     "):    # no half of a bar beside it
+            self.term.type(typed)
+            screen = self.term.wait(f"› {begins}")
+            self.assertEqual(self.table(screen), TABLE.replace("acme-linux  ━─────────", begins))
+        self.term.keys("Enter")
+        saved = self.term.wait(lambda s: "› acme-机4-upstairs  ━" in s and "⏎ rename" in s)
+        self.assertEqual(names(), {"acme-l1": "acme-机4-upstairs"})
+        self.term.keys("Enter")     # nor where a character of it is two cells wide
+        self.assertEqual(self.table(self.term.wait("⏎ save")), self.table(saved, "[rename] remove"))
+        self.term.type("x  y")
+        self.term.wait("› x  y  ")
+        self.term.keys("Escape", "Enter", "Space", "Enter")     # emptied, its own name
+        self.term.wait("› acme-linux  ━")
+        self.assertIsNone(names())
+        for changed, said in (     # elsewhere, as its name is typed
+                (lambda: self.home.write(".agentkit/state/machines.json", {
+                    "acme-linux": reading("Linux", 8, 16, 1, 0.96, 9, name="acme-l2")}),
+                 "acme-linux is another machine now"),
+                (lambda: akconfig.write(self.home, ["fable"]), "acme-linux is no longer listed")):
+            self.term.keys("Enter")
+            self.term.wait("⏎ save")
+            changed()
+            self.term.keys("x", "Enter")
+            self.term.wait(said)
+            self.assertIsNone(names())
+        self.leave()
+
+    def test_a_name_refused_moves_its_row_no_more_when_the_field_opens_again(self):
+        at = lambda screen: [line[:1] for line in screen.splitlines()].index("›")
+        self.open_page()
+        self.term.keys("Down", "Down", "Down")
+        self.term.wait("› acme-idle")
+        self.term.resize(40, 8)
+        self.term.keys("Enter", "x", "Enter")
+        said = self.term.wait(lambda s: "has not answered yet" in " ".join(s.split()) and "⏎ rename" in s)
+        self.term.keys("Enter")
+        self.assertEqual(at(self.term.wait("⏎ save")), at(said))
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class RemovedFromItsRow(unittest.TestCase):
+    setUp, open_page, leave = OneTable.setUp, OneTable.open_page, OneTable.leave
+
+    def lit(self, *keys, then):
+        """The lit row, its words one space apart, once `keys` pressed it ends in `then`."""
+        self.term.keys(*keys)
+        row = lambda s: " ".join(s.partition("\n›")[2].partition("\n")[0].split())
+        return row(self.term.wait(lambda s: row(s).endswith(then)))
+
+    def test_remove_asks_in_the_row_and_only_yes_takes_the_machine_out(self):
+        akconfig.write(self.home, ["fable"], settings={"suite_helper": "acme-linux"}, extra=(
+            '[machines.acme-linux]\n[machines."10.0.0.5"]\n[machines.acme-idle]\n'
+            '[machine_names]\nacme-l1 = "acme-pi"\n'))      # one machine by two addresses
+        held = lambda: {key: value for key, value in akconfig.read(self.home).items()
+                        if "machine" in key or key == "suite_helper"}
+        self.open_page()
+        self.term.resize(40, 40)        # read whole where the marks would leave it no room
+        self.assertNotIn("remove", self.lit("Right", then="[rename]"))      # never the home
+        self.lit("Down", "Right", "Enter", then="remove it? yes [no]")
+        self.lit("Escape", then="[remove]")
+        self.lit("Enter", "Enter", then="[remove]")
+        self.lit("Enter", "Down", "Up", then="[rename]")    # another row lit leaves the question
+        self.lit("Right", "Enter", "y", "Space", "Left", "Left", then="remove it? [yes] no")
+        self.assertEqual(held()["suite_helper"], "acme-linux")
+        self.lit("Enter", then="■ tests [rename]")      # on the row that took its place
+        self.assertEqual(held(), {"machines": {"10.0.0.5": {}, "acme-idle": {}},
+                                  "machine_names": {"acme-l1": "acme-pi"}})
+        self.term.resize(120, 40)
+        self.lit("Right", "Enter", then="remove it? yes [no]")
+        lines = self.term.screen().splitlines()
+        row = next(at for at, line in enumerate(lines, 1) if line[:1] == "›")
+        time.sleep(0.6)         # sooner, it may be meant for what stood there (terminal.MEANT)
+        self.term.type(click(lines[row - 1].index("remove it?") + 1, row))
+        self.lit("Left", then="remove it? [yes] no")        # `it?` only explains
+        self.term.type(point(1, 1) + click(lines[row - 1].index("yes") + 1, row))
+        self.term.wait(lambda s: "acme-pi" not in s and "› acme-idle" in s)
+        self.assertEqual(held(), {"machines": {"acme-idle": {}}})
+        self.assertNotIn("remove", self.lit("Down", then="[make home]"))    # nor one not listed
         self.leave()
 
 

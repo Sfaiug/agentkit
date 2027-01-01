@@ -56,7 +56,7 @@ class MachinesLiveSync(Sandbox):
         with patch.object(standby, "copies", return_value=copies):
             for remove in (copies.clear, lambda: machines._write(dict.clear)):
                 copies.append(("acme-vm", "", "yes"))
-                self.drawn(None, lambda: remove() or "enter")
+                self.drawn(None, "right", lambda: remove() or "enter")
                 self.assertNotIn("home", config.load())
         # removed elsewhere: its row goes, writing nothing back
         self.assertEqual(self.drawn(lambda: edit(lambda cfg: cfg.pop("machines")), "space")[1:],

@@ -1,6 +1,7 @@
-"""`Subscriptions` is one table: a row lit changes no other line, at any width from 40 up."""
+"""A lit row changes no other line of Subscriptions and moves no mark on Machines from 40 cells."""
 
 import io
+import itertools
 import json
 import os
 import re
@@ -10,7 +11,7 @@ from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, table, terminal
+from agentkit import config, machines_page, menu, table, terminal
 
 
 class RowsKeepTheirSize(Sandbox):
@@ -61,6 +62,24 @@ class RowsKeepTheirSize(Sandbox):
                           terminal.plain(" ".join(lit[1])))
             self.assertIn("96% this month", rest[1])
         self.assertTrue(table.laid(("", "x"), (), [(1, ("a", "b"))], 40, 1)[0][1].startswith("› a"))
+
+    def test_a_lit_machine_s_marks_stand_where_every_other_row_s_do(self):
+        whole = "■ builds", "□ tests", "rename", "make home", "remove"
+        cells = "━" * 10 + "  124%", "━" * 10 + "  48%", "111 GB", "11 min", *whole[:2], ""
+        for name, width, on in itertools.product(("acme", "a" * 20), range(40, 121), range(5)):
+            rows = [((n,), (name + str(n), *cells)) for n in range(2)]      # a name cut to a third
+            lines, places = table.laid(
+                machines_page.COLUMNS, machines_page.NARROWER, rows, width, (0,),
+                {(0,): [(word, word) for word in whole]}, on, own=(5, 6), runs=True)
+            lit, other = (terminal.plain(line, True).ljust(width) for line in lines[1:])
+            with self.subTest(name=name, width=width, on=on):
+                self.assertEqual(lit.index("builds"), other.index("builds"))
+                self.assertTrue(name in other or "…" in other)
+                # both marks and the lit word, each whole where a click does it
+                stood = [(what, lit[start - 1:end].strip(" []"))
+                         for start, end, _, _, what in sorted(places[1][1][:-1])]
+                self.assertEqual([what for what, _ in stood], [text for _, text in stood])
+                self.assertLessEqual({*whole[:2], whole[on]}, {text for _, text in stood})
 
     def test_a_price_and_the_sum_take_no_other_column_or_line_off_the_page(self):
         accounts = ["default", "two", "three"]

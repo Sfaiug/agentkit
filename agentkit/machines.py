@@ -350,8 +350,20 @@ def validate_names(cfg):
             raise config.Error(f"{path}: [{NAMES}.{host}] {why}")
 
 
-def rename(name, to):
-    """Set or clear `name`'s name in `[machine_names]` by probe host name; empty `to` removes it."""
+def _moved(drawn, cfg, record):
+    """Why `drawn`, a Machine as a page drew it, is not to be changed any more, or "": its address
+    left the list, or another machine has answered there since."""
+    was, now = (drawn.said or {}).get("name"), _said_host(record, drawn.name)
+    if drawn.name == HERE:
+        return ""
+    if drawn.name not in _listed(cfg):
+        return f"{drawn.name} is no longer listed"
+    return f"{drawn.name} is another machine now" if was and now and was != now else ""
+
+
+def rename(name, to, drawn=None):
+    """Set or clear `name`'s name in `[machine_names]` by probe host name; empty `to` removes it.
+    Where `drawn`, the Machine its row was drawn from, _moved it says why and saves nothing."""
     if not isinstance(name, str) or not name.strip():
         return "a machine must be named to rename it"
     saved = None
@@ -359,6 +371,8 @@ def rename(name, to):
         config.ensure_dirs()
         with config._config_lock(), look.aside():
             cfg, record = config._load(check_defaults=False), _record()
+            if drawn and (why := _moved(drawn, cfg, record)):
+                return why
             if not (host := _host_of(name, cfg, record)):
                 return f"{name} has not answered yet, so ak does not know its host name"
             names = cfg.get(NAMES)
@@ -388,6 +402,25 @@ def rename(name, to):
     finally:
         if saved is not None:
             look.keep(("machines config", os.fspath(config.HOME / config.CONFIG_NAME)), saved)
+
+
+def unlist(cfg, drawn):
+    """`drawn`, the Machine of a row, out of `cfg`: its table, its place as the suite's helper, and
+    its name unless it is the home or another address on the list is the same machine's.  Gives
+    why not where it _moved, else ""."""
+    name, record = drawn.name, _record()
+    if why := _moved(drawn, cfg, record):
+        return why
+    host = _host_of(name, cfg, record) or (drawn.said or {}).get("name")
+    if cfg.get("suite_helper") == name:
+        del cfg["suite_helper"]
+    cfg.get("machines", {}).pop(name, None)
+    if host not in [_host_of(listed, cfg, record) for listed in (HERE, *_listed(cfg))]:
+        cfg.get(NAMES, {}).pop(host, None)
+    for key in ("machines", NAMES):
+        if cfg.get(key) == {}:
+            del cfg[key]
+    return ""
 
 
 def work(name, cfg=None):
