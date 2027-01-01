@@ -80,7 +80,8 @@ class AMoveMidTurnStays(unittest.TestCase):
                    lambda: f"its turn never began: {self.live()}")
         term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: "esc back" in screen and opus_effort(screen) == "xhigh")
-        term.keys("Right", "Space")     # Opus's orchestrator effort, a step up
+        term.keys("Right")              # Opus's orchestrator effort
+        term.tick("max")
         term.wait(lambda screen: opus_effort(screen) == "max")
         term.keys("Escape")             # applied as the page closes
         self.assertEqual(self.seat.wait_lines(1), ["/effort max"])

@@ -35,9 +35,9 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
 
     def test_open_then_builds_and_reviews_with_and_without_the_pointer(self):
         screen = self.screen(12, TWO, TWO)
-        self.check_page(screen.frame(), (3, "▒"), "› Fable 5.1", "orchestrates ▒ xhigh in use")
         shown = ("› Fable 5.1", "orchestrates ▒ xhigh", "builds ■ high, xhigh",
                  "reviews ■ high, xhigh in use")
+        self.check_page(screen.frame(), (3, "▒"), *shown)
         for at in (4, 5):
             self.check_page(screen.through(DOWN), (at, "■"), *shown)
             away = screen.press(b"\x1b[<35;1;1M", lambda lines: lines.lit is None)
@@ -75,7 +75,7 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
                 screen.frame()
                 turned = screen.through(keys + b"\x1b[<65;5;5M")
                 self.assertIsNone(turned.lit, turned)
-                self.assertIn("› Fable 5.1", turned)
+                self.assertTrue(turned[2].startswith("› Fable 5.1"), turned)
                 lines = screen.through(DOWN)
                 self.assertTrue(lines[2].startswith("› Fable 5.1"), lines)
                 self.assertEqual(lines.lit, (3, cell), lines)

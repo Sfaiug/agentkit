@@ -23,7 +23,7 @@ class AMonthOfReadingsIsParsedOnce(unittest.TestCase):
         until = BASE + 7 * DAY
         rows = [(BASE + DAY - 240, 30000, None), (BASE + DAY - 120, 20000, None),
                 (BASE + DAY, 10000, None)]
-        with patch.object(readings, "_days", return_value=[(rows, None, None)]):
+        with patch.object(readings, "_days", return_value=[(rows, None)]):
             self.assertIsNone(readings.simulated_reserve(until, 0))
             rows.extend([(BASE + 3 * DAY - 120, None, 10000), (BASE + 3 * DAY, None, 6500)])
             self.assertEqual(readings.simulated_reserve(until, 0), (7000, 3))
@@ -33,7 +33,7 @@ class AMonthOfReadingsIsParsedOnce(unittest.TestCase):
         rows = []
         for at, amount in ((BASE + DAY, 50), (BASE + DAY + 18 * H, 110), (BASE + DAY + 36 * H, 70)):
             rows.extend([(at - 120, amount, None), (at, 0, None)])
-        with patch.object(readings, "_days", return_value=[(rows, None, None)]):
+        with patch.object(readings, "_days", return_value=[(rows, None)]):
             self.assertEqual(readings.simulated_reserve(BASE + 7 * DAY, 0), (100, 2))
 
     def test_short_peaks_use_the_later_samples_day_and_at_most_an_hour(self):
@@ -172,8 +172,8 @@ class AMonthOfReadingsIsParsedOnce(unittest.TestCase):
             for (n, u, c), exp in zip(queries, direct):
                 readings.hours(n, u, c, home=False)
                 for got, want in zip(readings.hours(n, u, c, home=False), exp):
-                    self.assertEqual((got.start, got.short_of, got.storage_free_mb), (want.start, want.short_of, want.storage_free_mb))
-                    for gv, wv in ((got.processors, want.processors), (got.memory, want.memory), (got.memory_wait, want.memory_wait), (got.storage, want.storage)):
+                    self.assertEqual((got.start, got.storage_free_mb), (want.start, want.storage_free_mb))
+                    for gv, wv in ((got.processors, want.processors), (got.memory, want.memory), (got.storage, want.storage)):
                         self.assertIsNone(gv) if wv is None else self.assertAlmostEqual(gv, wv, places=12)
 
 

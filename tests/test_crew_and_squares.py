@@ -10,7 +10,7 @@ while it waits; a run that ended is gone from it, whatever it delivered (their w
 Offline: a temporary HOME, fake run records, no tmux.
 """
 
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 import fcntl
 import io
@@ -428,6 +428,99 @@ class CrewAndSquares(Sandbox):
                     report.hardlink_to(saved)
                 self.assertTrue(report.samefile(saved))
                 self.assertEqual(activity.current(directory), [])
+
+    def test_failed_staging_removes_only_its_own_file_from_its_own_directory(self):
+        others = {"report.json": "other", "report.progress.json": "other"}
+
+        def fill(files):
+            for name, text in files.items():
+                (folder / name).write_text(text)
+
+        def fail(*_):
+            nonlocal folder
+            folder, = directory.glob("tmp-activity-*")
+            if case == "swapped":
+                folder.rename(directory / "old")
+                folder.mkdir(mode=0o700)
+            fill(expected)
+            raise stop or OSError
+
+        for case, expected in (("clean", {}), ("others", others),
+                               ("swapped", {"report": "pending", **others})):
+            for publish in (activity.scope, activity.progress):
+                for stop in (None, record.StopRequested()):
+                    with self.subTest(case=case, publish=publish.__name__, stop=stop):
+                        directory = self.ended(f"{case}-{publish.__name__}-{bool(stop)}")
+                        folder = None
+                        with (self.assertRaises(record.StopRequested) if stop else nullcontext(),
+                              patch.object(activity, "_lock", fail), publish(directory, "test")):
+                            pass
+                        self.assertEqual({p.name: p.read_text() for p in
+                                          directory.glob("tmp-activity-*/*")}, expected)
+                        self.assertEqual(folder.exists(), bool(expected))
+
+    def test_stop_in_failed_staging_survives_a_close_error_and_hides_no_other_report(self):
+        path_open, unlink = Path.open, os.unlink
+
+        def close_error(path, *args, **kw):
+            file = path_open(path, *args, **kw)
+            if path.name == "report":
+                close = file.close
+
+                def fail():
+                    close()
+                    raise OSError
+
+                file.close = fail
+            return file
+
+        def fail(*_):
+            folder, = directory.glob("tmp-activity-*")
+            other = held.enter_context((folder / "report.json").open("w"))
+            fcntl.flock(other, fcntl.LOCK_EX)
+            json.dump(["other", 1, {}], other)
+            other.flush()
+            raise OSError
+
+        def stop(*args, **kw):
+            unlink(*args, **kw)
+            raise record.StopRequested
+
+        for publish in (activity.scope, activity.progress):
+            directory = self.ended(publish.__name__)
+            with self.subTest(publish=publish.__name__), ExitStack() as held:
+                with (self.assertRaises(record.StopRequested), patch.object(Path, "open", close_error),
+                      patch.object(activity, "_lock", fail), patch.object(os, "unlink", stop),
+                      publish(directory, "test")):
+                    self.fail("the command ran despite the stop")
+                self.assertEqual(activity.current(directory), [("other", 1, {})])
+            # Alone, the close error is a failed write: nothing is published over a restored report.
+            directory, ran = self.ended(f"{publish.__name__}-alone"), False
+            with (patch.object(Path, "open", close_error),
+                  patch.object(os, "rename", side_effect=AssertionError), publish(directory, "test")):
+                ran = True
+                self.assertFalse(gc.scratch_lives(directory))
+            self.assertTrue(ran)
+
+    def test_staging_stopped_or_failed_after_its_mapping_leaves_nothing(self):
+        rename = os.rename
+
+        def stop_after_rename(*args, **kw):
+            rename(*args, **kw)
+            raise record.StopRequested
+
+        directory = self.ended("checks")
+        for publish in (activity.scope, activity.progress):
+            with self.subTest(publish=publish.__name__):
+                with (patch.object(os, "rename", stop_after_rename),
+                      self.assertRaises(record.StopRequested), publish(directory, "test")):
+                    pass
+                self.assertFalse(gc.scratch_lives(directory))
+        # The second encoding is the staged report's, with its mapping in place.
+        encode = activity._encode
+        with (patch.object(activity, "_encode", side_effect=[encode(("test", 1, {})), OSError]),
+              descriptors(1), activity.scope(directory, "test"), open(os.devnull)):
+            self.assertFalse(gc.scratch_lives(directory))
 
     def test_cleanup_removes_only_the_published_name_and_rechecks_before_rmdir(self):
         directory = self.ended("checks")

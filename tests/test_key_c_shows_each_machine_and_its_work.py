@@ -94,9 +94,9 @@ class MachinesOnC(unittest.TestCase):
     def test_each_machine_says_what_it_is_and_what_work_it_takes(self):
         before = [path.read_bytes() for path in (self.config, self.readings, self.route)]
         shown = " ".join(self.page(
-            "this one ━━━━━╸──── 55% ━━━━╸───── 44% 100 GB ■ builds ■ tests",
-            "acme-mac ━━╸─────── 25% ━━╸─────── 25% 100 GB □ builds ■ tests",
-            "acme-linux ━━━━━───── 50% ━━━─────── 31% 100 GB ■ builds ■ tests").split())
+            "this one ━━━━━╸──── 55% ━━━━╸───── 44% 100 GB – ■ builds ■ tests",
+            "acme-mac ━━╸─────── 25% ━━╸─────── 25% 100 GB – □ builds ■ tests",
+            "acme-linux ━━━━━───── 50% ━━━─────── 31% 100 GB – ■ builds ■ tests").split())
         self.assertIn("Machines 3 machines Settings", " ".join(self.config_screen.split()))
         self.assertLess(shown.index("this one"), shown.index("acme-mac"))
         self.assertLess(shown.index("acme-mac"), shown.index("acme-linux"))
@@ -117,25 +117,26 @@ class MachinesOnC(unittest.TestCase):
 
     def test_the_keys_turn_the_pages_of_a_row_taller_than_the_page_before_leaving_it(self):
         self.page()
-        self.term.keys("Enter")     # a machine's own page folds its rows
-        self.term.wait("last 7 days")
-        self.term.resize(25, 8)
-        # Cropping the 120-column frame to 25 still shows `› builds and` and 25 rule dashes;
-        # wait until the narrow redraw clears the other rows and finishes its key line.
-        self.term.wait(lambda screen: "› builds and reviews" in screen and "● on" not in screen
-                       and "─" * 25 in screen and "tests" not in screen
-                       and "esc back" in screen)
+        self.term.keys("Down", "Down", "Down", "Down")      # the ranges, with their charts one row
+        self.term.wait("←→ range")
+        self.term.resize(60, 13)
+        # Cropping the 120-column frame to 60 still shows the rows over the ranges and 60 rule
+        # dashes; wait until the narrow redraw has the ranges in view and finishes its key line.
+        first = lambda screen: ("+ add a machine" in screen and "[7 days]" in screen
+                                and "processor" not in screen and "←→ range" in screen)
+        self.term.wait(first)
         self.term.keys("Down")
-        # the row's next page: its later words, and the highlight has not moved onto the next row
-        self.term.wait(lambda screen: "● on" in screen and "builds" not in screen
-                       and "› tests" not in screen)
+        # the row's next page: its charts, and the highlight has not left the ranges
+        self.term.wait(lambda screen: "  processor " in screen and "+ add a machine" not in screen
+                       and "←→ range" in screen)
         self.term.keys("Up")
-        self.term.wait("› builds and reviews")
-        self.term.keys("Escape")
+        self.term.wait(first)
+        self.term.keys("Up")
+        self.term.wait("› + add a machine")
         self.leave()
 
     def test_the_tall_row_test_waits_for_the_narrow_redraw_before_pressing_down(self):
-        # Before the program answers SIGWINCH, tmux shows the 120-column frame cropped to 25x8;
+        # Before the program answers SIGWINCH, tmux shows the 120-column frame cropped to 60x13;
         # Down must wait until the narrow frame has cleared the other rows and finished drawing.
         cropped, held, stale, pressed = [], [0], [False], []
         real_resize, real_screen, real_keys = Terminal.resize, Terminal.screen, Terminal.keys
@@ -185,7 +186,7 @@ class MachinesOnC(unittest.TestCase):
                 self.leave()
                 self.home.write(".agentkit/state/machines.json", {
                     "acme-mac": self.machine(system, 4, 8, 6, 1)})
-                self.page(f"acme-mac ━━╸─────── 25% ━━╸─────── 25% 100 GB {head}")
+                self.page(f"acme-mac ━━╸─────── 25% ━━╸─────── 25% 100 GB – {head}")
                 self.leave()
 
     def test_a_mac_s_builds_mark_turns_on_and_off(self):

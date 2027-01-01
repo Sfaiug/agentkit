@@ -56,7 +56,9 @@ class NewSessionMeterRefresh(unittest.TestCase):
         term.keys("Tab")
         term.wait(PICKS)
         # Fable orchestrates at xhigh; the highlight left on Astra's build mark, now cleared
-        term.keys("Space", "Right", "Space", "Down", "Right", "Space")
+        term.keys("Space", "Right")
+        term.tick("xhigh")
+        term.keys("Down", "Right", "Space")
         term.wait(lambda screen: (under(screen, "Claude Code"), under(screen, "Codex"))
                   == (FABLE, ASTRA))
         asked = {name: len(fake.calls("usage")) for name, fake in fakes.items()}

@@ -1,4 +1,4 @@
-"""With "Continue after safety pause" on, health resumes the main conversation through its
+"""Where a session goes on after a safety pause, health resumes the main conversation through its
 server regardless of the screen. Only a launch whose server takes no line is typed into."""
 from datetime import datetime, timezone
 import json

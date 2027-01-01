@@ -22,7 +22,7 @@ from fixtures.akterm import SERVER, Terminal
 TAIL = "w ▒ continue with   a apply to current sessions   esc back"
 KEYS = f"  ↑↓←→ move   ␣ main   {TAIL}"         # on a mark
 ORCH_KEYS = "  ↑↓←→ move   ⏎ efforts   a apply to current sessions   esc back"   # on the orchestrator in use
-STEP_KEYS = f"  ↑↓←→ move   ␣ step   {TAIL}"    # on an effort
+STEP_KEYS = f"  ↑↓←→ move   ⏎ efforts   {TAIL}"    # on an effort
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "opus": "claude", "astra": "codex"}
 
 
@@ -86,7 +86,7 @@ class ContinueWith(unittest.TestCase):
         # each part of the draw waited for: tmux may be read part way through it
         self.term.wait(lambda screen: row(screen, "Opus 5.5")[:2] == ["□", "[▒]"]
                        and len(row(screen, "Opus 5.5")) > 3     # its effort beside it
-                       and key_line(screen) == KEYS)
+                       and key_line(screen) == KEYS.replace("main   ", "main   ⏎ efforts   "))
         self.saved(lambda defaults: "continue_with" in defaults)
         self.assertEqual(self.defaults(), {"orchestrator": "fable", "workers": ["fable"],
                                            "reviewers": ["astra"],

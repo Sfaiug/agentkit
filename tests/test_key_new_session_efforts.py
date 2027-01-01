@@ -99,8 +99,9 @@ class NewSessionEfforts(unittest.TestCase):
                          {"executor": {"opus": ["low", "high"]}, "reviewer": {"opus": ["medium"]}})
         self.assertEqual(config.read_bytes(), before)
 
-    def test_the_orchestrator_effort_stepped_launches_the_seat_at_it(self):
-        self.menu.keys("Right", "Space")
+    def test_the_orchestrator_effort_picked_launches_the_seat_at_it(self):
+        self.menu.keys("Right")
+        self.menu.tick("medium")
         self.menu.wait(lambda screen: opus(screen)[1:2] == ["medium"])
         self.menu.keys("Enter")                  # on the effort: the session starts
         self.assertEqual(self.started()["efforts"]["opus"]["effort"], "medium")

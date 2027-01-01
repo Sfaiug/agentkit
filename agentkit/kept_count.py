@@ -1,25 +1,27 @@
-"""The hourly count behind `config · your runs`: its file, JSON form, age and lock, and beside
-it a file of what launches took at each value of a setting (`same_work.counted`).
+"""The hourly count behind `config · your runs` and `· machines`: its file, JSON form, age and
+lock, and beside it a file of what launches took at each value of a setting (`same_work.counted`).
 The tick keeps it detached at low priority (`schedule`, `refresh`); pages only read it (`read`),
 counting once themselves (`build`) when none can be read."""
 
 from contextlib import suppress
 from fractions import Fraction
 from pathlib import Path
-import fcntl, json, math, os, subprocess, sys, tempfile, time
+import fcntl, json, os, subprocess, sys, tempfile, time
 
-from . import config, ledger, owner, parsed, rates
+from . import config, history, ledger, owner, parsed, rates
 
 FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
 AGE, VERSION, NICE, _UNSET = 3600, 6, 19, object()
 HOURS = ("build", "review")
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
 _stat = lambda info: (info.st_ino, info.st_mtime_ns, info.st_size)
-_finite = lambda v: type(v) in (int, float) and math.isfinite(v)
+_finite = lambda v: type(v) in (int, float) and abs(v) <= sys.float_info.max
 _fresh = lambda at, now: _finite(at) and now - AGE < at <= now
 _num = lambda v: None if v is None else round(float(v), 9)
 # Exact, as text, for `Fraction` to read: parts rounded here could sum to another tenth or cent.
 _text = lambda v: None if v is None else str(Fraction(v))
+_tests = lambda file: {name: took for name, took in json.loads(file.read_bytes()).get(
+    "tests", {}).items() if _finite(took) and took >= 0}
 
 
 def _unpack(raw):
@@ -80,9 +82,17 @@ def used_before():
     return {}
 
 
-def write(plans, own_teams, worked, at=None, before=None):
-    """Write the kept count atomically as plain JSON, `before` as used_before() reads it; returns
-    its stat stamp."""
+def tests():
+    """Each machine's median test piece of the 7 days before the count, in seconds, by the name its
+    checks record (history.piece_lengths); none where the count holds none or cannot be read."""
+    with suppress(OSError, ValueError, RecursionError, AttributeError):
+        return parsed.read(path(), _tests)
+    return {}
+
+
+def write(plans, own_teams, worked, at=None, before=None, tests=None):
+    """Write the kept count atomically as plain JSON, `before` as used_before() and `tests` as
+    tests() read them: its stamp."""
     u = lambda d: [[[p, pl, m, _text(v)] for (p, pl, m), v in d.points.items()], [[m, _text(v)] for m, v in d.unrated.items()],
                    [[*ran, _text(v)] for ran, v in d.seconds.items()]]
     body = {"version": VERSION, "at": time.time() if at is None else at, "before": before or {}, "plans": {p: list(f) for p, f in (plans or {}).items()},
@@ -90,7 +100,7 @@ def write(plans, own_teams, worked, at=None, before=None):
                        "hours": {p: _text(t["hours"][p]) for p in HOURS},
                        "usage": {r: u(t["usage"][r]) for r in ledger.ROLES}} for t in own_teams],
             "worked": [[*k, [g if ledger._whole(g) else None for g in gaps]]
-                       for k, gaps in worked.items()]}
+                       for k, gaps in worked.items()], "tests": tests or {}}
     return _put(path(), body)
 
 
@@ -139,8 +149,9 @@ def build(cfg, *, until=None, quiet=True):
     got = matrix.counted(cfg, with_own=True) if until is None else matrix.counted(cfg, until=until, with_own=True)
     res = {p: list(f) for p, f in (got[1] or {}).items()}, got[3], got[4]
     at = time.time() if until is None else until
+    took = history.piece_lengths(at - 7 * 86400, at)
     with suppress(OSError) if quiet else suppress():
-        stamp = write(*res, at=at, before=week_meters.before(cfg, at))
+        stamp = write(*res, at=at, before=week_meters.before(cfg, at), tests=took)
         if not quiet:
             write_same_work(*same_work.counted(got[5]))
         return res, stamp

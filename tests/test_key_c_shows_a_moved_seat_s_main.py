@@ -23,7 +23,7 @@ from fixtures.akterm import models_page
 
 SEAT = "acme-fix"
 ORCH_KEYS = "  ↑↓←→ move   esc back"     # on the orchestrator in use, or its main
-MAIN_KEYS = "  ↑↓←→ move   ␣ main   esc back"     # on the one a moved seat runs
+MAIN_KEYS = "  ↑↓←→ move   ␣ main   ⏎ efforts   esc back"     # on the one a moved seat runs
 MODELS = {"fable": "claude", "opus": "claude", "astra": "codex"}
 LATER = {"orchestrator": ["opus"]}
 

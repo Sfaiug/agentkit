@@ -90,7 +90,7 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
 
     def test_the_stand_in_s_page_makes_it_the_home_and_takes_that_back(self):
         self.told("acme-vm", "yes")
-        rows = self.opened(1, "acme-box", "last 24 hours", PICK)
+        rows = self.opened(1, "acme-box", "tests ●", PICK)
         self.assertEqual(rows[-1], PICK, rows)
         self.term.keys(*(["Down"] * (len(rows) - 1)))
         self.term.wait("› make this the home")
@@ -110,8 +110,8 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
     def test_no_record_no_takeover_and_the_home_have_no_such_row(self):
         self.told("acme-vm", "no")
         for downs, title in ((0, "this one"), (1, "acme-box"), (2, "acme-laptop")):
-            rows = self.opened(downs, title, "last 7 days")
-            self.assertTrue(rows[-1].startswith("last 7 days"), rows)
+            rows = self.opened(downs, title, "tests ●")
+            self.assertTrue(rows[-1].startswith("tests ●"), rows)
             self.leave()
 
     def test_a_stand_in_no_listed_machine_is_opens_a_page_of_the_row_alone(self):

@@ -6,7 +6,9 @@ their bytes. Discovery runs no project code and returns only fixed commands.
 
 import ast
 import configparser
+import getopt
 import json
+import posixpath
 import re
 import shlex
 import tomllib
@@ -129,19 +131,55 @@ sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
 PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTEST
           + " -c /dev/null --rootdir=. --confcutdir=.")
 
-UNITTEST = "python3 -B -E -P -c 'exec(" + json.dumps("""import os, sys, unittest
+# A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
+# Only a test function defined in tests/ counts as its pass, not one imported or inherited from elsewhere.
+# Project code can create a link after the walk. A cached import only stats its source,
+# so check that path as well as every file opened under tests/.
+# An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
+# __init__.py the checkout has gained.
+UNITTEST = "python3 -B -E -c 'exec(" + json.dumps("""import sys
+del sys.path[0]
+import functools, os, unittest
+from importlib.machinery import SourceFileLoader
+
+tests = os.path.join(os.getcwd(), "tests")
 
 class Results(unittest.TextTestResult):
     passed = False
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        self.passed = True
+        ran = getattr(test, "_testFunc", None) or getattr(test, getattr(test, "_testMethodName", ""), None)
+        while isinstance(ran, functools.partial):
+            ran = ran.func
+        module = sys.modules.get(getattr(ran, "__module__", None))
+        self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)
 
-if not os.path.isdir("tests") or os.path.islink("tests"):
-    sys.exit("missing tests directory")
+def refuse_link(path):
+    path = os.path.abspath(os.fsdecode(path))
+    if path.startswith(tests + os.sep) and os.path.realpath(path) != path:
+        raise RuntimeError("tests/ contains a link: " + path)
+
+def check_open(event, args):
+    if event == "open" and not isinstance(args[0], int):
+        refuse_link(args[0])
+
+path_stats = SourceFileLoader.path_stats
+def checked_stats(self, path):
+    refuse_link(path)
+    return path_stats(self, path)
+
+if not os.path.isdir(tests) or os.path.islink(tests):
+    sys.exit("missing tests directory, or it is a link")
+for path, dirs, files in os.walk(tests):
+    for name in dirs + files:
+        if os.path.islink(os.path.join(path, name)):
+            sys.exit("tests/ contains a link: " + os.path.join(path, name))
+sys.addaudithook(check_open)
+SourceFileLoader.path_stats = checked_stats
 sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
-top = "." if os.path.isfile("tests/__init__.py") else None
+top = "." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None
+del sys.argv[1:]
 try:
     suite = unittest.defaultTestLoader.discover("tests", top_level_dir=top)
     result = unittest.TextTestRunner(verbosity=2, resultclass=Results).run(suite)
@@ -150,6 +188,87 @@ except SystemExit:
 if not result.passed:
     sys.exit("unittest reported no passing test calls")
 sys.exit(not result.wasSuccessful())
+""") + ")'"
+
+# Go can exit 0 without running tests or when TestMain drops a failure. Require a passing
+# leaf in a passing package. Internal and external tests can run under the same name at once.
+GO_TEST = "python3 -I -X utf8 -c 'exec(" + json.dumps(r"""import json, os, re, subprocess, sys
+
+for flag in os.environ.get("GOFLAGS", "").split():
+    if not re.fullmatch(r"-p=[0-9]+", flag):
+        sys.exit("GOFLAGS can leave out tests: unset it or keep only -p=N")
+running, seen, leaves = {}, set(), set()
+
+def name(value):
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise ValueError
+    return value
+
+def observe(event):
+    action = event["Action"]
+    # Compiler diagnostics can precede any test package and can belong to a dependency.
+    if action == "build-output" and "Output" in event and "Test" not in event:
+        name(event["ImportPath"])
+        return
+    package = name(event["Package"])
+    test = name(event["Test"]) if "Test" in event else None
+    if action == "start":
+        if test or package in seen:
+            raise ValueError
+        seen.add(package)
+        running[package] = {}
+        return
+    active = running[package]
+    if action == "run":
+        if not test:
+            raise ValueError
+        # A subtest name may itself contain slashes. Only an active ancestor is a parent.
+        if "/" in test:
+            parent = test
+            while "/" in parent:
+                parent = parent.rsplit("/", 1)[0]
+                if parent in active:
+                    active[parent][-1] = False
+                    break
+            else:
+                raise ValueError
+        active.setdefault(test, []).append(True)
+        return
+    if test and test not in active:
+        raise ValueError
+    if action == "output" and "Output" in event or test and action in ("pause", "cont", "attr"):
+        return
+    if action not in ("pass", "skip"):
+        raise ValueError
+    if test:
+        if active[test].pop() and action == "pass":
+            leaves.add(package)
+        if not active[test]:
+            del active[test]
+    elif active:
+        raise ValueError
+    else:
+        if action == "skip":
+            leaves.discard(package)
+        del running[package]
+
+bad = False
+with subprocess.Popen(["go", "test", "-count=1", "-json", "./..."], stdout=subprocess.PIPE,
+                      env={**os.environ, "GOWORK": "off", "GOENV": "off"}) as go:
+    for row in go.stdout:
+        output = ""
+        try:
+            event = json.loads(row)
+            output = event.get("Output", "")
+            if not isinstance(output, str):
+                raise ValueError
+            observe(event)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            bad = True
+            if not output or not isinstance(output, str):
+                output = row.decode(errors="replace")
+        print(output, end="", flush=True)
+sys.exit(go.returncode or (bad or running or not leaves) and "go test reported no complete passing result")
 """) + ")'"
 
 _PYTEST_INI = (("pytest.ini", "pytest"), (".pytest.ini", "pytest"),
@@ -178,17 +297,18 @@ _MAKE_ECHO = rf"\t@?echo(?: +{_MAKE_WORD})*(?: +> *{_MAKE_WORD})? *\n"
 _MAKE_OTHER = r"(?: *(?:#[^\\\r\0\n]*)?\n|\.PHONY: *test *\n)*"
 _MAKEFILE = re.compile(rf"{_MAKE_OTHER}test: *\n(?:{_MAKE_ECHO})*{_MAKE_CHECK}"
                        rf"(?:{_MAKE_ECHO}|{_MAKE_CHECK})*{_MAKE_OTHER}", re.ASCII)
+_MAKE_PYTHON_TEST = re.compile(r"^\t@?(?:(python\S*) +(?:-B +)?-m +)?(pytest|unittest)(.*)", re.M)
 # The host's make settings can skip recipes or ignore failures. -B runs them despite a file named test.
 MAKE_TEST = "env -u MAKEFLAGS -u GNUMAKEFLAGS -u MFLAGS -u MAKEFILES make -f Makefile -B test"
 
 
-def discover(read, fallback=None, *, exists=None):
+def discover(read, fallback=None, *, mode=None):
     shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh")
     files = read("package.json", *shell, *(path for path, _ in _PYTEST_INI), "pyproject.toml")
     commands = []
-    # Even a symlink can configure npm. Git readers check presence without reading the settings.
-    exists = exists or (lambda path: path in read(path))
-    if "package.json" in files and (npm := _npm_test(files["package.json"], exists)):
+    # Even a symlink can configure npm. Git readers give a path's mode, empty if absent, without reading it.
+    mode = mode or (lambda path: "100644" if path in read(path) else "")
+    if "package.json" in files and (npm := _npm_test(files["package.json"], mode)):
         commands.append(npm)
     for path in shell:
         first, _, body = files.get(path, b"").decode(errors="replace").partition("\n")
@@ -200,15 +320,42 @@ def discover(read, fallback=None, *, exists=None):
         return f"{NODE_TEST} && {CONFIGURED_PYTEST}"
     if commands:
         return commands[0] if len(commands) == 1 else None
-    return _python_suite(files, lambda: _make_test(read, exists) or (fallback and fallback()))
+    return _python_suite(files, lambda: _make_test(read, mode) or (fallback and fallback()))
 
 
-def _make_test(read, exists):
+def _make_test(read, mode):
     text = read("Makefile").get("Makefile", b"").decode(errors="replace")
     # Plain make prefers the first two over Makefile; the others hold test commands of their own.
-    if _MAKEFILE.fullmatch(text + "\n") and not any(map(exists, ("GNUmakefile", "makefile", "tox.ini", "noxfile.py"))):
+    if not _MAKEFILE.fullmatch(text + "\n") or any(map(mode, ("GNUmakefile", "makefile", "tox.ini", "noxfile.py"))):
+        return None
+    runs = _MAKE_PYTHON_TEST.findall(text)
+    if any(runner == "pytest" for _, runner, _ in runs):
         return MAKE_TEST
-    return None
+    starts = [(python, _discovery_start(args.split())) for python, _, args in runs]
+    owed = dict.fromkeys(python for python, start in starts if start == "." and (python, "tests") not in starts)
+    # Discovery from the root walks past a tests/ that is not a package. Whether it enters a link depends
+    # on what is behind it, so a linked tests or __init__.py is owed too, and UNITTEST refuses it.
+    if not owed or mode("tests")[:3] in ("", "100") or mode("tests/__init__.py").startswith("100"):
+        return MAKE_TEST
+    return " && ".join([MAKE_TEST, *(UNITTEST.replace("python3", python, 1) + " no-package" for python in owed)])
+
+
+def _discovery_start(args):
+    """Where these unittest arguments discover its default test*.py, None if they select other tests."""
+    if args and args[0].lower() == "discover":
+        args = args[1:]
+    elif any(not arg.startswith("-") for arg in args):
+        return None
+    found, names = {"-s": "."}, ["-s", "-p", "-t"]
+    try:
+        while args:  # Options and plain words set the same three values, and the last one counts.
+            options, args = getopt.getopt(args, "vqfbs:p:t:")
+            found.update(options)
+            if args:
+                found[names.pop(0)], *args = args
+    except (getopt.GetoptError, IndexError):
+        return None  # unittest refuses these itself.
+    return None if "-p" in found else posixpath.normpath(found["-s"])
 
 
 def _python_suite(files, fallback=None):
@@ -250,15 +397,29 @@ def _task_settings(node):
 
 _OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|e2e|noxfile|runner|suite|dodo|tasks"
                           r"|(?:check|verify|run)(?:\b|_))|(?:Tests?|Specs?)\.")
+_KEPT = (".gitignore", ".gitattributes", ".keep", ".gitkeep")
 _PROJECT_FILES = {".python-version", "LICENSE", "pyproject.toml", "setup.cfg"}
 _PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".jinja", ".jinja2", ".css",
                      ".svg", ".png", ".jpg", ".jpeg", ".ico", ".csv")
+# `./...` passes over testdata, vendor and names that start with a dot or an underscore.
+_GO_SOURCE = re.compile(r"(?!(?:testdata|vendor)/)(?:[^\W_][\w.-]*/)?[^\W_][\w.-]*\.go", re.ASCII)
+# Go's internal/syslist includes retired targets. A final GOARCH also covers GOOS_GOARCH.
+_GO_PLATFORM = re.compile(
+    r"_(?:aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|netbsd|openbsd|plan9|solaris|wasip1"
+    r"|windows|zos|386|amd64|amd64p32|arm|armbe|arm64|arm64be|loong64|mips|mipsle|mips64|mips64le|mips64p32"
+    r"|mips64p32le|ppc|ppc64|ppc64le|riscv|riscv64|s390|s390x|sparc|sparc64|wasm)(?:_test)?$")
+# A build tag line or go.mod's ignore leaves tests out, and whether they belong is a guess.
+_GO_BUILD_TAG = re.compile(rb"^(?:\xef\xbb\xbf)?[^\S\n]*//(?:go:build|[^\S\n]*\+build)\b", re.M)
+_GO_TEST_FUNCTION = re.compile(rb"^func[ \t]+Test(?!Main\b|[a-z])\w*[ \t]*\(", re.M)
 
 
 def unittest_paths(paths):
+    """The files `flat_suite` reads to name the suite, none where another could hide."""
+    if "go.mod" in paths:
+        return _go_paths(paths)
     modules = []
     for path in paths:
-        if path.rpartition("/")[2] in (".gitignore", ".gitattributes", ".keep", ".gitkeep", "py.typed"):
+        if path.rpartition("/")[2] in (*_KEPT, "py.typed"):
             continue
         if re.fullmatch(r"tests/test_\w+\.py", path, re.ASCII):
             modules.append(path)
@@ -277,12 +438,34 @@ def unittest_paths(paths):
     return modules
 
 
+def _go_paths(paths):
+    sources = ["go.mod"]
+    for path in paths:
+        name = path.rpartition("/")[2]
+        if path.count("/") > 1:
+            return None
+        if path in ("go.mod", "go.sum") or name in (*_KEPT, "LICENSE") or name.endswith((".md", ".rst")):
+            continue
+        if not _GO_SOURCE.fullmatch(path) or _GO_PLATFORM.search(name.partition(".")[0]):
+            return None
+        if not name.endswith("_test.go") and (_OTHER_SUITE.search(path) or "magefile" in path.lower()):
+            return None
+        sources.append(path)
+    return sources if any(path.endswith("_test.go") for path in sources) else []
+
+
 def _inert(node):
     return isinstance(node, ast.Pass) or (
         isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
 
 
 def flat_suite(sources):
+    if "go.mod" in sources:
+        if re.search(rb"^[ \t]*ignore\b", sources["go.mod"], re.M) or any(map(_GO_BUILD_TAG.search, sources.values())):
+            return None
+        if any(_GO_TEST_FUNCTION.search(raw) for path, raw in sources.items() if path.endswith("_test.go")):
+            return GO_TEST
+        return None
     commands = set()
     try:
         for path, source in sources.items():
@@ -412,7 +595,7 @@ def _commands(text):
             yield line
 
 
-def _npm_test(raw, exists):
+def _npm_test(raw, mode):
     try:
         package = json.loads(raw.decode("utf-8-sig"))
         test = package["scripts"]["test"]
@@ -422,7 +605,7 @@ def _npm_test(raw, exists):
         return None
     # npm appends arguments to the script. Even a trailing newline can start another command.
     if (test.strip(" \t") == "node --test" and "workspaces" not in package
-            and "config" not in package and not exists(".npmrc")):
+            and "config" not in package and not mode(".npmrc")):
         return NODE_TEST
     # npm init supplies an echo followed by exit 1.
     placeholder = r"(?:(?:echo|printf)\b[^;&|]*(?:(?:&&|;)\s*exit\s+\d+)?|exit\s+\d+|true|false|:);?"

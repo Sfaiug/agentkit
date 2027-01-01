@@ -23,7 +23,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.aklooks import ink, look, looks, plain, settled
+from fixtures.aklooks import ink, look, plain, settled
 from fixtures.akterm import Terminal
 from test_key_one_highlight import click, point
 
@@ -31,14 +31,12 @@ TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at the stand-in's
 LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is drawn
 AT = 1789000000 - 60                       # the tick that last read each machine
 ASCII = {"LANG": "C", "LC_ALL": "C", "NO_COLOR": "1"}
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
-GLYPH_SGR = re.compile(r"((?:\x1b\[[0-9;]*m)+) ?([●○■□])")
 TABLE = """\
-            processor         memory           storage free
-this one    ━━━━━━━━━━  124%  ━━━━━─────  48%        111 GB  ■ builds  ■ tests
-acme-linux  ━─────────   12%  ━━━━━━━━━╸  94%          9 GB  ■ builds  □ tests
-acme-mac    not answering since 10 Sep 00:25          50 GB  □ builds  ■ tests
-acme-idle   never answered                                   □ builds  □ tests
+            processor         memory           storage free  a test takes
+this one    ━━━━━━━━━━  124%  ━━━━━─────  48%        111 GB        11 min  ■ builds  ■ tests
+acme-linux  ━─────────   12%  ━━━━━━━━━╸  94%          9 GB         6 min  ■ builds  □ tests
+acme-mac    not answering since 10 Sep 00:25          50 GB             –  □ builds  ■ tests
+acme-idle   never answered                                              –  □ builds  □ tests
 acme-vm     stand-in · copy 3m old · takes over when this one stops
 """
 
@@ -50,12 +48,6 @@ def reading(system, cores, memory, free, load, disk, answered=True, **said):
         "memory_mb": memory * 1024, "free_mb": free * 1024, "load": load,
         "disk_free_mb": disk * 1024, "disk_mb": 102400, "battery": system == "macOS", "power": 1,
         **said}}
-
-
-def mark_styles(line):
-    """The ANSI sequences immediately before each `●` or `○` on `line`, or before the blank a
-    page pads its mark with (terminal.toggle), keyed by the glyph."""
-    return {glyph: sgr for sgr, glyph in GLYPH_SGR.findall(line)}
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -73,6 +65,8 @@ class OneTable(unittest.TestCase):
             "this one": reading("Linux", 18, 40, 20.8, 22.32, 150, host_free_mb=111 * 1024),
             "acme-linux": reading("Linux", 8, 16, 1, 0.96, 9),
             "acme-mac": reading("macOS", 4, 8, 6, 1.0, 50, False, lid_closed=1)})
+        home.write(".agentkit/state/your-runs.json", {
+            "tests": {socket.gethostname(): 660, "acme-linux": 360.4}})
         home.env["AK_NOW"] = TOLD
         began = home.ak("standby", "--began")
         self.assertEqual(began.code, 0, began.out + began.err)
@@ -98,10 +92,6 @@ class OneTable(unittest.TestCase):
         """The page's first six lines as TABLE has them, without the light."""
         return "".join(f"{line[2:].rstrip()}\n" for line in screen.splitlines()[2:8])
 
-    def row_of(self, screen, name):
-        return next(line for line in screen.splitlines()
-                    if ANSI.sub("", line).lstrip("›> ").startswith(f"{name} "))
-
     def test_each_machine_says_what_it_has_left_and_ends_in_its_two_marks_aligned(self):
         before = self.config.read_bytes()
         screen = self.open_page()
@@ -125,34 +115,23 @@ class OneTable(unittest.TestCase):
     def test_marks_match_the_machine_page_styles_and_ascii_fallback(self):
         # Under colour, the on/off marks use the same styles as a machine's own page.
         self.open_page(env={"TERM": "xterm-256color"})
-        # A key ends the page's fade-in on its resting colours; `this one` stays highlighted,
-        # so `acme-linux` is drawn unhighlighted with both ● and ○.
-        self.term.keys("Up")
-        self.term.wait(lambda _: set(mark_styles(self.row_of(
-            self.term.screen(colours=True), "acme-linux"))) == {"■", "□"})
-        list_styles = mark_styles(self.row_of(self.term.screen(colours=True), "acme-linux"))
-        self.assertNotEqual(list_styles["■"], list_styles["□"])
-        inks = [ink(look(looks(self.term.screen(colours=True)), text)) for text in (
+        shown = settled(self.term, "› this one")
+        on, off = (look(shown, mark, "acme-linux") for mark in "■□")
+        self.assertNotEqual(on, off)
+        inks = [ink(look(shown, text)) for text in (
             "124%", "━" * 10, "94%", " 9 GB", "48%", "12%", "50 GB", "111 GB")]
         self.assertEqual([one == inks[0] for one in inks], [True] * 4 + [False] * 4)
         self.term.keys("Down", "Enter")
-        self.term.wait(lambda s: "config · machines · acme-linux" in s and "builds and reviews" in s)
-        # Settle the fade-in with `Up` on row 0 (`builds and reviews`), so `tests` is unhighlighted.
-        self.term.keys("Up")
-        self.term.wait(lambda _: "○" in mark_styles(self.row_of(
-            self.term.screen(colours=True), "tests")))
-        off_style = mark_styles(self.row_of(self.term.screen(colours=True), "tests"))["○"]
-        self.term.keys("Down")
-        self.term.wait("› tests")
-        # Now `builds and reviews` is unhighlighted (●).
-        on_style = mark_styles(self.row_of(self.term.screen(colours=True), "builds and reviews"))["●"]
-        self.assertEqual(list_styles["■"], on_style)
-        self.assertEqual(list_styles["□"], off_style)
+        self.term.wait("› builds and reviews")
+        self.term.type(point(1, 1))     # off both rows, so neither mark is highlighted
+        page = settled(self.term, lambda s: "config · machines · acme-linux" in s and "›" not in s)
+        self.assertEqual(look(page, "●", "builds and reviews"), on)
+        self.assertEqual(look(page, "○", "tests"), off)
         self.leave(4)
 
         # Without UTF-8, the marks are `#` and `-`.
         self.assertEqual(self.table(self.open_page(env=ASCII)),
-                         TABLE.translate(str.maketrans("━╸─■□", "=--#-")))
+                         TABLE.translate(str.maketrans("━╸─■□–", "=--#--")))
         self.leave()
 
     def test_narrow_screen_with_long_name_keeps_both_marks_in_two_aligned_columns(self):

@@ -125,8 +125,31 @@ def _unpublish(fd):
         os.mknod("report", 0o600, dir_fd=fd)
 
 
-def _remove_published(path, directory, payload):
-    folder = path.parent
+def _unlink_own(fd, names, payload):
+    """Unlink the first of `names` that is still our file and say whether it went."""
+    for name in names:
+        try:
+            current = os.lstat(name, dir_fd=fd)
+        except FileNotFoundError:
+            continue
+        if not os.path.samestat(current, payload):
+            continue
+        # Only a published report needs hiding. A staging name put back would hide others' reports.
+        published = name != "report"
+        if published and not current.st_size:    # mid-restore, leave the file to GC
+            _unpublish(fd)
+            return False
+        try:
+            os.unlink(name, dir_fd=fd)
+        except BaseException:
+            if published:
+                _unpublish(fd)
+            raise
+        return True
+    return False
+
+
+def _remove_own(folder, directory, names, payload):
     fd = os.open(folder, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         opened = os.fstat(fd)
@@ -134,16 +157,8 @@ def _remove_published(path, directory, payload):
             return
         if opened.st_mode & 0o300 != 0o300:
             os.chmod(f"/proc/self/fd/{fd}", 0o700)
-        current = os.lstat(path.name, dir_fd=fd)
-        if not os.path.samestat(current, payload):
+        if names and not _unlink_own(fd, names, payload):
             return
-        if not current.st_size:    # mid-restore, leave the file to GC
-            return _unpublish(fd)
-        try:
-            os.unlink(path.name, dir_fd=fd)
-        except BaseException:
-            _unpublish(fd)
-            raise
         if os.path.samestat(folder.lstat(), opened):
             os.rmdir(folder)
     finally:
@@ -155,7 +170,8 @@ def _remove_published(path, directory, payload):
 def _report(run_dir, kind, identity, changing, clear_on_error=True):
     owner, held = os.getpid(), ExitStack()
     guard, cleanup = threading.Lock(), threading.RLock()
-    folder = address = published = None
+    folder = directory = payload = address = None
+    names = []    # those our file may have now
 
     def release():
         nonlocal folder, address
@@ -168,13 +184,9 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
             mine, folder = folder, None
             if mine is None:
                 return
-            if published is None:
-                held.close()
-                clear_report(mine)
-            else:
-                # Keep both inodes pinned through cleanup.
-                with held:
-                    _remove_published(published, directory, payload)
+            # Keep both inodes pinned through cleanup.
+            with held:
+                _remove_own(mine, directory, names, payload)
 
     def bind(name, **fields):
         """Bind a one-shot update before launch. The pipe reader only supplies one small array."""
@@ -248,17 +260,33 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                 with tempfile.TemporaryFile(dir=folder) as pin:
                     _map(pin.fileno(), held)
                 path = folder / "report"
-                with path.open("x+b") as report:
-                    payload = os.fstat(report.fileno())
-                    address, libc = _lock(report.fileno(), held, changing)
+                # Unbuffered, so a failed write raises here and not in close.
+                report = path.open("x+b", buffering=0)
+                try:
+                    try:
+                        payload = os.fstat(report.fileno())
+                        names.append(path.name)
+                        address, libc = _lock(report.fileno(), held, changing)
+                    except BaseException:
+                        release()    # without a mapping only the open file pins its inode
+                        raise
                     if changing:
                         write = libc.process_vm_writev
                         report.truncate(_LIMIT)
                         _copy(write, address, _CLEAR)
                     else:
-                        report.write(_encode((*base, owner, address)))
-                        report.flush()
-                published = path.rename(path.with_suffix(_PROGRESS if changing else ".json"))
+                        data = _encode((*base, owner, address))
+                        if report.write(data) != len(data):
+                            raise OSError("cannot write activity")
+                except BaseException:
+                    with suppress(*_ERRORS):    # a close error must not replace a stop
+                        report.close()
+                    raise
+                report.close()    # a delayed write error prevents publication
+                published = path.with_suffix(_PROGRESS if changing else ".json")
+                names.append(published.name)    # a stop can arrive as the rename returns
+                path.rename(published)
+                names.remove(path.name)
         except _ERRORS:
             release()
         del kind, identity    # don't retain discarded inputs in the suspended generator
