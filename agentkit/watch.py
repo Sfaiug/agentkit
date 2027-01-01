@@ -3411,7 +3411,7 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
         return observed(name, harness, pane, previous, at, saw=saw, record=record)      # its hooks say another by now
     # A queue that draws none but cards of questions the seat took back asks nothing: its turn runs.
     seat = seat_read(name) if drawn["rule"] == notify.QUEUED_RULE and not side else {}
-    cards = seat and notify._visible_queued(pane, drawn["evidence"])
+    cards = seat.get("taken_back") and notify._visible_queued(pane, drawn["evidence"])
     left, back = queue_drawn(name, seat) if cards else ((), 0)
     more = cards and cards > len(left) + back
     over = cards and not left and not more

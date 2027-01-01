@@ -903,7 +903,8 @@ def clear(session, *, notice=None, prefix=None, taken=(), wait=True):
                         watch._seat_put(session, data, {"unasked": watch._kept(left), "taken_back": watch._kept(back)})
         previous = dict(last(session, include_seen=True) or {})
         if not previous or previous.get("seen"):
-            if taken:       # asked on its screen alone, which a look may have named no question of
+            # asked on its screen alone, which a look may have named no question of
+            if taken and watch.seat_read(session).get("rule") == QUEUED_RULE:
                 _end_episode(session)
             return
         if notice is not None and previous["text"] != notice:
@@ -1558,7 +1559,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     if after != before:
         return [], [], 0
     visible = _visible_queued(captured, evidence)
-    if visible:
+    if visible and before.record.get("taken_back"):
         left, back = watch.queue_drawn(session, before.record)
         if back and visible <= len(left) + back:
             if not left:

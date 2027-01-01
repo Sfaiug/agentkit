@@ -943,7 +943,7 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(notify._pending_question_ids(SEAT), [first])
 
     def test_one_taken_back_asks_no_more_though_codex_still_draws_it(self):
-        """Codex draws its card on.  Each row: the alerts so far, the word, how many open ones the look names, how many cards are drawn after those steps."""
+        """Codex draws its card on.  Each row: the alerts so far, the word, how many the look names (a lone card as the one on record, though skipped), how many cards are drawn after those steps."""
         self.status, launch, ids, fact = "delivered", codex.prepare(SEAT, self.root, None), [], self.fact.update
         for patched in (patch.multiple(orch, launch_pane=lambda *_a: "%7", find=lambda _name: {"name": SEAT}), patch.object(watch.time, "time", lambda: self.now), patch.multiple(
                 watch, hook_facts=lambda *_a, **_k: self.fact, pane_text=lambda *_a, **_k: "\n".join(pane), _launch_frame=lambda *_a: (24, "\n".join(pane)))):
@@ -955,12 +955,84 @@ class CodexLiveQuestions(Sandbox):
                 "turn": lambda: (draw(PANES["worked-on"]), fact(event="UserPromptSubmit"), config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now}), watch.seat_write(SEAT, unasked=None), self.looked("", pane))}
         for alerts, word, named, drawn, steps in (
                 (1, "needs you", 1, 1, "turn size"), (1, "working", 0, 1, "back"), (2, "needs you", 1, 2, "color"), (2, "needs you", 2, 3, "shape"), (3, "needs you", 1, 2, "skip-first"), (3, "working", 0, 2, "back held"),
-                (3, "working", 0, 2, "port skip"), (4, "needs you", 0, 3, ""), (4, "needs you", 0, 1, ""), (4, "working", 0, 1, "turn hue due back"), (5, "needs you", 1, 2, "plan"), (5, "working", 0, 1, "skip look"),
+                (3, "working", 0, 2, "port skip"), (4, "needs you", 0, 3, ""), (4, "needs you", 1, 1, ""), (4, "working", 0, 1, "turn hue due back"), (5, "needs you", 1, 2, "plan"), (5, "working", 0, 1, "skip look"),
                 (6, "needs you", 0, 3, "fit"), (7, "needs you", 0, 1, "turn font back asks"), (7, "working", 0, 1, "turn host back"), (7, "idle", 0, "side", "ends"), (8, "needs you", 0, 1, "over")):
             for step in steps.split():
                 does.get(step, lambda: keep(step))()
             draw([*[" Aside ×                 +  ›"][drawn != "side":], *(row.replace("2 q", f"{drawn} q") for row in PANES["queued"])])
             self.assertEqual(([self.looked("", pane)[0] for _ in "ab"][-1], len(self.posts), len(watch.seat_read(SEAT)["queued_questions"])), (word, alerts, named), (drawn, steps))
+
+    def test_one_taken_back_beside_one_just_answered_or_skipped(self):
+        """Each case starts anew: the first question taken back, with what befell the second around it."""
+        first, second, color = *(codex.question_id(f"call_{n}", 0) for n in (1, 2)), "Which color? Options: 1. Circle · 2. Square"
+        opened = [WORKING, QUEUED[0], "\x1b[2m  2 of 2\x1b[0m", "  \x1b[38;5;75mWhich color?\x1b[39m", "",
+                  "  \x1b[1;7m› 1. Circle\x1b[0m", "    2. Square", "    3. Other", PREV]
+
+        def skip(path):
+            with codex._locked_receipt(path) as receipt:
+                receipt["skipped_questions"] = [second]
+
+        def unnamed(_path, _messages, looks=1):     # no launch pane to name it on
+            with patch.object(orch, "launch_pane", return_value=None):
+                for _ in range(looks):
+                    self.looked("counting")
+            self.now += notify.CARD_WAIT
+            notify.settled()
+            notify.tick_cards()
+            self.assertEqual(watch.seat_read(SEAT)["word"], "working")
+
+        def alerted(path, messages):
+            unnamed(path, messages, looks=2)
+            watch.keep(SEAT, color, second)
+            for _ in range(3):
+                self.looked("queued")
+
+        def undrawn(path, _messages):       # its skip on record, its card not put away yet
+            notify.settled()
+            watch.keep(SEAT, color, second)
+            codex.skip_observer(SEAT, lambda: "\n".join(opened) + "\n", path)()()
+            self.looked("open", opened, advance=0)
+            self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["working"] * 2)
+
+        def skipped(path, _messages):       # between a look and the card pass
+            notify.settled()
+            watch.keep(SEAT, color, second)
+            self.looked("queued")
+            self.now += notify.CARD_WAIT
+            skip(path)
+            notify.tick_cards()
+
+        def sibling(path, _messages):       # skipped before the first is taken back
+            watch.keep(SEAT, color, second)
+            skip(path)
+            notify.settled()
+            self.looked("worked-on")
+            self.assertEqual((watch._cut_line(self.cfg, SEAT), watch.safety_line(SEAT)), (watch.MIDTURN_LINE, watch.SAFETY_LINE))
+
+        def answered(_path, messages):      # in the conversation, before the next answer pass
+            notify.settled()
+            watch.keep(SEAT, color, second)
+            self.looked("queued")
+            self.now += notify.CARD_WAIT
+            messages.append({"at": self.now, "text": "blue", "replies": [second]})
+            self.now += 1
+            self.assertEqual(self.looked("counting", advance=0)[0], "working")
+
+        for case, alerts in ((unnamed, 0), (alerted, 2), (undrawn, 0), (skipped, 0), (sibling, 0), (answered, 0)):
+            with self.subTest(case.__name__):
+                self.doCleanups()
+                self.setUp()
+                self.status, messages = "delivered", []
+                for patched in (
+                        patch.object(watch.time, "time", lambda: self.now),
+                        patch.multiple(orch, launch_pane=lambda *_a: "%7", find=lambda _name: {"name": SEAT}),
+                        patch.multiple(watch, hook_facts=lambda *_a, **_k: self.fact, pane_text=lambda *_a, **_k: "\n".join(PANES["counting"])),
+                        patch.object(notify, "owner_messages", lambda *_a, **_k: messages)):
+                    self.stack.enter_context(patched)
+                config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now})
+                watch.keep(SEAT, "Which shape?", first)
+                case(codex.prepare(SEAT, self.root, None), messages)
+                self.assertEqual(len(self.posts), alerts)
 
     def test_skip_retry(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
