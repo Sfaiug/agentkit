@@ -162,6 +162,9 @@ class FourSentencesOverOneTable(unittest.TestCase):
         _, shown = self.c({"executor_lines": 350}, size=(60, 30))     # nobody tried it: as before
         self.assertIn("  by your team ", " ".join(shown))
         self.assertEqual(rows(shown)[5].split()[-4:], ["50%", "12.0", "h", "1.66"])
+        _, shown = self.c({"executor_lines": 1300})      # 250 is now just above the first row
+        self.assertIn("by your team", " ".join(shown))
+        self.assertIn("50%", rows(shown)[0])
 
     def test_a_click_lights_a_setting_s_row_in_force_and_on_a_row_saves_it(self):
         term, shown = self.c()

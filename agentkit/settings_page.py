@@ -21,6 +21,7 @@ COUNTED = {"executor_lines", "review_rounds", "extra_rounds", "rescope_findings"
 # a table's numbers: heading, width, colour
 HEADS = ("tasks", 8, "muted"), ("go through", 11, None), ("held up", 9, "amber")
 _rank = lambda value: math.inf if value == "no limit" else value
+_up = lambda value, step: -(-value // step) * step
 
 
 def value(cfg):
@@ -46,10 +47,10 @@ def _rows(key, held, tried=()):
     if key == PAUSE:
         return list(CHOICES.items())
     step, now = STEPS.get(key, 1), held[key]
-    first, up = step * (key != "extra_rounds"), lambda value: -(-value // step) * step
+    first = step * (key != "extra_rounds")
     # config.toml has no top, nor have these: the owner, 22 Nov 2026: "Let the page count on."
-    top = max(first, up(min(max(tried, default=0), 20 * step)),
-              20 * step if now == "no limit" else up(now))
+    top = max(first, _up(min(max(tried, default=0), 20 * step), step),
+              20 * step if now == "no limit" else _up(now, step))
     return [(value, _label(key, value)) for value in sorted(
         {*range(max(first, top - 20 * step), top + 2 * step + 1, step), now}, key=_rank)]
 
@@ -68,21 +69,22 @@ def _tables(cfg, held, kept):
 
 
 def _figures(key, held, teams, mine, at_once, price):
-    """Limit `key`'s, a row's figures texts or why it has none: over all `teams`, or `mine`, the
+    """Limit `key`'s, a row's figures or why it has none: over all `teams`, or `mine`, the
     team's now, once the value in force, or the last tried before it (so choosing one nobody
     tried moves no figure), and one beside it have FEW launches of its own."""
-    tried = sorted({value for team in teams for one, value in team["at"] if one == key})
-    rows, groups = _rows(key, held, tried), []
-    before = rows[0][0] - STEPS.get(key, 1)
-    for value, _ in rows:                   # a row of lines counts the sizes over the row above it
-        groups.append([size for size in tried if before < size <= _rank(value)])
-        before = _rank(value)
-    enough = lambda n: n in range(len(rows)) and same_work.summed(
+    tried = {value for team in teams for one, value in team["at"] if one == key}
+    rows, step = _rows(key, held, tried), STEPS.get(key, 1)
+    # The last tried and its neighbour still count below the twenty shown.
+    before = rows[0][0] - step
+    last = _up(max((size for size in tried if size <= before), default=before), step)
+    edges = sorted({last - 2 * step, last - step, last, before, *(_rank(value) for value, _ in rows)})
+    groups = [[size for size in tried if lo < size <= hi] for lo, hi in itertools.pairwise(edges)]
+    enough = lambda n: n in range(len(groups)) and same_work.summed(
         mine, key, groups[n])["launches"] >= own.FEW
-    at = max((n for n, (value, _) in enumerate(rows)
-              if groups[n] and _rank(value) <= _rank(held[key])), default=0)
+    at = max((n for n, group in enumerate(groups)
+              if group and edges[n + 1] <= _rank(held[key])), default=-1)
     ours, table = enough(at) and (enough(at - 1) or enough(at + 1)), []
-    for row, group in zip(rows, groups):
+    for row, group in zip(rows, groups[-len(rows):]):
         sums = same_work.summed(mine if ours else teams, key, group)
         got = sums["launches"] >= own.FEW and same_work.done(sums, at_once, 1000)
         if got:
