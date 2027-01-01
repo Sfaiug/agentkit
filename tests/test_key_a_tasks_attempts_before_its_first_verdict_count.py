@@ -41,7 +41,7 @@ class ATasksAttemptsBeforeItsFirstVerdictCount(WeekMeters):
         self.assertEqual((team["tasks"], team["live"], team["reviews"]), (1, 1, 2))
         took = {"points": {"acme": {"Max": 3}}, "unrated": 0}
         self.assertEqual(team["usage_live"]["executor"], took)
-        for row in (team, *found["crews"], *found["rounds"]):
+        for row in (team, *found["crews"]):
             self.assertEqual((row["hours"]["build"], row["usage"]["executor"]), (2, took))
 
 

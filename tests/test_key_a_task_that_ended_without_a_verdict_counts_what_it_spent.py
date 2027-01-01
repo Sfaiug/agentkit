@@ -47,9 +47,8 @@ class ATaskThatEndedWithoutAVerdictCountsWhatItSpent(WeekMeters):
         team, = found["teams"]
         self.assertEqual((team["first_run"], team["reviews"]), (0, 0))
         self.assertEqual(team["usage_live"]["executor"], {"points": {}, "unrated": 0})
-        self.assertEqual([row["rounds"] for row in found["rounds"]], [0])
         took = {"points": {"acme": {"Max": 4}}, "unrated": 0}
-        for row in (team, *found["crews"], *found["rounds"]):
+        for row in (team, *found["crews"]):
             self.assertEqual((row["tasks"], row["live"], row["hours"]["build"],
                               row["usage"]["executor"]), (2, 0, 2, took))
 

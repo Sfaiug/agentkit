@@ -31,15 +31,13 @@ class LedgerAddsUpExactly(WeekMeters):
                             run("fix-docs", 1, executor_model="bolt-2", first_review_lines=150)])
         self.assertEqual([team["usage"]["orchestrator"]["unrated"] for team in found["teams"]],
                          [1.5, 1.5])
-        self.assertEqual(sum(row["usage"]["orchestrator"]["unrated"] for row in found["sizes"]), 3)
 
-    def test_23_tasks_of_180_s_building_are_1_15_hours_in_their_team_and_size(self):
+    def test_23_tasks_of_180_s_building_are_1_15_hours_in_their_team(self):
         done = counted([run(f"fix-{n}", 1 + n / 100, executor_seconds=180, first_review_lines=10)
                         for n in range(23)], [])
         self.assertEqual(done.code, 0, done.err)
         runs = json.loads(done.out)["runs"]
-        self.assertEqual([row["hours"]["build"] for row in (*runs["teams"], *runs["sizes"])],
-                         [1.15, 1.15])
+        self.assertEqual([row["hours"]["build"] for row in runs["teams"]], [1.15])
 
 
 if __name__ == "__main__":

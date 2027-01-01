@@ -681,8 +681,8 @@ with closing(""", 1)
                 (16, 40, "fix-api", CHILD, 0, "› Fable"),
                 (12, 40, "fix-api", noted, 3, "› Opus"),
                 (15, 40, None, noted, 3, "› Opus"),
-                (12, 46, None, CHILD, 33, "› Limits"),          # a value taller than the page
-                (15, 44, None, CHILD, 33, "› Limits")):
+                (12, 46, None, CHILD, 33, "› Settings"),        # a value on two lines
+                (15, 44, None, CHILD, 33, "› Settings")):
             with self.subTest(rows=rows, cols=cols, lit=lit):
                 screen = Screen(self, workers=["opus"], rows=rows, cols=cols, session=session,
                                 child=child)

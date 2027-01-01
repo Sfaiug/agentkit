@@ -1,7 +1,7 @@
 """A press whose save waited flashes what it changed, as one saved at once does: Space on the
-second model's worker mark on `c`, and → on Limits' `Review rounds` while its page still comes up,
+second model's worker mark on `c`, and → on Settings' `Review rounds` while its page still comes up,
 each with the config lock (the directory config.toml is in) held, `saving config` standing in the
-page's key line's place; the lock let go, what changed, the arrow on Limits, is on the accent,
+page's key line's place; the lock let go, what changed, the arrow on Settings, is on the accent,
 every other row as before the press, and past motion.FADE the page as opened afresh shows the new
 value, which config.toml holds. A wait resized away and back flashes nothing, nor does a save
 refused after its wait, config.toml changed meanwhile by another process, nor a seat's reviewer
@@ -58,14 +58,14 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
     held = saving.SavingTheConfigWaitsWithTheRule.held
 
     def terminal(self):
-        """`c`, a login's meter over it, or Limits opened from it, in a terminal of its own."""
+        """`c`, a login's meter over it, or Settings opened from it, in a terminal of its own."""
         self.fakes["claude"].answer("usage", '{"meters": [{"name": "weekly", "used": 20}]}')
         self.home.ak("usage")       # read before it opens: a first reading moves the page down
         if not self.page:
             return grid.APressOnTheModelGridBlinksItsCell.terminal(self)
         term = Terminal(self.home, size=(100, 30), env={
             "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
-        term.open("Limits")
+        term.open("Settings")
         term.wait("› Review rounds")
         return term
 
@@ -91,11 +91,11 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
         return before, opus, grid.lit(before[opus])
 
     def on_limits(self):
-        """Limits coming up on the held clock: the screen part way, but `Review rounds`' row as
+        """Settings coming up on the held clock: the screen part way, but `Review rounds`' row as
         at rest, which is how its arrow's flash writes it (menu.blink), and that row's number."""
-        rest = self.opened("config_limits")
+        rest = self.opened("config_settings")
         self.term.keys("Escape")
-        self.term.wait("› Limits")
+        self.term.wait("› Settings")
         self.term.keys("Enter")
         was = None
         while (rows := self.shows(lambda rows: any(
@@ -130,17 +130,17 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
         self.assertEqual(akconfig.read(self.home)["review_rounds"], 4)
 
     def test_a_wait_resized_away_and_back_flashes_nothing(self):
-        _, rounds = self.on_limits()
-        with self.saving("Right"):
+        _, opus, _ = self.on_opus()
+        with self.saving("Space"):
             for width in (70, 100):
                 self.term.resize(width, 30)
                 # the wait drawn at that width: tmux shows a row's cells past a narrower one
                 # again as it widens, the wall clock (`#####`) then twice
                 self.shows(lambda rows: len(header := plain(rows[0]).rstrip()) == width
-                           and re.fullmatch(r"agentkit · config · limits · saving +#####", header))
-        # a flash would stand on the held clock, its row showing 3 till it passes
-        after = self.shows(lambda rows: "◂ 4 ▸" in plain(rows[rounds]))
-        self.assertTrue(all(self.accent not in look for _, look in after[rounds]))
+                           and re.fullmatch(r"agentkit · config · saving +#####", header))
+        # a flash would stand on the held clock, its row showing `□` till it passes
+        after = self.shows(lambda rows: "■" in grid.cell_text(rows[opus]))
+        self.assertTrue(all(self.accent not in look for _, look in after[opus]))
 
     def test_a_save_refused_after_its_wait_flashes_nothing(self):
         _, opus, _ = self.on_opus()
