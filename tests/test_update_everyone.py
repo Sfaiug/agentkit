@@ -208,7 +208,7 @@ class Everyone(unittest.TestCase):
                                      return_value=(True, "passed (fixture)")), \
                         patch.object(update, "working_sessions", return_value=working), \
                         patch.object(update, "update_agentkit",
-                                     side_effect=lambda: print("fixture: pull failed") or moved) \
+                                     side_effect=lambda **_kw: print("fixture: pull failed") or moved) \
                         as selfmove, \
                         redirect_stdout(out), redirect_stderr(out):
                     self.assertEqual(update.main([]), 0)
