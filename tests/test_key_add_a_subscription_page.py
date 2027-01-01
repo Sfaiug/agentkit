@@ -9,8 +9,8 @@ the provider, it either says add or open. Fix this. And this screen does not loo
 pleasing."
 
 `+` on `Subscriptions` turns the line itself into those choices, nothing over it moving: an arrow
-goes to the one it points at, Enter or a click adds one, a sign-in that fails comes back to it open on its choice,
-Esc or another row closes it.
+goes to the one it points at, Enter or a click adds one, a sign-in that fails comes back to it
+open on its choice, Esc or another row closes it.
 
 Black-box: `AK_BIN`'s menu in a terminal of 24-bit colour (tests/fixtures/akterm.py) over two
 Claude subscriptions and a ChatGPT one, its harnesses faked (tests/fixtures/fakeadapter.py), the
@@ -236,9 +236,9 @@ class AddedInItsLine(unittest.TestCase):
         self.assertEqual(self.term.offers(), CHOICES)
         claude, chatgpt, muse, grok, gemini, other = CHOICES
         along = (("Right", CHOICES), ("Left", CHOICES[::-1]))
-        wrapped = (("Right", (claude, chatgpt, muse, grok)), ("Down", (grok, other)),
-                   ("Up", (other,)), ("Left", (chatgpt, claude)), ("Down", (claude, gemini)),
-                   ("Right", (gemini, other)), ("Left", (other, gemini)), ("Up", (gemini,)))
+        wrapped = (("Right", CHOICES[:4]), ("Left", CHOICES[3::-1]), ("Down", (claude, gemini)),
+                   ("Right", (gemini, other)), ("Up", (other,)), ("Right", (chatgpt, muse)),
+                   ("Down", (grok,)), ("Left", (other, gemini)), ("Up", (gemini,)))
         for size, walk in (((100, 12), along), ((40, 7), wrapped), ((40, 6), wrapped)):
             self.term.resize(*size)     # down to their two lines on a page of one
             for way, choices in walk:
@@ -252,6 +252,26 @@ class AddedInItsLine(unittest.TestCase):
         [call] = self.fakes["claude"].calls("login")
         self.assertEqual(call["argv"], [])
         self.assertNotIn(call["env"].get("AGENTKIT_ACCOUNT"), (None, "default", "two"))
+
+    def test_a_choice_folded_at_its_words_is_beside_over_and_under_others_by_each_line(self):
+        akconfig.write(self.home, {"fable": "claude", "astra": "codex"}, providers={
+            "openai": {"mode": "subscription", "name": "Acme Cloud Services International"}})
+        self.term.resize(40, 20)
+        self.term.wait("Acme Cloud…")
+        self.term.keys("+")
+        self.term.wait("› Add  [Claude]  Acme Cloud Services\n         International   Muse   Grok\n")
+        for way, choice in (("Right", "International"), ("Right", "Muse"), ("Up", "International"),
+                            ("Left", "Claude"), ("Down", "International"), ("Down", "Gemini")):
+            self.term.keys(way)
+            self.term.wait(f"[{choice}]")
+
+    def test_a_swipe_goes_as_far_as_its_notches_sent_one_by_one(self):
+        self.term.resize(40, 20)
+        self.term.offers()
+        self.term.keys("Down")
+        self.term.wait("[Gemini]")
+        self.term.type("\x1b[<64;10;9M" * 4)      # the line over it, then a login each
+        self.term.wait("› Claude I ")
 
     def test_a_click_beside_its_choices_adds_nothing(self):
         self.term.offers()

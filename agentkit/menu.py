@@ -5707,7 +5707,8 @@ def note_lines(note):
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
                over_places=None, lead=None, keyed=None, placed=None, doing="",
-               room_keys=None, flash=None, wake=None, ticks=False, decorate=None, beside=None):
+               room_keys=None, flash=None, wake=None, ticks=False, decorate=None, beside=None,
+               on=None):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -5718,7 +5719,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     `body`'s, and `over_places` are `over`'s, each cell on a line a row of its own (a meter on
     `c`).  ↑/↓, k/j and the wheel move `here` through `rows`, turning the pages of a row
     taller than the page, as far as its line `keyed` stays shown (matrix_page), before
-    they leave it, and ←/→ along those that share a line (terminal.moved).  A click on a row
+    they leave it, and ←/→ along those that share a line (terminal.moved).  Where `rows` names
+    the cells of `here` in its place, each is a row to them: they go from `on`, the one lit, and the
+    `here` returned is the one they reach.  A click on a row
     makes it `here`, and one on a cell makes that the column, acting `space` on the first
     `marks` columns and `click` on another's; `column` is None where
     no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
@@ -5815,8 +5818,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if act in ("esc", "eof"):       # the end of a box's keys closes it and asks nothing
         return "eof" if terminal.BOX and act == "eof" else "back", here, column, top
     step, drawn = terminal.step(key), [*(over_places or {}).values(), *places.values()]
+    lit = on or here
     if step and rows:
-        mine = [line for line, (row, _) in places.items() if row == here]
+        mine = [line for line, (row, _) in places.items() if row == lit]
         # a short page's top line is not its own once turned past the row's first (page_shown)
         turn = room - (1 < room < page_least(body, places))
         turned = matrix_page(body, places, here, top + step * turn, below, sized, over, lead,
@@ -5824,9 +5828,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         if mine and (mine[-1] >= top + room if step > 0 else mine[0] < top) and turned != top:
             top = turned          # a row taller than the page: its next page before the next row
         else:
-            here = terminal.moved(here, rows, drawn, step)
-    elif act in ("left", "right") and here in rows:
-        here = terminal.moved(here, rows, drawn, along=1 if act == "right" else -1)
+            here = terminal.moved(lit, rows, drawn, step)
+    elif act in ("left", "right") and lit in rows:
+        here = terminal.moved(lit, rows, drawn, along=1 if act == "right" else -1)
     return act, here, column, top
 
 
@@ -7080,8 +7084,10 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              if on in acts else None)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
         # shows, gliding there. When the choices wrap, let the keys take the frame's spare line.
-        act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
-                                              top, said, keys, timeout=STIR, marks=0,
+        choice = on if here == tables.OPEN else None      # an arrow goes to one as to a row
+        act, moved, clicked, top = matrix_key("config · subscriptions", body, places,
+                                              [*ids[:-1], *choices] if choice else ids, here,
+                                              top, said, keys, timeout=STIR, marks=0, on=choice,
                                               room_keys="" if len(spots) > 1 else None,
                                               clock=clock, moves=moves, wake=hub.fd,
                                               keyed=next((line for line, (_, words) in spots.items()
@@ -7102,10 +7108,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 choices = list(acts)
                 opened = fresh, True
             on = choices[clicked]
-        elif here == tables.OPEN and acts:      # an arrow leaves only where no choice stands its way
-            to = terminal.moved(on, choices, spots.values(), terminal.step(terminal.Key(act, act)),
-                                (act == "right") - (act == "left"))
-            moved, on = moved if to == on else here, to
+        elif choice and moved in choices:
+            moved, on = tables.OPEN, moved
         here, flash = moved, None
         if act is None:
             hub.drain()               # the warm server's word, if one woke it, taken

@@ -1783,17 +1783,23 @@ def moved(here, rows, drawn, down=0, along=0):
     """The one of `rows` an arrow takes the highlight to from `here`: `down` that many lines or
     `along` its own, stopping at the ends.  Each row is a line but those that are cells of one
     line `drawn`, as `under` reads them, or their names -- meters, buttons, choices -- which ↑/↓
-    leave for the one over or under their middle, or the nearest to it."""
-    spots = {cell[-1]: (line, *cell[:2]) for line, (_, cells, *_) in enumerate(drawn)
-             for cell in cells if cell[3:]}
-    lines = [list(line) for _, line in groupby(rows, lambda row: spots.get(row, (row,))[0])]
-    at = next((at for at, line in enumerate(lines) if here in line), len(lines))
-    line = lines[min(max(at + down, 0), len(lines) - 1)]
-    if here in line:
-        return line[min(max(line.index(here) + along, 0), len(line) - 1)]
-    middle = sum(spots.get(here, (0, 0, 0))[1:]) / 2
-    return min(line, key=lambda row: max(0, spots[row][1] - middle, middle - spots[row][2])
-               if row in spots else 0)
+    leave for the one over or under their middle, or the nearest to it.  One folded onto more
+    lines is a cell of each: ↑ and ← leave it from its first line, ↓ and → from its last."""
+    spots = {}
+    for line, (_, cells, *_) in enumerate(drawn):
+        for cell in cells:
+            if cell[3:]:
+                spots.setdefault(cell[-1], []).append((line, *cell[:2]))
+    lines = [list(line) for _, line in groupby(
+        ((row, *spot) for row in rows for spot in spots.get(row, [(row, 0, 0)])),
+        lambda cell: cell[1])]
+    mine = [(at, n, sum(spot) / 2) for at, line in enumerate(lines)
+            for n, (row, _, *spot) in enumerate(line) if row == here] or [(len(lines), 0, 0)]
+    at, n, middle = mine[-1 if down + along > 0 else 0]
+    to = min(max(at + down, 0), len(lines) - 1)
+    if to == at:
+        return lines[at][min(max(n + along, 0), len(lines[at]) - 1)][0]
+    return min(lines[to], key=lambda cell: max(0, cell[2] - middle, middle - cell[3]))[0]
 
 
 def here():
