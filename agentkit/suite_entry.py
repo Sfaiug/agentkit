@@ -132,9 +132,9 @@ PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTES
           + " -c /dev/null --rootdir=. --confcutdir=.")
 
 # A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
-# Only a case defined in tests/ counts as its pass, not one a module there imports from elsewhere.
-# An import can create a link, so the loader looks again before it opens each entry.
-# An argument says the pinned tests/ is no package, whatever __init__.py the checkout has gained.
+# Only a test function defined in tests/ counts as its pass, not one imported or inherited from elsewhere.
+# Project code can create a link after the walk, so every later open in tests/ is checked too, imports included.
+# An argument, removed before project code can read it, says the pinned tests/ is no package, whatever __init__.py the checkout has gained.
 UNITTEST = "python3 -B -E -c 'exec(" + json.dumps("""import sys
 del sys.path[0]
 import os, unittest
@@ -146,15 +146,15 @@ class Results(unittest.TextTestResult):
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        module = sys.modules.get(type(test).__module__)
+        ran = getattr(test, "_testFunc", None) or getattr(test, getattr(test, "_testMethodName", ""), None)
+        module = sys.modules.get(getattr(ran, "__module__", None))
         self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)
 
-class Loader(unittest.TestLoader):
-    def _find_test_path(self, path, *args):
-        init = os.path.join(path, "__init__.py")
-        if os.path.realpath(init) != init:
+def refuse_links(event, args):
+    if event == "open" and not isinstance(args[0], int):
+        path = os.path.abspath(os.fsdecode(args[0]))
+        if path.startswith(tests + os.sep) and os.path.realpath(path) != path:
             raise RuntimeError("tests/ contains a link: " + path)
-        return super()._find_test_path(path, *args)
 
 if not os.path.isdir(tests) or os.path.islink(tests):
     sys.exit("missing tests directory, or it is a link")
@@ -162,10 +162,12 @@ for path, dirs, files in os.walk(tests):
     for name in dirs + files:
         if os.path.islink(os.path.join(path, name)):
             sys.exit("tests/ contains a link: " + os.path.join(path, name))
+sys.addaudithook(refuse_links)
 sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
 top = "." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None
+del sys.argv[1:]
 try:
-    suite = Loader().discover("tests", top_level_dir=top)
+    suite = unittest.defaultTestLoader.discover("tests", top_level_dir=top)
     result = unittest.TextTestRunner(verbosity=2, resultclass=Results).run(suite)
 except SystemExit:
     sys.exit(1)

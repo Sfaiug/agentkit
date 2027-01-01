@@ -856,9 +856,17 @@ class Pending(unittest.TestCase):
 
         skipped = CASE.replace("class", "@unittest.skip('later')\nclass")
         failing = CASE.replace("4, 4", "4, 5")
-        self.assertTrue(passes("import sys\nsys.argv[:] = ['x']\n" + CASE))
+        self.assertTrue(passes("import sys\nassert not sys.argv[1:]\nsys.argv[:] = ['x']\n" + CASE))
+        self.assertTrue(passes("import unittest\ndef check(): assert 4 == 4\ndef load_tests(loader, tests, pattern):\n"
+                               "    return unittest.TestSuite([unittest.FunctionTestCase(check)])\n"))
+        self.assertTrue(passes(CASE.replace("    def", "    @patch('os.sep', '/')\n    def")
+                               .replace("class", "from unittest.mock import patch\nclass")))
         for source in ("", skipped, failing, "import sys\nsys.argv[:] = ['x', '--help']\n" + failing,
-                       "from test_smoke import Charge as Smoke\n" + skipped):
+                       "from test_smoke import Charge as Smoke\n" + skipped,
+                       "import test_smoke, unittest\nclass Bulk(test_smoke.Charge):\n"
+                       "    @unittest.skip('later')\n    def test_bulk(self): self.fail()\n",
+                       "import test_smoke, unittest\nclass Bulk(unittest.TestCase):\n"
+                       "    test_fee = test_smoke.Charge.test_fee\n"):
             self.assertFalse(passes(source), source)
         init.write_text("def load_tests(loader, tests, pattern): return tests\n")  # Untracked: no package.
         self.assertFalse(passes(failing))
@@ -876,8 +884,8 @@ class Pending(unittest.TestCase):
             link.unlink()
         # The root's own discovery never imports test_a.py, so only the run of tests/ makes these links.
         (tests / "zone").mkdir()
-        for late in ("test_z.py", "zone/__init__.py"):
-            (tests / "test_z.py").write_text("")
+        for late in ("test_z.py", "zone/__init__.py", "shared.py"):
+            (tests / "test_z.py").write_text("import shared\n" if late == "shared.py" else "")
             (tests / "test_a.py").write_text("import os\nos.symlink(os.path.abspath('outside.py'), 'link')\n"
                                              f"os.replace('link', 'tests/{late}')\n")
             self.assertFalse(passes(CASE))
