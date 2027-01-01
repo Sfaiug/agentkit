@@ -280,10 +280,13 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         (self.repo / "root_helper.py").touch()
         (self.repo / "src/src_helper.py").touch()
 
-        def code(path, status=0, reports="pass"):
+        def suite(path, status=0, reports="pass"):
             return subprocess.run(["bash", "-c", suite_entry.PYTEST], cwd=self.repo, capture_output=True, env={
                 **os.environ, "PATH": f"{env}/bin:{os.environ['PATH']}", "PYTHONPATH": path,
-                "STATUS": str(status), "REPORTS": reports}).returncode
+                "STATUS": str(status), "REPORTS": reports})
+
+        def code(*args, **kwargs):
+            return suite(*args, **kwargs).returncode
 
         self.assertNotEqual(code("."), 0)
         meta = site / "pytest-1.dist-info"
@@ -298,24 +301,42 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
 def main(args=None, plugins=()):
     import root_helper, src_helper
     assert sys.argv == ['pytest', '-p', 'no:cacheprovider']
-    for outcome in os.environ['REPORTS'].split():
-        phase = outcome if outcome in ('setup', 'teardown') else 'call'
-        skipped = outcome in ('skip', 'xfail')
-        report = types.SimpleNamespace(when=phase, passed=not skipped, skipped=skipped, failed=False)
+    plugin, = plugins
+    for event in os.environ['REPORTS'].split():
+        outcome, _, phase = event.partition(':')
+        if outcome == 'exit':
+            sys.exit(0)
+        if outcome == 'interrupt':
+            plugin.pytest_keyboard_interrupt(None)
+            continue
+        if outcome == 'finish':
+            plugin.pytest_sessionfinish(int(phase))
+            continue
+        report = types.SimpleNamespace(when=phase or 'call', passed=outcome in ('pass', 'xpass'),
+                                       skipped=outcome in ('skip', 'xfail'), failed=outcome == 'fail')
         if outcome in ('xfail', 'xpass'):
             report.wasxfail = ''
-        for plugin in plugins:
-            plugin.pytest_runtest_logreport(report)
+        (plugin.pytest_collectreport if phase == 'collect' else plugin.pytest_runtest_logreport)(report)
     return int(os.environ['STATUS'])
 """)
         for path in ("src", ".:src"):
             for status in (0, 1, 5):
                 self.assertEqual(code(path, status), status)
-        for reports in ("", "setup skip teardown", "xfail", "xpass"):
-            with self.subTest(reports=reports):
-                self.assertNotEqual(code("src", reports=reports), 0)
-        self.assertEqual(code("src", reports="skip pass skip"), 0)
-        self.assertEqual(code("src", 5, reports=""), 5)
+        for says, runs in (
+                (b"no passing test calls", ("", "pass:collect", "pass:setup skip pass:teardown", "xfail", "xpass")),
+                (b"reported a failure", ("pass fail", "fail pass finish:0", "pass fail:setup", "pass fail:teardown",
+                                         "fail:collect pass")),
+                (b"stopped before it finished", ("interrupt", "pass interrupt finish:0", "pass exit"))):
+            for reports in runs:
+                with self.subTest(reports=reports):
+                    ended = suite("src", reports=reports)
+                    self.assertEqual(ended.returncode, 1)
+                    self.assertIn(says, ended.stderr)
+                    self.assertEqual(code("src", 2, reports), 1 if "exit" in reports else 2)
+        # A retry plugin reports "rerun" for an attempt that does not count.
+        self.assertEqual(code("src", reports="pass:collect skip pass xfail rerun pass finish:0"), 0)
+        # The project replaced the status pytest itself ended with.
+        self.assertEqual(code("src", reports="pass finish:3"), 3)
         # A project import such as conftest.py can exit before pytest starts its session.
         (self.repo / "root_helper.py").write_text("import os, sys\nsys.exit(int(os.environ['STATUS']))\n")
         self.assertNotEqual(code("src"), 0)

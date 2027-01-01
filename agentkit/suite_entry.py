@@ -11,14 +11,26 @@ import re
 import tomllib
 
 # Load the installed runner before exposing the checkout and PYTHONPATH to test imports.
+# A project can rewrite what pytest.main returns, so the plugin keeps what pytest itself saw:
+# reports count as in pytest's own Session, and pytest_sessionfinish gets the original status.
 PYTEST = """python3 -B -E -P -c $'import os, sys
 
 class Results:
-    passed = False
+    passed = failed = stopped = False
+    status = 0
 
     def pytest_runtest_logreport(self, report):
-        if report.when == "call" and report.passed and not hasattr(report, "wasxfail"):
-            self.passed = True
+        if not hasattr(report, "wasxfail"):
+            self.passed |= report.when == "call" and report.passed
+            self.failed |= report.failed
+
+    pytest_collectreport = pytest_runtest_logreport
+
+    def pytest_keyboard_interrupt(self, excinfo):
+        self.stopped = True
+
+    def pytest_sessionfinish(self, exitstatus):
+        self.status = exitstatus
 
 results = Results()
 try:
@@ -28,9 +40,12 @@ try:
     status = pytest.main(plugins=[results])
 except SystemExit as exc:
     status = exc.code
-if not status and not results.passed:
-    sys.exit("pytest reported no passing test calls")
-sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
+    results.stopped = True
+sys.exit(status or results.status
+         or results.stopped and "pytest stopped before it finished"
+         or results.failed and "pytest reported a failure"
+         or not results.passed and "pytest reported no passing test calls"
+)' pytest -p no:cacheprovider""".replace("\n", r"\n")
 
 UNITTEST = "python3 -B -E -P -c 'exec(" + json.dumps("""import os, sys, unittest
 
