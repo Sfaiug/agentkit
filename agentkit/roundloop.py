@@ -552,8 +552,9 @@ def replay_checkout(lp, head=None, paths=(), *, base=None):
 def regression_reads(lp):
     """What the run's regression.sh reads on base: base, the script with the files beside it, and
     the changed checks overlaid; None without a script. Kept as `regression_checked` once it failed
-    there, it stands for no other base, script or checks, nor for another `exit`: a run resumed from
-    an ak that took any failure there has a record without one, and is probed again.
+    there, it stands for no other base, script or checks. How it `ended` there is saved with it, so
+    no later probe's output stands for it, and is repeated here from the record: a run resumed from
+    an ak that kept none has a record without one, and is probed again.
 
     A branch that changes only checks fixes a defect in a check itself; overlaying them
     would make base the branch, so its regression runs on base as it is.
@@ -569,7 +570,7 @@ def regression_reads(lp):
     beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
     files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
              if path.is_file() and "__pycache__" not in path.parts]
-    return {"base_sha": lp.base_sha, "exit": 1,
+    return {"base_sha": lp.base_sha, "ended": (lp.state.get("regression_checked") or {}).get("ended"),
             "script_sha256": hashlib.sha256(repr(files).encode()).hexdigest(),
             "tests_sha256": hashlib.sha256(repr(overlaid).encode()).hexdigest() if overlaid else None}
 
@@ -579,8 +580,7 @@ def regression_fails_before(lp):
 
     Only exit 1 there earns the record: a runner that finds no test on base ends otherwise
     (`python3` on a missing file with 2, pytest with 4 or 5). The probe's edits belong to neither
-    commit. Only the probe that earns the record becomes `regression-base.log`, which the reviewer
-    reads for as long as the record stands.
+    commit.
     """
     from . import gate  # here, not at the top: it reaches run
     script, base = turns.regression_script(lp.run_dir), lp.base_sha
@@ -590,8 +590,8 @@ def regression_fails_before(lp):
     if lp.state.get("regression_checked") == reads:
         return ""
     head = gitcall.git(lp.wt, "rev-parse", "HEAD") if reads and reads["tests_sha256"] else None
-    probe = lp.run_dir / "regression-probe.log"
-    proof = prompts.proof_on(lp, f"bash {shlex.quote(str(script))}", probe, base, tests_from=head)
+    log = lp.run_dir / "regression-base.log"
+    proof = prompts.proof_on(lp, f"bash {shlex.quote(str(script))}", log, base, tests_from=head)
     code = None if proof["killed"] else proof["returncode"]
     if not gate.ran_to_end(code):
         return (f"regression.sh did not finish on base {base} "
@@ -600,8 +600,7 @@ def regression_fails_before(lp):
         return f"regression.sh passes on base {base}: it does not show the defect"
     if code != 1:
         return f"regression.sh ends with exit {code} on base {base}: only exit 1 there shows the defect"
-    probe.replace(lp.run_dir / "regression-base.log")
-    lp.state["regression_checked"] = reads
+    lp.state["regression_checked"] = {**reads, "ended": turns.tail(log, 4000).strip()}
     lp.save()
     return ""
 
@@ -655,7 +654,7 @@ def verify_work(lp, cmds=None):
         elif lp.state.get("regression_checked"):
             # a test base lacks can end with 1 too: its reviewer reads there whether it ran, each
             # line indented, as no record of this gate
-            ended = turns.tail(lp.run_dir / "regression-base.log", 4000).strip().splitlines()
+            ended = lp.state["regression_checked"]["ended"].splitlines()
             text += "\n  ".join(["\n\nregression.sh on base, where its test has to run and fail, ended so:", *ended])
     if lp.validation:
         text = (f"Commit: {lp.validation['head_sha']}\nTree: {lp.validation['tree_sha']}\n\n"

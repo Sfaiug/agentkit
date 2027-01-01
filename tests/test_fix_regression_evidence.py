@@ -59,14 +59,15 @@ class RegressionEvidence(unittest.TestCase):
         self.commit("Weaken the test")
         self.assert_shown_again()
 
-    def test_a_restored_test_is_read_with_its_own_failure(self):
+    def test_a_restored_script_is_read_with_its_own_failure(self):
         self.fix()
-        shown = (self.wt / "tests/check.py").read_text()
-        (self.wt / "tests/check.py").write_text("print('no longer looks')\n")
-        self.commit("Weaken the test")
-        self.assert_shown_again()
-        (self.wt / "tests/check.py").write_text(shown)
-        self.commit("Restore the test")
+        kept, shown = record.read_state(self.directory), self.script.read_text()
+        self.script.write_text("grep -q 'if items' broken.py || { echo 'missing guard'; exit 1; }\n")
+        ok, text = self.gate()
+        self.assertTrue(ok, text)
+        self.assertRegex(text, r"(?s)\nregression\.sh on base, .*  missing guard\n.*  \[exit 1\]$")
+        record.save_state(self.directory, kept)     # as stopped before that proof was saved
+        self.script.write_text(shown)
         ok, text = self.gate()
         self.assertTrue(ok, text)
         self.assertRegex(text, r"(?s)\nregression\.sh on base, .*  IndexError: .*  \[exit 1\]$")
@@ -126,10 +127,10 @@ class RegressionEvidence(unittest.TestCase):
         self.assertFalse(ok, "no test ran on base")
         self.assertIn("ends with exit 2 on base", text)
         self.assertFalse(record.read_state(self.directory).get("regression_checked"))
-        # the record of an ak that took any failure there, on a run resumed by this one
+        # the record of an ak that did not keep how it ended, on a run resumed by this one
         lp = self.loop(state=record.read_state(self.directory))
         lp.state["regression_checked"] = {key: value for key, value in
-                                          roundloop.regression_reads(lp).items() if key != "exit"}
+                                          roundloop.regression_reads(lp).items() if key != "ended"}
         lp.step("reviewer")
         self.assertIsNone(roundloop.settled_gate(lp))
         ok, text = self.gate()
