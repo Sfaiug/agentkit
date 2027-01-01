@@ -302,6 +302,35 @@ class Rule(unittest.TestCase):
 
     # --- (d, e) the needs-you the rule keeps -------------------------------
 
+    def test_a_stall_s_alert_goes_out_once_whatever_its_seat_does_meanwhile(self):
+        """Each row: what a look finds, how long after the last one, and how many alerts have gone out so far."""
+        quiet, turn = ({"state": word, "hooked": word, "usage_wait": None} for word in ("at_prompt", "working"))
+        asks = {**quiet, "state": "asking", "authority": "hook", "evidence": "Make a.txt?"}
+        spent, moved = ({**quiet, "usage_wait": {"reason": "out of usage", "since": 9, **end}} for end in ({"until": 9e9}, {}))
+        clock, *_ = [self.stack.enter_context(patch.object(where, name, return_value=what)) for where, name, what in (
+            (time, "time", time.time()), (watch, "seat_model", ("claude", "anthropic")), (notify, "installed_at", time.time() + 1))]
+        with patch("urllib.request.urlopen", side_effect=OSError):      # Discord takes none yet, and then comes an update
+            self.stall_tick("at_prompt")
+
+        def looks(*rows):
+            for found, after, sent in rows:
+                clock.return_value += after
+                watch.seat_write("seat", **found)
+                notify.transition("seat", seat=self.seat())
+                self.assertEqual(len(self.posts), sent, (found, self.log))
+
+        looks((turn, 9, 0), (asks, 9, 0), (asks, 99, 1), (turn, 9, 1), (quiet, 9, 1), (quiet, 99, 2), (turn, 9, 2), (quiet, 9, 2),
+              (quiet, 99, 2), (spent, 9, 2), (quiet, 99, 2), (turn, 9, 2), (asks, 9, 2), (asks, 55, 2), (asks, 9, 3), (turn, 9, 3),
+              (quiet, 9, 3), (quiet, 99, 3), (asks, 99, 3), (turn, 9, 3), (moved, 9, 3), (moved, 99, 4), (turn, 9, 4), (quiet, 99, 4))
+        # what stalls there later is another, in the same words too, and has its turn once the card of the one before is over
+        text = notify.last("seat")["text"]
+        notify.clear("seat")
+        for number, sent in (8, 5), (9, 5):
+            clock.return_value += 9
+            notify.shaped("needs", text, session="seat", event_id=f"stall:seat:{number}")
+            self.assertEqual(len(self.posts), sent)
+        looks((turn, 9, 5), (quiet, 9, 5), (quiet, 99, 6), (turn, 9, 6), (quiet, 9, 6), (quiet, 99, 6))
+
     def test_v5d_auth_expiry_asks_the_owner_even_on_an_idle_seat(self):
         state = self.stall_tick("at_prompt", pane="Please run /login",
                                 auth="Please run /login")
