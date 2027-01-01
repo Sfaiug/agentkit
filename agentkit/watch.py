@@ -663,13 +663,16 @@ def state_lock():
 
 def standing(name, stall):
     """That stall of a seat, or that `usage_refusal`; {} where it began before an alert of one that its owner typed
-    past (`stall_over`), though the save of an older read puts it back: what is there then is a new one."""
-    began = isinstance(stall, dict) and not stall.get("kind") and _stamp(stall.get("since", stall.get("at")))
+    past (`stall_over`), though the save of an older read puts it back: what is there then is a new one.  A refusal
+    already acted on is none ak gave up on: it stays consumed when its transcript is redrawn."""
+    began = (isinstance(stall, dict) and not (stall.get("kind") or stall.get("handled"))
+             and _stamp(stall.get("since", stall.get("at"))))
     return {} if began and began < (_stamp(seat_read(name).get("stall_over")) or 0) else stall or {}
 
 
 def sync_seen(data, current):
-    """A newer lifecycle generation wins over any stall record a tick kept in memory."""
+    """A newer lifecycle generation wins over any stall record a tick kept in memory, and so does what its
+    owner typed past since (`standing`)."""
     seen = data["seen_at"] = {name: generation(stamp)
                               for name, stamp in data.get("seen_at", {}).items()}
     changed = set()
@@ -684,6 +687,9 @@ def sync_seen(data, current):
     for name, entry in current["stalls"].items():
         if entry.get("told"):
             data["stalls"][name] = dict(entry)
+    for name in [name for name, entry in data.get("stalls", {}).items() if not standing(name, entry)]:
+        changed.add(name)
+        del data["stalls"][name]
     return changed
 
 
@@ -9116,15 +9122,8 @@ def health(cfg, state, dry_run, log, names=None):
                 log(f"{name}: {entry.get('harness') or harness} can authenticate again; "
                     "cleared needs login")
                 entry = {}
-            # Account recovery, like other capacity recovery, leaves closed seats alone.
-            account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
-            if account == "paused":
-                clear_stall(name, entry)
-            if account:
-                continue
-            if blank:
-                continue        # no screen: nothing below this can be decided on one
-            if entry.get("kind") == "quiet" and (entry.get("pane") != pane or
+            # Before account recovery, which ends this pass on a rate limit drawn since.
+            if not blank and entry.get("kind") == "quiet" and (entry.get("pane") != pane or
                     session.get("legacy") or session.get("exited")
                     or not stuck_on(harness, tail, name)):
                 if entry.get("told") and not dry_run:
@@ -9133,6 +9132,14 @@ def health(cfg, state, dry_run, log, names=None):
                 else:
                     stalls.pop(name, None)
                 entry = {}
+            # Account recovery, like other capacity recovery, leaves closed seats alone.
+            account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
+            if account == "paused":
+                clear_stall(name, entry)
+            if account:
+                continue
+            if blank:
+                continue        # no screen: nothing below this can be decided on one
             if session.get("legacy") or session.get("exited"):
                 continue        # auth is read-only on these seats; no catch-all or capacity recovery
             notice = notify.last(name)
@@ -9234,12 +9241,12 @@ def health(cfg, state, dry_run, log, names=None):
             # Re-read the lifecycle generation and pane after potentially slow meter I/O.
             # The same lock keeps a resolved stall from being recreated by a stale tick.
             with nullcontext() if dry_run else state_lock():
+                current = pane_text(session)    # first: its owner may type while it is read
                 if (name in sync_seen(state, load_state()) or not _same_pane(session)
                         or stalls.get(name, {}).get("told")):
                     continue
                 if holds_typing(name) and continued is None:
                     continue    # a question may have arrived during slow meter I/O
-                current = pane_text(session)
                 if observe(entry, current, harness, time.time(), name):
                     continue
                 now = time.time()

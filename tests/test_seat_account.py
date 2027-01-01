@@ -879,6 +879,48 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         watch.live_state(self.seat, "claude", pane=(REPO / "tests/fixtures/claude-prompt-pane.txt").read_text(), cfg=self.cfg)
         self.assertEqual(self.answer()["reason"], "going back to its open work: Finish the endpoint")
 
+    def types_past(self, error):
+        """Its owner types after the alert of an hour of that error; the state a tick under way read before."""
+        config.card_path(NAME).unlink(missing_ok=True)
+        self.pane = error
+        for _ in range(2):
+            self.now += watch.GIVE_UP
+            self.meters(20, 20)
+            self.tick()
+        self.assertTrue(notify.last(NAME)["source"].startswith("stall:"))
+        before = watch.load_state()
+        self.now += 1
+        with patch.object(notify, "owner_messages", return_value=[{"at": self.now, "text": "continue"}]):
+            notify.answer_written(NAME)
+        self.assertIsNone(notify.last(NAME))
+        return before
+
+    def test_an_error_typed_past_leaves_a_refusal_already_acted_on_consumed(self):
+        watch.seat_write(NAME, usage_refusal={"line": "Usage limit reached", "at": self.now, "handled": True})
+        self.types_past("API Error: 500")
+        self.pane = LIMIT       # redrawn in the turn they began
+        self.tick()
+        self.assertEqual((self.commands, config.session_records()[NAME]["account"]), ([], "default"))
+
+    def test_a_tick_under_way_as_its_owner_types_alerts_of_no_older_error(self):
+        self.meters(20, 20)
+        self.pane = "API Error: 500"
+        self.tick()
+        state = self.types_past("API Error: 429 rate limit")
+        self.assertIn(NAME, state["stalls"])
+        self.pane = "API Error: 500"
+        watch.health(self.cfg, state, False, self.logs.append)
+        watch.save_state(state)
+        self.assertIsNone(notify.last(NAME))
+
+    def test_a_quiet_stall_ends_as_a_rate_limit_takes_its_screen(self):
+        self.meters(20, 20)
+        for self.pane in ["Error: unable to continue; the connection was lost"] * 2 + ["API Error: 429 rate limit"]:
+            self.now += watch.GIVE_UP
+            self.meters(20, 20)
+            self.tick()
+        self.assertEqual((notify.last(NAME), self.answer()["reason"]), (None, "retrying: rate limit"))
+
     def test_a_passing_error_is_typed_past_though_its_turn_had_a_question_open(self):
         """No hook of Codex says a turn failed: its seat's last word stays that prompt's."""
         for error in ("API Error: 429 rate limit", "API Error: 500"):
