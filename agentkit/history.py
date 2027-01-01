@@ -899,16 +899,18 @@ def _update(connection, run_id, fields):
     connection.execute(f"UPDATE runs SET {columns} WHERE run_id=?", [*values, run_id])
 
 
-def add_seconds(run_id, step, seconds, *, log=None):
-    """Add one completed step duration to its cumulative column."""
-    if step not in STEP_COLUMNS or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
+def add_seconds(run_id, step, seconds, *, connection=None, log=None):
+    """Add one completed step duration to its cumulative column, in the transaction of a caller
+    that has the writer's turn (`connection`) or in a write of its own."""
+    column = STEP_COLUMNS.get(step)
+    if column is None or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
         return
-    _write(lambda connection: _add_seconds(connection, run_id, step, max(0.0, seconds)), log)
 
+    def add(connection):
+        connection.execute(f"UPDATE runs SET {column}=COALESCE({column},0)+? WHERE run_id=?",
+                           (max(0.0, seconds), run_id))
 
-def _add_seconds(connection, run_id, step, seconds):
-    column = STEP_COLUMNS[step]
-    connection.execute(f"UPDATE runs SET {column}=COALESCE({column},0)+? WHERE run_id=?", (seconds, run_id))
+    add(connection) if connection else _write(add, log)
 
 
 def add_wait(run_id, wait, seconds, at=None, *, began=None, kind=None, log=None):
@@ -2268,7 +2270,7 @@ def close_step(run_id, at=None, *, keep=False, log=None):
         since = entry[1]
         end = max(since, at)
         with connection:
-            _add_seconds(connection, run_id, step, end - since)
+            add_seconds(run_id, step, end - since, connection=connection)
             phase(connection, run_id, step, opened, end)
         entry[1] = end
 
