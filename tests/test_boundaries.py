@@ -289,21 +289,24 @@ RULES = [
      "max": 0},
     # The next three are asked elsewhere and written at home alone.  Each line naming one, or
     # statement for the third, counts, whatever it does with it: a pattern of the ways to write
-    # one missed more at each review.
+    # one missed more at each review.  Only a plain question (`names`) is left out: a `.get` of
+    # the key, or whether the receipt exists.
     # A checkout whose work could not be saved is marked, and stays while it is: unmarked
-    # elsewhere, the only copy could go.  gc.py asks three times.
+    # elsewhere, the only copy could go.
     {"name": "kept checkout",
      "flags": (),
      "pattern": r"\bcheckout_kept\b",
+     "names": r"""\.get\(["']checkout_kept["']\)""",
      "home": ("agentkit/worktrees.py",),
-     "max": 3},
+     "max": 0},
     # A job's receipt written past job.py is written past the claim that keeps two schedulers off
-    # one job.  Three lines ask whether a job has that name, and three print where its receipt is.
+    # one job.  Three lines print where it is.
     {"name": "job receipt path",
      "flags": (),
      "pattern": r"\breceipt_path\(",
+     "names": r"\breceipt_path\([^()]*\)\.exists\(\)",
      "home": ("agentkit/job.py",),
-     "max": 6},
+     "max": 3},
     # How a seat's `ak wait` ended, and that it was told, is `wait_mark`'s to write, which first
     # makes sure the seat still has that wait.  notify.py clears a wait, and deliver.py copies a
     # mark of a run's own wait for its landing.
@@ -311,6 +314,7 @@ RULES = [
      "statements": True,
      "pattern": r"""\bwait\b.*\b(told|over)(["']|=)|\b(told|over)(["']|=).*\bwait\b|"""
                 r"seat_(write|put)\(.*\bwait\b",
+     "names": r"""\.get\(["'](told|over)["']\)""",
      "home": ("agentkit/watch.py",),
      "max": 2},
     # A recovery helper is its module's alone: each call of one elsewhere, or use as a callback,
@@ -451,7 +455,7 @@ def outside(rule):
     if "statements" in rule:
         return [f"{where}:{line}:{statement}" for where, text in product_python()
                 if where not in rule["home"] for line, statement in statements(text)
-                if re.search(rule["pattern"], statement)]
+                if re.search(rule["pattern"], re.sub(rule["names"], "", statement))]
     proc = subprocess.run(["git", "-C", str(REPO), "grep", "-n", "-I", "--no-color", "-E",
                            *rule["flags"], "-e", rule["pattern"], *SCOPE,
                            *(f":!{home}" for home in rule["home"])],
