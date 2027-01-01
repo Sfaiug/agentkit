@@ -134,6 +134,7 @@ class ModelsOpenOverIt(unittest.TestCase):
         self.assertIn("esc close", self.boxed(rows=12).screen().splitlines()[0])
         term = self.boxed(80, 3)
         self.assertRegex(term.screen().splitlines()[0], "^› Opus 5.5 .* ■ xhigh")
+        self.step(term)     # its new value on that row
 
     def test_it_opens_over_no_other_session_and_closes_no_other_box(self):
         Seat(self.home, "south-maps", screen="claude-working-pane.txt")
