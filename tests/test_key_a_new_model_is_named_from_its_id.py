@@ -25,6 +25,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akscreen import words
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
+from test_key_models_from_own_login import ticks
 
 OPENS = 60      # the first draw looks at every seat, which a loaded host makes slow
 # each configured model, by harness in the `c` screen's order, beside the name it reads as
@@ -84,7 +85,7 @@ class NamedFromItsId(unittest.TestCase):
         self.assertEqual(c_names(screen), [name for harness, models in NAMED.items()
                                            for name in [harness, *(said for *_, said in models)]])
 
-    def test_a_listed_model_reads_off_its_label_on_the_models_screen_and_once_added_on_a_row(self):
+    def test_a_listed_model_reads_off_its_label_in_the_list_and_once_added_on_a_row(self):
         akconfig.write(self.home, ["opus", "astra"])
         # Codex lists a model the table holds no label for under its maker's label, and its own
         # model by its id alone: the table's label for that wins
@@ -93,22 +94,15 @@ class NamedFromItsId(unittest.TestCase):
         term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         term.wait("esc leave", bound=OPENS)
         term.keys("c")
-        term.wait("› Opus 5.5")
-        term.keys("j", "j", "j")
-        term.wait("› Models")
-        term.keys("Enter")
-        term.wait("› Claude Code  Opus 5.5")
-        term.keys("j", "Enter")
+        term.drop("Codex")
         # after them Astra, which it does not list, the highlight on the one marked
-        term.wait(lambda screen: ["    □ 7.2 Vega", "    □ Codex's own model",
-                                  "›   ■ 6 Astra"]
-                  == [line for line in lines(screen) if "□" in line or "■" in line])
+        term.wait(lambda screen: "│[■]6 Astra" in screen
+                  and ticks(screen) == ["□ 7.2 Vega", "□ Codex's own model", "■ 6 Astra"])
         term.keys("Up", "Up", "Space")
-        term.wait(lambda screen: "  Codex        6 Astra, 7.2 Vega" in lines(screen)
-                  and "›   ■ 7.2 Vega" in lines(screen))
+        term.wait("│[■]7.2 Vega")
         name, entry = next(item for item in akconfig.read(self.home)["models"].items()
                            if item[1]["model"] == "gpt-7.2-vega")
-        for back in ("› Codex        6 Astra, 7.2 Vega", "› Models", "esc leave"):
+        for back in (lambda screen: "│" not in screen and "\n  7.2 Vega " in screen, "esc leave"):
             term.keys("Escape")
             term.wait(back)
         term.keys("Escape")

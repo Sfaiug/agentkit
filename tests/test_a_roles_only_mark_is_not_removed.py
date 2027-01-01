@@ -2,7 +2,6 @@
 
 import copy
 import unittest
-from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, menu, role_choices
@@ -60,14 +59,10 @@ class OnlyMark(Sandbox):
         self.cfg["models"]["other"] = dict(self.cfg["models"]["opus"])
         self.cfg["defaults"].update(orchestrator="other", workers=["opus"])
         before = copy.deepcopy(self.cfg)
-        with patch.object(menu, "config_page") as page, \
-                patch.object(menu, "_offered", return_value=[]):
-            menu.models_page(self.cfg, None)
-            rows, _ = page.call_args.args[1]()
-            choices, _ = rows[0][2]
-            tick = next(act for parts, act, *_ in choices() if parts[1][0] == "Opus 5.5")
-            self.assertEqual(tick(), "Opus 5.5 is the only orchestrator marked for new sessions: "
-                                    "mark another first")
+        rows, press = menu.model_lists(self.cfg, None)[1]("claude", ([], None))
+        opus = next(row for row, _, name, _ in rows if name == "Opus 5.5")
+        self.assertEqual(press(opus), "Opus 5.5 is the only orchestrator marked for new sessions: "
+                                      "mark another first")
         self.assertEqual(self.cfg, before)
 
 
