@@ -905,19 +905,30 @@ def _rejected_rebased_review(state, run_dir=None):
         return False
 
 
-def continue_line(state, run_dir=None):
+def worktree_gone(state):
+    """Whether the worktree the run recorded is gone, as `ak run resume` finds it: one that cannot
+    be looked at is no proof, and may yet come back."""
+    try:
+        return bool(state.get("worktree")) and not Path(state["worktree"]).is_dir()
+    except OSError:
+        return False
+
+
+def continue_line(state, run_dir=None, *, gone=None):
     """The way on from a FAIL at its round budget, an integration FAIL below it,
     a judged FAIL after the rebase with rounds left, a recorded post-rebase rejection
-    pending recovery, a reviewer that never answered, or a run parked `stalled`."""
-    if not state.get("run_id") or recorded_rescope(state):
+    pending recovery, a reviewer that never answered, or a run parked `stalled`.
+    A report passes its own `worktree_gone` reading so its advice agrees with its relaunch."""
+    if gone or not state.get("run_id") or recorded_rescope(state):
         return ""
-    if state.get("state") == "stalled":
-        return f"continue: ak run resume {state['run_id']}"
     # Only the no-verdict stop names its resume here: a quota-dry stop inside
     # review leaves the same `review_pending` behind, but its row already says which
     # window it waits for and the tick resumes it by itself.
-    if (state.get("state") == "exhausted" and state.get("review_pending")
-            and "gave no verdict twice" in (state.get("error") or "")):
+    no_verdict = (state.get("state") == "exhausted" and state.get("review_pending")
+                  and "gave no verdict twice" in (state.get("error") or ""))
+    if state.get("state") == "stalled" or no_verdict:
+        if gone is None and worktree_gone(state):
+            return ""
         return f"continue: ak run resume {state['run_id']}"
     if failed_at_budget(state):
         # A run can have spent more than its allocation. Other runs can only reduce the limit.

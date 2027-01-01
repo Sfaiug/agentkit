@@ -252,6 +252,26 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         with patch.object(versions, "exchange", exchange), self.assertRaises(KeyboardInterrupt):
             self.go_live()
 
+    def check_records(self, keep):
+        replaced, = set(keep.parent.iterdir()) - {keep}
+        for path in (self.clone, replaced, keep):
+            self.assertEqual((versions.owned(path) / "gitdir").read_text().strip(),
+                             str(path / ".git"))
+        return replaced
+
+    def test_back_repairs_an_intermediate_move_cut_off_after_the_swap(self):
+        self.go_live()
+        self.push("third")
+        self.go_live(final=False)
+        keep = versions.kept()
+        fourth = self.push("fourth")
+        self.interrupt_after_swap()
+        self.live(fourth)
+        with patch.dict(os.environ, {"AK_NOTIFY_SINK": "dry-run"}), redirect_stdout(io.StringIO()):
+            self.assertEqual(back.main([]), 0)
+        self.live(self.new)
+        self.check_records(keep)     # even when Git happened to leave live/.git pointing at the right record
+
     def test_intermediate_moves_repair_before_install_and_scan_after_it(self):
         self.go_live()
         third = self.push("third")
@@ -262,10 +282,7 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         def progress(done, total):
             if done == total - 1:     # install.sh is about to read the checkout
                 self.live(fourth)
-                replaced, = set(keep.parent.iterdir()) - {keep}
-                for path in (self.clone, replaced, keep):
-                    self.assertEqual((versions.owned(path) / "gitdir").read_text().strip(),
-                                     str(path / ".git"))
+                replaced = self.check_records(keep)
                 self.held.add(str(replaced))
 
         def processes():

@@ -184,12 +184,12 @@ gitcall.add_paths(".", ["locked/sub/absent-\u00e9", "ordinary", os.fsdecode(b"ra
                     gitcall.git(repo, "add", "node_modules/new")
                 (repo / "app.py").write_text("value = 2\n")
 
-                with gitcall.leftover_tree(repo) as (tree, index):
-                    self.assertEqual(gitcall.git(repo, "ls-tree", "-r", "--name-only", tree), "app.py")
+                with gitcall.leftover_commit(repo) as (head, index):
+                    self.assertEqual(gitcall.git(repo, "ls-tree", "-r", "--name-only", head), "app.py")
                     self.assertEqual(gitcall.git(repo, "ls-files", env=index), "app.py")
                 logs = []
                 gitcall.commit_leftovers(repo, logs.append, set(), {"title": "fix api"})
-                self.assertEqual(gitcall.git(repo, "rev-parse", "HEAD^{tree}"), tree, logs)
+                self.assertEqual(gitcall.git(repo, "rev-parse", "HEAD^{tree}"), gitcall.git(repo, "rev-parse", f"{head}^{{tree}}"), logs)
                 self.assertEqual(gitcall.git(repo, "ls-files"), "app.py")
                 self.assertEqual(any(f"unstaged {len(new)} " in line for line in logs), bool(new), logs)
 

@@ -1079,8 +1079,10 @@ def _recovery_line(state, run_id):
     """Why a run needs recovery, and the bare resume that gives it, except where its checkout is gone
     and for a FAIL: only its `continue_line` names that one's resume."""
     reason = transitions.recovery_reason(state)
-    if state.get("state") == "fail" or not Path(state.get("worktree") or ".").is_dir():
+    if state.get("state") == "fail":
         return reason
+    if transitions.worktree_gone(state):
+        return reason.removesuffix(f"; parked: ak run resume {run_id}")
     return f"{reason}; ak run resume {run_id} offers recovery"
 
 
@@ -1334,6 +1336,10 @@ def cmd_status(argv):
     if wanted:
         for directory, job in receipts:
             if directory.name == wanted:
+                waiting = job_handback_waiting(job)
+                if pending and not waiting:
+                    print("[]" if machine else "no pending result")
+                    return 0
                 if machine:
                     print(json.dumps(job_row(directory, job), indent=2))
                     return 0
@@ -1349,7 +1355,7 @@ def cmd_status(argv):
                     if task.get("verdict_line"):
                         line += f"  {task['verdict_line']}"
                     print(line)
-                if waiting := job_handback_waiting(job):
+                if waiting:
                     print(f"  {waiting}")
                 print(f"  record/log: {jobs.receipt_path(directory)} {directory}/log.txt")
                 return 0

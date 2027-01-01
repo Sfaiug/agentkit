@@ -5,10 +5,12 @@ what the answer key cannot see from outside.  Runs tmux itself, on a server of i
 import fcntl
 import os
 import re
+import select
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from fixtures.sandbox import Sandbox
@@ -50,6 +52,22 @@ class NamesWhatItTold(Sandbox):
         self.assertEqual(rc, 0)
         self.ids[name] = sid
         self.assertEqual(self.tmux("set-option", "-t", f"={name}:", orch.MARK, "1")[0], 0)
+
+    def end_server(self):
+        """End the server so that the next start, on the same socket path, makes a new one.
+        `kill-server` returns before the server exits, and a pane's child forked but not yet
+        through its exec holds the listening socket even after that: a client that reaches
+        either fails with `server exited unexpectedly`."""
+        rc, out = self.tmux("display-message", "-p", "#{pid} #{socket_path}")
+        self.assertEqual(rc, 0)
+        pid, path = out.split(" ", 1)
+        server = os.pidfd_open(int(pid))
+        try:
+            self.assertEqual(self.tmux("kill-server")[0], 0)
+            self.assertTrue(select.select([server], [], [], 60)[0], "tmux server still up")
+        finally:
+            os.close(server)
+        Path(path).unlink(missing_ok=True)
 
     def logged(self, *args, **kw):
         self.calls.append(args)
@@ -216,12 +234,12 @@ class NamesWhatItTold(Sandbox):
         self.assertTrue(rec(wanted, self.fail))
         # A restarted server can reuse the same id, name, and digest; pid still blocks it.
         with patch.object(os, "urandom", lambda n: bytes(n)):
-            self.tmux("kill-server")
+            self.end_server()
             self.start_seat("acme")
             statusbar.redress(dict(name="acme"), dict(word="working"), mine=[])
             original, restarted = self.told(), []
             self.assertFalse(rec({"acme": task}, lambda n: (
-                self.tmux("kill-server"), self.start_seat(n),
+                self.end_server(), self.start_seat(n),
                 statusbar.redress(dict(name=n), dict(word="working"), mine=[]),
                 restarted.append(self.told()), task)[4]))
             self.assertEqual((restarted, self.told()), ([original], original))
@@ -372,7 +390,7 @@ class NamesWhatItTold(Sandbox):
         with look.one_look():
             statusbar._write("acme", "idle")
             old = self.ids["acme"]
-            self.assertEqual(self.tmux("kill-server")[0], 0)
+            self.end_server()
             self.start_seat("acme")
             self.assertEqual(self.ids["acme"], old)
             self.set_home("acme", config.STATE)
@@ -400,7 +418,7 @@ class NamesWhatItTold(Sandbox):
 
     def test_a_restart_while_waiting_for_the_lock_keeps_the_foreign_bar(self):
         def restart():
-            self.assertEqual(self.tmux("kill-server")[0], 0)
+            self.end_server()
             self.start_seat("other")
             self.assertEqual(self.ids["acme"], self.ids["other"])
             self.set_home("other", config.STATE)
