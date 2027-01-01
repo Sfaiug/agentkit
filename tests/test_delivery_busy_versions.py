@@ -75,7 +75,7 @@ class BusyVersionsTidy(unittest.TestCase):
         return path
 
     def populate(self):
-        """Create the fixture versions and return (entries_by_name, held_paths, link_target)."""
+        """Create the fixture versions and return (entries_by_name, held_paths, targets)."""
         entries = {
             name: self.add_worktree(self.versions_dir / name)
             for name in ("v-busy", "v-busy-sibling", "v-child", "v-kept",
@@ -97,16 +97,21 @@ class BusyVersionsTidy(unittest.TestCase):
         keep.parent.mkdir(parents=True, exist_ok=True)
         keep.symlink_to(entries["v-kept"] / "bin" / "ak")
         # a link to a checkout elsewhere that nothing holds
-        target = self.add_worktree(self.root / "target")
-        entries["v-link"] = self.versions_dir / "v-link"
-        entries["v-link"].symlink_to(target)
+        targets = {
+            "free": self.add_worktree(self.root / "target-free"),
+            "held": self.add_worktree(self.root / "target-held"),
+        }
+        raced = self.versions_dir / "v-raced"
+        raced.symlink_to(targets["free"])
+        entries["v-raced"] = raced
 
         held = {
             str(entries["v-busy"].resolve()),
             str(entries["v-child"].resolve() / "agentkit" / "versions.py"),
             str((self.versions_dir / "v-prefix-other").resolve()),
+            str(targets["held"].resolve()),
         }
-        return entries, held, target
+        return entries, held, targets
 
     def run_tidy(self, held, *, last=None, fail_repair=False, before_status=None, after_status=None):
         real_git = versions.git
@@ -170,13 +175,13 @@ class BusyVersionsTidy(unittest.TestCase):
         self.assertTrue((path / "late.txt").is_file())
 
     def test_protected_versions_skip_status_and_ordinary_removals_stay_unchanged(self):
-        entries, held, target = self.populate()
-        raced = entries["v-raced"] = self.add_worktree(self.versions_dir / "v-raced")
+        entries, held, targets = self.populate()
+        swung = entries["v-swung"] = self.add_worktree(self.versions_dir / "v-swung")
 
         def become_link(path):
-            if path == raced:
-                raced.rename(self.root / "moved")
-                raced.symlink_to(target)
+            if path == swung:
+                swung.rename(self.root / "moved")
+                swung.symlink_to(targets["free"])
 
         repairs, listed, statuses, removes = self.run_tidy(held, after_status=become_link)
 
@@ -186,10 +191,10 @@ class BusyVersionsTidy(unittest.TestCase):
             set(repairs[0]),
             {str(self.live), *(str(path) for path in entries.values())},
         )
-        protected = {entries[name] for name in ("v-busy", "v-child", "v-kept", "v-link")}
+        protected = {entries[name] for name in ("v-busy", "v-child", "v-kept", "v-raced")}
         self.assertEqual(listed, set(entries.values()) - protected)
         self.assertEqual(set(statuses), listed - {entries["v-dirty"]})
-        self.assertEqual(statuses[raced], (0, ""))
+        self.assertEqual(statuses[swung], (0, ""))
         self.assertNotEqual(statuses[entries["v-failed"]][0], 0)
 
         # ordinary removals happen; dirty, failed-status, protected and links stay
@@ -197,20 +202,21 @@ class BusyVersionsTidy(unittest.TestCase):
         self.assertEqual({p.name for p in removes}, removed)
         self.assertEqual({p.name for p in self.versions_dir.iterdir()}, set(entries) - removed)
         self.assertEqual((entries["v-dirty"] / "extra.txt").read_text(), "local\n")
-        self.assertTrue((target / "bin" / "ak").is_file())
+        for target in targets.values():
+            self.assertTrue((target / "bin" / "ak").is_file())
 
     def test_a_mac_cannot_say_what_is_in_use_so_the_version_replaced_last_stays_and_others_go(self):
-        entries, _, target = self.populate()
+        entries, _, targets = self.populate()
         with patch.object(sys, "platform", "darwin"):
             removes = self.run_tidy(None, last=entries["v-clean"])[3]
-        stay = {"v-clean", "v-kept", "v-dirty", "v-failed", "v-tracked", "v-link"}
+        stay = {"v-clean", "v-kept", "v-dirty", "v-failed", "v-tracked", "v-raced"}
         self.assertEqual({p.name for p in removes}, set(entries) - stay)
-        self.assertTrue((target / "bin" / "ak").is_file())
+        self.assertTrue((targets["free"] / "bin" / "ak").is_file())
 
     @patch.object(sys, "platform", "linux")
     def test_unknown_process_snapshot_repairs_all_and_skips_every_status(self):
         entries, _, _ = self.populate()
-        repairs, listed, statuses, removes = self.run_tidy(None)
+        repairs, listed, statuses, removes = self.run_tidy(None, last=entries["v-clean"])
 
         self.assertEqual(len(repairs), 1)
         self.assertEqual(
