@@ -137,8 +137,6 @@ class NoteScreen(unittest.TestCase):
         # Notifications, above Machines, Settings, Your runs; then opened
         screen.send(DOWN * 30 + b"\x1b[A" * 3 + ENTER)
         screen.screen("config · notifications", after=mark)
-        screen.send(ENTER)
-        screen.screen("config · discord", after=mark)
         # The screen as Enter left it, which ends what moves first (motion.Clock.rest): the way
         # down drew Notifications lit too, its row above still fading.
         before = screen.screen("config", after=mark,
@@ -146,13 +144,11 @@ class NoteScreen(unittest.TestCase):
                                                        for line in lines))
         self.assertIn("Notifications", screen.highlighted(before))
         mark = len(screen.text())
-        screen.send(DOWN + ENTER + b"https://acme.invalid/hook\r")     # typed under Webhook
-        screen.screen("config · discord", after=mark, where=lambda lines: any(
+        screen.send(ENTER + b"https://acme.invalid/hook\r")     # typed under Discord's step
+        screen.screen("config · notifications", after=mark, where=lambda lines: any(
             line.strip().startswith("discord: ") for line in lines[2:-2]))
         self.assertNotIn("\x1b[?1049l", screen.text()[mark:])
         mark = len(screen.text())
-        screen.send(ESC)
-        screen.screen("config · notifications", after=mark)
         screen.send(ESC)
         self.assertEqual(screen.screen("config", after=mark)[1:], before[1:])
         mark = len(screen.text())

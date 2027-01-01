@@ -91,8 +91,9 @@ class Connected(Sandbox):
 
     def test_no_answer_and_another_reader_are_said(self):
         self.api.script(refused(409), refused(401), refused(502))
-        for said in ("another program", "does not know this token", "did not answer"):
+        for said in ("another program", "does not know this token"):
             self.fails(said, channels.telegram_chat, TOKEN, "c0de")
+        self.assertIsNone(channels.telegram_chat(TOKEN, "c0de"))    # and may be asked again
         self.assertFalse(self.path.exists())
 
     def test_the_file_keeps_the_rest_and_is_written_anew_when_damaged(self):
