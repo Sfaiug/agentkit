@@ -145,13 +145,24 @@ class Notifications(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {
                 "on": "push", "push": {"topic": topic}, "needs": True, "done": True})
             self.assertEqual(sink.pages(), ["🙋 Needs you · checkout-speed"])
-            term.keys("Up", "Up", "Right", "Enter")     # its steps again, for a second phone
+            term.keys("Up", "Up", "Enter")      # its steps again, for a second phone
             term.wait(f"  2  Subscribe in it to {topic}\n")
             term.keys("Escape")     # its message again
             term.wait("│ Phone push")
 
+    def test_an_arrow_goes_to_the_place_it_points_at(self):
+        with Home() as home:
+            term = Terminal(home, size=(40, 24), env={"NO_COLOR": "1"})
+            term.open("Notifications")
+            for keys, lit in (("Up", "] Telegram"), ("Down", "] Discord"),      # from under it
+                              ("Down Down", "] is done")):
+                term.keys(*keys.split())
+                term.wait(lit)
+            term.type("\x1b[<64;7;7M" * 2)      # one swipe, as ↑ twice
+            term.wait("] Discord")
+
     def test_a_short_screen_shows_every_step_before_enter_connects(self):
-        for size, to_phone in (((100, 12), ("Left", "Left")), ((40, 12), ("Up",))):
+        for size, to_phone in (((100, 12), ("Left", "Left")), ((40, 12), ("Up", "Right"))):
             with self.subTest(size=size), Home() as home, Sink(home) as sink:
                 term = Terminal(home, size=size, env={"NO_COLOR": "1"})
                 term.open("Notifications")
@@ -281,7 +292,7 @@ class Notifications(unittest.TestCase):
             if path.exists():
                 self.assertLessEqual({f"From: {sender}", f"To: {to}"}, set(box.mails[-1].decode().splitlines()))
                 self.assertEqual(json.loads(path.read_text())["email"]["password"], password)
-                term.keys("Up", "Up", "Right", "Right", "Enter")        # its steps again
+                term.keys("Up", "Up", "Right", "Enter")     # its steps again
         term.type("\r\rother@acme.test\r")      # whose password is not the one saved
         term.wait("settings\n\n\n  ⏎ connect")
         term.keys("Escape", "Up", "Up")         # away to another place, and back by the pointer
