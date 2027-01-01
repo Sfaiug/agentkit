@@ -121,7 +121,8 @@ def _unpublish(fd):
     # A duplicate can keep the lock after unmap. Restore the staging name without
     # writing to the payload, which may have other links or have been replaced.
     with suppress(*_ERRORS):    # retirement must not mask a stop from unlink
-        os.close(os.open("report", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd))
+        # The directory may already hold the last available descriptor.
+        os.mknod("report", 0o600, dir_fd=fd)
 
 
 def _remove_published(path, directory, payload):

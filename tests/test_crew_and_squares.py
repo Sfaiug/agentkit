@@ -376,7 +376,7 @@ class CrewAndSquares(Sandbox):
                     raw = backup.read_bytes()
                     self.assertEqual(len(activity.current(directory)), 1)
                     if action in ("clear", "replace"):
-                        with patch.object(activity, "_copy", side_effect=OSError):
+                        with descriptors(1), patch.object(activity, "_copy", side_effect=OSError):
                             if action == "clear":
                                 show()
                             else:
@@ -537,11 +537,12 @@ class CrewAndSquares(Sandbox):
                 show(child=33)
             raise record.StopRequested
 
-        with retained_lock(), activity.progress(directory, "test") as show:
+        with activity.progress(directory, "test") as show:
             show(child=22)
             report, = directory.glob("*/*.progress.json")
             with (patch.object(activity, "_copy", side_effect=OSError),
-                  patch.object(os, "unlink", stop), patch.object(os, "close", close_error),
+                  patch.object(os, "unlink", stop), patch.object(os, "mknod", side_effect=PermissionError),
+                  patch.object(os, "close", close_error),
                   self.assertRaises(record.StopRequested)):
                 show()
             self.assertEqual(activity.current(directory), [])
@@ -558,7 +559,7 @@ class CrewAndSquares(Sandbox):
             with patch.object(activity, "_copy", side_effect=OSError):
                 show(child=33)
             self.assertEqual(activity.current(directory), [("test", 10000, {"child": 22})])
-            with report.open("wb") as restore:
+            with report.open("wb") as restore, descriptors(1):
                 show()
                 restore.write(raw)
             show(child=44)
