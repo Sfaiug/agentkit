@@ -202,6 +202,17 @@ class Cleanup(Sandbox):
         self.assertTrue(run_record.branch_gone(run_record.read_state(directory)))
         self.assertIsNone(transitions.change_on(branch, self.repo))
 
+    def test_a_cleaned_runs_result_no_longer_opens_with_its_resume(self):
+        directory, wt, _ = self.receipt("failed", state="fail", verdict="FAIL", rounds=1, round_summaries=[
+            {"round": 1, "verdict": "FAIL", "done_when": True, "finding_count": 1, "files": {}, "summary": ""}])
+        result = directory / "result.md"
+        handback.save_result(directory, opening=handback.result_opening(directory, run_record.read_state(directory)))
+        self.assertIn("ak run resume failed", result.read_text())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(stop.cmd_clean(["failed"]), 0)
+        self.assertFalse(wt.exists())
+        self.assertNotIn("ak run resume", result.read_text())
+
     def test_unconfirmed_merge_keeps_the_change_on_its_branch(self):
         self.assertFalse(run_record.branch_gone({"state": "fail", "merged": "false"}))
         for name, merged in (("draft", "false"), ("failed", True), ("unmerged", False)):

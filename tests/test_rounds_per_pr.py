@@ -271,7 +271,7 @@ class RoundsPerPr(Sandbox):
         launch = self.launch("20260102-0900-fix-parser")
         opts = {"--rounds": None, "--no-worktree": False, "--no-merge": False}
         logs = []
-        with self.assertRaises(config.Error) as refused:
+        with self.assertRaises(run.Refused) as refused:
             run.loop(self.cfg, launch, task, opts, logs.append)
         self.assertIn("3 review rounds spent on branch ak/fix-parser across 2 runs",
                       str(refused.exception))

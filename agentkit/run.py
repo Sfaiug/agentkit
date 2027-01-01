@@ -443,7 +443,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                                                  change=change, exclude=run_dir,
                                                  what=f"branch {from_branch}")
                     if why:
-                        raise config.Error(f"{task_path}: {why}")
+                        raise Refused(f"{task_path}: {why}")
             if opts["--no-worktree"]:
                 wt, branch = repo, gitcall.current_branch(repo, env)
                 log(f"no worktree: working directly in {wt} on {branch}")
@@ -1826,7 +1826,7 @@ def refused(run_dir, exc, log, cfg, printed=False):
     its seat told -- by the `ak run` the seat typed itself when `printed`, which prints the
     refusal where it was asked (`printed_at_launch`), else by a hand-back."""
     state = mark_state(run_dir, "error", str(exc), log)
-    record_result(run_dir, state, log, cfg)
+    record_result(run_dir, state, log, cfg, again=not isinstance(exc, Refused))
     if printed:
         printed_at_launch(run_dir, state, log)
     else:
@@ -3188,7 +3188,8 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
             reason = repr(exc)
             log(f"error: {reason}")
         state = mark_state(run_dir, "error", reason, log)
-        record_result(run_dir, state, log, cfg)   # the hand-back names it; it has to exist
+        # the hand-back names it; it has to exist
+        record_result(run_dir, state, log, cfg, again=not isinstance(exc, Refused))
         announce(state, run_dir, log, cfg)
         stop_after_finally = True
         if isinstance(exc, config.Error):
