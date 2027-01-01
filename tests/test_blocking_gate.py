@@ -300,12 +300,13 @@ class BlockingGate(unittest.TestCase):
         self.assertNotIn("## Fix delta", prompt)
         self.assertEqual(prompt.count("## Diff ("), 1)
 
-    def test_a_fix_reaches_its_reviewer_whatever_the_checkout_holds_or_sets(self):
-        self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
-        (self.wt / self.head).mkdir()       # a folder named like the commit before
-        (self.wt / self.head / "report").write_text("kept\n")
+    def test_the_change_and_fix_reach_the_reviewer_whatever_the_checkout_holds_or_sets(self):
         (self.wt / ".git/info/attributes").write_text("*.py diff=py\n")
         run.git(self.wt, "config", "diff.py.textconv", "missing-pretty-printer")
+        self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        self.assertIn('+mode = "branch"', self.prompt().split("## Diff (", 1)[1])
+        (self.wt / self.head).mkdir()       # a folder named like the commit before
+        (self.wt / self.head / "report").write_text("kept\n")
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
         self.assertEqual(self.review(), "PASS")
         self.assertIn('+mode = "fixed"', self.prompt().split("## Fix delta", 1)[1])
