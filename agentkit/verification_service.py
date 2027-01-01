@@ -148,7 +148,7 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
     the checkout format and raises `verification.Deferred` if temporarily unavailable.
     New debt makes coverage incomplete, owing the pairs in `owed`
     it neither owes nor credits. `probe(repo, tip)` runs only once
-    `verification_history.subject` reads tip, and pays only as a whole run of that rule blob,
+    `verification_history.subject` reads tip, and pays only as a whole run of that rule source,
     command and tree. Unknown leaves any earlier pass intact. Without checkpoint's whole
     first-parent line to tip (checkpoint None at a cold start), tip is observed alone and
     coverage turns incomplete, keeping earlier debt and failure. Published pairs in `owed`

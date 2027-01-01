@@ -254,6 +254,25 @@ class RegressionFailsBefore(unittest.TestCase):
         lp = self.loop(["true", "test -n \"$AK_SHARD\" || PYTHONPATH=. python3 tests/check.py"])
         self.assertEqual(roundloop.own_checks(lp), ["true"])
 
+    def test_only_the_single_review_proof_keeps_its_unsharded_meaning_on_resume(self):
+        proof = 'test -z "$AK_SHARD"'
+        suite = ': "$AK_SHARD"; sh suite.sh'
+        state = self.loop().state
+        state["followup"] = {"run": "source", "check": proof}
+        record.save_state(self.directory, state)
+        resumed = self.loop([proof], record.read_state(self.directory), suite)
+        self.assertEqual(roundloop.own_checks(resumed), [proof])
+        self.assertEqual(resumed.once, [suite])
+        self.assertTrue(gate.names_shard(resumed.once[0]))
+        self.assertEqual(roundloop.own_checks(self.loop([proof, "true"], state)), ["true"])
+        self.assertEqual(roundloop.own_checks(self.loop([suite], state)), [])
+        moved = self.loop([], state, suite=proof)
+        self.assertEqual(roundloop.own_checks(moved), [])
+        self.assertTrue(gate.names_shard(moved.once[0]))
+        for job in ({"repair": {"command": proof}}, {"night": "last"}, {"split_suite": suite},
+                    {"tidy_suite": suite}):
+            self.assertEqual(roundloop.own_checks(self.loop([proof], {**state, **job})), [], job)
+
     def test_the_suite_the_loop_added_is_no_check_of_the_task_s_own(self):
         # it would fail on base; the task's own check does not, whatever the target declares
         self.fixed()

@@ -16,6 +16,8 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,8 +25,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from fixtures.akbin import rerun_on_tmpfs
-from fixtures.sandbox import account_home
+from fixtures.sandbox import SHM
 from agentkit import config, gitcall, hand_in, prompts, run, stop, transitions, turns, worker
 from fixtures.rounds import fixture_workers, local_adapters
 
@@ -41,15 +42,25 @@ def probe(expression):
     return "python3 -S -c " + shlex.quote(f"import api; raise SystemExit(0 if ({expression}) else 7)")
 
 
+def proof(cmd, limit, *, cwd, first, env, output, stdin, stderr, **_kw):
+    # These probes only need a disposable copy of this tiny repository. Building a worker
+    # box for every revision of every finding outlasted the file's budget on busy hosts.
+    with tempfile.TemporaryDirectory(dir=SHM) as copy:
+        shutil.copytree(cwd, copy, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+        subprocess.run(["bash", "-ec", first], cwd=copy, env=env, check=True)
+        code = subprocess.call(cmd, cwd=copy, env=env, stdin=stdin, stdout=output, stderr=stderr)
+        return code, "", False
+
+
 class BlockingGate(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-gate-")
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-gate-", dir=SHM)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         fixture_workers(self.stack)
-        self.stack.enter_context(account_home(self.root))
+        self.stack.enter_context(patch.object(worker, "boxed", proof))
         self.stack.enter_context(patch.dict(os.environ, {
             "HOME": str(self.root), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "PYTHONDONTWRITEBYTECODE": "", "PYTHONPYCACHEPREFIX": "", "AGENTKIT_SESSION": "",
@@ -576,5 +587,4 @@ class BlockingGate(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    rerun_on_tmpfs(REPO)
     unittest.main(verbosity=2)

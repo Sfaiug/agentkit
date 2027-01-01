@@ -224,6 +224,19 @@ class Join(JoinBench):
         with patch.object(gitcall, "git_bytes", side_effect=config.Error("unreadable")):
             self.assertFalse(self.decided(lp))
 
+    def test_a_regular_test_replacing_a_link_needs_proof_that_it_ran(self):
+        lp = self.passed()
+        name = "test_release.sh"
+        (self.owner / name).symlink_to("release.py")
+        self.advance()
+        run.git(lp.wt, "fetch", "origin")
+        run.git(lp.wt, "rebase", "origin/main")
+        (lp.wt / name).unlink()
+        (lp.wt / name).write_text("true\n")
+        self.commit(lp)
+        self.assertFalse(self.ahead(lp, "t/ok.sh"))
+        self.assertTrue(self.ahead(lp, name))
+
     def test_a_moved_test_waits_once_a_rebase_brings_it_the_targets_edits(self):
         lines = [f"echo {n}\n" for n in range(20)]
         lp = self.passed(kit="".join(lines))

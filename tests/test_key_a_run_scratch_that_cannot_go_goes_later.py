@@ -11,11 +11,11 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import boxable, Home
+from fixtures.akbin import _FILES, boxable, Home
 from fixtures.garbage import run
 
 
-@unittest.skipUnless(boxable(), "no bwrap able to box a collection here")
+@unittest.skipUnless(boxable(_FILES), "no bwrap able to give the collection a /tmp of its own")
 class ARunScratchThatCannotGoGoesLater(unittest.TestCase):
     def setUp(self):
         self.home = self.enterContext(Home())

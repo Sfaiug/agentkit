@@ -494,7 +494,7 @@ def keep_times(live, new, commit):
 
 def switch(live, commit, *, rollback=False):
     """Put `commit` live at `live`, swapped in whole: "" once it is or there is nothing to move,
-    else why not, `live` then as it was. Forward only, except a rollback to an ancestor."""
+    None to wait for a tick, else why it failed. Forward only, except a rollback to an ancestor."""
     from . import update
     live = live.resolve()       # a link at ~/agentkit stays, and what it names is swapped
     if rollback:
@@ -524,15 +524,17 @@ def switch(live, commit, *, rollback=False):
         new.chmod(live.stat().st_mode & 0o7777)    # mkdtemp's is the owner's alone
         keep_times(live, new, commit)
         with holding():     # a tick of the version replaced, completing between them, would take it
-            # Until now a tick completing on the current install can still make it final.
-            # From the exchange on, even a move cut short owes the new install.
-            pending.touch()
-            # before the exchange, which leaves the version replaced at `new`: a move cut off
-            # right after it is kept too. Further moves keep both the link and its time.
-            if not rollback and not os.path.lexists(keep):
-                keep.parent.mkdir(parents=True, exist_ok=True)
-                keep.symlink_to(new / "bin" / "ak")
-            exchange(live, new)
+            # A tick may have started during checkout and can still confirm this folder.
+            deferred = not rollback and update._waits_for_tick()
+            if not deferred:
+                # From the exchange on, even a move cut short owes the new install.
+                pending.touch()
+                # before the exchange, which leaves the version replaced at `new`: a move cut off
+                # right after it is kept too. Further moves keep both the link and its time.
+                if not rollback and not os.path.lexists(keep):
+                    keep.parent.mkdir(parents=True, exist_ok=True)
+                    keep.symlink_to(new / "bin" / "ak")
+                exchange(live, new)
     except OSError as exc:
         if not owed:
             pending.unlink(missing_ok=True)
@@ -540,6 +542,9 @@ def switch(live, commit, *, rollback=False):
             keep.unlink(missing_ok=True)
         remove(new)
         return f"{new} could not be swapped in for {live}: {exc}"
+    if deferred:
+        remove(new)     # outside holding() so the tick can finish
+        return None
     if rollback:
         keep.unlink(missing_ok=True)
     if intermediate:

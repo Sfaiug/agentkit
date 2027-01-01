@@ -33,7 +33,8 @@ from fixtures.clock import Clock
 from fixtures.sandbox import account_home
 from test_capacity_reserve_before_slots import descriptors
 from agentkit import (config, delivery_latency, gate, gitcall, helper, history, land, machine_turn,
-                      machines, piece_activity, record, verification_delta, verification_worker, worker)
+                      machines, piece_activity, record, suite_times, verification_delta,
+                      verification_worker, worker)
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
 NEW = f"ak-helper:new-{os.getuid()}-{os.getgid()}"    # the Mac's name for ak's ak-helper:new
@@ -48,6 +49,7 @@ echo "$5" >>"$here/calls"
 case $5 in
 probe) printf 'cpus 6\nload 0\nroom_mb 524288\n' ;;
 prepare) echo "$7" >>"$here/images"; cat >"$here/parcel.tar" ;;
+reports) printf '\0\0\0\0' ;;
 run) echo "$9 ${10} ${12}" >>"$here/sizes"
   [ -e "$here/code-${12%/*}" ] && { echo "acme broke ${12}"; exit "$(cat "$here/code-${12%/*}")"; }
   echo "helper ran ${12}"; AK_SHARD=${12} exec bash -c "${16}" ;;
@@ -270,7 +272,7 @@ class SuiteHelper(unittest.TestCase):
 
     def test_helper_reports_can_disqualify_an_attempt_without_changing_the_result(self):
         def reports(away, shard):
-            return {"1/6": (b"a", b"a", b"", b""),   # exited zero
+            return {"1/6": (b"a", b"a", b"", b""),   # exited zero: red, and again here
                     "2/6": None,                       # unreadable flakes
                     "3/6": (b"b", b"", b"", b""),     # busy after running b
                     "5/6": (b"c", b"", b"c", b"")}.get(shard, (b"",) * 4)
@@ -282,7 +284,54 @@ class SuiteHelper(unittest.TestCase):
         with patch.object(helper, "reports", reports), patch.object(helper, "failed", failed):
             self.check({3: gate.SUITE_BUSY, 4: gate.SUITE_BUSY}, split_attempts=attempts, flaky=flakes)
         self.assertEqual(flakes, ["c"])
-        self.assertCountEqual(attempts, [None] * 3 + [(f"{i}/6", False, set()) for i in range(3, 7)])
+        self.assertCountEqual(attempts, [None] * 3 + [("1/6", False, {"a"}), ("1/6", False, set())]
+                              + [(f"{i}/6", False, set()) for i in range(3, 7)])
+
+    def test_failed_tests_a_piece_named_there_make_its_exit_zero_red_and_drop_its_times(self):
+        run_dir = config.RUNS / "acme"
+        run_dir.mkdir()
+        history.start_run(run_dir.name, repo=self.repo)
+        for test in ("t_tax", "t_price"):
+            (self.repo / test).touch()
+        passes = ('if [ "$AK_SHARD" = 1/6 ] && [ -z "$AK_FAILED" ]; then echo "PASS  t_tax (3s)"; fi; '
+                  'if [ "$AK_SHARD" = 2/6 ]; then echo "PASS  t_price (150s)"; fi; '
+                  '[ -z "$AK_ONLY" ] || cp "$AK_ONLY" "$AK_RAN"')
+        fails = passes + '; [ -z "$AK_FAILED" ] || echo t_tax >"$AK_FAILED"'
+        quits = passes + '; [ "$AK_SHARD" != 1/6 ] || [ -n "$AK_FAILED" ]'    # nonzero there alone
+        named = (b"t_tax", b"t_tax", b"", b"")
+        red, gone = [("acme-mac", 1)], [("acme-mac", helper.LOST)]
+        for name, suite, report, rows, flakes in (
+                ("passes again here", passes, named, red + [("here", 0)] * 2, ["t_tax"]),
+                ("fails again here", fails, named, red + [("here", 1)] * 2, []),
+                ("unread, passes here", passes, None, gone + [("here", 0)], []),
+                ("unread, fails here", fails, None, gone + [("here", 1)] * 3, []),
+                ("nonzero there", quits, named, red + [("here", 0)] * 2, ["t_tax"]),
+                ("nonzero there, unread", quits, None, red + [("here", 0)], [])):
+            with self.subTest(name):
+                raw, flaky, asked, timings = [], [], [], {}
+
+                def reports(_away, shard):
+                    asked.append(shard)
+                    return report if shard == "1/6" else (b"",) * 4
+
+                with patch.object(helper, "reports", reports), patch.object(
+                        helper, "failed", return_value=None) as separate:
+                    ok, text = gate.run_done_when(
+                        [suite], self.repo, run_dir / "live.log", None, exits=raw, flaky=flaky,
+                        timings=timings, blamed=True, split_attempts=[],
+                        checked=(run_dir, name, "landing", "a" * 40))
+                self.assertEqual((ok, flaky), (suite != fails, flakes), text)
+                self.assertCountEqual(
+                    raw, [[0]] * 5 + [[int(suite == quits)] + [0] * (len(rows) - 1)])
+                self.assertEqual(timings, {suite: ({"t_price": 150}, 6)} if ok else {})
+                self.assertEqual(suite_times.read(suite_times.handed(self.repo)), {"t_price": 150})
+                self.assertCountEqual(asked, [f"{index}/6" for index in range(1, 7)])
+                self.assertEqual(separate.call_count, 4 if report is None else 0)
+                with closing(history._connect(readonly=True)) as db:
+                    self.assertEqual([
+                        (place if place == "acme-mac" else "here", exit_) for place, exit_ in db.execute(
+                            "SELECT place, exit FROM checks WHERE round=? AND command LIKE "
+                            "'AK_SHARD=1/6 %' ORDER BY rowid", (name,))], rows)
 
     def test_the_log_says_which_pieces_the_helper_lost_or_that_every_piece_passed_there(self):
         passed, lost = ("every piece passed on the suite helper acme-mac",

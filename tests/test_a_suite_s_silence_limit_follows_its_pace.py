@@ -114,6 +114,7 @@ class SilenceLimitFollowsItsPace(unittest.TestCase):
         with patch.object(gate._GATE_HELD, "away", AWAY, create=True), \
                 patch.object(gate._GATE_HELD, "home", lambda _, **_kw: turns.append(1), create=True), \
                 patch.object(gitcall, "_RUN_CONTEXT", SimpleNamespace(state={"run_id": "fixture"})), \
+                patch.object(helper, "reports", return_value=(b"",) * 4), \
                 patch.object(helper, "piece", lambda _away, _shard, _command: ["true"]):
             calls, told, (code, text, killed), _ = self.pieces("silence", 0)
         self.assertEqual((calls[2:], turns, code, killed, told),

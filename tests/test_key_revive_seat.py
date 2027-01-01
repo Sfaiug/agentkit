@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import _FILES, REAL_TMUX, Home, boxable
 from fixtures.akseat import PANE, Seat
 from fixtures.gitrig import Rig
 from fixtures.sink import Sink
@@ -77,7 +77,7 @@ def dead(home, name):
     return home.tmux("display-message", "-p", "-t", f"={name}:", "#{pane_dead}").out.strip()
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES), "no tmux, or no bwrap for a tick's own /tmp")
 class SeatRevived(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -129,7 +129,7 @@ class SeatRevived(unittest.TestCase):
         self.assertEqual(self.sink.pages(), [])
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES), "no tmux, or no bwrap for a tick's own /tmp")
 class SeatNotReopened(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

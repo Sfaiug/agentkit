@@ -377,8 +377,8 @@ _SCHEMA_TABLES = frozenset((
 _AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat_turn_models"}
 _SCHEMA_INDEXES = frozenset((
     "finished_runs_by_repo", "checks_run_id", "checks_repository_id", "turn_usage_run_id",
-    "checks_split_times", "checks_split_runs", "sharded_runs", "suite_keys_by_repo", "measured_peaks",
-    "findings_run_round", "running_runs",
+    "checks_split_times", "checks_split_runs", "suite_keys_by_repo", "measured_peaks",
+    "findings_run_round", "running_runs", "meter_readings_at",
 ))
 
 
@@ -400,6 +400,8 @@ def _connect(*, readonly=False):
         connection.create_function("suite_run", 2, suite_run)     # what REAL_WORK reads by
         return connection
     connection = waiter.connect(path())
+    if not _needs_migration(connection, writing=True):
+        return connection
     connection.execute(KEPT_SCHEMA)
     # Read before `runs` is made, in the statement that writes it, so two first connects agree;
     # committed at once, as the tables below are made outside a transaction.
@@ -439,6 +441,9 @@ def _connect(*, readonly=False):
     # Keep whole-history reports from following this index back to every row.
     connection.execute("CREATE INDEX IF NOT EXISTS findings_run_round "
                        "ON findings(run_id, round) WHERE run_id IS NOT NULL")
+    # Expire readings under the writer lock without scanning five weeks of other logins.
+    connection.execute("CREATE INDEX IF NOT EXISTS meter_readings_at "
+                       "ON meter_readings(at) WHERE at IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
                        "WHERE repository_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_split_times "
@@ -458,26 +463,38 @@ def _connect(*, readonly=False):
     return connection
 
 
+_SHARD_TRIGGERS = (
+    ("shards_add_check", "INSERT ON checks", "NEW"),
+    ("shards_drop_check", "DELETE ON checks", "OLD"),
+    ("shards_move_check", "UPDATE OF run_id ON checks", "OLD"),
+    ("shards_change_check", "UPDATE OF run_id, command, started_at, finished_at ON checks", "NEW"),
+    ("shards_add_run", "INSERT ON runs", "NEW"),
+    ("shards_move_run", "UPDATE OF run_id ON runs", "NEW"),
+)
+
+
+def _shards_indexed(db, indexes):
+    # Dropping checks takes its triggers with it but leaves the index on runs.
+    if "sharded_runs" not in indexes:
+        return False
+    triggers = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+    return all(name in triggers for name, _, _ in _SHARD_TRIGGERS)
+
+
 def _index_sharded_runs(db):
     # Neither the project's runs nor the sharded runs alone bound the work.
     # Index their intersection, including checks imported before their run.
-    if "sharded_runs" in _indexes(db):
+    if _shards_indexed(db, _indexes(db)):
         return
     present = ("EXISTS (SELECT 1 FROM checks INDEXED BY checks_split_runs "
                f"WHERE run_id=runs.run_id AND {_SHARD_TIMES})")
     refresh = f"UPDATE runs SET has_shards={present} WHERE has_shards IS NOT {present}"
-    # Separate equality probes keep stale statistics from scanning runs on each finish.
-    for name, event, key in (
-            ("add_check", "INSERT ON checks", "NEW"),
-            ("drop_check", "DELETE ON checks", "OLD"),
-            ("move_check", "UPDATE OF run_id ON checks", "OLD"),
-            ("change_check", "UPDATE OF run_id, command, started_at, finished_at ON checks", "NEW"),
-            ("add_run", "INSERT ON runs", "NEW"),
-            ("move_run", "UPDATE OF run_id ON runs", "NEW")):
-        db.execute(f"CREATE TRIGGER IF NOT EXISTS shards_{name} AFTER {event} "
-                   f"BEGIN {refresh} AND run_id={key}.run_id; END")
     with db:
         db.execute(refresh)
+        # Separate equality probes keep stale statistics from scanning runs on each finish.
+        for name, event, key in _SHARD_TRIGGERS:
+            db.execute(f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} "
+                       f"BEGIN {refresh} AND run_id={key}.run_id; END")
         db.execute("CREATE INDEX IF NOT EXISTS sharded_runs ON runs(repo, run_id) WHERE has_shards=1")
 
 
@@ -1230,7 +1247,7 @@ def _whole_split(db, source, value):
 def _split_candidates(db, repo, indexes):
     """Newest finish first, with the project's earliest start even if we stop there."""
     runs = "runs WHERE repo=?1"
-    if {"checks_split_runs", "sharded_runs"} <= indexes:
+    if "checks_split_runs" in indexes and _shards_indexed(db, indexes):
         marked = "runs INDEXED BY sharded_runs WHERE has_shards=1"
         runs = f"{marked} AND repo=?1"
         # Seek only this project's runs when other projects share the time index.
@@ -2578,8 +2595,11 @@ def _run_fields(row, omit=()):
 
 
 @contextlib.contextmanager
-def run_reader():
-    """Share one connection for status lookups, leaving writers free between rows."""
+def _checked_reader():
+    """Share one connection, checking legacy token totals outside each read transaction.
+
+    `query(db)` must fetch its results and may be retried on a new connection.
+    """
     connection = opened = checked = None
 
     def close():
@@ -2615,7 +2635,7 @@ def run_reader():
         connection.row_factory = sqlite3.Row
         return connection
 
-    def lookup(run_id):
+    def read(query, *, unreadable=None):
         nonlocal checked
         attempts = {}
         retry = True
@@ -2628,31 +2648,55 @@ def run_reader():
                     if db.execute("PRAGMA user_version").fetchone()[0] < 2:
                         # SQLite's data_version is comparable only on the same connection.
                         snapshot = db, db.execute("PRAGMA data_version").fetchone()[0]
-                    row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+                    try:
+                        result = query(db)
+                    except sqlite3.Error:
+                        if snapshot is None or unreadable is None:
+                            raise
+                        # COMMIT can repeat SQLITE_CORRUPT and skip the recount of healthy rows.
+                        db.rollback()
+                        # Retry an interrupted scan without recounting permanent damage twice.
+                        # The next pass checks both file identity and version again.
+                        if snapshot == checked and retry:
+                            retry = False
+                            continue
+                        result = unreadable
             except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
                 close()
                 if not retry:
-                    return None
+                    return unreadable
                 retry = False
                 continue
 
             if snapshot is None or snapshot == checked:
                 break
-            # Allow one restored snapshot and one failed open on each. A row from a further
-            # restore was never checked, so its counts can't be trusted.
+            # Allow one restored snapshot and one failed open on each. What a further
+            # restore holds was never checked, so its counts can't be trusted.
             if snapshot not in attempts and len(attempts) == 2:
-                return None
+                return unreadable
             if attempts.get(snapshot) == 2:
                 break
             attempts[snapshot] = attempts.get(snapshot, 0) + 1
             if _ensure_tokens_recounted():
                 checked = snapshot
-        return _run_fields(row, MEASURES) if row else None
+        return result
 
     try:
-        yield lookup
+        yield read
     finally:
         close()
+
+
+@contextlib.contextmanager
+def run_reader():
+    """Yield the lookup `get` makes, sharing one connection across rows."""
+    with _checked_reader() as read:
+        def lookup(run_id):
+            row = read(lambda db: db.execute(
+                "SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone())
+            return _run_fields(row, MEASURES) if row else None
+
+        yield lookup
 
 
 def get(run_id):
@@ -2872,12 +2916,15 @@ def running():
         return []
 
 
-def _needs_migration(connection):
-    """Whether an existing database holds an ak table still behind the current schema."""
+def _needs_migration(connection, *, writing=False):
+    """Whether a database is behind the current schema.  One holding no ak table is for a write
+    to set up and for a read to leave alone."""
     tables = {name for name, in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if not (tables & _AK_TABLES):
+    if not writing and not (tables & _AK_TABLES):
         return False
-    if not (_SCHEMA_TABLES <= tables) or not (_SCHEMA_INDEXES <= _indexes(connection)):
+    indexes = _indexes(connection)
+    if not (_SCHEMA_TABLES <= tables and _SCHEMA_INDEXES <= indexes
+            and _shards_indexed(connection, indexes)):
         return True
     if (connection.execute("PRAGMA user_version").fetchone()[0] < 3
             or not connection.execute("SELECT 1 FROM kept").fetchone()):
@@ -3090,6 +3137,18 @@ def machine_work(since, until):
     }
 
 
+def _runs_where(condition, values, suite=None):
+    """Fetch matching rows, installing the caller's receipt filter on each connection."""
+    def rows(db):
+        if suite:
+            db.create_function("suite_run", 2, suite)
+        return [_run_fields(row) for row in db.execute(
+            f"SELECT * FROM runs WHERE {condition}", values)]
+
+    with _checked_reader() as read:
+        return read(rows, unreadable=[])
+
+
 def ended_runs(since, until, receipts=None):
     """Real runs with a finish date in the inclusive range, read as plain mappings."""
     def suite(run_id, repo):
@@ -3097,42 +3156,18 @@ def ended_runs(since, until, receipts=None):
             return sandbox(repo) or receipts[run_id].sandbox
         return suite_run(run_id, repo)
 
-    _ensure_tokens_recounted()
-    try:
-        with _LOCK:
-            connection = _connect(readonly=True)
-            connection.row_factory = sqlite3.Row
-            try:
-                if receipts is not None:
-                    connection.create_function("suite_run", 2, suite)
-                # CASE checks the dates first. With the repository index SQLite otherwise
-                # opened every finished run's record in suite_run on each doctor probe.
-                return [_run_fields(row) for row in connection.execute(
-                    "SELECT * FROM runs WHERE CASE WHEN finished_at >= ? AND finished_at <= ? "
-                    f"THEN {REAL_WORK} END", (since, until))]
-            finally:
-                connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        return []
+    # CASE checks the dates first. With the repository index SQLite otherwise
+    # opened every finished run's record in suite_run on each doctor probe.
+    return _runs_where(f"CASE WHEN finished_at >= ? AND finished_at <= ? THEN {REAL_WORK} END",
+                       (since, until), None if receipts is None else suite)
 
 
 def changes_since(since):
     """Every run, whatever its state, of each change a run of which ended at or after `since`,
     read as plain mappings; none of a suite's (`suite_run`)."""
-    _ensure_tokens_recounted()
     change = "COALESCE(NULLIF(\"change\", ''), run_id)"
-    try:
-        with _LOCK:
-            connection = _connect(readonly=True)
-            connection.row_factory = sqlite3.Row
-            try:
-                return [_run_fields(row) for row in connection.execute(
-                    f"SELECT * FROM runs WHERE {change} IN (SELECT {change} FROM runs "
-                    "WHERE finished_at >= ?) AND NOT suite_run(run_id, repo)", (since,))]
-            finally:
-                connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        return []
+    return _runs_where(f"{change} IN (SELECT {change} FROM runs WHERE finished_at >= ?) "
+                       "AND NOT suite_run(run_id, repo)", (since,))
 
 
 def conflict_rows(since, until):

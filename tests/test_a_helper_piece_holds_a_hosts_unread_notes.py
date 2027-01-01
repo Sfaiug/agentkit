@@ -4,9 +4,7 @@ helper's container is a new network namespace holding the kernel's 10, and piece
 another.  A sandbox that does not hold them, as under a /proc/sys mounted read-only, runs no
 command and ends 253, the helper's code for a piece it could not run, which ak runs on its own
 host: at piece.sh's preflight, or at the command's launch where /proc/sys turned read-only after
-it; a command that starts ends its sandbox as it ends itself.  Real namespaces: piece.sh's own
-lines, the sandbox's size, the sandbox and its preflight, then the command's launch, run from a
-namespace of this test's own made to hold what a container or a larger host holds.
+it; a command that starts ends its sandbox as it ends itself.
 """
 
 import re
@@ -15,6 +13,7 @@ import unittest
 from pathlib import Path
 
 HELD = "/proc/sys/net/unix/max_dgram_qlen"
+NETWORK = "unshare --user --map-current-user --net --keep-caps"
 PIECE = (Path(__file__).resolve().parents[1] / "tools/helper/piece.sh").read_text()
 # piece.sh's own lines: from the sandbox's size to its preflight, and the command's launch.
 SANDBOX, LAUNCH = (re.search(lines, PIECE, re.M).group(0) for lines in (
@@ -25,30 +24,46 @@ READ_ONLY = "mount --rbind /proc/sys/net /proc/sys/net && mount -o remount,bind,
 
 
 def piece(outside, start="", launch=""):
-    """How piece.sh's lines end in a namespace holding `outside`, after `start` there and `launch`
-    once past the preflight, which prints `launching`, on a command that prints what it holds and
-    exits 42: its exit, what was printed and what was said."""
-    proc = subprocess.run(
-        ["unshare", "--user", "--map-current-user", "--net", "--mount", "--keep-caps", "bash",
-         "-c", f"echo {outside} >{HELD}\n{start}\ncommand='cat {HELD}; exit 42'\n{SANDBOX}"
-               f"echo launching\n{launch}\n{LAUNCH}"],
-        capture_output=True, text=True, timeout=60)
-    return proc.returncode, proc.stdout.split(), proc.stderr
+    # A busy host can take a minute to create a network. Run piece.sh's unshare once for
+    # the file, resetting its loopback and queue before each preflight and launch. Each
+    # case has its own mounts so a read-only /proc/sys/net stays local to that case.
+    setup, sandbox = SANDBOX.split("set -- " + NETWORK)
+    return f"""fresh() {{
+    ip link set lo down || exit 1
+    if [ -w {HELD} ]; then echo 10 >{HELD} || exit 1; fi
+    grep -qx 10 {HELD} || exit 1
+}}
+echo {outside} >{HELD} || exit 1
+{start}
+command='cat {HELD}; exit 42'
+{setup}fresh
+set --{sandbox}
+echo launching
+fresh
+{launch}
+{LAUNCH}"""
 
 
 class AHelperPieceHoldsAHostsUnreadNotes(unittest.TestCase):
-    def test_a_container_s_ten_become_512_and_a_larger_host_s_own_are_kept(self):
-        for outside, inside in (10, "512"), (600, "600"):
-            code, printed, said = piece(outside)
-            self.assertEqual((code, printed), (42, ["launching", inside]), said)
-
-    def test_a_proc_sys_read_only_from_the_start_ends_the_piece_at_its_preflight(self):
-        code, printed, said = piece(10, start=READ_ONLY)
-        self.assertEqual((code, printed), (253, []), said)
-
-    def test_a_proc_sys_read_only_after_the_preflight_ends_the_launch_unstarted(self):
-        code, printed, said = piece(10, launch=READ_ONLY)
-        self.assertEqual((code, printed), (253, ["launching"]), said)
+    def test_the_sandbox_copies_the_queue_or_refuses_to_launch(self):
+        cases = [
+            (piece(10), ["launching", "512", "42"]),
+            (piece(600), ["launching", "600", "42"]),
+            (piece(10, start=READ_ONLY), ["253"]),
+            (piece(10, launch=READ_ONLY), ["launching", "253"]),
+        ]
+        proc = subprocess.run(
+            [*NETWORK.split(), "bash", "-c", r"""
+for script do
+    unshare --mount bash -c "$script"
+    printf '%s\0' "$?"
+done
+""", "pieces", *(script for script, _ in cases)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        results = proc.stdout.removesuffix("\0").split("\0")
+        for result, (_, expected) in zip(results, cases, strict=True):
+            with self.subTest(expected=expected):
+                self.assertEqual(result.split(), expected, proc.stderr)
 
 
 if __name__ == "__main__":

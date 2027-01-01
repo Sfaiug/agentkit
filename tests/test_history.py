@@ -21,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import closed_stream, config, history, retention, run, status, transitions, turns, usage, watch  # noqa: E402
-from agentkit import box, gitcall, record, roundloop, seat_tokens, staffing
+from agentkit import box, closed_runs, gitcall, record, roundloop, seat_tokens, staffing
 from agentkit.harness import claude
 
 
@@ -517,8 +517,53 @@ class HistoryTests(unittest.TestCase):
             history.start_run("r1", log=lambda _: None)
             history.update_run("r1", verdict="FAIL", log=lambda _: None)
 
-    def test_current_run_reader_never_queues_behind_a_writer_even_after_a_failed_open(self):
-        history.start_run("r1", started_at=42)
+    def test_a_current_writer_skips_schema_creation_and_rechecks_after_a_change(self):
+        connect, statements = history.waiter.connect, []
+
+        def traced(*args, **kw):
+            db = connect(*args, **kw)
+            db.set_trace_callback(statements.append)
+            return db
+
+        def created(write):
+            statements.clear()
+            write()
+            self.assertTrue(statements)
+            return [sql for sql in statements if sql.lstrip().startswith("CREATE")]
+
+        def rounds(number):
+            made = created(lambda: history.update_run("r1", rounds_used=number))
+            self.assertEqual(history.get("r1")["rounds_used"], number)
+            return made
+
+        with closing(sqlite3.connect(history.path())) as db, \
+                patch.object(history.waiter, "connect", traced):
+            db.execute("VACUUM")      # an empty history, which a read leaves empty
+            history._ensure_migrated()
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master").fetchall(), [])
+            self.assertTrue(created(lambda: history.start_run("r1")))
+            self.assertEqual(db.execute("SELECT since FROM kept").fetchall(), [(0,)])
+            self.assertEqual(rounds(1), [])
+            for number, (change, restored) in enumerate((
+                    ("DROP INDEX running_runs",
+                     "SELECT 1 FROM sqlite_master WHERE name='running_runs'"),
+                    ("DROP TABLE conflicts", "SELECT 1 FROM sqlite_master WHERE name='conflicts'"),
+                    ("ALTER TABLE owner RENAME COLUMN conversation TO other",
+                     "SELECT 1 FROM pragma_table_info('owner') WHERE name='conversation'"),
+                    ("DELETE FROM kept", "SELECT 1 FROM kept")), 2):
+                with self.subTest(change=change):
+                    with db:
+                        db.execute(change)
+                    self.assertIsNone(db.execute(restored).fetchone())
+                    self.assertTrue(rounds(number))
+                    self.assertEqual(db.execute(restored).fetchall(), [(1,)])
+                    self.assertEqual(rounds(number), [])
+
+    def test_current_reads_never_queue_behind_a_writer_even_after_a_failed_open(self):
+        for name in ("r1", "suite"):
+            history.start_run(name, repo="acme", started_at=42)
+            history.finish_run(name, finished_at=43, final_state="pass")
+        receipts = {name: closed_runs.ReceiptFacts(name == "suite", False) for name in ("r1", "suite")}
         connect = history._connect
         opens = []
 
@@ -537,10 +582,46 @@ class HistoryTests(unittest.TestCase):
                 self.assertEqual(lookup("r1")["started_at"], 42)
                 self.assertIsNone(lookup("none"))
             self.assertEqual(history.get("r1")["started_at"], 42)
-        self.assertEqual(opens, [{"readonly": True}] * 3)
+            self.assertEqual(opens, [{"readonly": True}] * 3)
+            for read, names in ((lambda: history.ended_runs(43, 43), ["r1", "suite"]),
+                                (lambda: history.ended_runs(43, 43, receipts), ["r1"]),
+                                (lambda: history.changes_since(43), ["r1", "suite"])):
+                opens.clear()
+                self.assertCountEqual([row["run_id"] for row in read()], names)
+                self.assertEqual(opens, [{"readonly": True}] * 2)
+            # A query failing midway is asked again on another connection: the receipts answer there too.
+            with patch.object(history, "sandbox", side_effect=[OSError("busy"), False, False]):
+                self.assertEqual([row["run_id"] for row in history.ended_runs(43, 43, receipts)], ["r1"])
 
-    def test_run_reader_takes_the_version_and_row_from_one_snapshot(self):
+    def test_reads_retry_an_interrupted_select_on_a_checked_legacy_snapshot(self):
+        with closing(history._connect()) as db, db:
+            db.execute("PRAGMA user_version=1")
+            db.execute("INSERT INTO runs (run_id, reviewer_tokens, finished_at) VALUES ('r1', 150, 2)")
+        receipts = {"r1": closed_runs.ReceiptFacts(False, False)}
+        connect = history._connect
+
+        def traced(**kw):
+            db = connect(**kw)
+
+            def trace(sql):
+                if sql.startswith("SELECT * FROM runs WHERE"):
+                    reads.append(sql)
+                    if len(reads) == 2:
+                        db.interrupt()
+
+            db.set_trace_callback(trace)
+            return db
+
+        with patch.object(history, "_connect", traced):
+            for read in (lambda: history.ended_runs(0, 3, receipts), lambda: history.changes_since(0),
+                         lambda: [history.get("r1")]):
+                reads = []
+                self.assertEqual([row["reviewer_tokens"] for row in read()], [150])
+                self.assertGreater(len(reads), 2)
+
+    def test_reads_take_the_version_and_rows_from_one_snapshot(self):
         history.start_run("r1", started_at=10)
+        history.finish_run("r1", finished_at=15, final_state="pass")
         connect = history._connect
         reads = []
         with closing(sqlite3.connect(history.path(), timeout=0)) as writer:
@@ -563,6 +644,15 @@ class HistoryTests(unittest.TestCase):
                 self.assertFalse(history._LOCK.locked())
                 self.assertEqual(lookup("r1")["started_at"], 20)
             self.assertTrue(reads and all(reads))
+            for read in (lambda: history.ended_runs(15, 15), lambda: history.changes_since(15)):
+                with writer:
+                    writer.execute("UPDATE runs SET started_at=10")
+                    writer.execute("PRAGMA user_version=3")
+                reads.clear()
+                with patch.object(history, "_connect", traced):
+                    self.assertEqual([row["started_at"] for row in read()], [10])
+                self.assertEqual([row["started_at"] for row in read()], [20])
+                self.assertTrue(reads and all(reads))
 
     def test_run_reader_follows_replacement_and_removal_even_during_open(self):
         def incoming(number):
@@ -608,16 +698,27 @@ class HistoryTests(unittest.TestCase):
                 writer.commit()
                 self.assertEqual(lookup("good")["verdict"], "PASS")
 
-    def test_run_reader_scans_a_damaged_legacy_history_once_and_keeps_good_rows(self):
-        with closing(sqlite3.connect(history.path())) as db, db:
-            db.execute(history.SCHEMA)
-            db.execute("INSERT INTO runs (run_id, reviewer_tokens) VALUES "
-                       "('bad', CAST(x'80' AS TEXT)), ('first', 10), ('second', 20)")
+    def test_reads_scan_a_damaged_legacy_history_once_and_keep_good_rows(self):
+        with closing(history._connect()) as db, db:
+            db.execute("PRAGMA user_version=1")
+            db.execute("INSERT INTO runs (run_id, reviewer_tokens, finished_at) VALUES "
+                       "('bad', CAST(x'80' AS TEXT), 1), ('first', 10, 2), ('second', 20, 3)")
         with patch.object(history, "_recount_tokens", wraps=history._recount_tokens) as scans, \
+                patch.object(history.waiter, "writing", wraps=history.waiter.writing) as writers, \
                 history.run_reader() as lookup:
+            self.assertIsNone(lookup("bad"))
+            writers.assert_not_called()
             self.assertEqual(lookup("first")["reviewer_tokens"], 10)
             self.assertEqual(lookup("second")["reviewer_tokens"], 20)
             scans.assert_called_once()
+            writers.assert_called_once()
+            for read in (lambda since: history.ended_runs(since, 3), history.changes_since):
+                scans.reset_mock()
+                self.assertCountEqual([row["reviewer_tokens"] for row in read(2)], [10, 20])
+                scans.assert_called_once()
+                scans.reset_mock()
+                self.assertEqual(read(1), [])
+                scans.assert_called_once()
 
     def test_symlink_loop_history_db_fails_soft_on_reads_and_valid_symlink_reads(self):
         db = history.path()

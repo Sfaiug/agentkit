@@ -77,7 +77,9 @@ else:
         (wt / "broken.py").write_text("def first(items):\n    return items[0] if items else None\n")
         subprocess.run([sys.executable, str(test)], cwd=wt, check=True)
         try:
-            (out.parents[1] / "regression/regression.sh").write_text("python3 test_empty.py\n")
+            script = out.parents[1] / "regression/regression.sh"
+            if script.parent.is_dir():
+                script.write_text("python3 test_empty.py\n")
         except OSError as error:
             answer = f"## Blocked\nregression.sh: {error}"
         else:
@@ -465,6 +467,21 @@ class FollowupRuns(unittest.TestCase):
                "text": "The target fails its check"}
         repair = run.start_followups(fixed, child, self.logs.append, self.cfg, repair=red)
         self.assertEqual(record.read_state(config.RUNS / repair)["followup"]["run"], child.name)
+
+    def test_a_review_proof_naming_the_shard_runs_without_one_on_tip_in_round_and_on_base(self):
+        proof = """python3 -c 'import os; assert "AK_SHARD" not in os.environ' && """ + CHECK
+        directory, state = self.source(followup_checks={DEFECT: f"  {proof} \n"})
+        [child] = self.start(directory, state)
+        with patch.object(run.gate.helper, "start", side_effect=AssertionError("helper sets AK_SHARD")):
+            code, fixed = self.drive(child)
+        self.assertEqual(code, 0, "\n".join(self.logs))
+        self.assertTrue(fixed["merged"])
+        self.assertEqual(fixed["base_proof"], "proven")
+        for path in ("tip.log", "base.log", "round-1/donewhen.log", "head.log"):
+            text = (child / path).read_text()
+            self.assertEqual(text.count(f"$ {proof}\n"), 1, text)
+            if path in ("tip.log", "base.log"):
+                self.assertIn("IndexError", text)
 
     def test_a_review_followups_run_is_one_per_check(self):
         directory, state = self.source(followup_checks={DEFECT: CHECK})

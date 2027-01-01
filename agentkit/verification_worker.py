@@ -29,7 +29,7 @@ from . import (config, delivery_latency, gate, gitcall, helper, landing_history,
 # Never inherited, beside Git's own: a shell's start-up files and `cd` search, and the controls
 # of whatever suite share the caller runs in (`gate.suite_env`).
 DROPPED = ("ENV", "BASH_ENV", "CDPATH", "AK_SHARD", "AK_ONLY", "AK_TIMES", "AK_FAILED", "AK_RAN",
-           "AK_FLAKY", "AK_NOT_THERE")
+           "AK_FLAKY", "AK_NOT_THERE", "AK_STARTED")
 # Git reading no account or host setting, and local file transport for a suite whose tests make
 # Git remotes of their own: the box has no network anyway.
 OWN = dict(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
@@ -41,8 +41,18 @@ OWN = dict(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYS
 # away or break meanwhile, so a suite listing its tests with Git could find none and pass.
 # Failing, that exits 127, the shell's own, never a suite's ending (`gate.ran_to_end`); then the
 # suite runs as `bash -c suite` does.
-SUITE = ('export GIT_TRACE2_EVENT="$2"; git cat-file tree "HEAD^{tree}" >/dev/null'
-         ' && git cat-file blob HEAD:AGENTS.md >/dev/null || exit 127; exec bash -c "$1"')
+SUITE = """\
+export GIT_TRACE2_EVENT="$2"
+git cat-file tree 'HEAD^{tree}' >/dev/null || exit 127
+seen=$(git rev-parse --revs-only HEAD 'HEAD^{tree}' --) || exit 127
+[ "$seen" = "$3"$'\\n'"$4" ] || exit 127
+if [ "$5" = "tree:$4" ]; then
+    rule=$(git ls-tree HEAD -- AGENTS.md) && [ -z "$rule" ] || exit 127
+else
+    git cat-file blob HEAD:AGENTS.md >/dev/null || exit 127
+fi
+exec bash -c "$1"
+"""
 # That file, one the checkout's .git gains and loses with it. Named only in the box, so the Git
 # building the box never reports there in the box's place; more than TRACE_BYTES is no answer.
 TRACE, TRACE_BYTES = ".git/ak-trace2", 1 << 26
@@ -59,7 +69,7 @@ HISTORY = ["git", "rev-list", "--objects", "--quiet", "HEAD", "--"]
 
 def check(repo, commit, target, env):
     """{kind, rules, commit, tree, command_sha256, seconds, box_cpu_seconds, peak_mb, outcome} of
-    one whole run of the `tests:` command `commit` stores, on that commit as `target`, or None
+    one whole run of `commit`'s suite, on that commit as `target`, or None
     where it cannot run there.  `env` is `gate.suite_env()` of a caller holding a heavy turn.
 
     "pass" is exit 0 naming no failed test, "fail" another exit that is the suite's own ending
@@ -200,7 +210,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
     pinned = verification_history.subject(repo, commit)
     if pinned is None or judge and not gate.names_shard(pinned[2]):
         return None
-    suite = pinned[2]
+    tree, rules, suite = pinned
     env = {key: value for key, value in env.items()
            if not key.startswith("GIT_") and key not in DROPPED} | OWN
     # Match the landing invocation: a plain script may skip tests just because a share is set.
@@ -221,7 +231,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
             try:
                 began = time.monotonic()
                 code, _, killed = boxed(
-                    ["bash", "-c", SUITE, "bash", suite, str(wd / TRACE)], ceiling, used=used,
+                    ["bash", "-c", SUITE, "bash", suite, str(wd / TRACE), commit, tree, rules], ceiling, used=used,
                     **(given if judge else dict(failed=failed, flaky=flaky, absent=absent)))
                 seconds = time.monotonic() - began
                 if judge:

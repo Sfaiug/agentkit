@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 import unittest
-from contextlib import closing
+from contextlib import closing, nullcontext
 from unittest.mock import patch
 
 from test_delivery_approval import FAIL, PASS, Approving
@@ -219,6 +219,38 @@ class QuickTests(Approving):
             self.assertTrue(ok, text)
             self.assertEqual(decisions2, [(False, False), (True, True)])
             self.assertCountEqual(seen2, ["slow", "red"])
+
+    def test_idle_cpu_is_asked_only_before_approval_where_turns_leave_no_place(self):
+        for places, idle, last, approved, asked in (
+                (0, True, True, False, True), (0, False, True, True, True), (0, True, False, True, True),
+                (2, False, True, False, False)):
+            quick, _home = self.idle(("suite", ["slow"]))
+            starts, polls = [], []
+            def fits(*_args, waited, strict, **_kw):
+                self.assertIs(strict, not waited and not places)
+                return waited or last
+            def group(*_args, **_kw):
+                starts.append(quick.promoted.done())
+                return True, ""
+            def poll(*args, wait=roundloop.wait, **kw):
+                if not starts and not polls:
+                    polls.append(1)
+                    if approved:
+                        quick.promote()
+                return wait(*args, **kw)
+            with self.subTest(places=places, idle=idle, last=last), \
+                    patch.object(gate, "places", return_value=places), \
+                    patch.object(gate, "idle_piece_fits", return_value=idle) as ask, \
+                    patch.object(gate, "_piece_fits", side_effect=fits), \
+                    patch.object(helper, "places", return_value=0), \
+                    patch.object(gate, "selected_piece", side_effect=lambda *_, **_kw: nullcontext((None, "closed", None))), \
+                    patch.object(roundloop, "wait", poll), \
+                    patch.object(gate, "run_done_when", side_effect=group):
+                ok, text = quick.run()
+                self.assertTrue(ok, text)
+                self.assertEqual((starts, ask.call_count), ([approved], int(asked)))
+                if asked:
+                    self.assertEqual(ask.call_args.args[2:], (0, quick.group))
 
     def test_approved_groups_wait_for_room_under_the_cap_of_the_group_they_run_in(self):
         quick, _home = self.idle(("suite", ["slow", "red"]))
