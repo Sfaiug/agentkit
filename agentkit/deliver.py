@@ -656,14 +656,15 @@ def _missing_health(lp, tip):
         # A stale tracking ref cannot vouch for the default's pinned tip. Other
         # branches inherit the project's health contract, even if they predate it.
         default = gitcall.git(lp.wt, "symbolic-ref", "-q", config.RULES_REF, check=False, env=env)
-        if default.startswith("refs/remotes/origin/") and default != f"refs/remotes/{lp.upstream}":
+        target = f"refs/remotes/origin/{lp.target.removeprefix('origin/')}"
+        if default.startswith("refs/remotes/origin/") and default != target:
             return None
         if not declared(tip):
             return lp.target or "the target"
 
 
-def require_health(lp):
-    if ref := _missing_health(lp, lp.state.get("target_sha")):
+def require_health(lp, tip=None):
+    if ref := _missing_health(lp, tip or lp.state.get("target_sha")):
         why = (f"AGENTS.md on {ref} needs a health: line before delivery. "
                "Set the command that checks the live product, or health: none where nothing is live.")
         raise turns.Blocked(why, f"## Blocked\n\n{why}")
@@ -1719,8 +1720,7 @@ def _line_target_ready(lp, upstream, *, fetch):
         return False
     if not roundloop.integrated(lp.wt, tip):
         return rejoin_line(lp, upstream, "the PR's target moved", checked_turn=turn)
-    if tip != lp.state.get("target_sha") and _missing_health(lp, tip):
-        return rejoin_line(lp, upstream, "the PR's target lost its health declaration", checked_turn=turn)
+    require_health(lp, tip)
     return True
 
 

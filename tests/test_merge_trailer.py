@@ -149,7 +149,7 @@ class MergeTrailer(unittest.TestCase):
             with patch.object(gitcall, "git_out", side_effect=git_out):
                 self.assertTrue(run.push(lp))
         if own:
-            lp.state["own_orchestrator"] = "opus"
+            lp.state.update(own_orchestrator="opus", review_pr=url)
             with patch.object(run, "fetch", return_value=(0, "")), patch.object(gitcall, "fetch", return_value=(0, "")), \
                     patch.object(deliver, "checks", return_value=(True, "")), \
                     patch.object(deliver, "join_line", side_effect=lambda lp, _upstream, deliver:
