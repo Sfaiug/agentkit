@@ -250,6 +250,25 @@ class AnswerTypedIntoTurn(Sandbox):
                 self.tick_at(1010.0)
             self.assertEqual(read.called, self.harness.names_answered)
 
+    def test_what_they_type_after_a_stall_s_alert_ends_it_and_the_stall_it_dates(self):
+        """Each row: that alert, when they typed (it was said at 955), the stall and the rate limit on record, and which of the three are left."""
+        told, limit, event = {"since": 900.0, "told": 950.0}, {"line": "429", "at": 900.0, "told": 950.0}, f"stall:{SEAT}:900.0"
+        for source, text, typed, stall, refusal, left in (
+                ("stall:old-name:900.0", "stalled", 970.0, told, None, ""), (f"stuck:{SEAT}:900.0", "stuck", 970.0, {"since": 900.0}, None, ""),
+                (event, "stuck", 970.0, {"since": 800.0, "told": 850.0}, limit, ""), (event, "stuck", 970.0, None, None, ""),
+                (event, "stuck", 970.0, {"kind": "login", "since": 960.0}, {"line": "429", "at": 900.0}, "stall"),
+                (event, "stalled", 940.0, told, limit, "alert stall limit"), (event, SEAT + watch.SAFETY_OFF, 970.0, told, None, "alert stall"),
+                (f"auth:{SEAT}:claude:900.0", "logged out", 970.0, {**told, "kind": "auth"}, None, "alert stall")):
+            tick = {**watch.load_state(), "stalls": {SEAT: stall} if stall else {}}      # as one under way holds it
+            watch._write_state(tick)
+            watch.seat_write(SEAT, usage_refusal=refusal)
+            notify.record(SEAT, "needs", text, time=955.0, source=source, watcher=True)
+            self.harness.said = [typed]
+            self.tick_at(980.0)
+            watch.save_state(tick)
+            kept = {"alert": notify.last(SEAT), "stall": watch.load_state()["stalls"].get(SEAT), "limit": watch.seat_read(SEAT).get("usage_refusal")}
+            self.assertEqual(" ".join(name for name, value in kept.items() if value), left, (source, typed, stall))
+
     def test_a_harness_that_reads_no_messages_answers_nothing(self):
         self.asks_at(1000.0)
         self.harness.user_messages = lambda *args, **kw: (_ for _ in ()).throw(OSError("gone"))

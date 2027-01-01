@@ -1725,6 +1725,23 @@ def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=Non
             print(f"WARN could not clear the stall record of {session}: {exc}", file=sys.stderr)
 
 
+def typed_past(name, alert):
+    """Its owner typed there after that `alert` of a stall, which takes the seat over as opening it does:
+    it ends with the stall it dates and any told before it, so a later one is typed past and told anew."""
+    with suppress(config.Error, OSError, ValueError), state_lock():      # the next look tries again
+        if notify.last(name) != alert or asks_on(name):
+            return
+        state, began = load_state(), alert["source"].rpartition(":")[2]
+        over = lambda kept, at: kept and (str(kept.get(at)) == began or (_stamp(kept.get("told")) or math.inf) <= alert["time"])
+        if over(state["stalls"].get(name), "since"):
+            del state["stalls"][name]
+        if over(seat_read(name).get("usage_refusal"), "at"):
+            seat_write(name, usage_refusal=None)
+        state["seen_at"][name] = max(time.time(), math.nextafter(state["seen_at"].get(name, 0), math.inf))
+        _write_state(state)
+        notify.clear(name, notice=alert["text"])
+
+
 def seat_model(cfg, name):
     """(harness, provider) of the model in that seat, or (None, None) for a seat that is nobody's.
 
@@ -4558,12 +4575,18 @@ def refusing_login(run_dir, state):
     return login_refusals.owed(run_dir) if state.get("state") in run_record.GOING else None
 
 
+def _refused(name):
+    """The text of ak's alert that a safety check stopped that seat, whose stall a look cut short, a rename or a failed read can lose."""
+    alert = notify.last(name) or {}
+    return alert["text"] if alert.get("watcher") and any(w in alert["text"] for w in (SAFETY_REFUSAL, SAFETY_OFF)) else None
+
+
 def asks_on(name):
     """Whether an alert of ak's goes on asking that seat's owner though they open it or a turn
     begins there, until a look finds its cause over: a safety check refused its last turn
     (`heard`), or a login keeps refusing a run of its."""
     from . import menu as menu_mod    # the menu imports this module
-    return "heard" in (load_state()["stalls"].get(name) or {}) or any(
+    return bool(_refused(name)) or "heard" in (load_state()["stalls"].get(name) or {}) or any(
         refusing_login(run_dir, state) for run_dir, state in own_runs(name, menu_mod.run_records()))
 
 
@@ -8987,12 +9010,8 @@ def health(cfg, state, dry_run, log, names=None):
             continued = safety_continued(cfg, session, harness, dry_run, log)
             # A refused seat can go on without its owner: once its record ends on a refusal no more,
             # whatever its screen shows, what asked them goes, and a later error is a stall of its
-            # own. The alert says itself what it asks: a look cut short before its stall was saved,
-            # a rename or a failed read can part the two. So does its row, which a blank screen
-            # keeps as the last one left it.
-            alert = notify.last(name) or {}
-            refused = alert["text"] if alert.get("watcher") and any(
-                words in alert["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF)) else None
+            # own. Its row says so too, which a blank screen keeps as the last one left it.
+            refused = _refused(name)
             stalled = refused or stalls.get(name, {}).get("signature") == SAFETY_REFUSAL
             error = None
             if stalled or blank and seat_read(name).get("stall") == SAFETY_REFUSAL:

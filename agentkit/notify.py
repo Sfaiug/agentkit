@@ -59,7 +59,8 @@ SINK_ENV = "AK_NOTIFY_SINK"   # the suites' destination; it outranks the owner's
 SINK_LOG_ENV = "AK_NOTIFY_SINK_LOG"   # where a diversion is written, for the suite to fail on
 ENV_NAMES = (SINK_ENV, SINK_LOG_ENV, *channels.ENV_NAMES)
 RETRY_BACKOFF = (60, 180, 600, 1800, 3600)
-WATCHER_SOURCES = ("auth:", "stuck:", "stall:", "wait:")
+STALL_SOURCES = ("stuck:", "stall:")
+WATCHER_SOURCES = (*STALL_SOURCES, "auth:", "wait:")
 USAGE = command_help.NOTIFY_USAGE
 
 
@@ -687,6 +688,9 @@ def answer_written(name, at=None, wait=0):
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
+    alert = last(name) or {}
+    if str(alert.get("source")).startswith(STALL_SOURCES) and reply_at(name, watch._stamp(alert.get("time")), seat):
+        watch.typed_past(name, alert)
     since = asked_at(name)
     if since is None:
         return native_answered
