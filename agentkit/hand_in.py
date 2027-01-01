@@ -715,8 +715,9 @@ def check_workspace(channel, rows):
         scope = change_rules.files_scope(wt, base, checks.get("files", ()), head=head)
         rules = change_rules.rules_check(wt, base, head=head, env=index, at_ceiling=checks.get("at_ceiling"),
                                          reverts=checks.get("reverts"))
-        size, over = oversize(wt, base, head, checks.get("lines", "no limit"))
-    if over is not None and turn.get("role") == "executor":
+        size, over = (oversize(wt, base, head, checks.get("lines", "no limit"))
+                      if turn.get("role") == "executor" else (None, None))
+    if over is not None:
         turn["size_refusals"] = turn.get("size_refusals", 0) + 1
         turn["min_lines_over"] = min(turn.get("min_lines_over", over), over)
         with suppress(OSError):    # A lost measurement must not hide the refusal.

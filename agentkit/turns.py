@@ -1215,8 +1215,9 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     # What the branch adds already is said too: 28 of 272 tasks `from:` one began over it (Dec 2026).
     lines = (checks or {}).get("lines", "no limit")
     budget = "" if lines == "no limit" else (
-        f"A first review takes at most {lines} added lines as `ak hand-in done` counts them before "
-        "you finish, tests included, each formatted as the project formats code. "
+        f"A first review takes at most {lines} added lines"
+        + (" as `ak hand-in done` counts them before you finish" if role == "executor" else "")
+        + ", tests included, each formatted as the project formats code. "
         + ("" if checks.get("adds") is None else f"Before this turn the branch's commits added {checks['adds']}. ")
         + "A change drops no asked-for behaviour to fit.\n\n")
     if (checks or {}).get("base"):
