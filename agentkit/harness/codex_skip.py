@@ -175,7 +175,8 @@ def observer(seat, capture, receipt=None):
         kept = [q for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]]
         if not kept:
             return None
-        kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
+        # a skip of one taken back since stays known: its card is gone (`watch.queue_drawn`)
+        kept_ids, launch = {q["id"] for q in [*kept, *watch.questions_kept(state.get("taken_back"))]}, record["codex_launch"]
         def save(qid):
             with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
                 with codex._locked_receipt(receipt_path, blocking=False) as data:

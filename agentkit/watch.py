@@ -2983,10 +2983,14 @@ def _turn_questions(name, data=None):
                                        for at, ids in answers)]
 
 
-def drawn_on(name, seat):
-    """How many cards its harness draws on of questions that `seat` record has taken back: until the turn ends, or the owner
-    answers or types past them."""
-    return len(_turn_questions(name, {"unasked": seat.get("taken_back")}))
+def queue_drawn(name, seat):
+    """What a queue its harness draws holds by that `seat` record: the ids it still asks, and how many cards of questions
+    it has taken back, drawn on until the turn ends or the owner answers, skips or types past them."""
+    asked, back = (questions_kept(seat.get(key)) for key in ("unasked", "taken_back"))
+    waits = [q["id"] for q in _turn_questions(name, {"unasked": _kept([*asked, *back])})]
+    taken = {q["id"] for q in back}
+    left = [qid for qid in waits if qid not in taken]
+    return left, len(waits) - len(left)
 
 
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
@@ -3407,14 +3411,21 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
         return observed(name, harness, pane, previous, at, saw=saw, record=record)      # its hooks say another by now
     # A queue that draws none but cards of questions the seat took back asks nothing: its turn runs.
     seat = seat_read(name) if drawn["rule"] == notify.QUEUED_RULE and not side else {}
-    cards, left = seat.get("taken_back") and notify._visible_queued(pane, drawn["evidence"]), questions.unskipped(name, questions_kept(seat.get("unasked")))
-    more = cards and cards > len(left) + drawn_on(name, seat)
+    cards = seat and notify._visible_queued(pane, drawn["evidence"])
+    left, back = queue_drawn(name, seat) if cards else ((), 0)
+    more = cards and cards > len(left) + back
     over = cards and not left and not more
     if side or over or stopped and main == "at_prompt":
         found = {**classify(harness, "", *facts, "working" if over else main), "screen_working": drawn["screen_working"]}
-    # One more is on no record, and nothing tells which: all ask from now on.  One just answered or skipped may be drawn yet.
-    if more and set(_question_ids(previous.get("queued_questions"))) <= set(notify._pending_question_ids(name, skipped=False)):
-        found["taken_back"] = None
+    if cards:
+        # A card just answered or skipped may be drawn yet, until a look has seen no more than wait.  One more than
+        # those too is on no record, and nothing tells which: all ask from now on.
+        skipped = questions.dismissed(name, [q for key in ("unasked", "taken_back") for q in questions_kept(seat.get(key))])
+        if not more:
+            found["skips_gone"] = sorted(skipped)
+        elif cards > len(left) + back + len(skipped.union(_question_ids(previous.get("queued_questions")))
+                                            - {*left, *_question_ids(previous.get("skips_gone"))}):
+            found["taken_back"] = None
     found["side"], found["screen_busy"] = side, busy and not side and found["state"] == "at_prompt"
     found["side_draft"] = drawn["evidence"] if side and drawn["state"] == "draft" else None
     # read off this same capture, so a turn since answers it as soon as the screen does; a

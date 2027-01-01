@@ -886,7 +886,7 @@ def clear(session, *, notice=None, prefix=None, taken=(), wait=True):
         if session is None:
             return
         if notice is None:
-            from . import watch    # here, not at the top: watch imports this module
+            from . import questions as asked, watch    # here, not at the top: watch imports this module
             if prefix is None and not taken:
                 watch.seat_write(session, unasked=None)
             else:
@@ -894,11 +894,17 @@ def clear(session, *, notice=None, prefix=None, taken=(), wait=True):
                     data = watch.seat_read(session)
                     kept = watch.questions_kept(data.get("unasked"))
                     gone = [q for q in kept if (q["text"] in taken if taken else q["text"].startswith(prefix))]
-                    if gone:        # a card of theirs is drawn on while the turn runs (`watch.drawn_on`)
+                    left = [q for q in kept if q not in gone]
+                    if taken:       # one skipped asks no more either, and goes with them
+                        left = asked.unskipped(session, left)
+                        gone = [q for q in kept if q not in left]
+                    if gone:        # a card of theirs is drawn on while the turn runs (`watch.queue_drawn`)
                         back = watch.questions_kept(data.get("taken_back")) + gone
-                        watch._seat_put(session, data, {"unasked": watch._kept([q for q in kept if q not in gone]), "taken_back": watch._kept(back)})
+                        watch._seat_put(session, data, {"unasked": watch._kept(left), "taken_back": watch._kept(back)})
         previous = dict(last(session, include_seen=True) or {})
         if not previous or previous.get("seen"):
+            if taken:       # asked on its screen alone, which a look may have named no question of
+                _end_episode(session)
             return
         if notice is not None and previous["text"] != notice:
             return
@@ -915,16 +921,20 @@ def clear(session, *, notice=None, prefix=None, taken=(), wait=True):
                 record(session, previous["kind"], previous["text"],
                        **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
                 return
-        # its episode ends here, as an answer's does, so a question asked before the next
-        # tick gets a card of its own (`needs_transition`)
-        card = _card_read(session)
-        if not _queue_card_open(session, card):
-            _retire(card)
-            if card.get("word") == "needs you":
-                _card_write(session, {**card, "answered_at": time.time()})
+        _end_episode(session)
         record(session, previous["kind"], previous["text"],
                **{k: v for k, v in previous.items() if k not in ("session", "kind", "text", "seen")},
                seen=True)
+
+
+def _end_episode(session):
+    """Its card's episode ends, as an answer ends it, so a question asked before the next tick
+    gets a card of its own (`needs_transition`)."""
+    card = _card_read(session)
+    if not _queue_card_open(session, card):
+        _retire(card)
+        if card.get("word") == "needs you":
+            _card_write(session, {**card, "answered_at": time.time()})
 
 
 def settled():
@@ -943,7 +953,7 @@ def settled():
         taken = questions.pending(name)
         if taken:
             clear(name, taken=taken)
-            plan._redress(name)     # its word and its bar with it, as asking showed them
+            plan._redress(name, look=True, held=True)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")
     if not taken:
@@ -1548,9 +1558,14 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     if after != before:
         return [], [], 0
     visible = _visible_queued(captured, evidence)
-    if visible and (back := watch.drawn_on(session, before.record)):
-        left = len(_pending_question_ids(session, skipped=False))
-        visible = min(visible, left) if visible <= left + back else 0      # more than these is one on no record
+    if visible:
+        left, back = watch.queue_drawn(session, before.record)
+        if back and visible <= len(left) + back:
+            if not left:
+                return unconfirmed      # only cards nobody waits on
+            visible = min(visible, len(left))
+        elif back:
+            visible = 0     # one of them is on no record
     if not visible or visible > len(before):
         return [], [], 0
     ids = list(before)
