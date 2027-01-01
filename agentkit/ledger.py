@@ -100,8 +100,8 @@ def _launches(task, team, share, reviewed, turns):
     """Split the task's seat usage evenly over its launches, as spent before any of them ran."""
     share.append((planned := Usage(), planned))
     launches = [(run, policy) for run in task if run["kind"] == task[0]["kind"]
-                and run["final_state"] in record.JUDGED and _whole(run.get("first_review_lines"))
-                and (policy := _policy(run))]
+                and run["final_state"] in record.JUDGED and run["finished_at"]
+                and _whole(run.get("first_review_lines")) and (policy := _policy(run))]
     for run, policy in launches:
         run_id, last = run["run_id"], {}    # the last review of each round, a landing's too
         for row in filter(history.numbered_review, reviewed.get(run_id, ())):
