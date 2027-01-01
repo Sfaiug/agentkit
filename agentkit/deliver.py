@@ -1305,8 +1305,18 @@ def landing_count(failure):
     return "landing_conflicts" if failure.get("conflict") else "landing_reds"
 
 
+def count_landing(lp, failure):
+    """Count a landing failure, and keep what a red check said for the result of a run that ends failed."""
+    count = landing_count(failure)
+    lp.state[count] = lp.state.get(count, 0) + 1
+    if count == "landing_reds" and failure["line"]:     # none where the check never ran
+        lp.state["landing_red"] = failure["line"]
+    if suite_red(lp.state, failure):
+        lp.state.setdefault("landing_red_patches", []).append(roundloop.patch_id(lp.wt, lp.base_sha))
+
+
 def forget_landing_counts(state):
-    for key in LANDING_COUNTS:
+    for key in (*LANDING_COUNTS, "landing_red"):
         state.pop(key, None)
 
 
@@ -1780,9 +1790,7 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
         return False
     count = landing_count(failure)
     if not wait.get("fixing"):
-        lp.state[count] = lp.state.get(count, 0) + 1
-        if suite_red(lp.state, failure):
-            lp.state.setdefault("landing_red_patches", []).append(roundloop.patch_id(lp.wt, lp.base_sha))
+        count_landing(lp, failure)
         lp.state["waiting_on"] = {**wait, "fixing": True}
         lp.write()
     if lp.state[count] > roundloop.CONFLICT_ROUNDS:
@@ -2248,12 +2256,10 @@ def fail_pr_landing(lp, failure, landing=True):
     lp.state.pop("waiting_on", None)
     lp.state.pop("own_pr_round_pending", None)
     lp.state.pop("landing_fix", None)
+    if landing:
+        count_landing(lp, failure)
     count = landing_count(failure)
     reds = lp.state.get(count, 0)
-    if landing:
-        reds = lp.state[count] = reds + 1
-        if suite_red(lp.state, failure):
-            lp.state.setdefault("landing_red_patches", []).append(roundloop.patch_id(lp.wt, lp.base_sha))
     if lp.state.get("own_pr") and (reds <= roundloop.CONFLICT_ROUNDS if landing else lp.rnd < lp.rounds):
         lp.state.update(state="running", finished_at=None, own_pr_wait=lp.state["head_sha"])
         if landing:

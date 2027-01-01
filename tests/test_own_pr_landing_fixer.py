@@ -251,6 +251,18 @@ class OwnPrLandingFixer(line.OwnPrLineFixture, unittest.TestCase):
         self.assertEqual([entry["round"] for entry in state["round_summaries"]], [1, 2])
         self.assertEqual(state["state"], "waiting")
 
+    def test_a_rejected_landing_fix_past_the_budget_names_the_check_in_its_result(self):
+        directory, url = self.red_landing()
+        red = self.wait(directory)["fix"]["line"]
+        with record.record(directory) as state:
+            first = state["round_summaries"][0]
+            state["round_summaries"] = [{**first, "round": n} for n in (1, 2, 3)]
+        answer = (0, "## Findings\n- repaired.txt:1 - defect - wrong\nVERDICT: FAIL\n", "fixture-review", False)
+        with self.fixer(url), patch.object(worker, "call", side_effect=submitting(answer)):
+            state = self.review(directory, url)
+        self.assertEqual(state["state"], "fail")
+        self.assertIn(f"\nfinal check: failed at landing: {red}\n", (directory / "result.md").read_text())
+
     def test_a_landing_re_review_whose_post_failed_is_posted_not_reviewed_again(self):
         directory, url = self.red_landing()
         with self.fixer(url), patch.object(run, "post_review", return_value=False):

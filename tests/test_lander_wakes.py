@@ -293,10 +293,11 @@ class LanderWakes(Sandbox):
     def test_failed_re_review_without_a_round_left_ends_with_findings(self):
         self.verdicts = iter(["FAIL"])
         self.lp.state["policy"] = {**config.policy(), "extra_rounds": 0}    # the one finding buys none
-        self.park(broken=True)
+        red = self.park(broken=True)["fix"]["line"]
         self.assertEqual(run.cmd_resume([self.directory.name]), 1)
         state = record.read_state(self.directory)
         self.assertEqual(state["state"], "fail")
+        self.assertIn(f"\nfinal check: failed at landing: {red}\n", (self.directory / "result.md").read_text())
         self.assertEqual(state["review"]["verdict"], "FAIL")
         self.assertIn("the repair drops intent", state["findings"])
         self.assertNotIn("waiting_on", state)
