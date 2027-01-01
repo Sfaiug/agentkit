@@ -173,7 +173,7 @@ class FirstYourRunsRead(Sandbox):
                 patch.object(terminal, "read_key", poll), patch.object(terminal, "_key", streaming), \
                 patch.object(os, "read", replenish), \
                 self.held_count(action in ("failure", "scrolled esc")):
-            menu.your_runs_screen(self.cfg)
+            menu.your_runs_page.show(self.cfg)
             self.assertFalse(tail)
             if action == "stream":
                 self.assertEqual(read_key(0), Key("char", "y"))
@@ -199,7 +199,7 @@ class FirstYourRunsRead(Sandbox):
 
     def test_a_completed_read_opens_the_tables(self):
         with patch.object(terminal, "read_key", return_value=Key("esc")):
-            menu.your_runs_screen(self.cfg)
+            menu.your_runs_page.show(self.cfg)
         self.assertTrue(any(line.startswith("BUILDER") for line in terminal.on_screen()))
 
 

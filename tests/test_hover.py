@@ -370,7 +370,7 @@ class Screens(Sandbox):
             if key == ("mark", "astra", 2):
                 animations.append(before)
             return begin(clock, key, start, line, since, before)
-        with patch.object(menu, "your_runs_screen",
+        with patch.object(menu.your_runs_page, "show",
                           side_effect=lambda cfg: config.save(
                               cfg, {**self.selected, "reviewers": ["fable"]})) as opened, \
                 patch.object(motion.Clock, "begin", observed):

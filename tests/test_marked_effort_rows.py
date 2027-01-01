@@ -70,11 +70,11 @@ reviewer = { acme = ["high"] }
         both = count(opened, 2, 1)
         self.assertEqual(rows(both, "orchestrator"), [("high", True, 1, 1), ("xhigh", True, 1, 0)])
         self.assertEqual(rows(both, "executor"), [("high", True, 1, 1), ("xhigh", True, 1, 0)])
-        one = own.flip(opened, "executor", both["executor"][1])
+        one = own.flip(opened, "executor", own.mark_of(both["executor"][1]))
         just_high = count(one, 1, 1)
         self.assertEqual(rows(just_high, "executor"), [("high", True, 1, 1), ("xhigh", False, 1, 0)])
         self.assertEqual(rows(just_high, "orchestrator"), [("high", True, 1, 1), ("xhigh", True, 0, 0)])
-        neither = own.flip(one, "executor", just_high["executor"][0])
+        neither = own.flip(one, "executor", own.mark_of(just_high["executor"][0]))
         unfiltered = count(neither, 5, 3)
         self.assertEqual(rows(unfiltered, "executor"), [("high", False, 1, 1), ("xhigh", False, 1, 0)])
         self.assertEqual(rows(unfiltered, "orchestrator"), [("high", True, 4, 3), ("xhigh", True, 1, 0)])
@@ -92,22 +92,22 @@ reviewer = { acme = ["high"] }
             return next(keys)
 
         with patch.dict(os.environ, {"COLUMNS": "160", "LINES": "40"}), \
-                patch.object(kept_count, "read", side_effect=[count, (None, None), (None, None)]), \
+                patch.object(kept_count, "read", side_effect=[count, *[(None, None)] * 9]), \
                 patch.object(menu, "_reread", return_value=self.cfg), \
                 patch.object(menu, "blink"), \
                 patch.object(menu, "moving", read), patch.object(terminal, "read_key", read), \
                 patch.object(terminal, "on_screen", return_value=[]), \
                 patch.object(terminal, "frame", return_value={}) as frame, \
                 patch.object(own, "by_role", wraps=own.by_role) as reports:
-            menu._your_runs(self.cfg, hub)
+            menu.your_runs_page._show(self.cfg, hub)
 
         def clickable(draw):
-            return [cells[0][1] for (role, _), cells, line in draw.kwargs["places"].values()
-                    if role == "orchestrator" and line == 0]
+            return [len(cells[0]) == 3 for (_, role, _), cells, *_ in draw.kwargs["places"].values()
+                    if role == "orchestrator"]
 
         self.assertEqual([[one[-1] for one in call.args[1]["orchestrator"]]
                           for call in reports.call_args_list],
-                         [["high", "xhigh"], ["xhigh"], ["xhigh"], ["high"], ["high"]])
+                         [["high", "xhigh"], ["xhigh"], ["high"]])
         self.assertEqual(clickable(frame.call_args_list[0]), [1, 1])
         self.assertEqual(clickable(frame.call_args), [0, 1])
         self.assertEqual(self.cfg, before)

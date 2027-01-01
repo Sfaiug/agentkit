@@ -51,7 +51,7 @@ class YourRunsLiveSync(Sandbox):
                 patch.object(menu, "blink"), \
                 patch.dict(os.environ, {"COLUMNS": "100", "LINES": "24", "LANG": "C.UTF-8",
                                         "LC_ALL": "C.UTF-8"}):
-            menu.your_runs_screen(self.cfg)
+            menu.your_runs_page.show(self.cfg)
 
     def woken(self, then=lambda: None):
         """A step: `then` done, the server's word sent, the wait ended on it."""
