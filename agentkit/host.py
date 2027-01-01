@@ -1760,22 +1760,24 @@ def _ready(cgroup, identity=None):
             os.close(stack.pop()[0])
 
 
-def _slice_memory(cgroup, *, unread=None):
+def _slice_memory(cgroup, *, strict=False):
     """(used, high, swap) of the cgroup in MB, used without reclaimable cache or swap.
 
     `memory.high` first, `memory.max` where high sets none;
-    None where neither answers, `unread` where one is there but cannot be read.
+    None where neither answers. `strict` takes the lower of the two, as the kernel kills at max
+    below any high, and answers three Nones where one is there but cannot be read.
     """
     if cgroup is None:
         return None
     base = cgroup
     try:
         limits = _memory_limits(base)
-        if unread is not None and math.nan in limits:
-            return unread
-        high = next((limit for limit in limits if limit is not None and limit is not math.nan), None)
-        if high is None:
+        if strict and math.nan in limits:
+            return None, None, None
+        limits = [limit for limit in limits if limit is not None and limit is not math.nan]
+        if not limits:
             return None
+        high = min(limits) if strict else limits[0]
         return held_mb(base), high, _swap_mb(base)
     except OSError:
         return None

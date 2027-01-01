@@ -218,6 +218,7 @@ class ClaimStamp(unittest.TestCase):
                     raise OSError(errno.EIO, "open")
                 return opened(path, *args, **kw)
             fits(False, broken=patch.object(Path, "open", unread))
+            fits(False, broken=patch.object(gate, "_place_costs", side_effect=OSError(errno.EMFILE, "full")))
             (file := Path(first.name)).rename(aside := self.root / "aside")
             fits(False)    # its holder runs on, its file gone
             aside.rename(file)

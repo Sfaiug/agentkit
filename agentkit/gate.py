@@ -2679,23 +2679,24 @@ def idle_piece_fits(cpus, mem_mb, starting, group):
     since = time.time()
     if (measured := idle_cpu.measure(orch.run_slice_cgroup(), group)) is None:
         return False
-    readings = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
-    with _place_costs():
-        others = list(_held_prices(_heavy_max_existing() + 1, vouched=True, since=since,
-                                   settled=True).values())
-    if not others or None in others or _starting_mb(others):
-        return False
     try:
-        if (readings.get("slice_memory_pressure", 0) is None
+        readings = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
+        if _memory_pressure_reason(readings)[0] or (
+                readings.get("slice_memory_pressure", 0) is None
                 and host._file_present(orch.slice_cgroup() / "memory.pressure")):
             return False
+        with _place_costs():
+            others = list(_held_prices(_heavy_max_existing() + 1, vouched=True, since=since,
+                                       settled=True).values())
+        if not others or None in others or _starting_mb(others):
+            return False
         reserve = config.min_free_mb(_total_mb(readings), fallback=None, cfg=_sure_config())
-    except (config.Error, OSError):
+        free, whole, shared, ceilings = _shared_memory(readings, True, others, reserve)
+        if own := host._slice_memory(group, strict=True):    # no held turn is in there
+            used, cap, _ = own
+            ceilings = [*ceilings, ([], None if used is None else cap - used, None)]
+    except (config.Error, OSError):    # an extra look that fails leaves the ordinary wait
         return False
-    free, whole, shared, ceilings = _shared_memory(readings, True, others, reserve)
-    if own := host._slice_memory(group, unread=(None, None, None)):    # no held turn is in there
-        used, cap, _ = own
-        ceilings = [*ceilings, ([], None if used is None else cap - used, None)]
     memory = free, whole, shared, ceilings
     if (readings.get("memory_groups", ()) is None
             or not all(map(run_record.finite_number, (free, whole, *(left for _, left, _ in ceilings))))):

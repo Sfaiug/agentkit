@@ -174,6 +174,14 @@ class IdleCpu(CpuPlacement):
                         with patch.object(Path, "read_text", denied(group / name, Path.read_text)):
                             self.assertEqual(fits(), 0)
                         (group / name).unlink()
+            for high, cap in ((4096, 200), (200, 4096)):    # the lower one leaves no room
+                self.write(self.group, "memory.high", str(high << 20))
+                self.write(self.group, "memory.max", str(cap << 20))
+                self.assertEqual(fits(), 0)
+            for name in ("memory.high", "memory.max"):
+                (self.group / name).unlink()
+            self.write(self.slice_dir, "memory.pressure", "some avg10=25.00 avg60=20.00 avg300=9.00 total=1\n")
+            self.assertEqual(fits(), 0)
             self.write(self.slice_dir, "memory.pressure", "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\n")
             self.assertEqual(fits(), 1)
             self.write(self.slice_dir, "memory.pressure", "unread\n")
