@@ -3,13 +3,15 @@
 A rule names the knowledge, a pattern `git grep` finds it by, the pathspecs that are its home,
 and `max`: the count of matching lines outside that home on the day the rule was written.
 A rule's `names` are what the pattern also finds that is not that knowledge, such as ak's own
-names or another rule's: a line counts only if the pattern still finds something in it once they
-are taken out of its file, a wrapped one too.
+names or another rule's: a line counts only if the pattern still finds something once they are
+taken out of it.
 A rule with `receivers` instead counts the lines of ak's own Python, as on disk, where an
 attribute on one of those spellings of its home's module, as written, names one of that module's
 recovery helpers (tests/every_file.py RECOVERY), each at the line the attribute ends on.
 A rule with `statements` matches its pattern in each statement of that Python, its lines joined,
 for knowledge named by two words that wrapping a call puts on two lines.
+A rule's `asks` are words that Python may ask by: a line or statement of it counts only if the
+pattern still finds something once each plain question, as Python parses it, is taken out.
 A count above `max` fails with every path:line; a count below it passes and says which `max`
 to lower.  Any task may lower a `max` in the area it touches, and no task raises one.
 Existing maxima cannot exceed origin/main's; an unreadable target skips that comparison.
@@ -289,14 +291,14 @@ RULES = [
      "max": 0},
     # The next three are asked elsewhere and written at home alone.  Each line naming one, or
     # statement for the third, counts, whatever it does with it: a pattern of the ways to write
-    # one missed more at each review.  Only a plain question (`names`) is left out: a `.get` of
-    # the key, or whether the receipt exists, its path given with calls at most two deep.
+    # one missed more at each review.  Only a plain question (`asks`) is left out: a `.get` of
+    # the key, or whether the receipt exists.
     # A checkout whose work could not be saved is marked, and stays while it is: unmarked
     # elsewhere, the only copy could go.
     {"name": "kept checkout",
      "flags": (),
      "pattern": r"\bcheckout_kept\b",
-     "names": r"""\.get\(\s*["']checkout_kept["']""",
+     "asks": ("checkout_kept",),
      "home": ("agentkit/worktrees.py",),
      "max": 0},
     # A job's receipt written past job.py is written past the claim that keeps two schedulers off
@@ -304,7 +306,7 @@ RULES = [
     {"name": "job receipt path",
      "flags": (),
      "pattern": r"\breceipt_path\(",
-     "names": r"\breceipt_path\(([^()]|\(([^()]|\([^()]*\))*\))*\)\s*\.exists\(\)",
+     "asks": ("receipt_path",),
      "home": ("agentkit/job.py",),
      "max": 3},
     # How a seat's `ak wait` ended, and that it was told, is `wait_mark`'s to write, which first
@@ -314,7 +316,7 @@ RULES = [
      "statements": True,
      "pattern": r"""\bwait\b.*\b(told|over)(["']|=)|\b(told|over)(["']|=).*\bwait\b|"""
                 r"seat_(write|put)\(.*\bwait\b",
-     "names": r"""\.get\(\s*["'](told|over)["']""",
+     "asks": ("told", "over"),
      "home": ("agentkit/watch.py",),
      "max": 2},
     # A recovery helper is its module's alone: each call of one elsewhere, or use as a callback,
@@ -404,22 +406,38 @@ def product_python():
 
 
 def statements(text):
-    """Each `(line, statement, keywords)` of Python's `text`: the line it starts on, its lines as
-    one, and each name given a value inside its brackets as `name= `, however that is spaced."""
-    lines, start, keywords, depth, before = text.split("\n"), None, "", 0, ""
+    """Each `(line, statement)` of Python's `text`: the line it starts on, and its lines as one."""
+    lines, start = text.split("\n"), None
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
         if token.type == tokenize.NEWLINE:     # a line end inside a statement is an NL
-            yield (start, " ".join(line.strip() for line in lines[start - 1:token.start[0]]),
-                   keywords)
-            start, keywords = None, ""
+            yield start, " ".join(line.strip() for line in lines[start - 1:token.start[0]])
+            start = None
         elif start is None and token.type not in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT,
                                                   tokenize.DEDENT):
             start = token.start[0]
-        if token.type == tokenize.OP:
-            depth += (token.string in "([{") - (token.string in ")]}")
-            if depth and token.string == "=":
-                keywords += f"{before}= "
-        before = token.string
+
+
+def unasked(text, asks):
+    """Python's `text`, line for line, without its plain questions by `asks`: the key a `.get` is
+    given, and the name of a call asked whether its result `.exists`.  A keyword of `asks` has its
+    `=` right after it: a pattern must still find the write a question was beside."""
+    lines, edits = [line.encode() for line in text.split("\n")], []
+    for node in ast.walk(ast.parse(text)):
+        match node:
+            case ast.Call(ast.Attribute(attr="get"), [ast.Constant(word) as key, *_]):
+                edit = key.lineno, key.col_offset, key.end_col_offset, b""
+            case ast.Attribute(ast.Call(ast.Name(word) | ast.Attribute(attr=word) as call),
+                               "exists"):
+                edit = call.end_lineno, call.end_col_offset - len(word), call.end_col_offset, b""
+            case ast.keyword(str(word)):
+                edit = node.lineno, node.col_offset + len(word), node.col_offset + len(word), b"="
+            case _:
+                continue
+        if word in asks:
+            edits.append(edit)
+    for line, start, end, new in sorted(edits, reverse=True):     # from a line's end: none moves
+        lines[line - 1] = lines[line - 1][:start] + new + lines[line - 1][end:]
+    return b"\n".join(lines).decode()
 
 
 def references(rules):
@@ -455,14 +473,27 @@ def counter(rules):
 
 
 def outside(rule):
+    """Each of the rule's matches outside its home but those that only ask, by its `asks`."""
+    found = matches(rule)
+    pieces = statements if "statements" in rule else lambda text: enumerate(text.split("\n"), 1)
+    for where, text in product_python() if "asks" in rule else ():
+        if any(match.startswith(f"{where}:") for match in found):     # the rest need no parse
+            left = dict(pieces(unasked(text, rule["asks"])))
+            asked = {f"{where}:{line}:{piece}" for line, piece in pieces(text)
+                     if not re.search(rule["pattern"], left[line])}
+            found = [match for match in found if match not in asked]
+    return found
+
+
+def matches(rule):
     """Each `path:line: text` matching the rule outside its home; a `path:line` for a rule with
     `receivers`."""
     if "receivers" in rule:
         return references([rule])[rule["name"]]
     if "statements" in rule:
         return [f"{where}:{line}:{statement}" for where, text in product_python()
-                if where not in rule["home"] for line, statement, keywords in statements(text)
-                if re.search(rule["pattern"], keywords + re.sub(rule["names"], "", statement))]
+                if where not in rule["home"] for line, statement in statements(text)
+                if re.search(rule["pattern"], statement)]
     proc = subprocess.run(["git", "-C", str(REPO), "grep", "-n", "-I", "--no-color", "-E",
                            *rule["flags"], "-e", rule["pattern"], *SCOPE,
                            *(f":!{home}" for home in rule["home"])],
@@ -473,14 +504,8 @@ def outside(rule):
     found = proc.stdout.split("\n")[:-1]
     if rule.get("names"):
         case = re.I if "-i" in rule["flags"] else 0     # as git grep matched: `İ` folds to `i`
-
-        @functools.cache
-        def left(where):
-            text = (REPO / where).read_bytes().decode(errors="replace")
-            return re.sub(rule["names"], lambda name: "\n" * name[0].count("\n"), text,
-                          flags=case).split("\n")
-        found = [line for line in found for where, number, _ in [line.split(":", 2)]
-                 if re.search(rule["pattern"], left(where)[int(number) - 1], case)]
+        found = [line for line in found if re.search(
+            rule["pattern"], re.sub(rule["names"], "", line.split(":", 2)[2], flags=case), case)]
     return found
 
 

@@ -148,15 +148,16 @@ class Recovery(unittest.TestCase):
             "if not state.get('checkout_kept'): state['checkout_kept'] = True"), (
             """log(f"{label.replace('cleanup.log', 'log')}: checkout kept")""",
             'if state.get("checkout_kept"): print("kept")',
-            'print(state.get(\n    "checkout_kept", False))'))
+            'print(state.get(  # after a failed save\n    "checkout_kept", False))'))
 
     def test_job_receipt_write(self):
         self.finds("job receipt path", (
             "staged.replace(jobs.receipt_path(job_dir))", "path = receipt_path(job_dir)",
-            'with open(str(jobs.receipt_path(job_dir)), "w") as fh:'), (
+            'with open(str(jobs.receipt_path(job_dir)), "w") as fh: pass',
+            "jobs.receipt_path(staged.replace(jobs.receipt_path(job_dir)).parent).exists()"), (
             "receipt_path = Path(raw)", "jobs.read_job(job_dir)",
             "if jobs.receipt_path(config.JOBS / name).exists(): print(name)",
-            "print(jobs.receipt_path(\n    Path(job.get('dir'))).exists())"))
+            "print(jobs.receipt_path(\n    Path((label or '').split(' (', 1)[0])).exists())"))
 
     def test_wait_completion(self):
         self.finds("how a wait ended", (
@@ -164,7 +165,7 @@ class Recovery(unittest.TestCase):
             "watch.seat_write(name, wait=ended)", 'watch._seat_put(name, data, {"wait": ended})',
             "watch.seat_write(name, stopped_at=None,\n                 wait=ended)",
             "ended = dict(\n    wait,\n    told=now)", "wait.update(told=wait.get('over'))",
-            'wait.update(told = wait.get("told") or now)'), (
+            'wait.update(told  # first\n    = wait.get("told") or now)'), (
             """print(wait.get("over") or 'waits', wait.get('told'))""",
             "seen, told = wait.get('seen'), wait.get(\n    'told', False)",
             "watch.seat_write(name, usage_wait=wait_until)", "wait = None", "seen['told'] = now",
