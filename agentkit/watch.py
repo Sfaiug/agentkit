@@ -1714,7 +1714,7 @@ def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=Non
             state["seen_at"][name] = max(time.time(), math.nextafter(previous, math.inf))
             last = notify.last(name)
             # the user is taking over the watcher's recovery, but from an alert that asks on
-            theirs = opening and last and last.get("watcher") is True and not asks_on(name, last)
+            theirs = opening and last and last.get("watcher") is True and not asks_on(name)
             if theirs:
                 notice = last["text"]
             if not opening or not last or theirs:
@@ -1736,7 +1736,7 @@ def typed_past(name, alert):
     """Its owner typed there after that `alert` of a stall, which takes the seat over as opening it does:
     it ends with the stall it dates and any told before it, so a later one is typed past and told anew."""
     with suppress(config.Error, OSError, ValueError), state_lock():      # the next look tries again
-        if notify.last(name) != alert or asks_on(name, alert):
+        if notify.last(name) != alert or _refused(alert) or asks_on(name):
             return
         # strict, and the alert last: a failed read or write must leave the alert to try again by
         state, began = load_state(strict=True), alert["source"].rpartition(":")[2]
@@ -4597,12 +4597,12 @@ def _refused(alert):
     return alert["text"] if alert and alert.get("watcher") and any(w in alert["text"] for w in (SAFETY_REFUSAL, SAFETY_OFF)) else None
 
 
-def asks_on(name, alert):
-    """Whether that `alert` of ak's goes on asking that seat's owner though they open it or a turn
+def asks_on(name):
+    """Whether an alert of ak's goes on asking that seat's owner though they open it or a turn
     begins there, until a look finds its cause over: a safety check refused its last turn
     (`heard`), or a login keeps refusing a run of its."""
     from . import menu as menu_mod    # the menu imports this module
-    return bool(_refused(alert)) or "heard" in (load_state()["stalls"].get(name) or {}) or any(
+    return bool(_refused(notify.last(name))) or "heard" in (load_state()["stalls"].get(name) or {}) or any(
         refusing_login(run_dir, state) for run_dir, state in own_runs(name, menu_mod.run_records()))
 
 
