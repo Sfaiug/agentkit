@@ -327,10 +327,10 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         (self.repo / "root_helper.py").touch()
         (self.repo / "src/src_helper.py").touch()
 
-        def suite(path, status=0, reports="pass"):
+        def suite(path, status=0, reports="pass", **given):
             return subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, env={
                 **os.environ, "PATH": f"{env}/bin:{os.environ['PATH']}", "PYTHONPATH": path,
-                "PYTEST_ADDOPTS": "-k smoke", "STATUS": str(status), "REPORTS": reports})
+                "PYTEST_ADDOPTS": "-k smoke", "STATUS": str(status), "REPORTS": reports, **given})
 
         def code(*args, **kwargs):
             return suite(*args, **kwargs).returncode
@@ -347,7 +347,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         runner.write_text("""import os, sys, types
 def main(args=None, plugins=()):
     import root_helper, src_helper
-    assert not os.getenv("PYTEST_ADDOPTS")
+    assert os.getenv("PYTEST_ADDOPTS") == os.getenv("KEPT")
     assert sys.argv == ['pytest', '-p', 'no:cacheprovider']
     plugin, = plugins
     monitors = []
@@ -375,6 +375,11 @@ def main(args=None, plugins=()):
         for path in ("src", ".:src"):
             for status in (0, 1, 5):
                 self.assertEqual(code(path, status), status)
+        own = "--strict-markers"
+        marker = {gitcall.PROJECT_ADDOPTS: gitcall.addopts_digest({"PYTEST_ADDOPTS": own})}
+        self.assertEqual(code("src", PYTEST_ADDOPTS=own, KEPT=own, **marker), 0)
+        for host in ("-k smoke", "--ignore=tests", f"{own} -k smoke"):
+            self.assertEqual(code("src", PYTEST_ADDOPTS=host, **marker), 0)
         for says, runs in (
                 (b"no passing test calls", ("", "pass:collect", "pass:setup skip pass:teardown", "xfail", "xpass")),
                 (b"reported a failure", ("pass fail", "fail pass sessionfinish:0", "pass fail:setup", "pass fail:teardown",

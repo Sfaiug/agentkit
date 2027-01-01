@@ -75,8 +75,13 @@ NODE_TEST = shlex.join(["npm", "test", "--", "--test-reporter=data:text/javascri
 # reports count as in pytest's own Session, and pytest_sessionfinish gets the original status.
 # A project hook can exit before a hook of ours runs; the plugin manager's monitor still hears it.
 # The shell sees only a status's low byte, so 256, a raw os.system() failure, would read as 0.
-# A host's PYTEST_ADDOPTS can silently deselect tests. Keep the project's own addopts.
-CONFIGURED_PYTEST = """PYTEST_ADDOPTS= python3 -B -E -P -c $'import os, sys
+# A host's PYTEST_ADDOPTS can silently deselect tests. Keep only the value ak marked as the
+# project's own (gitcall.addopts_digest): a marker left from another value vouches for nothing.
+CONFIGURED_PYTEST = """python3 -B -E -P -c $'import hashlib, os, sys
+
+options = os.environ.pop("PYTEST_ADDOPTS", "")
+if hashlib.sha256(os.fsencode(options)).hexdigest() == os.getenv("AK_PROJECT_PYTEST_ADDOPTS_SHA256"):
+    os.environ["PYTEST_ADDOPTS"] = options
 
 class Results:
     passed = failed = stopped = False
