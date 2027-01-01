@@ -904,7 +904,7 @@ def clear(session, *, notice=None, prefix=None, taken=(), wait=True):
         previous = dict(last(session, include_seen=True) or {})
         if not previous or previous.get("seen"):
             # asked on its screen alone, which a look may have named no question of
-            if taken and watch.seat_read(session).get("rule") == QUEUED_RULE:
+            if taken and _card_read(session).get("queue"):
                 _end_episode(session)
             return
         if notice is not None and previous["text"] != notice:
@@ -1541,7 +1541,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before or recheck else None
     target = ({**decided_seat, "name": session, "pane": pane} if pane
               else {**decided_seat, "name": session} if recheck and not prior else None)
-    single = before.single_from(session) if len(before) > 1 else None
+    single = before.single_from(session) if before else None
     captured = watch.pane_text(target) if target else ""
     if not watch.strip_sgr(captured or "").strip():
         return unconfirmed
@@ -1551,6 +1551,12 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
         return unconfirmed
     if (state, rule) != ("asking", QUEUED_RULE):
         return unconfirmed
+    visible = _visible_queued(captured, evidence)
+    if visible and before.record.get("taken_back") and not watch.side_chat(seat_harness, captured):
+        left, most, _ = watch.queue_drawn(session, before.record)
+        if visible <= most and not left:
+            return unconfirmed      # only cards nobody waits on
+        visible = min(visible, len(left)) if visible <= most else 0     # more is one on no record
     if not pane or not before:
         return [], [], 0
     after = _pending_question_ids(session)
@@ -1558,16 +1564,8 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
         return None
     if after != before:
         return [], [], 0
-    visible = _visible_queued(captured, evidence)
-    if visible and before.record.get("taken_back"):
-        left, back = watch.queue_drawn(session, before.record)
-        if back and visible <= len(left) + back:
-            if not left:
-                return unconfirmed      # only cards nobody waits on
-            visible = min(visible, len(left))
-        elif back:
-            visible = 0     # one of them is on no record
-    if not visible or visible > len(before):
+    # One drawn though all on record are skipped is on none: a retry would drop it by their ids.
+    if not visible or visible > len(before) or single and set(before) <= set(single["skipped"] or ()):
         return [], [], 0
     ids = list(before)
     if visible < len(before):
@@ -1887,6 +1885,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     elif card.get("sent"):
         return 0
     card = _update_displayed(card, answer, now)
+    if (queue := answer.get("question_rule") == QUEUED_RULE) != card.get("queue", False):
+        card = {**card, "queue": queue}     # whose question it stands for, for the seat to take back (`clear`)
     if card is not previous:
         _card_write(session, card)
     if answered_here and not chat:

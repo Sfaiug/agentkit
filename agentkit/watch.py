@@ -2983,14 +2983,18 @@ def _turn_questions(name, data=None):
                                        for at, ids in answers)]
 
 
-def queue_drawn(name, seat):
-    """What a queue its harness draws holds by that `seat` record: the ids it still asks, and how many cards of questions
-    it has taken back, drawn on until the turn ends or the owner answers, skips or types past them."""
+def queue_drawn(name, seat, previous=None):
+    """What a queue its harness draws may hold by that `seat` record: the ids it still asks; the most cards it accounts
+    for; and the ids over.  One taken back is drawn on until the turn ends or the owner answers, skips or types past it.
+    One over since the last look, in `previous` the record before this one's capture, may be drawn yet."""
+    previous = previous or seat
     asked, back = (questions_kept(seat.get(key)) for key in ("unasked", "taken_back"))
-    waits = [q["id"] for q in _turn_questions(name, {"unasked": _kept([*asked, *back])})]
-    taken = {q["id"] for q in back}
-    left = [qid for qid in waits if qid not in taken]
-    return left, len(waits) - len(left)
+    waits = _turn_questions(name, {"unasked": _kept([*asked, *back])})
+    known = [*(q["id"] for q in [*asked, *back, *questions_kept(previous.get("unasked"))] if isinstance(q["id"], str)),
+             *_question_ids(previous.get("queued_questions"))]
+    over = set(known) - {q["id"] for q in waits}
+    return ([q["id"] for q in waits if q not in back],      # a later turn can reuse an id
+            len(waits) + len(over.difference(_question_ids(previous.get("cards_over")))), sorted(over))
 
 
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
@@ -3412,19 +3416,13 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
     # A queue that draws none but cards of questions the seat took back asks nothing: its turn runs.
     seat = seat_read(name) if drawn["rule"] == notify.QUEUED_RULE and not side else {}
     cards = seat.get("taken_back") and notify._visible_queued(pane, drawn["evidence"])
-    left, back = queue_drawn(name, seat) if cards else ((), 0)
-    more = cards and cards > len(left) + back
-    over = cards and not left and not more
+    left, most, gone = queue_drawn(name, seat, previous) if cards else ((), 0, ())
+    over = cards and not left and cards <= most
     if side or over or stopped and main == "at_prompt":
         found = {**classify(harness, "", *facts, "working" if over else main), "screen_working": drawn["screen_working"]}
     if cards:
-        # A card just answered or skipped may be drawn yet, until a look has seen no more than wait.  One more than
-        # those too is on no record, and nothing tells which: all ask from now on.
-        skipped = questions.dismissed(name, [q for key in ("unasked", "taken_back") for q in questions_kept(seat.get(key))])
-        if not more:
-            found["skips_gone"] = sorted(skipped)
-        elif cards > len(left) + back + len(skipped.union(_question_ids(previous.get("queued_questions")))
-                                            - {*left, *_question_ids(previous.get("skips_gone"))}):
+        found["cards_over"] = gone
+        if cards > most:    # one is on no record, and nothing tells which: all ask from now on
             found["taken_back"] = None
     found["side"], found["screen_busy"] = side, busy and not side and found["state"] == "at_prompt"
     found["side_draft"] = drawn["evidence"] if side and drawn["state"] == "draft" else None
