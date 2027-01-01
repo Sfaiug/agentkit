@@ -4,8 +4,9 @@
 nonblank line or nothing.  `prompts.weigh_review` marks them present only where those exact
 characters stand on one line of the task the loop saved (`run_dir/task.md`, as
 `task.parse_task` reads it, whatever its line endings), and unverified otherwise, for the fixer
-and any dispute to challenge.  The mark confirms wording alone: what blocks, a proof's identity
-and the verdict are the same with any citation or none.
+and any dispute to challenge.  The mark confirms wording alone, and a proof's identity is the same
+with any citation or none.  What the task asks for, outside its `## Decided`, and is proven missing
+blocks in every round, though base lacks it too.
 Offline: a real repository; proofs run in a clean checkout of the reviewed commit and of base.
 """
 
@@ -104,6 +105,24 @@ class Cited(unittest.TestCase):
                     self.assertIn(f"\nTask requirement (present in the task): {passage}\n",
                                   hand_in.item_text(row))
 
+    def test_what_the_task_asks_for_and_is_missing_blocks_though_base_lacks_it_too(self):
+        judged, settled = self.head, "\n## Decided\nNot wanted: Add retry.txt to the archive.\n"
+        (self.wt / "api.py").write_text('mode = "fixed"\n')
+        run.git(self.wt, "commit", "-qam", "Fix the mode")
+        self.head = run.git(self.wt, "rev-parse", "HEAD")
+        missing, asking = "test -e retry.txt", f"{TASK}{settled}\n## Later\nAdd retry.txt\n"
+        unrunnable = f"grep -q fixed api.py || exit 127; {missing}"     # on base, for want of the change
+        for task, words, proof, verdict in (
+                (asking, "Add retry.txt", missing, "FAIL"), (asking, "Add retry.txt", unrunnable, "FAIL"),
+                (TASK + settled, "Add retry.txt", missing, "PASS"), (asking, "## Decided", missing, "PASS")):
+            self.task(task)
+            row = hand_in.checked(["finding", ".gitignore:1", "no retry", "it was asked for", "--run",
+                                   proof, "--requirement", words], self.wt)
+            for since in (None, judged):    # the first review, and one after a fix
+                with self.subTest(verdict=verdict, words=words, proof=proof, since=since):
+                    submitted = prompts.weigh_review(self.lp, hand_in.Review([row, {"kind": "done"}]), self.head, since)
+                    self.assertEqual((submitted.verdict, submitted.records[0]["cited"]), (verdict, "present"))
+
     def test_words_on_no_line_of_the_task_are_flagged_and_weigh_as_none(self):
         self.task(TASK)
         uncited, plain = self.weigh()
@@ -117,7 +136,7 @@ class Cited(unittest.TestCase):
                               f"exact characters; challenge it): {passage}\n", hand_in.item_text(row))
                 self.assertEqual(submitted.verdict, uncited.verdict)
                 self.assertEqual({key: value for key, value in row.items()
-                                  if key not in ("requirement", "cited")}, plain)
+                                  if key not in ("requirement", "cited", "asked")}, plain)
 
     def test_an_unavailable_task_leaves_the_passage_unverified(self):
         for text in (None, "---\nnot a key\n---\n" + ASKED + "\n"):
@@ -247,6 +266,9 @@ class Cited(unittest.TestCase):
                 self.assertEqual(submitted.findings, [row])
                 self.assertEqual(row.get("cited"), expected)
                 self.assertEqual(row.get("requirement"), cited[1] if cited else None)
+        (self.directory / "task.md").unlink()
+        [copy] = prompts.weigh_review(self.lp, hand_in.Review([{"kind": "done"}]), self.head, replayed=replayed).findings
+        self.assertEqual((copy["cited"], copy["asked"]), ("ak could not read the task", False))
 
 
 if __name__ == "__main__":

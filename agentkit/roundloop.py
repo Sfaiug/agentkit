@@ -2645,10 +2645,10 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     transitions.drop_error_retry(lp.state, episode=True)
     fixed_from = lp.state.get("reviewed_sha") if lp.rnd > 1 else None     # round 1 judges a build, not a fix
     if validation.get("head_sha"):
-        lp.state["delta_from"] = validation["head_sha"]     # every review, recorded or not
+        lp.state["delta_from"] = at     # every review, recorded or not
         # the same commit, kept through an integration that takes `delta_from`: the fix the
         # next review's findings are placed against (`prompts.inside_fix`)
-        lp.state["reviewed_sha"] = validation["head_sha"]
+        lp.state["reviewed_sha"] = at
     lp.save()
     own = hand_in.Review([row for row in submitted.records if not row.get("replayed")])   # ak's replays are no reviewer's catch
     history.record_review(lp.state.get("run_id"), str(review_dir.resolve()),

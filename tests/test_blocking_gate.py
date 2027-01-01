@@ -5,6 +5,7 @@ review, a new one or the same again: one failing with the exit code it was prove
 whatever the reviewer hands in, one fixed, failing otherwise or unable to run or finish is a
 note; disputed ones are left to the reviewer, and a
 quote, a note in every round, is no earlier finding at all. The reviewer is given the diff since the commit the last review judged, and a new finding that
+cites nothing the task asks for and
 would block outside that delta is a follow-up, unless its proof passes on that commit or on
 base: the fix or the change broke it.  So in a review of the same commit again, whose fixer disputed
 every finding.  A replayed proof still failing blocks where the fix left its line, even on one
@@ -26,7 +27,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import SHM
-from agentkit import config, gitcall, hand_in, prompts, run, stop, transitions, turns, worker
+from agentkit import config, gitcall, hand_in, prompts, roundloop, run, stop, transitions, turns, worker
 from fixtures.rounds import fixture_workers, local_adapters
 
 
@@ -215,6 +216,74 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.records("note"), [("api.py", 1, "fixed; its proof passes now")])
         self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 0)
 
+    def test_a_line_the_fix_put_back_to_its_old_fault_blocks(self):
+        self.write('mode = "branch"\nflag = "branch"\nextra = 2\n', "Mend the extra")
+        self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        reviewed = self.head
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode, undo the extra")
+        odd = probe("api.extra == 2")
+        for proof in (odd, f"grep -q base api.py && exit 127; {odd}"):      # fails on base too, or cannot run there
+            with self.subTest(proof=proof):
+                state = json.loads(json.dumps(self.lp.state))
+                self.assertEqual(self.review(finding("api.py:3", "extra is odd", proof)), "FAIL")
+                self.assertIn(f"Blocking: its proof passes on {reviewed}, reviewed before, so it broke since", self.lp.findings)
+                self.assertNotIn("## For the fixer", self.lp.findings)      # both fail, yet no old fault
+                self.lp.state = state
+        # one the reviewer itself calls old is tried on base alone
+        self.assertEqual(self.review(["follow-up", "api.py:3", "extra is odd", "callers read it", "--run", odd]), "PASS")
+
+    def test_an_old_fault_a_restored_test_shows_again_is_no_fix_of_the_change(self):
+        test, unit = self.wt / "test_api.py", "python3 -S -m unittest test_api || exit 7"
+        run.git(self.wt, "checkout", "-qb", "tested", self.base)
+        test.write_text("import api, unittest\nclass Extra(unittest.TestCase):\n"
+                        "    def test_even(self): self.assertEqual(api.extra % 2, 0)\n")
+        self.commit("Base fails its own test")
+        self.lp.state["base_sha"] = run.git(self.wt, "rev-parse", "HEAD")
+        kept = test.read_text()
+        test.write_text(kept.replace("% 2, 0", "% 2, 1"))
+        self.write('mode = "branch"\nflag = "base"\nextra = 1\n', "Change the mode, turn the test around")
+        self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        test.write_text(kept)
+        self.write('mode = "fixed"\nflag = "base"\nextra = 1\n', "Fix the mode, restore the test")
+        self.assertEqual(self.review(finding("api.py:3", "extra is odd", unit)), "PASS")
+        self.assertEqual(self.records("follow-up"), [("api.py", 3, "")])
+
+    def test_an_old_fault_newer_main_brought_into_a_fix_is_no_fix_of_the_change(self):
+        self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        reviewed, state = self.head, json.dumps(self.lp.state)
+        run.git(self.wt, "checkout", "-q", "main")
+        (self.wt / ".gitignore").write_text("*.log\n")
+        self.commit("Main shows the cache")
+        run.git(self.wt, "update-ref", "refs/remotes/origin/main", "HEAD")
+        run.git(self.wt, "checkout", "-q", "ak/fix-api")
+        # the commit the last review judged hides it, yet stands on the older main; the second fails
+        # on the newer one for want of the change, and on the older too, where main came in so late
+        # that the round still has that for its base
+        hidden = "git check-ignore -q __pycache__/a"
+        flagged = finding("api.py:3", "the cache shows with the flag", probe('api.flag == "branch"') + " && " + hidden)
+        for brought in ("merge", "--no-edit"), ("rebase",):
+            with self.subTest(brought=brought):
+                run.git(self.wt, "reset", "-q", "--hard", reviewed)
+                run.git(self.wt, *brought, "-q", "origin/main")
+                self.head, self.lp.validation = run.git(self.wt, "rev-parse", "HEAD"), run.commit_identity(self.wt)
+                self.lp.state = json.loads(state)
+                self.assertEqual(self.review(), "FAIL")     # what base did before that main tells nothing now
+                self.assertNotIn("base", self.lp.state["review_records"][0]["evidence"])
+                self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
+                self.lp.state = json.loads(state)
+                self.assertEqual(self.review(flagged), "PASS")
+                self.assertEqual([row[:2] for row in self.records("follow-up")], [("api.py", 3)])
+                self.lp.state = json.loads(state)
+                roundloop.follow_target(self.lp)
+                self.assertEqual(self.review(finding(".gitignore:1", "the cache shows", hidden), flagged), "PASS")
+                self.assertEqual([row[:2] for row in self.records("follow-up")], [(".gitignore", 1), ("api.py", 3)])
+        # judged while the branch was still empty, it meets the newer main by a fast-forward
+        self.lp.state = {**json.loads(state), "delta_from": self.base}
+        run.git(self.wt, "reset", "-q", "--hard", "origin/main")
+        self.write('mode = "fixed"\n', "Fix the mode")
+        roundloop.follow_target(self.lp)
+        self.assertEqual(self.review(finding(".gitignore:1", "the cache shows", hidden)), "PASS")
+
     def test_a_line_the_fix_broke_blocks_outside_the_fix_delta(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         # the fix mends the mode and clobbers lines 2 (the change's) and 3 (never touched) below:
@@ -321,6 +390,7 @@ class BlockingGate(unittest.TestCase):
         self.assertIn("A new finding blocks only on the line of an earlier blocking finding, inside the fix delta since", prompt)
         self.assertEqual(self.records("finding"), [("api.py", 1, "still failing; it blocks until its proof passes")])
         self.assertEqual([row[:2] for row in self.records("follow-up")], [("api.py", 2)])
+        self.assertEqual([*self.lp.round_dir.glob("proof-*-since.log")], [])     # that commit is this one
         # the line of an earlier finding stays open to another, its own one conceded
         self.setUp()
         self.disputed()

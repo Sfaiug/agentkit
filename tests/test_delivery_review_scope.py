@@ -1,6 +1,9 @@
 """A failed assertion alone cannot tell the fixer what the change broke."""
 
+import os
+import shutil
 import unittest
+from unittest.mock import patch
 
 import test_proof_weighed as proof
 from agentkit import hand_in, prompts, record, turns, worker
@@ -85,11 +88,12 @@ class FixerReport(unittest.TestCase):
         check = """python3 -c 'import api; print("checking"); assert api.mode == "base"'"""
         said = f"Base {self.base} (cited path restored from the reviewed commit):"
         silent = f"Base {self.base}:"
-        # an api.py the task names is restored too, unless base passes with its own
+        # base keeps its own api.py where the task names it, and is given the change's new test
         for cmds, path, check, exits, restored in (
                 (["python3 api.py"], "api.py", check, (1, 0), False),
-                (["python3 api.py"], "api.py", "exit 1", (1, 1), True),
-                (["python3 api.py"], "same.py", "exit 1", (1, 1), False),
+                (["python3 api.py"], "api.py", "exit 1", (1, 1), False),
+                (["true"], "tests/proof [1].py", "exit 1", (1, 1), True),
+                (["python3 tests/proof [1].py"], "same.py", "exit 1", (1, 1), False),
                 (["true"], "api.py", check, (1, 0), False)):
             with self.subTest(cmds=cmds, path=path, check=check):
                 self.lp.cmds, self.lp.state["review_records"] = cmds, []     # each a first review
@@ -98,14 +102,59 @@ class FixerReport(unittest.TestCase):
                 evidence = state["review_records"][0]["evidence"]
                 self.assertEqual((evidence["returncode"], evidence["base"]["returncode"]), exits)
                 self.assertIs(evidence["base"]["cited_path_restored"], restored)
-                fixer = prompts.without_followups(prompts.saved_findings(self.directory, state))
+                fixer = prompts.without_followups(prompts.saved_findings(self.directory, state)).split("\n- ")[1]
                 self.assertIn(said if restored else silent, fixer)
                 self.assertNotIn(silent if restored else said, fixer)
                 del evidence["base"]["cited_path_restored"]
                 self.assertIn(silent, hand_in.item_text(state["review_records"][0]))
-        removed = prompts.proof_on(self.lp, "test ! -e tests/removed.py", self.directory / "proof.log",
-                                   self.base, self.head, cited="tests/removed.py")
+        with patch.dict(os.environ, {"GIT_LITERAL_PATHSPECS": "1"}):    # git then takes ak's `:(literal)` for a name
+            removed = prompts.proof_on(self.lp, "test ! -e tests/removed.py", self.directory / "proof.log",
+                                       self.base, self.head, cited="tests/removed.py")
         self.assertEqual((removed["returncode"], removed["cited_path_restored"]), (0, True))
+
+    def test_a_test_folder_become_one_file_is_laid_over_either_way_round(self):
+        data, commits = self.wt / "tests/data", []
+        for path in data / "input.txt", data:
+            shutil.rmtree(data, ignore_errors=True)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("input")
+            self.commit(f"Keep the input in {path.name}")
+            commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
+        for (older, newer), held in (commits, "tests/data"), (commits[::-1], "tests/data/input.txt"):
+            with self.subTest(held=held):
+                laid = prompts.proof_before(self.lp, f"test -f {held}", self.directory / "proof.log", older, newer)
+                self.assertEqual(laid["returncode"], 0)
+
+    def test_a_program_still_starts_on_base_where_the_change_has_a_folder_with_tests_in_its_place(self):
+        tool, commits = self.wt / "bin/export", []
+        for path in tool, tool / "test_export.py":
+            tool.unlink(missing_ok=True)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("print('Ready')\n")
+            self.commit(f"Export from {path.name}")
+            commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
+        tried = prompts.proof_before(self.lp, "python3 bin/export", self.directory / "proof.log", *commits)
+        self.assertEqual(tried["returncode"], 0)
+
+    def test_a_folder_named_as_a_commit_is_no_path_to_compare(self):
+        (self.wt / self.base).mkdir()
+        (self.wt / self.base / "kept.txt").write_text("kept")
+        self.commit("Keep what base said")
+        head = proof.run.git(self.wt, "rev-parse", "HEAD")
+        self.assertIn("api.py", prompts.changed_paths(self.lp, head, since=self.base))
+        self.assertEqual(prompts.inside_fix(self.lp, {"path": "api.py", "line": 1}, self.base, head), 1)
+
+    def test_a_check_base_cannot_start_is_read_from_the_run_that_could(self):
+        check, commits = self.wt / "check.sh", []
+        check.write_text("#!/bin/sh\nexit 3\n")
+        for mode in 0o644, 0o755:
+            check.chmod(mode)
+            self.commit(f"Mode {mode:o}")
+            commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
+        self.lp.cmds = ["./check.sh"]
+        for command, exits, restored in ("./check.sh", 3, True), ("./none.sh", 127, False):
+            tried = prompts.proof_before(self.lp, command, self.directory / "proof.log", *commits, cited="check.sh")
+            self.assertEqual((tried["returncode"], tried["cited_path_restored"]), (exits, restored))
 
     def test_a_long_proof_with_crlf_reloads_the_whole_finding_and_warning(self):
         command = r"printf 'request %d failed\r\n' {1..500}; exit 1"
@@ -135,11 +184,19 @@ class FixerReport(unittest.TestCase):
         self.assertEqual(prompts.saved_findings(self.directory, state), report)
         self.assertEqual(prompts.saved_findings(None, {**state, "findings_file": str(answer)}), report)
 
-    def test_a_regression_and_a_replay_without_base_get_no_warning(self):
+    def test_a_regression_gets_no_warning_and_a_replay_keeps_its_own(self):
         self.assertEqual(self.review(proof.finding("api.py:1", "earlier defect", self.fails)), "FAIL")
-        self.assertEqual(self.review(proof.finding("legacy.py:1", "regression", self.regression)), "FAIL")
+        self.assertEqual(self.review(proof.finding("legacy.py:1", "regression", self.regression, kind="follow-up")[:-2]), "FAIL")
+        self.assertIn("api.py:1 - earlier defect", self.lp.findings)
+        self.assertIn("proof fail on both the reviewed commit and base at api.py:1. This", self.lp.findings)
+        self.assertIn("its proof passes on base", self.lp.findings)
+        self.assertEqual(self.lp.findings.count(", as an earlier review ran it:\n"), 1)     # the replayed one's
+        # main moved: what its older commit did tells nothing of base now
+        self.lp.state["base_sha"] = proof.run.git(self.wt, "commit-tree", f"{self.base}^{{tree}}", "-p", self.base, "-m", "Main moves")
+        self.assertEqual(self.review(), "FAIL")
         self.assertIn("api.py:1 - earlier defect", self.lp.findings)
         self.assertNotIn("## For the fixer", self.lp.findings)
+        self.assertNotIn("its proof passes on base", self.lp.findings)
 
 
 if __name__ == "__main__":
