@@ -21,7 +21,7 @@ from fixtures.akbin import Home
 from fixtures.gitrig import Rig
 
 CHECKS = ("test -f retry.txt", '[ "${SMOKE_SECRET:-}" = v1 ]',
-          '[ "${SMOKE_REGION:-}" = north ]')
+          '[ "${SMOKE_REGION:-}" = north ] && [ "${PYTEST_ADDOPTS:-}" = --strict-markers ]')
 
 
 class EnvFileReachesChecks(unittest.TestCase):
@@ -33,7 +33,8 @@ class EnvFileReachesChecks(unittest.TestCase):
         akconfig.write(cls.home, ["opus", "astra"])
         fakeadapter.install(cls.home, claude="work", codex="pass")
         cls.env_file = cls.home.write(".agentkit/env/repo.env", (
-            "# test secrets for repo\n\nSMOKE_SECRET=\"v1\"\nexport SMOKE_REGION=north\n"))
+            "# test secrets for repo\n\nSMOKE_SECRET=\"v1\"\nexport SMOKE_REGION=north\n"
+            "PYTEST_ADDOPTS=--strict-markers\n"))
         # Another checkout's file: the one read is chosen by this checkout's name alone.
         cls.home.write(".agentkit/env/widgets.env", "SMOKE_SECRET=v2\nSMOKE_REGION=south\n")
         task = taskfile.write(cls.home, cls.rig.path, "Add retry file", done_when=CHECKS)
@@ -55,7 +56,7 @@ class EnvFileReachesChecks(unittest.TestCase):
         lines = [re.sub(r"^\[[\d:]+\] ", "", line)
                  for line in (self.run_dir / "log.txt").read_text().splitlines()]
         named = [line for line in lines if line.startswith("env: ")]
-        self.assertEqual(named, [f"env: {self.env_file} -> SMOKE_REGION, SMOKE_SECRET"])
+        self.assertEqual(named, [f"env: {self.env_file} -> PYTEST_ADDOPTS, SMOKE_REGION, SMOKE_SECRET"])
 
 
 if __name__ == "__main__":
