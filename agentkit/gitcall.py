@@ -479,6 +479,28 @@ def allowance_reset(cwd):
 
 WORKTREE_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE",
                 "GIT_INDEX_FILE", "GIT_PREFIX")
+CHECKOUT_ENV = (*WORKTREE_ENV, "GIT_CONFIG")
+HOST_TEST_FILTERS = ("PYTEST_ADDOPTS",)
+
+
+@contextmanager
+def run_env(checkout=CHECKOUT_ENV):
+    # A run or landing pass owns the process, including its check threads. Drop host
+    # filters before loading the project's env file, which can set its own pytest options.
+    global HOST_TEST_FILTERS
+    filters = HOST_TEST_FILTERS
+    keys = (*checkout, *filters)
+    saved = {key: os.environ.pop(key) for key in keys if key in os.environ}
+    HOST_TEST_FILTERS = ()
+    try:
+        yield
+    finally:
+        HOST_TEST_FILTERS = filters
+        for key in keys:
+            if key in saved:
+                os.environ[key] = saved[key]
+            else:
+                os.environ.pop(key, None)
 
 
 def _worktree_env(repo):

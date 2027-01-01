@@ -3700,7 +3700,7 @@ def _record(cwd=None, env=None, *, snapshot=None):
 
 
 SUITE_CONTROLS = ("AK_HEAVY_TURN", "AK_SHARD", "AK_ONLY", "AK_FAILED", "AK_RAN", "AK_FLAKY",
-                  "AK_NOT_THERE", "AK_TIMES", "AK_STARTED", "PYTEST_ADDOPTS")
+                  "AK_NOT_THERE", "AK_TIMES", "AK_STARTED")
 
 
 def suite_env(git_env=None):
@@ -3712,7 +3712,7 @@ def suite_env(git_env=None):
     a suite holds none of that suite's turn, nor its share, record or test lists.
     """
     env = gitcall.run_child_env()
-    for key in SUITE_CONTROLS:
+    for key in (*SUITE_CONTROLS, *gitcall.HOST_TEST_FILTERS):
         env.pop(key, None)
     if git_env:
         # Let commands inside the checkout discover its own .git rather than an inherited repo.
