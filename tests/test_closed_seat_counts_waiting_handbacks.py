@@ -1,4 +1,4 @@
-"""A seat the owner closed counts only the hand-backs still waiting for it.
+"""A closed seat counts only the hand-backs still waiting for it, whoever closed it.
 
 `handback_pending` outlives delivery, so a closed seat's row counts with `handback.waits`: an
 ending already handed back (`handed_back` at or after `finished_at`) is no longer waiting,
@@ -24,8 +24,8 @@ def ended(name, **marks):
 
 
 class ClosedSeatCountsWaitingHandbacks(Sandbox):
-    def reason(self, records):
-        orch.mark_owner_closed(SEAT)
+    def reason(self, records, closes=orch.mark_owner_closed):
+        closes(SEAT)
         found = watch.session_state(SEAT, now=10000, session={"name": SEAT, "exited": True},
                                     number=3, records=records, live={}, harness=None,
                                     auth_out={}, gh_out={}, token_out=None, previous={})
@@ -47,6 +47,12 @@ class ClosedSeatCountsWaitingHandbacks(Sandbox):
         self.assertEqual(self.reason(self.heard + [waiting, queued]),
                          ("idle", f"{CLOSED} · 2 hand-backs waiting"))
         self.assertEqual(self.reason([waiting]), ("idle", f"{CLOSED} · 1 hand-back waiting"))
+
+    def test_one_that_closed_on_its_own_counts_them_as_well(self):
+        waiting = ended("fix-api-3", handed_back=False, reported=False)
+        for records, count in (self.heard, ""), ([*self.heard, waiting], " · 1 hand-back waiting"):
+            self.assertEqual(self.reason(records, closes=lambda _seat: None)[1],
+                             f"session closed: press 3 to reopen{count}")
 
     def test_a_job_s_result_waits_too_and_its_open_wait_leaves_it_closed(self):
         (config.JOBS / "ship").mkdir(parents=True)

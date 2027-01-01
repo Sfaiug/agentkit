@@ -4956,19 +4956,19 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         restart = session.get("restart")
         told = " ".join(restart.split()) if isinstance(restart, str) else ""
 
+        # the flag outlives delivery: only an ending still owed its seat waits for it
+        from . import job as jobs
+        waiting = (sum(1 for _, st in mine if handback.undelivered(st))
+                   + len(look.once("pending job handbacks", jobs.pending_handbacks).get(name, ())))
+
         def closed(reason):
-            return f"{reason} · {told}" if told else reason
+            count = f"{waiting} hand-back{'s' * (waiting != 1)} waiting" if waiting else ""
+            return " · ".join(filter(None, (reason, count, told)))
 
         # One the owner closed rests: they closed it, and nothing in it is asking them anything.
         if seat_closed_by_owner(name):
-            # the flag outlives delivery: only an ending still owed its seat waits for it
-            from . import job as jobs
-            waiting = (sum(1 for _, st in mine if handback.undelivered(st))
-                       + len(look.once("pending job handbacks", jobs.pending_handbacks).get(name, ())))
-            reason = f"{OWNER_CLOSED_REASON}: reopen it from past sessions"
-            if waiting:
-                reason += f" · {waiting} hand-back{'s' * (waiting != 1)} waiting"
-            return {"word": "idle", "since": None, "reason": closed(reason)}
+            return {"word": "idle", "since": None,
+                    "reason": closed(f"{OWNER_CLOSED_REASON}: reopen it from past sessions")}
         # One that went on its own is the owner's while it owes work: no ending is typed into a
         # seat nobody is in, so nothing moves it until it is opened.  With nothing owed it says
         # done where its plan is finished, or rests.
