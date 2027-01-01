@@ -506,8 +506,16 @@ def _tidy(live):
         # git could not read proves nothing
         changed = code != 0 or any(line[:2] not in (" D", "D ") for line in changes.splitlines())
         # again after status: what git found clean can be another folder or a link by now
-        if not changed and not _busy(path, seen, held, needed):
+        if changed or _busy(path, seen, held, needed):
+            continue
+        if not mac:
             remove(path)
+            continue
+        # A shell or editor no list here shows can save into it at any time: git, unforced, looks
+        # once more as it removes, and refuses what it finds changed and what is no worktree.
+        git(repository(), "worktree", "unlock", str(path))
+        if git(repository(), "-c", "status.showUntrackedFiles=normal", "worktree", "remove", str(path))[0]:
+            git(repository(), "worktree", "lock", "--reason", LOCKED, str(path))
 
 
 def keep_times(live, new, commit):

@@ -134,7 +134,7 @@ class BusyVersionsTidy(unittest.TestCase):
                 if after_status is not None:
                     after_status(where)
                 return result
-            elif args[:2] == ("worktree", "remove"):
+            elif "worktree" in args and "remove" in args:
                 removes.append(Path(args[-1]))
             return real_git(where, *args)
 
@@ -212,22 +212,29 @@ class BusyVersionsTidy(unittest.TestCase):
         self.live = entries["v-clean"]      # as a link at ~/agentkit may name one of them
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(entries["v-busy"] / "agentkit")
-        (targets["held"] / "notes.txt").write_text("edited\n")
+        run_git(versions.repository(), "config", "status.showUntrackedFiles", "no")
         clone = self.versions_dir / "v-clone"       # no record of git's names it, so a link there
         run_git(self.root, "clone", "-q", str(self.root / "seed"), str(clone))  # is followed
+        saves = {entries["v-prefix"]: "notes.txt", entries["v-child"]: "draft.txt"}
 
-        def replace_by_link(path):
+        def change_after_status(path):
+            if path in saves:       # as an editor does that was open there before the swap
+                (path / saves[path]).write_text("edited\n")
             if path == clone:
                 path.rename(self.root / "moved")
                 path.symlink_to(targets["held"])
 
         with patch.object(sys, "platform", "darwin"):
-            self.run_tidy(None, after_status=replace_by_link)
-        changed = {"v-dirty", "v-failed", "v-tracked"}
+            self.run_tidy(None, after_status=change_after_status)
+        changed = {"v-dirty", "v-failed", "v-tracked", "v-partial", "v-prefix", "v-child"}
         self.assertEqual({p.name for p in self.versions_dir.iterdir()},
                          {"v-clean", "v-busy", "v-kept", "v-raced", "v-clone", *changed})
         self.assertTrue(targets["free"].is_dir())       # what the link there names
-        self.assertEqual((targets["held"] / "notes.txt").read_text(), "edited\n")
+        self.assertTrue(targets["held"].is_dir())
+        for path, name in saves.items():
+            self.assertEqual((path / name).read_text(), "edited\n")
+        self.assertEqual(run_git(versions.repository(), "worktree", "list", "--porcelain")
+                         .count(f"locked {versions.LOCKED}"), 12)     # all but the two gone
 
     def test_all_stay_while_what_has_to_stay_cannot_be_read(self):
         entries, held, _ = self.populate()
