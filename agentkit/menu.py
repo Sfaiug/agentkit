@@ -5786,7 +5786,8 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     taller than the page its `keyed`th line (from 0), or with none any of its lines, clear of
     page_said where the page has room for both, as it has for a list's row, else moves the least
     that makes it so, never past the last page; where page_said covers the page, the pointer
-    lighting a row on it, or leaving rows, never turns it."""
+    lighting a row of several lines on it, or leaving it, never turns it: a row of one would take
+    the count's own line, and the list look whole."""
     room = page_room(under, keys, over, lead)
     short = room < page_least(body, places)
     room = max(2, room - 1) if short and room > 1 else max(1, room)
@@ -5794,7 +5795,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
     drawn = [line for line in places if here in rows_on(places, line)] or [0]
-    if (terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
+    if (len(drawn) > 1 and terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
                  and 0 <= (at := ptr.row - 3 - len(over)) < room and top + at in drawn)
@@ -6582,17 +6583,18 @@ def config_add(cfg, keyboard, through):
                     else f"{through} lists no model or provider")
         adding = len(picked) == len(ADD_STEPS) - 1
         at = min(ats[-1], max(0, len(choices) - 1))
-        older = not picked and bool(choices and choices[at][0][1]
-                                    and choices[at][0][1].get("older"))
-        keys = terminal.keys("esc back", enter=None if not choices or older else "add" if adding
-                             else "log in" if choices[at][0][1] is None else "open")
+        # what Enter does on each row: the longest sizes the page, so a hover never turns it
+        enters = ["add" if adding else "log in" if value[1] is None
+                  else None if value[1].get("older") else "open" for value, _ in choices] or [None]
+        enter, longest = enters[at], max(enters, key=lambda enter: len(enter or ""))
         terminal.rows_are({("listed", number): choice for number, (choice, _) in enumerate(choices)})
         body, places = add_body(picked, choices, None if terminal.away() else at,
                                 finding=finding)
-        said, here = note_lines(note), ("listed", at)
-        if finding is None and len(body) > page_room(said, keys):    # past the screen: find in it
-            keys = keys.replace("   esc back", "   / find   esc back")
-        top, room = matrix_page(body, places, here, top, said, keys)
+        said, here, rest = note_lines(note), ("listed", at), ["esc back"]
+        if finding is None and len(body) > page_room(said, terminal.keys(*rest, enter=longest)):
+            rest.insert(0, "/ find")          # past the screen: find in it
+        keys = terminal.keys(*rest, enter=enter)
+        top, room = matrix_page(body, places, here, top, said, terminal.keys(*rest, enter=longest))
         shown, visible = page_shown(body, places, here, top, room)
         spots = terminal.frame(title, shown + said, keys, said=page_rule(body, places, top, room),
                                places=visible, drawn=lambda: clock.drawn((), None))

@@ -259,6 +259,23 @@ class AddOpenCodeProvider(unittest.TestCase):
         through(short)
         short.press(ENTER, lambda lines: "  effort" in lines)
         short.press(b"/zz", lambda lines: "  effort  /zz" in lines and "holds zz" in lines[-3])
+        # the pointer on the last row shown, whose longer key line wraps, and a click whose note
+        # takes lines of the page: the row stays shown, and the count with it
+        alone = CHILD.replace("menu.show_config(False, keyboard)", "keyboard.take(); "
+                              "menu.config_add(config.load(), keyboard, 'opencode')")
+        narrow = Screen(self, child=alone, text=ONE, rows=12, cols=40)
+        lines = narrow.frame(lambda lines: "↓ 3 more" in str(lines))
+        self.assertEqual(named(lines), every[:3])
+        lines = narrow.press(b"\x1b[<35;7;6M", lambda lines: "›   Zeta Cloud" in str(lines))
+        self.assertEqual((named(lines), hidden(lines)), (every[:3], (0, 3)))
+        efforts = ["none", "low", "medium", "high", "xhigh", "max"]
+        taken = Screen(self, rows=13, child=alone.replace('["high", "max"]', str(efforts)), text=ONE + (
+            '[models.rocket]\nharness = "opencode"\nprovider = "opencode"\n'
+            'model = "opencode/rocket-1"\nlabel = "Rocket 1"\neffort = "medium"\n'))
+        taken.frame(lambda lines: "Rocket 1" in str(lines))
+        taken.press(ENTER, lambda lines: "  effort" in lines)
+        lines = taken.press(b"\x1b[<0;7;7M\x1b[<0;7;7m", lambda lines: "already" in str(lines))
+        self.assertEqual((named(lines), hidden(lines)), (efforts[:3], (0, 3)))
 
     def test_esc_while_opencode_s_list_is_asked_goes_back_one_list(self):
         held = CHILD.replace("update.version =", "import threading\n"
