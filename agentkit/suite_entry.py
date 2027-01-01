@@ -152,41 +152,80 @@ if not result.passed:
 sys.exit(not result.wasSuccessful())
 """) + ")'"
 
-# Go's exit code is 0 for a module without tests, or where a TestMain drops a failure. Its events
-# show both: every package and test that starts must end, none may fail and one without subtests
-# must pass. Actions not named here carry no result, and newer Go versions add some. A package's
-# own and external tests can share a name and run at once, so they are counted.
+# Go can exit 0 without running tests or when TestMain drops a failure. Require a passing
+# leaf in a passing package. Internal and external tests can run under the same name at once.
 GO_TEST = "python3 -I -X utf8 -c 'exec(" + json.dumps(r"""import json, os, re, subprocess, sys
-from collections import Counter
 
-if not re.fullmatch(r"(\s|-p=[0-9]+)*", os.environ.get("GOFLAGS", "")):
-    sys.exit("GOFLAGS can leave out tests: unset it or keep only -p=N")
-running, parents = Counter(), set()
-bad = passed = False
+for flag in os.environ.get("GOFLAGS", "").split():
+    if not re.fullmatch(r"-p=[0-9]+", flag):
+        sys.exit("GOFLAGS can leave out tests: unset it or keep only -p=N")
+running, seen, leaves = {}, set(), set()
+
+def name(value):
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise ValueError
+    return value
+
+def observe(event):
+    action, package = event["Action"], name(event["Package"])
+    test = name(event["Test"]) if "Test" in event else None
+    if action == "start":
+        if test or package in seen:
+            raise ValueError
+        seen.add(package)
+        running[package] = {}
+        return
+    active = running[package]
+    if action == "run":
+        if not test:
+            raise ValueError
+        # A subtest name may itself contain slashes. Only an active ancestor is a parent.
+        if "/" in test:
+            parent = test
+            while "/" in parent:
+                parent = parent.rsplit("/", 1)[0]
+                if parent in active:
+                    active[parent][-1] = False
+                    break
+            else:
+                raise ValueError
+        active.setdefault(test, []).append(True)
+        return
+    if test and test not in active:
+        raise ValueError
+    if action == "output" and "Output" in event or test and action in ("pause", "cont", "attr"):
+        return
+    if action not in ("pass", "skip"):
+        raise ValueError
+    if test:
+        if active[test].pop() and action == "pass":
+            leaves.add(package)
+        if not active[test]:
+            del active[test]
+    elif active:
+        raise ValueError
+    else:
+        if action == "skip":
+            leaves.discard(package)
+        del running[package]
+
+bad = False
 with subprocess.Popen(["go", "test", "-count=1", "-json", "./..."], stdout=subprocess.PIPE,
                       env={**os.environ, "GOWORK": "off", "GOENV": "off"}) as go:
     for row in go.stdout:
+        output = ""
         try:
             event = json.loads(row)
-            action, package, test = event["Action"], event.get("Package"), event.get("Test")
-            key = package, test
-            if action == "start":
-                bad |= not package or key in running
-                running[key] = 1
-            elif action == "run":
-                bad |= not test or not running[package, None]
-                running[key] += 1
-                parents.update((package, test[:i]) for i, char in enumerate(test) if char == "/")
-            elif action in ("pass", "skip", "fail", "build-fail"):
-                bad |= "fail" in action or not running[key] or not running[package, None]
-                running[key] -= 1
-                passed |= action == "pass" and bool(test) and key not in parents
-            print(event.get("Output", ""), end="", flush=True)
+            output = event.get("Output", "")
+            if not isinstance(output, str):
+                raise ValueError
+            observe(event)
         except (AttributeError, KeyError, TypeError, ValueError):
             bad = True
-            print(row.decode(errors="replace"), end="", flush=True)
-bad |= not passed or any(running.values())
-sys.exit(go.returncode or bad and "go test reported no complete passing result")
+            if not output or not isinstance(output, str):
+                output = row.decode(errors="replace")
+        print(output, end="", flush=True)
+sys.exit(go.returncode or (bad or running or not leaves) and "go test reported no complete passing result")
 """) + ")'"
 
 _PYTEST_INI = (("pytest.ini", "pytest"), (".pytest.ini", "pytest"),
@@ -285,8 +324,8 @@ def _task_settings(node):
     return isinstance(node, list) and any(map(_task_settings, node))
 
 
-_OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|e2e|noxfile|magefile|runner|suite"
-                          r"|dodo|tasks|(?:check|verify|run)(?:\b|_))|(?:Tests?|Specs?)\.")
+_OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|e2e|noxfile|runner|suite|dodo|tasks"
+                          r"|(?:check|verify|run)(?:\b|_))|(?:Tests?|Specs?)\.")
 _KEPT = (".gitignore", ".gitattributes", ".keep", ".gitkeep")
 _PROJECT_FILES = {".python-version", "LICENSE", "pyproject.toml", "setup.cfg"}
 _PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".jinja", ".jinja2", ".css",
@@ -294,8 +333,8 @@ _PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".j
 # `./...` passes over testdata, vendor and names that start with a dot or an underscore.
 _GO_SOURCE = re.compile(r"(?!(?:testdata|vendor)/)(?:[^\W_][\w.-]*/)?[^\W_][\w.-]*\.go", re.ASCII)
 # A build tag line or go.mod's ignore leaves tests out, and whether they belong is a guess.
-_GO_LEFT_OUT = re.compile(rb"^(?://go:build|//[ \t]*\+build|ignore)\b", re.M)
-_GO_TEST_FUNCTION = re.compile(rb"^func Test(?!Main\(|[a-z])", re.M)
+_GO_BUILD_TAG = re.compile(rb"^(?:\xef\xbb\xbf)?[^\S\n]*//(?:go:build|[^\S\n]*\+build)\b", re.M)
+_GO_TEST_FUNCTION = re.compile(rb"^func[ \t]+Test(?!Main\b|[a-z])\w*[ \t]*\(", re.M)
 
 
 def unittest_paths(paths):
@@ -324,7 +363,7 @@ def unittest_paths(paths):
 
 
 def _go_paths(paths):
-    tests = []
+    sources = ["go.mod"]
     for path in paths:
         name = path.rpartition("/")[2]
         if path.count("/") > 1:
@@ -333,11 +372,10 @@ def _go_paths(paths):
             continue
         if not _GO_SOURCE.fullmatch(path):
             return None
-        if name.endswith("_test.go"):
-            tests.append(path)
-        elif _OTHER_SUITE.search(path):
+        if not name.endswith("_test.go") and (_OTHER_SUITE.search(path) or "magefile" in path.lower()):
             return None
-    return tests and [*tests, "go.mod"]
+        sources.append(path)
+    return sources if any(path.endswith("_test.go") for path in sources) else []
 
 
 def _inert(node):
@@ -347,9 +385,11 @@ def _inert(node):
 
 def flat_suite(sources):
     if "go.mod" in sources:
-        plain = (any(map(_GO_TEST_FUNCTION.search, sources.values()))
-                 and not any(map(_GO_LEFT_OUT.search, sources.values())))
-        return GO_TEST if plain else None
+        if re.search(rb"^[ \t]*ignore\b", sources["go.mod"], re.M) or any(map(_GO_BUILD_TAG.search, sources.values())):
+            return None
+        if any(_GO_TEST_FUNCTION.search(raw) for path, raw in sources.items() if path.endswith("_test.go")):
+            return GO_TEST
+        return None
     commands = set()
     try:
         for path, source in sources.items():
