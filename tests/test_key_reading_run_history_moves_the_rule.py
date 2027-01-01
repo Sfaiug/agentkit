@@ -111,7 +111,7 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         self.assertRegex(shown[0], rf"^{re.escape(head)} +\d\d:\d\d$")
         self.assertTrue(any(re.fullmatch(rf"  [{SPINNER}] {re.escape(doing)}", line)
                             for line in shown[2:]), screen)
-        self.assertIn("esc back", screen)
+        self.assertEqual("esc back" in screen, head == YOUR_RUNS, screen)
 
     def verify_page(self, page, head, ready, dropped):
         unheld, _ = self.home(held=False)
