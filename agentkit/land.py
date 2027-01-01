@@ -1214,8 +1214,8 @@ def check_line(turn, log=lambda _: None):
                     name = holds = _repair(turn, directory, state, root, red, log)
                     if not name:
                         continue    # refused: a later member may start it, a PR may mend it
-                if (holds and red.get("tests")
-                        and red["probe"]["command"] != gitcall.declared_at(repo, tip, "tests")):
+                if (holds and red.get("tests") and red["probe"].get("command")
+                        not in (None, gitcall.declared_at(repo, tip, "tests"))):
                     name = None     # a `tests:` line landed since: this suite owns no such red
                 elif holds and red.get("tests"):
                     # named tests are their repair's alone: the line lands over them meanwhile
@@ -1588,9 +1588,9 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     this one confirmed any.
     Tests among `over`, the target's own red, are named by none of `suite`, whose red that is
     (another command failing one of the same name is red in its own): a piece of it that
-    confirmed nothing else is not red, checks red in nothing else are `over` those they failed, and a red of
-    anything else of `suite` has them all `excused`; that red, or one `short`, is `interrupted` where a piece
-    its runner did not end (`gate.ran_to_end`: a signal, a timeout, the limit, memory) confirmed
+    confirmed nothing else is not red, checks red in nothing else are `over` those they failed,
+    and a red of anything else of `suite` has them all `excused`; that red, or one `short`, is
+    `interrupted` where a piece its runner did not end (`gate.ran_to_end`: a signal, a timeout, the limit, memory) confirmed
     none: what the checks found then may be the host's, so it gets no `parts`, no later pass
     keeps it and the bare tip answers it afresh (`_check_members`).  So is a red its tests
     confirmed alone beside a piece killed confirming none where the check, sure of that red,
