@@ -52,7 +52,6 @@ REPO = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True   # another piece may be compiling the checkout
 sys.path.insert(0, str(REPO))
 from agentkit import guard, host, orch, suite_times
-from fixtures.akbin import boxable
 from fixtures.unread import unread
 from suite_shares import HEADERS, LIVE_CHECKS, STATIC_CHECKS, listed, name_failed, shard, shares
 
@@ -416,12 +415,10 @@ def main(root, others=None, *, early=()):
     # host has written there is synced: seconds or more on a busy one, twice a fake turn.
     env.pop("GOCACHE", None)
     env["PYTHONPYCACHEPREFIX"] = pycache.name
-    env.pop("AKBIN_BOXABLE", None)
-    if todo and boxable():
-        # One probe per piece when boxing works: parallel pieces otherwise spawn hundreds of
-        # namespace teardowns before tests start. A failed probe is never cached, so a transient
-        # bwrap failure cannot skip later tests in the piece.
-        env["AKBIN_BOXABLE"] = "1"
+    # Positive-only boxable() marker for this piece: the first boxed file that succeeds creates
+    # it, so later files skip redundant bwrap probes, while non-boxed files never touch bwrap and
+    # a failed probe is never cached.
+    env["AKBIN_BOXABLE_FILE"] = str(Path(pycache.name) / ".akbin-boxable")
     pending = iter(todo)
     name = next(pending, None)
     again, failed, flaky, jobs = [], [], [], 0

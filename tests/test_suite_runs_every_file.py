@@ -137,13 +137,13 @@ class SuiteRunsEveryFile(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(self.ran(), ran)
 
-    def test_boxable_caches_a_working_probe_and_never_a_failed_one(self):
+    def test_boxable_caches_a_working_probe_and_never_touches_bwrap_otherwise(self):
         ask = ("import os, pathlib\n"
                "from fixtures.akbin import boxable\n"
                "with open(os.environ['ACME_LOG'], 'a') as fh:\n"
                "    fh.write(f'{pathlib.Path(__file__).stem}={boxable()}\\n')\n"
                "print('TESTS_RUN=1')\n")
-        root = self.checkout({"test_acme": ask, "test_fix_api": ask})
+        root = self.checkout({"test_acme": ask + "#" * 10, "test_fix_api": ask})
         (root / "tests/fixtures").mkdir()
         (root / "tests/fixtures/akbin.py").symlink_to(REPO / "tests/fixtures/akbin.py")
         tools = root / "bin"
@@ -152,7 +152,9 @@ class SuiteRunsEveryFile(unittest.TestCase):
         bwrap = tools / "bwrap"
         bwrap.write_text(f"#!/bin/sh\necho probe >>{str(probes)!r}\nexit 0\n")
         bwrap.chmod(0o755)
-        proc = self.suite(root, PATH=f"{tools}:{os.environ.get('PATH', '')}", AKBIN_BOXABLE="0")
+        only = root / "only"
+        only.write_text("tests/test_acme.py\ntests/test_fix_api.py\n")
+        proc = self.suite(root, PATH=f"{tools}:{os.environ.get('PATH', '')}", AK_ONLY=str(only))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(probes.read_text().splitlines(), ["probe"])
         self.assertEqual(self.ran(), ["test_acme=True", "test_fix_api=True"])
@@ -175,10 +177,21 @@ class SuiteRunsEveryFile(unittest.TestCase):
         bwrap.chmod(0o755)
         only = root / "only"
         only.write_text("tests/test_first.py\ntests/test_second.py\n")
-        proc = self.suite(root, PATH=f"{tools}:{os.environ.get('PATH', '')}",
-                          AK_ONLY=str(only), AKBIN_BOXABLE="0")
+        proc = self.suite(root, PATH=f"{tools}:{os.environ.get('PATH', '')}", AK_ONLY=str(only))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.ran(), ["first=False", "second=True"])
+        # A file that never calls boxable() must not invoke bwrap at all.
+        root = self.checkout({"test_acme": PASSES})
+        tools = root / "bin"
+        tools.mkdir()
+        bwrap = tools / "bwrap"
+        bwrap.write_text(f"#!{root}/missing\n")
+        bwrap.chmod(0o755)
+        only = root / "only"
+        only.write_text("tests/test_acme.py\n")
+        proc = self.suite(root, PATH=f"{tools}:{os.environ.get('PATH', '')}", AK_ONLY=str(only))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.ran(), ["test_acme"])
 
 
 if __name__ == "__main__":
