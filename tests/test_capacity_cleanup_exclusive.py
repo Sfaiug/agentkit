@@ -208,6 +208,90 @@ class CleanupExclusive(unittest.TestCase):
         self.assert_left(self.state["branch"])
         self.assertTrue(worktrees.drop_checkout(self.state, keep_branch=False))
 
+    def test_a_merged_ending_removes_its_checkout_only_once(self):
+        self.state.update(launched_session="acme", repair=True)
+        self.write()
+        (self.root / "during").write_text('echo done >> "$HOME/cleaned"')
+        with (worktrees.removal_pass() as refused, patch.object(browser, "close_owned") as close,
+              patch.object(worktrees, "drop_checkout", wraps=worktrees.drop_checkout) as drop,
+              patch.object(gc, "retire_missing_checkout", wraps=gc.retire_missing_checkout) as retire):
+            worktrees.settle_run(self.state, self.run_dir, self.told.append)
+            self.assertFalse(self.wt.exists())
+            self.assertFalse(self.branch())
+            with worktrees.removal_pass():
+                state = record.read_state(self.run_dir)
+                worktrees.settle_run(state, self.run_dir, self.told.append)
+                with record.recovery_lock(self.run_dir):
+                    handback.announce(state, self.run_dir, self.told.append)
+            latest = record.read_state(self.run_dir)
+            self.assertTrue(latest["handed_back"])
+            worktrees.settle_run(latest, self.run_dir, self.told.append)
+            self.assertEqual(close.call_count, 3)
+            drop.assert_called_once()
+            retire.assert_not_called()
+            self.assertFalse(refused, self.told)
+        self.assertEqual((self.root / "cleaned").read_text(), "done\n")
+
+    def test_an_empty_branch_lookup_leaves_the_merged_ending_to_retry(self):
+        (self.root / "during").write_text("true")
+        self.state["branch_removed"] = self.state["branch"]
+        self.write()
+        git = run.git
+        lookup = ("rev-parse", "--verify", "--quiet", "refs/heads/" + self.state["branch"])
+
+        def uncertain(repo, *args, **kw):
+            if (repo == self.state["repo"] and args == lookup and kw.get("check") is False
+                    and not self.wt.exists()):
+                return ""
+            return git(repo, *args, **kw)
+
+        with worktrees.removal_pass() as refused, patch.object(browser, "close_owned"):
+            with patch.object(run, "git", uncertain):
+                worktrees.settle_run(self.state, self.run_dir, self.told.append)
+            self.assertFalse(self.wt.exists())
+            self.assertTrue(self.branch())
+            self.assertFalse(refused, self.told)
+            retry = record.read_state(self.run_dir)
+            self.assertEqual(retry["branch_removed"], self.state["branch"])
+            worktrees.settle_run(retry, self.run_dir, self.told.append)
+            self.assertFalse(self.branch(), self.told)
+
+    def test_a_failed_branch_drop_retries_and_a_later_pass_retires_an_interrupted_checkout(self):
+        (self.root / "during").write_text("true")
+        with self.assertRaisesRegex(KeyError, "acme"), worktrees.removal_pass():
+            with patch.object(worktrees, "drop_local_branch", return_value=False):
+                worktrees._drop_told(self.state, self.told.append, self.run_dir)
+            self.assertFalse(self.wt.exists())
+            self.assertTrue(self.branch())
+            with record.recovery_lock(self.run_dir):
+                worktrees._drop_told(self.state, self.told.append, self.run_dir)
+                self.assertTrue(self.branch())
+            self.assertFalse(self.branch(), self.told)
+            raise KeyError("acme")
+
+        self.git("worktree", "add", "-q", str(self.wt), "-b", self.state["branch"])
+        shutil.rmtree(self.wt)
+        with worktrees.removal_pass():
+            worktrees._drop_told(record.read_state(self.run_dir), self.told.append, self.run_dir)
+        self.assertFalse(self.branch(), self.told)
+        self.assertFalse((self.repo / ".git" / "worktrees" / NAME).exists())
+
+    def test_a_completed_ending_supersedes_a_pending_drop_without_skipping_the_new_attempt(self):
+        (self.root / "during").write_text("true")
+        with worktrees.removal_pass():
+            worktrees._drop_told(self.state, self.told.append, self.run_dir)
+            self.assertFalse(self.branch())
+            previous = record.read_state(self.run_dir)
+            self.state.update(finished_at=2000.0)
+            self.write()
+            self.git("branch", self.state["branch"])
+            with record.recovery_lock(self.run_dir):
+                worktrees._drop_told(self.state, self.told.append, self.run_dir)
+                worktrees._drop_told(previous, self.told.append, self.run_dir)
+            self.assertTrue(self.branch())
+            worktrees._drop_told(self.state, self.told.append, self.run_dir)
+            self.assertFalse(self.branch(), self.told)
+
     def test_a_linked_git_directory_keeps_the_checkout_until_its_pointer_is_restored(self):
         dot = self.wt / ".git"
         pointer = dot.read_bytes()
