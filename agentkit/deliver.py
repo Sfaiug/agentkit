@@ -1727,6 +1727,9 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                         lp.write()     # step is already "merge": those checked on top wait (`land.landing_anew`)
                         raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
                 how = roundloop.how_to_integrate(lp)
+                # Only integration may carry the review forward. HEAD could have moved while we waited.
+                if not roundloop.review_matches_head(lp):
+                    raise _Reintegrate("the reviewed commit changed", tip)
                 saved = dict(lp.state["review"])
                 try:
                     code, _ = (gitcall.merge if how == "merge" else gitcall.rebase)(lp.wt, tip)

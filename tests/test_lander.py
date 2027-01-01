@@ -567,17 +567,13 @@ class Lander(LanderFixture, unittest.TestCase):
                 state = record.read_state(directory)
                 tree = state["waiting_on"]["land"]
                 run.git(self.repo, "checkout", state["branch"])
-                if method == "merge":
-                    run.git(self.repo, "merge", "--no-edit", "origin/main")
-                else:
-                    run.git(self.repo, "rebase", "origin/main")
-                self.assertEqual(run.git(self.repo, "rev-parse", "HEAD^{tree}"), tree)
                 lp = SimpleNamespace(state=state, wt=self.repo, run_dir=directory,
                                      base_sha=state["base_sha"], target=state["target"],
                                      log=lambda _: None,
                                      write=lambda: record.save_state(directory, state))
                 checks = len(self.checks)
                 self.assertTrue(deliver.land_from_line(lp, "origin/main", lambda: True))
+                self.assertEqual(run.git(self.repo, "rev-parse", "HEAD^{tree}"), tree)
                 self.assertEqual(state["final_check"]["tree_sha"], tree)
                 self.assertEqual(state["final_check"]["suite"], SUITE)
                 self.assertEqual(len(self.checks), checks)

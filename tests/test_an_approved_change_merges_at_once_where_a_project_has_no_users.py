@@ -292,6 +292,25 @@ class Join(JoinBench):
         next(lp.round_dir.glob("selection-*.json")).unlink()
         self.parked(lp)
 
+    def test_a_commit_while_waiting_for_the_merge_lock_needs_its_own_review(self):
+        lp = self.passed()
+        (self.owner / "other").write_text("another change")
+        self.advance()
+        lock = deliver.merge_lock
+        approved = {}
+
+        def wait(lp, upstream):
+            approved.update(lp.state["review"])
+            (lp.wt / "work.txt").write_text("unreviewed")
+            self.commit(lp)
+            return lock(lp, upstream)
+
+        with patch.object(deliver, "merge_lock", wait), self.assertRaises(deliver.turns.Exhausted):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        saved = record.read_state(lp.run_dir)
+        self.assertEqual(saved["review"], approved)
+        self.assertNotIn("waiting_on", saved)
+
     def test_a_green_selection_survives_a_clean_rebase_and_restart(self):
         lp = self.passed()
         (self.owner / "other").write_text("another change")
@@ -301,7 +320,11 @@ class Join(JoinBench):
         lp.state = record.read_state(lp.run_dir)
         review = lp.state["review"]
         self.assertNotEqual(review["head_sha"], review["reviewed_head_sha"])
+        (self.owner / "more").write_text("merged while waiting")
+        self.advance()
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertTrue(roundloop.current_review(lp))
+        self.assertEqual(lp.base_sha, run.git(self.owner, "rev-parse", "HEAD"))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
     def test_a_conflict_fix_cannot_use_the_previous_reviews_selection(self):
