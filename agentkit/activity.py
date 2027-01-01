@@ -278,9 +278,11 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                         data = _encode((*base, owner, address))
                         if report.write(data) != len(data):
                             raise OSError("cannot write activity")
-                finally:
+                except BaseException:
                     with suppress(*_ERRORS):    # a close error must not replace a stop
                         report.close()
+                    raise
+                report.close()    # a delayed write error prevents publication
                 published = path.with_suffix(_PROGRESS if changing else ".json")
                 names.append(published.name)    # a stop can arrive as the rename returns
                 path.rename(published)

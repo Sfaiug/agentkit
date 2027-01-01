@@ -494,6 +494,13 @@ class CrewAndSquares(Sandbox):
                       publish(directory, "test")):
                     self.fail("the command ran despite the stop")
                 self.assertEqual(activity.current(directory), [("other", 1, {})])
+            # Alone, the close error is a failed write: nothing is published over a restored report.
+            directory, ran = self.ended(f"{publish.__name__}-alone"), False
+            with (patch.object(Path, "open", close_error),
+                  patch.object(os, "rename", side_effect=AssertionError), publish(directory, "test")):
+                ran = True
+                self.assertFalse(gc.scratch_lives(directory))
+            self.assertTrue(ran)
 
     def test_staging_stopped_or_failed_after_its_mapping_leaves_nothing(self):
         rename = os.rename
