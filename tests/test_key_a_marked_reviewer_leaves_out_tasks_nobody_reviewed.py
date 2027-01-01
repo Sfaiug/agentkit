@@ -35,9 +35,7 @@ class AMarkedReviewerLeavesOutTasksNobodyReviewed(unittest.TestCase):
         history(home, REVIEWED + UNREVIEWED, REVIEWS)
         term = Terminal(home, size=(100, 40), env={"NO_COLOR": "1"})
         term.open("Your runs")
-        shown = term.wait(lambda screen: "Your team now:" in screen and "esc back" in screen)
-        self.assertTrue(any(line.strip().startswith(f"Your team now: {total} of {total} tasks")
-                            for line in shown.splitlines()), shown)
+        term.wait(lambda s: f"  Your team   {total} tasks    100% merged" in s and "esc back" in s)
 
     def test_marked_reviewer_excludes_tasks_that_ran_with_no_reviewer(self):
         self.check(["crux"], 20)

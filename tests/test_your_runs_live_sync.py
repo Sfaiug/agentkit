@@ -96,6 +96,14 @@ class YourRunsLiveSync(Sandbox):
         self.assertEqual([self.table(frame, "ORCHESTRATOR") for frame in self.frames], [
             "> ● Opus 5.5 xhigh 0, ● 6 Astra xhigh 0", "● 6 Astra xhigh 0, > ● Opus 5.5 xhigh 0"])
 
+    def test_unmarking_the_builder_hides_the_usage_note_without_moving_the_tables(self):
+        kept_count.write(*sample_count(self.cfg)[1:])
+        self.opened(lambda: DOWN, lambda: SPACE)
+        self.assertEqual([any(line.startswith("* Usage") for line in frame)
+                          for frame in self.frames], [True, True, False])
+        self.assertEqual(len({n for frame in self.frames for n, line in enumerate(frame)
+                              if line.startswith("ORCHESTRATOR")}), 1)
+
     def test_new_kept_count_and_typed_price_redraw_without_recounting_on_moves(self):
         provider, plans, teams, worked = sample_count(self.cfg, 20, 100)
         kept_count.write(plans, teams, worked)

@@ -29,7 +29,6 @@ import codecs
 from collections import Counter
 from fractions import Fraction
 import math
-import re
 from statistics import NormalDist
 import sys
 
@@ -47,8 +46,8 @@ PAIR = ("executor", "reviewer")
 
 def share(part, whole, least=1):
     """A row's `part` of its `whole` as a whole percent, `-` where it counts fewer than `least`."""
-    return lambda row, _: (f"{round(100 * row[part] / row[whole])}%" if row[whole] >= least
-                           else "-")
+    return lambda row, _=None: (f"{round(100 * row[part] / row[whole])}%" if row[whole] >= least
+                                else "-")
 
 
 Z = NormalDist().inv_cdf(0.975)
@@ -140,6 +139,20 @@ COLUMNS = {"orchestrator": {**LEAD, "missed asks": missed_asks, **last("orchestr
            "reviewer": {**LEAD, "issues": per_task("issues"),
                         "false alarms": false_alarms, "broke later": share("broke", "live", FEW),
                         **last("reviewer")}}
+
+
+def said(team, amounts):
+    """The clauses the team's line says, each its (number, words) pairs: its tasks, and of FEW or
+    more the share merged and the hours of work and price of a merged one, the three roles
+    together: of work, as what Settings calls hours runs from a task's start to its landing."""
+    count = team["tasks"]
+    if count < FEW:
+        return [[(str(count or "no"), "task" + "s" * (count != 1) + " yet" * (not count))]]
+    hours, price, each = time_of(team, ROLES), amounts.spent(team), per_merged(team)[1]
+    took = [clause for clause in ((hours, f"of work {'and' if price != '-' else each}"),
+                                  (price, each)) if clause[0] != "-"]
+    return [[(f"{count:,}", "tasks")], [(share("live", "tasks")(team), "merged")],
+            took][:2 + bool(took)]
 
 
 def usage_of(found):
@@ -343,11 +356,9 @@ def table(heading, heads, rows, room, widths, folded):
               for label, texts in rows)]
 
 
-def lines(own, cfg, room, paid, at=None, together=False):
+def lines(own, cfg, room, paid, at=None):
     """`own` (`by_role`) as `ak models` draws it on `room` cells, its plans costing what `paid`
-    (`money.month`'s) says: a line on the team now, or with `together` on the models marked
-    together in its stead (`UsageAmounts.spent` for its total), then one indented line per role
-    that took usage (`UsageAmounts.roles`, no rows and absent from `places`), then a table a role
+    (`money.month`'s) says: a table a role
     of its rows in `own`'s order under its role's COLUMNS, each in use marked as
     docs/cli-design.md marks one (menu.config_audit's `●` for the one orchestrator, `■` for any of
     several), named as every screen names it (`named`), and under the last table a muted line
@@ -360,17 +371,7 @@ def lines(own, cfg, room, paid, at=None, together=False):
     after its column's name, wrapped between two of them.  The lines, and the row each line of a
     row is of, {line: (role, its number in `own[role]`)}; row `at` is highlighted, every line of
     it (`highlighted`)."""
-    team, tasks = own["team"], own["team"]["tasks"]
-    amounts = UsageAmounts(paid)
-    lead = "Marked together" if together else "Your team now"
-    said = [f"{team['live']} of {tasks} tasks merged", *amounts.spent(team)] if tasks >= FEW else [
-        f"{tasks} task{'s' * (tasks > 1)}"]
-    # a line too wide breaks between its clauses, each ending in `,` or `:`
-    shown = menu.packed(re.split(r"(?<=[,:]) ", f"{lead}: {', '.join(said)}")
-                        if tasks else [f"{lead} has no task yet"], " ", room)
-    if tasks >= FEW:
-        shown += amounts.roles(team, room)
-    shown += amounts.note(room)
+    shown = []
     marks = ("●○", "■□") if terminal.utf8() else ("*.", "#-")
     places = {}
     # each row its mark, one character, filled where in use, then its model's name
@@ -420,7 +421,8 @@ def lines(own, cfg, room, paid, at=None, together=False):
         plans = ", ".join(plan_name(cfg, provider, plan) for provider, plan in missing)
         currency = menu.CURRENCY_NAMES[paid["currency"]]
         said = f"no amount: no price in {currency} for {plans} (c, Subscriptions)"
-        shown += ["", *(terminal.styled(line, "muted") for line in terminal.wrap(said, room))]
+        shown += ["", *(f"  {terminal.styled(line, 'muted')}"
+                        for line in terminal.wrap(said, room - 2))]
     return shown, places
 
 
@@ -458,7 +460,7 @@ def plan_name(cfg, provider, plan):
 
 def unpriced(own, paid):
     """[(provider, plan)] each plan a line `lines` draws took points of that has no price in
-    `paid`, once, in the order the lines first draw on them: the team line across ROLES, then
+    `paid`, once, in the order the page first draws on them: the team across ROLES, then
     each role's rows in its own role."""
     drawn = [(own["team"], ROLES), *((row, (role,)) for role in ROLES for row in own[role])]
     return list(dict.fromkeys(
@@ -484,7 +486,7 @@ def per_merged(counts):
     tasks, or 1 where none merged, `IN_ALL`, so what tasks that never merged took is still on a
     screen (the owner, 24 Nov 2026: "with thrown away rounds as well, all spend we do shall flow
     in the calcualtion")."""
-    return (counts["live"], "per merged task") if counts["live"] else (1, IN_ALL)
+    return (counts["live"], "a merged task") if counts["live"] else (1, IN_ALL)
 
 
 def time_of(counts, roles):
@@ -535,56 +537,27 @@ class UsageAmounts:
                 for (provider, plan), points in row["usage"][role].plans().items()]
 
     def spent(self, team):
-        """Sum the three roles' time and price at the precision each shows, per merged task
-        or in all (`per_merged`)."""
+        """The three roles' price per merged task, or in all (`per_merged`), as the sum of the
+        amounts they show (`took`), so it adds up from them; `-` where none has one."""
         plans = [part for role in ROLES if (part := self.priced(team, (role,)))]
-        said = [time_of(team, ROLES)]
-        divisor, words = per_merged(team)
-        if plans:
-            if all(price is not None for part in plans for _, price in part):
-                amount = money(sum(round(cost(part, divisor), 2) for part in plans), self.paid)
-            else:
-                share = sum(round(sum(points for points, _ in part) / divisor, 1) for part in plans)
-                amount = f"{fixed(share, 1)}%"
-            said.append(self.marked(amount, team, ROLES))
-        said = " and ".join(text for text in said if text != "-")
-        return [f"{said} {words}"] if said else []
-
-    def roles(self, team, room):
-        """One indented line for each role of `team` that took usage: its name, a `BAR`-cell bar
-        of its share of the largest role's money where every plan `team` drew on has a price
-        (dropped first when `room` is short) and its `took` amount."""
-        active = [role for role in ROLES
-                  if (one := team["usage"][role]).plans() or one.unrated]
-        if not active:
-            return []
         divisor = per_merged(team)[0]
-        plans = self.priced(team, ROLES)
-        costs = ({role: (cost(role_plans, divisor) if (role_plans := self.priced(team, (role,)))
-                         else Fraction(0)) for role in active}
-                 if plans and all(price is not None for _, price in plans) else {})
-        top = max(costs.values(), default=0)
-        rows = []
-        for role in active:
-            bar = ""
-            if top > 0:
-                full, rest = terminal.share_parts(costs[role] / top, BAR)
-                bar = full + terminal.styled(rest, "border")
-            rows.append((DOING[role], bar, self.took(team, (role,))))
-        label_w = max(terminal.cells(label) for label, *_ in rows)
-        if top > 0:
-            barred = [f"  {terminal.pad(label, label_w)}  {bar}  {amount}"
-                      for label, bar, amount in rows]
-            if all(terminal.cells(line) <= room for line in barred):
-                return barred
-        out = []
-        for label, _, amount in rows:
-            head = f"  {terminal.pad(label, label_w)}  {amount}"
-            if terminal.cells(head) <= room:
-                out.append(head)
-            else:
-                out += indented(label, room) + indented(amount, room)
-        return out
+        if not plans:
+            return "-"
+        if all(price is not None for part in plans for _, price in part):
+            amount = money(sum(round(cost(part, divisor), 2) for part in plans), self.paid)
+        else:
+            share = sum(round(sum(points for points, _ in part) / divisor, 1) for part in plans)
+            amount = f"{fixed(share, 1)}%"
+        return self.marked(amount, team, ROLES)
+
+    def shares(self, team):
+        """{role: its part of the price of `team`'s tasks}, {} where a plan has none."""
+        plans = {role: self.priced(team, (role,)) for role in ROLES}
+        if any(price is None for of in plans.values() for _, price in of):
+            return {}
+        costs = {role: cost(of, 1) if of else 0 for role, of in plans.items()}
+        whole = sum(costs.values())
+        return {role: took / whole for role, took in costs.items()} if whole else {}
 
     def took(self, row, roles):
         """Money per merged task, or in all (`per_merged`); a week's share for unpriced plans."""
@@ -596,7 +569,7 @@ class UsageAmounts:
             said = money(cost(plans, divisor), self.paid)
         else:
             said = f"{fixed(sum(points for points, _ in plans) / divisor, 1)}%"
-        # per merged task goes unsaid on a row; in all ends the row's last cell
+        # a merged task goes unsaid on a row; in all ends the row's last cell
         return self.marked(said, row, roles) + f" {IN_ALL}" * (words == IN_ALL)
 
 

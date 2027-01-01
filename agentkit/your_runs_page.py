@@ -1,8 +1,47 @@
-"""`config · your runs`: what `ak models` prints (`own.lines`), each row lit and pressed whole."""
+"""`config · your runs`, each row lit and pressed whole, and what `ak models` prints: the team's
+lines over a table a role (`own.lines`)."""
 
 import copy
 
-from . import kept_count, menu, money, own, terminal
+from . import kept_count, ledger, menu, money, own, terminal
+
+TITLE = f"config · your runs, last {ledger.WINDOW // 86400} days"
+
+
+def _team(team, paid, width, together):
+    """The team's lines, blank first: its tasks, the share merged, the hours and price of a merged
+    task (`own.said`), and what each role took of that price, its bar the share."""
+    amounts = own.UsageAmounts(paid)
+    bold, muted = (lambda text, kind=kind: terminal.styled(text, kind)
+                   for kind in ("bold", "muted"))
+    first, *rest = (" ".join(f"{bold(number)} {muted(word)}" for number, word in clause)
+                    for clause in own.said(team, amounts))
+    word = bold("Marked together" if together else "Your team")
+    lines = menu.packed([f"{word}   {first}", *rest], "    ", width - 2)
+    if rest and any(used.points or used.unrated for used in team["usage"].values()):
+        shares = amounts.shares(team)
+        took = [(own.DOING[role], amounts.took(team, (role,)), shares.get(role))
+                for role in own.ROLES]
+        amount_w = max(9, *(terminal.cells(amount) + 2 for _, amount, _ in took))
+        if shares and (bar := width // 3 - 17 - amount_w) >= 4:
+            lines.append("".join(
+                f"{muted(terminal.pad(doing, 15))}{terminal.share_line(share, bar, 'accent')}"
+                f"{terminal.pad(amount, amount_w, right=True)}  "
+                for doing, amount, share in took).rstrip())
+        else:
+            lines += menu.packed([f"{muted(doing)} {amount}" for doing, amount, _ in took], "   ",
+                                 width - 2)
+    return ["", *(f"  {line}" for line in lines), *amounts.note(width)]
+
+
+def laid(mine, cfg, paid, width, lit=None, together=False, every=None):
+    """The team's lines and tables with their row positions (`own.lines`), reserving enough
+    room for everyone's tasks on the page so marking a model leaves the tables in place."""
+    team = _team(mine["team"], paid, width, together)
+    if every is not None:
+        team += [""] * (len(_team(every, paid, width, True)) - len(team))
+    lines, places = own.lines(mine, cfg, width, paid, lit)
+    return team + lines, {len(team) + line: row for line, row in places.items()}
 
 
 @terminal.clicks_its_own
@@ -26,7 +65,7 @@ def show(cfg):
 
 
 def _show(cfg, hub):
-    title, turned, mine = "config · your runs", {}, None
+    title, turned, mine = TITLE, {}, None
     here, top, size, step, clock = None, 0, None, 0, menu.motion.Clock(page=True)
     bare, full = (terminal.keys("esc back", move=("move",), enter=None, space=space)
                   for space in (None, "in the team or not"))
@@ -47,13 +86,16 @@ def _show(cfg, hub):
                 if role == "orchestrator" or (tuple(one) in marked[role]) != on:
                     marked = own.flip(marked, role, tuple(one))
             mine, paid = own.by_role(got[1], marked, got[2], cfg, now), money.month(cfg, got[0])
+            every = own.summed(got[1])
         width = terminal.layout_width()
         spots = {(role, n): ("row", role, own.mark_of(row))
                  for role in own.ROLES for n, row in enumerate(mine[role])}
         rows = list(spots.values())
         here = here if here in rows else rows[0] if rows else None
         lit = None if terminal.away() else next((at for at in spots if spots[at] == here), None)
-        lines, drawn = own.lines(mine, cfg, width, paid, lit, marked != opened)
+        # These lines count whoever planned, so another orchestrator changes no word either.
+        together = any(marked[role] != opened[role] for role in own.PAIR)
+        lines, drawn = laid(mine, cfg, paid, width, lit, together, every)
         # the owner, 10 Nov 2026, of the orchestrator in use: "when hoverign here, it looks and
         # feels like you can press it, but you cant"
         inert = [spots[role, n] for role, n in spots if own.same_orchestrator(role, mine[role][n])]

@@ -278,7 +278,7 @@ class Spins(unittest.TestCase):
                 patch.object(terminal, "frame", frame), \
                 patch.object(menu, "moving", return_value=terminal.Key("eof")):
             self.assertEqual(menu.waited(lambda: (ready.wait(5), "ok")[1],
-                                         "config · your runs", back=False), "ok")
+                                         "config · your runs, last 30 days", back=False), "ok")
             ready.clear()
             self.assertEqual(menu._wait_job(lambda: (ready.wait(5), "ok")[1],
                                             "saving", "saving"), "ok")

@@ -82,10 +82,10 @@ class YourRunsHighlight(unittest.TestCase):
         room = 8
         self.open((100, room + 6))
         rows = [line for line in AT_100 if line.startswith(("●", "○", "■", "□"))]
-        self.page(rows[:1], AT_100[:room])
-        self.page(rows[-1:], AT_100[-room:], *["Down"] * (len(rows) - 1))
-        self.page(rows[:1], AT_100[:8], *["Up"] * (len(rows) - 1))
-        for height, body in ((8, AT_100[2:4]), (12, AT_100[:6])):
+        self.page(rows[:1], AT_100[:room - 1])
+        self.page(rows[-1:], AT_100[1 - room:], *["Down"] * (len(rows) - 1))
+        self.page(rows[:1], AT_100[:room - 1], *["Up"] * (len(rows) - 1))
+        for height, body in ((8, AT_100[2:4]), (12, AT_100[:5])):
             self.term.resize(100, height)
             self.page(rows[:1], body)
 

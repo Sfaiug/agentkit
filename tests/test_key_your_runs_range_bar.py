@@ -62,7 +62,7 @@ class YourRunsRangeBar(unittest.TestCase):
             text = plain(row(screen_lines, name)).rstrip()
             return text[2 + len(name):].split()
 
-        self.assertTrue(any(line.startswith("Your team now: 20 of 40 tasks merged,")
+        self.assertTrue(any(line.startswith("  Your team   40 tasks    50% merged")
                             for line in wide_text), wide_text)
 
         # The frame's rule carries `border` (dim), and a row's numbers carry `text` (bright)

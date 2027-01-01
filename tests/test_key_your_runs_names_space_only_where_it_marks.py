@@ -127,7 +127,7 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         # the last, nova at low, takes the orchestrator's mark there
         term.keys("Space")
         term.resize(100, 30)
-        counted(term, "Marked together: 23 of 44", "○24 ●20 ■44 □20 ■44 □30")
+        counted(term, "Your team: 23 of 44", "○24 ●20 ■44 □20 ■44 □30")
 
 
 if __name__ == "__main__":

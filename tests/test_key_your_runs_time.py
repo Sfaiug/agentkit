@@ -13,7 +13,8 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
-from test_key_your_runs_screen import HEAD, KEYS, ORCH_KEYS, body_lines, last_line, your_runs_drawn
+from test_key_your_runs_screen import (HEAD, HEAD_40, KEYS, ORCH_KEYS, body_lines, last_line,
+                                       your_runs_drawn)
 
 # Distinct hours for each of ledger.HOURS' four parts so a part in the wrong role, or a check or
 # wait in any, changes a time:
@@ -44,7 +45,7 @@ class YourRunsTime(unittest.TestCase):
                         server=SERVER)
         term.open("Your runs")
         shown = lines(term.wait(your_runs_drawn))
-        self.assertTrue(shown[0].startswith(HEAD), shown[0])
+        self.assertTrue(shown[0].startswith(HEAD_40 if size[0] == 40 else HEAD), shown[0])
         self.assertEqual(last_line(shown), ORCH_KEYS)
         return term, body_lines(shown)
 
@@ -52,7 +53,7 @@ class YourRunsTime(unittest.TestCase):
         term, body = self.open_your_runs()
         self.assertEqual(
             body[0],
-            "Your team now: 10 of 20 tasks merged, 3.2 h per merged task")
+            "  Your team   20 tasks    50% merged    3.2 h of work a merged task")
         headings = [line for line in body if line.startswith(("ORCHESTRATOR", "BUILDER", "REVIEWER"))]
         self.assertEqual(len(headings), 3, body)
         for heading in headings:
@@ -70,10 +71,10 @@ class YourRunsTime(unittest.TestCase):
         # Marking gale beside bolt sums both's (36 h of building, 18 h of reviewing / 30 live)
         term.keys("Down", "Down", "Space")
         marked = body_lines(lines(term.wait(
-            lambda s: "■ gale high" in s and "Marked together:" in s and your_runs_drawn(s, KEYS))))
+            lambda s: "■ gale high" in s and "Marked together" in s and your_runs_drawn(s, KEYS))))
         self.assertEqual(
             marked[0],
-            "Marked together: 30 of 40 tasks merged, 1.8 h per merged task")
+            "  Marked together   40 tasks    75% merged    1.8 h of work a merged task")
         self.assertIn(
             f"● {NOVA} high     40    75% 60–86            –     -  -",
             marked)

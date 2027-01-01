@@ -31,7 +31,7 @@ from test_key_your_runs_screen import your_runs_drawn
 NOW = int(time.time())
 DOING = "reading what your runs did"
 SPINNER = "▖▘▝▗"                # motion.SPINNER: a glyph of it beside what a wait waits on
-YOUR_RUNS = "agentkit · config · your runs"
+YOUR_RUNS = "agentkit · config · your runs, last 30 days"
 
 
 def settled(screen):
@@ -156,8 +156,8 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         term.keys("j", "Space")
         seconds = itertools.count(1011)
         shown = lines(term.wait(lambda s: self.at(term.home.root / "clock", next(seconds))
-                                or any(line.startswith("□") for line in lines(s))))
-        self.assertEqual([line for line in shown if line.startswith("□")], ["□ Opus 5.5 xhigh      0"])
+                                or any("□" in line for line in lines(s))))
+        self.assertEqual([line for line in shown if "□" in line], ["□ Opus 5.5 xhigh      0"])
 
     def test_settings_opens_while_nothing_can_read_the_history(self):
         term = self.config(self.home(held=True)[0])

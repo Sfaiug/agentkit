@@ -152,7 +152,7 @@ reviewer = { acme = ["high"] }
         env = {**ENV, "AGENTKIT_SESSION": "fix-api", "COLUMNS": "120"}
         text = self.home.ak("models", env=env)
         self.assertEqual(text.code, 0, text.err)
-        self.assertEqual(text.out.splitlines()[0], "Your team now: 3 tasks")
+        self.assertEqual(text.out.splitlines()[0], "  Your team   3 tasks")
         done = self.home.ak("models", "--json", env=env)
         self.assertEqual(done.code, 0, done.err)
         report = json.loads(done.out)["own"]
