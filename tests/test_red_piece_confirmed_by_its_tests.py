@@ -51,8 +51,8 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         stack.enter_context(patch.multiple(gitcall, main_checkout=lambda repo: repo,
                                            repository_ids=lambda repo, **_kw: ("acme", "acme")))
 
-    def suite(self, piece, *, ran_on_only=None, **kw):
-        """The suite in two pieces, `piece(shard, only, failed)` giving each attempt's exit;
+    def suite(self, piece, *, ran_on_only=None, count=2, **kw):
+        """The suite in `count` pieces, `piece(shard, only, failed)` giving each attempt's exit;
         an attempt that runs only named tests sees `AK_SHARD=1/1`."""
         calls = []
 
@@ -64,12 +64,13 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 ran.extend(only if ran_on_only is None else ran_on_only)
             return code, "", False
 
-        with patch.object(worker, "boxed", side_effect=boxed):
+        with (patch.object(worker, "boxed", side_effect=boxed),
+              patch.object(gate, "derived_heavy_limit", return_value=count)):
             code, text, killed = gate.run_suite(
                 SUITE, 10, cwd=self.root, activity=self.run_dir / "live.log",
                 output=BytesIO(), run_dir=self.run_dir, **kw)
-        self.assertEqual(sorted(calls[:2]), [("1/2", None), ("2/2", None)])
-        return code, text, killed, calls[2:]
+        self.assertCountEqual(calls[:count], [(f"{i + 1}/{count}", None) for i in range(count)])
+        return code, text, killed, calls[count:]
 
     def test_named_tests_failing_alone_make_the_piece_red_without_a_whole_retry(self):
         def piece(shard, only, failed):
@@ -255,6 +256,41 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                     self.assertEqual((asked, confirmed), ([[tax]], {"2/2": [tax]}))
                     self.assertEqual(raw, {"1/2": [1, 0], "2/2": [1, 1, 1]})
                     self.assertLess(text.index("AK_SHARD=1/2 ---"), text.index("AK_SHARD=2/2 ---"))
+
+    def test_only_separate_confirmed_tip_pieces_can_offer_all_their_tests_for_pricing(self):
+        checked = self.run_dir, None, "tip", "a" * 40
+        for label, second, third, how in (
+                ("too dear", NAMED, ["other.py"], {}),
+                ("one piece", NAMED, [], {}),
+                ("shared", NAMED, NAMED[:1], {}),
+                ("file and case", NAMED, ["tests/test_acme.py"], {}),
+                ("contradictory exit", NAMED, ["other.py"], {}),
+                ("unanswered", NAMED, ["other.py"], {}),
+                ("known", NAMED, ["other.py"], {"known": ["old.py"]}),
+                ("landing", NAMED, ["other.py"], {"blamed": True, "checked": None})):
+            with self.subTest(label), patch.object(gate.host, "cpu_room", return_value=0):
+                asked, ran = [], []
+
+                def piece(shard, only, failed):
+                    if only:
+                        ran[:] = only[:1] if label == "unanswered" else only
+                        if only != ["flake.py"]:
+                            failed.extend(ran)
+                    else:
+                        failed.extend({"1/3": ["flake.py"], "2/3": second, "3/3": third}[shard])
+                    return int(bool(failed) and not (label == "contradictory exit" and only))
+
+                code, text, killed, retries = self.suite(
+                    piece, count=3, ran_on_only=ran, spare_replay=asked.append,
+                    **{"checked": checked, **how})
+                self.assertEqual((code, killed), (1, False))
+                self.assertIn(("1/3", None), retries)
+                self.assertNotIn("whole replay was omitted", text)
+                if label == "too dear":
+                    tests, = asked
+                    self.assertCountEqual(tests, second + third)
+                else:
+                    self.assertEqual(asked, [])
 
     def test_a_limit_or_stop_met_while_the_records_are_read_omits_nothing(self):
         def piece(shard, only, failed):

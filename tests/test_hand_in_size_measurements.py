@@ -39,6 +39,20 @@ class HandInSizeMeasurements(unittest.TestCase):
             done(8, 3, 1)
             done(5, 3, 1, closes=True)
 
+    def test_a_passing_check_that_grows_the_change_over_the_limit_keeps_the_turn_open(self):
+        with Home() as home:
+            rig = Rig(home)
+            checks = {"base": rig.head(), "lines": 5,
+                      "commands": ["tr ' ' '\\n' < table.txt > spread.txt && mv spread.txt table.txt"]}
+            path = Path(hand_in.start(home.root, rig.path, role="executor", checks=checks))
+            for cells, code, records in ((6, 2, []), (5, 0, [{"kind": "done"}])):
+                (rig.path / "table.txt").write_text(" ".join(["row"] * cells) + "\n")
+                result = home.ak("hand-in", "done", cwd=rig.path, env={hand_in.ENV: str(path)})
+                self.assertEqual(result.code, code, result.err)
+                turn, *rows = map(json.loads, path.read_text().splitlines())
+                self.assertEqual((turn["size_refusals"], turn["min_lines_over"]), (1, 1))
+                self.assertEqual(rows, records)
+
     def test_a_failed_measurement_write_keeps_the_size_refusal(self):
         with Home() as home:
             rig = Rig(home)

@@ -17,8 +17,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, akmachine
 from fixtures.akbin import Home
-from fixtures.akline import SUITE, Line
-from test_key_history_db import ORIGINAL
+from fixtures.akline import SUITE, Line, started
 
 # Here, the test notes the stack it ran on.  A run of just it on the machine, a probe, waits until
 # another probe is under way beside it, at most a minute, and once one was, notes so: under way
@@ -48,12 +47,7 @@ class ARedStackNarrowsAtOnceOnTheHelpers(unittest.TestCase):
         akconfig.write(line.home, ["opus", "astra"], settings={"suite_helper": "acme-linux"})
         self.machine = akmachine.install(line.home, cpus=8)
         self.history = line.home.path / ".agentkit" / "history.db"
-        # a run with no row keeps no checks
-        with contextlib.closing(sqlite3.connect(self.history)) as db:
-            db.execute("CREATE TABLE runs (%s)" % ", ".join(map(" ".join, ORIGINAL)))
-            db.executemany("INSERT INTO runs (run_id) VALUES (?)",
-                           [(f"fix-{n}",) for n in range(1, 9)])
-            db.commit()
+        started(line.home, *(f"fix-{n}" for n in range(1, 9)))
         for n in range(1, 9):
             line.member({f"member-{n}.txt": f"{n}\n", **changes.get(n, {})})
         done = line.land()

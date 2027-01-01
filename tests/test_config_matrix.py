@@ -551,8 +551,10 @@ class Matrix(unittest.TestCase):
         number = next(n for n, line in enumerate(lines, 1) if line.startswith("  Haiku 4.5"))
         self.assertRegex(lines[number], "^  ↓ [0-9]+ more$")
         column = lines[number - 1].index("□", 30) + 1       # its builder mark
-        screen.press(f"\x1b[<35;{column};{number}M".encode(),
-                     lambda lines: lines[number - 1].startswith("› Haiku 4.5"))
+        below = lines[number].strip()
+        lines = screen.press(f"\x1b[<35;{column};{number}M".encode(),
+                             lambda lines: lines[number - 1].startswith("› Haiku 4.5"))
+        self.assertEqual(lines[1], f"── {below} ".ljust(74, "─"))      # its line the row's now
         screen.click(column, number, lambda lines: lines[number - 1][column - 1] == "■")
         screen.leave()
         self.assertIn("haiku", screen.saved()["defaults"]["workers"])

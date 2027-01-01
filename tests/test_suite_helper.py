@@ -1103,7 +1103,8 @@ case $5 in"""))
         self.assertEqual(history.suite_pace(gitcall.repository_id(self.repo), "\n".join(cmds), 1), ({}, {}))
 
         # Ordinary red on helper before local fallback keeps its own measurements; local rows keep NULLs.
-        ok, text, _ = run(f"1-1 2500000 {peak} MEM\n", code=1)
+        # In a round of its own: the rest of its round would leave that helper out.
+        ok, text, _ = run(f"1-1 2500000 {peak} MEM\n", code=1, check_arg=(run_dir, 2, *checked[2:]))
         self.assertTrue(ok, text)
         all_rows = rows()
         self.assertEqual(len(all_rows), 4)

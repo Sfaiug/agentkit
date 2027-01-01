@@ -128,6 +128,23 @@ class DropsItsModels(unittest.TestCase):
                 self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
                 screen.through(DOWN)
 
+    def test_a_click_refused_leaves_the_count_of_the_models_below(self):
+        """On the only orchestrator marked: why not takes lines, and the row the count's line."""
+        every = ["□ Opus 5.5", "■ Sonnet 5.5", "□ Haiku 5", "■ Opus 5.4", "■ Opus 5.3"]
+        child = CHILD.replace("# a login", "config.catalog_held = lambda *a, **_kw: config.catalog(*a)\n"
+                                           "# a login")     # whole as it comes up
+        plain = lambda lines: [line[4:] for line in lines if line[4:5] in tuple("■□")]
+        at = lambda name, lines: next(row for row, line in enumerate(lines, 1) if name in line)
+        for rows, cols, page, listed in ((15, 100, Screen.frame, shown), (12, 100, models_page, plain),
+                                         (16, 40, models_page, plain)):
+            screen = Screen(self, child=child, session=None, rows=rows, cols=cols,
+                            text=OLDER.replace("claude-opus-5-5", "claude-sonnet-5-5"))
+            row = at("■ Sonnet", screen.click(4, at("Claude Code", page(screen)), listed))
+            lines = screen.click(8, row, lambda lines: "is the only orch" in " ".join(lines))
+            first, *others = map(every.index, listed(lines))
+            self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
+            self.assertIn("■ Sonnet", lines[row - 1])      # where it was clicked
+
     def test_a_model_listed_since_is_counted_with_the_pointer_on_the_last_one_shown(self):
         child = CHILD.replace("# a login", """catalog, asked = config.catalog, os.path.expanduser("~/asked")
 config.catalog_held = lambda *a, **_kw: catalog(*a)[:2]

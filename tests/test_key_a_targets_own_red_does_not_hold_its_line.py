@@ -22,10 +22,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akline import READINGS, RUNNER, Line
+from fixtures.akline import READINGS, RUNNER, Line, started
 from fixtures.fakegh import GitHub
 from test_key_history_db import read
-from test_key_landing_and_health_leave_rows import started
 
 TESTS = {"suite.sh": "test ! -f crash.txt || exit 1\n" + RUNNER, "t/ok.sh": "true\n",
          "t/widget.sh": "test -f retry.txt\n", "t/acme.sh": "test ! -f acme.txt\n"}

@@ -209,6 +209,8 @@ class SubscriptionPriceQuestion(Sandbox):
                 ("max 5x", 90, "down up enter", None, None),
                 ("max 5x", 90, "add keep", None, None),
                 ("pro", 18, "up other 1 5 enter", 15, None),
+                ("pro", 18, "down other esc", None, None),
+                ("pro", 18, "+ other esc", None, None),
                 ("pro", 18, "120 up enter 95 esc down enter", None, None),  # resized as one is typed
                 ("Max 40x", None, "", None, None),              # a plan of no known price
                 ("max 5x", None, "", None, "claude"))):         # a run waits for its security key
@@ -251,7 +253,7 @@ class SubscriptionPriceQuestion(Sandbox):
                         yield next(terminal.Key("click", col=line.index(word) + 1, row=row)
                                    for row, line in enumerate(lines, 3) if word in line)
                     else:
-                        yield terminal.Key("char", k) if k.isdigit() else terminal.Key(k)
+                        yield terminal.Key("char", k) if len(k) == 1 else terminal.Key(k)
                     if k == "left":
                         self.assertNotIn("⏎", lines[-1])     # on the login itself
                     if k in ("up", "down", "add", "right"):
@@ -259,6 +261,7 @@ class SubscriptionPriceQuestion(Sandbox):
                     if k == "other":
                         self.assertIn("› Claude II", shown())
                         self.assertIn("⏎ save", shown())
+                        self.assertIn("  + add a subscription", lines)
             with self.subTest(wide=wide, plan=plan, keys=keys, waits=waits), redirect_stdout(io.StringIO()), \
                     patch.multiple(terminal, frame=drawn, read_key=Mock(side_effect=keyed()),
                                    width=lambda: wide), \
