@@ -2613,11 +2613,9 @@ def _pick_index(wt, tmp, tree, tip, head, retry, locks, attached, seen):
         return _listing(wt, "ls-tree", "-r", "-z", "--format=H %(objectmode) %(objectname) 0\t%(path)",
                         oid, check=True)
 
-    def staged(env=None):
-        return _listing(wt, "ls-files", "-v", "--stage", "-z", check=True, env=env)
-
     # Abort restores the reviewed index before reattaching HEAD.
-    candidate, actual = entries(tree), staged()
+    staged = ("ls-files", "-v", "--stage", "-z")
+    candidate, actual = entries(tree), _listing(wt, *staged, check=True)
     env = fresh = None
     if retry and not locks and actual == entries(head):
         candidate = actual
@@ -2629,7 +2627,7 @@ def _pick_index(wt, tmp, tree, tip, head, retry, locks, attached, seen):
         fresh = tmp / "index"
         env = {"GIT_INDEX_FILE": str(fresh)}
         git(wt, "-c", "core.splitIndex=false", "read-tree", tree, env=env)
-        if not retention.safe(fresh) or not fresh.is_file() or staged(env) != candidate:
+        if not retention.safe(fresh) or not fresh.is_file() or _listing(wt, *staged, check=True, env=env) != candidate:
             raise ValueError("cannot build the pick index")
         seen[fresh] = retention.fingerprint(fresh)
     seen.update(_pick_files(wt, candidate, head, tip, env))
@@ -2656,17 +2654,17 @@ def _recover_pick(wt, own, stop, tip, head, action, attached, stack):
              "drop_redundant_commits", receipt.name}
     if any(not name.startswith(action + ".") or not (pick / name).is_dir() for name in commands - known):
         raise ValueError("unexpected rebase files")
-    inputs = [pick / name for name in commands & known]
-    inputs.extend((index, own / "logs/HEAD", own / "ORIG_HEAD"))
+    inputs = [index, own / "logs/HEAD", own / "ORIG_HEAD", *(pick / name for name in commands & known)]
     inputs.extend(path for path in (lock, auto) if path.name in names)
     if not all(retention.safe(path) and path.is_file() for path in inputs):
         raise ValueError("unsafe rebase input")
     seen = {path: retention.fingerprint(path) for path in inputs}
     stack.enter_context(integration_checkout(wt, writing=True, stop=stop))
-    history = git(wt, "log", "-g", "-3", "--format=%H %gs", "--no-show-signature", "HEAD", "--")
-    back = f"{head} rebase (abort): returning to {attached}\n" if attached else ""
+    history = git(wt, "log", "-g", "--format=%H %gs", "--no-show-signature", "HEAD", "--")
+    back = re.escape(f"{head} rebase (abort): returning to {attached}\n")
+    start = re.escape(f"{tip} {action} (start): checkout {tip}\n{head} ")
     if (integration.get().identity[1] != own or check_integration() != (head if attached else tip).encode()
-            or not history.startswith(f"{back}{tip} {action} (start): checkout {tip}\n{head} ")):
+            or not re.match((f"(?:{back})+" if attached else "") + start, history)):
         raise ValueError("changed rebase start")
     first, *rest = git(wt, "rev-list", "--reverse", head, "--not", tip).splitlines()
     done, todo = (_metadata_input(pick / name)[2] for name in ("done", "git-rebase-todo"))
@@ -2679,14 +2677,11 @@ def _recover_pick(wt, own, stop, tip, head, action, attached, stack):
 
     with ExitStack() as held:
         retention._lease(held.enter_context(retention.reading(index)), fcntl.F_RDLCK)
-        locks = {}
-        for path in (lock, auto):
-            if path.name in names:
-                fd = held.enter_context(retention.reading(path))
-                retention._lease(fd, fcntl.F_WRLCK)
-                locks[path] = fd
-                if retention._stat_fingerprint(os.fstat(fd)) != seen[path]:
-                    raise ValueError(f"changed lock at {path}")
+        locks = {path: held.enter_context(retention.reading(path)) for path in (auto, lock) if path in seen}
+        for path, fd in locks.items():
+            retention._lease(fd, fcntl.F_WRLCK)
+            if retention._stat_fingerprint(os.fstat(fd)) != seen[path]:
+                raise ValueError(f"changed lock at {path}")
         tree = git(wt, "merge-tree", "--write-tree", tip, first)
         if (not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", tree)
                 or (lock in locks and os.read(locks[lock], 1))
@@ -2709,14 +2704,15 @@ def _recover_pick(wt, own, stop, tip, head, action, attached, stack):
 
         def unchanged():
             check_integration()
-            if (set(os.listdir(pick)) != commands | {tmp.name}
+            if (not leased() or set(os.listdir(pick)) != commands | {tmp.name}
                     or any((path in seen) != os.path.lexists(path) for path in (auto, lock))
                     or any(retention.fingerprint(path) != value for path, value in seen.items())):
                 raise ValueError("changed checkout")
 
+        def leased(matches=lambda: True):
+            return all(map(retention._write_leased, locks.values())) and matches()
+
         unchanged()
-        if any(not retention._write_leased(fd) for fd in locks.values()):
-            raise ValueError("active Git lock writer")
         if not retry:
             proof = tmp / "proof"
             proof.write_text(f"{action}\n{tree}\n{seen[lock]}\n{seen[auto]}\n")
@@ -2727,13 +2723,9 @@ def _recover_pick(wt, own, stop, tip, head, action, attached, stack):
             fresh.replace(index)
             del seen[fresh]
             seen[index] = retention.fingerprint(index)
-        for path in (auto, lock):
-            if path in locks:
-                def leased(matches=lambda: True, fd=locks[path]):
-                    return retention._write_leased(fd) and matches()
-
-                if not retention.remove_tmp_file(path, seen.pop(path), guard=leased):
-                    raise ValueError(f"changed lock at {path}")
+        for path in locks:
+            if not retention.remove_tmp_file(path, seen.pop(path), guard=leased):
+                raise ValueError(f"changed lock at {path}")
         unchanged()
 
 
@@ -2850,6 +2842,11 @@ def _look(current, env):
             raise config.Error(changed)
         if ref != b"detached HEAD":
             branch = ref
+            # Abort can drop the rebase even when Git cannot lock the branch to restore it.
+            if current.aborting:
+                with suppress(FileNotFoundError):
+                    (common / (os.fsdecode(ref) + ".lock")).lstat()
+                    raise config.Error(f"branch is locked at {wt}")
             # Abort would reset this branch even if it moved while HEAD was detached.
             args = ("rev-parse", os.fsdecode(ref), "--symbolic-full-name", os.fsdecode(ref))
             if _read_git(wt, args, env) != old + b"\n" + ref + b"\n":

@@ -423,9 +423,8 @@ class Join(JoinBench):
             path.write_text("local work")
             blocked()
             self.assertEqual(path.read_text(), "local work")
-            if original is None:
-                path.unlink()
-            else:
+            path.unlink()
+            if original is not None:
                 path.write_bytes(original)
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
         self.assertEqual((lp.wt / "cache.pyc").read_text(), "ignored")
@@ -453,19 +452,23 @@ class Join(JoinBench):
             deliver._finish_rewrite(lp, interrupted=True)
         self.assertFalse((own / "AUTO_MERGE.lock").exists())
         path = lp.wt / "work.txt"
-        original = path.read_bytes()
-        path.write_text("later")
+        path.rename(lp.wt / "later")
         self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
         self.assertTrue((own / "index.lock").exists())
-        path.write_bytes(original)
+        (lp.wt / "later").rename(path)
         hook = own / "hooks/reference-transaction"
-        for ref in ("refs/heads/ak/test", "HEAD"):
-            hook.write_text(f'#!/bin/sh\n[ "$1" = committed ] && read old new ref && [ "$ref" = {ref} ] '
+        branch = "refs/heads/ak/test"
+        for phase, ref in (("prepared", branch), ("committed", branch), ("committed", "HEAD"), ("committed", "HEAD")):
+            hook.write_text(f'#!/bin/sh\n[ "$1" = {phase} ] && read old new ref && [ "$ref" = {ref} ] '
                             '&& kill -9 $PPID\nexit 0\n')
             hook.chmod(0o755)
             self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
             hook.unlink()
-        self.assertEqual(gitcall.head_branch(lp.wt), "refs/heads/ak/test")
+            if phase == "prepared":
+                self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+                self.assertTrue((own / "rebase-merge/ak-recovery").is_file())
+                (own / (ref + ".lock")).unlink()
+        self.assertEqual(gitcall.head_branch(lp.wt), branch)
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
 
     def test_an_interruption_in_post_rewrite_resumes(self):
