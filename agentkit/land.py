@@ -2462,7 +2462,10 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     if member == directory or scratch is not None:
                         log_path = member / "lander.log"
                         log_path.write_text(text)
-                        alone(member, {"fix": {"line": prompts.first_failure(text), "log": str(log_path),
+                        # with no checkout no command ran for `first_failure` to name: the ERROR says it
+                        line = prompts.first_failure(text) or next(
+                            said for said in text.splitlines() if said.startswith("ERROR: "))
+                        alone(member, {"fix": {"line": line, "log": str(log_path),
                                                **({"conflict": True} if scratch is not None else {})}})
                     continue
                 if top != tip:

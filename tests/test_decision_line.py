@@ -78,7 +78,7 @@ class DecisionLine(Sandbox):
         directory, state = self.ending("late", spent=1, state="fail", verdict="FAIL", recovery_pending=True,
                                        merge_note="done-when or review after the final check did not pass",
                                        landing_reds=1)
-        self.assertIn("\nfinal check: failed at landing\n", (directory / "result.md").read_text())
+        self.assertIn("\nfinal check: failed at landing: see log.txt\n", (directory / "result.md").read_text())
 
         def told():
             return (handback.handback_line(state, directory, self.cfg),
@@ -269,8 +269,10 @@ class DecisionLine(Sandbox):
             text = ("$ check-rows\n[exit 1]\nrows first\nrows last\n\n"
                     "$ check-export\n[exit 1]\nexport first\n## Landing failed\nexport last\n")
             log.write_text(text)
-            lp = SimpleNamespace(run_dir=directory, state=state, rnd=3, rounds=3, write=lambda: None)
-            deliver.fail_pr_landing(lp, {"line": prompts.first_failure(text), "log": str(log)})
+            said, red = [], {"line": prompts.first_failure(text), "log": str(log)}
+            lp = SimpleNamespace(run_dir=directory, state=state, rnd=3, rounds=3, write=lambda: None, log=said.append)
+            deliver.fail_pr_landing(lp, red)
+            self.assertEqual(said, [f"--- landing failed: {red['line']}; see {log}"])
             self.assertEqual(state["state"], "fail")
             if suffix == "-legacy":
                 state["final_check"].pop("log")

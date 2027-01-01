@@ -386,6 +386,23 @@ class Parked(unittest.TestCase):
         self.assertIn(admission, table)
         self.assertIn("exhausted · resumes when a reviewer is eligible", table)
 
+    def test_status_offers_resume_only_while_the_recorded_checkout_remains(self):
+        for state, fields in (("stalled", dict(error="stalled three times at review; parked: ak run resume stalled")),
+                              ("exhausted", dict(error=NO_VERDICT, review_pending={"round": 1}))):
+            directory = self.receipt(state, state=state, finished_at=None, **fields)
+            checkout = Path(record.read_state(directory)["worktree"])
+            command = f"ak run resume {directory.name}"
+            for present in (True, False):
+                if not present:
+                    checkout.rmdir()
+                for flags in ([], ["--plain"]):
+                    with self.subTest(state=state, present=present, flags=flags), redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(status.cmd_status([directory.name, *flags]), 0)
+                        if present:
+                            self.assertIn(f"  continue: {command}", out.getvalue().splitlines())
+                        else:
+                            self.assertNotIn(command, out.getvalue())
+
     def test_status_dates_only_the_current_login_resume_or_usage_wait(self):
         from agentkit import terminal
         login = dict(state="waiting_login", waiting_for="claude", error="login expired",
