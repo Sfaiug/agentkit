@@ -375,7 +375,7 @@ _AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat
 _SCHEMA_INDEXES = frozenset((
     "finished_runs_by_repo", "checks_run_id", "checks_repository_id", "turn_usage_run_id",
     "checks_split_times", "checks_split_runs", "sharded_runs", "suite_keys_by_repo", "measured_peaks",
-    "findings_run_round",
+    "findings_run_round", "running_runs",
 ))
 
 
@@ -425,6 +425,8 @@ def _connect(*, readonly=False):
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
     connection.execute("CREATE INDEX IF NOT EXISTS finished_runs_by_repo ON runs(repo, run_id) "
                        "WHERE finished_at IS NOT NULL")
+    connection.execute("CREATE INDEX IF NOT EXISTS running_runs ON runs(run_id) "
+                       "WHERE final_state='running'")
     connection.execute("CREATE INDEX IF NOT EXISTS measured_peaks ON runs(finished_at) "
                        "WHERE finished_at IS NOT NULL AND peak_rss_mb > 0")
     connection.execute("CREATE INDEX IF NOT EXISTS suite_keys_by_repo "
@@ -2852,13 +2854,14 @@ def restore_live_at(receipts, *, now=None, log=None):
 
 
 def running():
-    """The ids of the rows still marked running, none where the database cannot answer."""
+    """The ids of the rows still marked running, in insertion order; none if the database cannot answer."""
     try:
         with _LOCK:
             connection = _connect(readonly=True)
             try:
+                table = _indexed("runs", "running_runs", _indexes(connection))
                 return [row[0] for row in connection.execute(
-                    "SELECT run_id FROM runs WHERE final_state='running'")]
+                    f"SELECT run_id FROM {table} WHERE final_state='running' ORDER BY rowid")]
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):

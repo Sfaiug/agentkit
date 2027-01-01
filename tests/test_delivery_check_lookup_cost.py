@@ -110,6 +110,30 @@ class CheckLookup(Sandbox):
             db.executemany(insert, ((f"other-{n}", 1, n) for n in range(9500)))
         self.assertLess(steps(lookup), 4 * small)
 
+    def test_running_ids_skip_finished_history(self):
+        insert = "INSERT INTO runs (run_id, repo, final_state) VALUES (?, 'acme', ?)"
+        with closing(sqlite3.connect(history.path())) as db, db:
+            old_history(db)
+            # Insertion order is not the order of the IDs.
+            db.executemany(insert, [(run, "running") for run in ("fix-web", "fix-app", "add-api")])
+            version = db.execute("PRAGMA schema_version").fetchone()
+        self.assertEqual(history.running(), ["fix-web", "fix-app", "add-api"])
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone(), version)
+        history.finish_run("fix-app", final_state="pass")  # the first write upgrades
+        with closing(history._connect()) as db, db:
+            db.execute("ANALYZE")  # half of the rows are running
+        self.assertEqual(history.running(), ["fix-web", "add-api"])
+        history.start_run("fix-api", repo="acme")  # ended before, now running again
+
+        def lookup():
+            self.assertEqual(history.running(), ["fix-api", "fix-web", "add-api"])
+
+        small = steps(lookup)
+        with closing(history._connect()) as db, db:
+            db.executemany(insert, ((f"old-{n}", "pass") for n in range(10000)))
+        self.assertLess(steps(lookup), 2 * small)
+
     def previous_splits(self):
         with closing(sqlite3.connect(history.path())) as db, db:
             old_history(db)
