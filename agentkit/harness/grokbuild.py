@@ -333,16 +333,21 @@ def compacted(record, cwd, conversation):
 
 
 def error(record, cwd, conversation):
-    """The error Grok Build recorded as the end of that session's last turn, "" where it ended
+    """The error `error_at` reads, without its moment."""
+    return error_at(record, cwd, conversation)[0]
+
+
+def error_at(record, cwd, conversation):
+    """(error, moment): the error Grok Build recorded as the end of that session's last turn, "" where it ended
     otherwise or the owner's words stand after it, or None where the session has no
-    updates.jsonl.
+    updates.jsonl, and that update's own `timestamp`.
 
     Grok Build ends every turn in a `turn_completed` update whose `stop_reason` says how; one
     that failed holds `stop_reason: "error"` and the message in `agent_result`, and one stopped
     by a rate limit holds `stop_reason: "rate_limit"` and the message in `error.data`.  A
     `user_message_chunk` after it is the conversation going on.
     """
-    from . import last_entry
+    from . import last_entry, moment
 
     def pick(entry):
         params = entry.get("params")
@@ -358,14 +363,14 @@ def error(record, cwd, conversation):
 
     path = read_by(record, cwd, conversation)
     if not path:
-        return None
+        return None, None
     try:
         entry = last_entry(path, pick)
     except FileNotFoundError:
-        return None
+        return None, None
     update = entry["params"]["update"] if entry else {}
     if update.get("sessionUpdate") != "turn_completed":
-        return ""
+        return "", None
     reason = update.get("stop_reason")
     if reason == "error":
         result = update.get("agent_result")
@@ -373,8 +378,8 @@ def error(record, cwd, conversation):
         err = update.get("error")
         result = err.get("data") if isinstance(err, dict) else None
     else:
-        return ""
-    return result if isinstance(result, str) else ""
+        return "", None
+    return (result, moment(entry.get("timestamp"))) if isinstance(result, str) else ("", None)
 
 
 def error_words(record, cwd, conversation):

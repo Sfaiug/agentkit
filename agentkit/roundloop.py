@@ -2123,7 +2123,14 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             gitcall.commit_leftovers(lp.wt, lp.log, lp.artifacts, lp.state)
         # read once, so the change the reviewer is given and the commit recorded are one
         head = at = gitcall.git(lp.wt, "rev-parse", head)
-        diff = prompts.capped(lp, gitcall.git(lp.wt, "diff", f"{lp.base_sha}...{head}", check=False))
+
+        def review_diff(*revisions):
+            # A failed converter can leave a partial diff that looks complete.
+            return prompts.capped(lp, gitcall.git(
+                lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                *revisions, "--"))
+
+        diff = review_diff(f"{lp.base_sha}...{head}")
         work = whole = f"## Diff ({lp.base_sha}...HEAD in {lp.wt})\n```diff\n{diff}\n```"
         # a later round judges what changed since the last review, nothing where its fixer
         # disputed every finding, where that review handed in findings for a fix to answer: after
@@ -2131,11 +2138,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         # brought it here is nobody's fix round), the whole change is judged again
         delta = delta_from if record and earlier else None
         if delta:
-            # checked, and past what a repository's settings hide or convert: an empty diff is then
-            # no change, never one git could not show
-            changed = prompts.capped(lp, gitcall.git(
-                lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
-                delta, head, "--")) or "(nothing changed)"
+            changed = review_diff(delta, head) or "(nothing changed)"
             work = (f"## Fix delta ({delta[:12]}...HEAD in {lp.wt}; what changed since the "
                     f"last review)\n```diff\n{changed}\n```")
         paths = prompts.changed_test_paths(lp, head)

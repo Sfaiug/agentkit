@@ -41,7 +41,7 @@ class SharedOutcome(unittest.TestCase):
             claude={**fakeadapter.WORK, "write": {"export.txt": "good\n"}},
             codex="pass",
         )
-        self.seat = Seat(self.home, "fix-api", alive=False, cwd=self.rig.path,
+        self.seat = Seat(self.home, "fix-api", asleep=True, cwd=self.rig.path,
                          record={"repo": str(self.rig.path), "reviewers": ["astra"]})
         self.home.write(conversation(self.home, self.seat), json.dumps(
             {"type": "user", "timestamp": "2026-11-05T10:00:00Z",

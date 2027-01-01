@@ -20,16 +20,17 @@ SEAT = "acme-api"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 STALL = (FIXTURES / "claude-stall-pane.txt").read_text()
 PROMPT = (FIXTURES / "claude-prompt-pane.txt").read_text()
+RUNNING = (FIXTURES / "antigravity-1.5-working-pane.txt").read_text()
 RETRYING = ("working", "retrying: API Error")
 
 
 class RetryReadsWorking(Sandbox):
-    def word(self, pane, **seat):
+    def word(self, pane, harness="claude", **seat):
         """The seat's word once its look has seen that capture."""
         seat = {"name": SEAT, **seat}
-        found = watch.live_state(seat, harness="claude", pane=pane, now=10000)
+        found = watch.live_state(seat, harness=harness, pane=pane, now=10000)
         answer = watch.session_state(SEAT, now=10000, session=seat, records=[], live=found,
-                                     harness="claude", auth_out={}, gh_out={}, token_out=None,
+                                     harness=harness, auth_out={}, gh_out={}, token_out=None,
                                      previous={})
         return answer["word"], answer["reason"]
 
@@ -60,6 +61,13 @@ class RetryReadsWorking(Sandbox):
         self.assertEqual(self.word(STALL), ("needs you", told))
         watch.forget(SEAT, acknowledge=False, opening=True)    # the owner takes it over
         self.assertEqual(self.word(STALL), RETRYING)
+
+    def test_a_turn_since_reads_working_though_it_gave_up_before(self):
+        notify.record(SEAT, "needs", "acme-api is stuck", time=9900, watcher=True)
+        watch.seat_write(SEAT, usage_refusal={"line": "API Error: 429", "at": 6000, "told": 9900})
+        config.record_hook_fact(SEAT, {"session": SEAT, "event": "UserPromptSubmit", "at": 9950})
+        for harness, pane in ("claude", PROMPT), ("antigravity", RUNNING):      # as its hook says, or its screen alone
+            self.assertEqual(self.word(pane, harness)[0], "working", harness)
 
     def test_a_legacy_seat_the_tick_never_types_into_is_no_retry(self):
         self.assertEqual(self.word(STALL, legacy=True), ("idle", ""))

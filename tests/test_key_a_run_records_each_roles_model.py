@@ -60,7 +60,7 @@ class ARunRecordsEachRolesModel(unittest.TestCase):
                            "effort": "high", "review_effort": "low"}},
                 orchestrator="lead", workers=["builder"], reviewers=["judge"])
             fakeadapter.install(home, claude=BLOCKED, codex="pass")
-            Seat(home, "acme", model="lead", cwd=rig.path, planned=True, alive=False,
+            Seat(home, "acme", model="lead", cwd=rig.path, planned=True, asleep=True,
                  record={"workers": ["builder"], "reviewers": ["judge"],
                          "efforts": {"lead": {"effort": "max"}}})
             task = taskfile.write(home, rig.path, "Add retry file")
@@ -98,7 +98,7 @@ class ARunRecordsEachRolesModel(unittest.TestCase):
             rig = Rig(home, "widgets")
             akconfig.write(home, {"opus": {"effort": "high"}})
             fake = fakeadapter.install(home, claude=[spent, "work", "pass"])["claude"]
-            seat = {"cwd": rig.path, "planned": True, "alive": False}
+            seat = {"cwd": rig.path, "planned": True, "asleep": True}
             Seat(home, "acme", **seat, record={"role_choices": ticks})
             home.ak("run", str(taskfile.write(home, rig.path)), "--no-merge", env=FROM_THE_SEAT, timeout=300)
             Seat(home, "acme", **seat)      # ticked at none of them since
@@ -122,7 +122,7 @@ class ARunRecordsEachRolesModel(unittest.TestCase):
                  "judge": {"harness": "codex", "model": "default", "effort": "medium"}},
                 orchestrator="lead", workers=["builder"], reviewers=["judge"])
             fakeadapter.install(home, claude=BLOCKED, codex="pass")
-            Seat(home, "acme", model="lead", cwd=rig.path, planned=True, alive=False,
+            Seat(home, "acme", model="lead", cwd=rig.path, planned=True, asleep=True,
                  record={"workers": ["builder"], "reviewers": ["judge"]})
             task = taskfile.write(home, rig.path, "Add retry file")
             done = home.ak("run", str(task), env=FROM_THE_SEAT, timeout=300)

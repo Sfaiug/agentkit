@@ -938,33 +938,39 @@ def last_request(record, cwd, conversation):
 
 
 def error(record, cwd, conversation):
-    """The error OpenCode recorded as the end of that session's last turn, "" where the turn
-    ended otherwise or a prompt came after it, None where opencode.db holds none of the session.
+    """The error `error_at` reads, without its moment."""
+    return error_at(record, cwd, conversation)[0]
+
+
+def error_at(record, cwd, conversation):
+    """(error, moment): the error OpenCode recorded as the end of that session's last turn, "" where the turn
+    ended otherwise or a prompt came after it, None where opencode.db holds none of the session, and that row's `time_created`.
 
     OpenCode ends every turn in an `idle` row whose `outcome` says how; a failed one holds its own
     error -- the `provider.*` type, the status and the message the seat shows behind `Error: `
     -- which no model's answer is and no terminal width wraps.  One that names its wait
     (`retryAfterMs`, from the row's own stamp: 2.2.3's free limit) says when, as
     `turns.try_again_at` reads it."""
+    from . import seconds
     found = _query(conversation, "m.type, m.time_created, m.data",
                    "m.type IN ('user', 'idle')", "m.seq DESC LIMIT 1")
     if not found:
-        return None
+        return None, None
     kind, created, data = found[0]
     try:
         ended = json.loads(data)
     except (TypeError, ValueError):
-        return ""
+        return "", None
     failed = ended.get("error") if kind == "idle" and isinstance(ended, dict) else None
     if not isinstance(failed, dict):
-        return ""
+        return "", None
     said = "Error: " + " ".join(str(failed[key]) for key in ("type", "status", "message")
                                 if failed.get(key) is not None)
     wait = failed.get("retryAfterMs")
     if isinstance(wait, (int, float)) and isinstance(created, (int, float)):
         reset = datetime.fromtimestamp((created + wait) / 1000, timezone.utc)
         said += f" try again at {reset.isoformat(timespec='milliseconds')}"
-    return said
+    return said, seconds(created)
 
 
 def turn_usage(out):

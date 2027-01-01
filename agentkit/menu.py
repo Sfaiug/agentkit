@@ -5565,8 +5565,9 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     read on.  `top` stays where it was while the page holds every line of `here`, or for a row
     taller than the page its `keyed`th line (from 0), or with none any of its lines, clear of
     page_said where the page has room for both, as it has for a list's row, else moves the least
-    that makes it so, never past the last page; the pointer lighting a row, or leaving rows,
-    never turns it."""
+    that makes it so, never past the last page; a row that is a cell of another (tables.OPEN's)
+    has all the lines of that one, if the page does.  The pointer lighting a row, or leaving
+    rows, never turns it."""
     room = page_room(under, keys, over, lead)
     short = room < page_least(body, places)
     room = max(2, room - 1) if short and room > 1 else max(1, room)
@@ -5574,6 +5575,9 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
     drawn = [line for line in places if here in rows_on(places, line)] or [0]
+    row = places.get(drawn[0], (None,))[0]        # the one `here` is, or is a cell of
+    whole = [line for line in places if places[line][0] == row is not None]
+    drawn = whole if 0 < len(whole) <= room else drawn
     if (terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
@@ -7080,12 +7084,13 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              if on in acts else None)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
         # shows, gliding there. When the choices wrap, let the keys take the frame's spare line.
-        act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
+        picks = here == tables.OPEN and on in acts      # each choice a row, `on` the one lit
+        act, moved, clicked, top = matrix_key("config · subscriptions", body, places,
+                                              [*ids[:-1], *choices] if picks else ids,
+                                              on if picks else here,
                                               top, said, keys, timeout=STIR, marks=0,
                                               room_keys="" if len(spots) > 1 else None,
                                               clock=clock, moves=moves, wake=hub.fd,
-                                              keyed=next((line for line, (_, words) in spots.items()
-                                                          for word in words if word[-1] == on), 0),
                                               flash=(here, choices.index(on))
                                               if flash and on in acts else None)
         # a spend's light and an added login's rise are the page back's, kept while each draw
@@ -7095,7 +7100,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             clock.touched = {key: lights.get(key, since) for key, since in clock.touched.items()
                              if (key[0] != "spent" or key in lights)
                              and (key[0] != "added" or key in coming)}
-        if clicked is not None:
+        if moved in acts:
+            moved, on = tables.OPEN, moved
+        elif clicked is not None:
             if moved != at and moved in visible:    # a standing answer, pressed from another row
                 at, lit, acts = moved, moved[1], visible[moved]
                 visible = {at: acts}
@@ -7113,7 +7120,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             here = ("row", "add")
         elif act == "+":
             here, on = tables.OPEN, None
-        elif act in ("left", "right") and acts:
+        elif act in ("left", "right") and here[0] == "sub":
             step = 1 if act == "right" else -1
             on = terminal.moved(on, [None, *choices], (), step)     # None, the login itself, first
         elif (act == "enter" or clicked is not None) and (on in acts or here[0] == "row"):

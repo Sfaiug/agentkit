@@ -48,7 +48,7 @@ class OwnPrUsersAnswer(unittest.TestCase):
         self.gh = GitHub(self.home)
         akconfig.write(self.home, ["opus", "astra"])
         self.fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
-        Seat(self.home, "acme", cwd=self.rig.path, alive=False,
+        Seat(self.home, "acme", cwd=self.rig.path, asleep=True,
              record={"workers": ["opus", "astra"]}, planned=True)
         self.asked = (f"{self.rig.path}/AGENTS.md has no users: line. Ask the owner \"Does "
                       "widgets have real users?\": \"No, straight to live\" is users: none; "
