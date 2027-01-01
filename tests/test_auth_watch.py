@@ -6,7 +6,7 @@ harness exactly what its own pane says, so these captures keep driving the check
 is what makes the tick ask, and asking is what decides.
 """
 
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout, suppress
 import copy
 import io
 import json
@@ -106,6 +106,45 @@ class AuthWatch(unittest.TestCase):
         self.sent.assert_called_once()
         self.assertEqual(len(self.events()), 1)
         self.typed.assert_not_called()
+
+    def test_no_write_over_an_unread_state_gives_up_again_on_a_stall_its_owner_typed_past(self):
+        """Each row: who writes watch.json after they typed, from what it held before, and how its read fails."""
+        name, read = "auth-seat", Path.read_text
+        for writer, damaged in (("save", True), ("save", False), ("other seat", False), ("open", True), ("open", False)):
+            with self.subTest(writer=writer, damaged=damaged):
+                self.doCleanups()
+                self.setUp()
+                self.pane = "API Error: 500"
+                self.seats.append({"name": "acme"})
+                self.tick()
+                self.data["stalls"]["acme"]["since"] += 1      # gives up a second later
+                self.tick(watch.GIVE_UP)
+                self.assertEqual(notify.last(name)["source"], f"stall:{name}:10000")
+                self.assertIsNone(notify.last("acme"))
+                self.now += 1
+                with patch.object(notify, "owner_messages", return_value=[{"at": self.now, "text": "continue"}]):
+                    notify.answer_written(name)
+                if damaged:
+                    watch.state_path().write_bytes(watch.state_path().read_bytes()[:25])
+
+                def fails(path, *args, **kw):
+                    if path == watch.state_path():
+                        raise OSError("transient")
+                    return read(path, *args, **kw)
+                with patch.object(Path, "read_text", read if damaged else fails), suppress(OSError):
+                    if writer == "save":
+                        watch.save_state(self.data)
+                    elif writer == "open":
+                        watch.forget("acme", opening=True)
+                    else:
+                        watch.health({}, self.data, False, self.logs.append, names=["acme"])
+                watch.save_state(self.data)
+                self.data = watch.load_state()
+                self.assertFalse(self.data["stalls"].get(name, {}).get("told"))
+                self.typed.reset_mock()
+                self.tick()
+                self.tick(watch.STALL_WAIT + 1)
+                self.assertIn(name, [call.args[0]["name"] for call in self.typed.call_args_list])
 
     def test_progress_clears_login_state_and_a_new_logout_asks_within_the_episode(self):
         self.tick()

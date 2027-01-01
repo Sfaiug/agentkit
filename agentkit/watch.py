@@ -663,8 +663,10 @@ def state_lock():
         yield
 
 
-def sync_seen(data, current):
-    """A newer lifecycle generation wins over any stall record a tick kept in memory."""
+def sync_seen(data):
+    """A newer lifecycle generation wins over any stall record a tick kept in memory. Raises where
+    the file cannot be read: written without it, a stall ended meanwhile would come back unseen."""
+    current = load_state(strict=True)
     seen = data["seen_at"] = {name: generation(stamp)
                               for name, stamp in data.get("seen_at", {}).items()}
     changed = set()
@@ -679,6 +681,10 @@ def sync_seen(data, current):
     for name, entry in current["stalls"].items():
         if entry.get("told"):
             data["stalls"][name] = dict(entry)
+    # A menu may have completed boot recovery while this watcher was checking GitHub.
+    for key in ("boot_id", "boot_resume"):
+        if key in current:
+            data[key] = current[key]
     return changed
 
 
@@ -695,15 +701,11 @@ def save_state(data):
 
 def _save_state_locked(data):
     try:
-        # a failed read saves nothing: a stall ended meanwhile would come back unseen
-        current = load_state(strict=True)
+        sync_seen(data)
     except ValueError:
-        current = load_state()      # a damaged file is mended by this save
-    sync_seen(data, current)
-    # A menu may have completed boot recovery while this watcher was checking GitHub.
-    for key in ("boot_id", "boot_resume"):
-        if key in current:
-            data[key] = current[key]
+        # Only this save mends a damaged file. Which stalls ended meanwhile is lost with it, so
+        # none stays given up on: one still there is typed past anew.
+        data["stalls"] = {name: entry for name, entry in data["stalls"].items() if not entry.get("told")}
     _write_state(data)
 
 
@@ -816,7 +818,11 @@ def resume_after_boot(cfg, dry_run=False, log=print):
     if not boot:
         return
     with nullcontext() if dry_run else state_lock():
-        state = load_state()
+        try:
+            state = load_state(strict=True)
+        except (OSError, ValueError) as exc:
+            log(f"WARN could not read which seats a reboot cut off: {exc}")
+            return      # the next tick tries again
         if state.get("boot_id") == boot:
             return
         if not state.get("boot_id"):
@@ -1709,7 +1715,7 @@ def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=Non
     try:
         with state_lock():
             name = config.resolve_session(session) if resolve else session
-            state = load_state()
+            state = load_state(strict=True)
             previous = state["seen_at"].get(name, 0)
             state["seen_at"][name] = max(time.time(), math.nextafter(previous, math.inf))
             last = notify.last(name)
@@ -8822,7 +8828,7 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     if not found:
         if told and not dry_run:
             forget(name, acknowledge=False, notice=entry["notice"])
-            sync_seen(state, load_state())
+            sync_seen(state)
         return False
     text = (f"{name}{SAFETY_OFF} and Continue after safety pause is off; press this session's "
             "number and get it going again, or turn that on (c).")
@@ -8833,7 +8839,7 @@ def safety_held(cfg, session, harness, state, dry_run, log):
         log(f"would notify needs: {text}")
         return True
     with state_lock():
-        if name in sync_seen(state, load_state()):
+        if name in sync_seen(state):
             return True     # opened or renamed meanwhile: the next look tells
         now = time.time()       # not the refusal's: a notice taken back is never said again
         if notify.shaped("needs", text, session=name, event_id=f"stall:{name}:{now}") == 0:
@@ -8957,7 +8963,7 @@ def health(cfg, state, dry_run, log, names=None):
             stalls.pop(gone)
         else:
             forget(gone, resolve=False, acknowledge=False)
-            sync_seen(state, load_state())
+            sync_seen(state)
     only = None if names is None else set(names)
     clients = {}
     asked = {}      # each harness's listings, which this pass asks once at most (follow_model)
@@ -8965,7 +8971,7 @@ def health(cfg, state, dry_run, log, names=None):
     def clear_stall(who, entry):
         if entry.get("told") and not dry_run:
             forget(who, acknowledge=False, notice=entry.get("notice"))
-            sync_seen(state, load_state())
+            sync_seen(state)
         else:
             stalls.pop(who, None)       # no stall while it stands paused: play begins anew
 
@@ -8982,7 +8988,7 @@ def health(cfg, state, dry_run, log, names=None):
         live = {}
         account = None
         try:
-            if name in sync_seen(state, load_state()):
+            if name in sync_seen(state):
                 continue
             dismissed = set()
             if not dry_run:
@@ -9039,7 +9045,7 @@ def health(cfg, state, dry_run, log, names=None):
             if (error == SAFETY_REFUSAL and not dry_run
                     and stalls.get(name, {}).get("heard", heard) < heard):
                 with state_lock():      # a turn since they were asked was refused too: still asked
-                    if name in sync_seen(state, load_state()):
+                    if name in sync_seen(state):
                         continue
                     stalls[name]["heard"] = heard
                     _write_state(state)
@@ -9049,7 +9055,7 @@ def health(cfg, state, dry_run, log, names=None):
                         stalls.pop(name, None)
                     else:
                         forget(name, acknowledge=False, notice=refused)
-                        sync_seen(state, load_state())
+                        sync_seen(state)
                     log(f"{name}: moving again")
                 if not dry_run:
                     with announcing(name):
@@ -9090,11 +9096,11 @@ def health(cfg, state, dry_run, log, names=None):
                 if notify.progress(name, lambda: progress_output(harness, pane_text(session)),
                                    harness):
                     forget(name, acknowledge=False)
-                    sync_seen(state, load_state())
+                    sync_seen(state)
             entry = stalls.get(name, {})
             if blocked and listed:
                 with nullcontext() if dry_run else state_lock():
-                    if name in sync_seen(state, load_state()):
+                    if name in sync_seen(state):
                         continue
                     entry = stalls.get(name, {})
                     if entry.get("kind") != "auth" or entry.get("harness") != blocked:
@@ -9136,7 +9142,7 @@ def health(cfg, state, dry_run, log, names=None):
                     stalls.pop(name)
                 else:
                     forget(name, acknowledge=False, notice=entry.get("notice", ""))
-                    sync_seen(state, load_state())
+                    sync_seen(state)
                 log(f"{name}: {entry.get('harness') or harness} can authenticate again; "
                     "cleared needs login")
                 entry = {}
@@ -9153,7 +9159,7 @@ def health(cfg, state, dry_run, log, names=None):
                     or not stuck_on(harness, tail, name)):
                 if entry.get("told") and not dry_run:
                     forget(name, acknowledge=False, notice=entry.get("notice", stuck_notice(name, harness)))
-                    sync_seen(state, load_state())  # a stale save must not restore the quiet latch
+                    sync_seen(state)  # a stale save must not restore the quiet latch
                 else:
                     stalls.pop(name, None)
                 entry = {}
@@ -9174,7 +9180,7 @@ def health(cfg, state, dry_run, log, names=None):
                 if continued or entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
                     continue
                 with nullcontext() if dry_run else state_lock():
-                    if (name in sync_seen(state, load_state()) or not _same_pane(session) or
+                    if (name in sync_seen(state) or not _same_pane(session) or
                             stalls.get(name, {}).get("told") or pane_text(session) != pane):
                         continue
                     keys = keystroke(harness, tail)
@@ -9200,7 +9206,7 @@ def health(cfg, state, dry_run, log, names=None):
                     entry = stalls[name] = {"kind": "quiet", "pane": pane, "since": now}
                 if now - entry["since"] >= GIVE_UP:
                     with nullcontext() if dry_run else state_lock():
-                        if (name in sync_seen(state, load_state()) or not _same_pane(session) or
+                        if (name in sync_seen(state) or not _same_pane(session) or
                                 stalls.get(name, {}).get("told") or pane_text(session) != pane):
                             continue
                         text = stuck_notice(name, harness)
@@ -9258,7 +9264,7 @@ def health(cfg, state, dry_run, log, names=None):
             # Re-read the lifecycle generation and pane after potentially slow meter I/O.
             # The same lock keeps a resolved stall from being recreated by a stale tick.
             with nullcontext() if dry_run else state_lock():
-                if (name in sync_seen(state, load_state()) or not _same_pane(session)
+                if (name in sync_seen(state) or not _same_pane(session)
                         or stalls.get(name, {}).get("told")):
                     continue
                 if holds_typing(name) and continued is None:
