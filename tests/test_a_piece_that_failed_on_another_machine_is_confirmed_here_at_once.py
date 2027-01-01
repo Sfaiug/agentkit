@@ -69,8 +69,9 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
             if nth <= reds:
                 if nth == reds:
                     self.first = env["AK_SHARD"]
-                failed = "\n".join(names).encode() if nth == reds else b"b"
-                reports[env["AK_SHARD"]] = (b"", failed, b"", b"")
+                if gate.ran_to_end(red):
+                    failed = "\n".join(names).encode() if nth == reds else b"b"
+                    reports[env["AK_SHARD"]] = (b"", failed, b"", b"")
                 self.assertTrue(begun[2].wait(10) and (nth == reds or ended.wait(10)), self.calls)
                 return red, "", False
             self.assertTrue(decided.wait(10), self.calls)
