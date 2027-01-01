@@ -14,7 +14,6 @@ while drawing.
 
 from pathlib import Path
 import json
-import math
 import re
 import socket
 import sys
@@ -183,10 +182,10 @@ class HistoryUnderTheTable(unittest.TestCase):
 
     def setUp(self):
         OneTable.setUp(self)
-        now = int(time.time())      # of the last 11 hours alone, at 150%
+        self.now = int(time.time())      # of the last 11 hours alone, at 150%
         self.home.write(time.strftime(".agentkit/state/readings/%Y-%m-%d.jsonl"), "".join(json.dumps({
             **reading("Linux", 4, 8, 7.9, 6, 60)["said"], "home": socket.gethostname(),
-            "at": at}) + "\n" for at in range(now - 40000, now, 180)))
+            "at": at}) + "\n" for at in range(self.now - 40000, self.now, 180)))
 
     def history(self, shown):
         """The lines under the rule, words one space apart in the last, once the page has `shown`."""
@@ -195,9 +194,9 @@ class HistoryUnderTheTable(unittest.TestCase):
         return [*lines[:-1], " ".join(lines[-1].split())]
 
     def begins(self, days, form):
-        """What stands under charts of `days`, moved on three minutes ago with no reading since."""
-        return {time.strftime(f"{form} now", time.gmtime(math.ceil(
-            (time.time() - ago) / 180) * 180 - days * 86400)) for ago in (180, 240)}
+        """With checks long stopped, any tick from setup through the draw can end the range."""
+        return {time.strftime(f"{form} now", time.gmtime(tick * 180 - days * 86400))
+                for tick in range(self.now // 180, int(time.time()) // 180 + 1)}
 
     def test_the_lit_machine_s_history_stands_under_the_table_a_day_a_week_or_a_month(self):
         self.open_page(env={"COLORTERM": "truecolor"})
@@ -210,7 +209,6 @@ class HistoryUnderTheTable(unittest.TestCase):
         self.assertIn(self.history(r"\n +\d+ [A-Z]\w+")[-1], self.begins(30, "%-d %b"))
         self.term.keys("Left", "Left")      # on the line of ranges, ← takes the week, then the day
         _, _, *charts, _ = self.history("full +█{22}.*▆{22}")
-        day = self.begins(1, "%a %H:%M")
         full, least, most = "█" * 22, "▁" * 22, "▆" * 22       # the last 22 columns, none before
         self.assertEqual([" ".join((line[:60] + line[90:]).split()) for line in charts], [
             "", full, f"full {full}", f"processor {full} 124%", "",
@@ -223,9 +221,10 @@ class HistoryUnderTheTable(unittest.TestCase):
         self.assertEqual(self.history(r"› \+ add")[0].split()[:2], ["this", "one"])
         self.term.keys("Up", "Up", "Up")
         head, why, *charts, when = self.history("› acme-mac.*no readings yet")
-        self.assertEqual((" ".join(head.split()), why, charts[3].split()[1:], when in day), (
+        self.assertIn(when, self.begins(1, "%a %H:%M"))
+        self.assertEqual((" ".join(head.split()), why, charts[3].split()[1:]), (
             "acme-mac 4 cores 8 GB memory 100 GB storage 24 hours 7 days 30 days",
-            "  not answering since 10 Sep 00:25", ["no", "readings", "yet"], True))
+            "  not answering since 10 Sep 00:25", ["no", "readings", "yet"]))
         self.term.resize(120, 20)       # too short for all three: on the ranges the page scrolls
         self.term.keys(*["Down"] * 4)
         self.term.wait(lambda s: "storage free" not in s and " now\n" in s and "› acme-idle" in s)
