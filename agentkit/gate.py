@@ -3700,7 +3700,7 @@ def _record(cwd=None, env=None, *, snapshot=None):
 
 
 SUITE_CONTROLS = ("AK_HEAVY_TURN", "AK_SHARD", "AK_ONLY", "AK_FAILED", "AK_RAN", "AK_FLAKY",
-                  "AK_NOT_THERE", "AK_TIMES", "AK_STARTED")
+                  "AK_NOT_THERE", "AK_TIMES", "AK_STARTED", "PYTEST_ADDOPTS")
 
 
 def suite_env(git_env=None):
