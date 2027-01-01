@@ -3671,7 +3671,7 @@ def fix_own_pr(cfg, run_dir, url, state, opts, log):
         state["delivery_sha"] = head
         lp.write()
     if remote["sha"] != head:
-        push_pr_branch(lp, remote, reviewed)
+        push_pr_branch(lp, remote, head, reviewed)
         log(f"--- pushed the fix {head[:12]} to {remote['ref']}")
     return True
 

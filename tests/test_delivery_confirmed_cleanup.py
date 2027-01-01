@@ -246,7 +246,7 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
                 self.assertRaises(config.Error, deliver.pr_head, Path("run"), URL)
                 self.assertFalse(deliver.merged_anyway(lp, URL, "origin/main", 1, "HTTP 502"))
         with patch.object(gitcall, "git_out", side_effect=AssertionError("called git")):
-            self.assertRaises(config.Error, deliver.push_pr_branch, lp, {"ref": 123, "repo": repo()}, DELIVERY)
+            self.assertRaises(config.Error, deliver.push_pr_branch, lp, {"ref": 123, "repo": repo()}, DELIVERY, DELIVERY)
         with tempfile.TemporaryDirectory() as root:
             where = Path(root, f"{SLUG}.git")
             gitcall.git(root, "init", "-q", "-b", "main", str(where))
