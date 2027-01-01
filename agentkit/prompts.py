@@ -396,9 +396,10 @@ def failing_checks(dw_log):
     return found
 
 
-def first_failure(dw_log):
+def first_failure(dw_log, command=None):
     """The first failing command and the line that says what failed: one line, for a person.
 
+    With `command`, show its failure: the lander may have excused an earlier one.
     Not the line `failing_checks` compares on.  That last line is what stays still between
     rounds, and a suite ends on its tally -- `acceptance: FAILED (see ...)` -- which says that
     something failed and never what.  This is the first line the failing command started
@@ -416,7 +417,7 @@ def first_failure(dw_log):
         if match:
             if failing is not None:
                 break       # the next command's record: the first failing one said all it had
-            if match.group(2) != "exit 0":
+            if match.group(2) != "exit 0" and (command is None or match.group(1) == command):
                 failing, stopped = match.group(1), match.group(2) == "killed at the limit"
             record = record[match.end():]
         for line in (line.strip() for line in record.splitlines()):

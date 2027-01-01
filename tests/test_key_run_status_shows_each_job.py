@@ -161,19 +161,25 @@ class RunStatusShowsEachJob(unittest.TestCase):
 
     def test_pending_shows_each_job_whose_result_still_waits_however_old(self):
         now = time.time()
-        ended(self.home, "20261107-090000-ship-told", now - 7200, now - 6000)
+        told, old = "20261107-090000-ship-told", "20261030-090000-ship-old"
+        ended(self.home, told, now - 7200, now - 6000, card_sent={"kind": "handback", "at": now - 6000})
         ended(self.home, "20261107-093000-ship-closed", now - 5400, now - 4800, handback_pending="done",
               handback_wait_reason="session closed by the owner")
-        ended(self.home, "20261030-090000-ship-old", now - 8 * DAY - 600, now - 8 * DAY, handback_pending="done")
+        ended(self.home, old, now - 8 * DAY - 600, now - 8 * DAY, handback_pending="done")
         self.assertEqual([(head, last) for head, *_, last in self.status("--pending")],
                          [("job 20261107-093000-ship-closed: 1 merged",
                            "  hand-back waiting: session closed by the owner"),
-                          ("job 20261030-090000-ship-old: 1 merged", "  hand-back waiting")])
+                          (f"job {old}: 1 merged", "  hand-back waiting")])
+        self.assertEqual(self.status(told, "--pending"), [])
 
         def printed(*args):
-            return json.loads(self.home.ak("run", "status", *args, "--json").out)
-        self.assertEqual(printed("--pending"), [printed("20261107-093000-ship-closed"),
-                                                printed("20261030-090000-ship-old")])
+            done = self.home.ak("run", "status", *args, "--json")
+            self.assertEqual(done.code, 0, done.out + done.err)
+            return json.loads(done.out)
+        old_row = printed(old)
+        self.assertEqual(printed(told, "--pending"), [])
+        self.assertEqual(printed(old, "--pending"), old_row)
+        self.assertEqual(printed("--pending"), [printed("20261107-093000-ship-closed"), old_row])
 
     def test_a_job_whose_result_waits_says_why_in_every_view(self):
         now = time.time()

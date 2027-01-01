@@ -1575,9 +1575,9 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     stands beside a piece that confirmed tests of its own, and the suite whole where no
     command failed and yet the checks did not pass (the
     checkout changed under them, the suite's own doing as far as the lander can tell); {}
-    where the checks passed or no exits were reported.  A piece out of memory
-    (`gate.OUT_OF_MEMORY`) is red only where no other is, and then `short`: the host's red,
-    nobody's.  `parts`, a list, gets every red piece of that command that confirmed tests no
+    where the checks passed or no exits were reported. A memory kill (`gate.OUT_OF_MEMORY`)
+    makes the check `short` only if no command has another unexcused failure.
+    `parts`, a list, gets every red piece of that command that confirmed tests no
     piece before it did, each as this names one, with just those tests, and this one first, where
     this one confirmed any.
     Tests among `over`, the target's own red, are named by none: a piece that confirmed nothing
@@ -1592,6 +1592,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     if ok or not marks:
         return {}
     landed = []     # the tests of `over` the checks failed
+    short = None
     excused = {"excused": list(over)} if over else {}
     for cmd, mark in zip(cmds, marks):
         if mark == 0:
@@ -1616,7 +1617,8 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         ) or killed and stopped else {}
         piece = reds[0] if reds and (not killed or cut and probeable(own[reds[0]])) else ""
         if piece and codes[piece] == gate.OUT_OF_MEMORY:
-            return {"command": cmd, "piece": piece, "short": True, **cut}
+            short = short or {"command": cmd, "piece": piece, "short": True, **cut}
+            continue
         tests = probeable(own[piece]) if piece else None
         if tests and parts is not None and not cut:
             # A test every piece runs, red in each, is one question: asked once for each piece,
@@ -1635,6 +1637,8 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
                                    if test not in over and suite_times.runner_path(test)])
         return {"command": cmd, "piece": piece, **({"tests": tests} if tests else {}),
                 **({"failed": failed} if failed else {}), **excused, **cut}
+    if short:
+        return short
     if landed:
         return {"over": sorted(set(landed))}
     return {"command": suite, "piece": "", **excused} if suite else {}
@@ -2172,8 +2176,13 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
                                clean_timings=clean_timings, checked_target=checked_target,
                                before_replay=still_wanted)
         if red.get("short"):
-            log(f"AK_SHARD={red['piece']} of {directory.name}'s tree ran out of memory again, run "
-                "alone: nobody is blamed; the next pass checks it again")
+            from . import gate
+            if gate.names_shard(red["command"]):
+                why = (f"AK_SHARD={red['piece']} of {directory.name}'s tree "
+                       "ran out of memory again, run alone")
+            else:
+                why = f"{red['command']} on {directory.name}'s tree ran out of memory"
+            log(f"{why}: nobody is blamed; the next pass checks it again")
             attempt.outcome = "short"
             return {}
         if ok and clean_timings:
@@ -2182,7 +2191,7 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
         if ok or "over" in red:
             attempt.outcome = "pass" if ok else "over"
             return {"land": tree, **red}
-        fix = {"line": prompts.first_failure(text), "log": str(log_path), **red}
+        fix = {"line": prompts.first_failure(text, red.get("command")), "log": str(log_path), **red}
         attempt.outcome = "fail"
         hint = _flaky_hint(checks, suite, attempt.marks, red, parts, exits, flaky, over)
         return {"fix": fix, "parts": parts, **({"hint": hint} if hint else {})}
