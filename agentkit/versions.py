@@ -50,6 +50,9 @@ LOCKED = "a version of ak's"   # why each version's record is locked, kept from 
 NOT_RUN = (":!tests", ":!docs", ":!*.md")   # what no running process holds
 CODE_ENV = "AK_RUN_CODE"        # the checkout a run's processes run: `enter`'s
 GRANTED_ENV = "AK_SLOT_GRANTED"  # one exec's: the slot a resume holds, for the version it enters (`granted`)
+# A Mac's lsof exits 0 past what it could not read, saying so only where a path or a warning goes;
+# what it found closed or ended by then holds nothing.
+LSOF_UNREAD = re.compile(r"^[^/\n]*info(rmation)? error: |^nvnode: (?!FD unavailable|process unavailable)", re.M)
 KEEP = "keep/ak"                # under config.TMP: a link to the last final version's bin/ak
 
 
@@ -434,9 +437,9 @@ def repair(*paths):
 
 
 def _busy(path, held):
-    """Whether `path` resolves to a held location, failing closed if resolution fails."""
+    """Whether `path` resolves to a location `held` (`_in_use`), failing closed if resolution fails."""
     try:
-        return retention.busy(path.resolve(), held)
+        return held(path.resolve())
     except (OSError, RuntimeError):
         return True
 
@@ -451,15 +454,20 @@ def tidy(live):
 
 
 def _in_use():
-    """Every path a process here uses, or None where that cannot be told."""
+    """What tells whether a process here, whoever's, uses a path; None where nothing can."""
     if sys.platform != "darwin":
         from . import gc
-        return gc.tmp_processes()[0]
-    # A Mac has no /proc: its lsof names what this user's processes run, have open and work in.
-    # Without a UTF-8 locale, as under launchd, it would escape a name such as /Users/jörg.
-    code, said = run(["/usr/sbin/lsof", "-wnP", "-u", str(os.getuid()), "-Fn"],
-                     LC_ALL="en_US.UTF-8")
-    return None if code else {line[1:] for line in said.splitlines() if line.startswith("n/")}
+        paths = gc.tmp_processes()[0]
+        return None if paths is None else lambda path: retention.busy(path, paths)
+    # A Mac has no /proc. Its lsof names what each process runs, has open and works in, and leaves
+    # out other users' without a word unless root asks: where sudo wants a password, use is unknown.
+    # ps has what each was started with, as Python closes the script it runs.
+    code, files = run(["sudo", "-n", "/usr/sbin/lsof", "+w", "-nP", "-Fn"])
+    failed, args = run(["/bin/ps", "-A", "-ww", "-o", "args="])
+    if code or failed or LSOF_UNREAD.search(files):
+        return None
+    # Both escape what else a path may hold, as in /Users/jörg, but nothing in a version's own name.
+    return lambda path: path.name in files or path.name in args
 
 
 def _tidy(live):

@@ -136,7 +136,8 @@ class BusyVersionsTidy(unittest.TestCase):
                 removes.append(Path(args[-1]))
             return real_git(where, *args)
 
-        with patch.object(gc, "tmp_processes", lambda: (held, None if held is None else {})), \
+        with patch.object(sys, "platform", "linux"), \
+                patch.object(gc, "tmp_processes", lambda: (held, None if held is None else {})), \
                 patch.object(versions, "git", spy):
             versions.tidy(self.live)
         return repairs, listed, statuses, removes
@@ -219,18 +220,34 @@ class BusyVersionsTidy(unittest.TestCase):
         self.assertEqual(removes, [])
         self.assertEqual({p.name for p in self.versions_dir.iterdir()}, set(entries))
 
-    def test_a_mac_has_no_proc_so_it_keeps_what_its_lsof_names_and_removes_the_rest(self):
-        used, idle = (self.add_worktree(self.versions_dir / name) for name in ("v-used", "v-idle"))
+    def test_a_mac_keeps_what_its_lsof_or_ps_names_and_everything_where_either_cannot_tell(self):
+        for name in ("v-open", "v-started", "v-idle"):
+            self.add_worktree(self.versions_dir / name)
         real_run = versions.run
 
-        def run(cmd, *args, **env):
-            return said if cmd[0] == "/usr/sbin/lsof" else real_run(cmd, *args, **env)
+        def left(files, args, code=0, failed=0):
+            """The versions a Mac's tidy leaves, where root's lsof and ps say that."""
+            def run(cmd, *rest, **env):
+                if "/usr/sbin/lsof" in cmd:     # anybody but root hears nothing of other users
+                    return (code, files) if cmd[0] == "sudo" and "-u" not in cmd else (0, "p7\nn/")
+                return (failed, args) if cmd[0] == "/bin/ps" else real_run(cmd, *rest, **env)
+            with patch.object(sys, "platform", "darwin"), patch.object(versions, "run", run):
+                versions.tidy(self.live)
+            return {path.name for path in self.versions_dir.iterdir()}
 
-        with patch.object(sys, "platform", "darwin"), patch.object(versions, "run", run):
-            said = 1, ""        # it could not tell: every version stays
-            self.assertEqual(self.run_tidy(None)[3], [])
-            said = 0, f"p7\nfcwd\nn{used}/agentkit\nf3\nnlocalhost:22"
-            self.assertEqual(self.run_tidy(None)[3], [idle])
+        every = {"v-open", "v-started", "v-idle"}
+        self.assertEqual(left("sudo: a password is required", "", code=1), every)
+        self.assertEqual(left("p7\nn/", "", failed=1), every)
+        for unread in ("nFD info error: Operation not permitted",
+                       "ncwd|rtd info error: Operation not permitted",
+                       "nvnode: Operation not permitted",
+                       "lsof: PID 8 information error: Input/output error"):
+            with self.subTest(unread):
+                self.assertEqual(left(f"p7\nn/\n{unread}", ""), every)
+        # as lsof writes /Users/jörg/ACME\alex; a descriptor closed while it looked holds nothing
+        self.assertEqual(left("p7\nfcwd\nn/Users/j\\xc3\\xb6rg/ACME\\\\alex/v-open/agentkit\n"
+                              "f3\nnvnode: FD unavailable\nf4\nnlocalhost:22",
+                              "python3 /Users/acme/v-started/bin/ak tick"), every - {"v-idle"})
 
     def test_failed_repair_stops_before_any_status_or_removal(self):
         entries, held, _ = self.populate()

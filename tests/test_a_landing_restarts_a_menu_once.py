@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_go_live_retries_install as base
-from agentkit import config, gc, update, versions
+from agentkit import config, update, versions
 
 git = base.git
 REPO = base.REPO
@@ -104,7 +104,7 @@ class ALandingRestartsAMenuOnce(unittest.TestCase):
             real(one, other)
             after()
         with patch.object(versions, "exchange", exchange), \
-                patch.object(gc, "tmp_processes", lambda: (set(), {})):
+                patch.object(versions, "_in_use", lambda: lambda path: False):
             self.assertEqual(versions.switch(self.clone, commit), "")
             (config.STATE / update.PENDING).unlink()    # a successful install
 

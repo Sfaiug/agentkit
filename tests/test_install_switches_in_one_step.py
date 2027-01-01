@@ -62,7 +62,8 @@ class InstallSwitchesInOneStep(unittest.TestCase):
     def go_live(self, final=True):
         """One tick's go_live, and with `final` one of the version it leaves live completing."""
         said = []
-        with patch.object(gc, "tmp_processes", lambda: (self.held, {})):
+        with patch.object(versions, "_in_use",
+                          lambda: lambda path: retention.busy(path, self.held)):
             update.go_live(said.append)
         if final:
             with patch.object(config, "BEGAN", os.stat(self.clone)):
