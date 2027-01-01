@@ -139,6 +139,28 @@ class RegressionEvidence(unittest.TestCase):
                 self.assertFalse(ok, "an older ak's record stood for a test that never ran")
                 self.assertIn("ends with exit 2 on base", text)
 
+    def test_a_new_test_the_script_names_runs_on_base_wherever_it_lies(self):
+        (self.wt / "broken.py").write_text(FIXED)
+        (self.wt / "qa").mkdir()
+        for runs in "qa.verify", "qa/verify.py", "discover -s qa -p verify.py":
+            self.script.write_text(f"PYTHONPATH=. python3 -m unittest {runs}\n")
+            for items, shown in ([1], False), ([], True):
+                (self.wt / "qa/verify.py").write_text(f"import broken, unittest\nclass Verify("
+                    f"unittest.TestCase):\n    def test_it(self):\n        broken.first({items})\n")
+                self.commit("Handle empty input")
+                ok, text = self.gate()
+                self.assertEqual(ok, shown, text)
+                self.assertEqual("(qa/verify.py laid over base)" in text, not shown)
+
+    def test_a_fix_in_a_new_file_is_not_laid_over_base(self):
+        for name, says, code in (("first_of", "tested by hand", "from first_of import first\n"),
+                                 ("reindex", "the latest rows", FIXED)):
+            (self.wt / f"{name}.py").write_text(f"# {says}\n{FIXED}")
+            (self.wt / "broken.py").write_text(code)
+            self.script.write_text(f"python3 -c 'from {name} import first; first([])'\n")
+            self.commit("Handle empty input")
+            self.assertTrue(self.gate()[0], name)
+
     def test_a_script_that_is_gone_passes_no_gate(self):
         self.fix()
         self.script.unlink()
