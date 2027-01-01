@@ -95,6 +95,18 @@ class RegressionEvidence(unittest.TestCase):
         self.beside.write_text("true\n")
         self.assert_shown_again()
 
+    def test_a_disabled_helper_is_shown_again(self):
+        (self.wt / "keep.txt").write_text("fixed\n")
+        self.commit("Fix output")
+        check = self.script.with_name("check-output")
+        check.write_text("#!/bin/sh\ngrep -qx fixed keep.txt\n")
+        check.chmod(0o755)
+        self.script.write_text(f'if [ -x "{check}" ]; then "{check}"; fi\n')
+        ok, text = self.gate()
+        self.assertTrue(ok, text)
+        check.chmod(0o644)
+        self.assert_shown_again()
+
     def test_a_changed_base_is_shown_again(self):
         self.fix()
         state = record.read_state(self.directory)
