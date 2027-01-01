@@ -912,16 +912,20 @@ def clear(session, *, notice=None, prefix=None, wait=True):
                 record(session, previous["kind"], previous["text"],
                        **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
                 return
-        # its episode ends here, as an answer's does, so a question asked before the next
-        # tick gets a card of its own (`needs_transition`)
-        card = _card_read(session)
-        if not _queue_card_open(session, card):
-            _retire(card)
-            if card.get("word") == "needs you":
-                _card_write(session, {**card, "answered_at": time.time()})
+        _end_episode(session)
         record(session, previous["kind"], previous["text"],
                **{k: v for k, v in previous.items() if k not in ("session", "kind", "text", "seen")},
                seen=True)
+
+
+def _end_episode(session):
+    """The card's episode ends here, as an answer's does, so a question asked before the next
+    tick gets a card of its own (`needs_transition`)."""
+    card = _card_read(session)
+    if not _queue_card_open(session, card):
+        _retire(card)
+        if card.get("word") == "needs you":
+            _card_write(session, {**card, "answered_at": time.time()})
 
 
 def settled():
@@ -929,7 +933,7 @@ def settled():
     kept back for its turn's end, as the owner's stop ends them (`clear`); a watcher's alert
     is no question of the seat's, and with none asked it stays.  Only the seat's own word: a
     question over without the owner is the asker's to know."""
-    from . import plan, questions
+    from . import plan, questions, watch
     if worker_blocked("settled"):
         return 0
     name = config.current_session()
@@ -940,10 +944,12 @@ def settled():
         taken = questions.pending(name)
         if taken:
             clear(name)
-            # its word and its bar with it, as asking showed them, and its alert where it stood for nothing still needed:
-            # only on a look since, as the one before still saw the question
-            if plan._redress(name, look=True, held=True):
-                transition(name)
+            drawn = watch.session_state(name, card=True).get("question_rule") in (QUEUED_RULE, CUT_RULE)
+            answer = plan._redress(name, look=True, held=True)     # its word and its bar with it, as asking showed them
+            # and an alert that stood for cards drawn, unless a look now finds the owner still needed: with none to be had,
+            # a retry would send it, and the next question get none
+            if drawn and not (answer and answer["word"] == "needs you"):
+                _end_episode(name)
     for question in taken:
         print(f"{name}: took back {question}")
     if not taken:
@@ -1258,6 +1264,7 @@ def _retire(card):
 
 
 QUEUED_RULE = "asking.queued"
+CUT_RULE = "asking.choice"      # one of that queue, opened and cut off under its choice
 QUEUED_TITLE = "• Queued follow-up inputs"
 
 

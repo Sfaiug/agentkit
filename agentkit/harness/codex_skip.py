@@ -4,7 +4,7 @@ Codex writes no reply or hook on skip. Before a standalone Ctrl+] reaches Codex,
 pane and store on the receipt (`skipped`) the id of the one kept question whose words the open card
 shows (`_card`). Where that names none, or several, match one single-line blue title instead.
 """
-import contextlib, functools, json, os, re
+import contextlib, functools, html, json, os, re
 from pathlib import Path
 from .. import config, watch
 from . import codex
@@ -15,6 +15,7 @@ BLANK = re.compile(rf"^(?:{RESET}|[ ])*$")
 BLUE = re.compile(rf"^{RESET}*  {RESET}*\x1b\[(?:(?:0|22|27|39);)*38;5;75m([^\x1b]+?)[ ]*(?:{RESET}[ ]*)*$")
 HIGHLIGHT = re.compile(rf"^{RESET}*  {RESET}*\x1b\[(?:(?:0|22|27|39);)*(?:1;7|7;1|7)m› (\d+)\. ([^\x1b\s][^\x1b]*?)(?:{RESET}[ ]*)*$")
 OPTION = re.compile(r"^    (\d+)\. (\S.*)$")
+LINK = re.compile(r"!?\[([^]]*)\]\([^)]*\)|<(https?:[^>]*)>")
 WORD = re.compile(r"([A-Za-z0-9]+)(?: |\Z)")
 SEP = re.compile(r"(?<= )· +[0-9]+\.(?= |\Z)")
 # Above an open card's title in Codex 0.180.0: the last row not indented, messages queued, its place.
@@ -32,6 +33,23 @@ def _reads(text, question):
     Codex draws `1)` as `1.`."""
     signs = {" ", "\n", *question.replace(")", ").")}
     return _said(text) if {c for c in text if c.isascii() and not c.isalnum()} <= signs else None
+
+
+def _own(offered):
+    """The number of Codex's own choice, with what they typed there: it comes after those a question offers."""
+    return int((re.findall(r" · (\d+)\. ", offered) or [1])[-1]) + 1
+
+
+def shows(pane, question):
+    """Whether the card a low window cuts off under its choice, its keys and its count left out, is that question's:
+    it has its title, and a choice it offers or Codex's own.  Codex 0.180.0 draws `1)` as `1.` and a link's words with
+    its target in brackets, or without one that says the same."""
+    card = re.match(r"(?s)(.*)\n  › (\d+)(\..*)", watch.strip_sgr(pane))
+    title, listed, offered = question.rpartition(" Options: 1. ")
+    signs = lambda text: re.sub(r"[][\s*_~`\\]", "", html.unescape(text)).replace(")", ".")      # all but Markdown's: `C++` is not `C#`
+    title = re.escape(signs(LINK.sub("\\1\\2\0", title))).replace("\0", r"(?:\(.*\.)?")
+    return bool(card and listed and (int(card[2]) == _own(offered) or signs(card[2] + card[3]) in signs("1. " + offered))
+                and re.fullmatch(r"(?:\d+of\d+(?:·\d+s)?)?" + title, signs(card[1])))
 
 
 def _card(pane):
@@ -65,8 +83,7 @@ def _card(pane):
 
     def asks(question):
         title, listed, offered = question.rpartition(" Options: 1. ")
-        # after those it offers comes Codex's own choice, with what they typed there
-        own = int((re.findall(r" · (\d+)\. ", offered) or [1])[-1]) + 1
+        own = _own(offered)
         title, offered = _said(title), _said("1. " + offered)
         said = _reads(card[:choices[-1].start()] if last == own else card, question) or ""
         rest = said[len(title):]

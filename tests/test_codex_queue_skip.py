@@ -162,6 +162,25 @@ class CodexQueueSkip(Sandbox):
             for row in rows:
                 self.assertIsNone(self.observe(clip(row)), (i, row))
 
+    def test_a_card_cut_off_under_its_choice_is_known_by_its_title_and_choice(self):
+        """Titles as Codex 0.180.0 draws them, but for the links drawn without a target that says more than their words."""
+        line = lambda title, *options: codex.question_line({"title": title, "options": list(options or ("Yes", "No"))})
+        titles = {"Use C?": "Use C?", "Use `C++`?": "Use C++?", "Use C\\#?": "Use C#?", "# Ship it?": "# Ship it?", "1) Go now?": "1. Go now?",
+                  "Publish the [release notes](notes.md)?": "Publish the release notes (notes.md)?", "Is it [ready](ready)?": "Is it ready?",
+                  "Read [notes](/srv/acme/notes.md#L3) first?": "Read notes (/srv/acme/notes.md:3) first?", "Is 3 &lt; 4?": "Is 3 < 4?",
+                  "See <https://acme.test> now?": "See https://acme.test (https://acme.test) now?",
+                  "Use ![logo](logo.png) here?": "Use logo here?", "Keep [x] and [y][z] (maybe)?": "Keep [x] and [y][z] (maybe)?",
+                  "~~Old~~ __new__ name_a_b -- ok... \"yes\"?": "Old new name_a_b -- ok... \"yes\"?"}
+        for title, drawn in titles.items():
+            self.assertEqual([t for t in titles if codex_skip.shows(f" \n  {drawn}\n  › 1. Yes   \n ", line(t))], [title])
+        for asked, pane, shown in (
+                (line("Publish the [release notes](notes.md)?"), " \n  Publish the release notes?\n  › 2. No\n ", True),
+                (line("Which order?", "`x`", "[docs](https://acme.test) first"), " \n  1 of 12 · 9s\n  Which\n  order?\n  › 2. docs (https://acme.test)", True),
+                (line("Which order?"), " \n  Which order?\n  › 3. Other\n ", True), (line("Which order?"), " \n  Which order?\n  › 4. Other\n ", False),
+                (line("Which order?"), " \n  Which order?\n  › 1. Keep\n ", False), ("Which order?", " \n  Which order?\n  › 1. Yes\n ", False),
+                (line("order?"), " \n  Which order?\n  › 1. Yes\n ", False), (line("Which order?"), "  › 1. Yes\n ", False)):
+            self.assertEqual(codex_skip.shows(pane, asked), shown, (asked, pane))
+
     def test_a_card_is_known_by_its_words(self):
         """Captured from Codex 0.180.0, each beside questions that nearly read the same.  One drawn in fewer
         words or other numbers than it was asked in is `unknown`."""

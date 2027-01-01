@@ -2989,13 +2989,13 @@ def _turn_questions(name, data=None):
 
 
 def _draws_only(pane, drawn, back):
-    """Whether the cards `drawn` on that pane are no more than those questions `back`.  The lowest windows draw of a card
-    only its place, its title and the choice selected, which others offer too: there the title says whose it is."""
-    if drawn["rule"] == notify.QUEUED_RULE:
-        return (notify._visible_queued(pane, drawn["evidence"]) or 1) <= len(back)
-    said = lambda text: "".join(filter(str.isalnum, text))      # a title's Markdown is drawn in other signs, or none
-    title = re.sub(r"\A\s*\d+ of \d+(?: · \d+s)? *\n", "", strip_sgr(pane).rpartition(drawn["evidence"])[0])
-    return drawn["rule"] == "asking.choice" and any(said(q["text"]).startswith(said(title + " Options: 1. ")) for q in back)
+    """Whether the cards `drawn` on that pane are no more than those questions `back`: by their count, or as many as an
+    opened one's keys lead to where it shows none; one cut off under its choice, by what it says."""
+    if drawn["rule"] == notify.CUT_RULE:
+        return any(plugin.shows(pane, q["text"]) for plugin in _plugins("shows") for q in back)
+    keys = strip_sgr(pane).rpartition("enter")[2]
+    return drawn["rule"] == notify.QUEUED_RULE and (
+        notify._visible_queued(pane, drawn["evidence"]) or 1 + ("prev" in keys) + ("next" in keys)) <= len(back)
 
 
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
