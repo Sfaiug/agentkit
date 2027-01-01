@@ -685,6 +685,12 @@ def _repo_name(repo):
         return None
 
 
+def run_repo(state):
+    """The checkout a run's row is named after: its project's, as its launch recorded it, for one
+    folder can hold worktrees of several projects in turn; else the one it works in."""
+    return state.get("repo") and (state.get("project") or state["repo"])
+
+
 def suite_repository(repo):
     """The suite_times key of the recorded checkout, unknown until a strict read succeeds."""
     checkout = _checkout_path(os.fspath(repo) if isinstance(repo, os.PathLike) else repo)
@@ -696,7 +702,7 @@ def suite_repository(repo):
         return None
 
 
-def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
+def start_run(run_id, *, repo=None, name=None, executor=None, reviewer=None, rounds_used=0,
               started_at=None, session=None, task_words=None, task_points=None,
               task_checks=None, task_files=None, orchestrator=None, orchestrator_effort=None,
               orchestrator_harness=None, orchestrator_model=None,
@@ -722,8 +728,8 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
         return
     started_at = time.time() if started_at is None else started_at
     suite = suite_repository(repo)    # Git may wait, so read before taking the history lock
-    # Ordinary reports and learning still group repositories by folder name.
-    repo = _repo_name(repo) if repo else None
+    # Ordinary reports and learning still group repositories by folder name, `name`'s (`run_repo`).
+    repo = _repo_name(name or repo) if repo else None
     values = (run_id, repo, executor, reviewer, rounds_used, "running", None, started_at,
               None, 0.0, 0.0, 0.0, 0.0, None, None, None, None, session,
               task_words, task_points, task_checks, task_files, orchestrator, 0.0, 0.0, 0.0, 0.0,
@@ -797,7 +803,7 @@ def merge_matches(run_id, current, connection=None):
     def agrees(stamp, saved):
         return (stamp is None or record.finite_number(stamp)) and (saved is None or saved == stamp)
 
-    return ((repo is None or repo == _repo_name(state.get("repo")))
+    return ((repo is None or repo == _repo_name(run_repo(state)))
             and agrees(state.get("finished_at"), finished)
             and (sha is None or sha == record.merge_sha(state))
             and agrees(state.get("live_at"), live))
