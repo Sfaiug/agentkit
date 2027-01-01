@@ -336,6 +336,7 @@ class ManualSeat(Seats):
         for count, *gaps in (       # each the line it stands on, then those its turn said go with it
                 (1, "ba", "b"), (1, "bac", "cb"),
                 (2, "ba", "ca"),                # two causes of one more line
+                (2, "ab", "b"),                 # the second's turn saw a hold
                 (2, "ac", "b", "bac"),          # the first two one turn's, found apart
                 (1, "ab", "bac", "cb")):        # the outer two are one by the middle one alone
             for lines in permutations("abc"):
