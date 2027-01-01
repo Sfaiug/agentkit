@@ -57,18 +57,24 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
     def test_a_regular_test_replacing_a_link_joins_the_set_but_not_the_reverse(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         peer, new, link = "tests/test_price.py", "tests/test_volume.py", "tests/test_alias.py"
-        wt, _ = _repo(tmp, {peer: BODY, link: BODY})
+        held = "tests/test_discount.py"
+        setup = "import unittest\nfrom shop import price, volume\n\nclass Shop(unittest.TestCase):\n"
+        discount = setup + "    def test_discount(self): assert price(2) == 10\n"
+        wt, _ = _repo(tmp, {peer: BODY, link: BODY, held: discount})
         (wt / new).symlink_to("test_price.py")
         _git(wt, "add", "-A")
         _git(wt, "commit", "-qm", "link to price")
         base = _git(wt, "rev-parse", "HEAD")
         (wt / new).unlink()
-        (wt / new).write_text("def test_bulk(): assert False\n")
+        (wt / new).write_text(setup + "    def test_bulk(self): assert volume(100) == 900\n")
         (wt / link).unlink()
         (wt / link).symlink_to("test_price.py")
+        # Git calls the shared setup a copy once the failing test is edited too.
+        (wt / held).write_text(discount.replace("10", "11"))
         _git(wt, "commit", "-qam", "test volume directly")
         self.assertEqual(_chosen(wt, base, {peer: 1}), (LINE, [new, peer]))
         self.assertEqual(_chosen(wt, base, {peer: 1}, red=[new]), (LINE, [peer]))
+        self.assertEqual(_chosen(wt, base, {peer: 1, held: 1}, red=[held]), (LINE, [new, peer]))
 
     def test_renaming_a_held_test_onto_its_link_keeps_it_out(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())

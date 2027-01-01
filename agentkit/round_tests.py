@@ -105,6 +105,14 @@ def _whole_file(name):
             and not re.search(r"[\s:\\]", name))
 
 
+def _forwards(body, path):
+    """Only imports or exports remain, including a reference to the moved module."""
+    lines = [line for line in map(str.strip, body.splitlines()) if line and not line.startswith(("#", "//"))]
+    module = re.compile(rf"\b{re.escape(Path(path).stem)}\b")
+    return (all(line.startswith(("from ", "import ", "export ")) for line in lines)
+            and any(module.search(line) for line in lines))
+
+
 def _new_tests(lp, head, timed, held, env):
     """Only infer a runner spelling from conventional tests alongside the addition on HEAD."""
     from . import prompts
@@ -123,10 +131,15 @@ def _new_tests(lp, head, timed, held, env):
     held = set(map(os.path.normpath, held))
     candidates.difference_update(held, map(os.path.normpath, timed))
     if held and (replaced := {path for path in candidates if added[path] is not None}):
-        # Split the type change so Git sees the move onto a link. A link or stub
-        # left at the old path makes the move a copy.
+        # Split the type change so Git sees moves onto links. A copy can mean a
+        # forwarding stub at the old name, or just shared setup between two tests.
         moves = origins("--break-rewrites", "--find-copies", "--diff-filter=CR")
-        candidates.difference_update(path for path in replaced if moves.get(path) in held)
+        sources = {path: moves[path] for path in replaced if moves.get(path) in held}
+        if sources:
+            kept = gitcall._tracked_files(lp.wt, head, env, *set(sources.values()))
+            for path, old in sources.items():
+                if not kept.get(old) or _forwards(kept[old], path):
+                    candidates.remove(path)
     if not candidates:
         return set()
 
