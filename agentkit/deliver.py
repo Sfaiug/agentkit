@@ -1718,15 +1718,14 @@ def _finish_rewrite(lp, *, interrupted=False):
     head = review["head_sha"]
     amend = rewrite["how"] == "amend"
     if interrupted and not amend:
-        gitcall.abort_interrupted(lp.wt, rewrite["how"], rewrite["tip"], "refs/heads/" + lp.state["branch"], head)
+        gitcall.abort_interrupted(lp.wt, rewrite["how"], rewrite["tip"], "refs/heads/" + lp.state["branch"],
+                                  head, rewrite["action"])
     identity = gitcall.commit_identity(lp.wt)
     if identity["head_sha"] != head:
         # A later local commit, even one with the same tree, has no such transition.
         branch = "refs/heads/" + lp.state["branch"]
-        latest = gitcall.git(lp.wt, "log", "-g", "-1", "--no-show-signature", "--format=%H%x00%gs", branch, "--")
         if (gitcall.head_branch(lp.wt) != branch
-                or not latest.startswith(identity["head_sha"] + "\0" + rewrite["action"])
-                or gitcall.git(lp.wt, "rev-parse", "--verify", branch + "@{1}", check=False) != head
+                or not gitcall.recorded_update(lp.wt, branch, head, identity["head_sha"], rewrite["action"])
                 or (amend and identity["tree_sha"] != review["tree_sha"])):
             raise _Reintegrate("the reviewed commit changed", rewrite["tip"] or lp.state["target_sha"])
     if not interrupted or identity["head_sha"] != head:

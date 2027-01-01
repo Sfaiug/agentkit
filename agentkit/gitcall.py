@@ -2536,7 +2536,14 @@ def _operation(own):
     return how, onto[2].strip(), branch, original
 
 
-def abort_interrupted(wt, how, tip, branch, head):
+def recorded_update(wt, branch, before, after, action):
+    """Whether the last update of this branch was this exact rewrite, even across a restart."""
+    latest = git(wt, "log", "-g", "-1", "--no-show-signature", "--format=%H%x00%gs", branch, "--")
+    return (latest.startswith(after + "\0" + action)
+            and git(wt, "rev-parse", "--verify", branch + "@{1}", check=False) == before)
+
+
+def abort_interrupted(wt, how, tip, branch, head, action):
     """Abort only the recorded integration. A rebase abort resets the original branch."""
     try:
         stop = _operation(git_dir(wt))
@@ -2544,11 +2551,15 @@ def abort_interrupted(wt, how, tip, branch, head):
         raise config.Error(f"cannot verify Git operation at {wt}: {exc}") from exc
     if not stop:
         return
+    # Git updates the branch before running post-merge or post-rewrite and clearing the operation.
+    current = git(wt, "rev-parse", "--verify", branch)
+    attached = head_branch(wt)
     if (stop[:2] != (how, os.fsencode(tip))
-            or git(wt, "rev-parse", "--verify", branch) != head
-            or (how == "merge" and head_branch(wt) != branch)
-            or (how == "rebase" and (head_branch(wt) or stop[2][2].strip() != os.fsencode(branch)
-                                     or stop[3][2].strip() != os.fsencode(head)))):
+            or (how == "merge" and attached != branch)
+            or (how == "rebase" and (attached not in ("", branch)
+                                     or stop[2][2].strip() != os.fsencode(branch)
+                                     or stop[3][2].strip() != os.fsencode(head)))
+            or (current != head and not recorded_update(wt, branch, head, current, action))):
         raise config.Error(f"unexpected or changed Git operation at {wt}")
     git(wt, how, "--abort")
 

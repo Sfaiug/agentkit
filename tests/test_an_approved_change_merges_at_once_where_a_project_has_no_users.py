@@ -327,24 +327,57 @@ class Join(JoinBench):
         self.assertEqual(lp.base_sha, run.git(self.owner, "rev-parse", "HEAD"))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
-    def test_an_interrupted_rebase_restarts_from_the_reviewed_branch(self):
+    def interrupted_integration(self, how, hook=None):
         lp = self.passed()
         with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             deliver.join_line(lp, lp.upstream, self.fail)
         (self.owner / "other").write_text("another change")
         self.advance()
+        lp.state["merge_method"] = how
+        integrate = getattr(gitcall, how)
 
         def stop(wt, tip):
-            run.git(wt, "rebase", "-x", "false", tip, check=False)
-            self.assertTrue(gitcall.in_progress(wt, "rebase"))
+            if hook:
+                # Git has moved the branch but has yet to clear the operation.
+                path = wt / ".git/hooks" / hook
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("#!/bin/sh\nkill -9 $PPID\n")
+                path.chmod(0o755)
+                integrate(wt, tip)
+                path.unlink()
+            else:
+                run.git(wt, "rebase", "-x", "false", tip, check=False)
             raise KeyboardInterrupt
 
-        with patch.object(gitcall, "rebase", stop), self.assertRaises(KeyboardInterrupt):
+        with patch.object(gitcall, how, stop), self.assertRaises(KeyboardInterrupt):
             deliver.join_line(lp, lp.upstream, self.fail)
+        self.assertTrue(gitcall.in_progress(lp.wt, how))
         lp.state = record.read_state(lp.run_dir)
+        return lp
+
+    def resumes_integration(self, how, hook=None):
+        lp = self.interrupted_integration(how, hook)
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
-        self.assertFalse(gitcall.in_progress(lp.wt, "rebase"))
+        self.assertFalse(gitcall.in_progress(lp.wt, how))
         self.assertEqual(run.git(lp.wt, "diff", "--name-only", "origin/main", "HEAD"), "work.txt")
+
+    def test_an_interrupted_rebase_restarts_from_the_reviewed_branch(self):
+        self.resumes_integration("rebase")
+
+    def test_an_interruption_in_post_rewrite_resumes(self):
+        self.resumes_integration("rebase", "post-rewrite")
+
+    def test_an_interruption_in_post_merge_resumes(self):
+        self.resumes_integration("merge", "post-merge")
+
+    def test_a_later_commit_is_not_reset_by_aborting_the_interrupted_rebase(self):
+        lp = self.interrupted_integration("rebase", "post-rewrite")
+        run.git(lp.wt, "commit", "--allow-empty", "-m", "unreviewed")
+        later = run.git(lp.wt, "rev-parse", "HEAD")
+        with self.assertRaises(config.Error):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        self.assertEqual(run.git(lp.wt, "rev-parse", "HEAD"), later)
+        self.assertFalse(roundloop.current_review(lp))
 
     def interrupted_amend(self):
         lp = self.passed()
