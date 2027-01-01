@@ -441,6 +441,20 @@ def _busy(path, held):
         return True
 
 
+def _changed(path):
+    """Whether git finds somebody's work in the version at `path`, or cannot tell."""
+    # A NUL survives run() stripping whitespace even when the whole filename is spaces.
+    code, untracked = git(path, "--no-optional-locks", "ls-files", "-z", "--others",
+                          "--exclude-standard", "--directory", "--no-empty-directory")
+    if not code and untracked:
+        return True
+    # A file can arrive after the listing, even where status.showUntrackedFiles is no.
+    code, changes = git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal")
+    # a checkout or removal cut off part way lists only what is missing: nobody's work; a status
+    # git could not read proves nothing
+    return code != 0 or any(line[:2] not in (" D", "D ") for line in changes.splitlines())
+
+
 def tidy(live):
     """Each version under `VERSIONS` no process uses or move keeps (`kept`), and that holds
     nothing git finds changed or added in it, gone.  Each worktree's record of where it is is put
@@ -471,37 +485,45 @@ def _tidy(live):
     for path in found:
         if path == keep or _busy(path, held):
             continue    # skip git status for a version this pass cannot remove
-        # A NUL survives run() stripping whitespace even when the whole filename is spaces.
-        code, untracked = git(path, "--no-optional-locks", "ls-files", "-z", "--others",
-                              "--exclude-standard", "--directory", "--no-empty-directory")
-        if not code and untracked:
-            continue
-        # A file can arrive after the listing, even where status.showUntrackedFiles is no.
-        code, changes = git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal")
-        # a checkout cut off part way lists only what it never wrote: nobody's work; a status
-        # git could not read proves nothing
-        changed = code != 0 or any(line[:2] not in (" D", "D ") for line in changes.splitlines())
         # re-resolve after status: a link can change to a held path while git runs
-        if not changed and path != keep and not _busy(path, held):
+        if not _changed(path) and path != keep and not _busy(path, held):
             remove(path)
 
 
+def _worked_in(path):
+    """Whether a process besides this one works in `path`, or nothing can tell: for a Mac, which has
+    no /proc.  Folders are enough, as a file a process has open outlives its removal.  Without root
+    a Mac names no other user's process.  This process holds `path` open, so an answer without it
+    is no answer."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        said = subprocess.run(["fuser", *(folder for folder, _, _ in os.walk(path))], timeout=CAP,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    finally:
+        os.close(fd)
+    return set(said.stdout.split()) != {b"%d" % os.getpid()}
+
+
 def clear(live):
-    """Once a move is final on a Mac, where nothing says what a process uses: each version swapped
-    out removed but the one this process works in.  A Mac is only ever a client, which starts nothing
-    from a version swapped out.  Git removes each, unforced and by its own record of it, so one with
-    a change in it stays, as does the clone adopted, which has no record."""
+    """Once a move is final on a Mac: each version swapped out removed, by git's record of it, but
+    one a process works in and one with a change in it.  The clone adopted stays, as it has no
+    record.  One that cannot be read or removed stops no other, and the next move tries it again."""
     with holding() as folder, suppress(OSError):
         ours, here, folder = owned(live), Path.cwd(), folder.resolve()
-        for named in sorted((repository().resolve() / "worktrees").glob("*/gitdir")) if ours else ():
-            record = named.parent
-            path = Path(os.path.normpath(record / named.read_text().strip())).parent
-            if record == ours or path.parent != folder or path in (here, *here.parents):
-                continue
-            (record / "locked").unlink(missing_ok=True)
-            if git(repository(), "-c", "status.showUntrackedFiles=normal",
-                   "worktree", "remove", str(path))[0]:
-                (record / "locked").write_text(f"{LOCKED}\n")
+        for record in sorted((repository().resolve() / "worktrees").iterdir()) if ours else ():
+            # ValueError: a record that is no text; RuntimeError: a loop of links, in Python 3.11
+            with suppress(OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                path = Path(record, (record / "gitdir").read_text().strip()).parent.resolve()
+                if (record == ours or path.parent != folder or path in (here, *here.parents)
+                        or owned(path) != record or _changed(path) or _worked_in(path)):
+                    continue
+                # Not by git, which drops its record even where files stay.  What `_changed` asks
+                # goes last, so a removal cut off still reads as one.
+                for entry in path.iterdir():
+                    if entry.name not in (".git", ".gitignore"):
+                        shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+                shutil.rmtree(path)
+                shutil.rmtree(record)
 
 
 def keep_times(live, new, commit):

@@ -341,9 +341,19 @@ class InstallSwitchesInOneStep(unittest.TestCase):
             self.assertEqual(self.swapped_out(), sorted([self.old, self.old, first]))
             self.assertTrue((versions.owned(used) / "locked").exists())
             (used / "mine").unlink()
-            for live, stays in ((used, True), (self.clone, False)):     # ~/agentkit can link to one
-                versions.clear(live)
-                self.assertEqual(used.exists(), stays)
+            # named first, and read by no one: neither stops the rest
+            (versions.repository() / "worktrees" / "000").mkdir()
+            (versions.repository() / "worktrees" / "000" / "gitdir").write_bytes(b"\xff")
+            versions.clear(used)        # ~/agentkit can link to one
+            self.assertTrue(used.exists())
+            with subprocess.Popen(["cat"], cwd=used / "bin", stdin=subprocess.PIPE):
+                versions.clear(self.clone)
+                self.assertEqual(git(used, "status", "--porcelain"), "")
+            with patch.object(versions.shutil, "rmtree", side_effect=[None, PermissionError]):
+                versions.clear(self.clone)      # cut off with files left
+            self.assertTrue(used.exists())
+            versions.clear(self.clone)
+            self.assertFalse(used.exists())
 
     def test_a_tick_completing_during_checkout_sets_the_new_way_back(self):
         self.go_live(final=False)
