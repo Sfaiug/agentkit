@@ -3187,7 +3187,7 @@ def _flat_suite(wt, oid, env):
     if not paths:
         return None
     if any(path.endswith(".py") and not path.startswith(("tests/test_", "tests/__init__.py")) for path in paths):
-        return _background_suite(wt, oid, env, blobs)
+        return _background_suite(wt, oid, env)
     request = "".join(f"{blobs[path]}\n" for path in paths).encode()
     stream = io.BytesIO(git(wt, "cat-file", "--batch", env=env, data=request, decode=bytes))
     sources = {}
@@ -3201,18 +3201,21 @@ def _flat_suite(wt, oid, env):
     return suite_entry.flat_suite(sources)
 
 
-def _background_suite(wt, oid, env, blobs):
+def _background_suite(wt, oid, env):
     """The background check refuses some trees and rules that launch reads. Only tests/test_*.py
     projects already rely on the difference, so for any other module name its rules decide."""
     from . import verification_history     # verification_history imports this module
 
     def read(*args, input=b""):
-        return subprocess.CompletedProcess(args, 0, git(wt, *args, env=env, data=input, decode=bytes), b"")
+        code, out, err = tool_run(["git", "-C", str(wt), *args], env=env, decode=bytes, data=input)
+        # The background check takes a failed read for no suite, and then the checkout's own line
+        # would stand in. Git can exit 0 for a missing object or a broken object store.
+        missing = {line + b" missing" for line in input.splitlines()}.intersection(out.splitlines())
+        if code != 0 or err or missing:
+            raise (Stopped if stopped(code, err) else config.Error)(
+                shown(f"cannot read {oid} in {wt}: {diagnostic(err.strip(), env) or 'missing objects'}"))
+        return subprocess.CompletedProcess(args, 0, out, b"")
 
-    # It takes a missing object for no suite, and then the checkout's own line would stand in.
-    kinds = read("cat-file", "--batch-check=%(objecttype)", input="\n".join(blobs.values()).encode()).stdout
-    if set(kinds.split()) != {b"blob"}:
-        raise config.Error(f"cannot read every file at {oid}")
     return verification_history.tree_suite(read, git(wt, "rev-parse", "--verify", f"{oid}^{{tree}}", env=env))
 
 

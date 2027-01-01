@@ -614,6 +614,25 @@ class Pending(unittest.TestCase):
         self.assertIsNone(found(same))
         self.assertEqual(found({**same, "tests/__init__.py": ""}), suite_entry.PYTEST)
 
+        # An object lost between two reads, or an object store Git only warns about, is no missing suite.
+        self.assertEqual(found({"fee_test.py": plain}), suite_entry.PYTEST)
+        blob = self.git("rev-parse", "HEAD:fee_test.py")
+        stored = self.repo / ".git/objects" / blob[:2] / blob[2:]
+        real = gitcall.tool_run
+
+        def losing(cmd, *args, **kwargs):
+            if "--batch" in cmd:
+                stored.rename(self.root / "lost")
+            return real(cmd, *args, **kwargs)
+
+        with patch.object(gitcall, "tool_run", losing), self.assertRaises(config.Error):
+            gitcall.declared_suite(work, ref="HEAD", env=env)
+        (self.root / "lost").rename(stored)
+        (self.repo / ".git/objects/info/alternates").write_text(f"{self.root}/gone\n")
+        self.assertIsNone(verification_history.subject(self.repo, self.git("rev-parse", "HEAD")))
+        with self.assertRaises(config.Error):
+            gitcall.declared_suite(work, ref="HEAD", env=env)
+
     def test_only_plain_asserting_functions_imply_pytest(self):
         plain = b"def test_fee() -> None:\n    fee = 4\n    assert fee > 0\n"
 
