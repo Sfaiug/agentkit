@@ -205,6 +205,17 @@ class BusyVersionsTidy(unittest.TestCase):
         self.assertEqual(entries["v-raced"].resolve(), targets["held"].resolve())
         self.assertTrue(targets["held"].is_dir())
 
+    def test_a_mac_cannot_say_what_is_in_use_so_the_version_replaced_last_stays_and_others_go(self):
+        entries, _, _ = self.populate()
+        for age, name in enumerate(["v-clean", "v-busy", *sorted(set(entries) - {"v-clean", "v-busy"})]):
+            os.utime(entries[name], (1e9 - age, 1e9 - age))
+        (self.versions_dir / ".DS_Store").touch()     # newer than any of them, and no version
+        with patch.object(sys, "platform", "darwin"):
+            removes = self.run_tidy(None)[3]
+        stay = {"v-clean", "v-kept", "v-dirty", "v-failed", "v-tracked"}
+        self.assertEqual({p.name for p in removes}, set(entries) - stay)
+
+    @patch.object(sys, "platform", "linux")
     def test_unknown_process_snapshot_repairs_all_and_skips_every_status(self):
         entries, _, _ = self.populate()
         repairs, listed, statuses, removes = self.run_tidy(None)

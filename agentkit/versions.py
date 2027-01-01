@@ -7,8 +7,9 @@ whole beside it, under `VERSIONS`, as a worktree of ak's repository at `REPOSITO
 rename(2) exchanges the two directories: a move cut off anywhere before that leaves ~/agentkit
 as it was, and nothing after it matters to what runs.  Every path stays what it was -- the cron
 line, hooks, links and the project all name ~/agentkit -- and the version swapped out waits
-under `VERSIONS` until no process uses it.  ~/agentkit is ak's own, never edited: what git
-finds changed or added in a version swapped out keeps it there all the same.  Each version's
+under `VERSIONS` until no process uses it, or on a Mac, which cannot say, until the one after it
+waits there too.  ~/agentkit is ak's own, never edited: what git finds changed or added in a
+version swapped out keeps it there all the same.  Each version's
 record in the repository is locked: a `git worktree prune` that could not see ~/agentkit would
 take it, and without it no git works there and nothing moves it again.
 
@@ -442,10 +443,10 @@ def _busy(path, held):
 
 
 def tidy(live):
-    """Each version under `VERSIONS` no process uses or move keeps (`kept`), and that holds
-    nothing git finds changed or added in it, gone.  Each worktree's record of where it is is put
-    right first: one swap cut off before it left the two crossed, and git would remove the wrong
-    one's."""
+    """Each version under `VERSIONS` no process uses, on a Mac each but the last, that no move
+    keeps (`kept`) and that holds nothing git finds changed or added in it, gone.  Each worktree's
+    record of where it is is put right first: one swap cut off before it left the two crossed, and
+    git would remove the wrong one's."""
     with holding():
         _tidy(live)
 
@@ -458,11 +459,17 @@ def _tidy(live):
         return
     if not repair(live, *found):
         return      # a record still crossed would have git remove the live one's
-    held, keep = gc.tmp_processes()[0], kept()
+    held, keep = gc.tmp_processes()[0], {kept()}
+    if held is None and sys.platform == "darwin":
+        # No /proc says here what is in use.  But a Mac is only ever a client, which starts nothing
+        # from a version swapped out but `kept`, and the update that swaps one out works in the one
+        # checked out last: that one stays too, and those before it go.
+        held = set()
+        keep.add(max(filter(Path.is_dir, found), key=lambda path: path.stat().st_mtime, default=None))
     if held is None:
         return      # unknown process use keeps every version; skip every git status
     for path in found:
-        if path == keep or _busy(path, held):
+        if path in keep or _busy(path, held):
             continue    # skip git status for a version this pass cannot remove
         # A NUL survives run() stripping whitespace even when the whole filename is spaces.
         code, untracked = git(path, "--no-optional-locks", "ls-files", "-z", "--others",
@@ -475,7 +482,7 @@ def _tidy(live):
         # git could not read proves nothing
         changed = code != 0 or any(line[:2] not in (" D", "D ") for line in changes.splitlines())
         # re-resolve after status: a link can change to a held path while git runs
-        if not changed and path != keep and not _busy(path, held):
+        if not changed and path not in keep and not _busy(path, held):
             remove(path)
 
 
