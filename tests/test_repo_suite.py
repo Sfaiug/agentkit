@@ -147,7 +147,9 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         ledger = config.STATE / "verification-ledger.json"
         for own in ("", "--strict-markers"):
             if own:
-                (config.ENV / "acme.env").write_text(f"PYTEST_ADDOPTS={own}\n")
+                stale = gitcall.addopts_digest({"PYTEST_ADDOPTS": "-q"})
+                (config.ENV / "acme.env").write_text(
+                    f"PYTEST_ADDOPTS={own}\n{gitcall.PROJECT_ADDOPTS}={stale}\n")
             for launcher, inherited in (("other", "-k smoke"), ("acme", own)):
                 with self.subTest(own=own, launcher=launcher), patch.dict(os.environ, OWN=own), \
                         patch.object(check_gate, "_spare_hold"), \
