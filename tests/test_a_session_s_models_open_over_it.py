@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_a_session_is_stopped_from_its_own_bar as bar
 import test_menu_keys as pty
 from agentkit import menu, seat_options, terminal
-from fixtures import akconfig
+from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, SOCKET, Home, boxable
 from fixtures.aklooks import look, looks
 from fixtures.akseat import Seat
@@ -59,7 +59,7 @@ class ModelsOpenOverIt(unittest.TestCase):
                         size=(columns, rows), program=REAL_TMUX)
         term.wait(lambda screen: screen.rstrip().endswith("menu"), bound=60)
         self.click(term, "models", rows)
-        term.wait("esc close", bound=60)
+        term.wait("esc close" if rows > 3 else "› Opus", bound=60)
         return term
 
     def step(self, term, name="night-charts"):
@@ -129,6 +129,41 @@ class ModelsOpenOverIt(unittest.TestCase):
             self.step(term, name)
             close(term)
             self.assertEqual(self.efforts(name), HELD)
+
+    def test_it_takes_no_line_for_a_border_that_leaves_under_ten_and_shows_what_a_key_acts_on(self):
+        self.assertIn("esc close", self.boxed(rows=12).screen().splitlines()[0])
+        term = self.boxed(80, 3)
+        self.assertRegex(term.screen().splitlines()[0], "^› Opus 5.5 .* ■ xhigh")
+
+    def test_it_opens_over_no_other_session_and_closes_no_other_box(self):
+        Seat(self.home, "south-maps", screen="claude-working-pane.txt")
+        self.assertEqual(self.home.tick().code, 0)
+        term = Terminal(self.home, "-L", SOCKET, "attach-session", "-t", "=night-charts:",
+                        size=(120, 24), program=REAL_TMUX)
+        at = term.wait("models").splitlines()[-1].index("models") + 1
+        term.type(f"\033[<0;{at};24M\033[<0;{at};24m")
+        term.keys("C-b", "Down")
+        term.wait("working         south-maps")
+        time.sleep(3)
+        self.assertNotIn("esc close", term.screen())
+        self.home.tmux("bind-key", "v", "display-popup", "echo a draft; cat")
+        term.keys("C-b", "v")
+        term.wait("a draft")
+        term.resize(120, 30)
+        time.sleep(1)
+        self.assertIn("a draft", term.screen())
+
+    def test_the_end_of_its_keys_asks_nothing_and_keeps_what_needs_no_restart(self):
+        manifest = fakeadapter.install(self.home, claude="pass", codex="pass")["claude"].manifest
+        manifest.write_text(manifest.read_text().replace("[switch]", "[no_switch]"))
+        self.home.tmux("set-environment", "-g", "AGENTKIT_ADAPTER_DIR", self.home.env["AGENTKIT_ADAPTER_DIR"])
+        term = self.boxed()
+        self.step(term)
+        term.keys("Left", "Left", "Space")
+        term.wait("● max")
+        term.keys("C-d")
+        term.wait(lambda screen: "esc close" not in screen and "┌" not in screen)
+        self.assertEqual(self.efforts(), HELD)
 
 
 class TerminalGone(unittest.TestCase):

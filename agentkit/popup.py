@@ -18,15 +18,24 @@ STANDS = 'tty >"$0"; while kill -0 "$1"; do sleep 1; done 2>/dev/null'
 
 
 @contextmanager
-def over(client, wide, high, border):
+def over(name, client, wide, high, border):
     """stdin and stdout on the terminal of a box over the tmux client on the terminal `client`,
-    right above its bar, till the block ends.  Where tmux opens none, that client gone or another
-    box over it, they stay as they were, which is no terminal."""
+    right above its bar, till the block ends.  Where tmux opens none, that client gone or no longer
+    in seat `name`, or another box over it, they stay as they were, which is no terminal.
+
+    tmux leaves a box where it stood as its client changes size, over the bar or away from it, so
+    a hook that stands as long as this box does closes it then, and no other."""
+    hook, resized = f"client-resized[{os.getpid()}]", f"#{{==:#{{hook_client}},{client}}}"
     with tempfile.NamedTemporaryFile() as told:
-        box = subprocess.Popen(orch.tmux_argv(
-            orch.socket_name(), "display-popup", "-E", *([] if border else ["-B"]), "-c", client,
+        opens = " ".join(map(orch.tmux_word, (
+            "display-popup", "-E", *([] if border else ["-B"]), "-c", client,
             "-y", "S", "-w", str(wide), "-h", str(high),
-            "/bin/sh", "-c", STANDS, told.name, str(os.getpid())),
+            "/bin/sh", "-c", STANDS, told.name, str(os.getpid()))))
+        box = subprocess.Popen(orch.tmux_argv(
+            orch.socket_name(), "if-shell", "-F", "-t", f"={name}:",
+            f"#{{m/r:(^|#,){client}(#,|$),#{{session_attached_list}}}}",
+            f"""set-hook -g {hook} 'if-shell -F "{resized}" "display-popup -C -c {client}"' ; """
+            f"{opens} ; set-hook -gu {hook}"),
             stdin=subprocess.DEVNULL, env=orch.tmux_env())
         name = b""
         while not name.endswith(b"\n") and box.poll() is None:

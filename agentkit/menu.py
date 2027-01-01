@@ -5537,8 +5537,9 @@ def meters_led(meters, body, places, under, keys, moves=()):
     places) over the page while they leave it page_least, else its first lines, which scroll
     with it, so a short screen keeps its room for what is under the page."""
     over, spots = meters
-    if terminal.BOX:        # its name and its key stay over even the shortest page
-        return ([body[0]], {0: places[0]}, body[1:],
+    if terminal.BOX:        # its name and its key stay over the page, but on one row the lit line has it
+        led = terminal.height() > 1
+        return (body[:led], {0: places[0]} if led else {}, body[1:],
                 {line - 1: place for line, place in places.items() if line},
                 [(line - 1, *rest) for line, *rest in moves])
     if page_room(under, keys, over) >= page_least(body, places):
@@ -5822,8 +5823,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
                 act = "space" if column < marks else "click"
     if clock is not None and act is not None:
         clock.settle()                # a key ends what moves on its last frame
-    if act in ("esc", "eof"):
-        return "back", here, column, top
+    if act in ("esc", "eof"):       # the end of a box's keys closes it and asks nothing
+        return "eof" if terminal.BOX and act == "eof" else "back", here, column, top
     step, drawn = terminal.step(key), [*(over_places or {}).values(), *places.values()]
     if step and rows:
         mine = [line for line, (row, _) in places.items() if row == here]
@@ -6099,7 +6100,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a tick, a resize or the pointer: drawn again
         note = ""
-        if listed and act not in ("space", "close"):   # Enter, Esc or a click beside it closes it, no more
+        if listed and act not in ("space", "close", "eof"):   # Enter, Esc or a click beside it closes it, no more
             if act in ("enter", "back"):
                 here, column = (("model", opened[0]), opened[1]) if opened else (
                     ("harness", dropped), column)
@@ -6125,8 +6126,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         def grid(draft, sheet):     # new seats' models over the sessions `a` lists, as `c` has them
             _config_matrix(cfg, keyboard, None, draft, providers, False, hub, sheet)
         ask = asking(clock, around)
-        if act in ("back", "close") or born and act == "enter" and here[0] != "usage":   # a meter opens
+        if act in ("back", "close", "eof") or born and act == "enter" and here[0] != "usage":   # a meter opens
             # closing applies what the page holds; what that could not do keeps it open, said
+            ask = ask if act != "eof" else lambda *_: False
             if not (note := seat and apply_held(cfg, seat, held, ask, providers)):
                 return act == "enter" if born else cfg
             continue
@@ -8109,13 +8111,14 @@ def box(name, client, pid, columns, rows, utf8, rgb):
                       COLORTERM="truecolor" if rgb == "1" else "")
     sys.stdout.reconfigure(encoding="utf-8")
     terminal.BOX = name
-    wide, high, most = min(int(columns), BOX[0]), 0, int(rows) - 2      # the bar's two lines
+    wide, high, most = min(int(columns), BOX[0]), BOX[1], int(rows) - 2      # the bar's two lines
     with suppress(config.Error):        # one that does not load is said in it
         cfg = config.load()
         high = 2 + len(config_body(cfg, selected=config.load_session(cfg, name), room=wide - 2,
                                    providers=usage.held(cfg), rows=())[0])
-    shape = (wide, min(max(high, BOX[1]), most), True) if high <= most else (columns, most, False)
-    with popup.over(client, *shape):
+    high = max(high, BOX[1]) if most >= BOX[1] - 2 else high    # a border never costs the least lines
+    shape = (wide, high, True) if high <= most else (columns, most, False)
+    with popup.over(config.resolve_session(name), client, *shape):
         terminal.screens()
         keyboard = terminal.Keyboard()
         if keyboard.take():

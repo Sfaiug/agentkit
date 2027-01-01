@@ -2481,8 +2481,7 @@ def server_conf():
 def hook_options():
     """The server's options that run ak: what brings back a seat whose harness ended without ak
     ending it, what puts the seat a client is in first (`front`), and what puts a seat's windows
-    back to `SEAT_SIZE` once its last client leaves; and what closes a box over a seat as its
-    client changes size, which tmux would leave where it stood, over the bar or away from it.
+    back to `SEAT_SIZE` once its last client leaves.
 
     tmux runs `pane-died` when a pane's program exits or is killed under `remain-on-exit`, and
     never for `respawn-pane -k` or `kill-session`, the ways ak ends one: so the owner's `/exit`,
@@ -2547,7 +2546,6 @@ def hook_options():
     return {"pane-died": job("ended #{q:session_name} #{pane_dead_time}"),
             "remain-on-exit-format": WAY_BACK,
             "client-attached": front,
-            "client-resized": "run-shell -C 'display-popup -C -c \"#{hook_client}\"'",
             **dict.fromkeys(("client-detached", "client-session-changed"), left),
             **dict.fromkeys(("session-created", "session-closed", "session-renamed"), moved)}
 
