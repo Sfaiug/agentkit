@@ -48,7 +48,7 @@ class AStoppedRebaseTurnsHere(unittest.TestCase):
             place = machine / "home/.agentkit-helper/harness" / harness / version
             place.mkdir(parents=True)
             (place / harness).touch(0o755)
-        Seat(home, "acme", cwd=rig.path, alive=False, record={"workers": ["opus", "astra"]},
+        Seat(home, "acme", cwd=rig.path, asleep=True, record={"workers": ["opus", "astra"]},
              planned=True)
         rig.branch("contrib", {"contrib.txt": "c\n"})
         url = gh.open_pr(rig, "contrib", title="Add contrib")
