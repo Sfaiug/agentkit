@@ -17,7 +17,7 @@ import tempfile
 from . import change_rules, config, gitcall, local_objects, retention, suite_entry
 
 CEILING = 10_000    # revisions one window reads at most, whatever limit its caller asks for
-RULE_BYTES = 1 << 20    # per rule or candidate blob, and for all unittest modules together
+RULE_BYTES = 1 << 20    # per rule or candidate blob, and for all test modules together
 TREE_BYTES = 1 << 20    # one tree read at most when scanning rules and candidates (ls-tree output stays ~2x)
 _BATCH_SIZE = 32    # Resolving ^{tree} can keep commit messages until Git exits.
 _REGULAR = ("100644 blob", "100755 blob")
@@ -264,7 +264,7 @@ def _flat_blobs(listing, tree, prefix=""):
     return blobs
 
 
-def _unittest_suite(git, listing, tree):
+def _flat_suite(git, listing, tree):
     blobs = _flat_blobs(listing, tree)
     paths = suite_entry.unittest_paths(blobs)
     if not paths:
@@ -285,14 +285,15 @@ def _unittest_suite(git, listing, tree):
 
     request = "".join(f"{blobs[path]}\n" for path in paths).encode()
     stream = io.BytesIO(_checked(git, "cat-file", "--batch", input=request))
+    sources = {}
     for path in paths:
         oid = blobs[path]
         if stream.readline() != f"{oid} blob {sizes[oid]}\n".encode():
             return None
-        source = stream.read(sizes[oid])
-        if stream.read(1) != b"\n" or not suite_entry.unittest_module(path, source):
+        sources[path] = stream.read(sizes[oid])
+        if stream.read(1) != b"\n":
             return None
-    return suite_entry.UNITTEST if not stream.read(1) else None
+    return suite_entry.flat_suite(sources) if not stream.read(1) else None
 
 
 def _omits_tests(text):
@@ -332,7 +333,7 @@ def _subject(git, tree):
         return None
     try:
         command = suite_entry.discover(lambda *paths: _candidates(git, listing, tree, paths),
-                                       lambda: _unittest_suite(git, listing, tree),
+                                       lambda: _flat_suite(git, listing, tree),
                                        exists=lambda path: any(_entries(listing(tree), len(tree), {path})))
     except ValueError:
         return None

@@ -804,13 +804,23 @@ class LocalObjects(Sandbox):
                           list(config.TMP.iterdir())), (False, ["other"], "old", []))
 
     def test_verification_worker_runs_flat_unittest_from_committed_revision(self):
+        self._verify_flat_suite("import unittest\nfrom fees import fee\nclass Charge(unittest.TestCase):\n"
+                                "    def test_fee(self): self.assertEqual(fee, 4)\n", suite_entry.UNITTEST)
+
+    def test_verification_worker_runs_plain_assertions_from_committed_revision(self):
+        if subprocess.run(["python3", "-B", "-E", "-P", "-c", "import pytest"], capture_output=True).returncode:
+            return
+        (self.root / "pytest.ini").write_text('[pytest]\naddopts = -k "not limit"\n')
+        self._verify_flat_suite("from fees import fee\ndef test_limit(): assert fee == 4\n"
+                                "def test_type(): assert isinstance(fee, int)\n", suite_entry.PYTEST)
+
+    def _verify_flat_suite(self, source, command):
         repo = self.source
         git(repo, "rm", "-r", "--", "dir", "[case]")
         (repo / "AGENTS.md").write_text("---\nhealth: none\nusers: none\n---\n")
         (repo / "tests").mkdir()
         module = repo / "tests/test_fee.py"
-        module.write_text("import unittest\nfrom fees import fee\nclass Charge(unittest.TestCase):\n"
-                          "    def test_fee(self): self.assertEqual(fee, 4)\n")
+        module.write_text(source)
         heads = []
         for fee in (4, 5):
             (repo / "fees.py").write_text(f"fee = {fee}\n")
@@ -821,7 +831,7 @@ class LocalObjects(Sandbox):
         slot = {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
         for sha, want in zip(heads, ("pass", "fail")):
             answer = vw.check(repo, sha, "origin/main", slot)
-            self.assertEqual((answer["outcome"], answer["command_sha256"]), (want, vs._digest(suite_entry.UNITTEST)))
+            self.assertEqual((answer["outcome"], answer["command_sha256"]), (want, vs._digest(command)))
 
     def test_unittest_needs_complete_flat_trees_and_bounded_modules_by_path(self):
         repo = self.source
