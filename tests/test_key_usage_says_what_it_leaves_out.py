@@ -39,15 +39,15 @@ class UsageSaysWhatItLeavesOut(WeekMeters):
             return lines(term.wait(screen.your_runs_drawn))
 
         def builder(shown):
-            return next(line for line in shown if line.startswith("■ Anvil high"))
+            return next(line for line in shown if "■ Anvil" in line)
 
         partial = page()
-        self.assertIn("  building  1.0%*", partial)
+        self.assertRegex(partial[4], r"   building 1\.0%\*   ")
         self.assertRegex(builder(partial), r"\s1\.0%\*$")
         note = "* Usage leaves out tokens with no rate yet for Anvil."
         notes = [(i, line) for i, line in enumerate(partial) if line.startswith("* ")]
         self.assertEqual([line for _, line in notes], [note, note])
-        self.assertGreater(notes[0][0], partial.index("  building  1.0%*"))
+        self.assertGreater(notes[0][0], 4)
         self.assertLess(notes[0][0], next(i for i, line in enumerate(partial)
                                           if line.startswith("ORCHESTRATOR")))
         self.assertGreater(notes[1][0], partial.index(builder(partial)))

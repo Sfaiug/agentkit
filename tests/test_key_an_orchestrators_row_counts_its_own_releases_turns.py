@@ -58,7 +58,7 @@ class OrchestratorReleases(unittest.TestCase):
         # 80, all the pick's row says; nova's over all too, which only the team's line says
         self.assertEqual(re.findall(r"[Nn]ova ?(\d?) high.* (\S+) h", shown),
                          [("", "0.5"), ("1", "1.0"), ("2", "1.5"), ("2", "2.5")])
-        self.assertIn("80 of 80 tasks merged, 5.0 h per merged task", shown)
+        self.assertIn("80 tasks    100% merged    5.0 h of work a merged task", shown)
         seat, = data["runs"]["seats"]
         self.assertEqual((seat["name"], seat["effort"],
                           seat["checks"], seat["gaps"]), ("nova", "high", 81, 121))

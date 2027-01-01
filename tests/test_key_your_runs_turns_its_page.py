@@ -22,7 +22,7 @@ from test_key_your_runs_highlight import COLOURED, read
 from test_key_your_runs_screen import AT_100, HEAD, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
 
 WHOLE = [
-    "Your team now has no task yet", "",
+    "  Your team   no tasks yet", "",
     f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      0", "",
     f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}0", "",
     f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}", f"■ Crux 2[ medium{' ' * 13}0",
@@ -54,16 +54,16 @@ class YourRunsTurnsItsPage(unittest.TestCase):
 
     def test_on_100_by_9_each_row_stands_under_its_heading(self):
         self.open((100, 9))
-        settled(self.term, WHOLE[3:4], WHOLE[1:4], ORCH_KEYS, head=HEAD)
-        settled(self.term, WHOLE[6:7], WHOLE[4:7], KEYS, "Up", "Down", head=HEAD)
-        settled(self.term, WHOLE[9:10], WHOLE[7:10], KEYS, "Down", head=HEAD)
-        settled(self.term, WHOLE[3:4], WHOLE[1:4], ORCH_KEYS, "Down", "Up", "Up", head=HEAD)
+        settled(self.term, WHOLE[3:4], WHOLE[2:4], ORCH_KEYS, head=HEAD)
+        settled(self.term, WHOLE[6:7], WHOLE[5:7], KEYS, "Up", "Down", head=HEAD)
+        settled(self.term, WHOLE[9:10], WHOLE[8:10], KEYS, "Down", head=HEAD)
+        settled(self.term, WHOLE[3:4], WHOLE[2:4], ORCH_KEYS, "Down", "Up", "Up", head=HEAD)
 
     def test_the_only_row_turns_to_the_lines_over_it_and_to_those_under_it(self):
         with patch.dict(MODELS, bolt={**MODELS["bolt"], "exec_effort": ""},
                         crux={**MODELS["crux"], "review_effort": ""}):
-            self.open((100, 11))
-        over, under = WHOLE[:5], [*WHOLE[3:6], *WHOLE[7:9]]
+            self.open((100, 12))
+        over, under = WHOLE[:5], [*WHOLE[2:6], *WHOLE[7:9]]
         for body, *keys in ((over,), (under, "Down"), (over, "Up")):
             settled(self.term, WHOLE[3:4], body, ORCH_KEYS, *keys, head=HEAD)
 
@@ -76,24 +76,23 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, WHOLE[6:7], WHOLE, KEYS, "Up", "Down", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE, KEYS, "Down", head=HEAD)
         crux = "□" + WHOLE[9][1:]
-        unmarked = ["Marked together has no task yet", *WHOLE[1:9], crux]
+        unmarked = ["  Marked together   no tasks yet", *WHOLE[1:9], crux]
         settled(self.term, [crux], unmarked, KEYS, "Down", "Space", head=HEAD)
         settled(self.term, WHOLE[6:7], unmarked, KEYS, "Up", head=HEAD)
 
     def test_the_pointer_turns_no_page_and_a_key_to_the_first_row_brings_the_team_line(self):
         self.open((100, 16), TEAMS)
-        settled(self.term, AT_100[3:4], AT_100[:10], ORCH_KEYS, head=HEAD)
+        settled(self.term, AT_100[3:4], AT_100[:9], ORCH_KEYS, head=HEAD)
         # another orchestrator marked, so the first row is one the pointer lights
-        page = [AT_100[0].replace("Your team now", "Marked together"), *AT_100[1:3],
-                "○" + AT_100[3][1:], "●" + AT_100[4][1:], *AT_100[5:]]
-        settled(self.term, page[4:5], page[:10], ORCH_KEYS, "Down", "Space", head=HEAD)
+        page = [*AT_100[:3], "○" + AT_100[3][1:], "●" + AT_100[4][1:], *AT_100[5:]]
+        settled(self.term, page[4:5], page[:9], ORCH_KEYS, "Down", "Space", head=HEAD)
         shown = settled(self.term, page[12:], page[3:], KEYS, *["Down"] * 4, head=HEAD)
         self.term.type(point(5, shown.index(page[3]) + 1))
         settled(self.term, page[3:4], page[3:], KEYS, head=HEAD)
         self.term.type(point(5, shown.index("", 3) + 1))
         settled(self.term, page[4:5], page[3:], ORCH_KEYS, "Down", head=HEAD)
         self.term.type(point(5, shown.index(page[3]) + 1))      # the first row, ↑ then on it
-        settled(self.term, page[3:4], page[:10], KEYS, "Up", head=HEAD)
+        settled(self.term, page[3:4], page[:9], KEYS, "Up", head=HEAD)
 
 
 if __name__ == "__main__":

@@ -48,15 +48,15 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
         self.assertTrue(builder.endswith("  0.6%"), builder)
         self.assertTrue(reviewer.endswith("  €0.20"), reviewer)
         self.assertEqual(wide[wide.index(reviewer) + 1:], [
-            "", "no amount: no price in euros for OpenAI · pro (c, Subscriptions)"])
+            "", "  no amount: no price in euros for OpenAI · pro (c, Subscriptions)"])
         narrow = self.shown({"currency": "EUR"}, columns=40)
         self.assertEqual(narrow[-3:], [
-            "", "no amount: no price in euros for OpenAI", "· pro (c, Subscriptions)"])
+            "", "  no amount: no price in euros for", "  OpenAI · pro (c, Subscriptions)"])
         # without UTF-8 it uses ASCII separators
         ascii_lines = self.shown({"currency": "EUR"}, env=ASCII)
         self.assertTrue("\n".join(ascii_lines).isascii(), ascii_lines)
         self.assertEqual(ascii_lines[-1],
-                         "no amount: no price in euros for OpenAI - pro (c, Subscriptions)")
+                         "  no amount: no price in euros for OpenAI - pro (c, Subscriptions)")
 
     def test_pounds_head_each_table_and_only_priced_roles_show_money(self):
         paid = {"currency": "GBP", "paid": {"GBP": {"openai": {"pro": 180}}}}
@@ -70,11 +70,10 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
         wide = self.shown({"currency": "EUR", "paid": {"EUR": {"openai": {"pro": 180}}}})
         builder = next(line for line in wide if line.startswith("■ Bolt 3 max"))
         self.assertTrue(builder.endswith("  €0.25"), builder)
-        self.assertEqual(wide[:4], [
-            f"{USED_TEAM} €0.60 per merged task",
-            "  orchestrating  ━━━━━━╸────  €0.15",
-            "  building       ━━━━━━━━━━━  €0.25",
-            "  reviewing      ━━━━━━━━╸──  €0.20"])
+        self.assertEqual(wide[:2], [
+            f"{USED_TEAM} €0.60 a merged task",
+            "  orchestrating  ━━━╸──────────    €0.15  building       ━━━━━━────────    €0.25  "
+            "reviewing      ━━━━╸─────────    €0.20"])
         self.assertTrue(wide[-1].startswith("■ Crux 2[ medium"), wide)
 
 
