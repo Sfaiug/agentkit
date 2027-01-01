@@ -435,20 +435,21 @@ def repair(*paths):
 
 
 def _busy(path, held):
-    """Whether `path` resolves to a held location, failing closed if resolution fails."""
+    """Whether `path` resolves to a held location or is a link, through which git would remove a
+    checkout elsewhere, failing closed if resolution fails."""
     try:
-        return retention.busy(path.resolve(), held)
+        return path.is_symlink() or retention.busy(path.resolve(), held)
     except (OSError, RuntimeError):
         return True
 
 
-def tidy(live):
-    """Each version under `VERSIONS` no process uses, on a Mac each but the last, that no move
-    keeps (`kept`) and that holds nothing git finds changed or added in it, gone.  Each worktree's
-    record of where it is is put right first: one swap cut off before it left the two crossed, and
-    git would remove the wrong one's."""
+def tidy(live, last=None):
+    """Each version under `VERSIONS` no process uses, on a Mac each but `last`, the one just
+    swapped out, that no move keeps (`kept`) and that holds nothing git finds changed or added in
+    it, gone.  Each worktree's record of where it is is put right first: one swap cut off before it
+    left the two crossed, and git would remove the wrong one's."""
     with holding():
-        _tidy(live)
+        _tidy(live, last)
 
 
 def _repair_all(live):
@@ -461,22 +462,20 @@ def _repair_all(live):
     return found if repair(live, *found) else None
 
 
-def _tidy(live):
+def _tidy(live, last):
     from . import gc
     found = _repair_all(live)
     if found is None:
         return      # a record still crossed would have git remove the live one's
-    held, keep = gc.tmp_processes()[0], {kept()}
-    if held is None and sys.platform == "darwin":
+    held, keep = gc.tmp_processes()[0], kept()
+    if held is None and last and sys.platform == "darwin":
         # No /proc says here what is in use.  But a Mac is only ever a client, which starts nothing
-        # from a version swapped out but `kept`, and the update that swaps one out works in the one
-        # checked out last: that one stays too, and those before it go.
-        held = set()
-        keep.add(max(filter(Path.is_dir, found), key=lambda path: path.stat().st_mtime, default=None))
+        # from a version swapped out but `kept`, and the update that swaps one out works in `last`.
+        held = {str(last.resolve())}
     if held is None:
         return      # unknown process use keeps every version; skip every git status
     for path in found:
-        if path in keep or _busy(path, held):
+        if path == keep or _busy(path, held):
             continue    # skip git status for a version this pass cannot remove
         # A NUL survives run() stripping whitespace even when the whole filename is spaces.
         code, untracked = git(path, "--no-optional-locks", "ls-files", "-z", "--others",
@@ -489,7 +488,7 @@ def _tidy(live):
         # git could not read proves nothing
         changed = code != 0 or any(line[:2] not in (" D", "D ") for line in changes.splitlines())
         # re-resolve after status: a link can change to a held path while git runs
-        if not changed and path not in keep and not _busy(path, held):
+        if not changed and path != keep and not _busy(path, held):
             remove(path)
 
 
@@ -522,9 +521,10 @@ def switch(live, commit, *, rollback=False, cleanup=None):
         why = adopt(live)
     if why:
         return why
-    # An intermediate version can only be tidied once the exchange has moved it out.
-    intermediate = not rollback and kept()
-    if not intermediate:
+    # An intermediate version can only be tidied once the exchange has moved it out, and a Mac's
+    # only once the exchange has said which is the last.
+    late = sys.platform == "darwin" or not rollback and kept()
+    if not late:
         tidy(live)
     new = Path(tempfile.mkdtemp(prefix=f"{commit[:12]}.", dir=config.HOME / VERSIONS))
     code, said = git(repository(), "worktree", "add", "--quiet", "--detach", "--lock", "--reason",
@@ -561,12 +561,12 @@ def switch(live, commit, *, rollback=False, cleanup=None):
         return None
     if rollback:
         keep.unlink(missing_ok=True)
-    if not intermediate:
+    if not late:
         repair(live, new)
     elif cleanup is None:
-        tidy(live)
+        tidy(live, new)
     else:
         with holding():
             _repair_all(live)
-        cleanup.callback(tidy, live)
+        cleanup.callback(tidy, live, new)
     return ""

@@ -387,6 +387,32 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         self.live(third)
         self.assertIsNone(versions.kept())
 
+    def test_a_mac_keeps_the_version_replaced_last_and_the_one_to_put_back(self):
+        (config.STATE / "server").write_text("acme\n")
+        ak = self.root / "seed" / "bin" / "ak"
+        ak.parent.mkdir()
+        ak.write_text("#!/bin/sh\n")
+        ak.chmod(0o755)
+        broken, replaced = self.root / "broken", [self.old]
+        with patch.object(sys, "platform", "darwin"), redirect_stdout(io.StringIO()), \
+                patch.object(gc, "tmp_processes", return_value=(None, None)):
+            for name in ("second", "third"):
+                commit = self.push(name)
+                self.assertEqual(update.update_agentkit(), 0)
+                self.live(commit)
+                self.assertEqual(self.swapped_out(), replaced[-1:])
+                replaced.append(commit)
+            broken.touch()
+            failed = self.push("failed")
+            self.assertEqual(update.update_agentkit(), 3)
+            self.assertEqual(self.swapped_out(), replaced[-1:])
+            os.utime(versions.kept())       # as Finder's .DS_Store would: no time says which is last
+            broken.unlink()
+            fixed = self.push("fixed")
+            self.assertEqual(update.update_agentkit(), 0)
+            self.live(fixed)
+            self.assertIn(failed, self.swapped_out())
+
     def test_an_adoption_cut_off_between_its_renames_is_finished(self):
         (self.clone / ".git").rename(versions.repository())
         self.assertEqual(self.go_live(), [f"agentkit is live at {self.new[:12]}"])
