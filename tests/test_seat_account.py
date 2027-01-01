@@ -956,6 +956,26 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
             notify.answer_written(NAME)
         self.assertIsNone(notify.last(NAME))
 
+    def test_the_next_turn_ends_the_alert_of_an_error_whoever_began_it_and_however_it_goes(self):
+        """No message of its owner's is on record there.  What fails in that turn has an hour of its own."""
+        post = self.stack.enter_context(patch.object(notify, "post", side_effect=lambda *sent: sent[-1].update(status="delivered") or 0))
+        self.stack.enter_context(patch.object(notify, "installed_at", return_value=0))
+        config.plan_path(NAME).unlink()
+        hook = lambda event: config.record_hook_fact(NAME, {"session": NAME, "event": event, "at": self.now})
+
+        def looks(*waits):
+            for wait in waits:
+                self.now += wait
+                self.meters(20, 20), self.tick(), notify.answer_typed(self.logs.append), notify.tick_cards(log=self.logs.append)
+            return self.answer()["word"], post.call_count
+
+        self.gives_up(error := "API Error: 500")
+        for event, self.pane, *after in ("StopFailure", error, ("working", 1), ("needs you", 2)), ("Stop", "Done.\n❯", *[("idle", 2)] * 2):
+            self.assertEqual((looks(99, 99)[0], hook("UserPromptSubmit"), looks(1)[0]), ("needs you", None, "working"))
+            hook(event)
+            self.assertEqual([looks(1, watch.STALL_WAIT), looks(watch.GIVE_UP, 99)], after)
+        self.assertEqual(self.typed, ["continue"])
+
     def types_at(self, read):
         """They type during either capture, or just as the tick takes the notice lock to alert."""
         reads, lock = [], notify.name_lock

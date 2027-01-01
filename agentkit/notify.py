@@ -692,6 +692,8 @@ def answer_written(name, at=None, wait=0):
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
+    if watch.overtaken(name, notice := last(name)):
+        watch.forget(name, notice=notice["text"])       # by its words: no question that took its place meanwhile
     since = asked_at(name)
     if since is None:
         return native_answered
@@ -2187,6 +2189,8 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
     if event_id and previous and previous.get("source") == event_id:
         return previous
     extra = {"source": event_id, "watcher": _watcher_source(event_id)}
+    if extra["watcher"]:
+        extra["heard"] = watch.hook_facts(name).get("at")       # the last hook's (`watch.overtaken`)
     if extra["watcher"] and watch.owner_question(previous) and not resolved(previous):
         # The seat's own question outranks a watcher's alert: its owner is asked already, and
         # the seat's screen says what the alert would.  Taken in its place, the question was

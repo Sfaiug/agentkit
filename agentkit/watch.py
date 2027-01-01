@@ -1720,6 +1720,13 @@ def typed_past(notice):
         words in notice["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF))
 
 
+def overtaken(name, notice):
+    """Has that seat heard a hook since that alert about an error there, which ak gave up on?  It tells of a later turn,
+    whoever began it: what fails in that one is an error of its own."""
+    return bool(notice and typed_past(notice)) and (
+        _stamp(hook_facts(name).get("at")) or 0) > (_stamp(notice.get("heard")) or _stamp(notice.get("time")) or 0)
+
+
 def holds_typing(name):
     """Only at rest would ak's line open a turn past an unanswered question."""
     if not owner_question(notify.last(name)):

@@ -269,6 +269,25 @@ class AnswerTypedIntoTurn(Sandbox):
             self.assertEqual(bool(notify.last(SEAT)), left, source)
         self.assertEqual(watch.seat_read(SEAT)["stall_over"], 970.0)
 
+    def test_the_next_turn_there_ends_the_alert_of_a_stall_alone(self):
+        """Any hook tells of it, though the clock stepped back before the alert or since.  An older version's names none before it."""
+        hook, over = lambda at: config.record_hook_fact(SEAT, {"session": SEAT, "event": "Stop", "at": at}), watch.overtaken
+        asks = lambda *alert: over(*alert) and not notify.record(SEAT, "needs", QUESTION, time=alert[1]["time"])
+        for at, (source, text, dated, left) in zip(range(100, 900, 100), (
+                ("stall", "stalled", -20, False), ("stall", "stalled", 20, False), ("stall", "older", 1, False),
+                ("stall", watch.SAFETY_REFUSAL, 1, True), ("auth", "logged out", 1, True), ("stuck", "stalled", 1, True), ("stall", "replaced", 1, True))):
+            hook(at)
+            with patch.object(notify.time, "time", return_value=at + dated), notify.session_lock(SEAT):
+                notify._said(SEAT, "needs", text, f"{source}:{SEAT}:{at}")
+                if text == "older":
+                    notify.record(SEAT, "needs", text, time=at + dated, source=f"{source}:{SEAT}:{at}", watcher=True)
+            self.tick_at(at + 5)
+            self.assertTrue(notify.last(SEAT))
+            hook(at + 10)
+            with patch.object(watch, "overtaken", asks if text == "replaced" else over):       # by a question asked just then
+                self.tick_at(at + 15)
+            self.assertEqual(bool(notify.last(SEAT)), left, source)
+
     def test_a_failed_write_leaves_the_first_message_to_end_the_stall_on_the_next_look(self):
         self.harness.names_answered = True
         watch.seat_write(SEAT, unasked={"questions": [{"text": QUESTION, "at": 910.0, "id": "card"}]})
