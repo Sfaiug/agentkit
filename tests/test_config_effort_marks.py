@@ -86,7 +86,7 @@ usage.collect =""", 1))
         self.shows(screen, DOWN + SPACE, "orchestrates ○ low ○ medium ○ high ● xhigh")
         screen.through(ESC + RIGHT * 2 + SPACE)         # its builds' effort steps too
         screen.press(LEFT * 3 + UP + b"w", lambda lines: "▒" in row(lines, "fable")[1])
-        self.assertIn("● xhigh", listed(screen.through(ENTER)))     # Enter on the mark of a `▒`
+        screen.press(ENTER, lambda lines: lines.lit and "│ ● xhigh" in lines[lines.lit[0]])    # lit, from a `▒`
         screen.through(ESC)
         screen.leave()
         saved = screen.record()
