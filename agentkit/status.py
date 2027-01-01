@@ -1077,9 +1077,9 @@ def _continue_line(state, directory):
 
 def _recovery_line(state, run_id):
     """Why a run needs recovery, and the bare resume that gives it, except where its checkout is gone
-    and at its round budget: `cmd_resume` carries that on only with the `--rounds` its `continue_line` names."""
+    and for a FAIL: only its `continue_line` names that one's resume."""
     reason = transitions.recovery_reason(state)
-    if transitions.failed_at_budget(state) or not Path(state.get("worktree") or ".").is_dir():
+    if state.get("state") == "fail" or not Path(state.get("worktree") or ".").is_dir():
         return reason
     return f"{reason}; ak run resume {run_id} offers recovery"
 
