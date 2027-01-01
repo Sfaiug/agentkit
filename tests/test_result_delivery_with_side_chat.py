@@ -75,9 +75,10 @@ class SideChat(MainResult):
             return self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "error": error}))
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
-            self.standing.append({"id": "queued", **params})
+            self.standing.append({"id": f"id of {params['clientUserMessageId']}", **params})
         if method == "thread/queue/start" or method == "thread/queue/add" and not self.escaped:
-            begun = self.standing.pop()
+            begun = next(entry for entry in self.standing[::-1] if entry["id"] == params.get("queuedSubmissionId", entry["id"]))
+            self.standing.remove(begun)
             self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
                 "type": "userMessage", "clientId": begun["clientUserMessageId"], "content": begun["input"]}]})
         if method.startswith("thread/queue/"):
@@ -145,8 +146,23 @@ class SideChat(MainResult):
             self.assertEqual((self.queued, mark(), told()), ([], None, False))
             undo()
 
+    def test_ak_s_own_lines_left_standing_together_each_begin_once(self):
+        self.escaped, self.whole = True, 5.1        # the pass that queues a line has no time left to begin it
+        callers = [caller() for caller in (self.run_ending, self.job_result, self.wait_end, self.owed)]
+
+        def passes(standing, done):
+            for send, _mark, _told in callers:
+                send()
+            self.assertEqual((len(self.standing), [told() for _send, _mark, told in callers], self.queued),
+                             (standing, [done] * 4, ["main"] * 4))
+        passes(4, False)
+        sent, self.standing[3]["input"] = self.standing[3]["input"], [{"type": "text", "text": "edited by its owner"}]
+        passes(4, False)
+        self.standing[3]["input"] = sent
+        passes(0, False), passes(0, True)       # begun, then seen
+
     def test_a_line_its_owner_s_escape_leaves_standing_begins_once_where_it_may(self):
-        self.escaped, theirs = True, {"clientUserMessageId": "theirs"}
+        self.escaped, theirs = True, {"id": "theirs", "clientUserMessageId": "theirs", "input": []}
         for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
             self.told_once(*caller())
         self.standing, (send, _mark, told) = [theirs], self.wait_end()
@@ -155,7 +171,7 @@ class SideChat(MainResult):
         for where, bar in (config, "paused"), (watch, "seat_closed_by_owner"), (watch, "usage_out"), (watch, "hook_may_ask"):
             with patch.object(where, bar, return_value=True):
                 send()
-            self.assertEqual((told(), self.standing[0]["id"], self.queued), (False, "queued", ["main"]), bar)
+            self.assertEqual((told(), len(self.standing), self.queued), (False, 1, ["main"]), bar)
         stands = lambda: (send(), self.assertEqual((told(), len(self.standing), self.queued), (False, 1, ["main"])))
         self.cursor = "more"        # what else waits is on the next page
         stands()

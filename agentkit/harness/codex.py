@@ -2165,19 +2165,23 @@ def continue_submission(name, expected, *args, refused=False, **kwargs):
 
 
 def start_submission(name, expected, line, message_id, allow, *args, **kwargs):
-    """Begin `line`, queued there under `message_id` with nothing beside it: an idle thread leaves it from its
-    owner's Escape to their next prompt (Codex 0.180.0, 27 Dec 2026).  One begun already is refused."""
+    """Begin `line`, queued there under `message_id` with nothing beside it but ak's own: an idle thread leaves it
+    from its owner's Escape to their next prompt (Codex 0.180.0, 27 Dec 2026).  One begun already is refused."""
+    from . import entries
     server = None
 
     def standing(client, _target=None):
         nonlocal server
         server = client
         page = client.call("thread/queue/list", {"threadId": expected})
-        # What else waits, on a further page too, would follow the line; one edited there is its owner's.
-        return (page.get("nextCursor") is None and len(page["data"]) == 1
-                and (entry := page["data"][0])["clientUserMessageId"] == message_id
-                and entry["input"] in _result_content(line)
-                and ("thread/queue/start", {"threadId": expected, "queuedSubmissionId": entry["id"]}))
+        # What else waits, on a further page too, would follow the line: another's holds it, as does one of ak's its
+        # owner edited there.  Two of ak's, queued by one pass, held each other until they wrote (1 Jan 2027).
+        sent = {row.get("message_id"): row.get("text") for row in entries(
+            config.seat_file("input", name), holding=(b'"message_id"',))} | {message_id: line}
+        ours = {entry["clientUserMessageId"]: entry["id"] for entry in page["data"]
+                if entry["input"] in _result_content(sent.get(entry["clientUserMessageId"]))}
+        return (page.get("nextCursor") is None and len(ours) == len(page["data"]) and message_id in ours
+                and ("thread/queue/start", {"threadId": expected, "queuedSubmissionId": ours[message_id]}))
 
     def still():
         # Codex starts by id whatever was queued or edited since, so the queue is read again after `allow`; the
