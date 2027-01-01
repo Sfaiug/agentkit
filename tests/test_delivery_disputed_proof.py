@@ -1,5 +1,6 @@
 """A concession leaves independent proofs at the same line to ak's replay."""
 
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -7,11 +8,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 import test_blocking_gate as gate
-from agentkit import hand_in
+from agentkit import config, hand_in, roundloop
 
 
 CONCEDE = ["concede", "api.py:2", "The flag is correct."]
@@ -152,6 +154,80 @@ class DisputedProof(unittest.TestCase):
             chosen = cli(self.wt, channel, "dispute", site, "Intentional", "--run", "true")
             self.assertEqual(chosen.returncode, 0, chosen.stderr)
         self.lp.state.setdefault("dispute_files", []).append(channel)
+
+    def attempts(self):
+        """Two earlier attempts at this change, whose names sort against the order they started in, and one that passed."""
+        def found(what, line, command, code=1, why="Breaks callers"):
+            return {"kind": "finding", "path": "api.py", "line": line, "what": what, "why": why,
+                    "requirement": "Fix the flag.", "cited": "present", "handed": "follow-up",
+                    "evidence": {"run": command, "returncode": code, "output": "said then"}}
+        change = "20270101-0900-write"
+        for start, name, verdict, rows in (
+                (1, change, "FAIL", [found("flag is wrong", 1, self.flag_fixed, 7), found("flag is wrong", 1, self.flag_fixed, 8),
+                                     found("mode is wrong", 1, "true")]),
+                (2, "20270101-0900-fix", "FAIL", [found("flag is wrong", 2, self.flag_fixed, 7),
+                                                  found("flag is wrong", 3, self.flag_fixed, 7),
+                                                  found("mode is wrong", 1, "true", why="Breaks readers"),
+                                                  {**found("extra is unread", 3, ""), "evidence": {"quote": "extra"}},
+                                                  found("extra is wrong", 3, "exit 127")]),
+                (3, "20270101-0900-docs", "PASS", [found("extra is missing", 3, "exit 1")])):
+            (config.RUNS / name).mkdir(parents=True)
+            (config.RUNS / name / "run.json").write_text(json.dumps(
+                {"run_id": name, "change": change, "started_at": start, "verdict": verdict, "review_records": rows}))
+        self.lp.state["change"] = change
+
+    def test_what_earlier_attempts_were_sent_back_for_is_tried_again_and_answered(self):
+        self.attempts()
+        first = json.dumps(self.lp.state)
+        for verb, verdict in ("uphold", "FAIL"), ("concede", "PASS"):
+            with self.subTest(verdict=verdict):
+                self.lp.state = json.loads(first)
+                self.assertEqual(self.review([verb, "api.py:2", "The task says so."], ["concede", "api.py:3", "It never read it."]), verdict)
+                blocking = [(row["what"], row["line"], row["evidence"]["commit"])
+                            for row in self.lp.state["review_records"] if row["kind"] == "finding"]
+                self.assertEqual(blocking, [("flag is wrong", 2, self.head)] * (verdict == "FAIL"))
+                self.assertNotIn("passes on base", self.lp.findings)    # that attempt's base: none was asked here
+                kept = json.dumps(self.lp.state["inherited"]) + (self.lp.round_dir / "earlier.json").read_text()
+                self.assertNotIn("said then", kept)     # nor what it read then
+                prompt = self.prompt()
+                for text in ("- api.py:1 - mode is wrong - Breaks callers\n  proof: true - fixed (the proof passes now)\n",
+                             "- api.py:1 - mode is wrong - Breaks readers\n  proof: true - fixed (the proof passes now)\n",
+                             f"- api.py:1 - flag is wrong - Breaks callers\n  proof: {self.flag_fixed} - "
+                             "fails with exit 7, not the exit 8 it was proven with\n",
+                             f"- api.py:2 - flag is wrong - Breaks callers\n  proof: {self.flag_fixed} - still fails (exit 7)\n",
+                             f"- api.py:3 - flag is wrong - Breaks callers\n  proof: {self.flag_fixed} - still fails (exit 7)\n",
+                             "- api.py:3 - extra is wrong - Breaks callers\n  proof: exit 127 - could not run (exit 127)\n",
+                             "## Earlier findings left to you\n- api.py:2 - flag is wrong - an earlier attempt"):
+                    self.assertEqual(prompt.count(text), 1, text)
+                # the newer attempt has the other one of line 1, failing alike, at line 2
+                self.assertEqual(prompt.count("- api.py:1 - flag is wrong"), 1)
+                for gone in "extra is missing", "extra is unread":      # the attempt passed; no command proved it
+                    self.assertNotIn(gone, prompt)
+        conceded = self.lp.state["disputes"][0]
+        self.assertTrue(conceded.startswith("Conceded: api.py:2 - flag is wrong"), conceded)
+        self.assertTrue(conceded.endswith("Conceded: The task says so."), conceded)
+        self.assertNotIn("(present in the task)", conceded)     # that was the earlier attempt's task
+        # one answer holds for the whole run, also where the next review judges the whole change again
+        self.assertEqual(self.review(), "PASS")
+        self.assertNotIn("## What earlier attempts", self.prompt())
+
+    def test_a_first_review_taken_up_again_asks_only_for_what_fails_by_then(self):
+        self.attempts()
+        concede, main = [["concede", site, "It is never read."] for site in ("api.py:2", "api.py:3")], hand_in.main
+        with patch.object(hand_in, "main", lambda args: sys.exit() if args == ["done"] else main(args)), \
+                self.assertRaises(SystemExit):
+            self.review(*concede)
+        for run_json in config.RUNS.glob("20270101-0900-*/run.json"):   # whatever those attempts come to since
+            run_json.write_text(run_json.read_text().replace("flag is wrong", "flag is odd"))
+        again = partial(roundloop.resume_review, self.lp, verified=(True, "$ true\n[exit 0]"))
+        self.commands = ()
+        self.write('mode = "branch"\nflag = "branch"\nextra = 2\n', "Merge newer main")
+        with self.assertRaisesRegex(config.Error, "unanswered disputes:\napi.py:2 .*\napi.py:3 "):     # open on this one
+            again()
+        self.write('mode = "branch"\nflag = "fixed"\nextra = 1\n', "Fix the flag")
+        self.assertEqual(again(), "PASS")
+        prompt = (self.directory / "round-1/reviewer-attempt3/prompt.md").read_text()
+        self.assertEqual(prompt.count(" - flag is wrong - Breaks callers\n"), 3)
 
     def test_scratch_replays_only_the_finding_still_upheld(self):
         self.lp.scratch = True

@@ -16,7 +16,7 @@ HAND_IN_DISPUTE = 'ak hand-in dispute PATH:LINE "WHY IT IS WRONG" (--run COMMAND
 HAND_IN_UPHOLD = 'ak hand-in uphold PATH:LINE "WHY"'
 HAND_IN_CONCEDE = 'ak hand-in concede PATH:LINE "WHY"'
 
-ANSWER_DISPUTES = (f'Answer each disputed finding with `{HAND_IN_UPHOLD}` or `{HAND_IN_CONCEDE}`. '
+ANSWER_DISPUTES = (f'Answer each finding left to you with `{HAND_IN_UPHOLD}` or `{HAND_IN_CONCEDE}`. '
                    "ak replays each upheld finding's own proof.")
 
 # Each entry is (usage, description, example). Model selections remain in config.toml;

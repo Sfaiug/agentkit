@@ -26,6 +26,7 @@ from fixtures.gitrig import Rig
 
 REVIEW = {"final": "Found one.", "hand_in": [
     ["finding", "retry.txt:1", "fake defect", "it matters", "--run", "false"], ["done"]]}
+UPHOLD = {"final": "It holds.", "hand_in": [["done"], ["uphold", "retry.txt:1", "still broken"], ["done"]]}
 SPENT = "3 review rounds spent on {} across 2 runs: "
 
 
@@ -45,7 +46,7 @@ class FromABranch(unittest.TestCase):
         cls.addClassCleanup(home.close)
         cls.rig = Rig(home, "widgets")
         akconfig.write(home, ["opus", "astra"])
-        cls.fakes = fakeadapter.install(home, claude="work", codex=[REVIEW, REVIEW, "uphold"])
+        cls.fakes = fakeadapter.install(home, claude="work", codex=[REVIEW, UPHOLD, "uphold"])
         folder = cls.fakes["claude"].dir
         held, released = folder / "held", folder / "release"
         cls.addClassCleanup(released.touch)
@@ -85,9 +86,20 @@ class FromABranch(unittest.TestCase):
                          ["FAIL"])
 
     def test_its_first_review_hears_what_the_run_before_left_broken(self):
-        told = "- retry.txt:1 - fake defect - it matters\n  proof: false\nTry each here"
-        self.assertIn(told, (self.second / "round-1/reviewer/prompt.md").read_text())
-        self.assertNotIn("## What earlier attempts", (self.first / "round-1/reviewer/prompt.md").read_text())
+        told = "- retry.txt:1 - fake defect - it matters\n  proof: false"
+        builder, reviewer = ((self.second / f"round-1/{role}/prompt.md").read_text() for role in ("executor", "reviewer"))
+        self.assertIn(f"{told}\nMend each that still holds, unless this task drops it.", builder)
+        self.assertIn(f"{told} - still fails (exit 1)\nEach that still fails is left to you below: uphold it", reviewer)
+        for role in "executor", "reviewer":
+            self.assertNotIn("## What earlier attempts", (self.first / f"round-1/{role}/prompt.md").read_text())
+
+    def test_a_review_answers_for_each_fault_still_there_and_one_upheld_blocks(self):
+        handed = self.fakes["codex"].runs()[1]["hand_ins"]
+        self.assertEqual([row["code"] for row in handed], [2, 0, 0])     # no done before its answer
+        self.assertIn("unanswered disputes:\nretry.txt:1 - fake defect", handed[0]["err"])
+        finding, = [row for row in self.again["review_records"] if row["kind"] == "finding"]
+        self.assertEqual((finding["what"], finding["evidence"]["run"]), ("fake defect", "false"))
+        self.assertIn("still failing", finding["replayed"])
 
     def test_the_run_it_took_a_round_from_ends_blocked_before_its_third(self):
         self.assertEqual({key: self.state.get(key) for key in ("state", "verdict", "rounds")},
