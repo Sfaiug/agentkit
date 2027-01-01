@@ -266,6 +266,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
             **cfg, "package.json": b'{"scripts":{"test":"node t.js"}}', "test.sh": b"#!/bin/sh\nexit 0\n"}))
 
     def test_inferred_pytest_loads_the_installation_before_project_imports(self):
+        self.assertNotIn("\n", suite_entry.PYTEST)
         env = self.root / "env"
         venv.EnvBuilder().create(env)
         site = next(env.glob("lib/python*/site-packages"))
@@ -275,10 +276,10 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         (self.repo / "root_helper.py").touch()
         (self.repo / "src/src_helper.py").touch()
 
-        def code(path, status=0):
+        def code(path, status=0, reports="pass"):
             return subprocess.run(["bash", "-c", suite_entry.PYTEST], cwd=self.repo, capture_output=True, env={
                 **os.environ, "PATH": f"{env}/bin:{os.environ['PATH']}", "PYTHONPATH": path,
-                "STATUS": str(status)}).returncode
+                "STATUS": str(status), "REPORTS": reports}).returncode
 
         self.assertNotEqual(code("."), 0)
         meta = site / "pytest-1.dist-info"
@@ -286,16 +287,35 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         (meta / "METADATA").write_text("Name: pytest\nVersion: 1\n")
         self.assertNotEqual(code(".:src"), 0)
         runner = site / "pytest.py"
-        for broken in ("raise ImportError('broken')\n", "main = None\n"):
+        for broken in ("raise ImportError('broken')\n", "raise SystemExit(0)\n", "main = None\n"):
             runner.write_text(broken)
             self.assertNotEqual(code("src"), 0)
-        runner.write_text(
-            "import os, sys\ndef main():\n    import root_helper, src_helper\n"
-            "    assert sys.argv == ['pytest', '-p', 'no:cacheprovider']\n"
-            "    return int(os.environ['STATUS'])\n")
+        runner.write_text("""import os, sys, types
+def main(args=None, plugins=()):
+    import root_helper, src_helper
+    assert sys.argv == ['pytest', '-p', 'no:cacheprovider']
+    for outcome in os.environ['REPORTS'].split():
+        phase = outcome if outcome in ('setup', 'teardown') else 'call'
+        skipped = outcome in ('skip', 'xfail')
+        report = types.SimpleNamespace(when=phase, passed=not skipped, skipped=skipped, failed=False)
+        if outcome in ('xfail', 'xpass'):
+            report.wasxfail = ''
+        for plugin in plugins:
+            plugin.pytest_runtest_logreport(report)
+    return int(os.environ['STATUS'])
+""")
         for path in ("src", ".:src"):
             for status in (0, 1, 5):
                 self.assertEqual(code(path, status), status)
+        for reports in ("", "setup skip teardown", "xfail", "xpass"):
+            with self.subTest(reports=reports):
+                self.assertNotEqual(code("src", reports=reports), 0)
+        self.assertEqual(code("src", reports="skip pass skip"), 0)
+        self.assertEqual(code("src", 5, reports=""), 5)
+        # A project import such as conftest.py can exit before pytest starts its session.
+        (self.repo / "root_helper.py").write_text("import os, sys\nsys.exit(int(os.environ['STATUS']))\n")
+        self.assertNotEqual(code("src"), 0)
+        self.assertEqual(code("src", 2), 2)
         self.assertFalse((self.repo / "shadowed").exists())
         self.assertEqual(list(self.repo.rglob("__pycache__")), [])
 
