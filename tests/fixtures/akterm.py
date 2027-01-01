@@ -135,7 +135,7 @@ class Terminal:
     def add(self, name):
         """Picks `name` of what `+` on `Subscriptions` offers, whichever a failed one left lit."""
         offered = self.offers()
-        self.keys(*["Left"] * len(offered), *["Right"] * offered.index(name), "Enter")
+        self.keys(*["Right"] * offered.index(name), "Enter")
 
     def resize(self, width, height):
         self._ask("resize-window", "-t", self.pane, "-x", str(width), "-y", str(height))

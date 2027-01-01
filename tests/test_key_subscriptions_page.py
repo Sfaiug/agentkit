@@ -108,6 +108,13 @@ class SubscriptionsPage(unittest.TestCase):
         added = self.term.wait(lambda screen: title(screen) == PAGE and "› Claude III" in screen)
         self.assertIn("  new@acme.test", body(added))
 
+    def test_add_stays_under_the_pointer_as_it_leaves_a_price(self):
+        at = f"{PRICE.index('+ add') + 1};{lines(self.page).index(PRICE) + 1}"
+        self.term.type(f"\x1b[<35;{at}M")
+        self.term.wait(lambda screen: "  Claude I " in screen and PRICE in lines(screen))
+        self.term.type(f"\x1b[<0;{at}M\x1b[<0;{at}m")
+        self.term.wait("› Add  [Claude]")
+
     def test_the_row_a_removal_lights_opens_lit_as_any_row_opens(self):
         self.term.keys("Down", "Right")
         self.term.wait(lambda screen: " sign in [remove]" in screen

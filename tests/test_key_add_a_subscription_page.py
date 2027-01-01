@@ -219,7 +219,7 @@ class AddedInItsLine(unittest.TestCase):
     def test_keys_and_clicks_open_it_close_it_and_add_one(self):
         above = self.shows(OFF)
         for keys, last in (("+", CLAUDE), ("Escape", CLOSED), ("+", CLAUDE),
-                           ("Right Right Left", CHATGPT), ("Up", OFF)):
+                           ("Right Right Left", CHATGPT), ("+", CLAUDE), ("Up", OFF)):
             self.term.keys(*keys.split())
             self.assertEqual(self.shows(last), above)
         for text, last in (("+ add   esc back", CLAUDE), ("Claude II", OFF),
@@ -234,7 +234,7 @@ class AddedInItsLine(unittest.TestCase):
 
     def test_the_keys_go_along_every_choice_on_a_terminal_of_any_size_and_enter_logs_in(self):
         self.assertEqual(self.term.offers(), CHOICES)
-        for size in ((100, 12), (40, 7)):       # their two lines on a page of one
+        for size in ((100, 12), (40, 7), (40, 6)):     # down to their two lines on a page of one
             self.term.resize(*size)
             for way, choices in (("Right", CHOICES), ("Left", CHOICES[::-1])):
                 for choice in choices:
@@ -283,7 +283,10 @@ class AddedInItsLine(unittest.TestCase):
         self.shows(CHATGPT)
 
     def test_narrower_it_wraps_between_two_choices(self):
+        self.term.resize(40, 14)     # the second line takes the frame's spare line
+        before = lines(self.term.wait(lambda s: OFF in lines(s) and lines(s)[1] == "─" * 40))
         self.term.offers()
+        self.assertEqual(lines(self.term.screen()).index(CLAUDE[:-28]), before.index(OFF))
         for width, first, second in ((60, CLAUDE[:-19], "        another provider"),
                                      (40, CLAUDE[:-28], "        Gemini   another provider")):
             self.term.resize(width, 40)

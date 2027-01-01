@@ -5946,7 +5946,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     # the key line the room is sized by, one a hover does not change, so hover never scrolls
     # rows; the drawn one longer by more than the line page_room leaves spare sizes it, as the
     # frame would pass the terminal's last line and scroll from under what a click is read on
-    sized = (room_keys if room_keys and len(terminal.key_line(keys, first=lead))
+    sized = (room_keys if room_keys is not None and len(terminal.key_line(keys, first=lead))
              <= len(terminal.key_line(room_keys, first=lead)) + 1 else keys)
     said = note_lines(note)
     waits = spinner_lines(doing, began, len(over) + len(body) + len(under) + len(said),
@@ -7225,19 +7225,20 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         if not priced or len(named + total) + tall + 3 > page_room(note_lines(said), "esc back"):
             total = []
         acts = {}
-        if lit:
-            asked, key, acts = offers[lit - 1]
+        if whose:     # keep Enter's word so `+ add` stays under the pointer as it leaves the row
+            asked, key, acts = offers[here[1] - 1]
             # its price's cell comes before its words; gone, only one asked for is offered, a word
             acts = {act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
                     if priced or asked or act[0] != "price"}
-            line = whose, at in visible     # the question and the usual acts each open once
+            line = whose, here in visible     # the question and the usual acts each open once
             if not opened or line != opened[0]:
                 on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
             elif (on and on[0] == "login") or (on is None and key and key != opened[1]):
                 on = ("login", key)     # a new key request lights sign-in only once
             opened = line, key
             on = on if on in acts else None
-            visible[at] = acts
+            if lit:
+                visible[at] = acts
         elif here == tables.OPEN:
             acts = addable(cfg)
             on = on if on in acts else next(iter(acts), None)
@@ -7316,9 +7317,10 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              "change the " * (priced and on[0] == "price") + act_word(on)
                              if on in acts else None)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
-        # shows, gliding there
+        # shows, gliding there. When the choices wrap, let the keys take the frame's spare line.
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
                                               top, said, keys, timeout=STIR, marks=0,
+                                              room_keys="" if len(adding) > 1 else None,
                                               clock=clock, moves=moves, wake=hub.fd,
                                               keyed=next((line for line, (_, words) in spots.items()
                                                           for word in words if word[-1] == on), 0),
@@ -7348,7 +7350,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         if act == "back":
             here = ("row", "add")
         elif act == "+":
-            here = tables.OPEN
+            here, on = tables.OPEN, None
         elif act in ("left", "right") and acts:
             step = 1 if act == "right" else -1
             on = terminal.moved(on, [None, *choices], (), step)     # None, the login itself, first
