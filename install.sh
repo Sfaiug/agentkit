@@ -607,9 +607,9 @@ fi
 # had one program (or is retrying a failed install) can add others without adding any unasked,
 # and a machine with every offered program asks nothing.  Installed harnesses are checked and
 # signed in first, then any added ones in the question's order.  With no terminal there is
-# nobody to ask, so nothing is installed and each adapter only says whether it is logged in
-# and the command that logs it in.  A subscription is offered where its program's adapter is
-# present, under the name every screen gives it (config.NAMES, which
+# nobody to ask, so nothing is installed: each adapter says so where no program is in, and the
+# closing list (i) looks at an installed one's login, once.  A subscription is offered where its
+# program's adapter is present, under the name every screen gives it (config.NAMES, which
 # tests/test_install_question.py holds these to), and is answered by that name in any case, by
 # its program's (grokbuild's binary is grok and antigravity's is agy), or by several separated
 # by commas or spaces.
@@ -681,8 +681,8 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     if [ "$TTY" = 1 ]; then
       "$REPO/adapters/$h.sh" install || note "$bin did not install; see above"
       sign_in "$REPO/adapters/$h.sh" login || note "$bin login did not finish; run $INSTALL_RERUN again to retry"
-    else
-      "$REPO/adapters/$h.sh" login </dev/null || true    # says whether it is logged in, and how to
+    elif [ -z "$installed" ]; then
+      "$REPO/adapters/$h.sh" login </dev/null || true
     fi
   done
   if have gh && ! gh auth status >/dev/null 2>&1; then
@@ -1816,11 +1816,13 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     bin=$h; [ "$h" = grokbuild ] && bin=grok; [ "$h" = antigravity ] && bin=agy
     program "$bin" || continue
     found=1
-    if ! "$REPO/adapters/$h.sh" login </dev/null >/dev/null 2>&1; then
-      # </dev/null on purpose: the adapter only reports when there is no terminal to log in from
+    # </dev/null on purpose: the adapter only reports when there is no terminal to log in from.
+    # Its words are shown where step 3 signed nobody in.
+    if [ "$TTY" = 1 ]; then "$REPO/adapters/$h.sh" login </dev/null >/dev/null 2>&1
+    else "$REPO/adapters/$h.sh" login </dev/null; fi || {
       case $h in claude|antigravity) how="(open the URL, paste the code)";; opencode) how="(sign in or paste the provider key)";; *) how="(device code)";; esac
       add_pending "$bin login -- run \`$(shell_quote "$REPO/adapters/$h.sh" login)\` in a terminal $how"
-    fi
+    }
   done
   [ -n "$found" ] ||
     add_pending "no model program is installed -- re-run $INSTALL_RERUN in a terminal; it asks which to install"
