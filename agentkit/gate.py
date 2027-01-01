@@ -4746,8 +4746,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     exit, row or pace.
     `before_replay` is called before each wave of whole pieces going again (`go_again`), including
     a single replay beside the last originals. What it raises ends the suite there.
-    `spare_replay`, a landing check's, is asked before the first such wave where one other piece's
-    confirmed red leaves it nothing to decide (`settled_by`), with that red's tests: a function
+    `spare_replay` is asked before the first such wave where confirmed failures leave it
+    nothing to decide (`settled_by`), with all their tests: a function
     it answers is called as the wave is omitted, each of its pieces staying red as it first ended.
     `helper_free` is called at most once, as a helper's place that passed its pieces ends with
     none waiting, another piece still out and none known red: optional work may use the room.
@@ -5230,7 +5230,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     elif split_attempts is not None and not there and (
                             killed or code != SUITE_BUSY or ran or tests or reported):
                         note_attempt(shard, only, tests, unclear)
-                    if bad_failed:
+                    if bad_failed or whole_tip and raw_code != code:    # AK_FAILED contradicted a zero exit
                         doubtful = True
                     # A test its own runner saw fail, then pass, may be any piece's: no plain end.
                     if track_flakes and reported:
@@ -5826,24 +5826,43 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 tests."""
                 nonlocal replay, doubtful
                 going, asked = {index: goes(index) for index in which}, {}
+                if whole_tip and spare_replay:
+                    # A confirmation replaces the original result, even if its runner stopped
+                    # at the first failure and never reached the other names.
+                    first_failed = [test for index in which
+                                    for test in named.get(index, results[index])[3]]
                 # A repeat still running when the initial pieces end is already one of
                 # the named goes. Its siblings can start beside it under the usual rule.
                 running = {early: pieces_left.early} if early and pieces_left.early in going else {}
 
                 def settled_by():
-                    """The tests of the one confirmed red beside which the whole goes left decide
-                    nothing, or none: each is its piece's first after all its failed tests passed
-                    alone, no go ended unclear, and no other test failed alone."""
-                    if not blamed or known or doubtful or None in results or len(confirmed) != 1:
+                    """The confirmed tests beside which the remaining whole goes decide nothing.
+                    A single red on the tip still needs the replays for repair attribution."""
+                    if known or doubtful or None in results:
                         return []
-                    tests, = confirmed.values()
+                    if whole_tip:
+                        if (len(confirmed) < 2 or not all(confirmed.values()) or pending
+                                or pieces_left.lost or last):
+                            return []
+                        tests = [test for names in confirmed.values() for test in names]
+                        # Counts alone are shared across pieces. Every original failure must
+                        # have its own answer, with no file also standing for a case of it.
+                        if not suite_times.selected_ran(first_failed, [*tests, *passed_alone]):
+                            return []
+                        labels = sorted(map(_norm_test_label, first_failed), key=len)
+                        if any(_in_tests(test, labels[:i]) for i, test in enumerate(labels)):
+                            return []
+                    elif blamed and len(confirmed) == 1:
+                        tests, = confirmed.values()
+                    else:
+                        return []
                     passed = {test for index in going
                               for test in named.get(index, results[index])[3]}
                     return tests if (
                         tests and set(tests) == set(failed_alone)
                         and min(failed_alone.values()) >= 2 and passed <= set(passed_alone)
-                        and not any(_in_tests(test, passed_alone) or _in_tests(other, [test])
-                                    for test in tests for other in passed_alone)) else []
+                        and not any(_in_tests(test, passed_alone) for test in tests)
+                        and not any(_in_tests(test, tests) for test in passed_alone)) else []
 
                 def answer(index, ended=None):
                     try:
@@ -5928,14 +5947,16 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     # Asked last: reading the records above can outlast the limit.
                     if spare and not over() and not measure.short():
                         spare()
+                        why = "; ".join(f"AK_SHARD={share} already fails the check, "
+                                        f"{' '.join(names)} having failed again alone"
+                                        for share, names in sorted(confirmed.items()))
                         for index in whole:
                             del going[index]
                             shard = f"{index + 1}/{count}"
                             results[index] = named.get(index, results[index])
                             omitted[shard] = (
                                 "its failed tests passed run alone; its whole replay was omitted: "
-                                f"AK_SHARD={next(iter(confirmed))} already fails the check, "
-                                f"{' '.join(tests)} having failed again alone\n"
+                                f"{why}\n"
                                 "what it printed: the failed output its flaky record below names")
                         whole = []
                     if whole:
