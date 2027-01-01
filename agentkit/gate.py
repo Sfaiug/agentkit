@@ -3700,7 +3700,7 @@ def _record(cwd=None, env=None, *, snapshot=None):
 
 
 SUITE_CONTROLS = ("AK_HEAVY_TURN", "AK_SHARD", "AK_ONLY", "AK_FAILED", "AK_RAN", "AK_FLAKY",
-                  "AK_NOT_THERE", "AK_TIMES")
+                  "AK_NOT_THERE", "AK_TIMES", "AK_STARTED")
 
 
 def suite_env(git_env=None):
@@ -4564,12 +4564,12 @@ def unnamed(code, only, ran, output):
     return 1
 
 
-def unfinished(given, activity, failed, start=0, *, only=None):
-    """Tests without a failure or a timed pass since `start`. To confirm a hang, give the
-    names in AK_RAN, restricted to `only` when selected. Setup can stall before any start."""
+def unfinished(given, activity, failed, start=0, *, only=None, started=()):
+    """Tests without a failure or a timed pass since `start`. Setup can stall before any
+    start. Runners that write AK_RAN on completion can report starts in AK_STARTED."""
     if only is not None:
-        started = set(given)
-        given = (test for test in only if test in started)
+        active = set(started).difference(given) if started else set(given)
+        given = (test for test in only if test in active)
     timed = suite_times.reported(activity, start)
     return [test for test in given if test not in timed and test not in failed]
 
@@ -4652,7 +4652,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     one killed at the limit and `OUT_OF_MEMORY` for one the kernel killed for memory.
     A piece its first go's silence stopped goes again, alone, after its siblings, which run on:
     a hang costs its piece, never the pieces that pass.  A later go silence stops is red in
-    what it named as run (`AK_RAN`) and had not ended (`unfinished`). A whole piece's hung
+    what it had begun and not ended (`unfinished`). A whole piece's hung
     tests run alone as any red piece's named tests do; one naming none stops its
     siblings, the suite red whole.  `later`, seconds, is set
     where the suite's pace stops its pieces sooner (`quiet_window`): the silence each piece's
@@ -4747,7 +4747,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 "(pinned piece)")
         output.write(f"--- AK_SHARD={label} ---\n".encode())
         output.flush()
-        ran, failed, gone = (None, [], None) if only is None else ([], [], [])
+        ran, begun, gone = (None, None, None) if only is None else ([], [], [])
+        failed = []
         start, stops, timeout = output.tell(), [], kwargs.pop("on_timeout", None)
 
         def stopped(why, pid):
@@ -4758,7 +4759,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         result = worker.boxed(
             ["bash", "-c", command], limit, cwd=str(cwd), activity=activity, output=output,
             env={**env, "AK_SHARD": share}, times=times, only=only, ran=ran, failed=failed,
-            absent=gone, flaky=flaky, used=used, on_timeout=stopped, **prepare, **kwargs)
+            started=begun, absent=gone, flaky=flaky, used=used, on_timeout=stopped,
+            **prepare, **kwargs)
         observed(shard, result[0], result[2])
         code, text, killed = outcome(result, failed if only is None else [], output, start)
         both = only is not None and not killed and code == 0 and _selection_failures(
@@ -4786,7 +4788,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             if requested is not None:
                 requested.update(only)
             if stops == ["silence"]:
-                confirmed[shard] = unfinished(ran, activity, failed, start, only=only)
+                confirmed[shard] = unfinished(ran, activity, failed, start, only=only, started=begun)
             else:
                 confirmed[shard] = [test for test in only if code and ran_to_end(code)
                                     and not killed and test in ran and test in failed]
@@ -5086,6 +5088,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         log(f"AK_SHARD={label} on {machines.label(there.alias)}" if there else
                             f"AK_SHARD={label} runs here: {reason}")
                 stream, tests, ran = Output(), [], []
+                begun = [] if only is not None else None
                 track_flakes = bool(only) or flaky is not None
                 reported = [] if track_flakes or split_attempts is not None else None
                 own = {**env, "AK_SHARD": shard if only is None else "1/1"}
@@ -5099,8 +5102,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             there and there.alias, narrow=only is not None) as ended:
                         here = {} if there else {"cpu": measure.cpu, "quiet": measure.quiet,
                                                  "times": times, "only": only, "failed": tests,
-                                                 "ran": ran, "flaky": reported, "used": ended,
-                                                 **prepare}
+                                                 "ran": ran, "started": begun, "flaky": reported,
+                                                 "used": ended, **prepare}
                         code, killed = None, False
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
@@ -5165,7 +5168,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             note_attempt(shard, only, tests, True)
                         return None
                     if not speculative and stops == ["silence"]:
-                        tests[:] = unfinished(ran, piece, tests, only=only)
+                        tests[:] = unfinished(ran, piece, tests, only=only, started=begun)
                         if not first and not tests:
                             # Naming no test it had not ended, the suite is red whole
                             # (`land.red_part`): what its siblings end in changes nothing.

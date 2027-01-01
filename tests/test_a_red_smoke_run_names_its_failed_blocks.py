@@ -89,6 +89,19 @@ class ARedSmokeRunNamesItsFailedBlocks(unittest.TestCase):
         read = lambda path: path.read_text().splitlines() if path.exists() else []
         return proc, read(files["log"]), read(files["failed"]), read(files["ran"])
 
+    def test_setup_stopping_before_a_listed_block_leaves_it_unstarted(self):
+        listed = [f"tests/{STATIC_CHECKS[0]}.py", "tests/gate_contract.py", "tests/smoke.sh"]
+        block = "tests/smoke.sh#beta"
+        with tempfile.TemporaryDirectory() as tmp:
+            for stop in ("3", ""):
+                report = Path(tmp) / f"started{stop}"
+                proc, _, _, _ = self.landing(only=[*listed, block], AK_STARTED=str(report),
+                                              ACME_EXIT=stop)
+                self.assertEqual(proc.returncode, int(stop or 0), proc.stdout + proc.stderr)
+                seen = report.read_text().splitlines()
+                self.assertTrue(set(listed) <= set(seen))
+                self.assertEqual(block in seen, not stop)
+
     def test_a_failed_check_names_its_block_once(self):
         proc, log, failed, _ = self.landing(fails="beta")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
