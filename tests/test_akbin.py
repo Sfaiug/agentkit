@@ -112,6 +112,28 @@ class Runner(unittest.TestCase):
                 self.assertEqual(probed, probes)
                 self.assertEqual(mark.exists(), built[1])
 
+    def test_boxable_probes_the_requested_box_and_caches_each_independently(self):
+        pid_box = (*_FILES, "--unshare-pid", "--proc", "/proc")
+        self.addCleanup(boxable.cache_clear)
+        for allowed in ((), (pid_box,), (pid_box, _BOX)):
+            boxable.cache_clear()
+            probed = []
+
+            def bwrap(argv, **_kw):
+                probed.append(tuple(argv))
+                rc = 0 if any(tuple(argv) == (*box, "--", "true") for box in allowed) else 1
+                return subprocess.CompletedProcess(argv, rc, "", "")
+
+            with patch.dict(os.environ, {"AKBIN_BOXABLE_FILE": ""}), \
+                    patch("fixtures.akbin.shutil.which", return_value="bwrap"), \
+                    patch("fixtures.akbin.subprocess.run", bwrap):
+                for _ in range(2):
+                    self.assertEqual(boxable(pid_box), pid_box in allowed)
+                    self.assertEqual(boxable(), _BOX in allowed)
+                    self.assertEqual(boxable(_BOX), _BOX in allowed)
+                    self.assertEqual(boxable(list(_BOX)), _BOX in allowed)
+            self.assertEqual(probed, [(*pid_box, "--", "true"), (*_BOX, "--", "true")])
+
     @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
     def test_a_file_run_in_one_box_waits_for_one_network_and_keeps_its_exit(self):
         built = self.home.log("built")

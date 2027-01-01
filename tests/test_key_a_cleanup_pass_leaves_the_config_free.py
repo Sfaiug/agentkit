@@ -70,7 +70,7 @@ def gc_cmd(home, *args, timeout=30):
     return home.run(*home.box(BOX), AK, "run", "gc", *args, timeout=timeout)
 
 
-@unittest.skipUnless(boxable() and REAL_TMUX, "no bwrap or tmux installed")
+@unittest.skipUnless(boxable(BOX) and REAL_TMUX, "no bwrap or tmux installed")
 class ConfigFreeDuringCleanup(unittest.TestCase):
     def test_a_config_save_completes_while_a_cleanup_pass_is_held_open(self):
         with Home() as home:
@@ -140,7 +140,7 @@ class ConfigFreeDuringCleanup(unittest.TestCase):
             self.assertFalse(session.exists())
 
 
-@unittest.skipUnless(boxable(), "no bwrap able to box a collection here")
+@unittest.skipUnless(boxable(BOX), "no bwrap able to box a collection here")
 class ConfigTmpAndStateLock(unittest.TestCase):
     def test_a_week_old_config_tmp_at_homes_top_stays_off_the_plan_and_untouched(self):
         with Home() as home:
