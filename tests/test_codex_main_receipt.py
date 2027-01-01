@@ -143,17 +143,18 @@ class MainReceipt(LocalPeer, FreshStart):
             self.check(expected, newer, turns(result, 4), at=100.5, deadline=deadline, tick=1,
                        packets=[READ, LIST, older(4, "older")])
 
-    def _look_never(self, expected, *queued, moved=100, page=None, full=None, **extra):
+    def _look_never(self, expected, *queued, moved=100, page=None, whole=None, then=(), full=None, **extra):
+        """`whole` is the last turn read whole, `then` the steps after it, `full` the last reply's bytes."""
         data = {"data": [{"id": "turn-99", "items": [OTHER], "startedAt": 99}] if page is None else page}
-        queue = (QUEUE, {"data": [{"id": f"queued-{name}", "clientUserMessageId": name} for name in queued], **extra})
-        # a queue that did not say is asked once more; the reply to a whole read stands ready, asked for or not
-        steps = [queue, (READ, {"thread": {"id": "main", "updatedAt": moved}}), (LIST, data),
-                 *[queue] * bool(extra.get("nextCursor")), (WHOLE, data)]
+        queue = {"data": [{"id": f"queued-{name}", "clientUserMessageId": name} for name in queued], **extra}
+        steps = [(LIST, data), (QUEUE, queue), (READ, {"thread": {"id": "main", "updatedAt": moved}}),
+                 *[(LIST, data)] * (moved == 100), (WHOLE, whole or data), *then]
         replies = [frame({"id": serial, "result": result}) for serial, (_, result) in enumerate(steps, 3)]
         asked = [request | {"id": serial} for serial, (request, _) in enumerate(steps, 3)]
-        unread = expected or MESSAGE in queued or extra.get("nextCursor")
+        # the later replies stand ready, asked for or not
+        last = 1 if expected else 2 if MESSAGE in queued or extra.get("nextCursor") else None
         self.check(expected, *replies[:-1], full or replies[-1], at=100.5, status="idle", whole=True,
-                   packets=[READ, *(asked[:-1] if unread else asked)])
+                   packets=[READ, *asked[:last]])
 
     def test_never_arrived(self):
         """Offered longer than LOST_AFTER ago, in no queue and no turn since, and its launch and
@@ -161,9 +162,14 @@ class MainReceipt(LocalPeer, FreshStart):
         codex.time.time.return_value += 1
         os.utime(codex.path_for(config.session_record("acme")), (100, 100))
         before = [{"id": "turn-99", "items": [OTHER], "startedAt": 99}]
-        too_large = b"\x81\x7f" + (17 << 20).to_bytes(8, "big")      # a frame no look reads: the summary's word stands
-        closed, refused = b"\x88\x00", frame({"id": 6, "error": {"message": "failed to load rollout"}})
-        for exp, queued, kw in ((False, (), dict(nextCursor=None)), (False, ("other",), dict(page=[])),
+        too_large = b"\x81\x7f" + (17 << 20).to_bytes(8, "big")      # a frame no look reads
+        closed, refused = b"\x88\x00", frame({"id": 7, "error": {"message": "failed to load rollout"}})
+        # one begun since the offer may have the line behind its owner's message, one from before has not
+        since = {"id": "turn-100", "items": [OTHER], "startedAt": 100}
+        beyond = dict(page=[since, *before], whole={"data": [since], "nextCursor": "older"}, full=too_large,
+                      then=[(WHOLE | {"params": WHOLE["params"] | {"cursor": "older"}}, None)])
+        for exp, queued, kw in ((None, (), dict(page=[since, *before], full=too_large)), (False, (), beyond),
+                                (False, (), dict(nextCursor=None)), (False, ("other",), dict(page=[])),
                                 (False, (), dict(full=too_large)), (None, (MESSAGE,), dict(full=too_large)),
                                 (None, (), dict(full=closed)), (None, (), dict(full=refused)),
                                 (True, (), dict(page=[TURN | {"startedAt": 101}])),
@@ -171,9 +177,6 @@ class MainReceipt(LocalPeer, FreshStart):
                                 *( (None, (), dict(moved=m)) for m in (101, 0, None) ),
                                 *( (None, (), dict(page=p)) for p in ([None], [before[0], None]) )):
             self._look_never(exp, *queued, **kw)
-        self.check(True, frame({"id": 3, "error": {"message": "unsupported"}}),
-                   turns([TURN | {"startedAt": 101}], 4), at=100.5, status="idle",
-                   packets=[READ, QUEUE | {"id": 3}, LIST | {"id": 4}], whole=True)
         os.utime(codex.path_for(config.session_record("acme")), (101, 101))
         self.check(None, turns(before, 3), at=100.5, status="idle")
 

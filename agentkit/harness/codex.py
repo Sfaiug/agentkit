@@ -2262,34 +2262,39 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
         return any(entry.get("clientUserMessageId") == message_id for entry in entries)
 
     def read(client, target):
-        held = absent = None
-        launch = since is not None and old(offered_at) and path_for(config.session_record(name) or {})
-        with contextlib.suppress(OSError, config.Error):
-            if launch and old(launch.stat().st_mtime):
-                held = queued(client)
-                thread = client.call("thread/read", {"threadId": expected, "includeTurns": False}).get("thread")
-                # in the queue no more, and nothing there has moved for LOST_AFTER
-                if (held is False and isinstance(thread, dict) and thread.get("id") == expected
-                        and type(thread.get("updatedAt")) is int and old(thread["updatedAt"])):
-                    absent = False
-        found = pages(client, params, absent)
+        if pages(client, params):
+            return True
         # What the queue holds no turn has yet.  One of hours takes 2 to 5.5 s to read whole
         # (1 Jan 2027), which its caller needs to begin that line (`start_submission`): none is
         # unless the queue says that it does not hold it.
-        if found is None and held is None:
-            with contextlib.suppress(OSError, config.Error):
-                held = queued(client)
-        if found or held is not False:
-            return found
+        held = None
+        with contextlib.suppress(OSError, config.Error):
+            held = queued(client)
+        if held is not False:
+            return None
+        absent, listed, whole = None, {}, {}
+        launch = since is not None and old(offered_at) and path_for(config.session_record(name) or {})
+        with contextlib.suppress(OSError, config.Error):
+            if launch and old(launch.stat().st_mtime):
+                thread = client.call("thread/read", {"threadId": expected, "includeTurns": False}).get("thread")
+                if (isinstance(thread, dict) and thread.get("id") == expected
+                        and type(thread.get("updatedAt")) is int and old(thread["updatedAt"])):
+                    # listed afresh: the line may have left the queue for a turn since the first look
+                    absent = pages(client, params, False, listed)
+        if absent:
+            return True
         # A summary gives a turn's first message alone: one that went into a turn its owner had
-        # just begun stands behind theirs (measured on 0.180.0, 27 Dec 2026).  Where that whole
-        # turn is too large to read, what its summary said stands.
-        with contextlib.suppress(_TooLarge):
-            return pages(client, params | {"limit": 1, "itemsView": "full"}, absent)
-        return found
+        # just begun stands behind theirs (measured on 0.180.0, 27 Dec 2026).
+        try:
+            return pages(client, params | {"limit": 1, "itemsView": "full"}, absent, whole)
+        except _TooLarge:
+            # that turn may have the line, unless every one begun since the offer was read
+            return absent if all(at < since or turn in whole for turn, at in listed.items()) else None
 
-    def pages(client, params, absent):
-        page, cursors, seen = client.call("thread/turns/list", params), set(), set()
+    def pages(client, params, absent=None, seen=None):
+        """True where a turn has the line, `absent` where none since the offer does, else None.
+        `seen` is given when each turn read began."""
+        page, cursors, seen = client.call("thread/turns/list", params), set(), {} if seen is None else seen
         while True:
             turns, cursor = page.get("data"), page.get("nextCursor")
             if not isinstance(turns, list):
@@ -2308,7 +2313,7 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
                 if (not named(turn) or turn["id"] in seen
                         or type(turn.get("startedAt")) is not int):
                     return None
-                seen.add(turn["id"])
+                seen[turn["id"]] = turn["startedAt"]
             # a turn started before the offer puts the result, had it arrived, on a page read
             if any(turn["startedAt"] < since for turn in turns) or cursor is None:
                 return absent
