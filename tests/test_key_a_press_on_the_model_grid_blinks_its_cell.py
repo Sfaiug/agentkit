@@ -1,7 +1,7 @@
 """A press on `c`'s model grid that changed what a cell shows blinks that cell while the clock
-stands: Space on the second model's worker mark (off), and → to its effort then Space, those
+stands: Space on the second model's worker mark (off), and the xhigh of its effort's list, those
 cells on the accent, their characters and all else as before.  Past motion.FADE and what moves
-after, the grid matches one opened afresh at rest, the mark on and the effort one step on (the
+after, the grid matches one opened afresh at rest, the mark on and the effort ticked (the
 owner, 28 Nov 2026); presses that change nothing are held in
 tests/test_a_press_that_changes_nothing_blinks_nothing.py.
 Black-box (tests/fixtures/akterm.py): each screen whole from tmux, the clock in AK_MOTION_CLOCK."""
@@ -73,19 +73,19 @@ class APressOnTheModelGridBlinksItsCell(unittest.TestCase):
         after = self.past(opus)
         self.assertIn("■", cell_text(after[opus]))
 
-        self.move = ("Down", "Right", "Right")
-        self.term.keys("Right")
-        self.shows(lambda rows: "high" in cell_text(rows[opus]))
+        self.move = ("Down", "Right", "Right", "Space", "Down")
+        self.term.keys("Right", "Space", "Down")
+        effort = opus + 5       # the fourth of its list, whose inside is the line's cell
+        self.shows(lambda rows: "xhigh" in cell_text(rows[effort]))
         before = self.settled()
-        effort = lit(before[opus])
-        self.assertIn("high", cell_text(before[opus]))
+        self.assertIn("□", cell_text(before[effort]))
+        inside = range(plain(before[effort]).index("│") + 1, plain(before[effort]).rindex("│"))
 
-        self.reached = lambda rows: plain(rows[opus]).startswith("›") and "xhigh" in cell_text(
-            rows[opus])
+        self.reached = lambda rows: "■ xhigh" in cell_text(rows[effort])
         self.term.keys("Space")
-        self.blinks(before, opus, effort)
-        after = self.past(opus)
-        self.assertIn("xhigh", cell_text(after[opus]))
+        self.blinks(before, effort, inside)
+        after = self.past(effort)
+        self.assertIn("■ xhigh", cell_text(after[effort]))
 
     def test_a_model_taken_in_from_its_harness_s_list_blinks_its_line(self):
         self.move = ()

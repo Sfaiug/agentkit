@@ -63,7 +63,7 @@ class TwoSeatsOnOneModel(unittest.TestCase):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class SeatsFromBefore(unittest.TestCase):
-    """Fable is `xhigh` in the shipped config, and a step on `c` takes it to `max`."""
+    """Fable is `xhigh` in the shipped config, and a pick on `c` takes it to `max`."""
 
     def setUp(self):
         self.home = Home()
@@ -76,60 +76,51 @@ class SeatsFromBefore(unittest.TestCase):
         Seat(self.home, name, model="fable", cwd=self.rig.path, alive=False, planned=True,
              record={"reviewers": ["astra"]})
 
-    def step_fable(self, build=False):
-        """A step of Fable's effort on a fresh window's `c`, waited
-        on until saved, a seat from before made while it is open."""
+    def pick_max(self, key, *to):
+        """Fable marked to go on with the role `to` leads to on a fresh window's `c`, and its
+        effort `key` picked there, waited on until saved, a seat from before made meanwhile."""
         config = self.home.path / ".agentkit/config.toml"
         term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("c config")
         term.keys("c")
-        term.wait("› Fable 5.1")
-        if build:
-            term.keys("Right", "Space")     # mark Fable to build so its entry effort steps
-            term.wait(lambda screen: any(line[2:].startswith("Fable 5.1 ")
-                                         and "■" in line for line in screen.split("\n")))
-        else:
-            term.wait(lambda screen: any(line[2:].startswith("Fable 5.1 ")
-                                         and line[11:].replace("]", "] ").split()[0].strip("[]") == "■"
-                                         for line in screen.split("\n")))
-        before = config.read_bytes()
+        term.wait("a apply to current sessions")
+        term.keys(*to, "w")
+        term.wait(lambda screen: any(line[2:].startswith("Fable 5.1 ")
+                                     and "▒" in line for line in screen.split("\n")))
         self.seat("atoll-new")
-        term.keys("Right", "Space")     # onto that effort, and a step
-        deadline = time.monotonic() + 30
-        while config.read_bytes() == before:
-            self.assertLess(time.monotonic(), deadline, "the step was never saved")
-            time.sleep(0.05)
-        self.assertEqual(akconfig.read(self.home)["models"]["fable"][
-            "exec_effort" if build else "effort"], "max")
+        term.keys("Right")
+        term.tick("max")
+        until(lambda: akconfig.read(self.home)["models"]["fable"].get(key) == "max")
 
-    def keeps_its_effort(self, build=False):
+    def keeps_its_effort(self, key, *to):
         self.assertEqual(run_in(self, "atoll-ran", "Build before")[1], {"xhigh"})
-        self.step_fable(build)
+        self.pick_max(key, *to)
         self.assertEqual(run_in(self, "atoll-ran", "Build after")[1], {"xhigh"})
         self.assertEqual(run_in(self, "atoll-new", "Build first after")[1], {"xhigh"})
 
     def test_with_model_tables(self):
-        akconfig.write(self.home, {"fable": "claude", "astra": "codex"})
-        self.keeps_its_effort()
+        akconfig.write(self.home, {"astra": "codex", "fable": "claude"}, workers=["astra"])
+        self.keeps_its_effort("effort", "Down", "Down")        # past Claude Code
 
     def test_with_no_model_tables(self):
         (self.home.path / ".agentkit/config.toml").write_text("# no tables: the shipped config\n")
-        self.keeps_its_effort(build=True)
+        self.keeps_its_effort("exec_effort", "Right")
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class RenamedWhileTheStepWaits(unittest.TestCase):
-    """A rename holds the seat's lock while it waits for the new name's, held here, so a step of
-    Fable's build effort on a fresh window's `c`, `xhigh` to `max`, waits for the seat's lock."""
+class RenamedWhileThePickWaits(unittest.TestCase):
+    """A rename holds the seat's lock while it waits for the new name's, held here, so a pick of
+    Fable's build effort on a fresh window's `c`, `max` for `xhigh`, waits for the seat's lock."""
 
     def setUp(self):
         self.home = Home()
         self.addCleanup(self.home.close)
         self.rig = Rig(self.home, "widgets")
         self.fakes = fakeadapter.install(self.home, claude="work", codex="pass")
-        akconfig.write(self.home, {"fable": "claude", "astra": "codex"})
+        akconfig.write(self.home, {"fable": "claude", "astra": "codex"}, workers=["astra"],
+                       extra='[defaults.continue_with]\nworkers = ["fable"]')
 
     def test_the_seat_builds_at_its_effort_under_its_new_name(self):
         config = self.home.path / ".agentkit/config.toml"
@@ -149,9 +140,9 @@ class RenamedWhileTheStepWaits(unittest.TestCase):
             # an earlier transient record lock (e.g. a background read) before rename_session runs.
             until(lambda: waited_for(new) or rename.poll() is not None)
             self.assertIsNone(rename.poll(), self.home.log("spawn-1.err").read_text())
-            term.keys("Right", "Right", "Right")
-            term.wait("␣ step")
-            term.keys("Space")
+            term.keys("Right", "Right", "Right", "Space")
+            term.wait("│[●]xhigh")
+            term.keys("Down", "Space")
             term.wait("saving config")
             until(lambda: waited_for(old))
         self.assertEqual(rename.wait(timeout=30), 0, self.home.log("spawn-1.err").read_text())

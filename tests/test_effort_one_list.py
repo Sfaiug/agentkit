@@ -1,4 +1,4 @@
-"""Steps walk each model's own catalog, as drawn on `c`. Offline."""
+"""A model's list holds its own catalog's efforts, as drawn on `c`. Offline."""
 
 from contextlib import ExitStack
 import os
@@ -69,8 +69,12 @@ class OneList(unittest.TestCase):
         return line.split()[-1]
 
     def step(self, name, step=1):
-        self.assertEqual(menu.config_effort(self.cfg, name, step), "")
-        return self.cfg["models"][name]["effort"]
+        """The effort next to its own in the list `c` opens, picked: its own again at an end."""
+        entry = self.cfg["models"][name]
+        levels = menu.effort_levels(entry, self.cfg)
+        to = levels[min(levels.index(entry["effort"]) + step, len(levels) - 1)]
+        menu.pick_effort(self.cfg, name, to, "orchestrator", {"orchestrator": name})
+        return entry["effort"]
 
     def test_deepseek_counts_and_walks_its_catalog_row(self):
         self.assertEqual(self.shown("deepseek"), "low")

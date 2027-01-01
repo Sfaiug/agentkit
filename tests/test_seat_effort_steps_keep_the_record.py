@@ -1,6 +1,7 @@
-"""A seat's build or review effort step its `c` applies sets its
-keys on its record as it stands, so a key saved since the screen opened is kept; a step of its
-orchestrator's effort writes nothing itself, handing the level to the seat's move; the open
+"""A build or review effort picked on a seat's `c` sets its
+keys on its record as it stands, so a key saved since the screen opened is kept, and a tick moves
+the efforts of its role alone; one picked for its
+orchestrator writes nothing itself, handing the level to the seat's move; the open
 screen then holds what was saved.
 
 In-process, in a throwaway HOME (tests/fixtures/sandbox.py): seat `fix-api` on the shipped
@@ -32,8 +33,7 @@ class SeatEffortSteps(Sandbox):
 
     def stepped(self, role):    # Opus's `role` effort on its lowest, held on the page alone
         held, before = {}, self.held()
-        note = menu.config_effort(self.cfg, "opus", 2, role=role, wrap=True,
-                                  seat=(self.selected, held))
+        note = menu.pick_effort(self.cfg, "opus", "low", role, self.selected, held)
         self.assertEqual((note, self.held()), ("", before))
         return held
 
@@ -44,18 +44,18 @@ class SeatEffortSteps(Sandbox):
                          {"effort": "xhigh", "review_effort": "high", "exec_effort": "low"})
         self.assertEqual(self.selected["efforts"], self.held())
 
-    def test_a_step_moves_the_one_effort_a_seat_ticks_and_nothing_else(self):
+    def test_a_tick_moves_the_efforts_a_seat_ticks_and_nothing_else(self):
         # its page and its runs go by the tick; Astra's waits for when it builds here again
         ticks = {"executor": {"opus": ["high"], "astra": ["low"]}, "reviewer": {"opus": ["low", "max"]}}
         for name in ("acme", audit.NAME):       # the audit's seat holds no efforts of its own
             with self.subTest(name):
                 config.save_session(self.cfg, name, "opus", ["opus", "astra"], {"role_choices": ticks})
                 config.update_session(name, workers=["opus"])
-                selected, held = config.load_session(self.cfg, name), {}
+                selected = config.load_session(self.cfg, name)
                 before = dict(selected)
-                self.assertEqual(menu.config_effort(self.cfg, "opus", 1, role="executor",
-                                                    seat=(selected, held)), "")
-                self.assertEqual(menu.apply_held(self.cfg, (name, selected), held, None), "")
+                for word in "xhigh", "high":        # one on, the other off
+                    self.assertEqual(menu.tick_effort(self.cfg, name, selected, {}, "opus", 1,
+                                                      word, None, None, False, None), "")
                 now = {**ticks, "executor": {**ticks["executor"], "opus": ["xhigh"]}}
                 after = {**before, "role_choices": now, "given": [["reviewer", "opus", e] for e in ("low", "max")]}
                 self.assertEqual(config.load_session(self.cfg, name), after)
