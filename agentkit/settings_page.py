@@ -89,7 +89,7 @@ def show(cfg):
     """`config · settings` until Esc: the sentences (`_said`), a rule and the rows (`_rows`) of the
     setting a key or a press last went to.  Enter, Space, a click or ↓ off the last sentence lights
     the row in force; Enter and Space save a lit row at once, a click the row it is on, which
-    blinks; Esc and ↑ go back to the setting's sentence."""
+    blinks where the ● moved to it; Esc and ↑ go back to the setting's sentence."""
     terminal.keep_lit()       # one is always lit: the pointer off them all keeps it so
     here, top, note, flash, clock = ("row", ORDER[0]), 0, "", None, menu.motion.Clock(page=True)
     key = here[1]
@@ -129,11 +129,10 @@ def show(cfg):
         elif press and len(here) == 2 or not press and len(here) > len(was):    # ↓ onto the rows
             key = (here if press else was)[1]       # those of the setting lit, by the pointer too
             here = ("row", key, held[key])
-        elif press and (here[2] != held[key]        # or a mistyped one, read as the row it is on
-                        or type(here[2]) is not type(cfg.get(key, here[2]))):
+        elif press:       # the one in force too: config.toml may hold none yet, or one mistyped
             before = copy.deepcopy(cfg)
             cfg[key] = here[2]
             note = menu._saved(cfg, cfg, before)
-            flash = None if note else (here,)
+            flash = None if note or here[2] == held[key] else (here,)
         elif here != was:
             key = here[1]

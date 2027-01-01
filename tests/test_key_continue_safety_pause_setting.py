@@ -32,16 +32,18 @@ def shows(*said):
 class ContinueSafetyPauseSetting(unittest.TestCase):
     def settings(self, size, settings=None):
         """`config · settings` in a terminal of `size` over a config.toml of top-level `settings`,
-        its last sentence's cell lit."""
+        its last sentence's cell lit and nothing written by opening it."""
         self.home = Home()
         self.addCleanup(self.home.close)
         self.path = akconfig.write(self.home, {"alpha": "claude"}, settings=settings)
+        written = self.path.read_bytes()
         fakeadapter.install(self.home, claude="pass")
         term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
         term.open("Settings")
         screen = term.wait("[300]")
         for _ in range(8):          # a key at a time: a narrow page wraps its sentences
             if re.search(r"\[(waits for me|goes on by itself)\]", screen):
+                self.assertEqual(self.path.read_bytes(), written)
                 return term
             term.keys("Down")
             screen = term.wait(lambda now, was=lines(screen)[1:]: lines(now)[1:] != was)
@@ -50,8 +52,9 @@ class ContinueSafetyPauseSetting(unittest.TestCase):
     def test_a_session_waits_until_the_owner_chooses_and_each_choice_is_written_at_once(self):
         term = self.settings((100, 40))
         term.wait(shows(f"{SAID} [waits for me]", "  ○ goes on by itself", "  ● waits for me"))
-        self.assertNotIn(KEY, self.path.read_text())
-        term.keys("Space", "Up", "Space")
+        term.keys("Space", "Enter")     # the choice in force is written too
+        term.wait(lambda _: akconfig.read(self.home).get(KEY) is False)
+        term.keys("Up", "Space")
         term.wait(shows(f"{SAID}  goes on by itself", "› ● goes on by itself", "  ○ waits for me"))
         self.assertRegex(self.path.read_text(), rf"(?m)^{KEY} = true$")
         term.keys("Down", "Enter")
@@ -70,10 +73,8 @@ class ContinueSafetyPauseSetting(unittest.TestCase):
         for value in ("true", "yes", 1, [True]):
             with self.subTest(value=value):
                 term = self.settings((100, 40), {KEY: value})
-                before = self.path.read_bytes()
                 term.wait(shows(f"{SAID} [waits for me]", "  ○ goes on by itself", "  ● waits for me"))
-                self.assertEqual(self.path.read_bytes(), before)
-                term.keys("Space", "Space")     # the choice it reads as is written over it too
+                term.keys("Space", "Space")
                 term.wait(lambda _: akconfig.read(self.home)[KEY] is False)
                 term.keys("Up", "Space")
                 term.wait(shows("› ● goes on by itself"))
