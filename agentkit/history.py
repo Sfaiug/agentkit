@@ -297,12 +297,15 @@ CREATE TABLE IF NOT EXISTS done_checks (
 # As for a run's roles, keep the harness and model id of both checker and orchestrator.
 # The fingerprint compares only the owner's words and plan, whatever the turn saw beside them.
 # The counts are the checking turn's, its models summed, NULL where it reported none ak can read.
-# `seat` comes last, so a table that has it has them.
+# `seat` comes after them, so a table that has it has them.
+# `asks_once` is 1 where what several models found missing from the same ask on counts as one in
+# `gaps`, NULL on a row from before it, which may count it once for each.
 DONE_CHECK_MIGRATIONS = (("checker", "TEXT"), ("checker_harness", "TEXT"), ("checker_model", "TEXT"),
                          ("seconds", "REAL"), ("fingerprint", "TEXT"),
                          ("orchestrator_harness", "TEXT"), ("orchestrator_model", "TEXT"),
                          ("input", "INTEGER"), ("cache_write", "INTEGER"),
-                         ("cache_read", "INTEGER"), ("output", "INTEGER"), ("seat", "REAL"))
+                         ("cache_read", "INTEGER"), ("output", "INTEGER"), ("seat", "REAL"),
+                         ("asks_once", "INTEGER"))
 # Each meter of every fresh reading a probe or a worker turn took (`usage._keep`), as read and
 # at the moment it was measured: state/usage.json keeps only the latest reading, and setting a
 # plan's meter against the tokens spent on it takes the readings over time.  `account` is
@@ -2083,11 +2086,12 @@ def done(conversation, at, began, runs=(), *, work=None, seat=None, log=None):
     _write(insert, log)
 
 
-def done_check(session, at, gaps, *, checker, seconds, fingerprint, seat):
+def done_check(session, at, gaps, *, checker, seconds, fingerprint, seat, asks_once=None):
     """A done check of seat `session` that ended `at`, finding `gaps` of its owner's asks not in
     the work, under the orchestrator and effort the record it leads to names then: read before
     the write waits for the history, so a switch meanwhile goes to the next check.  `seat` is
-    the `seat_key` of the record it checked."""
+    the `seat_key` of the record it checked, `asks_once` whether what several models found
+    missing from the same ask on counts as one of them."""
     try:
         record = config.resolved_record(session) or {}
     except config.Error:
@@ -2099,10 +2103,10 @@ def done_check(session, at, gaps, *, checker, seconds, fingerprint, seat):
     _write(lambda connection: connection.execute(
         "INSERT INTO done_checks (session, model, effort, orchestrator_harness, orchestrator_model, "
         "at, gaps, checker, checker_harness, checker_model, seconds, fingerprint, "
-        "input, cache_write, cache_read, output, seat) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "input, cache_write, cache_read, output, seat, asks_once) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (session, model, effort, *release, at, gaps, name, harness, model_id, seconds, fingerprint,
-         *counts, seat)))
+         *counts, seat, asks_once)))
 
 
 def dones(since, until):
