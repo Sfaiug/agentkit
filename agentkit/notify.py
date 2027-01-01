@@ -1422,10 +1422,7 @@ def _carry_card(session, card):
     carried = {"completed": card["completed"]} if card.get("completed") else {}
     went = {} if _queue_settled(card) else _retire(card)
     # An alert of ak's own asks on through its seat's turns, waits and dialogs, each an episode of its own.
-    notice, alert = last(session, include_seen=True) or {}, card.get("delivered_alert")
-    if notice.get("watcher") and went.get("text") == notice["text"] and went["created_at"] >= notice.get("time", math.inf):
-        alert = notice["time"]
-    if alert:
+    if alert := went.get("alert") or card.get("delivered_alert"):
         carried["delivered_alert"] = alert
     seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
             for q in ids if isinstance(q, str) and q]
@@ -1666,13 +1663,11 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     if asking and hold:
         return 0
     previous = last(session, include_seen=True)
-    text = answer["reason"]
+    text, alert = answer["reason"], None
     # the seat's word shows its notice on one line; the card carries the notice as written
     if previous and " ".join(str(previous["text"]).split()) == text:
         text = previous["text"]
-        if previous.get("time", 0) == card.get("delivered_alert"):
-            _card_write(session, {**card, "sent": True})    # Discord took it in an episode before this one
-            return 0
+        alert = previous.get("watcher") and previous.get("time")
     elif asking and "question_source" not in answer:     # a dialog's own words may name no question
         text = ALSO.join([text, *(q["text"] for q in watch.questions_kept(watch.seat_read(session).get("unasked")))])
     payload = channels.card_payload(title(kind, session))
@@ -1701,6 +1696,10 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                      "status": "pending", "attempts": 0, "next_attempt": 0}
             if kind == "done" and completion:
                 event["completion"] = completion
+            if alert:       # one Discord took in an episode before this stands here as it went
+                event["alert"] = alert
+                if alert == card.get("delivered_alert"):
+                    event.update(status="delivered", next_attempt=None)
             if question_ids:
                 event["question_ids"] = question_ids
                 if "question_rule" in answer:       # confirmed on screen, not in the chat
@@ -1720,7 +1719,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         if kind == "done" and event.get("completion"):
             card["completed"] = event["completion"]
         _card_write(session, card)
-        if fresh:
+        if fresh and event["status"] == "pending":
             prior = card.get("terminal_queue")
             already = terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
             enabled = True     # a broken destination blocks delivery, not the seat's own notice
