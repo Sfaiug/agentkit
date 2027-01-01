@@ -25,7 +25,7 @@ step is one rename or one write, and one cut off is done again by the next move.
 """
 
 import ctypes
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 import errno
 import fcntl
 import json
@@ -141,12 +141,15 @@ def keeper():
     return not config.server_alias() or (config.TMP / standby.FOLDER).is_dir()
 
 
-def kept():
+def kept(sure=False):
     """The last final version while a move is not final: the folder of the bin/ak
-    `keep_link` names, else None."""
+    `keep_link` names, else None.  A link there that cannot be read is None too, or with `sure`
+    the error."""
     try:
         return Path(os.readlink(keep_link())).parents[1]
-    except OSError:
+    except OSError as exc:
+        if sure and not isinstance(exc, FileNotFoundError):
+            raise
         return None
 
 
@@ -434,11 +437,12 @@ def repair(*paths):
                                                      if (path / ".git").is_file()))[0] == 0
 
 
-def _busy(path, held, needed):
-    """Whether `path` resolves to a held location or is a folder `needed` has the stat of, failing
-    closed if resolution fails."""
+def _busy(path, seen, held, needed):
+    """Whether `path` resolves to a held location, is a folder `needed` has the stat of or is no
+    longer the entry whose lstat is `seen`, failing closed if any of it cannot be read."""
     try:
-        return (retention.busy(path.resolve(), held)
+        return (not os.path.samestat(path.lstat(), seen)
+                or retention.busy(path.resolve(), held)
                 or any(os.path.samestat(path.stat(), folder) for folder in needed))
     except (OSError, RuntimeError):
         return True
@@ -468,24 +472,28 @@ def _tidy(live):
     found = _repair_all(live)
     if found is None:
         return      # a record still crossed would have git remove the live one's
-    held, keep = gc.tmp_processes()[0], kept()
-    places = [keep] if keep else []
-    if held is None and sys.platform == "darwin":
-        # No /proc says here what is in use.  But a Mac is only ever a client, which starts nothing
-        # from a version swapped out but `kept`: what stays is `live` and where this update works.
-        held = set()
-        places.append(live)
-        with suppress(OSError):     # that folder is gone already
-            places += [Path.cwd(), *Path.cwd().parents]
-        found = [path for path in found if not path.is_symlink()]   # a link is no version of ak's
-    if held is None:
+    held = gc.tmp_processes()[0]
+    mac = held is None and sys.platform == "darwin"
+    if held is None and not mac:
         return      # unknown process use keeps every version; skip every git status
-    needed = []     # not by path: a linked HOME, or a Mac's letter case, spells one folder two ways
-    for place in places:
-        with suppress(OSError):     # gone: nothing to keep
-            needed.append(place.stat())
-    for path in found:
-        if _busy(path, held, needed):
+    try:
+        found = {path: path.lstat() for path in found}
+        keep = kept(sure=True)
+        places = [keep] if keep else []
+        if mac:
+            # No /proc says here what is in use.  But a Mac is only ever a client, which starts
+            # nothing from a version swapped out but `kept`: what stays is `live` and where this
+            # update works.
+            held, cwd = set(), Path.cwd()
+            places += [live, cwd, *cwd.parents]
+            # a link is no version of ak's
+            found = {path: seen for path, seen in found.items() if not stat.S_ISLNK(seen.st_mode)}
+        # not by path: a linked HOME, or a Mac's letter case, spells one folder two ways
+        needed = [place.stat() for place in places]
+    except OSError:
+        return      # what has to stay cannot be told from the rest: the next move tries again
+    for path, seen in found.items():
+        if _busy(path, seen, held, needed):
             continue    # skip git status for a version this pass cannot remove
         # A NUL survives run() stripping whitespace even when the whole filename is spaces.
         code, untracked = git(path, "--no-optional-locks", "ls-files", "-z", "--others",
@@ -497,8 +505,8 @@ def _tidy(live):
         # a checkout cut off part way lists only what it never wrote: nobody's work; a status
         # git could not read proves nothing
         changed = code != 0 or any(line[:2] not in (" D", "D ") for line in changes.splitlines())
-        # re-resolve after status: a link can change to a held path while git runs
-        if not changed and not _busy(path, held, needed):
+        # again after status: what git found clean can be another folder or a link by now
+        if not changed and not _busy(path, seen, held, needed):
             remove(path)
 
 

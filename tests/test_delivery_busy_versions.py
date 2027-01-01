@@ -212,12 +212,40 @@ class BusyVersionsTidy(unittest.TestCase):
         self.live = entries["v-clean"]      # as a link at ~/agentkit may name one of them
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(entries["v-busy"] / "agentkit")
+        (targets["held"] / "notes.txt").write_text("edited\n")
+        clone = self.versions_dir / "v-clone"       # no record of git's names it, so a link there
+        run_git(self.root, "clone", "-q", str(self.root / "seed"), str(clone))  # is followed
+
+        def replace_by_link(path):
+            if path == clone:
+                path.rename(self.root / "moved")
+                path.symlink_to(targets["held"])
+
         with patch.object(sys, "platform", "darwin"):
-            self.run_tidy(None)
+            self.run_tidy(None, after_status=replace_by_link)
         changed = {"v-dirty", "v-failed", "v-tracked"}
         self.assertEqual({p.name for p in self.versions_dir.iterdir()},
-                         {"v-clean", "v-busy", "v-kept", "v-raced", *changed})
+                         {"v-clean", "v-busy", "v-kept", "v-raced", "v-clone", *changed})
         self.assertTrue(targets["free"].is_dir())       # what the link there names
+        self.assertEqual((targets["held"] / "notes.txt").read_text(), "edited\n")
+
+    def test_all_stay_while_what_has_to_stay_cannot_be_read(self):
+        entries, held, _ = self.populate()
+        kept, real = entries["v-kept"], Path.stat
+
+        def stat(path, **kw):
+            if path.name == kept.name and kw.get("follow_symlinks", True):
+                raise PermissionError(path)
+            return real(path, **kw)
+
+        for platform, known, failure in (
+                ("linux", held, patch.object(Path, "stat", stat)),
+                ("linux", held, patch.object(os, "readlink", side_effect=PermissionError)),
+                ("darwin", None, patch.object(Path, "stat", stat)),
+                ("darwin", None, patch.object(Path, "cwd", side_effect=PermissionError))):
+            with self.subTest(platform=platform, failure=failure.attribute), \
+                    patch.object(sys, "platform", platform), failure:
+                self.assertEqual(self.run_tidy(known)[3], [])
 
     @patch.object(sys, "platform", "linux")
     def test_unknown_process_snapshot_repairs_all_and_skips_every_status(self):
