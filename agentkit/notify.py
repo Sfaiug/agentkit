@@ -692,6 +692,11 @@ def answer_written(name, at=None, wait=0):
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
+    notice = last(name) or {}
+    turn = watch._stamp(notice.get("turn"))
+    if turn is not None and watch.prompted_since(name, turn):
+        # another has begun there, whoever began it: what fails in that one is an error of its own
+        answered(name, at or time.time(), typed=watch.prompted_at(name))
     since = asked_at(name)
     if since is None:
         return native_answered
@@ -2187,6 +2192,8 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
     if event_id and previous and previous.get("source") == event_id:
         return previous
     extra = {"source": event_id, "watcher": _watcher_source(event_id)}
+    if extra["watcher"]:
+        extra["turn"] = watch.prompted_at(name)     # the last one: the next ends a stall's alert (`answer_written`)
     if extra["watcher"] and watch.owner_question(previous) and not resolved(previous):
         # The seat's own question outranks a watcher's alert: its owner is asked already, and
         # the seat's screen says what the alert would.  Taken in its place, the question was

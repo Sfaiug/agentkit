@@ -662,9 +662,9 @@ def state_lock():
 
 
 def standing(name, stall):
-    """That stall of a seat, or that `usage_refusal`; {} where it began before its owner typed past the alert of one
-    (`stall_over`), though an older read holds it or puts it back: what is there then is a new one.  A login's and a
-    safety check's ask on, and a limit acted on (`handled`) stays so."""
+    """That stall of a seat, or that `usage_refusal`; {} where it began before the next turn, or its owner's word, ended
+    the alert of one (`stall_over`), though an older read holds it or puts it back: what is there then is a new one.  A
+    login's and a safety check's ask on, and a limit acted on (`handled`) stays so."""
     stall = stall if isinstance(stall, dict) else {}
     if stall.get("kind") not in (None, "quiet") or stall.get("handled"):
         return stall

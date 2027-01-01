@@ -15,7 +15,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
-from agentkit import config, notify, orch, statusbar, usage, watch
+from agentkit import config, looker, notify, orch, statusbar, usage, watch
 from fixtures import pane
 from test_seat_error_record import ENDED, SUBSCRIPTION_REFUSAL, answer, api_error, prompt
 from agentkit.harness import claude, codex, muse, opencode
@@ -955,6 +955,31 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         with patch.object(notify, "owner_messages", return_value=[{"at": self.now, "text": "continue"}]):
             notify.answer_written(NAME)
         self.assertIsNone(notify.last(NAME))
+
+    def test_the_next_turn_ends_the_alert_of_an_error_whoever_began_it_and_however_it_goes(self):
+        """A run's result or another seat's message is no word of its owner's.  What fails in its turn has an hour of its own."""
+        post = self.stack.enter_context(patch.object(
+            notify, "post", side_effect=lambda *sent: sent[-1].update(status="delivered") or 0))
+        self.stack.enter_context(patch.object(notify, "installed_at", return_value=0))
+        config.plan_path(NAME).unlink()
+
+        def looks(*waits):
+            for wait in waits:
+                self.now += wait
+                self.meters(20, 20)
+                self.tick()
+                notify.answer_typed(self.logs.append)
+                notify.tick_cards(log=self.logs.append)
+            return self.answer()["word"], post.call_count
+
+        self.gives_up(error := "API Error: 500")
+        for event, self.pane, *after in ("StopFailure", error, ("working", 1), ("needs you", 2)), ("Stop", "Done.\n❯", *[("idle", 2)] * 2):
+            self.assertEqual(looks(99, 99)[0], "needs you")
+            looker.prompted(NAME, None, "", "", "", "{}", lambda _: None, records=[])
+            self.assertEqual(looks(1)[0], "working")
+            config.record_hook_fact(NAME, {"session": NAME, "event": event, "at": self.now})
+            self.assertEqual([looks(1, watch.STALL_WAIT), looks(watch.GIVE_UP, 99)], after)
+        self.assertEqual(self.typed, ["continue"])
 
     def types_at(self, read):
         """They type during either capture, or just as the tick takes the notice lock to alert."""

@@ -269,6 +269,20 @@ class AnswerTypedIntoTurn(Sandbox):
             self.assertEqual(bool(notify.last(SEAT)), left, source)
         self.assertEqual(watch.seat_read(SEAT)["stall_over"], 970.0)
 
+    def test_the_next_turn_there_ends_the_alert_of_a_stall_alone(self):
+        """Whoever began it.  The host's clock stepped back before the alert, and is none of what decides it."""
+        prompt = lambda at: config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": at})
+        for source, text, left in ((f"stall:{SEAT}:900", "stalled", False), (f"stall:{SEAT}:901", watch.SAFETY_REFUSAL, True),
+                                   (f"auth:{SEAT}:claude:900", "logged out", True), (f"stuck:{SEAT}:900", "stalled", True), ("asked", QUESTION, True)):
+            prompt(950.0)
+            with patch.object(notify.time, "time", return_value=940.0), notify.session_lock(SEAT):
+                notify._said(SEAT, "needs", text, source)
+            self.tick_at(945.0)
+            self.assertTrue(notify.last(SEAT))
+            prompt(970.0)
+            self.tick_at(980.0)
+            self.assertEqual(bool(notify.last(SEAT)), left, source)
+
     def test_a_failed_write_leaves_the_first_message_to_end_the_stall_on_the_next_look(self):
         self.harness.names_answered = True
         watch.seat_write(SEAT, unasked={"questions": [{"text": QUESTION, "at": 910.0, "id": "card"}]})
