@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from fractions import Fraction
 import math
 
-from . import history, ledger, transitions
+from . import history, ledger, record, transitions
 
 LINES = 10      # the lines a value of `executor_lines` or `orchestrator_lines` spans
 
@@ -49,7 +49,14 @@ def _hours(spans):
 
 def _span(launch, until=math.inf):
     """`launch` from its start to its finish, every wait and its landing in it, or to `until`."""
-    return launch["started_at"] or launch["finished_at"], min(launch["finished_at"], until)
+    start, end = launch["started_at"], launch["finished_at"]
+    if not record.finite_number(start):
+        return end, end
+    # A run can finish cleaning up after ak already saw it merge.
+    merged = launch.get("merge_observed_at")
+    if record.finite_number(merged) and start <= merged < end:
+        end = merged
+    return start, min(end, until)
 
 
 def _paces(launches):
@@ -88,7 +95,7 @@ def counted(launches):
         launch |= {"left": left, "merged": history.merged(launch),
                    "pace": paces[_span(launch)[0] // 86400]}
         if launch["kind"] != "seat PR":
-            sessions[launch.get("session") or launch["run_id"]].append(_span(launch))
+            sessions[launch.get("session") or object()].append(_span(launch))
         at = teams.setdefault(repr(launch["team"]), {**launch["team"], "at": {}})["at"]
         ends = dict(_values(launch))
         took = {until: _took(launch, until) for until in {*ends.values()} - {None}}

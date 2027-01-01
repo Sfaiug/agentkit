@@ -141,16 +141,19 @@ class SameWork(Sandbox):
         self.assertEqual(own, ("nova", {1}, {"orchestrator_lines": {260: (0, 5, 8)}}))
 
     def test_a_launch_s_hours_are_those_of_an_average_day(self):
+        web = launch("fix-web", (3,), (3,), (0,), checks=6, days=2)
+        row = web[0]
+        row.update(merge_observed_at=row["finished_at"], finished_at=row["finished_at"] + HOUR)
         teams = self.counted(       # 7 and 13 hours on one day, 19 on another: 13 on average
             launch("fix-api", (0,), executor="crux", executor_model="crux-1"),
-            launch("fix-docs", (3,), (3,), (0,)),
-            launch("fix-web", (3,), (3,), (0,), checks=6, days=2))
+            launch("fix-docs", (3,), (3,), (0,)), web)
         self.assertEqual([(name, at["executor_lines"][260]) for name, _, at in teams],
                          [("crux", (1, 9.1, 3)), ("bolt", (2, 29.9, 24))])
 
     def test_how_many_tasks_ran_at_once_is_the_hours_they_took_over_each_session_s_own(self):
         own = {"kind": "seat PR", "own_orchestrator": "dart"}
         for session, other, at_once in (("acme", {}, 2), ("acme", {"days": 2}, 1), (None, {}, 1),
+                                        (None, {"session": "fix-api"}, 1),
                                         ("acme", {"session": "fix-web"}, 1), ("acme", own, 1)):
             self.counted(launch("fix-api", (0,), session=session),
                          launch("fix-docs", (0,), **{"session": session, **other}))
