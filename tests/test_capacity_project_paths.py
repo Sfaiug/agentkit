@@ -146,13 +146,16 @@ class ProjectPaths(unittest.TestCase):
             rig.git("update-ref", f"refs/remotes/origin/{ref}", tip)
         # The target `origin/main` is main, not the branch of origin's literally named that.
         rig.git("update-ref", "refs/remotes/origin/origin/main", b)
+        rig.git("symbolic-ref", "refs/remotes/origin/alias", "refs/remotes/origin/main")
+        # A fetch of origin's HEAD stores the default branch's commit here, with no alias to see.
+        rig.git("update-ref", "--no-deref", "refs/remotes/origin/HEAD", b)
         # Git finds this branch when asked for the missing remote-tracking ref as a revision.
         rig.git("update-ref", "refs/heads/refs/remotes/origin/gone", b)
         oversized = "x" * os.sysconf("SC_ARG_MAX")
         for base, target in (
                 ("origin/main", "release"), ("origin/main", None), ("main", "main"),
                 (None, None), ("origin/origin/main", "origin/main"), ("origin/HEAD", "HEAD"),
-                ("origin/main~0", "main~0"), ("origin/mai[n]", "mai[n]"),
+                ("origin/alias", "alias"), ("origin/main~0", "main~0"), ("origin/mai[n]", "mai[n]"),
                 ("origin/ma\0in", "ma\0in"), (f"origin/{oversized}", oversized),
                 ("origin/gone", "gone"), ("origin/divergent", "divergent"),
                 ("origin/ambiguous", "ambiguous")):

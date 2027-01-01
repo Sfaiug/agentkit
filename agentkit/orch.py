@@ -5228,12 +5228,13 @@ def changed_files(state, directory):
             """Where the worktree last took in its target, when that is past the recorded base."""
             target = run_record.text(state, "target") or ""
             upstream = "origin/" + target.removeprefix("origin/")
-            if upstream != state.get("base"):
+            # However Git stores it, `origin/HEAD` is no branch: it follows origin's default one.
+            if upstream != state.get("base") or upstream == "origin/HEAD":
                 return None
             ref = f"refs/remotes/{upstream}"
             try:
                 # Only a ref of this very name that is no alias answers with the name alone:
-                # never `main~1`, a lookalike, or `origin/HEAD`, which can move to another branch.
+                # never `main~1` or a lookalike.
                 out = run([*git, "-c", "core.fsmonitor=false", "for-each-ref",
                            "--format=%(objectname) %(symref)%(refname)", ref], env=local_env)
                 tip, _, name = os.fsdecode(out).removesuffix("\n").partition(" ")
