@@ -15,14 +15,18 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.akbin import rerun_on_tmpfs
+from fixtures.clock import Clock
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
-from agentkit import config, deliver, gate, gitcall, handback, prompts, roundloop, run, worker
+from agentkit import box, config, deliver, gate, gitcall, handback, prompts, roundloop, run, worker
 from agentkit import activity, beside_review, history, host, menu, record, retry_slot, turns
 
 
 # true only on the old code: both replays are commits on base, the branch's files laid over
 ON_BASE = "! grep -q 'if items' broken.py"
+# In a bash subshell $$ still names the check's shell. Its child must outlive it.
+AFTER_SHELL = "while kill -0 $$ 2>/dev/null; do sleep .01; done"
 
 
 class RegressionFailsBefore(unittest.TestCase):
@@ -41,6 +45,8 @@ class RegressionFailsBefore(unittest.TestCase):
             "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0", "AK_NOTIFY_SINK": "dry-run"}))
         self.stack.enter_context(patch.object(worker, "kill_marked"))
+        # None of these checks needs the host's /run copied into every box.
+        self.stack.enter_context(patch.object(box, "_copy_run", lambda *_args, **_kw: None))
         config.ensure_dirs()
         self.cfg = config.load()
         self.wt = self.root / "acme"
@@ -382,10 +388,11 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertFalse((self.directory / "head.log").exists())
 
     def test_a_branch_changing_more_paths_than_a_command_line_holds_is_replayed(self):
-        data = self.wt / "data"
-        data.mkdir()
-        for index in range(12000):
-            (data / f"{'x' * 200}-{index}").write_text("")
+        # A long prefix exceeds ARG_MAX with fewer files for git to match against each other.
+        prefix = Path(*["x" * 240] * 11)
+        (self.wt / prefix).mkdir(parents=True)
+        for index in range(os.sysconf("SC_ARG_MAX") // len(str(prefix)) + 1):
+            (self.wt / prefix / str(index)).touch()
         self.fixed()
         ok, text = self.checked(self.loop(["PYTHONPATH=. python3 tests/check.py"]))
         self.assertTrue(ok, text)
@@ -535,7 +542,7 @@ class RegressionFailsBefore(unittest.TestCase):
     def test_a_check_s_background_children_finish_before_the_next_on_base_as_on_head(self):
         # the gate waits for every child of a check before the next: so does the replay
         self.fixed()
-        lp = self.loop(["(sleep 1; printf ready > check-input.tmp) &",
+        lp = self.loop([f"({AFTER_SHELL}; printf ready > check-input.tmp) &",
                         "test -f check-input.tmp && rm check-input.tmp"])
         ok, text = self.checked(lp)
         self.assertTrue(ok, text)
@@ -543,10 +550,16 @@ class RegressionFailsBefore(unittest.TestCase):
 
     def test_a_failing_check_whose_child_outlives_the_limit_proves_nothing(self):
         self.fixed()
-        lp = self.loop(["PYTHONPATH=. python3 tests/check.py || { sleep 60 & exit 1; }"])
-        lp.done_when_limit = 5
-        ok, text = self.checked(lp)
+        lp = self.loop(["PYTHONPATH=. python3 tests/check.py || "
+                        f"{{ ({AFTER_SHELL}; touch waiting; sleep 60) & exit 1; }}"])
+        # Only the surviving child advances the watchdog past the ceiling.
+        clock = Clock(time.sleep)
+        clock.monotonic = lambda: lp.done_when_limit + 1 if any(
+            self.directory.glob("*/checkout/waiting")) else 0
+        with patch.object(worker, "time", clock):
+            ok, text = self.checked(lp)
         self.assertTrue(ok, text)
+        self.assertIn("[killed at the limit]", (self.directory / "base.log").read_text())
         self.assertIn("did not finish on base", text)
         self.assertNotEqual(record.read_state(self.directory).get("base_proof"), "proven")
 
@@ -613,9 +626,8 @@ class RegressionFailsBefore(unittest.TestCase):
 
         def reviewer(*_a, **_kw):
             nonlocal ready
-            deadline = time.monotonic() + 15
             while not (ready := next(self.directory.glob("*/checkout/ready"), None)):
-                self.assertLess(time.monotonic(), deadline)
+                self.assertTrue(beside_review.active(), "base check ended before signalling ready")
                 time.sleep(.02)
             with patch.object(host, "frozen_cgroup", side_effect=lambda pid: pid != os.getpid()):
                 observe()
@@ -1018,4 +1030,5 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertEqual(prompts.base_proof_line({}), "")
 
 if __name__ == "__main__":
+    REPO = rerun_on_tmpfs(REPO)
     unittest.main(verbosity=2)
