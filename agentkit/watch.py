@@ -8691,12 +8691,11 @@ def restart_elsewhere(cfg, name, log, waiting=True):
 
 def _health_records(dry_run=False):
     from . import menu as menu_mod   # here, not at the top: the menu draws without the tick
-    # one pass over run.json serves every live seat; a failed read is None, never a seat
-    # with no runs
+    # One pass for all live seats rechecks the stamps from merge checks.
     try:
-        return menu_mod.run_records(cache=not dry_run)
+        return menu_mod.run_records(cache=False)
     except (config.Error, OSError, ValueError):
-        return None
+        return None     # a failed read is not a seat with no runs
 
 
 def _announce_health(session, cfg, state, records, harness=None, *, look=False):
