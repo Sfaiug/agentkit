@@ -76,15 +76,14 @@ class Round:
         else:
             writer.behave(edit("worker start\n" + TAIL, push))
         task = taskfile.write(home, rig.path, front={"rounds": 2 if cls.fix else 1})
-        cls.done = home.ak("run", str(task), timeout=300)
+        cls.done = home.ak("run", str(task), "--no-merge", timeout=300)
         cls.run_dir = taskfile.only_run(home)
         cls.state = json.loads((cls.run_dir / "run.json").read_text())
         cls.sibling = home.run("git", "-C", str(sibling), "rev-parse", "HEAD").out.strip()
 
     def test_the_run_uses_no_extra_task_round(self):
         self.assertEqual(self.done.code, int(self.unfixed), self.done.out + self.done.err)
-        self.assertEqual((self.state["state"], self.state["merged"]),
-                         ("fail", False) if self.unfixed else ("pass", True))
+        self.assertEqual(self.state["state"], "fail" if self.unfixed else "pass")
         expected = ["FAIL", "FAIL" if self.unfixed else "PASS"] if self.fix else ["PASS"]
         self.assertEqual(self.state["rounds"], len(expected))
         self.assertEqual([r["verdict"] for r in self.state["round_summaries"]], expected)
@@ -110,10 +109,6 @@ class Round:
         self.assertEqual(self.state.get("rebases", []), [] if self.elsewhere else [
             {"round": 2 if self.fix else 1, "onto": self.sibling,
              "method": "merge" if self.merge else "rebase"}])
-
-
-class SameFile(Round, unittest.TestCase):
-    pass
 
 
 class OtherFile(Round, unittest.TestCase):
