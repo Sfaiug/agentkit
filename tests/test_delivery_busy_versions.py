@@ -220,34 +220,48 @@ class BusyVersionsTidy(unittest.TestCase):
         self.assertEqual(removes, [])
         self.assertEqual({p.name for p in self.versions_dir.iterdir()}, set(entries))
 
-    def test_a_mac_keeps_what_its_lsof_or_ps_names_and_everything_where_either_cannot_tell(self):
-        for name in ("v-open", "v-started", "v-idle"):
+    def test_a_mac_has_no_proc_so_it_keeps_what_its_lsof_names_and_removes_the_rest(self):
+        every = {"v-open", "v-started", "v-linked", "v-theirs", "v-idle"}
+        for name in every:
             self.add_worktree(self.versions_dir / name)
+        link = self.root / "jörg hn" / "ak-previous"
+        link.parent.mkdir()
+        link.symlink_to(self.versions_dir / "v-linked" / "bin" / "ak")
         real_run = versions.run
 
-        def left(files, args, code=0, failed=0):
-            """The versions a Mac's tidy leaves, where root's lsof and ps say that."""
+        def left(files, args="", code=0, failed=0, root=True):
+            """The versions a Mac's tidy leaves, where its lsof and ps say that."""
             def run(cmd, *rest, **env):
-                if "/usr/sbin/lsof" in cmd:     # anybody but root hears nothing of other users
-                    return (code, files) if cmd[0] == "sudo" and "-u" not in cmd else (0, "p7\nn/")
-                return (failed, args) if cmd[0] == "/bin/ps" else real_run(cmd, *rest, **env)
+                if sudo := cmd[:2] == ["sudo", "-n"]:
+                    if not root:
+                        return 1, "sudo: a password is required"
+                    cmd = cmd[2:]
+                if cmd[0] == "/usr/sbin/lsof":      # silent about another user's process but to root
+                    return code, files + f"\np8\nfcwd\nn{self.versions_dir}/v-theirs" * sudo
+                if cmd[0] == "/bin/ps":
+                    return failed, args if "LC_ALL" in env else ascii(args)
+                return (0, "") if cmd == ["true"] else real_run(cmd, *rest, **env)
             with patch.object(sys, "platform", "darwin"), patch.object(versions, "run", run):
                 versions.tidy(self.live)
             return {path.name for path in self.versions_dir.iterdir()}
 
-        every = {"v-open", "v-started", "v-idle"}
-        self.assertEqual(left("sudo: a password is required", "", code=1), every)
-        self.assertEqual(left("p7\nn/", "", failed=1), every)
-        for unread in ("nFD info error: Operation not permitted",
-                       "ncwd|rtd info error: Operation not permitted",
-                       "nvnode: Operation not permitted",
+        self.assertEqual(left("p7\nn/", code=1), every)
+        self.assertEqual(left("p7\nn/", failed=1), every)
+        refused = ("nno more information", "nvnode: Operation not permitted",
+                   "ncwd|rtd info error: Operation not permitted")
+        for unread in (*refused, "nFD info error: Operation not permitted",
                        "lsof: PID 8 information error: Input/output error"):
             with self.subTest(unread):
-                self.assertEqual(left(f"p7\nn/\n{unread}", ""), every)
-        # as lsof writes /Users/jörg/ACME\alex; a descriptor closed while it looked holds nothing
-        self.assertEqual(left("p7\nfcwd\nn/Users/j\\xc3\\xb6rg/ACME\\\\alex/v-open/agentkit\n"
-                              "f3\nnvnode: FD unavailable\nf4\nnlocalhost:22",
-                              "python3 /Users/acme/v-started/bin/ak tick"), every - {"v-idle"})
+                self.assertEqual(left(f"p7\nn/\n{unread}"), every)
+        seen = f"p{os.getpid()}\nn/Users/acme/{config.HOME.name}/{versions.VERSIONS}"
+        self.assertEqual(left(f"{seen}\nnFD info error: Operation not permitted"), every)
+        # as lsof writes /Users/jörg/ACME\alex; no closed descriptor and, once it named the
+        # folder of the versions, no file it was refused is one of theirs
+        files = "\n".join([seen, "p7", "fcwd", r"n/Users/j\xc3\xb6rg/ACME\\alex/v-open/agentkit",
+                           "nvnode: FD unavailable", "nlocalhost:22", *refused])
+        args = f"python3 /Users/acme/v-started/bin/ak tick\npython3 {link} tick --bg"
+        self.assertEqual(left(files, args), every - {"v-idle"})
+        self.assertEqual(left(files, args, root=False), every - {"v-idle", "v-theirs"})
 
     def test_failed_repair_stops_before_any_status_or_removal(self):
         entries, held, _ = self.populate()

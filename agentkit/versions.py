@@ -52,7 +52,10 @@ CODE_ENV = "AK_RUN_CODE"        # the checkout a run's processes run: `enter`'s
 GRANTED_ENV = "AK_SLOT_GRANTED"  # one exec's: the slot a resume holds, for the version it enters (`granted`)
 # A Mac's lsof exits 0 past what it could not read, saying so only where a path or a warning goes;
 # what it found closed or ended by then holds nothing.
-LSOF_UNREAD = re.compile(r"^[^/\n]*info(rmation)? error: |^nvnode: (?!FD unavailable|process unavailable)", re.M)
+LSOF_UNREAD = re.compile(r"^[^/\n]*info(rmation)? error: |^nno more information$"
+                         r"|^nvnode: (?!FD unavailable|process unavailable)", re.M)
+# The kernel refuses one file's path by who asks, whichever process has it (xnu's fill_vnodeinfo).
+LSOF_REFUSED = re.compile(r"^n(no more information|(vnode|cwd\|rtd info error): Operation not permitted)$", re.M)
 KEEP = "keep/ak"                # under config.TMP: a link to the last final version's bin/ak
 
 
@@ -454,20 +457,28 @@ def tidy(live):
 
 
 def _in_use():
-    """What tells whether a process here, whoever's, uses a path; None where nothing can."""
+    """What tells whether a process uses a path, as far as this user may ask; None where nothing can."""
     if sys.platform != "darwin":
         from . import gc
         paths = gc.tmp_processes()[0]
         return None if paths is None else lambda path: retention.busy(path, paths)
-    # A Mac has no /proc. Its lsof names what each process runs, has open and works in, and leaves
-    # out other users' without a word unless root asks: where sudo wants a password, use is unknown.
+    # A Mac has no /proc. Its lsof names what each process runs, has open and works in: every user's
+    # for root, and this user's alone where sudo wants a password, which nobody is there to type.
+    sudo = [] if run(["sudo", "-n", "true"])[0] else ["sudo", "-n"]
+    code, files = run([*sudo, "/usr/sbin/lsof", "+w", "-nP", "-Fn"])
+    if re.search(f"/{re.escape(config.HOME.name)}/{VERSIONS}$", files, re.M):
+        files = LSOF_REFUSED.sub("", files)     # shown this folder, open in `holding`: none of its files
     # ps has what each was started with, as Python closes the script it runs.
-    code, files = run(["sudo", "-n", "/usr/sbin/lsof", "+w", "-nP", "-Fn"])
-    failed, args = run(["/bin/ps", "-A", "-ww", "-o", "args="])
+    failed, args = run(["/bin/ps", "-A", "-ww", "-o", "args="], LC_ALL="en_US.UTF-8")
     if code or failed or LSOF_UNREAD.search(files):
         return None
-    # Both escape what else a path may hold, as in /Users/jörg, but nothing in a version's own name.
-    return lambda path: path.name in files or path.name in args
+    # Either may escape the path to a version, but nothing in its own name. A link ps has is followed:
+    # a space may end an argument or be in it, so each is tried, as far as a Mac's longest path.
+    said = "\n".join([files, args, *(
+        os.path.realpath(words[:end.start()])
+        for words in re.findall(r"(?<!\S)/.*?(?=\s/|$)", args, re.M)
+        for end in re.finditer(r"\s|$", words[:1024]))])
+    return lambda path: path.name in said
 
 
 def _tidy(live):
