@@ -366,9 +366,15 @@ class AddOpenCodeProvider(unittest.TestCase):
                     [terminal.Key("down"), terminal.Key("eof")])
         self.assertIn("Acme", shown)
 
+        # a redraw (None) before that key leaves the catalog's one ask for when a provider is ready
+        shown = run([config.Error("provider list timed out"), logged],
+                    [[{"id": "acme/one", "label": "One", "efforts": ["none"]}]],
+                    [None, terminal.Key("down"), terminal.Key("eof")])
+        self.assertIn("One", shown)
+
         # failed catalog refresh after login keeps its error instead of "lists no model"
         shown = run([unlogged, logged],
-                    [[], config.Error("catalog refresh timed out")],
+                    [config.Error("catalog refresh timed out")],
                     [terminal.Key("enter"), terminal.Key("eof")])
         self.assertIn("config: catalog refresh timed out", shown)
         self.assertNotIn("lists no model", shown)
