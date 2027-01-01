@@ -6607,7 +6607,7 @@ def config_add(cfg, keyboard, through):
             ats[-1] = spot.what[1] if spot.what else at     # the highlight on its choice
             continue
         clock.settle()                # a key ends its coming up on its last frame
-        act, note = key.name, ""
+        act, note, listed = key.name, "", listed or None     # what did not list is asked again
         if act == "click":
             if spot.what is not None:
                 at, act = spot.what[1], "enter"
