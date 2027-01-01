@@ -5,7 +5,9 @@ fresh fixer turn on the model that wrote it, never typed into the seat, and what
 pushed to the PR branch for the next round to review; a PASS joins the landing line, which runs
 the repository's suite on it and merges it only once the checks the target requires are green.
 A red required check leaves the PR open and the run failed, and a rebase onto main that
-conflicts goes to the writer's model to resolve, as a finding does.  Black-box: the program `AK_BIN`
+conflicts goes to the writer's model to resolve, as a finding does.  A PR of documents alone goes
+the same way (owner, 24 Oct 2026: "Yes, review everything"), and the one update after its merge says
+how its final check went, ahead of how to revert it.  Black-box: the program `AK_BIN`
 names runs from outside through tests/fixtures/akbin.py, from the seat of akseat.py, against
 the bare origin of gitrig.py and the GitHub of fakegh.py, with scripted harnesses from
 fakeadapter.py.
@@ -24,6 +26,7 @@ from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
 RULES = "---\ntests: test -f contrib.txt\nusers: real\n---\nSuite-Passed-Tree\n# widgets\n"
+DESCRIPTION = "Adds contrib.txt, which the widgets docs link to."
 FIND = {"final": "Found one.", "hand_in": [
     ["finding", "contrib.txt:1", "contrib.txt is unfinished", "nothing reads it", "--run",
      "grep -q fixed contrib.txt"], ["done"]]}
@@ -34,20 +37,20 @@ RESOLVE = {"sh": "printf 'main\\nc\\n' > contrib.txt && git add contrib.txt && "
                  "GIT_EDITOR=true git rebase --continue", "final": "Resolved.", "hand_in": [["done"]]}
 
 
-def reviewed(case, claude, codex, check=None, main=None):
-    """The acme seat, whose orchestrator is opus, reviews its own PR adding contrib.txt, with
+def reviewed(case, claude, codex, check=None, main=None, path="contrib.txt", settings=None):
+    """The acme seat, whose orchestrator is opus, reviews its own PR adding `path`, with
     astra reviewing; `check` is the conclusion of the `ci` check main requires, if any, and
     `main` files main gains once the PR is open."""
     case.home = Home()
     case.addClassCleanup(case.home.close)
-    case.rig = Rig(case.home, "widgets", files={"AGENTS.md": RULES})
+    case.rig = Rig(case.home, "widgets", files={"AGENTS.md": RULES.replace("contrib.txt", path)})
     case.gh = GitHub(case.home)
-    akconfig.write(case.home, ["opus", "astra"])
+    akconfig.write(case.home, ["opus", "astra"], settings=settings)
     case.fakes = fakeadapter.install(case.home, claude=claude, codex=codex)
-    Seat(case.home, "acme", cwd=case.rig.path, alive=False,
+    Seat(case.home, "acme", cwd=case.rig.path, asleep=True,
          record={"workers": ["opus", "astra"]}, planned=True)
-    case.head = case.rig.branch("contrib", {"contrib.txt": "c\n"})
-    case.url = case.gh.open_pr(case.rig, "contrib", title="Add contrib")
+    case.head = case.rig.branch("contrib", {path: "c\n"})
+    case.url = case.gh.open_pr(case.rig, "contrib", title="Add contrib", body=DESCRIPTION)
     if main:
         case.rig.commit(main, "main moves")
     if check:
@@ -60,6 +63,8 @@ def reviewed(case, claude, codex, check=None, main=None):
 
 
 class LandedMixin:
+    path = "contrib.txt"
+
     def test_the_run_ends_pass_merged_through_the_line_with_the_suite_passed(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
         self.assertEqual({key: self.state.get(key) for key in ("state", "verdict", "merged",
@@ -69,7 +74,7 @@ class LandedMixin:
         self.assertEqual({key: self.state["final_check"].get(key) for key in (
             "outcome", "where", "sha", "suite")}, {"outcome": "passed", "where": "landing",
                                                    "sha": merged["head"],
-                                                   "suite": "test -f contrib.txt"})
+                                                   "suite": f"test -f {self.path}"})
         self.assertEqual((merged["method"], merged["match"]), ("squash", merged["head"]))
         self.assertEqual(self.rig.head(), merged["commit"])
 
@@ -77,7 +82,8 @@ class LandedMixin:
 class FixedBetweenReviews(LandedMixin, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        reviewed(cls, FIX, [FIND, "pass"])
+        # a budget of one: the round that passes and lands is an extra one
+        reviewed(cls, FIX, [FIND, "pass"], settings={"review_rounds": 1})
 
     def test_the_writer_s_model_gets_one_fixer_turn_handed_the_finding(self):
         turns = self.fakes["claude"].runs()
@@ -97,29 +103,33 @@ class FixedBetweenReviews(LandedMixin, unittest.TestCase):
         self.assertEqual(shown.out, "fixed\n")
 
 
-class GreenCheck(LandedMixin, unittest.TestCase):
+class GreenCheckOnDocuments(LandedMixin, unittest.TestCase):
+    path = "README.md"
+
     @classmethod
     def setUpClass(cls):
-        reviewed(cls, "pass", "pass", check="success")
+        reviewed(cls, "pass", "pass", check="success", path=cls.path)
 
     def test_the_head_it_merged_is_the_one_reviewed_and_green(self):
         self.assertEqual(self.gh.pr(1)["merge"]["head"], self.head)
         self.assertEqual(self.fakes["claude"].runs(), [])
+        self.assertEqual([turn["role"] for turn in self.fakes["codex"].runs()], ["reviewer"])
+        self.assertEqual([review["commit"]["oid"] for review in self.gh.pr(1)["reviews"]],
+                         [self.head])
 
-
-class ConflictedRebase(LandedMixin, unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        reviewed(cls, RESOLVE, "pass", main={"contrib.txt": "main\n"})
-
-    def test_the_writer_s_model_resolves_the_conflict_keeping_both_sides(self):
-        self.assertEqual([turn["role"] for turn in self.fakes["claude"].runs()], ["fixer"])
-        shown = self.home.run("git", "-C", str(self.rig.bare), "show", "main:contrib.txt")
-        self.assertEqual(shown.out, "main\nc\n")
+    def test_the_merged_body_is_the_seat_s_then_the_final_check_then_how_to_revert(self):
+        pr = self.gh.pr(1)
+        result = (self.run_dir / "result.md").read_text()
+        (line,) = [line for line in result.splitlines() if line.startswith("final check: ")]
+        self.assertTrue(line.startswith("final check: passed "), line)
+        self.assertEqual(pr["body"], f"{DESCRIPTION}\n\n## Final check\n\n{line}\n\n"
+                                     f"## How to revert\n\n```bash\ngit revert "
+                                     f"{pr['merge']['commit']}\n```\n")
 
 
 class FlawedResolution(LandedMixin, unittest.TestCase):
-    fix = {**FIX, "write": {"contrib.txt": "main\nc\n"}}
+    # a writer that hands in its fix uncommitted has it committed, never put away as the tests'
+    fix = {"write": {"contrib.txt": "main\nc\n"}, "final": "Fixed.", "hand_in": [["done"]]}
 
     @classmethod
     def setUpClass(cls):
@@ -133,11 +143,6 @@ class FlawedResolution(LandedMixin, unittest.TestCase):
         self.assertEqual([turn["role"] for turn in self.fakes["claude"].runs()], ["fixer", "fixer"])
         shown = self.home.run("git", "-C", str(self.rig.bare), "show", "main:contrib.txt")
         self.assertEqual(shown.out, "main\nc\n")
-
-
-class UncommittedFixOfResolution(FlawedResolution):
-    # a writer that hands in its fix uncommitted has it committed, never put away as the tests'
-    fix = {key: value for key, value in FlawedResolution.fix.items() if key != "commit"}
 
 
 class RedAfterCleanRebase(unittest.TestCase):

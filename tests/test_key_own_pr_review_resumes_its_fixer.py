@@ -39,7 +39,7 @@ class FixerRanDry(unittest.TestCase):
         gh = GitHub(home)
         akconfig.write(home, ["fable", "opus"])
         cls.fakes = fakeadapter.install(home, claude=[FIND, REFUSED, FIX, "pass"])
-        Seat(home, "acme", cwd=rig.path, alive=False, record={"workers": ["fable"]},
+        Seat(home, "acme", cwd=rig.path, asleep=True, record={"workers": ["fable"]},
              planned=True)
         rig.branch("contrib", {"contrib.txt": "c\n"})
         seat = {"env": {"AGENTKIT_SESSION": "acme"}, "cwd": rig.path}

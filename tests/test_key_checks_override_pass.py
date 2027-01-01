@@ -2,7 +2,8 @@
 
 The done-when checks are the task's own proof, run by ak on the commit under review, so a
 reviewer who hands in no finding cannot outvote them.  The round's verdict is FAIL, the record
-says the reviewer's PASS was overridden and why, and with the round budget spent the run ends
+says the reviewer's PASS was overridden and why, its review reads FAIL with no approval in history,
+the reviewer's own answer kept as written, and with the round budget spent the run ends
 FAIL: no branch is pushed, no PR is opened and nothing is merged, though merging was on.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a
 project from gitrig.py with the GitHub of fakegh.py and scripted harnesses from fakeadapter.py.
@@ -10,6 +11,7 @@ project from gitrig.py with the GitHub of fakegh.py and scripted harnesses from 
 
 import json
 import re
+import sqlite3
 import sys
 from pathlib import Path
 import unittest
@@ -23,6 +25,7 @@ from fixtures.gitrig import Rig
 # Work committed, handed in done, and never the file the check asks for.
 OTHER = {"write": {"other.txt": "hello\n"}, "commit": "add other.txt",
          "final": "## Summary\nwrote other.txt", "hand_in": [["done"]]}
+ANSWER = "VERDICT: PASS\nNothing to find."
 OVERRIDDEN = "the reviewer said PASS while done-when is failing"
 
 
@@ -31,12 +34,14 @@ class ChecksOverridePass(unittest.TestCase):
     def setUpClass(cls):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
+        del cls.home.env["AK_NOTIFY_SINK"]      # it marks a test suite's run, which leaves no row
         cls.rig = Rig(cls.home, "widgets")
         cls.base = cls.rig.head()
         cls.gh = GitHub(cls.home)
         cls.gh.grant(cls.rig.slug, "WRITE")      # a PASS could be pushed and merged
         akconfig.write(cls.home, ["opus", "astra"])
-        cls.fakes = fakeadapter.install(cls.home, claude=OTHER, codex="pass")
+        cls.fakes = fakeadapter.install(cls.home, claude=OTHER, codex={
+            "final": ANSWER, "hand_in": [["done"]]})
         # one round, so the overridden review is the run's last word
         task = taskfile.write(cls.home, cls.rig.path, "Add retry file", front={"rounds": 1})
         cls.done = cls.home.ak("run", str(task), timeout=300)
@@ -56,6 +61,12 @@ class ChecksOverridePass(unittest.TestCase):
         self.assertEqual({key: self.state["review"].get(key) for key in (
             "verdict", "done_when", "overridden")}, {
             "verdict": "FAIL", "done_when": False, "overridden": OVERRIDDEN})
+        self.assertEqual(self.state["findings"], "VERDICT: FAIL")
+        self.assertEqual(Path(self.state["findings_file"]).read_text(), "VERDICT: FAIL\n")
+        self.assertEqual((self.run_dir / "round-1/reviewer/final.md").read_text(), ANSWER + "\n")
+        with sqlite3.connect(self.home.path / ".agentkit/history.db") as connection:
+            row, = connection.execute("SELECT verdict, approved_at, reviewed_head_sha FROM reviews")
+        self.assertEqual(row, ("FAIL", None, self.state["review"]["head_sha"]))
         checks = (self.run_dir / "round-1/donewhen.log").read_text()
         self.assertIn("$ test -f retry.txt\n[exit 1]", checks)
 
