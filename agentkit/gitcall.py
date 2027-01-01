@@ -3196,7 +3196,14 @@ def _flat_suite(wt, oid, env):
         sources[path] = stream.read(int(header[2]))
         if stream.read(1) != b"\n":
             return None
-    return suite_entry.flat_suite(sources)
+    suite = suite_entry.flat_suite(sources)
+    if suite == suite_entry.PYTEST and not all(path.startswith("tests/test_") or path == "tests/__init__.py"
+                                               for path in paths):
+        # The background check refuses some trees and rules that launch reads. Only tests/test_*.py
+        # projects already rely on the difference, so for any other name its answer is the answer.
+        from . import verification_history     # verification_history imports this module
+        return verification_history.tree_suite(wt, git(wt, "rev-parse", "--verify", f"{oid}^{{tree}}", env=env))
+    return suite
 
 
 def _suite_at(wt, ref, env, *, checkout=False):

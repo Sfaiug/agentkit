@@ -147,6 +147,18 @@ def subject(checkout, commit):
     return _stored(checkout, commit, rules=True)
 
 
+def tree_suite(checkout, tree):
+    """The suite command `subject` gives a commit of this root tree, None where it gives none."""
+    try:
+        with local_objects.reader(checkout, "sha1" if len(tree) == 40 else "sha256") as (git, matches_format):
+            found = matches_format() and _subject(git, tree)
+            return found[2] if found else None
+    except subprocess.TimeoutExpired as exc:
+        raise gitcall.Stopped(f"reading {tree} stopped in {checkout}") from exc
+    except (OSError, ValueError):
+        return None
+
+
 def _stored(checkout, commit, *, rules):
     if not local_objects._oid(commit):
         return None

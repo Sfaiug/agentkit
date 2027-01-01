@@ -585,13 +585,18 @@ class Pending(unittest.TestCase):
             subject = verification_history.subject(self.repo, pinned)
             command = gitcall.declared_suite(self.repo, ref=pinned)
             self.assertEqual(subject and subject[2], command)
+            self.assertEqual(gitcall.declared_at(self.repo, f"{pinned}^{{tree}}", "tests"), command)
             return command
 
         for path in ("test_fee.py", "fee_test.py", "tests/fee_test.py"):
             with self.subTest(path=path):
                 self.assertEqual(found({path: plain, "tests/test_tax.py": plain}), suite_entry.PYTEST)
                 for files in ({path: CASE}, {path: "print('x')\n"}, {path: plain, "tests/test_tax.py": CASE},
-                              {path: CASE, "tests/test_tax.py": CASE}, {path: plain, "tests/conftest.py": ""}):
+                              {path: CASE, "tests/test_tax.py": CASE}, {path: plain, "tests/conftest.py": ""},
+                              # The background check reads none of these, so launch must not either.
+                              {path: plain, "prices/__init__.py": ""}, {path: plain, "docs/usage.md": "Usage\n"},
+                              {path: plain + "#" * verification_history.RULE_BYTES},
+                              {path: plain, "AGENTS.md": "Run the tests before merging.\n"}):
                     self.assertIsNone(found(files))
         for path in ("test-fee.py", "fee-test.py", "fee_test.pyi", "test.py", "_test.py", "test_.py",
                      "tests/Fee_Test.py", "billing/fee_test.py", "tests/unit/fee_test.py"):
