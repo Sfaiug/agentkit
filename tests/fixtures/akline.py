@@ -53,6 +53,13 @@ def rules(suite):
     return f"---\ntests: {suite}\nhealth: none\n---\n# acme\n"
 
 
+def declared(text):
+    """The suite an AGENTS.md declares: the first `tests:` value in its closed front matter, or ""."""
+    front = re.match(r"---\n(|.*?\n)---", text.replace("\r\n", "\n"), re.S)
+    suite = front and re.search(r"^[ \t]*tests[ \t]*:[ \t]*(\S.*)", front[1], re.M)
+    return suite[1].strip() if suite else ""
+
+
 def started(home, *runs):
     """The rows the starts of `runs` left in the Home's history.db: a run with none keeps no checks."""
     with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
@@ -71,21 +78,22 @@ class Line:
         self.line = f".merge-{name}.lock"
         self.base = self.rig.head()
         self.members = []
-        # the front matter's `tests:` line alone, and a split only where it names the whole word
-        suite = re.match(r"---\n(?:(?!---$).*\n)*?tests:(.*\bAK_SHARD\b.*)", files["AGENTS.md"], re.M)
-        if suite:
-            self.proven(suite[1].strip())
+        suite = declared(files["AGENTS.md"])
+        if re.search(r"\bAK_SHARD\b", suite):
+            self.proven(suite)
 
     def proven(self, command):
         """Put on record, as an older ak left it, that the split `command` passed whole on this
         line, in two pieces, for the repository the clone's config names now."""
         tag = uuid.uuid4().hex[:24]
         run, head, tree = f"passed-{tag}", "a" * 40, "b" * 40
-        here = hashlib.sha256(os.fsencode(self.rig.path.resolve())).hexdigest()[:12]
-        # as ak reads it: a borrowed clone names its suite's repository beside its helper's
-        repository = here
+        repository = hashlib.sha256(os.fsencode(self.rig.path.resolve())).hexdigest()[:12]
+        # a suite's own name counts only beside a repository's, as in a clone ak makes for a check
         for name in ("ak.repository", "ak.suiteRepository"):
-            repository = self.rig.git("config", "--local", "--default", repository, "--get", name)
+            told = self.rig.git("config", "--local", "--default", "", "--get", name)
+            if not re.fullmatch("[0-9a-f]{12}", told):
+                break
+            repository = told
         seal = json.dumps({"v": 1, "base": "c" * 40, "tree": tree,
                            "commands": hashlib.sha256(json.dumps([command]).encode()).hexdigest()})
         started(self.home, run)

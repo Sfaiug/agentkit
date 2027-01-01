@@ -84,11 +84,22 @@ class RepairArrivalLine(unittest.TestCase):
             self.assertFalse(passed(line))
             line.proven(SUITE)
             self.assertTrue(passed(line))
-            for n, (front, suite, split) in enumerate((
-                    ("health: none", SUITE, False), (f"tests:   {SUITE} ", SUITE, True),
-                    ("tests: sh suite.sh # AK_SHARD_COUNT", "sh suite.sh # AK_SHARD_COUNT", False))):
-                with self.subTest(front):
-                    text = f"---\n{front}\n---\ntests: {SUITE}\n"
+            line.rig.git("config", "ak.suiteRepository", "bad")
+            line.proven(f"{SUITE} malformed")
+            self.assertTrue(passed(line, f"{SUITE} malformed"))
+            line.rig.git("config", "ak.suiteRepository", "ba9876543210")
+            line.rig.git("config", "--unset", "ak.repository")
+            line.proven(f"{SUITE} unset")
+            self.assertTrue(passed(line, f"{SUITE} unset"))
+            counted = "sh suite.sh # AK_SHARD_COUNT"
+            for n, (text, suite, split) in enumerate((
+                    (f"---\nhealth: none\n---\ntests: {SUITE}\n", SUITE, False),
+                    (f"---\ntests: {SUITE}\n", SUITE, False),
+                    (rules(f"true\ntests: {SUITE}"), SUITE, False),
+                    (rules(counted), counted, False),
+                    (rules(f"  {SUITE} ").replace("tests:", "  tests:"), SUITE, True),
+                    (rules(SUITE).replace("\n", "\r\n"), SUITE, True))):
+                with self.subTest(text):
                     self.assertEqual(passed(Line({"AGENTS.md": text}, home=line.home, name=f"gear-{n}"), suite), split)
 
     def test_eligible_repair_joins_next_pass_after_green_prefix(self):
