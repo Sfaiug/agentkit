@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import _FILES, REAL_TMUX, Home, boxable
 from fixtures.akseat import PANE, Seat
 from fixtures.hookdrive import Hooks
 
@@ -74,7 +74,7 @@ def opened(fake):
             for call in fake.calls("interactive")}
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES), "no tmux, or no bwrap for a tick's own /tmp")
 class DeadSeatHoldingWork(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -109,8 +109,8 @@ class DeadSeatHoldingWork(unittest.TestCase):
             self.assertEqual(self.seats[name].lines(), [], name)
 
 
-@unittest.skipUnless(REAL_TMUX and boxable() and BOOT_FILE.is_file(),
-                     "no tmux, no bwrap able to box a tick here, or no kernel boot id")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES) and BOOT_FILE.is_file(),
+                     "no tmux, no bwrap for a tick's own /tmp, or no kernel boot id")
 class RebootedSeatHoldingWork(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

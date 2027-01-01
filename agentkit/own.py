@@ -3,9 +3,10 @@ own teams by the model each role ran (`model_of`) and its effort: `ak models --j
 the lines `ak models` draws of it (`lines`).
 It hides which teams a row sums, and when a row says nothing yet.  A builder or reviewer
 matches a mark for its model at the same effort.  An unrecorded effort (none or blank) matches
-only a mark with no effort, but any effort for a reviewer whose task's first run never reached
-a review.  A role with no model marked matches any recorded model or an
-unassigned role. A named role whose run recorded neither harness nor model matches no mark
+only a mark with no effort.  A task that never reached a review matches the reviewer it was
+given, at the effort that one was drawn at, any where its run recorded none.  A role with no
+model marked matches any recorded model or an unassigned role.
+A named role whose run recorded neither harness nor model matches no mark
 or row (`counted_as`).
 Only the builder and reviewer marks constrain what is counted.  A builder's row counts tasks
 with marked reviewers and a reviewer's row counts tasks with marked builders.  `team` counts
@@ -67,8 +68,7 @@ def likely(part, whole):
     lies in, in whole percents (`interval`)."""
     def text(row, paid):
         _, low, high = interval(row[part], row[whole])
-        dash = "–" if terminal.utf8() else "-"
-        return f"{share(part, whole)(row, paid)} {round(100 * low)}{dash}{round(100 * high)}"
+        return f"{share(part, whole)(row, paid)} {round(100 * low)}{dash()}{round(100 * high)}"
     return text
 
 
@@ -89,14 +89,25 @@ def per_task(part):
     return lambda row, _: f"{row[part] / row['tasks']:.1f}"
 
 
+JOBS = 10       # a row of fewer jobs says no missed asks: a job is far rarer than a task
+
+
 def missed_asks(row, _):
-    """Asks a row's done checks found missing, per check, to a tenth; `-` below FEW checks."""
-    return fixed(Fraction(row["gaps"], row["checks"]), 1) if row["checks"] >= FEW else "-"
+    """What a row's jobs' first done checks found missing, per job, to a tenth; `–` below JOBS
+    (`ledger.own_work`)."""
+    return fixed(Fraction(row["gaps"], row["checks"]), 1) if row["checks"] >= JOBS else dash()
 
 
-def taken_back(row, _):
-    """Disputes the reviewer conceded or dropped out of those decided, `-` if none were decided."""
-    return f"{row['taken_back']}/{row['disputed']}" if row["disputed"] else "-"
+def false_alarms(row, _):
+    """Of the findings a row's reviews handed in, the share false (`ledger.counted`), a whole
+    percent; `–` below FEW of them."""
+    return (f"{round(100 * row['false_alarms'] / row['findings'])}%" if row["findings"] >= FEW
+            else dash())
+
+
+def dash():
+    """What a column says of too few to tell: an en dash, a hyphen without UTF-8."""
+    return "–" if terminal.utf8() else "-"
 
 
 # Each role says the time and the price of what it did alone.  The owner, 25 Dec 2026: "I think
@@ -127,7 +138,7 @@ COLUMNS = {"orchestrator": {**LEAD, "missed asks": missed_asks, **last("orchestr
            "executor": {**LEAD, "passed 1st review": share("first_pass", "tasks"),
                         "reviews": per_task("reviews"), **last("executor")},
            "reviewer": {**LEAD, "issues": per_task("issues"),
-                        "taken back": taken_back, "broke later": share("broke", "live", FEW),
+                        "false alarms": false_alarms, "broke later": share("broke", "live", FEW),
                         **last("reviewer")}}
 
 
@@ -166,20 +177,28 @@ def model_of(did, cfg):
 
 def counted_as(did, cfg):
     """The row `(harness, model, name, effort or None)` a role `did` of the ledger's own teams
-    counts in (`model_of`): None where no seat did it, or where its run recorded only its name,
-    which config.toml may run as another model today (ledger.counted leaves a worker so None)."""
-    if did and did["name"] is not None and (did.get("harness") or did.get("model")):
+    counts in (`model_of`): None where no seat did it, where a reviewer never read it, or where
+    its run recorded only its name, which config.toml may run as another model today
+    (ledger.counted leaves a worker so None)."""
+    if did and did["name"] is not None and did.get("reviewed", True) and (
+            did.get("harness") or did.get("model")):
         return *model_of(did, cfg), recorded(did["effort"])
     return None
 
 
+def given(did):
+    """The role `did` of a team, a reviewer that never read its task as if it had at the effort it
+    was `given`, where its run recorded that."""
+    return {**did, "effort": did["given"], "reviewed": True} if did and did.get("given") else did
+
+
 def ours(team, role, now, cfg):
     """Whether `team` matches `now`'s marks for `role` by model and effort. A role with no
-    recorded effort matches only a mark with no effort, except a reviewer of a task whose first
-    run never reached review (not `reviewed`), which matches any effort for that model so the
-    task stays in its builder's row. An unknown worker model matches no marks. Where `now` holds
-    none, an unassigned role or any recorded model matches."""
-    did = team[role]
+    recorded effort matches only a mark with no effort. The reviewer of a task that never reached
+    review (not `reviewed`) matches at the effort it was `given`, or at any where none was
+    recorded. An unknown worker model matches no marks. Where `now` holds none, an unassigned
+    role or any recorded model matches."""
+    did = given(team[role])
     if did is None:
         return False
     # Unmarking a whole role on `your runs` admits every known model. The owner, 8 Dec 2026:

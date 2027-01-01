@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import _FILES, REAL_TMUX, Home, boxable
 from fixtures.akseat import PANE, Seat
 
 PROXIES = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
@@ -34,7 +34,7 @@ def dead(home, name):
     return home.tmux("display-message", "-p", "-t", f"={name}:", "#{pane_dead}").out.strip()
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES), "no tmux, or no bwrap for a tick's own /tmp")
 class GoneSeatHearsItsWaitEnd(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

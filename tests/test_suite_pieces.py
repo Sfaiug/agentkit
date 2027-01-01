@@ -1150,6 +1150,7 @@ class SuitePieces(unittest.TestCase):
         tip, head = gitcall.git(wt, "rev-parse", "origin/main"), gitcall.git(wt, "rev-parse", "HEAD")
         with patch.object(helper, "start", return_value=(away, None)) as start, \
                 patch.object(helper, "finish"), \
+                patch.object(helper, "reports", return_value=(b"",) * 4), \
                 patch.object(helper, "piece", return_value=["sh", "-c", "exit 0"]) as piece, \
                 patch.object(gate, "_home_tests", return_value=False):
             self.assertEqual(roundloop.target_fails(lp, "origin/main", f"$ {command}\n[exit 1]\nFAIL"), "")
@@ -1383,7 +1384,7 @@ class SuitePieces(unittest.TestCase):
                     patch.object(host, "cpu_room", return_value=0), \
                     patch.object(helper, "start", ask), patch.object(helper, "finish"), \
                     patch.object(helper, "piece", return_value=[]), \
-                    patch.object(helper, "failed", return_value=[]), \
+                    patch.object(helper, "reports", return_value=(b"",) * 4), \
                     patch.object(worker, "boxed", boxed), patch.object(worker, "limited", limited):
                 result = gate.run_suite(
                     SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log",
@@ -1477,6 +1478,57 @@ class SuitePieces(unittest.TestCase):
             rows = db.execute("select kind, exit from checks where run_id=? and tree=?",
                               (self.run_dir.name, "b" * 40)).fetchall()
         self.assertEqual(rows, [("landing", 1), ("landing", 0)])
+
+    def test_pinned_and_split_pieces_keep_raw_zero_but_retry_named_failures(self):
+        history.start_run(self.run_dir.name, repo=self.root)
+        cmd = ('[ "$AK_SHARD" != 2/2 ] || exit 0; '
+               '[ -z "$AK_ONLY" ] || cp "$AK_ONLY" "$AK_RAN"; '
+               'echo test_price.py >"$AK_FAILED"')
+        for shard, exits, rows, reds in (
+                ("1/2", [[0, 0]], [1, 1], {}),
+                (None, [[0], [0, 0, 0]], [0, 1, 1, 1], {"1/2": ["test_price.py"]})):
+            with self.subTest(shard=shard):
+                raw, pieces, confirmed = [], {}, {}
+                ok, text = self.check([cmd], shard=shard, exits=raw, pieces=pieces, confirmed=confirmed,
+                                      checked=(self.run_dir, str(shard), "landing", "a" * 40), blamed=True)
+                self.assertFalse(ok, text)
+                self.assertEqual((sorted(raw), pieces[cmd]["1/2"], confirmed[cmd]), (exits, 1, reds))
+                self.assertIn("[named as failed (AK_FAILED): test_price.py]", text)
+                with closing(history._connect(readonly=True)) as db:
+                    self.assertEqual([code for code, in db.execute(
+                        "SELECT exit FROM checks WHERE round=? ORDER BY exit", (str(shard),))], rows)
+
+    def test_only_the_contradicted_attempt_loses_its_pass_times(self):
+        (self.root / "test_tax.py").touch()
+        fast = 'echo "PASS  test_tax.py (1s)"'
+        slow = 'echo "PASS  test_tax.py (15s)"'
+        for shard in ("1/2", None):
+            with self.subTest(shard=shard):
+                cmd = ('[ "$AK_SHARD" != 2/2 ] || exit 0; '
+                       'if [ -n "$AK_ONLY" ]; then cp "$AK_ONLY" "$AK_RAN"; '
+                       'elif [ ! -e once ]; then touch once; '
+                       f'{fast}; echo "PASS  test_tax.py::case (2s)"; '
+                       'echo test_tax.py::case >"$AK_FAILED"; fi')
+                timings, flaky = {}, []
+                ok, text = self.check([fast, slow, cmd], shard=shard, timings=timings, flaky=flaky)
+                self.assertTrue(ok, text)
+                self.assertEqual(flaky, ["test_tax.py::case"])
+                self.assertEqual(timings[cmd][0], {})
+                self.assertEqual(timings[slow][0], {"test_tax.py": 15})
+                self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_tax.py": 15})
+                (self.root / "once").unlink()
+
+    def test_a_split_piece_that_exits_nonzero_keeps_its_clean_retry_time(self):
+        (self.root / "test_tax.py").touch()
+        cmd = ('[ "$AK_SHARD" != 2/2 ] || exit 0; '
+               'if [ -n "$AK_ONLY" ]; then cp "$AK_ONLY" "$AK_RAN"; '
+               'elif [ ! -e once ]; then touch once; echo test_tax.py >"$AK_FAILED"; exit 1; '
+               'else echo "PASS  test_tax.py (150s)"; fi')
+        timings = {}
+        ok, text = self.check([cmd], timings=timings)
+        self.assertTrue(ok, text)
+        self.assertEqual(timings[cmd], ({"test_tax.py": 150}, 2))
+        self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_tax.py": 150})
 
     def test_whole_local_command_skips_only_contradicted_pass_timings(self):
         literal = "test_\ufffd.py"

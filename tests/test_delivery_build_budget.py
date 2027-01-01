@@ -1,14 +1,16 @@
 """A first build is told, before it writes, the added lines its `ak hand-in done` counts to.
 
 Black-box through AK_BIN and fakeadapter, reading the prompt each harness was handed: with
-`executor_lines = 40` the executor's says 40 and the fixer's and reviewers' no number, nor does
-an executor's under `no limit` or in a scratch workspace.  In-process, an interrupted first build
+`executor_lines = 40` each turn before the first review is told 40 and what its branch adds, a later
+fixer's and the reviewers' no number, nor an executor's under `no limit` or in a scratch workspace.
+In-process, an interrupted first build
 whose session is gone starts fresh told the same number.
 """
 
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -19,7 +21,7 @@ sys.path[:0] = [str(TESTS), str(TESTS.parent)]
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
 from fixtures.gitrig import Rig
-from agentkit import change_rules, config, turns, worker
+from agentkit import change_rules, config, hand_in, record, roundloop, run, turns, worker
 
 SAID = "A first review takes at most"
 # the count is the hand-in's own (`hand_in.oversize`), whatever it leaves out
@@ -58,6 +60,82 @@ class DeliveryBuildBudget(unittest.TestCase):
                 else:
                     self.assertNotIn(SAID, prompt)
 
+    def test_each_turn_before_the_first_review_is_told_what_its_branch_adds(self):
+        home = Home()
+        self.addCleanup(home.close)
+        akconfig.write(home, ["opus", "astra"], settings={"executor_lines": 40})
+        rig = Rig(home, "widgets", files={"widget": "old\n"})
+        rig.git("push", "origin", "main:stable")
+        rig.commit({"widget": "theirs\n"})
+        red = {"write": {"part.txt": "row\n" * 5}, "commit": "its check still fails", "final": "## Summary\npart"}
+        clash = {**fakeadapter.WORK, "write": {"widget": "mine\n", "retry.txt": "x\n"}}
+        solved = {**fakeadapter.PASS, "write": {"widget": "both\n"}, "sh": "git add -A; GIT_EDITOR=true git rebase --continue"}
+        fake = fakeadapter.install(home, claude=[red, clash, solved], codex="pass")["claude"]
+        task = taskfile.write(home, rig.path, front={"base": "stable", "target": "main"})
+        done = home.ak("run", str(task), "--no-merge", timeout=300)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        said = [Path(turn["argv"][3]).read_text() for turn in fake.runs()]
+        for text in said:
+            self.assertIn(f"{SAID} 40 added lines", text)
+        self.assertEqual([re.findall(r"branch's commits added ([0-9]+)[.] A change", text) for text in said],
+                         [["0"], ["5"], ["7"]])     # the build, its red check's repair, the rebase's conflict
+
+    def test_fixer_done_refusal_unchanged_and_uncountable_repo_still_runs(self):
+        with Home() as home:
+            rig = Rig(home, "widgets", files={"widget": "old\n"})
+            (rig.path / "extra.txt").write_text("row\n" * 6)
+            checks = {"base": rig.head(), "lines": 5}
+            for sub in ("fix", "exec"):
+                (home.root / sub).mkdir()
+            fixer_ch = hand_in.start(home.root / "fix", rig.path, role="fixer", checks=checks)
+            exec_ch = hand_in.start(home.root / "exec", rig.path, role="executor", checks=checks)
+            self.assertEqual(home.ak("hand-in", "done", cwd=rig.path, env={hand_in.ENV: fixer_ch}).code, 0)
+            self.assertEqual(home.ak("hand-in", "done", cwd=rig.path, env={hand_in.ENV: exec_ch}).code, 2)
+
+        tmp = tempfile.TemporaryDirectory(prefix="ak-build-budget-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
+            stack.enter_context(patch.object(config, key, root / key.lower()))
+        stack.enter_context(patch.dict(os.environ, {
+            "HOME": str(root), "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "",
+            "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
+            "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
+        config.ensure_dirs()
+        not_git = root / "not-a-repo"
+        not_git.mkdir()
+
+        def run_exec(label, role, branch, **extra):
+            run_dir = config.RUNS / f"20260101-0900-{label}"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            state = {"run_id": run_dir.name, "title": "Fix", "state": "running", "repo": str(not_git),
+                     "worktree": str(not_git), "base": "main", "base_sha": "0" * 40, "branch": branch,
+                     "executor": "opus", "reviewer": "astra", "rounds": 3, "round_summaries": [],
+                     "policy": {**config.policy(), "executor_lines": 40}, **extra}
+            record.save_state(run_dir, state)
+            lp = run.Loop(config.load(), run_dir, state, {}, lambda _s: None, not_git, "# Fix", ["true"], "Do it.")
+            lp.rnd = 1
+            seen = {}
+
+            def fake_call(_cfg, _model, _body, _wt, out, _role, _sid, _log, _lim, **kw):
+                out.mkdir(parents=True, exist_ok=True)
+                seen.update(kw["checks"])
+                return 0, "## Summary\nok", None, False
+
+            with patch.object(turns, "call_retrying", side_effect=fake_call):
+                roundloop.execute(lp, role, "Do it.", role)
+            return seen
+
+        for label, branch in (("uncountable", "ak/fix"), ("no-branch", None)):
+            with self.subTest(label=label):
+                seen = run_exec(label, "executor", branch)
+                self.assertEqual((seen["lines"], seen["adds"]), (40, None))
+        # A landing fixer on a no-review run has no first review left to count for.
+        landing = run_exec("landing", "fixer", "ak/fix", review_pending={"round": 1, "record": False})
+        self.assertEqual((landing["lines"], landing["adds"]), ("no limit", None))
+
     def test_no_limit_and_scratch_say_no_number(self):
         for limit, repo in (("no limit", True), (40, False)):
             with self.subTest(limit=limit, repo=repo):
@@ -95,6 +173,7 @@ class DeliveryBuildBudget(unittest.TestCase):
         for _session, body in bodies:
             for text in (f"{SAID} {COUNTED}", PROSE, CEILING):
                 self.assertIn(text, body)
+            self.assertNotIn("Before this turn", body)
         self.assertNotIn(CEILING, change_rules.told({"at_ceiling": True, "reverts": "HEAD"}))
 
 

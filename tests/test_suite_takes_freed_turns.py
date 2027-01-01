@@ -259,6 +259,7 @@ for _ in range(600):
         sent = iter([AWAY])
         with (patch.object(helper, "start", side_effect=lambda *a, **kw: (next(sent, None), "none")),
               patch.object(helper, "piece", side_effect=piece),
+              patch.object(helper, "reports", return_value=(b"",) * 4),
               patch.object(helper, "finish"), ThreadPoolExecutor(1) as pool):
             job = pool.submit(self.suite, "acme")
             try:
@@ -314,6 +315,7 @@ for _ in range(600):
             return remote(self.command("true"))
 
         with (patch.object(helper, "start", start), patch.object(helper, "piece", piece),
+              patch.object(helper, "reports", return_value=(b"",) * 4),
               patch.object(helper, "finish"), ThreadPoolExecutor(1) as pool):
             for code, action in ((helper.FULL, "running"), (helper.LOST, "retrying")):
                 name = f"acme-{code}"
@@ -344,6 +346,7 @@ for _ in range(600):
 
         with (patch.object(gate, "_home_tests", return_value=False),
               patch.object(helper, "start", return_value=(AWAY, "")), patch.object(helper, "finish"),
+              patch.object(helper, "reports", return_value=(b"",) * 4),
               patch.object(helper, "piece", return_value=remote("head -c 262144 /dev/zero >&2")),
               patch.object(activity, "progress", display)):
             failure = OSError

@@ -147,6 +147,8 @@ def smoke_source(source, root, piece, live=False, offline=False, left=()):
     # a check fails in, and the last line the block smoke.sh ended in, if any (tests/landing.py).
     # A colon leaves an enclosing offline guard valid when this piece owns none of it.
     started = 'echo "$SMOKE_BLOCK" >>"${AK_SMOKE_STARTED:-/dev/null}"\n'
+    if only is not None and os.environ.get("AK_STARTED"):
+        started += 'echo "$SMOKE_BLOCK" >>"$AK_STARTED"\n'
     return "".join(f"SMOKE_BLOCK=\n{started}{body}" if name is None
                    else f"SMOKE_BLOCK='{SMOKE}#{name}'\n{started}{body}"
                    if owners.get(name) == number else ":\n" for name, body in blocks)

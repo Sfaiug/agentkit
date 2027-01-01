@@ -131,7 +131,7 @@ def raw_history(home, runs, reviews, findings=None):
 
 
 def team(executor_effort, tasks, first_run, live, runs, first_pass, reviews, issues=0,
-         disputed=0, taken_back=0, reviewer_effort="medium", usage=EMPTY, orchestrator="nova",
+         findings=0, false_alarms=0, reviewer_effort="medium", usage=EMPTY, orchestrator="nova",
          orchestrator_effort="high", broke=0):
     """A team's row, its runs from before ak recorded each role's harness and model; each team
     here that took any usage had every task live, which so took it all
@@ -142,7 +142,7 @@ def team(executor_effort, tasks, first_run, live, runs, first_pass, reviews, iss
             "reviewer": {"name": "crux", "effort": reviewer_effort, **unrecorded},
             "tasks": tasks, "first_run": first_run, "live": live,
             "first_pass": first_pass, "broke": broke, "reviews": reviews, "issues": issues,
-            "disputed": disputed, "taken_back": taken_back,
+            "findings": findings, "false_alarms": false_alarms,
             "hours": {"build": runs, "review": runs / 2, "checks": runs / 4, "waiting": runs},
             "usage": usage, "usage_live": usage}
 
@@ -202,20 +202,20 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
             team("max", 1, 1, 1, 1.0, 1, 1, 0, reviewer_effort="high"),
             team("low", 1, 0, 1, 2.0, 0, 3, 4, broke=1)])
 
-    def test_each_team_s_disputed_and_taken_back_issues(self):
+    def test_each_team_s_findings_and_false_alarms(self):
         runs = [run("fix-api", 3)]
         reviews = [("fix-api", 1, "medium", "FAIL", 4), ("fix-api", 2, "medium", "PASS", 0)]
         findings = [
+            ("fix-api", None),              # the one finding, given up once disputed, twice
             ("fix-api", "upheld"), ("fix-api", "conceded"), ("fix-api", "dropped"),
-            ("fix-api", None),              # a finding with no outcome counts nothing
-            ("fix-api", 1),                 # non-text outcome counts nothing
+            ("fix-api", 1),                 # a dispute of no text outcome gives up nothing
         ]
         done = counted(runs, reviews, findings)
         self.assertEqual(done.code, 0, done.err)
         self.assertEqual(without_rows(json.loads(done.out)["runs"]["teams"]), [
-            team("max", 1, 1, 1, 1.0, 0, 2, 4, disputed=3, taken_back=2)])
+            team("max", 1, 1, 1, 1.0, 0, 2, 4, findings=1, false_alarms=1)])
 
-    def test_a_relaunch_s_disputes_join_its_task_s_team_and_a_follow_up_s_are_in_no_team(self):
+    def test_a_relaunch_s_findings_join_its_task_s_team_and_a_follow_up_s_are_in_no_team(self):
         runs = [
             run("write-cache", 3, executor_effort="low", **FAILED),
             run("finish-cache", 2, change="write-cache", executor="crux"),
@@ -227,14 +227,14 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
             ("fix-api-again", 1, "medium", "PASS", 1),
         ]
         findings = [
-            ("write-cache", "upheld"),
-            ("finish-cache", "conceded"), ("finish-cache", "dropped"),
-            ("fix-api-again", "conceded"),
+            ("write-cache", None), ("write-cache", "upheld"),
+            ("finish-cache", None), ("finish-cache", "conceded"), ("finish-cache", "dropped"),
+            ("fix-api-again", None), ("fix-api-again", "conceded"),
         ]
         done = counted(runs, reviews, findings)
         self.assertEqual(done.code, 0, done.err)
         self.assertEqual(without_rows(json.loads(done.out)["runs"]["teams"]), [
-            team("low", 1, 0, 1, 2.0, 0, 3, 3, disputed=3, taken_back=2)])
+            team("low", 1, 0, 1, 2.0, 0, 3, 3, findings=2, false_alarms=1)])
 
     def test_hours_a_sum_overflowed_are_null_in_every_row_holding_them_and_exact_elsewhere(self):
         # one crew's two teams, one of whose builds a REAL sum overflowed
@@ -248,13 +248,13 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
         self.assertEqual([[row["hours"]["build"] for row in found[rows]]
                           for rows in ("teams", "crews", "sizes")], [[1.15, None], [None], [None]])
 
-    def test_a_history_with_no_findings_table_gives_zero_disputes(self):
+    def test_a_history_with_no_findings_table_gives_no_findings(self):
         runs = [run("fix-api", 3)]
         reviews = [("fix-api", 1, "medium", "FAIL", 2), ("fix-api", 2, "medium", "PASS", 0)]
         done = counted(runs, reviews, readonly=True)
         self.assertEqual(done.code, 0, done.err)
         self.assertEqual(without_rows(json.loads(done.out)["runs"]["teams"]), [
-            team("max", 1, 1, 1, 1.0, 0, 2, 2, disputed=0, taken_back=0)])
+            team("max", 1, 1, 1, 1.0, 0, 2, 2)])
 
 
 def took(points=None, unrated=0):

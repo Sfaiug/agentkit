@@ -19,9 +19,10 @@ from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 from test_key_history_db import DATABASE, ORIGINAL, columns, read
 
+# Its proof fails on base too: one passing there blocks, as the change caused it.
 FOLLOW_UP = {"final": "One for later.", "hand_in": [
     ["follow-up", "retry.txt:1", "fixture defect", "the fixture says so", "--run",
-     "test ! -f retry.txt || { wc -l < retry.txt; false; }"], ["done"]]}
+     "wc -l < retry.txt; false"], ["done"]]}
 
 
 def state(run_dir):

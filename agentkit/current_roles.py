@@ -268,6 +268,18 @@ def unticked(cfg, records, original, draft, selected):
             and batch(cfg, records, records, original, draft, {role})[0]]
 
 
+def own(cfg, records, draft, others):
+    """{role: names} of the `records` that show builds or reviews, efforts included, other than `draft`
+    does, outside the `others`, which an Apply would change (unticked): what stays is a session's own."""
+    def shown(record, role):
+        pairs, later = _shown(cfg, record, role)
+        later = {*later}.intersection(config.offered(cfg)).difference(name for name, _ in pairs)
+        return {*pairs}, {(name, role_choices.scalar_effort(cfg, record, role, name)) for name in later}
+    return {role: names for role, _ in _WORKER_ROLES if role not in others and (names := [
+        name for name, one in config.session_selections(cfg, records).items()
+        if session_rosters._group_key(cfg, one)[0] == "model" and shown(one, role) != shown(draft, role)])}
+
+
 def kept(cfg, records, proposed, role):
     """{model: efforts} that some of `records` mark in `role` once `proposed` is applied."""
     return _grouped(dict.fromkeys(

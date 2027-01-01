@@ -1447,6 +1447,12 @@ def logged_in(harness, auth_out):
     return bool(isinstance(found, dict) and found.get("ok") is True)
 
 
+def several_logins(cfg, provider):
+    """Whether that provider lists several logins: one that ended holds its own seats alone, until another
+    takes them (`seat_account`), and the harness's one answer (`record_auth`) none of them."""
+    return bool(config.accounts(cfg, provider))
+
+
 def record_auth(state, harness, *, fresh=False, now=None, answers=None):
     """Ask that harness's `auth` verb, once per pass, and keep the answer in `auth_out`.
 
@@ -2830,6 +2836,12 @@ def screen_state(harness, pane):
     return (rule["state"], rule["id"], evidence) if rule else (None, "", "")
 
 
+def login_chooser(harness, pane):
+    """Whether that pane is its harness's own sign-in dialog, drawn where its composer was: no
+    question of a turn's, and no text typed there to lose."""
+    return screen_state(harness, pane)[0] == "asking" and bool(auth_expired_on(harness, pane_tail(pane)))
+
+
 def _rule_key(harness, rule):
     """Stable identity of one screen rule of `harness`, shared by `classify` and `dismiss`."""
     return hashlib.sha256(json.dumps([harness, {
@@ -3414,7 +3426,8 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
     found["stall"] = (previous.get("stall") if blank else
                       stall_mark(harness, pane, name, lambda _: None, recorded=said) if at_prompt else None)
     found["login"] = (previous.get("login") if blank else
-                      auth_expired_on(harness, pane_tail(pane), name) if at_prompt else None)
+                      auth_expired_on(harness, pane_tail(pane), name)
+                      if at_prompt or found["authority"] == "screen" and login_chooser(harness, pane) else None)
     if saw is not None:
         saw(harness, found, pane, said)
     held = screen_holds(harness, pane_tail(pane))
@@ -4615,7 +4628,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # pane, which a queued input redraws between ticks, and which is how `needs login` and
     # `moving again` used to take turns all night.
     out = logged_out(harness, auth_out)
-    if out:
+    if out and not several_logins(cfg := config.load() if cfg is None else cfg, seat_model(cfg, name)[1]):
         return {"word": "needs you", "reason": login_reason(harness), "since": out.get("at")}
     last = notify.last(name)
     # 1a. ... and a run of this seat's parked on one is the same news about a login he has to
@@ -4662,7 +4675,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             and not unread and work_live(name, records, mine, index)
             and not _news_owed(name, mine, bool(found.get("authority")), record)[1]):
         waiting = None
-    if harness and not gone and found.get("state") == "asking":
+    # A sign-in dialog over a login that ended asks for that sign-in: its wait says so.
+    signing_in = found.get("login") and (marks.get("usage_wait") or {}).get("signed_out")
+    if harness and not gone and found.get("state") == "asking" and not signing_in:
         # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), so it reads
         # `working` while less than `TICK_HUNG` has passed since `began` and no pass's key left
         # this reading standing (`stood == [rule_key, began]`; legacy seats get no key and stay
@@ -5766,8 +5781,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     Text, a KEY_GAP pause, then Enter; within SENT_WAIT the typed text, and each line joined
     with it, has to be gone from the bottom region and the whole composer (`_wait_sent`). A
     working seat can still hold unsent text. A dialog counts as landed, never as a reason for
-    another Enter.  Still held: one more Enter and one more wait.  Still held after that, log
-    and return False, leaving the composer alone.
+    another Enter.  If still held, wait once more, retrying Enter first only if both ttys
+    appear drained.  Still held after that, log and return False, leaving the composer alone.
     `guard` covers text, gap and first Enter, with `veto` read once before typing, so
     another sender cannot join the line and a later veto cannot strand it. Confirmation
     waits release the guard; a retry Enter checks the veto under it again. `typed` is
@@ -5848,13 +5863,14 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         entered(lines)
     if _wait_sent(seat, harness, lines, framed):
         return True
-    with guard() as held:
-        if (veto(held if held is not None else name)
-                or not alone(held if held is not None else name)):
-            return False
-        if not _send_enter(seat, log, confirm=confirm):
-            return False
-        entered(lines)
+    if not pane_unread(seat):
+        with guard() as held:
+            if (veto(held if held is not None else name)
+                    or not alone(held if held is not None else name)):
+                return False
+            if not _send_enter(seat, log, confirm=confirm):
+                return False
+            entered(lines)
     if _wait_sent(seat, harness, lines, framed):
         return True
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
@@ -7636,6 +7652,8 @@ def field_clear(harness, pane, last_prompt=None):
     # The owner, 5 Nov 2026: "the text in the input field should never be deleted ... Have the
     # change happen as soon as the input field is empty again, then we never risk that the
     # input gets lost."  A screen's rules can read a tall draft as an empty prompt.
+    if login_chooser(harness, pane):
+        return True
     rule = last_prompt and screen_rule(harness, pane)[0]
     if rule and (rule["picker"] or rule["state"] == "asking"):
         return False    # a picker can hide a draft
@@ -7852,7 +7870,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
 
     if not moved_failed(live.get("midturn")):
         return True
-    if live.get("state") == "asking":
+    asking_login = live.get("state") == "asking" and live.get("login")
+    if live.get("state") == "asking" and not asking_login:
         return True       # a respawn would lose it; an open question is ak's record and stays
     accounts = config.accounts(cfg, provider)
     current = record.get("account") or config.DEFAULT_ACCOUNT
@@ -7868,13 +7887,16 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     # A login that ended takes no turn until it is signed in again: once a turn failed on it, it reads
     # as one whose plan is over and that turn as refused there, so what holds for a spent login holds,
     # among the others signed in that find this conversation, or with none.  Its wait keeps that
-    # whatever the screen shows since, and only a yes ends it: no answer is none.  Not the usual
-    # one, whose end holds every seat of its harness (`record_auth`).
+    # whatever the screen shows since, and only a yes ends it: no answer is none.  A provider's one
+    # login holds every seat of its harness instead (`record_auth`).
     plugin = orch.harness_plugin(harness)
-    login_failed = bool(accounts and current != config.DEFAULT_ACCOUNT and config.lists(cfg, provider, current)
+    login_failed = bool(accounts and config.lists(cfg, provider, current)
                         and auth_expired_on(harness, pane_tail(pane), name))
-    signed_out = ((login_failed or bool((waiting or {}).get("signed_out")))
-                  and plugin.seat_auth(current, provider)[0] is not True)
+    answer = (plugin.seat_auth(current, provider)[0]
+              if login_failed or (waiting or {}).get("signed_out") else True)
+    signed_out = answer is not True
+    if asking_login and not signed_out and not (waiting or {}).get("signed_out"):
+        return True       # signed in, and never seen out: the dialog is its owner's
     if signed_out:
         talk = orch.seat_conversation(record, harness)
         with orch.for_seat(name):
@@ -8161,6 +8183,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         restored = None
         if (target is not None and (owned or continuing)
                 and (draft := composer_draft(harness, pane)) != ""
+                and not (owned and login_chooser(harness, pane))
                 and not (restores_prompt(harness) and (target != current or moving) and owned
                          and refusal and (until is None or until > now)
                          and (restored := _holds_refused_prompt(current_seat, name, harness, cfg,
@@ -8284,10 +8307,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             until, guessed = now + usage.DRY_FOR, True
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
         reason = f"{provider} out of usage until {when}"
+        ends = {"until": until, **({"guessed": True} if guessed else {})}
+        if signed_out and not accounts and (answer is False or waiting and not waiting.get("until")):
+            reason, ends = login_reason(harness), {}    # none other is signed in: its owner alone ends it
         if not waiting:
             log(f"{name}: {reason}")
-        seat_write(name, usage_wait={**wait, "reason": reason, "until": until,
-                                     **({"guessed": True} if guessed else {})})
+        seat_write(name, usage_wait={**wait, "reason": reason, **ends})
         # Said here, under every look above, as a restart elsewhere respawns the pane: its own
         # conversation (a handover reads it), a turn to go on or a line owed, no turn the owner
         # began since, no text outside the handover and no question of its own open (the restart
@@ -8690,12 +8715,11 @@ def restart_elsewhere(cfg, name, log, waiting=True):
 
 def _health_records(dry_run=False):
     from . import menu as menu_mod   # here, not at the top: the menu draws without the tick
-    # one pass over run.json serves every live seat; a failed read is None, never a seat
-    # with no runs
+    # One pass for all live seats rechecks the stamps from merge checks.
     try:
-        return menu_mod.run_records(cache=not dry_run)
+        return menu_mod.run_records(cache=False)
     except (config.Error, OSError, ValueError):
-        return None
+        return None     # a failed read is not a seat with no runs
 
 
 def _announce_health(session, cfg, state, records, harness=None, *, look=False):
@@ -9036,16 +9060,16 @@ def health(cfg, state, dry_run, log, names=None):
             # A login its provider lists no more was signed out on purpose (menu._signed_out):
             # nobody is asked to log into it, nor are its words the harness's, as seat_account
             # moves the seat off it.
-            listed = config.lists(cfg, provider,
-                                  (config.session_records().get(name) or {}).get("account"))
+            login = (config.session_records().get(name) or {}).get("account") or config.DEFAULT_ACCOUNT
+            listed, several = config.lists(cfg, provider, login), several_logins(cfg, provider)
             signature = None if blank or not listed else auth_expired_on(harness, tail, name)
-            if signature or stalls.get(name, {}).get("kind") == "auth":
+            if not several and (signature or stalls.get(name, {}).get("kind") == "auth"):
                 record_auth(state, harness, fresh=bool(signature), now=now, answers=answers)
             # And which login is out for this seat: its own harness, as the verb answered it,
             # else the one a run of its own parked on -- the same ladder `session_state`
             # climbs, so the card the tick sends and the word the row shows can never name
             # different harnesses.
-            out = logged_out(harness, state.get("auth_out"))
+            out = None if several else logged_out(harness, state.get("auth_out"))
             blocked, since, why = ((harness, out["at"], out["why"]) if out else
                                    (parked_for.get(name) or [(None, None, "")])[0])
             evidence = "verb" if out else "run"
@@ -9091,7 +9115,7 @@ def health(cfg, state, dry_run, log, names=None):
                 # A latch a run raised has already had its answer -- nothing of this seat's
                 # waits on that login any more (`owed_login`), which is the only thing that
                 # was ever claimed.
-                if (entry.get("evidence") != "run"
+                if (entry.get("evidence") != "run" and not several
                         and not logged_in(latched, state.get("auth_out"))):
                     continue
                 # every login this seat was blocked on passes again: the episode is over
@@ -9131,7 +9155,8 @@ def health(cfg, state, dry_run, log, names=None):
             # Its harness's own login words, that login asked this pass and passing: a login that
             # failed and came back is a passing error, typed past once while the words stand,
             # however the screen around them is redrawn.
-            if signature and logged_in(harness, state.get("auth_out")):
+            if signature and (orch.harness_plugin(harness).seat_auth(login, provider)[0] is True if several
+                              else logged_in(harness, state.get("auth_out"))):
                 if entry.get("kind") != "login":
                     entry = stalls[name] = {"kind": "login", "signature": signature, "since": now}
                 if continued or entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:

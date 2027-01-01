@@ -110,6 +110,30 @@ class CheckLookup(Sandbox):
             db.executemany(insert, ((f"other-{n}", 1, n) for n in range(9500)))
         self.assertLess(steps(lookup), 4 * small)
 
+    def test_running_ids_skip_finished_history(self):
+        insert = "INSERT INTO runs (run_id, repo, final_state) VALUES (?, 'acme', ?)"
+        with closing(sqlite3.connect(history.path())) as db, db:
+            old_history(db)
+            # Insertion order is not the order of the IDs.
+            db.executemany(insert, [(run, "running") for run in ("fix-web", "fix-app", "add-api")])
+            version = db.execute("PRAGMA schema_version").fetchone()
+        self.assertEqual(history.running(), ["fix-web", "fix-app", "add-api"])
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone(), version)
+        history.finish_run("fix-app", final_state="pass")  # the first write upgrades
+        with closing(history._connect()) as db, db:
+            db.execute("ANALYZE")  # half of the rows are running
+        self.assertEqual(history.running(), ["fix-web", "add-api"])
+        history.start_run("fix-api", repo="acme")  # ended before, now running again
+
+        def lookup():
+            self.assertEqual(history.running(), ["fix-api", "fix-web", "add-api"])
+
+        small = steps(lookup)
+        with closing(history._connect()) as db, db:
+            db.executemany(insert, ((f"old-{n}", "pass") for n in range(10000)))
+        self.assertLess(steps(lookup), 2 * small)
+
     def previous_splits(self):
         with closing(sqlite3.connect(history.path())) as db, db:
             old_history(db)
@@ -246,6 +270,26 @@ class CheckLookup(Sandbox):
         with closing(history._connect()):
             pass
         self.assertEqual(history.test_audit("acme"), ({}, 4, 10 / 86400))
+
+    def test_rebuilding_checks_clears_old_shards_and_tracks_new_ones(self):
+        with closing(history._connect()) as db, db:
+            old_history(db)
+            splits(db, [("fix-api", "old", 80, 0)])
+            db.execute("DROP TABLE checks")
+        with closing(history._connect()) as db, db:
+            self.assertEqual(db.execute("SELECT has_shards FROM runs").fetchone(), (0,))
+            splits(db, [("fix-api", "new", 20, 0)])
+            self.assertEqual(db.execute("SELECT has_shards FROM runs").fetchone(), (1,))
+        self.assertEqual(history.test_audit("acme")[1], 20)
+
+    def test_audit_recovers_shards_recorded_without_the_insert_trigger(self):
+        with closing(history._connect()) as db, db:
+            old_history(db)
+            db.execute("DROP TRIGGER shards_add_check")
+            splits(db, [("fix-api", "whole", 20, 0)])
+        self.assertEqual(history.test_audit("acme")[1], 20)
+        with closing(history._connect()) as db:
+            self.assertEqual(db.execute("SELECT has_shards FROM runs").fetchone(), (1,))
 
     def test_audit_tracks_shards_finished_or_moved_after_insertion(self):
         with closing(history._connect()) as db, db:

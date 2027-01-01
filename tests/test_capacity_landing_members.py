@@ -65,6 +65,33 @@ class LandingMembers(Selection):
     def test_cold_wake(self):
         self.wake(False)
 
+    def test_waking_only_looks_for_a_predecessor_when_a_green_change_names_one(self):
+        from agentkit import watch
+
+        self.receipt("archived")
+        self.receipt("first", state="waiting", waiting_on=self.wait(1))
+        after = {"prior": "a" * 40}
+        self.receipt("repair", state="waiting", waiting_on=self.wait(2, fix="red", after=after))
+
+        def wake(expected, members=None):
+            with self.on_stat() as seen, patch.object(watch, "resumes", return_value={}), \
+                    patch.object(watch, "launch_resume", return_value=123) as launch:
+                self.assertEqual(land.deliver_next(self.turn, members=members), bool(expected))
+            if members is None:
+                self.assertEqual(seen.count("archived"), 1)
+            self.assertEqual([call.args[0] for call in launch.call_args_list], expected)
+
+        wake([])
+        for extra in ({}, {"after": {}}):
+            self.receipt("first", state="waiting", waiting_on=self.wait(1, land="green", **extra))
+            wake(["first"])
+        self.receipt("first", state="waiting", waiting_on=self.wait(1, land="green", after=after))
+        members = land.line(self.turn)
+        self.receipt("prior", state="running", line_pass="a" * 40, step="done-when")
+        wake([], members)
+        self.receipt("prior", state="pass", merged=True)
+        wake(["first"], members)
+
     def test_a_sibling_wake_preserves_the_first_and_updated_menu_census(self):
         self.receipt("ready", state="waiting", waiting_on=self.wait(1))
         save = menu._RunRecords.save

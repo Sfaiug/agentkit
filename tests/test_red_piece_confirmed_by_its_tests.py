@@ -376,6 +376,29 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         self.assertEqual((code, killed, failed), (3, False, [
             *sorted(NAMED, reverse=True), *(f" {test} " for test in NAMED)]))
 
+    def test_silence_confirms_only_requested_tests_the_runner_started(self):
+        def boxed(*_args, env, only, ran, started, failed, on_timeout, **_kw):
+            if only is None:
+                if env["AK_SHARD"] == "2/2":
+                    return 0, "", False
+                failed.extend(NAMED)
+                return 1, "", False
+            ran.extend(reported)
+            started.extend(begun)
+            on_timeout("silence", 101)
+            return worker.TIMEOUT, "", True
+
+        for reported, begun, hung in (([], [], []), (["other.py", NAMED[0]], [], NAMED[:1]),
+                                      (NAMED[:1], NAMED, NAMED[1:]), (NAMED, NAMED, [])):
+            for pin in ({"shard": "1/2", "only": NAMED}, {}):
+                confirmed = {}
+                with self.subTest(ran=reported, started=begun, pin=pin), patch.object(worker, "boxed", boxed):
+                    code, _, killed = gate.run_suite(
+                        SUITE, 10, cwd=self.root, activity=self.run_dir / "live.log",
+                        output=BytesIO(), run_dir=self.run_dir, confirmed=confirmed, **pin)
+                    self.assertEqual((code, killed), (worker.TIMEOUT, True))
+                    self.assertEqual(confirmed.get("1/2", []), hung)
+
     def test_a_silence_stop_matches_only_the_bytes_of_the_test_that_passed(self):
         activity = self.root / "check.log"
         literal = "test_\ufffd.py"
@@ -411,6 +434,22 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                     shard="1/1", seen=seen)
             self.assertFalse(killed)
             self.assertEqual((code == 0, literal in seen, accent in seen), (present, present, True))
+        # Only LF and CRLF end a name: one holding any other break proves neither test it spells.
+        for sep in ("\n", "\r\n", "\r", "\v", "\x85", "\u2028"):
+            with self.subTest(sep=sep), log.open("wb") as out:
+                raw, ends = f"{literal}{sep}{accent}", sep in ("\n", "\r\n")
+                want = [literal, accent] if ends else [raw]
+                self.assertEqual(worker.parse_names(raw), want)
+                seen = []
+                def finish_joined(_cmd, _limit, *, env, **_kw):
+                    Path(env["AK_RAN"]).write_bytes(raw.encode())
+                    return 0, "", False
+                with patch.object(worker, "limited", side_effect=finish_joined):
+                    code, _, _ = gate.run_suite(
+                        "sh suite.sh", 10, cwd=self.root, activity=log, output=out,
+                        run_dir=self.run_dir, only=[literal, accent], chosen=[literal, accent],
+                        shard="1/1", seen=seen)
+                self.assertEqual((code == 0, seen), (ends, want))
         # Malformed bytes in failed/flaky/absent neither blame literal U+FFFD nor crash UTF-8 logs.
         seen, failures, flaky, absent = [], [], [], []
         def finish_bad(_cmd, _limit, *, env, **_kw):

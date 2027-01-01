@@ -263,16 +263,16 @@ class LandsOverTheTargetsNamedRed(unittest.TestCase):
         self.assertEqual((self.red()["tests"], len(self.prepared)), ([ACME, WIDGET], 1))
         failed = self.root / "failed-"  # what each helper piece failed, by its number
 
-        def named(_away, shard, which="failed"):
+        def reports(_away, shard):
             path = Path(f"{failed}{shard[0]}")
-            return path.read_text().split() if which == "failed" and path.exists() else []
+            return b"", path.read_bytes() if path.exists() else b"", b"", b""
 
         piece = ["bash", "-c", f'AK_FAILED="{failed}${{AK_SHARD%/*}}"; {SUITE}']
         away = helper.Away("acme-helper", "key", "acme", "img", 1, 2, 820, 1, "", "", "")
         with patch.object(gate, "derived_heavy_limit", return_value=1), \
                 patch.object(helper, "start", return_value=(away, "")), \
                 patch.object(helper, "finish"), patch.object(helper, "piece", return_value=piece), \
-                patch.object(helper, "failed", side_effect=named):
+                patch.object(helper, "reports", side_effect=reports):
             land.check_line(self.turn)
         self.assertEqual(self.wait(first)["over"], [ACME, WIDGET])
 

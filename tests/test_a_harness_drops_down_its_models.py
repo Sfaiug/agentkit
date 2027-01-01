@@ -117,6 +117,20 @@ class DropsItsModels(unittest.TestCase):
                 self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
                 screen.through(DOWN)
 
+    def test_an_open_list_alone_is_counted_down_to_its_last_model(self):
+        plain = lambda lines: [line[4:] for line in lines if line[4:5] in tuple("■□")]
+        every = ["■ Opus 5.5", "□ Sonnet 5.5", "□ Haiku 5", "■ Opus 5.4", "■ Opus 5.3"]
+        for rows, page, listed in (18, None, shown), (12, models_page, plain):
+            screen = Screen(self, child=CHILD, session=None, rows=rows, text=OLDER)
+            page and page(screen)
+            screen.press(ENTER if page else UP + ENTER, listed)
+            for name in every:
+                lines = screen.frame(lambda lines: name in lines[lines.lit[0]]
+                                     and {*listed(lines)} <= {*every})      # asked again
+                first, *others = map(every.index, listed(lines))
+                self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
+                screen.through(DOWN)
+
     def test_a_model_listed_since_is_counted_with_the_pointer_on_the_last_one_shown(self):
         child = CHILD.replace("# a login", """catalog, asked = config.catalog, os.path.expanduser("~/asked")
 config.catalog_held = lambda *a, **_kw: catalog(*a)[:2]

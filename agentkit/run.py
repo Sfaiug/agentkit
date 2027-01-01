@@ -268,11 +268,11 @@ def require_project_contract(repo):
         text = ""
     missing = []
     if gitcall.suite_at_tip(repo, tip, env, text) is None:
-        missing.append("tests: the command that runs the whole suite at landing, or none where the project has no suite")
+        missing.append("tests: the command that runs the whole suite, or none where the project has no suite")
     if gitcall.front_value(text, "health") is None:
         missing.append("health: the command that checks the live product works, or none where nothing is live; "
                        f"to go live on a Linux host, copy {config.REPO}/tools/release.py: it releases "
-                       "only commits whose tests: suite passed at landing, so none under tests: none, "
+                       "only commits ak merged under a tests: suite, so none under tests: none, "
                        "and puts a broken release back")
     if missing:
         raise Refused(f"{repo}/AGENTS.md on {config.RULES_REF} is missing "

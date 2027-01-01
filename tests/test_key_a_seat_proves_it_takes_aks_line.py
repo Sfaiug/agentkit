@@ -105,6 +105,27 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
         else:
             self.assertSecondLine(offers[1][1], longest())
 
+    def test_codex_splash_shows_an_empty_composer_before_it_takes_keys(self):
+        empty = f"{BAR}\n› Ask Codex to do anything\n{BAR}"
+        splash = empty + "\n  ? for shortcuts"
+        model = "  GPT-6 Astra xhigh · /tmp/acme"
+        ready = f"{empty}\n{model}\n  ← for agents · ? for shortcuts"
+        working = "• Working (0s • esc to interrupt)\n" + ready
+        with Home() as home:
+            Seat(home, model="astra")
+            frames = [splash, model + "\n" + splash, ready, working, ready]
+            done = home.run(sys.executable, "-c", REPLAY, "acme", "--wait", "1",
+                            cwd=TESTS, input=json.dumps(frames))
+            self.assertEqual(done.code, 0, done.err)
+            offers = [json.loads(row) for row in done.out.splitlines()]
+            self.assertEqual([frame for frame, _ in offers], [ready, working])
+            self.assertProbeLine(offers[0][1], longest())
+            self.assertSecondLine(offers[1][1], longest())
+            done = home.run(sys.executable, "-c", REPLAY, "acme", "--wait", "0",
+                            cwd=TESTS, input=json.dumps([splash]))
+            self.assertEqual((done.code, done.out), (1, ""), done.err)
+            self.assertIn("step 1:", done.err)
+
     def test_only_a_composer_that_clears_while_working_gets_the_second_line(self):
         ready = SPINNER + EMPTY
         bare = SPINNER + "esc to cancel"

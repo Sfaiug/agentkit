@@ -19,7 +19,7 @@ from fixtures.akterm import Terminal
 MACHINES = ("acme-box", "acme-laptop", "acme-mac", "acme-new")
 SAID = {"system": "Linux", "processor": "arm64", "cores": 4, "memory_mb": 8192, "free_mb": 6144,
         "load": 1, "disk_free_mb": 102400, "battery": 0, "power": 1}
-USED = "4 cores · 8 GB · 25% busy · 2 of 8 GB used"
+USED = "━━╸─────── 25% ━━╸─────── 25% 100 GB"
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -52,10 +52,8 @@ class AMachineJoinsWithTheWorkItCanTake(unittest.TestCase):
     def test_each_unmarked_machine_takes_what_it_is_and_c_writes_none_of_it(self):
         config = self.write_config()
         before = config.read_bytes()
-        self.page(f"acme-box ● runs ● tests new · {USED}",
-                  f"acme-laptop ○ runs ● tests sometimes on · {USED}",
-                  f"acme-mac ○ runs ● tests new · {USED}",
-                  "acme-new ○ runs ● tests new · never answered")
+        self.page(f"acme-box {USED} ■ builds ■ tests", f"acme-laptop {USED} □ builds ■ tests",
+                  f"acme-mac {USED} □ builds ■ tests", "acme-new never answered □ builds ■ tests")
         self.term.keys("Down", "Enter")
         self.term.wait(lambda screen: "config · machines · acme-box" in screen
                        and "builds and reviews ● on" in " ".join(screen.split()))
@@ -64,7 +62,7 @@ class AMachineJoinsWithTheWorkItCanTake(unittest.TestCase):
 
     def test_a_written_mark_keeps_a_linux_machine_at_tests(self):
         self.write_config('work = ["tests"]\n')
-        self.page(f"acme-box ○ runs ● tests new · {USED}")
+        self.page(f"acme-box {USED} □ builds ■ tests")
         self.leave()
 
 

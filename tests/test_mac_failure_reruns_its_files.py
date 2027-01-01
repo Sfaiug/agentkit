@@ -18,8 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_suite_helper as fixture
 from agentkit import gate, helper, worker
 
-# The helper hands back what the failed piece named, as failed or flaky, as mac.sh's `failed` does.
-FAKE_SSH = fixture.FAKE_SSH.replace("esac", 'failed) cat "$here/$8" 2>/dev/null ;;\nesac')
+# Only piece 2/6 has names, read separately as for an oversized report.
+FAKE_SSH = fixture.FAKE_SSH.replace("reports)", '''failed) cat "$here/$8" 2>/dev/null ;;
+reports) [[ $7 != *-2-6 ]] &&''')
 
 # The whole piece, or the tests AK_ONLY lists, failing with ACME_RED.
 SUITE = ('[ -n "$AK_ONLY" ] || { printf "piece %s\\n" "$AK_SHARD"; exit; }; '
@@ -115,8 +116,8 @@ class MacFailureRerunsItsFiles(unittest.TestCase):
                         return (stop if only == names["2/6"] else 1), "", False
                     return original(*args, only=only, failed=failed, **kw)
 
-                with patch.object(helper, "failed",
-                                  side_effect=lambda _, shard, *_which: names.get(shard, [])), \
+                with patch.object(helper, "reports", side_effect=lambda _, shard: (
+                        b"", "\n".join(names.get(shard, [])).encode(), b"", b"")), \
                         patch.object(worker, "boxed", side_effect=boxed):
                     self.suite()
                 self.assertEqual(retries, ["tests/test_a.py", *["tests/test_b.py"] * 2])
@@ -124,6 +125,29 @@ class MacFailureRerunsItsFiles(unittest.TestCase):
 
 class MacHandsBackTheNames(unittest.TestCase):
     setUp, git = fixture.HelperMac.setUp, fixture.HelperMac.git
+
+    def test_separate_reads_cannot_replace_a_lost_piece_with_empty_lists(self):
+        away = helper.Away("acme-mac", "key", "acme", "ak-helper:new", 1, 2, 512, 1, "", "", "")
+        job = self.root / "key"
+        out = job / "ak-key-1-1.out"
+        out.mkdir(parents=True)
+
+        def lists():
+            return helper.report_names(away, "1/1", ("ran", "failed"))
+
+        self.assertEqual(lists(), {"ran": [], "failed": []})
+        (out / "failed").write_text("tax\n")
+        self.assertEqual(lists(), {"ran": [], "failed": ["tax"]})
+        lost = {"ran": None, "failed": None}
+        saved = out.rename(self.root / "previous")
+        self.assertEqual(lists(), lost)
+        out.symlink_to(saved, target_is_directory=True)
+        self.assertEqual(lists(), lost)
+        out.unlink()
+        saved.rename(out)
+        moved = job.rename(self.root / "moved")
+        job.symlink_to(moved, target_is_directory=True)
+        self.assertEqual(lists(), lost)
 
     def test_failed_reads_what_the_piece_named_never_through_a_link(self):
         away = helper.Away("acme-mac", "key", "acme", "ak-helper:new", 1, 2, 512, 1, "", "", "")

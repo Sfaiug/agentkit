@@ -297,12 +297,15 @@ class SideChat(MainResult):
             self.queued.clear()
 
     def test_a_side_chat_keeps_its_seat_while_its_server_has_it_loaded(self):
+        covered = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text()
         for self.loaded in {"gone": -32600, "named": "thread_title"}, {"an agent": -32603, "side": "tui_side_chat"}:
             self.assertIs(bool(orch.side_chat_kept("acme")), "side" in self.loaded)
+        self.assertEqual(orch.side_chat_kept("acme", covered), "close its side chat first, then wait a minute")
         self.path.rename(self.root / "archived.jsonl")      # no matter which chat is its own
         self.assertTrue(orch.side_chat_kept("acme"))
         self.connection.unlink()        # no server to ask
         self.assertEqual(orch.side_chat_kept("acme"), "")
+        self.assertEqual(orch.side_chat_kept("acme", covered), "close its side chat first")
 
     def test_a_decision_typed_with_that_sentence_is_known_by_its_mark(self):
         url, keyed = "https://github.com/other/api/pull/3", []

@@ -28,6 +28,7 @@ HOUR = 3600
 class Harness:
     """A seat's harness, as notify sees it: its conversation and the owner's messages in each."""
     name = "claude"
+    answers = lambda *_args: ()     # no question card
 
     def __init__(self):
         self.current, self.said = "c1", []

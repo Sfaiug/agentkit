@@ -237,9 +237,9 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         self.assertEqual([(row["proof"], row["outcome"]) for row in saved],
                          [(cmd, "conceded"), ("enabled = False", None)])
         team, = ledger.counted(until=now)["teams"]
-        self.assertEqual({key: team[key] for key in ("issues", "disputed", "taken_back")},
-                         {"issues": 1, "disputed": 1, "taken_back": 1})
-        # Mixed outcomes for the same finding in either row order still count as upheld, not taken back.
+        self.assertEqual({key: team[key] for key in ("issues", "findings", "false_alarms")},
+                         {"issues": 1, "findings": 1, "false_alarms": 1})
+        # Mixed outcomes for one finding in either row order count as upheld, no false alarm.
         for run_id, pair in (("fix-api-a", ("conceded", "upheld")),
                              ("fix-api-b", ("upheld", "conceded"))):
             history._write(lambda db, rid=run_id: db.execute(
@@ -247,8 +247,10 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
                 "VALUES (?, ?, ?, ?, ?, ?)", (rid, "acme", "task", "fail", now - 1, None)))
             history.record_review(
                 run_id, "round-2", blocking=1, round=2, verdict="FAIL",
-                records=[dict(row, outcome=outcome) for row, outcome in zip(disputes, pair)],
-                **options)
+                records=[finding, *(dict(row, outcome=outcome)
+                                    for row, outcome in zip(disputes, pair))], **options)
+            self.assertEqual([row["outcome"] for row in history.run_findings(run_id)],
+                             [None, *(kept if kept == "upheld" else None for kept in pair)])
         counts = history._reviews_read()[2]
         self.assertEqual(counts["fix-api-a"], (1, 0))
         self.assertEqual(counts["fix-api-b"], (1, 0))

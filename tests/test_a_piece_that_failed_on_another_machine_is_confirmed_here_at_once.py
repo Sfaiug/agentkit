@@ -38,6 +38,7 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
         host's work marks hold `tests`; `waits`, whether the other pieces there wait for the
         repeat."""
         self.calls, self.confirmed, self.flaky = [], {}, []
+        reports = {}
         lock, decided, ended = threading.Lock(), threading.Event(), threading.Event()
         # The red waits for a second piece to have started, a turn here to come free for a third.
         begun = {2: threading.Event(), 3: threading.Event()}
@@ -68,6 +69,9 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
             if nth <= reds:
                 if nth == reds:
                     self.first = env["AK_SHARD"]
+                if gate.ran_to_end(red):
+                    failed = "\n".join(names).encode() if nth == reds else b"b"
+                    reports[env["AK_SHARD"]] = (b"", failed, b"", b"")
                 self.assertTrue(begun[2].wait(10) and (nth == reds or ended.wait(10)), self.calls)
                 return red, "", False
             self.assertTrue(decided.wait(10), self.calls)
@@ -103,8 +107,7 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
                 patch.object(helper, "start", return_value=(None, "no room")), \
                 patch.object(helper, "short", return_value=None), \
                 patch.object(helper, "piece", return_value=[]), \
-                patch.object(helper, "failed", side_effect=lambda _there, shard, named="failed": (
-                    [] if named != "failed" else list(names) if shard == self.first else ["b"])), \
+                patch.object(helper, "reports", side_effect=lambda _, shard: reports.get(shard, (b"",) * 4)), \
                 patch.object(worker, "limited", there), patch.object(worker, "boxed", here):
             code, text, killed = gate.run_suite(
                 fixture.SUITE, 60, cwd=self.repo, activity=self.root / "live.log",

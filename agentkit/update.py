@@ -727,6 +727,27 @@ def startup():
     return failed
 
 
+def _waits_for_tick():
+    """Whether a home's forward move waits for an in-flight tick near the rollback deadline.
+
+    Once the keep link is at least `watch.TICK_HUNG` old, at most one normal tick budget
+    remains before `back.WAIT`: deferring another forward move lets a healthy tick finish
+    on the folder it began in and confirm the install. Missing evidence never holds a move.
+    """
+    from . import watch
+    try:
+        info = versions.keep_link().lstat()
+    except OSError:
+        return False
+    if not stat.S_ISLNK(info.st_mode) or time.time() - info.st_mtime < watch.TICK_HUNG:
+        return False
+    running = watch.tick_running()
+    if not running:
+        return False
+    pid, held = running
+    return pid > 0 and 0 <= held < watch.TICK_HUNG
+
+
 def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
     """Move ~/agentkit forward and reinstall from it; the exit code.
 
@@ -777,6 +798,11 @@ def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
             if not pending.exists():
                 return 0
             pull = False
+        if pull and not alias and not pending.exists() and _waits_for_tick():
+            # Late in the rollback window, let the running tick finish on this folder so
+            # sustained merges do not starve finalization until `back.WAIT`.
+            say("update: agentkit: moves once the tick running now completes")
+            return 0
         role = ("--client", client_of) if client_of else ()
         install = [str(directory / "install.sh"), *role]
         swap = ["swap"]     # to a commit known later, by `versions.switch`: no command of its own
@@ -858,8 +884,7 @@ def follow(alias, progress=None, *, client=False):
     (`versions.final`), its install.sh run again while it is owed: (exit code, "") once ~/agentkit
     is that commit, its install.sh passed, else (exit code, why not).  Clients, including
     standbys, follow the home's final moves even while its live checks are running.
-    With `client=True` the Mac bridge installs only as a client of this exact `alias`, so an
-    unattended update leaves the Mac's Linux machine alone."""
+    With `client=True` the Mac bridge installs and rolls back only as a client of `alias`."""
     # The home's own paths, which its shell resolves under its HOME: a Mac's under /Users follows
     # a Linux home's under /home.  The home is no client, so its keep link is where
     # `versions.keep_link` names it there.  A move links before it swaps, and a put-back swaps
