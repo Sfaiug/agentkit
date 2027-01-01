@@ -116,7 +116,7 @@ class TheOrchestratorInUseOffersNoPressOnYourRuns(unittest.TestCase):
         self.assertEqual(unclocked(hovered), unclocked(blank))
 
         # Clicking it changes nothing; marking Nova low swaps which orchestrator offers no press.
-        term.type(click(60, high_row))
+        term.type(click(60, high_row) + click(1, high_row))
         clicked = self.calm(term, lambda s: not lit_rows(s))
         self.assertEqual(unclocked(clicked), unclocked(blank))
         # First Space wakes highlight on Nova low without flipping; second Space marks it in use.

@@ -5589,9 +5589,10 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     read on.  `top` stays where it was while the page holds every line of `here`, or for a row
     taller than the page its `keyed`th line (from 0), or with none any of its lines, clear of
     page_said where the page has room for both, as it has for a list's row, else moves the least
-    that makes it so, never past the last page; where page_said covers the page, the pointer
-    lighting a row on it, or leaving rows, never turns it -- but without `hold`, for a page whose
-    `keys` no hover changes: only a press shrinks that, and the row lit must not take a count's line."""
+    that makes it so, never past the last page; where page_said covers the page, or it has the
+    row's first line and `keyed` is that, the pointer lighting a row on it, or leaving rows, never
+    turns it -- but without `hold`, for a page whose `keys` no hover changes: only a press shrinks
+    that, and the row lit must not take a count's line."""
     room = page_room(under, keys, over, lead)
     short = room < page_least(body, places)
     room = max(2, room - 1) if short and room > 1 else max(1, room)
@@ -5603,7 +5604,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
                  and 0 <= (at := ptr.row - 3 - len(over)) < room and top + at in drawn)
-            and page_said(body, places, top, room)):
+            and (page_said(body, places, top, room) or keyed == 0 and top <= drawn[0])):
         return top, room
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: keep line `keyed` shown

@@ -78,10 +78,12 @@ class YourRunsIsOnePage(unittest.TestCase):
         settled(term, NOVA_40, body=AT_40[:-3], title=title, tail=ORCH_KEYS)
         shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:-3], title=title, tail=KEYS_40)
         low, echo = (shown.index(row) + 1 for row in (AT_40[7], ECHO_40[0]))
+        # the pointer turns no page to a row whose first line alone is on it, ↓ there does
+        term.type(point(1, echo))
+        settled(term, ECHO_40[:1], body=AT_40[:-3], title=title, tail=KEYS_40)
         # where nova at low was, the turned page has the blank line over BUILDER
-        term.type(point(1, echo) + click(1, low))
-        settled(term, [], body=AT_40[3:], title=title, tail=KEYS_40)
-        settled(term, ECHO_40, "Space", body=AT_40[3:], title=title, tail=KEYS_40)
+        term.type("j" + click(1, low))
+        settled(term, ECHO_40, body=AT_40[3:], title=title, tail=KEYS_40)
 
     def test_the_pointer_on_esc_back_lights_it_alone(self):
         term = self.open()

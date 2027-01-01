@@ -106,30 +106,29 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         term.type(click(4, bolt))
         self.settled(term, BOLT_40, body=AT_40, width=40, tail=KEYS_40)
 
-    def test_pointing_at_a_mark_turning_a_folded_page_never_fades_onto_another_model(self):
+    def test_pointing_at_a_row_cut_over_the_page_turns_it_and_never_fades_onto_another_model(self):
         clock, next_clock = self.home.root / "clock", self.home.root / "clock.next"
         clock.write_text("1000")
-        term = self.open((40, FULL_40[1] - 3), env={"AK_MOTION_CLOCK": str(clock)})
-        opening = term.wait(lambda screen: ECHO_40[0] in screen and AT_40[0] in screen)
-        nova = opening.splitlines().index(NOVA_40[0])
-        echo = opening.splitlines().index(ECHO_40[0])
+        # its last page opens on the last line of nova at low, echo's four its last
+        term = self.open((40, FULL_40[1] - 9), env={"AK_MOTION_CLOCK": str(clock)})
+        term.wait(lambda screen: AT_40[0] in screen and "esc back" in screen)
+        term.keys(*["Down"] * 5)
+        term.wait(lambda screen: body_lines(screen.splitlines()) == AT_40[9:])
         next_clock.write_text("1010")
         next_clock.replace(clock)
-        term.wait(lambda _: grounds(looks(term.screen(colours=True, blank=True))[nova:nova + len(NOVA_40)])
-                  == {SELECTION})
-        term.type(point(1, echo + 1))
+        term.wait(lambda _: grounds(looks(term.screen(colours=True, blank=True))[19:23]) == {SELECTION})
+        term.type(point(1, 3))
         frames = []
 
         def turned(_):
             frame = looks(term.screen(colours=True, blank=True))
             frames.append(frame)
-            return ([plain(line).rstrip() for line in frame[2:3]] == AT_40[3:4]
-                    and [plain(line).rstrip() for line in frame[25:29]] == ECHO_40
-                    and grounds(frame[25:29]) == {COMES})
+            return ([plain(line).rstrip() for line in frame[2:5]] == AT_40[7:10]
+                    and grounds(frame[2:5]) == {COMES})
         term.wait(turned)
-        frame = frames[-1]
-        self.assertEqual([plain(line).rstrip() for line in frame[nova:nova + 3]], AT_40[7:10])
-        self.assertEqual(grounds(frame[nova:nova + 3]), {BLACK})
+        # where echo was lit, crux's last two lines stand now
+        self.assertEqual([plain(line).rstrip() for line in frames[-1][19:21]], AT_40[24:26])
+        self.assertEqual(grounds(frames[-1][19:21]), {BLACK})
 
 
 if __name__ == "__main__":
