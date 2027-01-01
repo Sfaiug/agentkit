@@ -86,11 +86,10 @@ def _pr_repo(state):
 
 def _pr_env(fn):
     @functools.wraps(fn)
-    @gitcall.run_env()
     def wrapped(cfg, run_dir, url, opts, log):
         if hasattr(_RUN_CONTEXT, "pr_git"):
             return fn(cfg, run_dir, url, opts, log)
-        with gitcall.preserve_caller_controls() as caller:
+        with gitcall.run_env(), gitcall.preserve_caller_controls() as caller:
             _RUN_CONTEXT.pr_git = caller
             try:
                 _pr_git(_pr_repo(run_record.read_state(run_dir) or {}))
@@ -101,14 +100,20 @@ def _pr_env(fn):
     return wrapped
 
 
-def _load_repo_env(repo, log):
+def load_repo_env(repo, log=None, *, exclude=gitcall.CHECKOUT_ENV):
     # Workers and done-when commands inherit the project's test secrets via config.seatless_env().
-    if repo and (env := _run_repo_env(repo)):
+    env = _run_repo_env(repo, exclude=exclude) if repo else {}
+    if digest := gitcall.addopts_digest(env):
+        os.environ[gitcall.PROJECT_ADDOPTS] = digest
+    else:
+        os.environ.pop(gitcall.PROJECT_ADDOPTS, None)
+    if env:
         if hasattr(_RUN_CONTEXT, "pr_git"):
             _apply_pr_env(env)
         else:
             os.environ.update(env)
-        log(f"env: {config.ENV / f'{repo.name}.env'} -> {', '.join(sorted(env))}")
+        if log:
+            log(f"env: {config.ENV / f'{repo.name}.env'} -> {', '.join(sorted(env))}")
 
 
 def _run_env_if_pr(fn):
@@ -521,7 +526,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     if not state.get("scratch"):
         exclude_junk(wt, log)
 
-    _load_repo_env(repo, log)
+    load_repo_env(repo, log)
 
     # Reject an explicit pair before even probing usage (some adapters make paid probes).
     workers, reviewers = config.role_groups(cfg, run_workers(cfg, state), state.get("reviewers"))
@@ -2316,7 +2321,7 @@ def cmd_merge(argv):
                 raise Exhausted("saved delivery SHA has no matching done-when and review; "
                                 "resume the run to obtain review")
             if state.get("repo"):
-                os.environ.update(_run_repo_env(Path(state["repo"]), exclude=gitcall.REDIRECTS))
+                load_repo_env(Path(state["repo"]), exclude=gitcall.REDIRECTS)
             if info is None:
                 log(f"no delivery PR: {stopped_on}; delivering again from integration")
                 merge(lp)
@@ -3880,7 +3885,7 @@ def review_pr_round(cfg, run_dir, url, opts, log):
     log(f"worktree {wt} on {branch}: PR #{number} by {info['author']} at {head[:12]}, "
         f"base origin/{base} ({base_sha[:12]})")
     exclude_junk(wt, log)
-    _load_repo_env(repo, log)
+    load_repo_env(repo, log)
 
     # preflight refuses these before the run waits for a slot; here again on the head checked
     # out, which may have moved since, as on a resume or a restart — checks-only runs too,

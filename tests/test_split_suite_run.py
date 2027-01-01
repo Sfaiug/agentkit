@@ -257,14 +257,18 @@ class SplitSuiteRun(unittest.TestCase):
             self.start()
         _, body, _ = task.parse_task(self.spawned[0] / "task.md")
         check, = task.done_when(body, self.spawned[0] / "task.md")
+        (config.ENV / "acme.env").write_text("PYTEST_ADDOPTS=--strict-markers\n")
+        run.load_repo_env(self.repo)
+
         def proof():
             return subprocess.run(["bash", "-c", check], cwd=self.repo,
                                   capture_output=True, text=True, timeout=15,
-                                  env={**os.environ, "AK_SHARD": "99/99"})
+                                  env={**gate.suite_env(), "AK_SHARD": "99/99"})
         for declaration in ("", "---\ntests: true\n---\n"):
             (self.repo / "AGENTS.md").write_text(declaration)
             self.assertNotEqual(proof().returncode, 0)
         (self.repo / "suite.py").write_text('''import os, pathlib, sys, time
+assert os.environ["PYTEST_ADDOPTS"] == "--strict-markers"
 tests = [str(i) for i in range(9)]
 def name(key, names):
     with open(os.environ.get(key, os.devnull), "a") as named:

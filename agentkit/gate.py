@@ -3712,7 +3712,10 @@ def suite_env(git_env=None):
     a suite holds none of that suite's turn, nor its share, record or test lists.
     """
     env = gitcall.run_child_env()
-    for key in (*SUITE_CONTROLS, *gitcall.HOST_TEST_FILTERS):
+    if env.get(gitcall.PROJECT_ADDOPTS) != gitcall.addopts_digest(env):
+        env.pop("PYTEST_ADDOPTS", None)
+        env.pop(gitcall.PROJECT_ADDOPTS, None)
+    for key in SUITE_CONTROLS:
         env.pop(key, None)
     if git_env:
         # Let commands inside the checkout discover its own .git rather than an inherited repo.

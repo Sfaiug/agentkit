@@ -1366,13 +1366,12 @@ def check_line(turn, log=lambda _: None):
 
 def _fetch_target(state, *, merged=False):
     """`state`'s project, the branch it lands on, and that branch's commit and tree, fetched now."""
+    from . import run
     # The project's checkout, not the member's: a member delivers as soon as it
     # has its `land`, its checkout going with it, while this pass goes on.
     repo = Path(state["repo"])
     gitcall.no_auto_gc(repo)
-    # The repository's machine-side settings, as a run's own checks get them.
-    os.environ.update((key, value) for key, value in config.repo_env(repo).items()
-                      if key not in gitcall.CHECKOUT_ENV)
+    run.load_repo_env(repo)
     upstream = _upstream(state)
     return repo, upstream, *refresh_target(repo, upstream)
 
