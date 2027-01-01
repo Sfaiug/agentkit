@@ -3470,10 +3470,15 @@ def _start_harness(name, cwd, cmd, session, started=lambda: None, still=None,
             if still:
                 # Keys pressed from here on reach no harness, so none is lost in the old one's
                 # composer as it is killed: dropped as on any restart, until the new one runs.
-                frozen = tmux_out("set-option", "-p", "-t", target, FROZEN_OPTION, "1", ";",
+                # A previous move's timer can fire during this freeze. Let if-shell compare
+                # its tag at expiry, past run-shell's own format expansion when scheduled.
+                tag = secrets.token_hex(16)
+                same = tmux_format_literal(f"#{{==:#{{{FROZEN_OPTION}}},{tag}}}")
+                release = " ".join(w if w == ";" else shlex.quote(w) for w in thaw)
+                frozen = tmux_out("set-option", "-p", "-t", target, FROZEN_OPTION, tag, ";",
                                   "select-pane", "-d", "-t", target, ";", "run-shell", "-b", "-d",
                                   str(FROZEN_MOST), "-C",
-                                  " ".join(w if w == ";" else shlex.quote(w) for w in thaw),
+                                  f"if-shell -F -t {target} '{same}' {{ {release} }}",
                                   socket=server)[0] == 0
                 if not (frozen and still(target)):
                     # Its answer goes unread: FROZEN_MOST's timer gives the keys back whatever it
