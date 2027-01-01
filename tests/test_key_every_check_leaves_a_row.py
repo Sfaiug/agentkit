@@ -125,9 +125,10 @@ class EveryCheckLeavesARow(Rows, unittest.TestCase):
                          [(1, first), (2, second)])
 
     def test_a_finding_s_proof_replayed_leaves_its_rows(self):
+        # on base twice: with the change's retry.txt, which a check names, laid over it and without
         self.assertEqual([(row["round"], row["command"], row["tree"], row["exit"] == 0)
                           for row in self.rows(self.two, "replay")],
-                         [(1, FIX, self.two["commits"][0], False), (1, FIX, self.base, False),
+                         [(1, FIX, self.two["commits"][0], False), *[(1, FIX, self.base, False)] * 2,
                           (2, FIX, self.two["commits"][1], True)])
 
     def test_the_suite_columns_are_gone_from_runs(self):
