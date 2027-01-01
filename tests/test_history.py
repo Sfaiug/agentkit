@@ -788,17 +788,23 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual([row["run_id"] for row in rows], ["now"])
         self.assertEqual([Path(call.args[0]).name for call in saved.call_args_list], ["now"])
 
-    def test_piece_lengths_are_the_medians_of_what_each_machine_finished_in_the_window(self):
-        piece = "AK_SHARD=1/4 pytest"
+    def test_what_a_test_takes_is_told_by_the_files_the_busiest_machine_ran_too(self):
+        for project in "acme", "beta":      # a run of each, still going
+            history.start_run(project, repo=project)
+        rows = [(run, who, kind, at, times and history._selected_times(times))
+                for run, who, kind, at, times in (
+            ("acme", "mini", "chosen", 10, {"t/a": 1, "t/b": 2, "t/c": 3}),
+            ("acme", "mini", "chosen", 12, {"t/a": 3, "t/b": 2}),
+            ("acme", "cloud", "chosen", 11, {"t/b": 4, "t/d": 500}),     # twice as long for b
+            ("acme", "cloud", "chosen", 9, {"t/b": 90}),        # asked for before, begun after
+            ("acme", "mini", "chosen", 20, {"t/a": 90}), ("acme", "cloud", "chosen", 14, None),
+            ("acme", "cloud", "landing", 13, {"t/b": 900}),
+            ("beta", "mac", "chosen", 15, {"t/b": 7}))]         # another project's b
         with closing(history._connect()) as db, db:
-            db.executemany("INSERT INTO checks (place, command, exit, started_at, finished_at) "
-                           "VALUES (?, ?, ?, ?, ?)", (
-                ("acme", piece, 0, 10, 40), ("acme", piece, 1, 19, 69), ("mac", piece, 0, 12, 18),
-                ("acme", piece, 0, 9, 19), ("acme", piece, 0, 20, 21),      # begun outside it
-                ("acme", piece, None, 10, None), ("acme", piece, 0, 10, 9),
-                ("acme", "pytest", 0, 10, 11),
-                ("acme", piece, 252, 10, 11), ("acme", piece, 255, 10, 11)))    # the helper's own
-        self.assertEqual(history.piece_lengths(10, 20), {"acme": 40, "mac": 6})
+            db.executemany("INSERT INTO checks (run_id, place, kind, requested_at, selected_times) "
+                           "VALUES (?, ?, ?, ?, ?)", rows)
+        self.assertEqual(history.test_lengths(10, 20), {"mini": 2, "cloud": 4})
+        self.assertEqual(history.test_lengths(30, 40), {})
 
     def test_ended_runs_read_real_rows_in_an_inclusive_range_without_writing(self):
         self.assertEqual(history.ended_runs(10, 20), [])
