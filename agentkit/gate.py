@@ -2668,11 +2668,32 @@ def _sure_config():
     return cfg or {}
 
 
+def _sure_memory(readings, others, group):
+    """`_shared_memory` with the room under the lower limit of the cgroup `group`, or None under
+    memory pressure and where the pressure, the reserve or any limit or its use is unread."""
+    try:
+        if _memory_pressure_reason(readings)[0] or (
+                readings.get("slice_memory_pressure", 0) is None
+                and host._file_present(orch.slice_cgroup() / "memory.pressure")):
+            return None
+        reserve = config.min_free_mb(_total_mb(readings), fallback=None, cfg=_sure_config())
+    except (config.Error, OSError):
+        return None
+    free, whole, shared, ceilings = _shared_memory(readings, True, others, reserve)
+    if own := host._slice_memory(group, strict=True):    # no held turn is in there
+        used, cap, _ = own
+        ceilings = [*ceilings, ([], None if used is None else cap - used, None)]
+    rooms = free, whole, *(left for _, left, _ in ceilings)
+    sure = readings.get("memory_groups", ()) is not None and all(map(run_record.finite_number, rooms))
+    return (free, whole, shared, ceilings) if sure else None
+
+
 def idle_piece_fits(cpus, mem_mb, starting, group):
     """Whether CPU measured idle takes one more piece in the idle cgroup `group`, beside the
     `starting` ones no sample may show yet, where `places` finds none: a settled turn reserves
     cores it may not use, and what runs in `group` gives way once it does. Memory still counts
-    every reservation. Anything unread, and any held turn not surely settled, answers no."""
+    every reservation. Anything unread, and any held turn not surely settled, answers no.
+    `_piece_fits` with `strict` takes the last look."""
     room = host.runnable_cpu_room() if group is not None else None
     if room is None or _fits(room, cpus) <= starting:
         return False    # before the sample, which sleeps
@@ -2681,25 +2702,13 @@ def idle_piece_fits(cpus, mem_mb, starting, group):
         return False
     try:
         readings = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
-        if _memory_pressure_reason(readings)[0] or (
-                readings.get("slice_memory_pressure", 0) is None
-                and host._file_present(orch.slice_cgroup() / "memory.pressure")):
-            return False
         with _place_costs():
             others = list(_held_prices(_heavy_max_existing() + 1, vouched=True, since=since,
                                        settled=True).values())
-        if not others or None in others or _starting_mb(others):
-            return False
-        reserve = config.min_free_mb(_total_mb(readings), fallback=None, cfg=_sure_config())
-        free, whole, shared, ceilings = _shared_memory(readings, True, others, reserve)
-        if own := host._slice_memory(group, strict=True):    # no held turn is in there
-            used, cap, _ = own
-            ceilings = [*ceilings, ([], None if used is None else cap - used, None)]
-    except (config.Error, OSError):    # an extra look that fails leaves the ordinary wait
+    except OSError:    # an extra look that fails leaves the ordinary wait
         return False
-    memory = free, whole, shared, ceilings
-    if (readings.get("memory_groups", ()) is None
-            or not all(map(run_record.finite_number, (free, whole, *(left for _, left, _ in ceilings))))):
+    if (not others or None in others or _starting_mb(others)
+            or (memory := _sure_memory(readings, others, group)) is None):
         return False
     # No whole for the CPU: the sample holds every cap around `group`, less its live use.
     return _more_at(readings, len(others), True, others, min(room, measured[0]), None, memory, 0,
@@ -2902,12 +2911,13 @@ def _memory_candidates(memory, cost, others=(), starting_mb=0):
             for room, sharing in rooms if run_record.finite_number(room)]
 
 
-def _piece_fits(cpus, mem_mb, landing_since, waited=False, group=None):
+def _piece_fits(cpus, mem_mb, landing_since, waited=False, group=None, strict=False):
     """An idle turn is already reserved. Only live room can have gone away: memory, the line's
     share of the CPU beside a waiting run, and a free core, unless it has `waited` for one. A piece
     that runs in a cgroup `group`, not its caller's own, needs room under that one's cap too, and
     before approval (`landing_since` None, not `waited`) a host-wide spare core: its idle group
-    cannot reclaim its controller's yielding peers."""
+    cannot reclaim its controller's yielding peers. `strict`, for one only `idle_piece_fits` let
+    in, refuses what it cannot read (`_sure_memory`)."""
     if landing_since is None:
         room, shared = (None if waited else
                         host.runnable_cpu_room() if group is not None else host.cpu_room()), None
@@ -2918,6 +2928,9 @@ def _piece_fits(cpus, mem_mb, landing_since, waited=False, group=None):
     if any(free is not None and _fits(free, cpus) < 1 for free in (room, shared)):
         return False
     readings = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
+    if strict:
+        memory = _sure_memory(readings, (), group) if room is not None else None
+        return memory is not None and all(places > 0 for places in _memory_candidates(memory, mem_mb))
     if _memory_pressure_reason(readings)[0]:
         return False
     used, cap, _ = host._slice_memory(group) or (None, None, None)

@@ -148,7 +148,9 @@ class IdleCpu(CpuPlacement):
             if not child:
                 try:
                     with self.clock(self.usage):
-                        os._exit(int(gate.idle_piece_fits(*COST, 0, self.group)))
+                        looks = (gate.idle_piece_fits(*COST, 0, self.group),
+                                 gate._piece_fits(*COST, None, group=self.group, strict=True))
+                    os._exit(int(looks[0]) if looks[0] == looks[1] else 3)    # the last one is as sure
                 finally:
                     os._exit(2)
             return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
@@ -187,6 +189,9 @@ class IdleCpu(CpuPlacement):
             self.write(self.slice_dir, "memory.pressure", "unread\n")
             self.assertEqual(fits(), 0)
             (self.slice_dir / "memory.pressure").unlink()
+            self.write(self.proc, "stat", "unread\n")
+            self.assertEqual(fits(), 0)
+            self.write(self.proc, "stat", "procs_running 3\n")
             settings = config.HOME / config.CONFIG_NAME
             settings.write_text("min_free_mb = 1\n")
             self.assertEqual(fits(), 1)

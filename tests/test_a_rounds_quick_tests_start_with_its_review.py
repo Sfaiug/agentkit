@@ -226,7 +226,8 @@ class QuickTests(Approving):
                 (2, False, True, False, False)):
             quick, _home = self.idle(("suite", ["slow"]))
             starts, polls = [], []
-            def fits(*_args, waited, **_kw):
+            def fits(*_args, waited, strict, **_kw):
+                self.assertIs(strict, not waited and not places)
                 return waited or last
             def group(*_args, **_kw):
                 starts.append(quick.promoted.done())
