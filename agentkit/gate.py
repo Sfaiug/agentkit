@@ -4494,14 +4494,15 @@ def _norm_test_label(name):
     return (norm or ("." if path else "")) + rest
 
 
-def _without_failed_reports(reports, failed):
-    """Drop PASS timings contradicted by tests the same invocation named in AK_FAILED."""
-    if not reports or not failed:
+def _without_failed_reports(reports, failed, only=None):
+    """Drop PASS timings contradicted by tests the same invocation named in AK_FAILED, and those
+    of a file it was handed only a part of (`only`), which a runner can time under any label."""
+    if not reports or not (failed or only):
         return reports
-    bad = list(dict.fromkeys(_norm_test_label(test) for test in failed))
+    bad, handed = (list(dict.fromkeys(map(_norm_test_label, tests or ()))) for tests in (failed, only))
     return {label: seconds for label, seconds in reports.items()
             if not (_in_tests(norm := _norm_test_label(label), bad)
-                    or any(_in_tests(item, (norm,)) for item in bad))}
+                    or any(item != norm and _in_tests(item, (norm,)) for item in bad + handed))}
 
 
 def _output_pos(output):
@@ -4668,8 +4669,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     so (`AK_FLAKY`), here or on the suite helper, and a red piece's named tests that passed run
     alone.  `named`, a list, gets those a failing run of the command as one piece (not split,
     or `shard`) named as failed, confirmed or not.
-    `timed`, a dict, gets a split's passing times, each go's from its own output alone: none of a
-    test that go named as failed, nor of a file it was handed only a part of.
+    `timed`, a dict, gets a split's passing times, the last printed of a test's winning, but none
+    that the go printing it contradicts (`_without_failed_reports`).
     `raw` receives each piece's process exits by share, before checking coverage of `only`.
     `absent`, a list, gets with `shard` and `only` the tests the run named as not there where it
     passed what its tree holds (`passes_what_it_holds`), and none otherwise; `lacked`, a list,
@@ -4918,6 +4919,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         env = suite_env(git_env)
         cancel, writing = threading.Event(), threading.Lock()
         last_shard = None
+        printed = []    # (go, test, seconds) of each pass, in the live log's order
         measure = _SuiteMeasure(run_dir)
         timeout = kwargs.pop("on_timeout", None)
         silence = kwargs.pop("silence", None)
@@ -5019,13 +5021,16 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
                 class Output:
                     def __init__(self):
-                        self.pending, self.log = b"", piece.open("wb")
+                        self.pending, self.log, self.kept = b"", piece.open("wb"), ()
 
                     def emit(self, data):
                         nonlocal last_shard
                         output.write((header if last_shard != label else b"") + data)
                         output.flush()
                         last_shard = label
+                        if timed is not None:
+                            printed.extend((self, *passed)
+                                           for passed in suite_times.reported(data).items())
 
                     def write(self, data):
                         with writing:
@@ -5144,14 +5149,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 and not reported and type(code) is int and code != 0
                                 and not _attempt_unclear(code, killed, tests, only, ran)[1]):
                             ended["early_failures"] = list(tests)
-                    passing = {}
                     # Where its failed names cannot be read, any time it printed may be a failure's.
                     if timed is not None and failed is not None:
-                        passing = suite_times.without_holders(
-                            _without_failed_reports(suite_times.reported(piece), failed), only)
+                        stream.kept = _without_failed_reports(
+                            suite_times.reported(piece), failed, only)
                     with writing:   # its siblings' threads add theirs
-                        if passing:
-                            timed.update(passing)
                         if used is not None and not there:
                             used["cpu_seconds"] = (used.get("cpu_seconds", 0)
                                                    + (ended.get("cpu_seconds") or 0))
@@ -5983,6 +5985,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 finally:
                     if on_wait is not None:
                         on_wait(time.monotonic() - began)
+            if timed is not None:
+                timed.update((test, took) for go, test, took in printed if test in go.kept)
             return next((code for code, *_ in started.values() if code), 0), text, any(
                 killed for _, _, killed, _, _ in started.values())
 

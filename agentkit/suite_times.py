@@ -8,6 +8,7 @@ every piece of a suite gets one copy, taken as the suite starts, in the file AK_
 all of them cut the same shares (tests/every_file.py)."""
 
 from bisect import bisect_left
+import io
 import json
 import math
 from pathlib import Path
@@ -142,9 +143,9 @@ def read(text):
 
 
 def _lines(log, offset=0):
-    """Yield each raw line. One too long to read whole is None where it can hide a report, as it
-    begins like one or never ends, and b"" where it is only noise."""
-    with open(log, "rb") as lines:
+    """Yield each raw line of a log's path or bytes. One too long to read whole is None where it
+    can hide a report, as it begins like one or never ends, and b"" where it is only noise."""
+    with io.BytesIO(log) if isinstance(log, bytes) else open(log, "rb") as lines:
         lines.seek(offset)
         while part := lines.readline(LINE):
             if not part.endswith(b"\n") and len(part) == LINE:
@@ -402,25 +403,21 @@ def timed(cwd, versions, command):
     return found
 
 
-def without_holders(found, requested):
-    """`found` less each label holding a requested case: a runner can time the case under any."""
-    # No label read by reported can fill LINE.
-    names = sorted(test[:LINE] for test in requested or ())
-
-    def holds(prefix):
-        index = bisect_left(names, prefix)
-        return index < len(names) and names[index].startswith(prefix)
-
-    return {label: seconds for label, seconds in found.items()
-            if not (holds(label + "::") or holds(label + "#"))}
-
-
 def keep(cwd, log, requested=(), *, env=None, reports=None):
     """Keep the latest times in `log` or the raw `reports` across attempts, dropping tests
     whose files the checkout `cwd` no longer has."""
     # A replacement spelling unique in one command may collide with another command's label.
     found = measured(log) if reports is None else resolve_labels(reports.copy())
-    found = without_holders(found, requested)
+    if requested:
+        # A runner can time a requested case under any enclosing label. The combined times
+        # cannot tell which go timed it whole. No label read by reported can fill LINE.
+        names = sorted(test[:LINE] for test in requested)
+        for label in list(found):
+            for prefix in (label + "::", label + "#"):
+                index = bisect_left(names, prefix)
+                if index < len(names) and names[index].startswith(prefix):
+                    del found[label]
+                    break
     if not found:
         return
     from . import watch

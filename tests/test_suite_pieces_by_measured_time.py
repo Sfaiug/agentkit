@@ -204,9 +204,7 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
         self.assertEqual(check(None, {file: 20}), kept | {part: 2, file: 20})
 
     def test_a_named_retry_cannot_time_its_file_but_a_later_whole_go_can(self):
-        case = "tests/test_slow.py#case"
         retried = []
-        whole = b""
 
         def piece(_cmd, _limit, *, env, output, only, ran, failed, **_kw):
             if env["AK_SHARD"] == "2/2":
@@ -214,7 +212,7 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
             elif only:
                 retried.extend(only)
                 ran.extend(only)
-                output.write(b"PASS  tests/test_slow.py (0.7s)\n")
+                output.write(b"PASS  " + spelled + b" (0.7s)\n")
             elif not retried:
                 failed.append(case)
                 return 1, "", False
@@ -222,9 +220,14 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
                 output.write(whole)
             return 0, "", False
 
-        for whole, timed in ((b"", {}), (b"PASS  tests/test_slow.py (18.2s)\n",
-                                         {"tests/test_slow.py": 18.2})):
-            with self.subTest(whole=whole), \
+        slow, odd = "tests/test_slow.py", "tests/test_\ufffd.py"
+        (self.root / odd).touch()
+        for file, spelled, whole, timed in (
+                (slow, slow.encode(), b"", {}),
+                (odd, b"tests/test_\xff.py", b"", {}),     # a runner can print the name's raw bytes
+                (slow, slow.encode(), b"PASS  tests/test_slow.py (18.2s)\n", {slow: 18.2})):
+            case = file + "#case"
+            with self.subTest(spelled=spelled, whole=whole), \
                     patch.object(gate, "derived_heavy_limit", return_value=2), \
                     patch.object(worker, "boxed", side_effect=piece), \
                     patch.object(worker, "kill_marked"):
