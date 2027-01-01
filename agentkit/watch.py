@@ -1714,10 +1714,15 @@ def owner_question(notice):
     return bool(notice and notice["kind"] == "needs" and notice.get("watcher") is not True)
 
 
-def typed_past(notice):
-    """Only an error ak gave up on can be typed past. A safety check asks on."""
-    return str(notice.get("source")).startswith("stall:") and not any(
+def gave_up(notice, sources=("stall:", "stuck:")):
+    """Whether that is ak's alert of an error it gave up on (`tell_stall`). A safety check asks on."""
+    return str(notice.get("source")).startswith(sources) and not any(
         words in notice["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF))
+
+
+def typed_past(notice):
+    """Only an error ak typed past itself can be typed past."""
+    return gave_up(notice, "stall:")
 
 
 def holds_typing(name):
@@ -2268,6 +2273,19 @@ def recorded_error_at(harness, name):
         return plugin.error_at(record, cwd, plugin.conversation(record, cwd))
     except OSError:
         return None, None
+
+
+def turned_since(harness, name, notice, *given_up):
+    """Whether that seat's record shows a turn later than the one ak told its owner of, in any of those stalls or
+    in the notice that stands, which outlasts them where a pass read that turn first.  A safety check's asks on
+    (`heard`), and a record that cannot be read shows none."""
+    told = [each["told"] for each in given_up if each.get("told") and "heard" not in each]
+    if notice and gave_up(notice):
+        told.append(_stamp(notice.get("time")) or 0)
+    if not harness or not told:
+        return False
+    error, ended = recorded_error_at(harness, name)
+    return error == "" or ended is not None and ended > max(told)
 
 
 def recorded_refusal_at(harness, name):
@@ -4764,6 +4782,12 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     refused = heard is not None and (_stamp(found.get("hooked_at")) or 0) <= heard
     if heard is not None and not refused and last and last.get("watcher"):
         last = None
+    given_up = stall, standing(name, record.get("usage_refusal"))
+    handed_over = any(each.get("told") for each in given_up)
+    if turned_since(harness, name, last, *given_up):    # the next look takes it back (`health`)
+        handed_over = False
+        if last and gave_up(last):
+            last = None
 
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
@@ -4777,6 +4801,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             began = _stamp(mark.get("at"))
             flight = began is not None and began > max(_stamp(found.get("hooked_at")) or 0,
                                                        _stamp(marks.get("stop_said_at")) or 0)
+        # One that failed on an error ak types past no longer is over too, where no hook says that one failed.
+        if (handed_over and heard is None and found.get("hooked") == "working"
+                and not marked_events(harness, "failed")):
+            return
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
                     and at - began > TURN_SECS)
@@ -4830,9 +4858,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             "its login works again" if found.get("login") and stall.get("kind") == "login"
             and not stall.get("nudged_at") else None)
         if (error and not gone and not session.get("legacy")
-                and not seat_closed_by_owner(name) and not stall.get("told")
-                and not standing(name, seat_read(name).get("usage_refusal")).get("told")
-                and not done()):
+                and not seat_closed_by_owner(name) and not handed_over and not done()):
             return {"word": "working", "reason": f"retrying: {error}",
                     "since": found.get("began")}
 
@@ -9221,6 +9247,13 @@ def health(cfg, state, dry_run, log, names=None):
                     sync_seen(state, load_state())
                 log(f"{name}: {entry.get('harness') or harness} can authenticate again; "
                     "cleared needs login")
+                entry = {}
+            # What ak gave up on is over with a later turn: an error of that one is a stall of its own.
+            if not dry_run and turned_since(harness, name, alert, entry,
+                                                standing(name, seat_read(name).get("usage_refusal"))):
+                forget(name, acknowledge=False, notice=alert["text"] if alert and gave_up(alert) else "")
+                sync_seen(state, load_state())
+                log(f"{name}: moving again")
                 entry = {}
             # Account recovery, like other capacity recovery, leaves closed seats alone.
             account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
