@@ -22,7 +22,7 @@ class SideChat(MainResult):
         super().setUp()
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
-        self.overloaded, self.escaped, self.standing = False, False, []
+        self.overloaded, self.escaped, self.standing, self.cursor, self.after_list = False, False, [], None, QUIET
         self.goal = "usageLimited"
         self.loaded = {}        # beside main: each thread's source, or the error its server answers of it
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
@@ -63,7 +63,8 @@ class SideChat(MainResult):
             return {"thread": {"id": params["threadId"], "ephemeral": False, "status": {"type": self.status},
                                "path": str(self.paths[params["threadId"]]), "updatedAt": 10000}}
         if method == "thread/queue/list":
-            return {"data": self.standing, "nextCursor": None}
+            self.after_list()
+            return {"data": self.standing, "nextCursor": self.cursor}
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
@@ -154,6 +155,22 @@ class SideChat(MainResult):
             with patch.object(where, bar, return_value=True):
                 send()
             self.assertEqual((told(), self.standing[0]["id"], self.queued), (False, "queued", ["main"]), bar)
+        stands = lambda: (send(), self.assertEqual((told(), len(self.standing), self.queued), (False, 1, ["main"])))
+        self.cursor = "more"        # what else waits is on the next page
+        stands()
+        self.cursor, sent = None, self.standing[0]["input"]
+        self.standing[0]["input"] = [{"type": "text", "text": "edited by its owner"}]
+        stands()
+        self.standing[0]["input"] = sent
+        watch.relaunched("acme", "codex", watch.MIDTURN_LINE, 10000, launched=False)    # its line goes first
+        stands()
+        watch.seat_write("acme", midturn=None)
+        kept, reads = watch.seat_read("acme")["wait"], []
+        self.after_list = lambda: reads.append(1) or len(reads) == 2 and watch.seat_write(
+            "acme", wait=WAIT | {"at": 10000, "over": None})     # another wait, as the last read is answered
+        stands()
+        self.assertEqual(len(reads), 2)
+        watch.seat_write("acme", wait=kept)
         send(), send()
         self.assertEqual((told(), self.standing, self.queued), (True, [], ["main"]))
 

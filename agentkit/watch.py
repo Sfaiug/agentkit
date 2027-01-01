@@ -6816,7 +6816,8 @@ def offer_arrived(name, mark, cfg=None, deadline=None, stale=lambda held: False)
             with notify.session_lock(name, wait=notify.holds_session(name)) as held, look.aside():
                 if held and _main_route(held, cfg)[1] == there:     # held elsewhere: tried next pass
                     harness_load(mark["harness"]).start_queued(held, there, mark["text"], mark["message_id"], lambda: not (
-                        stale(held) or config.paused(held) or seat_closed_by_owner(held) or usage_out(held)
+                        stale(held) or relaunch_first(held, mark.get("line")) or config.paused(held)
+                        or seat_closed_by_owner(held) or usage_out(held)
                         or hook_may_ask(held, mark["harness"]) or seat_read(held).get("unasked")), deadline)
     return arrived
 
