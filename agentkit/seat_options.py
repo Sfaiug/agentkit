@@ -82,7 +82,7 @@ def _words(*options):
 
 
 MARKS = _words("pause", "first")
-SCREENS = _words("models", "stop", "menu")
+SCREENS = _words("stop", "menu")
 
 
 def on_bar(row):

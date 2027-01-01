@@ -86,7 +86,7 @@ def mark_return(module, name):
 
 for module, name in ((menu, "config_matrix"), (menu, "models_page"),
                      (menu, "config_subscriptions"), (menu, "config_add_provider"),
-                     (menu.notifications_page, "show"), (menu, "config_discord"), (menu, "config_audit"),
+                     (menu.notifications_page, "show"), (terminal, "field"), (menu, "config_audit"),
                      (menu, "config_machines"), (menu.settings_page, "show"),
                      (menu, "show_features"),
                      (menu, "new_session"),
@@ -312,8 +312,8 @@ class EscBack(unittest.TestCase):
         menu_.back("config_add_provider", title("config · add a subscription"))
         menu_.back("config_subscriptions", title("config · subscriptions"))
         menu_.press(DOWN + ENTER, title("config · notifications"))
-        menu_.press(ENTER, title("config · discord"))
-        menu_.back("config_discord", title("config · discord"))
+        menu_.press(ENTER, saves := lambda lines: "⏎ save" in lines[-1])     # under its step
+        menu_.back("field", saves)
         menu_.back("show", title("config · notifications"))
         self.assertEqual(list(menu_.home.rglob("discord_*")), [])   # a `q` there writes nothing
         menu_.press(DOWN + ENTER, title("config · machines"))

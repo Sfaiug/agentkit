@@ -132,7 +132,7 @@ class PageComesUp(Sandbox):
     def pages(self):
         """The pages `c` opens: each one's name and how it opens."""
         return (("models", lambda: menu.models_page(self.cfg, None)),
-                ("discord", menu.config_discord),
+                ("notifications", menu.notifications_page.show),
                 ("weekly audit", lambda: menu.config_audit(self.cfg)),
                 ("machines", lambda: menu.config_machines(self.cfg)),
                 ("subscriptions", lambda: menu.config_subscriptions(self.cfg, None)))
@@ -167,9 +167,6 @@ class PageComesUp(Sandbox):
                 self.assert_comes_up(clock, f"config · {name}")
 
     def test_a_cs_page_gone_back_to_from_a_list_or_a_field_is_drawn_as_it_is(self):
-        """Inside the opening, Weekly audit's `Orchestrator` list opened and closed, Discord's
-        `Mention` typed into and left, and Subscriptions' `+ add a subscription` opened and
-        left."""
         pages = dict(self.pages())
         adds = [Key("down")] * len(menu.usage_rows(self.cfg))
 
@@ -178,7 +175,7 @@ class PageComesUp(Sandbox):
             self.made.remove(added)
             return Key("esc")
         for name, keys in (("weekly audit", [Key("down"), Key("enter"), Key("esc")]),
-                           ("discord", [Key("enter"), Key("esc")]),
+                           ("notifications", [Key("enter"), Key("esc")]),
                            ("subscriptions", [*adds, Key("enter"), left])):
             with self.subTest(name):
                 output, clock = self.read(pages[name], keys)

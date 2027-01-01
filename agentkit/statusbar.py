@@ -136,7 +136,8 @@ def bindings():
     that is asked, for `orch.server_conf`: too long for every bar's write, as CLICK is not.
 
     On a word that is a mark, a job turns it (`press`); on an arrow, what its key does
-    (`seat_switch.steps`); on `stop`, what `Ctrl-b x` does (`_ask`);
+    (`seat_switch.steps`); on `stop`, what `Ctrl-b x` does (`_ask`); on `models`, a job opens them
+    over the seat, told what its client draws, as tmux tells a job none of it (`menu.box`);
     on any other of them, what Ctrl-b m does, which hears the word (`orch.left_seat`).  Elsewhere
     it goes to the window clicked, tmux's own way in a session no seat is in, where `Ctrl-b x`
     stays tmux's own too.  The owner, 25 Dec 2026: "do it in both ways like inside of the session,
@@ -149,8 +150,10 @@ def bindings():
     tmux gives moves no name to bind, so `Any` keeps events with a `mouse_pane`, even on a border
     where `mouse_x` is empty. The clicks that end the question are named."""
     does = "switch-client -t ="
+    box = ("box #{q:session_name} #{client_tty} #{client_pid} #{client_width} #{client_height} "
+           "#{client_utf8} #{m:*RGB*,#{client_termfeatures}}")
     for words, command in {seat_options.SCREENS: orch.menu_key(), "stop": _ask(),
-                           **seat_switch.steps(),
+                           "models": orch.job(box), **seat_switch.steps(),
                            seat_options.MARKS: orch.job("press #{q:session_name} " + _ON)}.items():
         does = f"if-shell -F '#{{m/r:^({words})$,{_ON}}}' {{ {command} }} {{ {does} }}"
     stop, ends = orch.menu_key("close"), "refresh-client -S"
