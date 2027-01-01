@@ -1,6 +1,7 @@
 """`c` shows `executor_lines` and `review_rounds` on one `Settings` row, at a glance, and Enter
 there opens `config · settings`, four sentences over the rows of one setting.  A limit's rows say
-what 1,000 finished lines took at each of its values.
+what 1,000 finished lines took at each of its values, the orchestrator's how changes of each size
+went done by it and by a builder.
 
 The owner's ask of 25 Dec 2026.  Black-box: the program
 `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py), its harnesses the fakes of
@@ -72,15 +73,20 @@ class FourSentencesOverOneTable(unittest.TestCase):
                 shown = lines(term.wait("› Settings"))
                 self.assertIn(f"› Settings       {said}", shown)
 
-    def kept(self, **at_once):
-        """The hourly count: bolt's and gale's 20 launches with crux at 300 lines, bolt's at 250."""
+    def kept(self, small=False, **at_once):
+        """The hourly count: bolt's and gale's 20 launches with crux at 300 lines, bolt's at 250; where
+        `small`, at 50 and 40 too, beside as many changes of its own as an orchestrator."""
         took = lambda n, merged, lines, hours: [
             ["launches", n], ["merged", merged], ["lines", lines], ["hours", hours],
             ["lost", hours / 2], [["openai", "pro"], 9]]
         at = [["executor_lines", 300, took(20, 10, 2500, 60)],
               ["executor_lines", 250, took(20, 16, 3200, 32)],
-              ["review_rounds", 3, took(20, 16, 3200, 32)]]
+              ["review_rounds", 3, took(20, 16, 3200, 32)],
+              *[["executor_lines", 50, took(20, 10, 450, 10)],
+                ["executor_lines", 40, took(20, 15, 540, 9)]] * small]
         other = [["executor_lines", 300, took(20, 18, 5000, 30)]]
+        itself = [["orchestrator_lines", 50, took(20, 16, 720, 56)],
+                  ["orchestrator_lines", 40, took(20, 19, 720, 57)]] * small
         role = lambda name, harness, effort: {"name": name, "model": name, "harness": harness,
                                               "effort": effort, "reviewed": True}
         state, term = self.home.path / ".agentkit/state", Terminal(self.home)
@@ -90,14 +96,17 @@ class FourSentencesOverOneTable(unittest.TestCase):
         self.addCleanup((state / "same-work.json").unlink, True)
         version = json.loads((state / "your-runs.json").read_text())["version"]
         self.home.write(".agentkit/state/same-work.json", {**at_once, "version": version, "teams": [
-            {"orchestrator": None, "executor": role(name, "claude", "max"),
-             "reviewer": role("crux", "codex", "medium"), "at": took_at}
-            for name, took_at in (("bolt", at), ("gale", other))]})
+            {"orchestrator": role("bolt", "claude", "max"), "executor": None, "reviewer": None,
+             "at": itself},
+            *({"orchestrator": None, "executor": role(name, "claude", "max"),
+               "reviewer": role("crux", "codex", "medium"), "at": took_at}
+              for name, took_at in (("bolt", at), ("gale", other)))]})
 
     def test_sentences_over_the_lit_one_s_rows(self):
         _, shown = self.c()
         self.assertEqual(shown[3:3 + len(SAID) + 8], [*SAID, *(
-            f"  {'○●'[lines == 300]} tasks of {lines} lines" for lines in range(50, 401, 50))])
+            f"  {'○●'[lines == 300]} tasks of {f'{lines - 49} to' if lines > 50 else 'up to'} "
+            f"{lines} lines" for lines in range(50, 401, 50))])
         self.assertNotIn("rescope_findings", akconfig.read(self.home))      # opening saves nothing
 
     def test_off_no_limit_and_one_read_plainly_and_stand_in_a_row_of_their_own(self):
@@ -108,20 +117,23 @@ class FourSentencesOverOneTable(unittest.TestCase):
             "itself.",
             "  A task gets  1  review, and  0  more when only one or two findings are left.",
             "  It is  never  stopped and split for its findings.",
-            "  ○ tasks of 1100 lines", "  ● no limit"])
+            "  ○ tasks of 1051 to 1100 lines", "  ● no limit"])
         _, shown = self.c({"orchestrator_lines": "no limit"})
         self.assertIn("an orchestrator  any number of lines  itself.", shown[3])
 
     def test_a_choice_is_saved_at_once_every_other_key_kept_and_two_more_stand_beyond_it(self):
         term, shown = self.c({"executor_lines": 275, "max_runs": 7})
-        self.assertEqual(rows(shown)[4:], ["  ○ tasks of 250 lines", "  ● tasks of 275 lines",
-                                           *(f"  ○ tasks of {n} lines" for n in (300, 350, 400))])
+        self.assertEqual(rows(shown)[4:], [
+            "  ○ tasks of 201 to 250 lines", "  ● tasks of 251 to 275 lines",
+            "  ○ tasks of 276 to 300 lines",
+            *(f"  ○ tasks of {n - 49} to {n} lines" for n in (350, 400))])
         term.keys("Space", "Down", "Down", "Space")
-        shown = lines(term.wait("  ○ tasks of 450 lines"))
+        shown = lines(term.wait("  ○ tasks of 401 to 450 lines"))
         self.assertEqual(shown[3], SAID[0].replace("[300]", " 350 "))
         self.assertEqual(rows(shown)[4:], [
-            "  ○ tasks of 250 lines", "  ○ tasks of 300 lines", "› ● tasks of 350 lines",
-            "  ○ tasks of 400 lines", "  ○ tasks of 450 lines"])
+            "  ○ tasks of 201 to 250 lines", "  ○ tasks of 251 to 300 lines",
+            "› ● tasks of 301 to 350 lines", "  ○ tasks of 351 to 400 lines",
+            "  ○ tasks of 401 to 450 lines"])
         self.assertEqual([akconfig.read(self.home)[key] for key in ("executor_lines", "max_runs")],
                          [350, 7])
         term.keys("Escape", "Escape")
@@ -131,9 +143,9 @@ class FourSentencesOverOneTable(unittest.TestCase):
         term, shown = self.c({"review_rounds": 30})
         keys = next(n for n, line in enumerate(shown) if "␣ choose" in line)
         for move, first, chosen, last, key, value, press in (
-                ("Left", "tasks of 50 lines", "tasks of 250 lines", "tasks of 400 lines",
-                 "executor_lines", 250, "Enter"),
-                ("Right", "changes of 10 lines", "changes of 40 lines", "changes of 70 lines",
+                ("Left", "tasks of up to 50 lines", "tasks of 201 to 250 lines",
+                 "tasks of 351 to 400 lines", "executor_lines", 250, "Enter"),
+                ("Right", "up to 10 lines", "31 to 40 lines", "61 to 70 lines",
                  "orchestrator_lines", 40, "Space"),
                 ("Down", "none more", "1 more", "4 more", "extra_rounds", 1, "Enter"),
                 ("Left", "10 reviews", "29 reviews", "32 reviews", "review_rounds", 29, "Space"),
@@ -156,17 +168,32 @@ class FourSentencesOverOneTable(unittest.TestCase):
         self.assertEqual([shown[len(SAID) + 2], rows(shown)[5]], [
             "  1,000 finished lines by your team      tasks   go through    held up    all of it "
             "done after     $",
-            "  ● tasks of 300 lines" + " " * 23 + "8          50%          4    ━━━━━━━━━ 12.0 h"
+            "  ● tasks of 251 to 300 lines" + " " * 16 + "8          50%          4    ━━━━━━━━━ 12.0 h"
             + " " * 6 + "1.66"])
         term.keys("Down")       # 3 reviews but none beside them have 20 of the team's launches
         term.wait("1,000 finished lines by every team")
         for limit in (50, 350):      # nobody tried it, below or above both tried values
             _, shown = self.c({"executor_lines": limit}, size=(60, 30))
-            self.assertIn("  by your team ", " ".join(shown))
+            self.assertIn("  lines by your team ", " ".join(shown))
             self.assertEqual(rows(shown)[5].split()[-4:], ["50%", "12.0", "h", "1.66"])
         _, shown = self.c({"executor_lines": 1300})      # 250 is now just above the first row
         self.assertIn("by your team", " ".join(shown))
         self.assertIn("50%", rows(shown)[0])
+
+    def test_the_orchestrator_s_changes_of_each_size_stand_beside_a_builder_s(self):
+        self.kept(small=True, at_once=2)
+        term, _ = self.c(size=(120, 40))
+        term.keys("Right", "Space")
+        shown = lines(term.wait("› ● 41 to 50 lines"))
+        side = "{}  {}%        {} h      {}      "
+        self.assertEqual(shown[len(SAID) + 2:len(SAID) + 4] + rows(shown)[3:4] + [
+            line for line in shown if line[:1] == "›"], [
+            "  changes of" + " " * 18 + "done by the orchestrator" + " " * 22 + "done by a builder",
+            " " * 30 + ("go through          live after         $      " * 2).rstrip(),
+            "  ○ 31 to 40 lines" + " " * 12 + (side.format("━━━━━━━━━━━╸", 95, "3.0", "0.22")
+                                               + side.format("━━━━━━━━━───", 75, 0.6, 0.28)).rstrip(),
+            "› ● 41 to 50 lines" + " " * 12 + (side.format("━━━━━━━━━╸──", 80, 3.5, 0.26)
+                                               + side.format("━━━━━━──────", 50, "1.0", 0.42)).rstrip()])
 
     def test_a_click_lights_a_setting_s_row_in_force_and_on_a_row_saves_it(self):
         term, shown = self.c()
@@ -185,7 +212,8 @@ class FourSentencesOverOneTable(unittest.TestCase):
         term.keys("Space", "Up", "Space")
         shown = lines(term.wait("Is a directory"))
         self.assertEqual([shown[3], *rows(shown)[4:6]], [
-            SAID[0].replace("[300]", " 300 "), "› ○ tasks of 250 lines", "  ● tasks of 300 lines"])
+            SAID[0].replace("[300]", " 300 "), "› ○ tasks of 201 to 250 lines",
+            "  ● tasks of 251 to 300 lines"])
         self.assertEqual((self.home.path / ".agentkit/config.toml").read_bytes(), given)
 
     def test_at_40_cells_sentences_wrap_at_words_and_a_number_too_long_for_a_line_is_cut(self):

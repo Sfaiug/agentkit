@@ -1,7 +1,7 @@
 """`config · settings`: ak's limits and safety pause as sentences whose cells are the settings, over
-the table of the lit one: what 1,000 finished lines took at each value, off the hourly count
-(`kept_count.same_work`).  The owner, 25 Dec 2026, of the safety pause: "I don't want an extra
-button for this"."""
+the table of the lit one, off the hourly count (`kept_count.same_work`): what 1,000 finished lines
+took at each value, and how an orchestrator's own changes went beside a builder's.  The owner,
+25 Dec 2026, of the safety pause: "I don't want an extra button for this"."""
 
 import copy
 import functools
@@ -10,18 +10,18 @@ import math
 
 from . import config, kept_count, menu, money, own, same_work, terminal
 
-PAUSE = "continue_safety_pause"
-ORDER = ("executor_lines", "orchestrator_lines", "review_rounds", "extra_rounds",
-         "rescope_findings", PAUSE)
+ITSELF, PAUSE = "orchestrator_lines", "continue_safety_pause"
+ORDER = ("executor_lines", ITSELF, "review_rounds", "extra_rounds", "rescope_findings", PAUSE)
 CHOICES = {True: "goes on by itself", False: "waits for me"}
-ROWS = {"executor_lines": "tasks of {} lines", "orchestrator_lines": "changes of {} lines",
+ROWS = {"executor_lines": "tasks of {} lines", ITSELF: "{} lines",
         "review_rounds": "{} review", "extra_rounds": "{} more", "rescope_findings": "{} finding"}
-STEPS = {"executor_lines": 50, "orchestrator_lines": 10}      # of lines, else one
-COUNTED = {"executor_lines", "review_rounds", "extra_rounds", "rescope_findings"}
+STEPS = {"executor_lines": 50, ITSELF: 10}      # of lines, else one
 # a table's numbers: heading, width, colour
 HEADS = ("tasks", 8, "muted"), ("go through", 11, None), ("held up", 9, "amber")
 _rank = lambda value: math.inf if value == "no limit" else value
 _up = lambda value, step: -(-value // step) * step
+_named = lambda on, name: terminal.styled(("●○", "*.")[not terminal.utf8()][not on], "accent" if on
+                                          else "dim") + " " + (terminal.bright(name) if on else name)
 
 
 def value(cfg):
@@ -32,11 +32,14 @@ def value(cfg):
             f", {config.whole(reviews)} review{'s' * (reviews != 1)}")
 
 
-def _label(key, value):
-    """The name of `value`'s row under `key`'s sentence."""
+def _label(key, value, under):
+    """The name of `value`'s row under `key`'s sentence, `under` the value of the row above it."""
     if value == "no limit" or not value and key != "review_rounds":
         return {"extra_rounds": "none more", "rescope_findings": "never"}.get(key, value or "off")
-    return ROWS[key].format(config.whole(value)) + "s" * (
+    said = config.whole(value)
+    if key in STEPS:        # its figures are of the sizes over those of the row above
+        said = f"{config.whole(under + 1)} to {said}" if under > 0 else f"up to {said}"
+    return ROWS[key].format(said) + "s" * (
         value != 1 and key in ("review_rounds", "rescope_findings"))
 
 
@@ -51,70 +54,98 @@ def _rows(key, held, tried=()):
     # config.toml has no top, nor have these: the owner, 22 Nov 2026: "Let the page count on."
     top = max(first, _up(min(max(tried, default=0), 20 * step), step),
               20 * step if now == "no limit" else _up(now, step))
-    return [(value, _label(key, value)) for value in sorted(
-        {*range(max(first, top - 20 * step), top + 2 * step + 1, step), now}, key=_rank)]
+    values = sorted({*range(max(first, top - 20 * step), top + 2 * step + 1, step), now}, key=_rank)
+    return [(value, _label(key, value, under))
+            for under, value in zip([values[0] - step, *values], values)]
 
 
 def _tables(cfg, held, kept):
-    """{setting: (whose, [(value, name, figures)])} over `kept_count.same_work`'s `kept`: of each
-    limit but the orchestrator's (`_figures`), whose "" while nothing is counted yet, else None."""
+    """{setting: (`_rows`, [(whose, each row's figures)])} over `kept_count.same_work`'s `kept`: what
+    1,000 finished lines took or, the orchestrator's number, one change of its own and, beside it,
+    one of a builder's; whose "" while nothing is counted yet, None for the safety pause."""
     teams, at_once = kept or ((), 1)
     # Over every task a table mixed reviewers whose tasks went live 84% and 50% of the time.  Asked
     # on 8 Dec 2026 whether it counts the tasks `your runs` counts, the owner: "Build it".
-    mine = own.teamed(teams, menu.team_over(cfg, cfg["defaults"])[1], cfg)
+    marks = menu.team_over(cfg, cfg["defaults"])[1]
+    mine, tables = own.teamed(teams, marks, cfg), {}
+    itself = [team for team in teams if own.ours(team, "orchestrator", marks, cfg)]
     price = functools.cache(lambda *plan: money.price(cfg, *plan, money.currency(cfg)))
-    return {key: _figures(key, held, teams, mine, at_once, price) if kept and key in COUNTED else
-            ("" if key in COUNTED else None, [(*row, "") for row in _rows(key, held)])
-            for key in ORDER}
+    sides = {PAUSE: (), ITSELF: (
+        (ITSELF, itself, ("done by the orchestrator", "done by any orchestrator")),
+        ("executor_lines", mine, ("done by a builder", "done by any builder")))}
+    tried = lambda key: {value for team in teams for one, value in team["at"] if one == key}
+    for key in ORDER:
+        rows = _rows(key, held, tried(key))
+        shown = [(*_groups(key, held, rows, tried(side[0])), *side) for side in sides.get(
+            key, ((key, mine, ("by your team", "by every team"), at_once, 1000),))]
+        # Both sides count today's marks, or both everyone's: today's builders beside any
+        # orchestrator would set today's reviewers beside all those of 30 days.
+        ours = all(_enough(*side[:4]) for side in shown)
+        tables[key] = rows, [
+            (whose[not ours], _figures(price, rows, groups, setting, some if ours else teams, *of))
+            if kept else ("", [""] * len(rows))
+            for groups, _, setting, some, whose, *of in shown] or [(None, [""] * len(rows))]
+    return tables
 
 
-def _figures(key, held, teams, mine, at_once, price):
-    """Limit `key`'s, a row's figures or why it has none: over all `teams`, or `mine`, the
-    team's now, once the last tried at or below the limit (the first tried if none) and
-    one beside it have FEW launches of its own."""
-    tried = {value for team in teams for one, value in team["at"] if one == key}
-    rows, step = _rows(key, held, tried), STEPS.get(key, 1)
-    now = _rank(held[key])
-    tried_at = max((size for size in tried if size <= now), default=min(tried, default=0))
+def _groups(key, held, rows, tried):
+    """{a value: those `tried` over the value before it up to its own}, of limit `key`'s `rows` and
+    of the last step tried at or below the limit (the first tried if none) with the two beside it,
+    even outside the rows shown; and that last tried."""
+    step, now = STEPS.get(key, 1), _rank(held[key])
+    at = max((size for size in tried if size <= now), default=min(tried, default=0))
     edges = {rows[0][0] - step, *(_rank(value) for value, _ in rows)}
-    # The tried step and its neighbours count even outside the rows shown.
     if now != math.inf:
-        end = _up(tried_at, step)
+        end = _up(at, step)
         edges.update((end - 2 * step, end - step, end, end + step))
-    groups = {hi: [size for size in tried if lo < size <= hi]
-              for lo, hi in itertools.pairwise(sorted(edges))}
-    enough = lambda group: same_work.summed(mine, key, group)["launches"] >= own.FEW
-    ours = any((tried_at in left or tried_at in right) and enough(left) and enough(right)
+    return {hi: [size for size in tried if lo < size <= hi]
+            for lo, hi in itertools.pairwise(sorted(edges))}, at
+
+
+def _enough(groups, at, setting, mine):
+    """Whether `mine` have FEW launches of `setting` in the one of `groups` that holds `at`, and in
+    one beside it."""
+    enough = lambda group: same_work.summed(mine, setting, group)["launches"] >= own.FEW
+    return any((at in left or at in right) and enough(left) and enough(right)
                for left, right in itertools.pairwise(groups.values()))
-    table = []
-    for row in rows:
-        sums = same_work.summed(mine if ours else teams, key, groups[_rank(row[0])])
-        got = sums["launches"] >= own.FEW and same_work.done(sums, at_once, 1000)
+
+
+def _figures(price, rows, groups, setting, teams, *of):
+    """What `same_work.done`, given `of`, says of `teams`' launches of `setting` at each of `rows`,
+    or why it says nothing."""
+    figures = []
+    for value, _ in rows:
+        sums = same_work.summed(teams, setting, groups[_rank(value)])
+        got = sums["launches"] >= own.FEW and same_work.done(sums, *of)
         if got:
             launches, held_up, hours, lost, used = got
             prices = [(points, price(*plan)) for plan, points in used.items()]
             got = (f"{round(launches)}", f"{round(100 * sums['merged'] / sums['launches'])}%",
                    f"{round(held_up)}", hours, lost, own.fixed(own.cost(prices, 1), 2)
                    if prices and all(paid is not None for _, paid in prices) else "")
-        table.append((*row, got or ("too few yet" if sums["launches"] else "not tried yet")))
-    return "by your team" if ours else "by every team", table
+        figures.append(got or ("too few yet" if sums["launches"] else "not tried yet"))
+    return figures
 
 
 def _table(key, tables, held, width, sign):
     """(heading, rows) of setting `key`'s table as lines of `width`, every column where it stands
-    whichever limit's it is: narrower, the bars go, then held up, tasks and go through."""
-    whose, rows = tables[key]
-    every = [row for _, rows in tables.values() for row in rows]
-    got = [figures for *_, figures in every if type(figures) is tuple]
+    whichever limit's it is: narrower, the bars go, then `tasks of`, held up, tasks and go through."""
+    rows, [(whose, table)] = tables[key]
+    got = [figures for _, sides in tables.values() for _, every in sides for figures in every
+           if type(figures) is tuple]
     hours = max((len(own.fixed(figures[3], 1)) for figures in got), default=0) + 2
     price = max(map(len, [sign, *(figures[5] for figures in got)]))
     # the last column holds hours and money, why there are none, or that none is counted yet
-    last = max(hours + 2 + price, 13)
+    least = max(hours + 2 + price, 13)
+    kept, last = [0, 1, 2], max(least, (whose == "") * (16 + price))
     widest = "1,000 finished lines by every team"
-    names = min(2 + max(terminal.cells(name) for _, name, _ in every), len(widest), width - 4 - last)
-    gap = 2 if names + last + 6 > width else 4
-    kept, last = [0, 1, 2], max(last, (whose == "") * (16 + price))
     spare = lambda: width - 2 - gap - names - sum(HEADS[n][1] + 2 for n in kept) - last
+    for going in ("", "tasks of "):         # narrower, the numbers alone tell the sizes apart
+        said = {name: name.removeprefix(going) for every, _ in tables.values() for _, name in every}
+        names = min(2 + max(map(terminal.cells, said.values())), len(widest), width - 4 - least)
+        gap = 2 if names + least + 6 > width else 4
+        if spare() >= 0:
+            break
     for going in (2, 0, 1):
         if spare() < 0:
             kept.remove(going)
@@ -132,11 +163,9 @@ def _table(key, tables, held, width, sign):
             terminal.wrap(widest, first), fillvalue=""))]
     # the bars only beside the first line whole, so none comes back as the names wrap
     bar = room - hours - price - 7 if len(heading) == 1 and len(kept) == 3 else 0
-    longest = max((figures[3] for *_, figures in rows if type(figures) is tuple), default=0)
+    longest = max((figures[3] for figures in table if type(figures) is tuple), default=0)
     lines = []
-    for value, name, figures in rows:
-        mark = terminal.styled(("●○", "*.")[not terminal.utf8()][value != held[key]],
-                               "accent" if value == held[key] else "dim")
+    for (value, name), figures in zip(rows, table):
         numbers, text, end = blank, figures, ""
         if type(figures) is tuple:
             *numbers, took, lost, end = figures
@@ -150,8 +179,44 @@ def _table(key, tables, held, width, sign):
                     + (f" {took} h" if length else f"{took.rjust(hours - 2)} h"))
         else:
             text = terminal.styled(figures, "dim")
-        lines.append(line(f"{mark} {terminal.pad(name, first - 2)}", numbers, text,
-                          terminal.styled(end, "muted")))
+        lines.append(line(_named(value == held[key], terminal.pad(said[name], first - 2)), numbers,
+                          text, terminal.styled(end, "muted")))
+    return heading, lines
+
+
+def _beside(key, tables, held, width, sign):
+    """`_table` of an orchestrator's changes beside a builder's: of each size the share merged, the
+    hours a merged one took and its money, dim on the side that does not do them now.  Narrower,
+    the bars go, then the money, the hours and the builder's side."""
+    rows, sides = tables[key]
+    names = min(2 + max(terminal.cells(name) for _, name in rows), width // 2)
+    for first, bar, count in ((26, 12, 3), (names, 12, 3), *((names, 0, n) for n in (3, 2, 1))):
+        rooms = (bar + 5 if bar else 13, 13, 10)[:count]
+        if both := 10 + first + 2 * sum(rooms) <= width:
+            break
+    line = lambda name, texts: ("  " + name + "  " + "".join(
+        text + " " * (sum(rooms) + 6 - terminal.cells(text)) for text in texts[:1 + both])).rstrip()
+    heads = terminal.pad("go through", rooms[0], not bar) + "".join(
+        head.rjust(room) for head, room in zip(("live after", sign), rooms[1:]))
+    said = itertools.zip_longest(*(terminal.wrap(whose or "not counted yet" * (not n), sum(rooms))
+                                   for n, (whose, _) in enumerate(sides)), fillvalue="")
+    heading = [terminal.styled(line(terminal.pad("changes of" * (not n), first), texts), "dim")
+               for n, texts in enumerate((*said, (heads, heads)))]
+    lines = []
+    for (value, name), *figures in zip(rows, *(table for _, table in sides)):
+        over, texts = _rank(value) > _rank(held[key]), []
+        for n, got in enumerate(figures):
+            idle = type(got) is str or over != bool(n)
+            if type(got) is tuple:
+                bars = terminal.share_parts(int(got[1][:-1]) / 100, bar)
+                if not idle:
+                    bars = map(terminal.styled, bars, ("accent", "border"))
+                got = "".join((*bars, got[1].rjust(rooms[0] - bar), *(
+                    f"{own.fixed(got[3], 1)} h".rjust(13), got[5].rjust(10))[:count - 1]))
+            texts.append(terminal.styled(got, "dim") if idle else got)
+        name = terminal.pad(name, first - 2)
+        lines.append(line(_named(value == held[key], terminal.styled(name, "muted") if over
+                                 else name), texts))
     return heading, lines
 
 
@@ -209,9 +274,10 @@ def show(cfg):
         width = terminal.layout_width()
         paid = money.currency(cfg)
         tables = _tables(cfg, held, kept_count.same_work())
-        drawn = {one: _table(one, tables, held, width, menu.usage.SIGNS[paid] if terminal.utf8()
-                             else paid) for one in ORDER}
-        values = [value for value, *_ in tables[key][1]]
+        sign = menu.usage.SIGNS[paid] if terminal.utf8() else paid
+        drawn = {one: (_beside if one == ITSELF else _table)(one, tables, held, width, sign)
+                 for one in ORDER}
+        values = [value for value, *_ in tables[key][0]]
         if len(here) == 3 and here[2] not in values:        # gone under a reread
             here = ("row", key, held[key])
         body, places = _said(held, here[1] if len(here) == 2 else None, width)
