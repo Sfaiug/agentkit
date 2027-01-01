@@ -5226,21 +5226,28 @@ def changed_files(state, directory):
 
         def newer_fork():
             """Where the worktree last took in its target, when that is past the recorded base."""
-            name = run_record.text(state, "base") or ""
-            branch = name.removeprefix("origin/")
-            if branch == name or run_record.text(state, "target") not in (name, branch):
+            target = run_record.text(state, "target") or ""
+            upstream = "origin/" + target.removeprefix("origin/")
+            if upstream != state.get("base"):
                 return None
+            ref = f"refs/remotes/{upstream}"
             try:
-                # Only show-ref reads the name as that ref alone, never `main~1` or a lookalike.
-                out = run([*git, "-c", "core.fsmonitor=false", "show-ref", "--verify", "--hash",
-                           f"refs/remotes/origin/{branch}"], env=local_env)
-                tip = os.fsdecode(out).strip()
+                # Only a ref of this very name that is no alias answers with the name alone:
+                # never `main~1`, a lookalike, or `origin/HEAD`, which can move to another branch.
+                out = run([*git, "-c", "core.fsmonitor=false", "for-each-ref",
+                           "--format=%(objectname) %(symref)%(refname)", ref], env=local_env)
+                tip, _, name = os.fsdecode(out).removesuffix("\n").partition(" ")
+                if name != ref:
+                    return None
                 found = bases if tip == base else forks(tip)
                 if len(found) != 1 or found == bases:
                     return None
                 run([*git, "-c", "core.fsmonitor=false", "merge-base", "--is-ancestor",
                      base, found[0]], env=local_env)
-            except (subprocess.CalledProcessError, ValueError):  # ValueError: a NUL in the name
+            except subprocess.TimeoutExpired:
+                raise
+            except (OSError, ValueError, subprocess.SubprocessError):
+                # A name no command line can carry, holding a NUL or too long, names no ref.
                 return None
             return found[0]
 

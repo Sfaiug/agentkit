@@ -4,6 +4,7 @@ from functools import partial
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import unittest
@@ -143,14 +144,19 @@ class ProjectPaths(unittest.TestCase):
             tip = rig.git("commit-tree", tree, "-m", ref,
                           *(arg for parent in parents for arg in ("-p", parent)))
             rig.git("update-ref", f"refs/remotes/origin/{ref}", tip)
+        # The target `origin/main` is main, not the branch of origin's literally named that.
+        rig.git("update-ref", "refs/remotes/origin/origin/main", b)
         # Git finds this branch when asked for the missing remote-tracking ref as a revision.
         rig.git("update-ref", "refs/heads/refs/remotes/origin/gone", b)
+        oversized = "x" * os.sysconf("SC_ARG_MAX")
         for base, target in (
                 ("origin/main", "release"), ("origin/main", None), ("main", "main"),
-                (None, None), ("origin/main~0", "main~0"), ("origin/ma\0in", "ma\0in"),
+                (None, None), ("origin/origin/main", "origin/main"), ("origin/HEAD", "HEAD"),
+                ("origin/main~0", "main~0"), ("origin/mai[n]", "mai[n]"),
+                ("origin/ma\0in", "ma\0in"), (f"origin/{oversized}", oversized),
                 ("origin/gone", "gone"), ("origin/divergent", "divergent"),
                 ("origin/ambiguous", "ambiguous")):
-            with self.subTest(base=base, target=target):
+            with self.subTest(base=str(base)[:30], target=str(target)[:30]):
                 self.assertEqual(self.project(rig.path, work, a, base=base, target=target), from_a)
         with self.subTest("abbreviated recorded base"):
             self.assertEqual(
@@ -168,7 +174,7 @@ class ProjectPaths(unittest.TestCase):
 
         state = {"worktree": str(work), "base_sha": a, "base": "origin/main", "target": "main"}
         communicate = subprocess.Popen.communicate
-        for question in ("show-ref", "--is-ancestor"):
+        for question in ("for-each-ref", "--is-ancestor"):
             calls = []
 
             def timeout_at(proc, **kw):
@@ -181,6 +187,13 @@ class ProjectPaths(unittest.TestCase):
                   patch.object(subprocess.Popen, "communicate", timeout_at)):
                 self.assertEqual(orch.changed_files(state, self.home.path), [])
                 self.assertIn(question, calls[-1])
+
+        with self.subTest("a name Git cannot be given by its supervising parent"):
+            self.addCleanup(signal.signal, signal.SIGCHLD,
+                            signal.signal(signal.SIGCHLD, signal.SIG_IGN))
+            state.update(base="origin/ma\0in", target="ma\0in")
+            self.assertEqual(sorted(orch.changed_files(state, self.home.path)),
+                             ["dirty.py", "inherited.py", "own.py", "staged.py"])
 
     def test_empty_successful_diff_is_final(self):
         repo = Rig(self.home, "acme", files={"main_only.py": "v0\n"})
