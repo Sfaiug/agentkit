@@ -113,6 +113,7 @@ class ApplyDraftGrid(Sessions):
         self.term.keys("w")
         self.term.wait("[▒]high")
         self.click("■ builds", "■")                     # its builds left as they are
+        self.term.wait("□ builds")
         self.click("6 Astra ", "high")
         self.assertIn("│ ○ low ", self.term.wait("●]high"))
         self.term.keys("Escape")

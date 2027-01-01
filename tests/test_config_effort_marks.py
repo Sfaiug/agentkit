@@ -89,9 +89,8 @@ usage.collect =""", 1))
         screen.press(ENTER, lambda lines: lines.lit and "│ ● xhigh" in lines[lines.lit[0]])    # lit, from a `▒`
         screen.through(ESC)
         screen.leave()
-        saved = screen.record()
-        self.assertEqual((saved["efforts"]["opus"]["effort"], saved["efforts"]["opus"]["exec_effort"],
-                          saved["role_choices"]["orchestrator"]), ("xhigh", "xhigh", {"opus": ["low", "high"]}))
+        self.assertEqual((screen.effort("opus"), screen.record()["efforts"]["opus"]["exec_effort"],
+                          screen.record()["role_choices"]["orchestrator"]), ("xhigh", "xhigh", {"opus": ["low", "high"]}))
 
     def test_by_mouse_at_40_columns(self):
         screen = self.open(session="fix-api", cols=40, rows=60)
