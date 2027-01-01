@@ -4,28 +4,23 @@ With a time record and landings red on a test, the review of a seat's own pull r
 suite that test during each review.  A
 commit that breaks that test turns the review's verdict to FAIL, does not merge on that commit,
 and hands the seat's fixer the first failing line with the findings; the fixer's commit passes the
-test and merges.  A review of another author's pull request hands the suite nothing.  A task run
+test and merges.  A task run
 with `--no-worktree` hands the suite that test during review, on a target
 only the local repository has too: the line holds a target red only by a tree origin has.
 
-A PASS ak turned to FAIL reads FAIL in
-what is posted on a seat's own pull request whose chosen tests are red, its "## Overridden to
-FAIL" saying why.  The reviewer's own answer is kept as written.  A review that fails by its
-reviewer's own verdict, and one that passes, read as their reviewer gave them.
-
-Why: a fixer, or the author of a pull request, would read a failed review whose own text says PASS.
-
-Each review's history row keeps the commit it reviewed and, where ak stood behind its PASS, when:
-kept even where the chosen tests turn it to FAIL.
+A review posted to GitHub reads FAIL when chosen tests overturn a PASS. History keeps the
+reviewed commit and approval even then.
 
 Owner, 20 Nov 2026: "why does an orch never get a quick set?".
 
 Black-box, on the fixtures of tests/test_key_a_reviewers_pass_runs_the_quick_set.py and
-tests/test_key_own_pr_fix_and_land.py: the program `AK_BIN` names runs three jobs in one Home,
+tests/test_key_own_pr_fix_and_land.py: the program `AK_BIN` names runs five jobs in one Home,
 against the bare origin of gitrig.py, the GitHub of fakegh.py, the seat of akseat.py and scripted
-harnesses from fakeadapter.py, its clock injected (tests/fixtures/clock.py).  A `--no-worktree`
-task run edits often.sh and creates history.db; then earlier landings red on often.sh are written,
-and a seat's own PR whose first review fails and second passes runs, then one that breaks often.sh.
+harnesses from fakeadapter.py, its clock injected (tests/fixtures/clock.py).  A first seat PR lands
+to create history.db; then earlier landings red on often.sh and the time record are written, and
+four more jobs run: a seat's own PR whose first review fails and second passes; a seat's own PR whose
+change breaks often.sh; and two `--no-worktree` task runs, the second on a
+branch origin has none of.
 """
 
 import json
@@ -77,19 +72,23 @@ class SeatOwnPrQuickSet(unittest.TestCase):
         cls.gh.grant(cls.rig.slug, "WRITE")
         akconfig.write(cls.home, ["opus", "astra"])
         Seat(cls.home, "acme", cwd=cls.rig.path, asleep=True,
-             record={"workers": ["opus", "astra"]}, planned=("test -f draft.txt",))
-        # claude: executor for draft, fixer for fixed, fixer for broken.
-        # codex: reviewer for draft, fixed (FAIL then PASS), broken (PASS then PASS).
+             record={"workers": ["opus", "astra"]}, planned=("test -f local.txt", "test -f draft.txt"))
+        # claude: fixer for fixed, fixer for broken, executor for each --no-worktree run.
+        # codex: reviewer for seed, fixed (FAIL then PASS), broken (PASS then PASS), each
+        # --no-worktree run.
         cls.fakes = fakeadapter.install(cls.home, claude=[
-            {"write": {"draft.txt": "d\n", "tests/often.sh": f"# draft\n{OFTEN}"},
-             "commit": "draft", "final": "## Summary\ndraft", "hand_in": [["done"]]},
             {"write": {"fixed.txt": "good\n"}, "commit": "fixed good",
              "final": "## Summary\ngood", "hand_in": [["done"]]},
             {"write": {"widget.txt": "v1\n"}, "commit": "widget v1",
              "final": "## Summary\nwidget v1", "hand_in": [["done"]]},
+            {"write": {"local.txt": "l\n", "tests/often.sh": f"# local\n{OFTEN}"},
+             "commit": "local", "final": "## Summary\nlocal", "hand_in": [["done"]]},
+            {"write": {"draft.txt": "d\n", "tests/often.sh": f"# draft\n{OFTEN}"},
+             "commit": "draft", "final": "## Summary\ndraft", "hand_in": [["done"]]},
         ], codex=[
             review(said),
             review(said, "fixed.txt"), review(said),
+            review(said), review(said),
             review(said), review(said),
         ])
         cls.done, cls.notes, cls.states, cls.prs = {}, {}, {}, {}
@@ -109,20 +108,9 @@ class SeatOwnPrQuickSet(unittest.TestCase):
             cls.states[name] = (run_dir, json.loads((run_dir / "run.json").read_text()))
             cls.prs[name] = (number, head)
 
-        # no landing is red yet: this one's change edits the test, and its run makes history.db
+        # First seat PR lands with no time record or reds yet, leaving ak's history.db in place.
+        review_pr("seed", {"seed.txt": "0\n"})
         cls.home.write(".agentkit/state/test-times-0123456789ab.json", TIMES)
-        cls.rig.git("checkout", "-qb", "local")
-        cls.rig.git("branch", "draft")
-        task = taskfile.write(cls.home, cls.rig.path, "Add draft", front={"base": "draft"},
-                              done_when=("test -f draft.txt",))
-        before = set(taskfile.runs(cls.home))
-        cls.done["draft"] = cls.home.ak("run", str(task), "--no-worktree", "--no-merge",
-                                        env={"AGENTKIT_SESSION": "acme"}, cwd=cls.rig.path,
-                                        timeout=300)
-        cls.notes["draft"] = said.since()
-        (run_dir,) = set(taskfile.runs(cls.home)) - before
-        cls.states["draft"] = (run_dir, json.loads((run_dir / "run.json").read_text()))
-
         with sqlite3.connect(cls.home.path / ".agentkit/history.db") as connection:
             connection.executemany(
                 "INSERT INTO runs (run_id, repo, final_state, started_at, finished_at) "
@@ -135,6 +123,24 @@ class SeatOwnPrQuickSet(unittest.TestCase):
 
         review_pr("fixed", {"fixed.txt": "bad\n"})
         review_pr("broken", {"broken.txt": "2\n", "widget.txt": "v2\n"})
+
+        def no_worktree(name, front=None):
+            task = taskfile.write(cls.home, cls.rig.path, f"Add {name}", front=front,
+                                  done_when=(f"test -f {name}.txt",))
+            before = set(taskfile.runs(cls.home))
+            cls.done[name] = cls.home.ak("run", str(task), "--no-worktree", "--no-merge",
+                                         env={"AGENTKIT_SESSION": "acme"},
+                                         cwd=cls.rig.path, timeout=300)
+            cls.notes[name] = said.since()
+            (run_dir,) = set(taskfile.runs(cls.home)) - before
+            cls.states[name] = (run_dir, json.loads((run_dir / "run.json").read_text()))
+
+        cls.rig.git("checkout", "-q", "main")
+        cls.rig.git("pull", "-q", "--ff-only")
+        cls.rig.git("checkout", "-qb", "local")
+        no_worktree("local")
+        cls.rig.git("branch", "draft")
+        no_worktree("draft", {"base": "draft"})
 
     def verdicts(self, name):
         return [summary["verdict"] for summary in self.states[name][1]["round_summaries"]]
@@ -163,21 +169,27 @@ class SeatOwnPrQuickSet(unittest.TestCase):
         self.assertEqual(parent.out.strip(), broken_head)
         self.assertEqual([posted["commit"]["oid"] for posted in pr["reviews"]],
                          [broken_head, fixed_head])
-        fixer = self.fakes["claude"].runs()[2]
+        fixer = self.fakes["claude"].runs()[1]
         self.assertEqual(fixer["role"], "fixer")
         prompt = Path(fixer["argv"][3]).read_text()
         self.assertIn("## Overridden to FAIL", prompt)
         self.assertIn(SAID, prompt)
         self.assertEqual(self.rig.origin("show", "main:widget.txt"), "v1")
 
-    def test_a_no_worktree_task_run_on_a_target_only_the_local_repository_has_hands_its_chosen_test(self):
-        done, (_, state) = self.done["draft"], self.states["draft"]
+    def no_worktree_notes(self, name, target):
+        done, (_, state) = self.done[name], self.states[name]
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual({key: state.get(key) for key in ("state", "verdict", "worktree",
                                                           "branch", "target", "no_merge")},
                          {"state": "pass", "verdict": "PASS", "worktree": str(self.rig.path),
-                          "branch": "local", "target": "draft", "no_merge": True})
-        self.assertCountEqual(self.notes["draft"], ["review", CHOSEN])
+                          "branch": "local", "target": target, "no_merge": True})
+        return self.notes[name]
+
+    def test_a_no_worktree_task_run_still_hands_the_suite_its_chosen_test(self):
+        self.assertCountEqual(self.no_worktree_notes("local", "origin/main"), ["review", CHOSEN])
+
+    def test_a_no_worktree_task_run_on_a_target_only_the_local_repository_has_still_hands_its_chosen_test(self):
+        self.assertCountEqual(self.no_worktree_notes("draft", "draft"), ["review", CHOSEN])
 
     def posted(self, name):
         return [review["body"] for review in self.gh.pr(self.prs[name][0])["reviews"]]
@@ -190,23 +202,27 @@ class SeatOwnPrQuickSet(unittest.TestCase):
 
     def test_a_review_failed_by_its_reviewer_and_one_passed_read_as_given(self):
         failed, passed = self.posted("fixed")
-        self.assertEqual([verdicts(failed), verdicts(passed)], [["VERDICT: FAIL"], ["VERDICT: PASS"]])
+        (seeded,) = self.posted("seed")
+        self.assertEqual([verdicts(body) for body in (failed, passed, seeded)],
+                         [["VERDICT: FAIL"], ["VERDICT: PASS"], ["VERDICT: PASS"]])
         self.assertIn("## Findings", failed.splitlines())
-        self.assertNotIn(OVERRIDDEN, (failed + passed).splitlines())
+        for body in (failed, passed, seeded):
+            self.assertNotIn(OVERRIDDEN, body.splitlines())
 
     def test_each_review_keeps_its_commit_and_a_pass_its_approval(self):
         with sqlite3.connect(self.home.path / ".agentkit/history.db") as connection:
             reviews = connection.execute(
                 "SELECT run_id, round, verdict, approved_at, reviewed_head_sha FROM reviews "
                 "ORDER BY rowid").fetchall()
-            chosen = {(run, rnd): tree for run, rnd, tree in connection.execute(
-                "SELECT run_id, round, tree FROM checks WHERE kind='chosen'")}
-        # draft's stands; fixed fails, then passes; broken's chosen tests turn its first pass
+            chosen = connection.execute(
+                "SELECT run_id, round, tree FROM checks WHERE kind='chosen'").fetchall()
+        # Seed chooses none. Fixed fails, then passes. Broken's chosen tests turn its first pass.
         self.assertEqual([(verdict, at is not None) for _, _, verdict, at, _ in reviews],
                          [("PASS", True), ("FAIL", False), ("PASS", True), ("FAIL", True),
-                          ("PASS", True)])
+                          ("PASS", True), ("PASS", True), ("PASS", True)])
+        self.assertNotIn(reviews[0][:2], [row[:2] for row in chosen])
         for run, rnd, _, _, head in reviews[2:]:
-            self.assertEqual(chosen[run, rnd], head)
+            self.assertEqual({tree for r, n, tree in chosen if (r, n) == (run, rnd)}, {head})
         self.assertNotIn(None, [head for *_, head in reviews])
 
 

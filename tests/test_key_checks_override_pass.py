@@ -66,6 +66,7 @@ class ChecksOverridePass(unittest.TestCase):
         self.assertEqual((self.run_dir / "round-1/reviewer/final.md").read_text(), ANSWER + "\n")
         with sqlite3.connect(self.home.path / ".agentkit/history.db") as connection:
             row, = connection.execute("SELECT verdict, approved_at, reviewed_head_sha FROM reviews")
+        self.assertIsNotNone(self.state["review"]["head_sha"])
         self.assertEqual(row, ("FAIL", None, self.state["review"]["head_sha"]))
         checks = (self.run_dir / "round-1/donewhen.log").read_text()
         self.assertIn("$ test -f retry.txt\n[exit 1]", checks)

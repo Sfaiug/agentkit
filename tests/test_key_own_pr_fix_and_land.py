@@ -26,7 +26,7 @@ from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
 RULES = "---\ntests: test -f contrib.txt\nusers: real\n---\nSuite-Passed-Tree\n# widgets\n"
-DESCRIPTION = "Adds contrib.txt, which the widgets docs link to."
+DESCRIPTION = "Adds a short introduction to widgets."
 FIND = {"final": "Found one.", "hand_in": [
     ["finding", "contrib.txt:1", "contrib.txt is unfinished", "nothing reads it", "--run",
      "grep -q fixed contrib.txt"], ["done"]]}
@@ -70,7 +70,9 @@ class LandedMixin:
         self.assertEqual({key: self.state.get(key) for key in ("state", "verdict", "merged",
                                                                "own_pr")},
                          {"state": "pass", "verdict": "PASS", "merged": True, "own_pr": True})
-        merged = self.gh.pr(1)["merge"]
+        pr = self.gh.pr(1)
+        self.assertEqual(pr["state"], "MERGED")
+        merged = pr["merge"]
         self.assertEqual({key: self.state["final_check"].get(key) for key in (
             "outcome", "where", "sha", "suite")}, {"outcome": "passed", "where": "landing",
                                                    "sha": merged["head"],
@@ -128,19 +130,25 @@ class GreenCheckOnDocuments(LandedMixin, unittest.TestCase):
 
 
 class FlawedResolution(LandedMixin, unittest.TestCase):
-    # a writer that hands in its fix uncommitted has it committed, never put away as the tests'
-    fix = {"write": {"contrib.txt": "main\nc\n"}, "final": "Fixed.", "hand_in": [["done"]]}
-
     @classmethod
     def setUpClass(cls):
         flawed = {**RESOLVE, "sh": RESOLVE["sh"].replace("main\\nc\\n", "main\\nc\\nbroken\\n")}
         found = {"final": "Found one.", "hand_in": [
             ["finding", "contrib.txt:3", "the resolution adds a broken line", "neither side has it",
              "--run", "! grep -q broken contrib.txt"], ["done"]]}
-        reviewed(cls, [flawed, cls.fix], ["pass", found, "pass"], main={"contrib.txt": "main\n"})
+        # The first fix commits a replacement. The second leaves its deletion uncommitted.
+        # Losing either fix leaves a third line on main.
+        replaced = {**FIX, "write": {"contrib.txt": "main\nc\nextra\n"}}
+        extra = {"final": "Found one.", "hand_in": [
+            ["finding", "contrib.txt:3", "extra is still an addition", "neither side has it",
+             "--run", "! grep -q extra contrib.txt"], ["done"]]}
+        removed = {"sh": "sed -i '/^extra$/d' contrib.txt", "final": "Fixed.", "hand_in": [["done"]]}
+        reviewed(cls, [flawed, replaced, removed], ["pass", found, extra, "pass"],
+                 main={"contrib.txt": "main\n"})
 
     def test_the_writer_s_fix_of_its_resolution_is_reviewed_and_lands(self):
-        self.assertEqual([turn["role"] for turn in self.fakes["claude"].runs()], ["fixer", "fixer"])
+        self.assertEqual([turn["role"] for turn in self.fakes["claude"].runs()], ["fixer"] * 3)
+        self.assertEqual([turn["role"] for turn in self.fakes["codex"].runs()], ["reviewer"] * 4)
         shown = self.home.run("git", "-C", str(self.rig.bare), "show", "main:contrib.txt")
         self.assertEqual(shown.out, "main\nc\n")
 

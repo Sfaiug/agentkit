@@ -60,8 +60,7 @@ class AnothersPrSuiteAfterReview(unittest.TestCase):
         cls.gh.grant(cls.rig.slug, "WRITE")
         # past this number of findings a seat's own PR is sent back to re-scope, another's never
         akconfig.write(cls.home, ["opus"], settings={"rescope_findings": 1})
-        cls.inbox = Seat(cls.home, "inbox", cwd=cls.rig.path) if REAL_TMUX else None
-        cls.fakes = fakeadapter.install(cls.home, claude=[
+        fakes = fakeadapter.install(cls.home, claude=[
             review(said),
             review(said, "bad.txt"),
             review(said),
@@ -69,26 +68,33 @@ class AnothersPrSuiteAfterReview(unittest.TestCase):
             review(said),
         ])
         cls.done, cls.notes, cls.states, cls.prs = {}, {}, {}, {}
+        cls.inbox, cls.sessions = None, {}
 
-        def review_pr(name, files, author="other-dev"):
+        def review_pr(name, files, author="other-dev", refused=False):
             cls.rig.git("checkout", "-q", "main")
             head = cls.rig.branch(name, files)
             url = cls.gh.open_pr(cls.rig, name, title=f"Add {name}", author=author)
             number = int(url.rsplit("/", 1)[1])
+            if refused:
+                cls.gh.reply(f"api repos/{cls.rig.slug}/pulls/{number}/reviews",
+                             err="HTTP 502: bad gateway\n", code=1)
             before = set(taskfile.runs(cls.home))
             cls.done[name] = cls.home.ak("run", "--review-pr", url, cwd=cls.rig.path, timeout=300)
             cls.notes[name] = said.since()
             (run_dir,) = set(taskfile.runs(cls.home)) - before
             cls.states[name] = (run_dir, json.loads((run_dir / "run.json").read_text()))
             cls.prs[name] = (number, url, head)
+            if REAL_TMUX and cls.inbox is None:
+                cls.sessions[name] = cls.home.tmux("list-sessions")
 
-        review_pr("passed", {"passed.txt": "ok\n", "tests/often.sh": f"# passed\n{OFTEN}"})
+        # Neither an unposted verdict nor a FAIL should start an inbox.
+        review_pr("refused", {"refused.txt": "ok\n"}, refused=True)
         review_pr("failed", {"bad.txt": "bad\n", "tests/often.sh": f"# failed\n{OFTEN}"})
-        review_pr("broken", {"broken.txt": "2\n", "widget.txt": "v2\n"})
+        cls.inbox = Seat(cls.home, "inbox", cwd=cls.rig.path) if REAL_TMUX else None
+        review_pr("passed", {"passed.txt": "ok\n", "tests/often.sh": f"# passed\n{OFTEN}"})
+        cls.prompt = Path(fakes["claude"].runs()[-1]["argv"][3]).read_text()
         review_pr("viewers", {"bad.txt": "bad\n"}, author="acme")
-        cls.gh.reply(f"api repos/{cls.rig.slug}/pulls/5/reviews", err="HTTP 502: bad gateway\n",
-                     code=1)
-        review_pr("refused", {"refused.txt": "ok\n"})
+        review_pr("broken", {"broken.txt": "2\n", "widget.txt": "v2\n"})
 
     def assert_posted(self, name, state, *lines):
         """The one review GitHub holds on that PR is on its head, in `state`, its body so."""
@@ -101,7 +107,13 @@ class AnothersPrSuiteAfterReview(unittest.TestCase):
             self.assertIn(line, body)
 
     def assert_offered_to_no_seat(self, name):
-        if self.inbox is not None:
+        state = self.states[name][1]
+        self.assertIsNone(state.get("merge_note"))
+        self.assertIsNone(state.get("pending_inbox"))
+        if name in self.sessions:
+            sessions = self.sessions[name]
+            self.assertNotEqual(sessions.code, 0, sessions.out)
+        elif self.inbox is not None:
             url = self.prs[name][1]
             self.assertEqual([line for line in self.inbox.lines() if url in line], [])
 
@@ -126,11 +138,10 @@ class AnothersPrSuiteAfterReview(unittest.TestCase):
         self.assertIs(state["round_summaries"][0]["done_when"], True)
         self.assertIn("## Round 1 (PASS, done-when passed)", (run_dir / "result.md").read_text())
         dw = (run_dir / "round-1/donewhen.log").read_text()
-        self.assertIn("$ python3 suite.py", dw)
+        self.assertIn("$ python3 suite.py", dw.splitlines())
         self.assertIn("[exit 0]", dw)
-        prompt = Path(self.fakes["claude"].runs()[0]["argv"][3]).read_text()
-        self.assertIn("nothing was run before this review", prompt)
-        self.assertIn("by design", prompt)
+        self.assertIn("nothing was run before this review", self.prompt)
+        self.assertIn("by design", self.prompt)
         self.assert_posted("passed", "COMMENTED", "VERDICT: PASS")
         if self.inbox is not None:
             line = self.inbox.wait_lines(1)[0]
@@ -152,8 +163,7 @@ class AnothersPrSuiteAfterReview(unittest.TestCase):
         self.assertIn("## Round 1 (FAIL, done-when not run)", result)
         self.assertIsNone(state.get("error"))
         self.assertNotIn("## Why this run stopped", result)
-        self.assertIsNone(state.get("merge_note"))
-        self.assertIsNone(state.get("pending_inbox"))
+        self.assertEqual((state["executor"], state["head_sha"]), (None, self.prs["failed"][2]))
         self.assert_posted("failed", "CHANGES_REQUESTED", "VERDICT: FAIL", "## Findings", FOUND)
         self.assert_offered_to_no_seat("failed")
 
@@ -201,8 +211,6 @@ class AnothersPrSuiteAfterReview(unittest.TestCase):
         self.assertIn(SAID, dw)
         self.assert_posted("broken", "CHANGES_REQUESTED", "## Overridden to FAIL", "VERDICT: FAIL")
         self.assertIn(SAID, self.gh.pr(self.prs["broken"][0])["reviews"][0]["body"])
-        self.assertIsNone(state.get("merge_note"))
-        self.assertIsNone(state.get("pending_inbox"))
         self.assert_offered_to_no_seat("broken")
 
 
