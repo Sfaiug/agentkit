@@ -299,6 +299,16 @@ def shown(name):
     return gitcall.shown(name.replace("\\", "\\\\"))
 
 
+def _comparison_times(times):
+    """Count each file once without letting a faster spelling hide an overrun."""
+    found = {}
+    for name, seconds in times.items():
+        # Path drops dot segments without following links or collapsing '..'.
+        path = str(Path(name))
+        found[path] = max(found.get(path, 0), seconds)
+    return found
+
+
 def refusal(cwd, base, command, timings):
     """A test file the change adds owes each declared suite's own passing piece target, never
     earlier times, where that pass took it over the target.  So does one it edits -- a move or a
@@ -316,13 +326,14 @@ def refusal(cwd, base, command, timings):
             if callable(base):
                 base = base()
             changed = origins(cwd, base)
+        times = _comparison_times(times)
         # Many pieces must not turn an ordinary file of less than a minute into a refusal.
         target = max(60, sum(times.values()) / pieces)
         over = {name: seconds for name, seconds in sorted(times.items())
                 if name in changed and seconds > target}
         edited = {name: changed[name] for name in over if changed[name]}
-        then, now = (timed(cwd, ((base, edited.values()), ("HEAD", edited)), command)
-                     if edited else ({}, {}))
+        versions = (base, edited.values()), ("HEAD", edited)
+        then, now = map(_comparison_times, timed(cwd, versions, command)) if edited else ({}, {})
         slow = []
         for name, seconds in over.items():
             old = changed[name]
