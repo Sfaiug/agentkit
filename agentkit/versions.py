@@ -490,40 +490,55 @@ def _tidy(live):
             remove(path)
 
 
-def _worked_in(path):
-    """Whether a process besides this one works in `path`, or nothing can tell: for a Mac, which has
-    no /proc.  Folders are enough, as a file a process has open outlives its removal.  Without root
-    a Mac names no other user's process.  This process holds `path` open, so an answer without it
-    is no answer."""
-    fd = os.open(path, os.O_RDONLY)
+def _in_use(path):
+    """Whether a process besides this one works in `path` or has a file in it open, or nothing can
+    tell: for a Mac, which has no /proc.  Without root a Mac names no other user's process."""
+    def unread(error):
+        raise error
+    names = [str(path)]
+    for folder, folders, files in os.walk(path, onerror=unread):
+        names += (name for name in (os.path.join(folder, entry) for entry in folders + files)
+                  if not os.path.islink(name))
+    # a Mac's fuser runs lsof once for each name, lsof looks once for all
+    tool = ["lsof", "-t", "--"] if shutil.which("lsof") else ["fuser"]
+    fd = os.open(path, os.O_RDONLY)     # so an answer without this process is no answer
     try:
-        said = subprocess.run(["fuser", *(folder for folder, _, _ in os.walk(path))], timeout=CAP,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        said = subprocess.run([*tool, *names], timeout=CAP, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     finally:
         os.close(fd)
-    return set(said.stdout.split()) != {b"%d" % os.getpid()}
+    # lsof exits 1 where any name is in nobody's use; one cut off may have named only some
+    return said.returncode not in (0, 1) or set(said.stdout.split()) != {b"%d" % os.getpid()}
+
+
+def _remove_last(folder, *last):
+    """`folder` gone, the entries named `last` after all else: by them a removal cut off is known
+    for one, and done again."""
+    for entry in folder.iterdir():
+        if entry.name not in last:
+            shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+    shutil.rmtree(folder)
 
 
 def clear(live):
     """Once a move is final on a Mac: each version swapped out removed, by git's record of it, but
-    one a process works in and one with a change in it.  The clone adopted stays, as it has no
-    record.  One that cannot be read or removed stops no other, and the next move tries it again."""
+    one a process uses and one with a change in it.  The clone adopted stays, as it has no record.
+    One that cannot be read or removed stops no other, and the next move tries it again."""
     with holding() as folder, suppress(OSError):
         ours, here, folder = owned(live), Path.cwd(), folder.resolve()
         for record in sorted((repository().resolve() / "worktrees").iterdir()) if ours else ():
             # ValueError: a record that is no text; RuntimeError: a loop of links, in Python 3.11
             with suppress(OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 path = Path(record, (record / "gitdir").read_text().strip()).parent.resolve()
-                if (record == ours or path.parent != folder or path in (here, *here.parents)
-                        or owned(path) != record or _changed(path) or _worked_in(path)):
+                if record == ours or path.parent != folder or path in (here, *here.parents):
                     continue
-                # Not by git, which drops its record even where files stay.  What `_changed` asks
-                # goes last, so a removal cut off still reads as one.
-                for entry in path.iterdir():
-                    if entry.name not in (".git", ".gitignore"):
-                        shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
-                shutil.rmtree(path)
-                shutil.rmtree(record)
+                # Not by git, which drops its record even where files stay.
+                if os.path.lexists(path):       # else only its record is left to remove
+                    # changes last: a process may save its work and end while the others are asked
+                    if owned(path) != record or _in_use(path) or _changed(path):
+                        continue
+                    _remove_last(path, ".git", ".gitignore")
+                _remove_last(record, "gitdir")
 
 
 def keep_times(live, new, commit):

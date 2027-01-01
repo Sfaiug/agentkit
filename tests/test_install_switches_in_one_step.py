@@ -346,14 +346,43 @@ class InstallSwitchesInOneStep(unittest.TestCase):
             (versions.repository() / "worktrees" / "000" / "gitdir").write_bytes(b"\xff")
             versions.clear(used)        # ~/agentkit can link to one
             self.assertTrue(used.exists())
-            with subprocess.Popen(["cat"], cwd=used / "bin", stdin=subprocess.PIPE):
+            def stays():
                 versions.clear(self.clone)
                 self.assertEqual(git(used, "status", "--porcelain"), "")
+            with subprocess.Popen(["cat"], cwd=used / "bin", stdin=subprocess.PIPE):
+                stays()
+            with (used / "notes").open("ab") as notes, \
+                    subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=notes):
+                notes.close()
+                stays()
+            scan, ask = os.scandir, subprocess.run
+            def unread(where):
+                if str(where) == str(used / "bin"):
+                    raise PermissionError
+                return scan(where)
+            with patch.object(os, "scandir", unread):
+                stays()
+            def cut_off(*args, **kwargs):
+                answer = ask(*args, **kwargs)
+                answer.returncode = -signal.SIGKILL
+                return answer
+            with patch.object(subprocess, "run", cut_off):
+                stays()
+            def saved_meanwhile(*args, **kwargs):
+                (used / "mine").touch()
+                return ask(*args, **kwargs)
+            with patch.object(subprocess, "run", saved_meanwhile):
+                versions.clear(self.clone)
+            (used / "mine").unlink()    # still there
             with patch.object(versions.shutil, "rmtree", side_effect=[None, PermissionError]):
                 versions.clear(self.clone)      # cut off with files left
-            self.assertTrue(used.exists())
+            record = versions.owned(used)
+            record.chmod(0o500)
+            versions.clear(self.clone)          # cut off with the record left
+            self.assertEqual((used.exists(), record.exists()), (False, True))
+            record.chmod(0o700)
             versions.clear(self.clone)
-            self.assertFalse(used.exists())
+            self.assertFalse(record.exists())
 
     def test_a_tick_completing_during_checkout_sets_the_new_way_back(self):
         self.go_live(final=False)
