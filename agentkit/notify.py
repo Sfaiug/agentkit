@@ -1107,6 +1107,9 @@ def _remember_retry(event, session):
         _remember({**event, "session": session})
 
 
+BEFORE_INSTALL = "queued before the agentkit running now was installed"
+
+
 def _unsendable(event, session):
     """Why a queued event may no longer go out, or "".
 
@@ -1115,7 +1118,7 @@ def _unsendable(event, session):
     closed himself since.  A question that is over had its card retired then (`_retire`).
     """
     if event.get("created_at", 0) < installed_at():
-        return "queued before the agentkit running now was installed"
+        return BEFORE_INSTALL
     if session:
         from . import watch
         if watch.seat_closed_by_owner(session):
@@ -1732,7 +1735,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         return _attempt(event, session=session, after=after.callback)
 
 
-def page(key, about, text, line=None, owed=False, mention=True, happened=False, plain=None, seat=False):
+def page(key, about, text, line=None, owed=False, mention=True, happened=False, plain=None, notice=None):
     """Page the owner about no seat, once per `key` however often it is asked: the outbox
     keeps the event, so no later tick or restart queues it again. One the webhook did not
     take is tried again on a card's schedule and rules only when asked again, so a caller
@@ -1742,9 +1745,10 @@ def page(key, about, text, line=None, owed=False, mention=True, happened=False, 
     caller asks for again, is retried as a card is (`retry_pending`).
     It reads as a seat's question does, `about` standing where the seat's name would, or as
     `line` where given, pinging the owner if `mention`; `plain` is the line sent to channels
-    without Discord markup when it differs from `line`.  A stalled `seat`'s terminal hears it too."""
+    without Discord markup when it differs from `line`.  Of a stall, `about` is its seat, whose
+    terminal hears it too, and `notice` what the seat's record says of it."""
     payload = channels.card_payload(line or title("needs", about), mention, plain=plain)
-    key = _page_id(key)
+    key = _page_id(key, notice)
     with ExitStack() as after, outbox_lock():
         event = _read_event(key)
         if event is None:
@@ -1752,14 +1756,16 @@ def page(key, about, text, line=None, owed=False, mention=True, happened=False, 
                      "payload": payload, "message": text, "created_at": time.time(),
                      "sink": sink() is not None, "status": "pending", "attempts": 0,
                      "next_attempt": 0, "happened": happened}
+            carded = _was_carded(about, notice) if notice else {}
+            event.update(carded)
             _write_event(event)
-            if seat:    # once it is kept: one that could not be is asked for again
+            if notice and not carded:    # once it is kept: one that could not be is asked for again
                 _on_terminal(about, "needs")
         elif event["status"] not in ("delivered", "disabled"):
             if not owed and _dropped(event, None):
                 return 0
             event.update(text=text, payload=payload, message=text)     # what is true now, until out
-        _attempt(event, session=about if seat else None, after=after.callback)
+        _attempt(event, session=about if notice else None, after=after.callback)
         return 0 if event["status"] in ("delivered", "disabled") else 1
 
 
@@ -1769,9 +1775,35 @@ def paged(key):
     return bool(event) and event["status"] == "delivered"
 
 
-def _page_id(key):
-    """The outbox id of the page asked for under `key`."""
-    return hashlib.sha256(json.dumps(["page", key, sink() is not None]).encode()).hexdigest()
+def _page_id(key, stall=False):
+    """The outbox id of the page asked for under `key`.  A stall's is one wherever it goes, so
+    one a test queued is never queued again for the owner (`_attempt`)."""
+    return hashlib.sha256(json.dumps(["page", key, not stall and sink() is not None]).encode()).hexdigest()
+
+
+def _was_carded(session, notice):
+    """Where the version before this one left the card it sent for a stall's `notice`, for its page
+    to go on from, or {}.  A card still to go out is the page's from here.  Called under the
+    outbox lock; one that cannot be read raises, as it may be the one."""
+    found = []
+    for path in outbox().glob("*.json"):
+        try:
+            event = _read_event(path.stem)
+            if (event["kind"] == "needs" and event["session"] and event["text"] == notice["text"]
+                    and event["created_at"] >= notice["time"]
+                    and config.resolve_session(event["session"]) == session):
+                found.append(event)
+        except (ValueError, KeyError, TypeError, config.Error):
+            continue
+    for event in found:
+        if event["status"] not in ("delivered", "disabled"):
+            event.update(status="disabled", error=RETIRED_ERROR, next_attempt=None)
+            _write_event(event)
+    if not found:
+        return {}
+    event = max(found, key=lambda event: (event["status"] == "delivered", event["created_at"]))
+    unsent = event["status"] == "disabled" and event.get("error") in (RETIRED_ERROR, BEFORE_INSTALL)
+    return {"status": "pending" if unsent else event["status"], "sink": bool(event.get("sink"))}
 
 
 def _went_at(name):
@@ -1791,12 +1823,12 @@ def _went_at(name):
     return None
 
 
-def _card_events(session, kind):
-    """Recorded cards of this seat of that kind, including its earlier names'."""
+def _done_events(session):
+    """Recorded completions of this seat, including its earlier names."""
     for path in outbox().glob("*.json"):
         try:
             event = json.loads(path.read_text())
-            if (event.get("kind") == kind and event.get("session")
+            if (event.get("kind") == "done" and event.get("session")
                     and config.resolve_session(event["session"]) == session):
                 yield event
         except (OSError, ValueError, AttributeError, TypeError, config.Error):
@@ -1808,7 +1840,7 @@ def _carded(session, completion):
 
     Recorded identities compare the checked work through later handbacks and renames.
     """
-    return next((event for event in _card_events(session, "done")
+    return next((event for event in _done_events(session)
                  if event.get("completion") == completion), None)
 
 
@@ -1871,14 +1903,16 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     # question the seat asked, and his answer or the word changing (`transition`) ends its
     # episode.
     previous, alert = card, answer.get("alert")
-    queued = alert and _read_event(_page_id(alert))
-    if answered_here or card.get("alert") and not alert or _replaced(session, card, answer, pending_sole=poll and wait > 0):
+    queued = alert and _read_event(_page_id(alert, stall=True))
+    # A stall's alert and any other need never share a card: the one that is over is retired.
+    turned = card.get("sent") and bool(card.get("alert")) != bool(alert)
+    if answered_here or turned or _replaced(session, card, answer, pending_sole=poll and wait > 0):
         # A question left standing gets its minute from the answer, a new one from when
         # it was asked. A replacement only the screen says starts at this look.
         since = max(answered_at, declared.get("time", 0)) if answered_here and chat else now
         card = {"word": "needs you", "since": since,
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
-    elif card.get("sent") and not (queued or alert and alert == card.get("alert")):
+    elif card.get("sent") and not (alert and alert == card.get("alert")):
         return 0
     card = _update_displayed(card, answer, now)
     if card is not previous:
@@ -1908,10 +1942,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         # One page through its seat's turns, waits and dialogs, each an episode of its own; its card covers no other need.
         if not card.get("sent"):
             _card_write(session, {**card, "sent": True, "alert": alert})
-        # The version before this one sent it as a card, which may be out or still be retried.
-        if queued or not any(event["status"] != "disabled" and event["text"] == declared["text"]
-                             and event["created_at"] >= declared["time"] for event in _card_events(session, "needs")):
-            page(alert, session, f"{TITLES['needs']} · {session}: {answer['reason']}", owed=True, seat=True)
+        page(alert, session, f"{TITLES['needs']} · {session}: {answer['reason']}", owed=True, notice=declared)
         return 0
     displayed = card.get("displayed") or {}
     hold = wait > 0 and (answer.get("unconfirmed")
@@ -2086,7 +2117,7 @@ def _completion(session):
         return {tuple(outcome) for outcome in value["outcomes"]}
 
     covered = outcomes(_card_read(session).get("completed"))
-    for event in _card_events(session, "done"):
+    for event in _done_events(session):
         covered.update(outcomes(event.get("completion")))
     work = set(plan.outcomes(session))
     if not work:

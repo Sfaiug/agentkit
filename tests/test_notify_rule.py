@@ -4,8 +4,9 @@ Offline: every send is a patched urlopen, every seat state is a fake, every pane
 patched tmux call.  Nothing here touches a real webhook, a real tmux server or the network.
 """
 
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -321,18 +322,57 @@ class Rule(unittest.TestCase):
         look("at_prompt", 30)
         look("at_prompt", 3600)
         self.assertEqual((len(self.posts), shown.call_count), (2, 2), self.posts)
-        # the version before sent the next one as a card, and stopped before it marked that sent
+        # due first behind a dialog's card, which Discord has not taken when the dialog closes
         look("working", 9)
-        with notify.session_lock("seat"):
-            notify.record("seat", "needs", "Stalled, 2", source="stall:seat:2", watcher=True)
-            card = {"word": "needs you", "since": clock.return_value, "episode": "abc123", "sent": False}
-            notify._card_write("seat", card)
-            notify._send_card("seat", "needs", dict(card), {"reason": "Stalled, 2"})
-            notify._card_write("seat", card)
-        with patch.object(notify, "installed_at", return_value=clock.return_value + 1):
-            for word in ("at_prompt", "working", "at_prompt", "at_prompt"):
-                look(word, 90)
+        stall(2)
+        with patch("urllib.request.urlopen", side_effect=OSError):
+            look("asking", 9)
+            look("asking", 90)
+        for after in (300, 3600, 3600):
+            look("at_prompt", after)
         self.assertEqual(len(self.posts), 3, self.posts)
+        self.assertEqual(notify._read_event(notify._page_id("stall:seat:2", stall=True))["status"], "delivered")
+        # queued under a test's marker, it never reaches the owner
+        look("working", 9)
+        with patch.dict(os.environ, {notify.SINK_ENV: SINK}), patch("urllib.request.urlopen", side_effect=TimeoutError):
+            stall(3)
+            look("at_prompt", 90)
+            look("at_prompt", 90)
+        for word in ("at_prompt", "working", "at_prompt", "at_prompt"):
+            look(word, 3600)
+        self.assertEqual(len(self.posts), 3, self.posts)
+
+    def test_a_stall_s_alert_the_version_before_sent_as_a_card_goes_out_once(self):
+        """Whether Discord took the card, its seat took a turn since, or it was marked sent."""
+        clock, shown, _ = [self.stack.enter_context(patch.object(where, name, return_value=what)) for where, name, what in (
+            (time, "time", time.time()), (notify, "terminal_notice", True), (watch, "seat_model", ("claude", "anthropic")))]
+        for number, (down, turn, marked) in enumerate(itertools.product((False, True), repeat=3), 1):
+            with self.subTest(down=down, turn=turn, marked=marked):
+                clock.return_value += 90
+                text = f"Stalled, {number}"
+                with notify.session_lock("seat"):
+                    notify.record("seat", "needs", text, source=f"stall:seat:{number}", watcher=True)
+                    card = {"word": "needs you", "since": clock.return_value, "episode": f"old{number}", "sent": False}
+                    with patch("urllib.request.urlopen", side_effect=OSError) if down else nullcontext():
+                        notify._send_card("seat", "needs", card, {"reason": text})
+                    notify._card_write("seat", {**card, "sent": marked})
+                old = notify.outbox() / f"{notify._card_key(card['episode'])}.json"
+                read = Path.read_text
+
+                def unreadable(path, *args, **kwargs):
+                    if path == old:
+                        raise OSError("I/O error")
+                    return read(path, *args, **kwargs)
+
+                with patch.object(notify, "installed_at", return_value=clock.return_value + 1):
+                    for word in ("working" if turn else "at_prompt", "at_prompt", "at_prompt", "at_prompt"):
+                        clock.return_value += 90
+                        watch.seat_write("seat", state=word, hooked=word)
+                        with patch.object(Path, "read_text", unreadable):
+                            notify.transition("seat", seat=self.seat())
+                        notify.transition("seat", seat=self.seat())
+                        notify.retry_pending()
+                self.assertEqual((len(self.posts), shown.call_count), (number, number), self.log)
 
     def test_v5d_an_hour_of_stall_on_a_working_seat_asks_once(self):
         state = self.stall_tick("working")
