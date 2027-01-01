@@ -42,8 +42,8 @@ def main(argv):
 
 
 def _home():
-    """Whether this machine surely copies no other: `config.server_alias` also answers None for a
-    record it could not read, and a copied history never says its home went back."""
+    """Only a missing server record proves this is home. `config.server_alias` also answers
+    None for a record it could not read."""
     try:
         os.lstat(config.STATE / "server")
     except OSError as exc:
@@ -129,7 +129,7 @@ def _restored(live, moved, said, titles=(), output="", kept=None, role=()):
         versions.repair(live, kept)
     print(f"ak back: {said}")
     notify.page(f"back:{moved}", "ak", f"🔴 ak {said}", line=f"🔴 ak {said}", happened=True)
-    if not config.server_alias():   # a client has no seat to fix it, nor a tick to tell one
+    if _home():    # a standby's next tick after takeover must not hand back its own timeout
         update.put_back_hand_back(moved, said, titles, output)
     code, output = versions.run([str(live / "install.sh"), *role], live, **update.PINS)
     if code:
