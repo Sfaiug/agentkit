@@ -6809,10 +6809,11 @@ def offer_arrived(name, mark, cfg=None, deadline=None, stale=lambda held: False)
     stands in its queue, as after its owner's Escape, is begun (`start_queued`) while it may be."""
     if not _direct_mark(mark):
         return None
-    there, deadline = mark["conversation"], deadline or time.monotonic() + SENT_WAIT
+    # Given no deadline, the look and the start have one each: a turn of hours took the look 2 to 5.5 s (1 Jan 2027).
+    there, until = mark["conversation"], lambda: deadline or time.monotonic() + SENT_WAIT
     try:
         arrived = harness_load(mark["harness"]).result_seen(
-            name, there, mark["text"], mark["message_id"], deadline=deadline, offered_at=mark["at"])
+            name, there, mark["text"], mark["message_id"], deadline=until(), offered_at=mark["at"])
     except (OSError, config.Error):
         return None
     if arrived is None:
@@ -6826,7 +6827,7 @@ def offer_arrived(name, mark, cfg=None, deadline=None, stale=lambda held: False)
                     harness_load(mark["harness"]).start_queued(held, there, mark["text"], mark["message_id"], lambda: not (
                         stale(held) or relaunch_first(held, mark.get("line")) or config.paused(held)
                         or seat_closed_by_owner(held) or usage_out(held)
-                        or hook_may_ask(held, mark["harness"]) or seat_read(held).get("unasked")), deadline)
+                        or hook_may_ask(held, mark["harness"]) or seat_read(held).get("unasked")), until())
     return arrived
 
 
