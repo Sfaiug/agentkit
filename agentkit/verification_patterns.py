@@ -3,7 +3,7 @@
 `round_tests.chosen` can require one cheap match from `removed_references` or `call_references` on a sharded review.
 """
 
-from collections import Counter, defaultdict
+from collections import ChainMap, Counter, defaultdict
 from collections.abc import Iterable, Mapping
 import ast, fnmatch, hashlib, math, posixpath, re, subprocess, warnings
 from itertools import islice
@@ -434,6 +434,10 @@ def call_references(checkout, before, after, edited, timed, readers):
     return covering if len(covering) == 1 else []
 
 
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
 def _syntax(body):
     # Python prints a warning for an odd escape in code ak only reads.
     with warnings.catch_warnings(action="ignore"):
@@ -452,50 +456,72 @@ def _methods(body):
     return found
 
 
-def _module_methods(body):
-    """Each `(module, class, method)` a file names as `alias.Class.method`. An alias it binds in
-    any other way too, in whatever scope, could be something else, so none is read through that."""
-    modules, rebound, nodes = defaultdict(set), set(), list(ast.walk(_syntax(body)))
-    for node in nodes:
-        match node:
-            case ast.Import(names):
-                for name in names:
-                    modules[name.asname or name.name.partition(".")[0]].add(name.name)
-            case ast.ImportFrom(names=names):
-                rebound.update(name.asname or name.name for name in names)
-            case ast.alias():
-                pass
-            case ast.Name(name, ast.Store()) | ast.arg(name) | ast.AST(name=str(name)):
-                rebound.add(name)
-    found = set()
-    for node in nodes:
-        match node:
-            case ast.Attribute(ast.Attribute(ast.Name(alias), owner), method):
-                if alias not in rebound and len(modules[alias]) == 1:
-                    found.add((*modules[alias], owner, method))
+def _alias_methods(body):
+    """Each `alias.Class.method` in a file as `(modules, class, method)`, where `modules` holds every
+    module the alias can be at that point, and None if it can be anything else."""
+    found, functions = set(), []
+
+    def bind(names, name, module=None):
+        # An earlier binding in this scope can be in another branch, so both stay possible.
+        names.maps[0].setdefault(name, set()).add(module)
+
+    def read(scope, names, visible):
+        """Functions here see `visible`, which leaves out the names of a class they are in."""
+        nodes = [*ast.iter_child_nodes(scope)]
+        if isinstance(scope, (*_COMPREHENSIONS, ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            nodes.reverse()     # the source of what these bind runs first but is listed last
+        for node in nodes:
+            match node:
+                case ast.Import(aliases):
+                    for alias in aliases:
+                        bind(names, alias.asname or alias.name.partition(".")[0], alias.name)
+                case ast.ImportFrom(names=aliases):
+                    for alias in aliases:
+                        for name in [*names.maps[0]] if alias.name == "*" else [alias.asname or alias.name]:
+                            bind(names, name)
+                case ast.alias():
+                    pass
+                case ast.Name(name, ast.Store()) | ast.arg(name) | ast.AST(name=str(name)):
+                    bind(names, name)
+                case ast.Attribute(ast.Attribute(ast.Name(name), owner), method):
+                    found.add((frozenset(names.get(name, ())), owner, method))
+            if isinstance(node, _FUNCTIONS):
+                functions.append((node, visible))
+            elif isinstance(node, ast.ClassDef):
+                read(node, names.new_child(), visible)
+            elif isinstance(node, _COMPREHENSIONS):
+                read(node, inner := names.new_child(), inner)
+            else:
+                read(node, names, visible)
+
+    read(_syntax(body), module := ChainMap(), module)
+    # A function can run once everything around it has, so it is read after that.
+    for function, names in functions:
+        read(function, inner := names.new_child(), inner)
     return found
 
 
 def method_references(checkout, before, after, edited, readers):
     """The only edited Python file with a changed or removed class method that unchanged readers
-    name as `alias.Class.method`, and those readers. None without exactly one such file.
-    Raise where a file compared does not parse."""
+    can name as `alias.Class.method`, and the readers that can name no other file's there.
+    None without exactly one such file and a reader. Raise where a file compared does not parse."""
     if ((paths := _reference_paths(edited, readers)) is None
             or (files := _reference_blobs(checkout, before, after, *map(sorted, paths))) is None):
         return None
     edits, same = files
     named = defaultdict(lambda: defaultdict(set))
     for path, blob in same.items():
-        for module, *key in _module_methods(blob):
-            # Python looks in a script's own directory first. Elsewhere the same name can be another file.
-            if (source := posixpath.join(posixpath.dirname(path), f"{module}.py")) in edits:
-                named[source][tuple(key)].add(path)
+        for modules, *key in _alias_methods(blob):
+            for module in filter(None, modules):
+                # Python looks in a script's own directory first. Elsewhere the same name can be another file.
+                if (source := posixpath.join(posixpath.dirname(path), f"{module}.py")) in edits:
+                    named[source][tuple(key)].update([path] if len(modules) == 1 else [])
     found = {}
     for source, keys in named.items():
         old, new = map(_methods, edits[source])
-        if users := set().union(*(keys[key] for key in keys.keys() & old.keys() if old[key] != new.get(key))):
-            found[source] = users
-    return found.popitem() if len(found) == 1 else None
+        if changed := [key for key in keys if key in old and old[key] != new.get(key)]:
+            found[source] = set().union(*map(keys.get, changed))
+    return found.popitem() if len(found) == 1 and all(found.values()) else None
 
 
 def _spellings(changed):

@@ -2280,12 +2280,22 @@ class SelectionEvidence(Selection):
             "setter": (old, old.replace("self.n = n", "self.n = 0"), use.replace("discount", "rate"), True),
             "unnamed": (old, new, "def run():\n    import test_total\n    test_total.Basket.discount('\\d')\n", True),
             "imported_twice": (old, new, f"def one():\n    import test_total as shop\n{use}", True),
-            # These name only the unchanged rate of test_total, and another shop's discount.
-            **{f"rebound_{i}": (old, new, "def one():\n    import test_total as shop\n    shop.Basket.rate\n"
-                                f"{other}\n    shop.Basket.discount\n", False)
-               for i, other in enumerate((
-                   "def two():\n    import test_local as shop", "def two():\n    from stock import shop",
-                   "def two():\n    shop = stock()", "def two(shop):", "class shop: pass\ndef two():"))},
+            # Neither another scope nor a later binding changes what these name.
+            **{f"sure_{i}": (old, new, reader, True) for i, reader in enumerate((
+                use + "def check(shop):\n    shop.Basket.rate\n[shop for shop in ()]\nshop = 1\n",
+                "from stock import *\n" + use + "def one():\n    global shop\n    shop = 1\n",
+                "import test_total as shop\nclass Shelf:\n    shop = shop.Basket.discount\n",
+                "import test_total as shop\nclass Shelf:\n    shop = 1\n    def check(self): shop.Basket.discount\n"))},
+            # Here the alias is another thing where its discount is named, or can be.
+            **{f"unsure_{i}": (old, new, reader, False) for i, reader in enumerate((
+                *(f"def one():\n    import test_total as shop\n    shop.Basket.rate\n{two}\n    shop.Basket.discount\n"
+                  for two in ("def two():\n    import test_local as shop", "def two():\n    from stock import shop",
+                              "def two():\n    shop = stock()", "def two(shop):", "class shop: pass\ndef two():")),
+                "from stock import *\ndef one():\n    import test_total as shop\nshop.Basket.discount\n",
+                "import test_total as shop\nfrom stock import *\nshop.Basket.discount\n",
+                "import test_total as shop\n[shop.Basket.discount for shop in ()]\n",
+                "import test_total as shop\ndef check(): shop.Basket.discount\nshop = 1\n",
+                "class Shelf:\n    import test_total as shop\n    def check(self): shop.Basket.discount\n"))},
             "layout": (old, old.replace("return 2", "return (2)  # why", 1), use, False),
             "test_case": (old, old.replace("test_sum(self):\n        return 2", "test_sum(self): pass"),
                           use.replace("discount", "test_sum"), False),
@@ -2303,7 +2313,7 @@ class SelectionEvidence(Selection):
 
         self._commit({path: body for name, (body, _, reader, _) in cases.items()
                       for path, body in ((source(name), body), (f"{name}/reader.py", reader))}
-                     | {"body/both.py": use + "import test_sum as shop\n", "body/test_sum.py": old}, "before")
+                     | {"body/both.py": "import test_sum as shop\n" + use, "body/test_sum.py": old}, "before")
         before = self.git(self.wt, "write-tree")
         self._commit({source(name): body for name, (_, body, _, _) in cases.items()} | {"body/test_sum.py": new}, "after")
         after = self.git(self.wt, "write-tree")
@@ -2321,6 +2331,8 @@ class SelectionEvidence(Selection):
         both = ["body/test_total.py", "body/test_sum.py"]
         self.assertEqual(find(both, "body/reader.py"), ("body/test_total.py", {"body/reader.py"}))
         self.assertIsNone(find(both, "body/both.py"))
+        # It can name either file's, so beside a sure reader the source is still ambiguous.
+        self.assertIsNone(find(both, "body/both.py", "body/reader.py"))
         self.assertEqual(find([both[0], "bad_after/test_total.py"], "body/reader.py"), (both[0], {"body/reader.py"}))
         self.assertIsNone(find(["body/test_total.py", "removed/test_total.py"], "body/reader.py", "removed/reader.py"))
         self.assertIsNone(find(["../bad.py"], "body/reader.py"))
