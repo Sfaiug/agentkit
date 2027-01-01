@@ -28,7 +28,7 @@ from fixtures.akscreen import METER, under_grid
 from fixtures.akterm import SERVER, Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-UNLIT, LIT = "  ↑↓←→ move   esc back", "  ↑↓←→ move   ⏎ {}   esc back"
+UNLIT, LIT = "  ↑↓←→ move   + add   esc back", "  ↑↓←→ move   ⏎ {}   + add   esc back"
 WEEK = 604800
 
 

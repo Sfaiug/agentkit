@@ -100,10 +100,10 @@ class LoginClick(Sandbox):
         page = "config · subscriptions"
         self.assertEqual(opened[:2], [
             (page, ("sub", number(self.cfg, "ChatGPT")), ["remove"],
-             terminal.keys("esc back", enter=None)),
+             terminal.keys("+ add", "esc back", enter=None)),
             (page, ("sub", number(self.cfg, "Claude")),
              ["login", "spend", "remove"],
-             terminal.keys("esc back", enter="sign in"))])
+             terminal.keys("+ add", "esc back", enter="sign in"))])
         calls = self.fake / "calls"
         self.assertEqual(calls.read_text() if calls.exists() else "", "again default\n")
         self.assertEqual(len(draws), 3)   # the ak screen, and back from each row it opened

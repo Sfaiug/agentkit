@@ -9,9 +9,9 @@ import test_subscription_action_refresh as refresh
 
 class SubscriptionFooter(refresh.SubscriptionActionRefresh):
     def test_removing_the_last_login_moves_esc_back_under_a_press_past_it(self):
-        # ten columns past esc back's first, blank till `⏎ open` comes before it and Esc's second
-        # cell is there
-        self.remove_last_on_short_screen("esc back", "esc back", col=25, into=1, expected=("back",))
+        # the column past esc back's last, blank till `⏎ open` stands where `+ add` did, a cell
+        # wider, and Esc's last cell is there
+        self.remove_last_on_short_screen("esc back", "esc back", col=31, into=7, expected=("back",))
 
 
 if __name__ == "__main__":

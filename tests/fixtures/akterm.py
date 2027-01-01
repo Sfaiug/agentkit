@@ -126,6 +126,17 @@ class Terminal:
         place = f"{rows[at].index(option) + 1};{at + 1}"
         self.type(f"\033[<0;{place}M\033[<0;{place}m")
 
+    def offers(self):
+        """What `+` on `Subscriptions` offers, its first lit."""
+        self.keys("+")
+        shown = self.wait(find := re.compile(r"^[›>] Add(  .*?)\n *\n", re.M | re.S).search)
+        return re.split(r"\s{2,}", re.sub(r"[][]", " ", find(shown)[1]).strip())
+
+    def add(self, name):
+        """Picks `name` of what `+` on `Subscriptions` offers, whichever a failed one left lit."""
+        offered = self.offers()
+        self.keys(*["Right"] * offered.index(name), "Enter")
+
     def resize(self, width, height):
         self._ask("resize-window", "-t", self.pane, "-x", str(width), "-y", str(height))
 
