@@ -43,7 +43,7 @@ class SeatUsage(Sandbox):
         seat_tokens.read(0, at)
 
     def check(self, name, at, models, *, gap=False):
-        """`ak orch check` ending `at`, its turn reporting `models`' counts."""
+        """`ak orch check` ending `at`, its turn reporting `models`' counts; `gap` None: it hands in no done."""
         def turn(_cfg, _model, _ask, _workspace, out, **_kw):
             out.mkdir()
             (out / "events.jsonl").write_text(json.dumps({"type": "result", "modelUsage": {
@@ -53,19 +53,19 @@ class SeatUsage(Sandbox):
             found = [{"kind": "finding", "path": "owner/1.md", "line": 1, "what": "No receipts",
                       "why": "Asked for", "evidence": {"quote": "continue"}}] if gap else []
             hand_in.write(out / hand_in.FILE, [{"kind": "turn", "role": "reviewer-scratch"},
-                                               *found, {"kind": "done"}])
+                                               *found, *[{"kind": "done"}] * (gap is not None)])
 
         with patch.object(done_check.time, "time", return_value=at), \
                 patch.object(worker, "turn", turn), \
                 patch.object(done_check.asks, "listed", return_value=[]), \
                 patch.object(done_check.asks, "again", return_value=(None, [], [])), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(done_check.check(*config.followed_session(name))[0], int(gap))
+            self.assertEqual(done_check.check(*config.followed_session(name))[0], 2 if gap is None else int(gap))
 
 
 class DeliveryIntentUsage(SeatUsage):
     def usage(self):
-        return [tuple(receipt["usage"][role]["reported_tokens"] for role in ("orchestrator", "checker"))
+        return [(receipt["usage"]["orchestrator"]["reported_tokens"], *receipt["usage"]["checker"].values())
                 for receipt in history.delivery_receipts(0, 1000)]
 
     def test_a_done_sums_its_seats_turns_and_checks_across_a_rename_and_a_new_conversation(self):
@@ -81,10 +81,26 @@ class DeliveryIntentUsage(SeatUsage):
         self.said("b", 140)
         self.used("b", 150, 700)
         self.check("receipts", 160, {"lead": (10, 20, 30, 40), "helper": (0, 0, 0, 300)}, gap=True)
+        self.check("receipts", 170, {"lead": (0, 0, 0, 7)}, gap=None)
         self.check("fix-api", 180, {"lead": (500, 0, 0, 0)})
         self.ended("built", owner="receipts", started_at=190, merged=True)
         self.done(200)
-        self.assertEqual(self.usage(), [(None, None), (1000, 1300)])     # its gap was weighed too
+        # its gap was weighed too; the check without a result was paid for, and only its turn says so
+        self.assertEqual(self.usage(), [(200, None, None), (1000, 1300, 1307)])
+
+        def after(sql, *expected):
+            with closing(sqlite3.connect(history.path())) as db, db:
+                db.execute(sql)
+            self.assertEqual(self.usage(), [*expected])
+
+        # a row naming no seat hides its own role's sum alone, and of the first intent alone
+        seatless = "INSERT INTO seat_usage (at, tokens, role) VALUES (12, 50, {0}), (120, 50, {0})"
+        after(seatless.format("'reviewer'"), (200, None, None), (1000, 1300, 1307))
+        after(seatless.format("NULL"), (None, None, None), (1000, 1300, 1307))
+        after("UPDATE done_checks SET input = '1,234', cache_write = 0, cache_read = 0, output = 0",
+              (None, None, None), (1000, 0, 1307))      # no count is not summed, and 0 is a known one
+        after(f"UPDATE seat_usage SET tokens = {2 ** 63 - 1} WHERE role IS NULL AND seat NOTNULL",
+              (None, None, None), (2 ** 64 - 2, 0, 1307))
 
     def test_a_usage_row_that_grows_keeps_the_seat_it_was_first_filed_under(self):
         self.used("a", 15, 200)
@@ -105,7 +121,7 @@ class DeliveryIntentUsage(SeatUsage):
                              [(0, "opus", None, None, None, None, None)])
             self.assertEqual(db.execute("SELECT tokens, seat FROM seat_usage").fetchall(), [(200, None)])
             self.assertEqual(db.execute("SELECT at, seat FROM dones").fetchall(), [(20, None)])
-        self.assertEqual(self.usage(), [(None, None)])
+        self.assertEqual(self.usage(), [(None, None, None)])
 
 
 class FinalCheckInThePrices(SeatUsage):

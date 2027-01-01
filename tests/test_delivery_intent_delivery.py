@@ -10,7 +10,7 @@ from fixtures.hand_in import submitting
 from fixtures.sandbox import Sandbox
 from agentkit import config, history, roundloop, turns, update, usage, worker
 
-SEAT_ROLES = {role: {"reported_tokens": None} for role in ("orchestrator", "checker")}
+SEAT_ROLES = {"orchestrator": {"reported_tokens": None}, "checker": {"reported_tokens": None, "turn_tokens": None}}
 
 
 class DeliveryUsage(Sandbox):
