@@ -296,6 +296,44 @@ class Rule(unittest.TestCase):
         notify.shaped("needs", "It is refused again.", session="seat", event_id="stall:seat:9")     # while that one stands
         self.assertEqual(len(self.posts), 3)
 
+    def test_a_stall_s_alert_goes_out_once_past_a_dialog_s_card_a_full_disk_and_an_update(self):
+        clock, shown, _ = [self.stack.enter_context(patch.object(where, name, return_value=what)) for where, name, what in (
+            (time, "time", time.time()), (notify, "terminal_notice", True), (watch, "seat_model", ("claude", "anthropic")))]
+
+        def look(word, after):
+            clock.return_value += after
+            watch.seat_write("seat", state=word, hooked="at_prompt", authority="hook",
+                             evidence="Make a.txt?" if word == "asking" else "")
+            notify.transition("seat", seat=self.seat())
+            notify.retry_pending()
+
+        def stall(number):
+            return notify.shaped("needs", f"Stalled, {number}", session="seat", event_id=f"stall:seat:{number}")
+
+        with patch.object(notify, "_write_event", side_effect=OSError("disk full")):
+            self.assertEqual(stall(1), 1)
+        self.assertEqual(shown.call_count, 0)
+        with patch("urllib.request.urlopen", side_effect=OSError):
+            stall(1)
+            look("asking", 5)
+        look("asking", 90)
+        self.assertEqual(len(self.posts), 1, self.posts)       # the dialog's own card
+        look("at_prompt", 30)
+        look("at_prompt", 3600)
+        self.assertEqual((len(self.posts), shown.call_count), (2, 2), self.posts)
+        # the version before sent the next one as a card, and stopped before it marked that sent
+        look("working", 9)
+        with notify.session_lock("seat"):
+            notify.record("seat", "needs", "Stalled, 2", source="stall:seat:2", watcher=True)
+            card = {"word": "needs you", "since": clock.return_value, "episode": "abc123", "sent": False}
+            notify._card_write("seat", card)
+            notify._send_card("seat", "needs", dict(card), {"reason": "Stalled, 2"})
+            notify._card_write("seat", card)
+        with patch.object(notify, "installed_at", return_value=clock.return_value + 1):
+            for word in ("at_prompt", "working", "at_prompt", "at_prompt"):
+                look(word, 90)
+        self.assertEqual(len(self.posts), 3, self.posts)
+
     def test_v5d_an_hour_of_stall_on_a_working_seat_asks_once(self):
         state = self.stall_tick("working")
         # the seat is mid-turn, so the word is working: the question is asked and
